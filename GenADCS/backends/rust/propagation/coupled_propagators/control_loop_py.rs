@@ -1458,5 +1458,13 @@ pub(super) fn attach_control_logs_to_pydict(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         dict.set_item("commanded_magnetic_dipole", mtq_log.into_pyarray(py))?;
     }
+    if (ctx.ctrl_log_flags & 512) != 0 {
+        let thruster_log = numpy::ndarray::Array2::from_shape_vec(
+            (rows, ctx.n_thrusters),
+            ctx.thruster_log.clone(),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        dict.set_item("thruster_enabled", thruster_log.into_pyarray(py))?;
+    }
     Ok(())
 }

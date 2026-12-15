@@ -11,13 +11,19 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     resolve_estimator_models,
     validate_simulation_config,
+    warn_if_j_gravity_unused,
 )
 
 from .config import DynamicsConfig
@@ -65,6 +71,7 @@ from .simulate import (
     _record_orbit_estimates,
     _record_sensors,
     recorded_rows,
+    thruster_enabled_rows,
 )
 from .solver import CoupledSolver, Solver
 from .state import State
@@ -282,6 +289,7 @@ def simulate_constellation(
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     for sat in sat_list:
         validate_simulation_config(sat, "Python")
@@ -295,7 +303,15 @@ def simulate_constellation(
             resultsformat = replace(
                 resultsformat, **{name: True for name in sat.adcs.estimator.record}
             )
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    requested_format = resultsformat
+    for sat in sat_list:
+        resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    # The format is shared, so only the environment and model checks apply.
+    for sat, dyn in zip(sat_list, dyn_list):
+        check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(validate_seed(seed))
     dt = float(solver.propagator.dt)
     tf = float(solver.tf)
@@ -475,9 +491,9 @@ def simulate_constellation(
         last_ff_w = np.full(3, np.nan, dtype=np.float64)
         last_ref_t = np.full(3, np.nan, dtype=np.float64)
         sm_trace = (
-            np.full((len(elapsed), 3), -1, dtype=np.int64)
+            np.full((len(elapsed), 4), -1, dtype=np.int64)
             if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 3), dtype=np.int64)
+            else np.empty((0, 4), dtype=np.int64)
         )
         ctrl_log = (
             np.full((len(elapsed), 20), np.nan, dtype=np.float64)
@@ -711,13 +727,20 @@ def simulate_constellation(
             sensor_rows["adcs_mode"] = sm_traces[i][on_grid, 1:2].astype(np.float64)
         if getattr(resultsformat, "adcs_goal", False):
             sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
+        # Integration collects the union of logs. Each member needs only its own.
+        member_format = with_orbit_record(
+            with_actuator_logs(requested_format, sat, environment, "Python"), sat
+        )
+        if member_format.thruster_enabled and sm_traces[i].shape[0]:
+            sensor_rows["thruster_enabled"] = thruster_enabled_rows(
+                sm_traces[i][on_grid, 3], len(sat.adcs.thrusters)
+            )
 
-        member_format = with_orbit_record(resultsformat, sat)
         if getattr(sat.adcs, "orbit_estimator", None) is not None:
             _record_orbit_estimates(sensor_rows, member_format, estimates_all[i], ticks)
         if ctrl_log_flags:
             _record_controls(
-                sensor_rows, resultsformat, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
+                sensor_rows, member_format, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
             )
         single = record_samples(
             times_out,
@@ -734,9 +757,13 @@ def simulate_constellation(
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 
-    return SimulationResult(
-        epoch_jd=epoch_jd,
-        N=resultsformat.N,
-        backend="Python",
-        satellites=sat_results,
+    return drop_unrequested_fields(
+        SimulationResult(
+            epoch_jd=epoch_jd,
+            N=resultsformat.N,
+            backend="Python",
+            satellites=sat_results,
+        ),
+        requested_format,
+        resultsformat,
     )
