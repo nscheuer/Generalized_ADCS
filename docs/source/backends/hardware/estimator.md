@@ -37,6 +37,10 @@ The process model belongs to the estimator, not to the run: every estimator, inc
 - `AttitudeMEKF` keeps a 6×6 covariance over a left (body-frame) attitude error $\delta\boldsymbol{\theta}$ and the rate error. Each update uses the Joseph form $\mathbf{P}^+ = (\mathbf{I} - \mathbf{K}\mathbf{H})\mathbf{P}(\mathbf{I} - \mathbf{K}\mathbf{H})^T + \mathbf{K}\mathbf{R}\mathbf{K}^T$, folds the error into the quaternion, $\hat{\mathbf{q}} \leftarrow \operatorname{Exp}(\delta\boldsymbol{\theta}) \otimes \hat{\mathbf{q}}$, and resets the covariance with $\boldsymbol{\Gamma} = \mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$ on the attitude block. The equations are in the {doc}`Extended Kalman Filter lesson <../../learning_adcs/extended_kalman_filter>`.
 - `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF` append optional blocks to that state, in this order: sensor biases (for each sensor with `estimate_bias=True`), the six inertia parameters, a body-frame residual magnetic dipole, and a body-frame external torque. Each block is a random walk with its own spectral density.
 
+The augmented inertia examples drive the body rate toward zero. The rate
+can settle before the maneuver has constrained all six inertia parameters.
+Compare the estimated matrix with `true_inertia` before judging convergence.
+
 The position and velocity used by the reference models (magnetic field, Sun and Earth vectors) are the true orbit, or the orbit estimate when an {doc}`orbit estimator <orbit_estimator>` is set with `use_estimated_orbit=True`.
 
 ## Unscented filters
@@ -140,9 +144,34 @@ covariance. Together they reproduce $P$, including correlations with
 the other states. Shortening only individual rotations while keeping the
 original weights would shrink the prior before any observation.
 
-- The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
-- The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one measurement vector and one update, which does not depend on their order, at the cost of a larger innovation covariance. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
-- The **square-root** UKF is sequential, but propagates and updates the Cholesky factor directly (QR decompositions and rank-1 updates), which keeps the covariance positive definite in poorly conditioned cases.
+- The **sequential** UKF draws fresh sigma points around each corrected estimate. Changing sensor order can change the result, especially during acquisition.
+- The **batched** UKF jointly updates on gyroscopes, magnetometers, star trackers and coarse Sun sensors. Reordering a fixed, nonsingular stack gives the same joint correction up to roundoff. If the stack is singular, order can affect which sensor blocks survive. The Rust implementation accepts up to 256 stacked components before singular blocks are removed. For example, 86 three-axis gyros need 258 components.
+- The batched filter then applies fine Sun and fine Earth readings one at a time in sensor order. It draws new sigma points before each reading because these angles can be highly nonlinear over a wide prior.
+- The **sequential square-root** UKF uses QR and rank-one updates and downdates within a tick. It returns a full covariance and factors that covariance again at the next tick. This can improve conditioning but does not guarantee positive definiteness.
+
+Even when a gyroscope measures rate linearly, a prior that correlates
+attitude and rate lets a gyro update change the attitude too. Several
+sequential corrections then reset the attitude covariance several times,
+while the joint correction resets it once.
+
+### Reading the six-state UKF diagnostics
+
+The recorded measurements describe the last successful update of the tick.
+Two gyros alone give a three-component conditional innovation in the
+sequential filters and a six-component joint innovation in the batched
+filter. The batched `normalized_innovation_squared` uses the full joint
+innovation even though the output stores at most three innovation and
+residual entries, the corresponding covariance block and three gain
+columns. A later successful fine-sensor update replaces these diagnostics
+with its own two-component result.
+
+For the joint update, `measurement_residual` uses the linear approximation
+$r-P_{xz}^{T}P^{-1}\delta$ with innovation $r$, prior error covariance $P$,
+state–measurement cross covariance $P_{xz}$ and correction $\delta$. A
+singular prior can leave this diagnostic unavailable. A sequential
+magnetometer update instead evaluates the measurement at the corrected
+attitude. Even a single magnetometer can therefore produce different
+reported residuals for the same state correction.
 
 The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator is given each sensor's true mounting and its true bias at the start of the run as a known calibration.
 
