@@ -34,7 +34,7 @@ class Subplot:
 
     def _series(self, run):
         satellite = run.satellites[self.satellite]
-        values = getattr(satellite, self.field)
+        values = getattr(satellite, self.field, None)
         if values is None:
             raise ValueError(f"{self.field} was not recorded for {self.satellite}")
         return satellite.times_s, np.asarray(values, dtype=float)
@@ -1777,8 +1777,10 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
     without blocking, next to a small "Close All" control window.
 
     ``sim`` accepts one SimulationResult or several runs for ensemble modes.
-    Matplotlib figure options go in ``figure_kwargs``; subplot options go in
-    ``subplot_kwargs``. Each panel also accepts Matplotlib line and axes options.
+    Pass figure options in ``figure_kwargs`` and per-axes options such as
+    ``facecolor`` or ``projection`` in ``subplot_kwargs``. Grid options such
+    as ``sharey``, ``squeeze`` and ``gridspec_kw`` still apply to the grid.
+    Each panel also accepts Matplotlib line and axes options.
     """
     import matplotlib.pyplot as plt
 
@@ -1792,8 +1794,17 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
     rows, columns = layout or (len(subplots), 1)
     if rows * columns < len(subplots):
         raise ValueError("layout is too small for the panels")
-    fig, axes = plt.subplots(rows, columns, sharex=sharex,
-                             **(figure_kwargs or {}), **(subplot_kwargs or {}))
+    options = dict(figure_kwargs or {})
+    panel_options = dict(subplot_kwargs or {})
+    # Preserve existing grid arguments and explicit Matplotlib subplot_kw.
+    for key in ("sharey", "squeeze", "gridspec_kw", "width_ratios", "height_ratios",
+                "figsize", "dpi", "num", "clear", "layout", "tight_layout", "constrained_layout"):
+        if key in panel_options:
+            options[key] = panel_options.pop(key)
+    axes_options = dict(options.pop("subplot_kw", None) or {})
+    axes_options.update(panel_options.pop("subplot_kw", None) or {})
+    axes_options.update(panel_options)
+    fig, axes = plt.subplots(rows, columns, sharex=sharex, subplot_kw=axes_options, **options)
     # The "Close All" control window is only for figures shown in a GUI.
     # Without show=True, or on a backend with no windows (Agg, inline), plot()
     # creates the returned figure and nothing else.
