@@ -1120,16 +1120,18 @@ class CoupledDOP853Propagator:
                     sample_idx,
                     orbit_rt,
                 )
-                time_parts.append(times[1:])
-                state_parts.append(states[1:, :])
-                if has_sm:
-                    sm_parts.append(sm_chunk[1:, :])
-                if ctrl_log_flags & 31:
-                    ctrl_parts.append(ctrl_chunk[1:, :])
-                if ctrl_log_flags & 32:
-                    wheel_parts.append(wheel_chunk[1:, :])
-                if ctrl_log_flags & 64:
-                    dipole_parts.append(dipole_chunk[1:, :])
+                # Do not retain the backing capacity of sparse progress chunks.
+                if times.size > 1:
+                    time_parts.append(times[1:].copy())
+                    state_parts.append(states[1:, :].copy())
+                    if has_sm:
+                        sm_parts.append(sm_chunk[1:, :].copy())
+                    if ctrl_log_flags & 31:
+                        ctrl_parts.append(ctrl_chunk[1:, :].copy())
+                    if ctrl_log_flags & 32:
+                        wheel_parts.append(wheel_chunk[1:, :].copy())
+                    if ctrl_log_flags & 64:
+                        dipole_parts.append(dipole_chunk[1:, :].copy())
                 t = new_t
                 current_main_steps = min(
                     main_step_count, split_duration(t, self.dt)[0]

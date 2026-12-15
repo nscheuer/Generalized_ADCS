@@ -43,6 +43,7 @@ from GenADCS import (
     Solver,
     State,
     simulate,
+    simulate_constellation,
 )
 
 BACKENDS = ("Python", "C", "Rust")
@@ -97,6 +98,25 @@ def test_orbit_inside_the_body_is_refused_before_integrating(backend, kind):
     speed = math.sqrt(Earth().gravitational_parameter / radius)
     with pytest.raises(ValueError, match="inside the central body"):
         _run(backend, _state((radius, 0.0, 0.0), (0.0, speed, 0.0)), _solver(kind, 1.0, 10.0))
+
+
+@pytest.mark.parametrize("tf", [0.0, 1.0])
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_checks_every_initial_state(backend, tf):
+    # The second member starts 1 m underground but is already outside
+    # after one step. Checking only accepted steps misses both runs.
+    valid = _state((7e6, 0.0, 0.0), (0.0, 7500.0, 0.0))
+    buried = _state((EARTH_RADIUS_M - 1.0, 0.0, 0.0), (100.0, 7500.0, 0.0))
+    with pytest.raises(ValueError, match="inside the central body"):
+        simulate_constellation(
+            _satellite(),
+            Environment(planetary_body=Earth()),
+            DynamicsConfig(forces=[], torques=[]),
+            [valid, buried],
+            _solver("rk4", 1.0, tf),
+            backend=backend,
+            resultsformat=ResultsFormat(N=10),
+        )
 
 
 @pytest.mark.parametrize("kind", ["rk4", "dop853"])

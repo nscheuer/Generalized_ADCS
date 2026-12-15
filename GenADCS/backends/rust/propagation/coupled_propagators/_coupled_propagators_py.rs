@@ -397,6 +397,7 @@ pub(super) fn simulate_constellation_coupled(
                 "coupled state must contain {expected} values"
             )));
         }
+        check_integration_state(&y, runtime.radius, 0.0).map_err(PyValueError::new_err)?;
         let sensor_interval = dt * sensor_everys[i] as f64;
         let obc_every: usize = active_obc(obc_list[i])?
             .and_then(|o| o.getattr("N").ok())
