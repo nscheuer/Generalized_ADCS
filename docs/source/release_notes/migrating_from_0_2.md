@@ -45,6 +45,13 @@ $$J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T).$$
 
 Set `center_of_mass` to the same offset. It determines the lever arms for panels, thrusters and body-fixed forces without changing the inertia. A [body-fixed force](../backends/dynamics/body_fixed_force_model.md) at `point_b` has lever arm `point_b - center_of_mass`. With `point_b=None` it acts through the centre of mass and produces no torque. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
 
+### Specify the actual wheel axis
+
+If an old script sets a nonzero `ReactionWheel.misalignment`, put the actual
+spin axis in body coordinates in `orientation` and leave `misalignment` at
+`(0, 0, 0)`. Earlier 3.0 runs ignored this offset. To reproduce the old
+simulated mounting, keep the original `orientation` and clear the offset.
+
 ### Desaturation targets are per wheel
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
@@ -80,6 +87,14 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed 
 
 ### Checking a port against an earlier run
 
+- **Accelerometer.** Check a clean free-fall sample before comparing noisy
+  readings. Even with Sun and Moon gravity enabled, it should read zero.
+  A 1 mN body-fixed force on a 10 kg satellite gives a specific force of
+  $10^{-4}$ m/s² along the force direction.
+- **Wheel saturation.** For an augmented filter, compare the change in signed
+  wheel momentum over the interval with the requested torque integrated over
+  that interval. A wheel that reaches its limit partway through delivers
+  only part of the requested impulse.
 - **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
