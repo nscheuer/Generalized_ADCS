@@ -581,6 +581,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
+    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+      continue;
+    }
     if (!observed_seg.allFinite()) {
       continue;
     }

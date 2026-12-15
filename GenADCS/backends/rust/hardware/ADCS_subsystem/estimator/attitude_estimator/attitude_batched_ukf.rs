@@ -114,6 +114,9 @@ fn predict_and_stack(
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
         };
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
