@@ -1,7 +1,7 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display the spacecraft-to-Sun vector over 2,000 DOP853 intervals.
 
 Run from the repository root:
-    venv/bin/python GenADCS/examples/plotting/attitude/sun_vector.py
+    python GenADCS/examples/plotting/ephemeris/sun_vector.py
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".

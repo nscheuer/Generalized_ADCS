@@ -1,7 +1,7 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display the solar illumination fraction over 2,000 DOP853 intervals.
 
 Run from the repository root:
-    venv/bin/python GenADCS/examples/plotting/attitude/eclipse_state.py
+    python GenADCS/examples/plotting/ephemeris/eclipse_state.py
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
