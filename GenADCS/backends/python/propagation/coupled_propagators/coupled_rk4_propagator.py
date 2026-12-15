@@ -27,7 +27,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
-    expected_reading_width,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
@@ -59,6 +58,7 @@ from ._coupled_dynamics import environment_requirements, refresh_body_disturbanc
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     _estimator_actuator_state,
     _estimator_references,
+    allocate_estimates,
     estimator_tick,
 )
 from ._state_layout import pack_state, unpack_state
@@ -123,6 +123,11 @@ def _stage_runtime(runtime: _Runtime):
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
+    # Guard a mismatched stage once per step, before any derivative can use it.
+    if not hasattr(p, "atmosphere_kind"):
+        for needed in environment_requirements(p):
+            if needed:
+                raise ValueError("RK4 stage is missing required environment tables")
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
     k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
@@ -504,28 +509,15 @@ class CoupledRK4Propagator:
             runtime,
         ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
         live = est_table.allocate_live()
-        cov_start, cov_width = est_table.record_layout()
-        cov_extra = cov_width if cov_start != 7 else 0
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
             satellite.adcs.sensors,
         )
-        estimates = np.full(
-            (sensor_rows, 96 + est_table.max_augmented_size + cov_extra), np.nan
+        cov_start, estimates = allocate_estimates(
+            sensor_rows, est_table, sensor_config,
+            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        if estimator_flags & EXPECTED_READING_FLAG:
-            # One more column per fine Sun or Earth sensor, after everything else.
-            expected_columns = np.full(
-                (sensor_rows, expected_reading_width(sensor_config)), np.nan
-            )
-            estimates = np.hstack((estimates, expected_columns))
-        if orbit_record_width(orbit_rt):
-            # The orbit estimate always takes the last columns.
-            orbit_columns = np.full(
-                (sensor_rows, orbit_record_width(orbit_rt)), np.nan
-            )
-            estimates = np.hstack((estimates, orbit_columns))
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work()

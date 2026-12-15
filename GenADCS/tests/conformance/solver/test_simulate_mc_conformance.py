@@ -1,8 +1,9 @@
 """Monte Carlo input and time-grid contracts shared by all simulation backends."""
 
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
 from multiprocessing import get_context
+from threading import Event
 
 import numpy as np
 import pytest
@@ -157,3 +158,62 @@ def test_scalar_draw_preserves_random_walk_and_bounds() -> None:
     np.testing.assert_array_equal(drawn.bias_model.bounds, np.array([[-0.2] * 3, [0.2] * 3]))
     drawn.bias_model.std_bias[0] = 0.0
     assert gyro.bias_model.std_bias[0] == 0.01
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_overlapping_ensembles_keep_their_inputs(
+    setup_mc: _Setup, backend: str, workers: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each orbit is circular only with its own GM. The two calls also request
+    # different output intervals to make cross-talk visible in both fields.
+    sat, _, dyn, state, solver = setup_mc
+    radius = 7e6
+    earth, other = g.Earth(), g.Earth()
+    other.gravitational_parameter *= 1.01
+    started, resume = Event(), Event()
+    execute = montecarlo._exec_mc_case
+
+    def paused(*args):
+        started.set()
+        assert resume.wait(timeout=30)
+        return execute(*args)
+
+    def run(body, every, max_workers):
+        orbit = g.OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, np.sqrt(body.gravitational_parameter / radius), 0.0],
+            julian_date=state.orbit.julian_date,
+        )
+        return g.simulate_mc(
+            sat, g.Environment(planetary_body=body), dyn, g.State(state.attitude, orbit), solver,
+            n_runs=2, backend=backend, max_workers=max_workers,
+            resultsformat=g.ResultsFormat(N=every, satellite_position=True),
+        )
+
+    if backend == "Python":
+        run(other, 5, 1)  # Keep cold JIT compilation outside the gate timeout.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with monkeypatch.context() as gate:
+                gate.setattr(montecarlo, "_exec_mc_case", paused)
+                outer = pool.submit(run, earth, 1, workers)
+                assert started.wait(timeout=30)
+            # Restore the picklable worker before Python's warm-up finishes.
+            inner = run(other, 5, 1)
+        finally:
+            resume.set()
+        first = outer.result()
+
+    for ensemble, body, every in ((first, earth, 1), (inner, other, 5)):
+        assert not ensemble.failures
+        assert len(ensemble) == 2
+        times = np.arange(0, 11, every) * 0.5
+        angle = times[-1] * np.sqrt(body.gravitational_parameter / radius**3)
+        expected_x = radius * np.cos(angle)
+        for result in ensemble:
+            trajectory = result.satellites["sat_000"]
+            np.testing.assert_allclose(
+                trajectory.fields["satellite_position"][-1, 0], expected_x, atol=1e-6, rtol=0,
+            )
+            assert result.N == every
+            np.testing.assert_array_equal(trajectory.times_s, times)

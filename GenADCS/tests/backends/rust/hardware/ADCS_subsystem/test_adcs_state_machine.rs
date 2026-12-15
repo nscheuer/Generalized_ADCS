@@ -91,7 +91,7 @@ fn test_adcs_state_machine_modes_masks_and_timeline() {
     state[0] = 1.0;
     state[7] = 6_878_137.0;
     state[11] = 7_612.6;
-    let (q_ref, w_ref) = evaluate_goal_default_mu(g2, &rt, &state, 2_461_000.5);
+    let (q_ref, w_ref) = evaluate_goal_default_mu(g2, &rt, &state, 2_461_000.5).unwrap();
     assert!((q_ref[0] - 1.0).abs() < 1e-12);
     assert!(w_ref.iter().all(|&v| v.abs() < 1e-12));
 

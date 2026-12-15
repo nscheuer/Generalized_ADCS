@@ -32,6 +32,7 @@ from .augmented_attitude_mekf import (
     _to_psd_vector,
 )
 from .base import AttitudeFilter
+from .innovation import innovation_solve
 
 
 class _AugmentedUKFBase(AttitudeFilter):
@@ -546,7 +547,10 @@ def _correct_unscented_augmented(
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
     p_xz = (dx_pts.T * w_c) @ dz_pts
-    gain = np.linalg.solve(p_zz, p_xz.T).T
+    solved, ok = innovation_solve(p_zz, p_xz.T.copy())
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    gain = solved.T
     delta = gain @ residual
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
@@ -623,8 +627,6 @@ def step_augmented_ukf(
         observed = readings[offsets[i] : offsets[i] + obs_width]
         if not np.all(np.isfinite(observed)):
             continue
-        if kind in (1, 3, 4, 5) and references is None:
-            continue
 
         s_mat = _cholesky_psd(p)
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
@@ -664,6 +666,10 @@ def step_augmented_ukf(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
         else:
+            # Keep this guard in the direction branch so Numba can discard
+            # reference indexing when the caller omits the reference vectors.
+            if references is None:
+                continue
             b_off = sensor_bias_map[i, 0]
             use_override = b_off >= 0
             z_pts = np.empty((count, meas_width))
@@ -698,6 +704,6 @@ def step_augmented_ukf(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
         except Exception:
-            pass
+            print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
 
     return q, w, aug_state, p
