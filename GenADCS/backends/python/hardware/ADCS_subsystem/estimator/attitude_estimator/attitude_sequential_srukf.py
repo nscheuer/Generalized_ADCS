@@ -205,7 +205,8 @@ def _predict_sqrt(
     if dt == 0.0:
         # No elapsed time. Avoid inventing spread by recombining sigma points.
         _ukf_weights(alpha, beta, kappa)
-        return normalize_quaternion(q), w.copy(), s_mat.copy()
+        # Match the float64 arrays returned by the propagated sigma points.
+        return normalize_quaternion(q.astype(np.float64)), w.astype(np.float64), s_mat.copy()
     q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)
     count = q_pts.shape[0]
     q_prop = np.empty((count, 4))

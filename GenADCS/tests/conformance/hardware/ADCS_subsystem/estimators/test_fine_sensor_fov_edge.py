@@ -524,6 +524,15 @@ def test_zero_time_batched_prediction_preserves_a_known_attitude(adcs_api: Any) 
         np.testing.assert_array_equal(p1, p0)
 
 
+def test_zero_time_sequential_step_rejects_nonfinite_covariance(adcs_api: Any) -> None:
+    """Skipping propagation must still validate the prior when all sensors are absent."""
+    step = _make_step(adcs_api, "ukf")
+    p0 = np.eye(6)
+    p0[1, 0] = p0[0, 1] = np.nan
+    with pytest.raises(ValueError, match="covariance must be finite"):
+        step(PRIOR_Q, PRIOR_RATE, p0, 0.0, np.full_like(READINGS, np.nan))
+
+
 # At this nearby unit quaternion a circular mean of identical angles can
 # differ by one rounding step. The innovation must still be singular.
 ROUNDOFF_Q = np.array([0.9159709167621041, 0.22585898054452858, -0.29036722251219554, 0.16022445707172883])

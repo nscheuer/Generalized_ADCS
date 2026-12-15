@@ -472,6 +472,9 @@ pub fn predict(
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
         validate_ukf_params(alpha, beta, kappa)?;
+        if p.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("UKF covariance must be finite");
+        }
         return Ok((normalize(q), w, p));
     }
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;

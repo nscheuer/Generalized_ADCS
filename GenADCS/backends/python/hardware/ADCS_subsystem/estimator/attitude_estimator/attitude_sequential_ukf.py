@@ -295,7 +295,10 @@ def predict(
     if dt == 0.0:
         # No elapsed time. Avoid inventing spread by recombining sigma points.
         _ukf_weights(alpha, beta, kappa)
-        return normalize_quaternion(q), w.copy(), p.copy()
+        if not np.all(np.isfinite(p)):
+            raise ValueError("UKF covariance must be finite")
+        # Match the float64 arrays returned by the propagated sigma points.
+        return normalize_quaternion(q.astype(np.float64)), w.astype(np.float64), p.astype(np.float64)
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
     count = q_pts.shape[0]
     q_prop = np.empty((count, 4))
