@@ -97,6 +97,37 @@ def log(tmp_path_factory):
 
 # ---- epoch ------------------------------------------------------------------------------------
 
+def test_utc_bookmarks_use_the_displayed_epoch(tmp_path):
+    from GenADCS.backends.shared.viewer.timeline import Bookmark
+
+    # Fractional UTC epoch near midnight. The viewer uses its millisecond
+    # ISO date, even though the Julian date has a different precision.
+    epoch = EPOCH_UTC_JD - 0.25 / 86400.0
+    sat = SatelliteResult(TIMES, _fields(), from_satellite(_satellite(), "Python"))
+    sim = SimulationResult(epoch, 1, "Python", {"sat_000": sat})
+    bookmarks = [
+        Bookmark(utc="2024-01-01T00:00:29.750Z", label="last"),
+        {"utc": "2024-01-01T01:00:00.125+01:00", "label": "offset"},
+        Bookmark(t_s=5.0, label="elapsed"),
+        Bookmark(utc="2023-12-31T23:59:59.750Z", label="first"),
+    ]
+    path = results_to_vizlog(sim, tmp_path / "utc", bookmarks=bookmarks)
+    log = VizLog.open(path, mmap=False)
+    assert log.manifest["epoch"]["iso_utc"] == "2023-12-31T23:59:59.750Z"
+    marks = log.scene["timeline"]["bookmarks"]
+    assert [(b["label"], b["t_s"]) for b in marks] == [
+        ("first", 0.0), ("offset", 0.375), ("elapsed", 5.0), ("last", 30.0)
+    ]
+
+
+@pytest.mark.parametrize("utc", ["2023-12-31T23:59:59.999Z", "2024-01-01T00:00:30.001Z"])
+def test_utc_bookmark_outside_log(tmp_path, utc):
+    sat = SatelliteResult(TIMES, _fields(), from_satellite(_satellite(), "Python"))
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
+    with pytest.raises(ValueError, match="outside the log"):
+        results_to_vizlog(sim, tmp_path / "outside", bookmarks=[{"utc": utc}])
+
+
 def test_epoch_is_an_iso_utc_string_and_a_tt_julian_date(log):
     epoch = log.manifest["epoch"]
     assert epoch["iso_utc"] == "2024-01-01T00:00:00.000Z"

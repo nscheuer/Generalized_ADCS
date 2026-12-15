@@ -13,9 +13,11 @@ log and a live stream carry the same set.
                   tl.Bookmark(t_s=60.0, label="one minute")],
        sites=[tl.GroundSite("Boston", 42.36, -71.06, min_elev_deg=10.0)])
 
-Use a log at least one minute long for this example. The exporter takes
-elapsed seconds. UTC bookmarks require a ``utc_to_t_s`` converter in
-``validate_timeline``. Pass sites explicitly or use ``sites_from_goals``.
+Use a log at least one minute long for this example. For an absolute time,
+give a bookmark ``utc="2026-03-14T12:41:07Z"`` instead of ``t_s``. The exporter
+measures elapsed seconds from the displayed UTC epoch, rounded to milliseconds.
+The viewer ignores leap seconds within a log. A timestamp without an offset
+is treated as UTC. Pass sites explicitly or use ``sites_from_goals``.
 For the first satellite in an exported log, compute pass spans with
 ``ground_passes(log, site, run_id=log.run_ids[0])``.
 

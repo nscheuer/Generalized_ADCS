@@ -730,7 +730,13 @@ def results_to_vizlog(
         from GenADCS.backends.shared.viewer.timeline import validate_timeline
 
         t_last = max(float(c["t_s"][-1, 0]) for c, _, _ in per_run)
-        scene["timeline"] = validate_timeline(bookmarks, sites, t_range=(0.0, t_last))
+        # Match the viewer's UTC clock in time_fmt.gd. It uses the manifest's
+        # millisecond ISO epoch and ignores leap seconds during the run.
+        epoch = datetime.fromisoformat(epoch_iso.replace("Z", "+00:00"))
+        scene["timeline"] = validate_timeline(
+            bookmarks, sites, t_range=(0.0, t_last),
+            utc_to_t_s=lambda moment: (moment - epoch).total_seconds(),
+        )
 
     metadata = manifest_metadata(ephem)
     if mixed_torque:
