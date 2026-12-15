@@ -76,3 +76,25 @@ def test_lunisolar_checks_both_ephemerides(
                 g.Environment(ephemeris=configured),
                 g.DynamicsConfig(forces=[force]),
             )
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+def test_drag_refuses_negative_density_outside_a_smaller_body(backend: str) -> None:
+    # The propagation guard uses the configured spherical radius. The atmosphere
+    # uses the WGS 84 ellipsoid and extrapolates to a negative density here.
+    body = g.Earth()
+    body.reference_radius = 6_300_000.0
+    satellite = _satellite()
+    state = g.State(
+        g.AttitudeState((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        g.OrbitalState.from_cartesian((6_358_137, 0, 0), (0, 0, 7800), 2_461_000.5),
+    )
+    with pytest.raises(ValueError, match="NRLMSISE-00.*density"):
+        g.simulate(
+            satellite,
+            g.Environment(planetary_body=body, atmosphere=g.NRLMSISE00()),
+            g.DynamicsConfig(forces=[ProjectedAreaDragForceModel(satellite.geometry)], torques=[]),
+            state,
+            g.CoupledSolver(g.CoupledRK4Propagator(1e-4), tf=1e-4, progress=False),
+            backend=backend,
+        )
