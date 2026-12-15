@@ -14,13 +14,13 @@ class Satellite:
     :type geometry: SatelliteGeometry
     :param adcs: Attitude Determination and Control System subsystem.
     :type adcs: ADCSSubsystem
-    :param obc: Optional On-Board Computer subsystem.
-    :type obc: OBCSubsystem | None
     :param state_machine: Top-level spacecraft mode state machine.
     :type state_machine: StateMachine
+    :param obc: Optional On-Board Computer subsystem.
+    :type obc: OBCSubsystem | None
     """
 
     geometry: SatelliteGeometry
     adcs: ADCSSubsystem = field(default_factory=ADCSSubsystem)
-    obc: OBCSubsystem | None = None
     state_machine: StateMachine = field(default_factory=StateMachine)
+    obc: OBCSubsystem | None = None
