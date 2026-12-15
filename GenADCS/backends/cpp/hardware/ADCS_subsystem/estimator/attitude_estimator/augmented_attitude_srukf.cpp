@@ -13,20 +13,27 @@ namespace {
 using detail::Q;
 
 Eigen::MatrixXd cholupdate_dyn(const Eigen::MatrixXd &s_mat,
-                               const Eigen::VectorXd &vec, double sign) {
+                               const Eigen::VectorXd &vec, double sign,
+                               bool innovation = false) {
   const Eigen::Index n = s_mat.rows();
+  const auto fallback = [&]() -> Eigen::MatrixXd {
+    const Eigen::MatrixXd raw = s_mat * s_mat.transpose() +
+                               sign * (vec * vec.transpose());
+    if (innovation && innovation_singular(raw)) {
+      throw std::invalid_argument("innovation covariance is singular");
+    }
+    return detail::cholesky_psd_dyn(raw);
+  };
   Eigen::MatrixXd out = s_mat;
   Eigen::VectorXd x = vec;
   for (Eigen::Index k = 0; k < n; ++k) {
     const double diag = out(k, k);
     if (std::abs(diag) < 1.0e-15) {
-      return detail::cholesky_psd_dyn(s_mat * s_mat.transpose() +
-                                      sign * (vec * vec.transpose()));
+      return fallback();
     }
     const double r2 = diag * diag + sign * x[k] * x[k];
     if (r2 <= 1.0e-30) {
-      return detail::cholesky_psd_dyn(s_mat * s_mat.transpose() +
-                                      sign * (vec * vec.transpose()));
+      return fallback();
     }
     const double r = std::sqrt(r2);
     const double c = r / diag;
@@ -138,7 +145,8 @@ void correct_srukf_augmented(
 
   const double sign0 = (w_c[0] >= 0.0) ? 1.0 : -1.0;
   s_z = cholupdate_dyn(
-      s_z, std::sqrt(std::abs(w_c[0])) * dz_pts.row(0).transpose(), sign0);
+      s_z, std::sqrt(std::abs(w_c[0])) * dz_pts.row(0).transpose(), sign0,
+      /*innovation=*/true);
 
   if (sqrt_factor_singular(s_z)) {
     throw std::invalid_argument("innovation covariance is singular");

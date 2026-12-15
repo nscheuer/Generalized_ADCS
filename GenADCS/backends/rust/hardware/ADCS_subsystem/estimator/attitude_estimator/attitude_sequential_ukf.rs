@@ -414,10 +414,16 @@ pub(crate) fn sigma_points(
     for i in 0..COVARIANCE_SIZE {
         let d_theta = [gamma * chol[0][i], gamma * chol[1][i], gamma * chol[2][i]];
         let d_omega = [gamma * chol[3][i], gamma * chol[4][i], gamma * chol[5][i]];
-        let dq = rotation_to_q(d_theta);
-        q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+        // Normalizing the center again can create a false measurement spread.
+        if d_theta == [0.0; 3] {
+            q_pts[1 + i] = q_pts[0];
+            q_pts[1 + COVARIANCE_SIZE + i] = q_pts[0];
+        } else {
+            let dq = rotation_to_q(d_theta);
+            q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+            q_pts[1 + COVARIANCE_SIZE + i] = normalize(mul(conjugate(dq), q_pts[0]));
+        }
         w_pts[1 + i] = [w[0] + d_omega[0], w[1] + d_omega[1], w[2] + d_omega[2]];
-        q_pts[1 + COVARIANCE_SIZE + i] = normalize(mul(conjugate(dq), q_pts[0]));
         w_pts[1 + COVARIANCE_SIZE + i] = [w[0] - d_omega[0], w[1] - d_omega[1], w[2] - d_omega[2]];
     }
     Ok((q_pts, w_pts, w_m, w_c))
@@ -430,9 +436,15 @@ pub(crate) fn state_deviations(
     w_ref: [f64; 3],
 ) -> [[f64; 6]; SIGMA_COUNT] {
     let mut deviations = [[0.0; 6]; SIGMA_COUNT];
+    // For identical attitudes, q * conjugate(q) can invent a small rotation.
+    let fixed_attitude = q_pts.iter().all(|q| *q == q_pts[0]);
     let q_ref_conj = conjugate(q_ref);
     for k in 0..SIGMA_COUNT {
-        let d_theta = quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj));
+        let d_theta = if fixed_attitude {
+            [0.0; 3]
+        } else {
+            quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj))
+        };
         deviations[k][0] = d_theta[0];
         deviations[k][1] = d_theta[1];
         deviations[k][2] = d_theta[2];
@@ -456,6 +468,14 @@ pub fn predict(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     if dt < 0.0 {
         return Err("dt must be nonnegative");
+    }
+    // Recombining identical sigma points can invent uncertainty at zero dt.
+    if dt == 0.0 {
+        validate_ukf_params(alpha, beta, kappa)?;
+        if p.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("UKF covariance must be finite");
+        }
+        return Ok((normalize(q), w, p));
     }
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
     let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
