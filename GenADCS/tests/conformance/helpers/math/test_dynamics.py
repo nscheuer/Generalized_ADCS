@@ -58,3 +58,27 @@ def test_wheel_momentum_derivative_and_empty_wheel_contract(math_api: Any) -> No
         np.empty(0), acceleration, np.empty((0, 3))
     )
     assert np.asarray(empty).shape == (0,)
+
+
+def test_wheel_acceleration_conserves_total_angular_momentum(math_api: Any) -> None:
+    # The helper uses one inertia for both the solve and H. Supply bus
+    # inertia and absolute rotor momenta, including the body's spin.
+    axes = np.array([[1.0, 0.0, 0.0], [0.0, 0.6, 0.8]])
+    rotor = np.array([0.003, 0.007])
+    inertia = np.array([[0.1, 0.01, 0.0], [0.01, 0.09, 0.002], [0.0, 0.002, 0.12]])
+    bus = inertia - axes.T @ np.diag(rotor) @ axes
+    omega = np.array([0.3, -0.2, 0.5])
+    relative = np.array([0.004, -0.003])
+    absolute = relative + rotor * (axes @ omega)
+    command = np.array([0.001, -0.0005])
+    alpha = np.asarray(
+        math_api.wheel_coupled_angular_acceleration(
+            omega, absolute, axes, axes.T @ command, bus
+        )
+    )
+    # In the simulated state the wheel momentum is relative to the body.
+    # With no external torques dH/dt + omega x H must vanish in body axes.
+    relative_dot = -command - rotor * (axes @ alpha)
+    momentum = inertia @ omega + axes.T @ relative
+    residual = inertia @ alpha + axes.T @ relative_dot + np.cross(omega, momentum)
+    np.testing.assert_allclose(residual, 0.0, atol=1e-16, rtol=0.0)

@@ -64,7 +64,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
     AugmentedAttitudeMEKF,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEMonitor,
     After,
@@ -279,6 +279,42 @@ def test_decimal_condition_deadline(kind: str, source: str, deadline: float, fir
         expected = np.arange(5) >= first_tick
         np.testing.assert_array_equal(result.adcs_mode[:, 0], expected, err_msg=backend)
         np.testing.assert_array_equal(result.obc_mode[:, 0], expected, err_msg=backend)
+
+
+@pytest.mark.parametrize("kind", _SOLVERS)
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("reenable", [False, True])
+def test_immediate_transition_inherits_initial_hardware_settings(
+    kind: str, backend: str, reenable: bool
+) -> None:
+    # The first sample sees x's disable unless y explicitly turns the sensor on.
+    destination = (
+        {"adcs": "point", "sensors": {"Magnetometer": True}} if reenable else {"adcs": "point"}
+    )
+    machine = StateMachine(
+        initial="x",
+        modes=[
+            Mode("x", bindings={"adcs": "hold", "sensors": {"Magnetometer": False}}),
+            Mode("y", bindings=destination),
+        ],
+        transitions=[Transition("x", "y", Telecommand("GO"))],
+    )
+    sat = _sat(OBCSubsystem(state_machine=machine, timeline=[(0.0, "GO")]))
+    q = np.array(_IDENTITY)
+    sat.adcs.sensors = [Magnetometer(np.zeros(3), q, q, 1.0, 1e-30 * np.eye(3), np.zeros(3))]
+    result = simulate(
+        sat, _ENV_NO_EPHEMERIS, DynamicsConfig(forces=[], torques=[]), _state(),
+        _solver(kind, 2.0, dt=0.25), backend=backend,
+        resultsformat=ResultsFormat(N=1, obc_mode=True, adcs_mode=True, magnetometer_reading=True),
+    ).satellites["sat_000"]
+
+    assert len(result.times_s) == 9
+    assert np.all(result.obc_mode[:, 0] == 1)
+    assert np.all(result.adcs_mode[:, 0] == 1)
+    if reenable:
+        assert np.all(np.isfinite(result.magnetometer_reading))
+    else:
+        assert np.all(np.isnan(result.magnetometer_reading))
 
 
 # Monitor cases: (monitor, OBC binding, initial state, expected switch to "safe").

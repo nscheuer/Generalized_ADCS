@@ -1,7 +1,8 @@
 """Spacecraft model import for the 3-D viewer (glTF preferred, STL accepted).
 
-Run ``python -m GenADCS.backends.shared.viewer.mesh_import --help``. Needs trimesh and
-fast-simplification (``pip install "generalized-adcs[viz-mesh]"``).
+From the repository root, install trimesh and fast-simplification with
+``python -m pip install ".[viewer]"``. For usage, run
+``python -m GenADCS.backends.shared.viewer.mesh_import --help``.
 """
 
 from .importer import PRESET_ROTATIONS, UNIT_SCALE, ImportResult, import_spacecraft

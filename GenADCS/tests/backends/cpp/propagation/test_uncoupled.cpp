@@ -17,6 +17,57 @@ double attitude_error(const Eigen::Vector4d &q, const Eigen::Vector4d &ref) {
 namespace {
 using namespace omni::propagation;
 
+// Check the native matrices, before the Python wrapper can discard extra
+// rows. A sensor stop between outputs must not add a row to any history.
+void sparse_histories(const Vector &initial) {
+  Runtime runtime;
+  runtime.mu = 3.986004418e14;
+  runtime.radius = 6378137.0;
+  runtime.mass = 10.0;
+  runtime.wheel_commands.resize(0);
+  const omni::hardware::sensors::Gyroscope gyro(
+      {{0.0, 0.0, 0.0}}, {{1.0, 0.0, 0.0, 0.0}}, {{1.0, 0.0, 0.0, 0.0}}, 1.0,
+      {{{{1e-8, 0.0, 0.0}}, {{0.0, 1e-8, 0.0}}, {{0.0, 0.0, 1e-8}}}},
+      {{0.0, 0.0, 0.0}});
+  constexpr double epoch = 2451545.0, dt = 0.25;
+  for (const double tf : {3.0, 3.125}) {
+    // Record every five steps plus the native terminal row. The latter
+    // is a sensor tick only for tf = 3.0, never for the half-step.
+    auto check = [tf](const SeparateSimulation &result, int every) {
+      const auto &[times, states, rows] = result;
+      const auto &clean = rows.at("gyroscope_clean");
+      if (times != std::vector<double>{0.0, 1.25, 2.5, tf} ||
+          states.rows() != 4 || clean.rows() != 4)
+        throw std::runtime_error("retained an intermediate ADCS stop");
+      for (Eigen::Index row = 0; row < 4; ++row) {
+        const bool sampled = row == 3 ? tf == 3.0 : (5 * row) % every == 0;
+        if (sampled ? !clean.row(row).allFinite()
+                    : !clean.row(row).array().isNaN().all())
+          throw std::runtime_error("sensor sample at the wrong result row");
+      }
+    };
+    for (bool adaptive : {false, true})
+      check(simulate_coupled(initial, epoch, dt, tf, 5, runtime, {gyro},
+                             nullptr, 2, 17, {}, adaptive, 1e-9,
+                             Vector::Constant(1, 1e-12), 10.0, 1e-6,
+                             false, 500), 2);
+    std::vector<ConstellationMember> members(2);
+    for (int k = 0; k < 2; ++k) {
+      members[k].initial = initial;
+      members[k].runtime.mu = runtime.mu;
+      members[k].runtime.radius = runtime.radius;
+      members[k].runtime.mass = runtime.mass;
+      members[k].runtime.wheel_commands.resize(0);
+      members[k].sensors = {gyro};
+      members[k].sensor_every = k + 2;
+    }
+    const auto fleet =
+        simulate_constellation_coupled(members, epoch, dt, tf, 5, {});
+    check(fleet.at(0), 2);
+    check(fleet.at(1), 3);
+  }
+}
+
 // With a control loop, ticks must follow the whole step count. Elapsed time
 // over dt is a whole number only to within an ulp of the count, and that ulp
 // exceeds 1e-9 past 2^23 (8.4e6) steps. A 10 us dt with a 1 s tick reaches 4e7
@@ -322,5 +373,6 @@ int main() {
           " rad, order " + std::to_string(order));
     }
   }
+  sparse_histories(initial);
   dop853_control_ticks_follow_the_step_count(initial);
 }

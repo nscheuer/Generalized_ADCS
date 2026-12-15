@@ -47,8 +47,11 @@ from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
     AttitudeController,
+    InFOV,
     L2Allocator,
+    MissionTimeAfter,
     Mode,
+    Not,
     OBCStateMachine,
     OBCSubsystem,
     Passthrough,
@@ -355,3 +358,37 @@ def test_adcs_mode_thruster_switch_stops_the_torque(backend: str, path: str) -> 
     np.testing.assert_allclose(
         _rate_z(_run(backend, path, adcs, None)), _burn_then_coast(), rtol=0, atol=1e-9
     )
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("condition", ["direct", "and", "or", "not", "exit"])
+def test_fov_goal_override_is_only_for_a_direct_trigger(
+    backend: str, path: str, condition: str
+) -> None:
+    # At this epoch the satellite starts near 0 N, 60 W. The second point
+    # is on the far side of Earth. All five triggers fire on the initial tick.
+    override = QuaternionGoal(tuple(GOAL_A))
+    near = InFOV(0, -61, max_off_nadir_deg=70, goal=override)
+    far = InFOV(0, 119, max_off_nadir_deg=70, goal=override)
+    trigger = {
+        "direct": near,
+        "and": near & MissionTimeAfter(0),
+        "or": near | MissionTimeAfter(100),
+        "not": Not(far),
+        "exit": ~far,
+    }[condition]
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="x",
+            modes=[
+                Mode("x", bindings={"adcs": QuaternionGoal(tuple(GOAL_DEFAULT))}),
+                Mode("y", bindings={"adcs": QuaternionGoal(tuple(GOAL_B))}),
+            ],
+            transitions=[Transition("x", "y", trigger)],
+        ),
+    )
+    adcs = ADCSSubsystem(reaction_wheels=_wheels(), N=1, controller=_controller())
+    goal = _goal_rows(_run(backend, path, adcs, obc))
+    expected = GOAL_A if condition == "direct" else GOAL_B
+    np.testing.assert_allclose(goal, np.tile(expected, (len(goal), 1)), atol=1e-12, rtol=0)

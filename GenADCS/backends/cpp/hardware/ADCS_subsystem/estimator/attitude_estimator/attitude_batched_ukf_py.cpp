@@ -13,7 +13,10 @@ void bind_estimator_batched_ukf(py::module_ &m) {
   py::class_<AttitudeBatchedUKF, AttitudeEstimator>(m, "AttitudeBatchedUKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                        py::object acceleration_psd, double alpha, double beta,
-                       double kappa, std::set<std::string> record) {
+                       double kappa, std::set<std::string> record, std::string propagation,
+                       std::optional<Eigen::Matrix3d> inertia,
+                       std::vector<std::string> disturbance_torques,
+                       std::optional<Eigen::VectorXd> control_noise) {
              Eigen::Matrix3d psd;
              if (py::isinstance<py::float_>(acceleration_psd) ||
                  py::isinstance<py::int_>(acceleration_psd)) {
@@ -23,12 +26,18 @@ void bind_estimator_batched_ukf(py::module_ &m) {
                psd = acceleration_psd.cast<Eigen::Matrix3d>();
              }
              return AttitudeBatchedUKF(q, w, p, psd, alpha, beta, kappa,
-                                       record);
+                                       record,
+                 PropagationOptions::make(propagation, inertia,
+                                          disturbance_torques, control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
-           py::arg("record") = std::set<std::string>{})
+           py::arg("record") = std::set<std::string>{},
+           py::arg("propagation") = "dynamics",
+           py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
+           py::arg("disturbance_torques") = std::vector<std::string>{},
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
       .def_property_readonly_static(
           "COVARIANCE_SIZE",
           [](py::object) { return AttitudeBatchedUKF::COVARIANCE_SIZE; })
