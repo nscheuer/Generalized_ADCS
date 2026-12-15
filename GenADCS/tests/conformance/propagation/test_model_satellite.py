@@ -64,6 +64,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
+    FineEarthSensor,
     Gyroscope,
     Magnetometer,
 )
@@ -501,18 +502,25 @@ def test_augmented_filter_maps_wheel_commands_through_model_axes(backend: str) -
 BDOT_GAIN = 3.0e4
 
 
-def _magnetorquer_satellite(axes: np.ndarray, max_dipole: float) -> Satellite:
+def _magnetorquer_satellite(
+    axes: np.ndarray, max_dipole: float, mounting: np.ndarray | None = None
+) -> Satellite:
     magnetometer = Magnetometer(
         np.zeros(3),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 0.0, 0.0]) if mounting is None else mounting,
         np.array([1.0, 0.0, 0.0, 0.0]),
         1.0,
         1e-18 * np.eye(3),
         np.zeros(3),
     )
+    # Hardware masks use plant indices. Skipping a sensor in the controller's
+    # view must not give the magnetometer its disabled neighbour's mask.
+    unit = np.array([1.0, 0.0, 0.0, 0.0])
+    earth = FineEarthSensor(np.zeros(3), unit, unit, np.eye(2), np.zeros(2), np.ones(2))
+    earth.enabled = False
     adcs = ADCSSubsystem(
         magnetorquers=[Magnetorquer((0.0, 0.0, 0.0), tuple(a), max_dipole) for a in axes],
-        sensors=[magnetometer],
+        sensors=[earth, magnetometer],
         controller=BDot(gain=BDOT_GAIN),
         N=1,
     )
@@ -530,19 +538,21 @@ def _mtq_axes(tilt_deg: float = 0.0) -> np.ndarray:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("model_max_dipole", [0.3, 0.005], ids=["unsaturated", "saturated"])
+@pytest.mark.parametrize("solver", ["coupled_rk4", "split_rk4"])
 def test_magnetorquer_commands_use_model_axes_and_limits(
-    backend: str, model_max_dipole: float
+    backend: str, model_max_dipole: float, solver: str
 ) -> None:
     """B-dot asks for ``m_k = -k (B_k - B_(k-1)) / dt`` in the body frame.
 
     The controller maps it to commands ``clip(pinv(M_model) m_k, +-max_model)``
     with the model's magnetorquer axes ``M_model`` (x tilted by 2 degrees)
-    and the model's dipole limit. ``B_k`` are the run's own magnetometer
-    readings. The truth limit is 0.3 A m^2; the 0.005 A m^2 model limit
-    clips the commands.
+    and the model's dipole limit. The model's magnetometer mounting takes
+    the plant readings to body coordinates. The truth limit is 0.3 A m^2.
+    The 0.005 A m^2 model limit clips the commands.
     """
     truth = _magnetorquer_satellite(_mtq_axes(0.0), 0.3)
-    model = _magnetorquer_satellite(_mtq_axes(2.0), model_max_dipole)
+    mounting = np.array([np.cos(0.1), 0.0, 0.0, np.sin(0.1)])
+    model = _magnetorquer_satellite(_mtq_axes(2.0), model_max_dipole, mounting)
     dt = 0.5
     state = State(
         AttitudeState([1.0, 0.0, 0.0, 0.0], [0.06, -0.05, 0.04]),
@@ -555,7 +565,7 @@ def test_magnetorquer_commands_use_model_axes_and_limits(
         Environment(magnetic_field=IGRF14()),
         DynamicsConfig(forces=[], torques=[]),
         state,
-        CoupledSolver(CoupledRK4Propagator(dt), tf=10.0, progress=False),
+        _solver(solver, tf=10.0, dt=dt),
         backend=backend,
         resultsformat=ResultsFormat(commanded_magnetic_dipole=True, magnetometer_reading=True),
         seed=7,
@@ -563,7 +573,7 @@ def test_magnetorquer_commands_use_model_axes_and_limits(
     ).satellites["sat_000"]
     dipole = np.asarray(run.commanded_magnetic_dipole)
     field = np.asarray(run.magnetometer_reading).reshape(len(dipole), -1)[:, :3]
-    wanted = -BDOT_GAIN * np.diff(field, axis=0) / dt
+    wanted = -BDOT_GAIN * np.diff(field @ _dcm(mounting), axis=0) / dt
     pinv_model = np.linalg.pinv(_mtq_axes(2.0).T)
     expected = np.clip(wanted @ pinv_model.T, -model_max_dipole, model_max_dipole)
     np.testing.assert_allclose(dipole[1:], expected, rtol=1e-9, atol=1e-12)

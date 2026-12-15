@@ -1093,7 +1093,7 @@ def simulate_uncoupled(
         satellite, est_satellite, runtime, sensor_config, environment
     )
     ctrl_satellite = satellite if model_satellite is None else model_satellite
-    ctrl_runtime, _ = prepare_model(
+    ctrl_runtime, ctrl_config = prepare_model(
         satellite, ctrl_satellite, runtime, sensor_config, environment
     )
     aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
@@ -1158,6 +1158,7 @@ def simulate_uncoupled(
         wheel_max_torque=wheel_torque_limits,
         total_inertia=ctrl_runtime.inertia,
         bus_inertia=bus_inertia,
+        sensor_orientation=None if ctrl_satellite is satellite else ctrl_config[1],
     )
     validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
     ctrl_work = init_controller_work(ctrl_rt)

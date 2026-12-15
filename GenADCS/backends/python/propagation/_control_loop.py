@@ -143,11 +143,13 @@ def prepare_control_loop(
     # What the controllers assume.
     ctrl_runtime = runtime
     ctrl_sensors = satellite.adcs.sensors
+    ctrl_orientation = None
     if model_satellite is not None and model_satellite is not satellite:
-        ctrl_runtime, _ = prepare_model(
+        ctrl_runtime, ctrl_config = prepare_model(
             satellite, model_satellite, runtime, sensor_config, environment
         )
         ctrl_sensors = model_satellite.adcs.sensors
+        ctrl_orientation = ctrl_config[1]
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in model_satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -184,6 +186,7 @@ def prepare_control_loop(
         wheel_max_torque=wheel_torque_limits,
         total_inertia=ctrl_runtime.inertia,
         bus_inertia=bus_inertia,
+        sensor_orientation=ctrl_orientation,
     )
     # The targets are checked against the real wheels' capacity.
     validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)

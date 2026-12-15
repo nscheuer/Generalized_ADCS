@@ -14,6 +14,7 @@ from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
+    run_estimators,
     validate_model_satellite,
     validate_simulation_config,
 )
@@ -134,7 +135,9 @@ def simulate_constellation(
             adcss.append(
                 _as_cpp_adcs(sat.adcs)
                 if model_sat is None or model_sat is sat
-                else _as_cpp_adcs(sat.adcs, {id(sat.adcs.estimator): model_sat.adcs})
+                else _as_cpp_adcs(
+                    sat.adcs, {id(est): model_sat.adcs for est in run_estimators(sat.adcs)}
+                )
             )
             seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
             obcs.append(getattr(sat, "obc", None))

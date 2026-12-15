@@ -7,7 +7,9 @@ use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context, goal_magnetic_source,
 };
 use super::dynamics_py::{numbers, py_array};
-use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
+use super::sensor_sampling::{
+    attach_orbit_estimator, build_sampler_and_runtime, run_estimators, sampler_to_pydict,
+};
 use super::{
     dop853_vec, integrate_dop853_native, integrate_dop853_observed, integrate_rk4_native,
     integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
@@ -394,17 +396,15 @@ pub(super) fn simulate_constellation_coupled(
         let y = numbers(py, ys[i])?;
         // One model per member: its controllers and its estimator assume it.
         let member_models: Option<&PyAny> = match (
-            estimators[i].filter(|e| !e.is_none()),
             model_runtime_list[i].filter(|m| !m.is_none()),
             model_adcs_list[i].filter(|m| !m.is_none()),
         ) {
-            (Some(e), Some(hardware), Some(model_adcs)) => Some(
-                pyo3::types::PyList::new(
-                    py,
-                    [pyo3::types::PyTuple::new(py, [e, hardware, model_adcs])],
-                )
-                .as_ref(),
-            ),
+            (Some(hardware), Some(model_adcs)) => {
+                let entries = run_estimators(estimators[i], adcs_list[i])?
+                    .into_iter()
+                    .map(|e| pyo3::types::PyTuple::new(py, [e, hardware, model_adcs]));
+                Some(pyo3::types::PyList::new(py, entries).as_ref())
+            }
             _ => None,
         };
         let (mut sampler, runtime) = build_sampler_and_runtime(

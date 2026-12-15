@@ -1,11 +1,10 @@
 """A controller that believes the wrong inertia (simulate's ``model_satellite``).
 
-The plant is ``satellite``. The controller and estimator use ``model``, a copy
-with a different inertia. The feedback-linearised controller then scales its
-gains by the inertia ratio: the slew still ends on target, but settles faster
-when it overestimates the inertia and slower when it underestimates it.
+The controller uses a copy of the plant with a different inertia. This
+example supplies the true attitude and rate to isolate the effect of the
+controller's inertia assumption on settling time.
 
-Run from the repository root with:
+Run the example from the repository root with
 ``venv/bin/python GenADCS/examples/hardware/example_model_satellite.py``
 """
 
@@ -92,9 +91,14 @@ def main(show: bool = True, backend: str = "Python"):
         q = np.asarray(fields.satellite_attitude)
         error_angle = 2.0 * np.arccos(np.clip(np.abs(q[:, 0]), 0.0, 1.0))
         outside = np.flatnonzero(error_angle > 0.02 * angle)
-        settle = fields.times_s[outside[-1] + 1]
+        first_settled = outside[-1] + 1 if outside.size else 0
+        settle = (
+            f"settles (2 %) at {fields.times_s[first_settled]:5.1f} s"
+            if first_settled < len(fields.times_s)
+            else "outside 2 % at the last sample"
+        )
         print(
-            f"model inertia {1.0 + error:.1f} J: settles (2 %) at {settle:5.1f} s, "
+            f"model inertia {1.0 + error:.1f} J, {settle}, "
             f"final error {error_angle[-1]:.1e} rad"
         )
         results[error] = result

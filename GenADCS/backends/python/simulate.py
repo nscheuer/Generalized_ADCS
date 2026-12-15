@@ -161,16 +161,11 @@ def simulate(
     )
     if model_satellite is satellite:
         model_satellite = None
-    # Keyword arguments only when a model is given: the default call is the
-    # one made before model satellites existed.
+    # Forward the resolved pairs. A generator has already been exhausted
+    # by validation, and a None entry must still override the default.
     has_model = model_satellite is not None or any(m is not None for _, m in entry_models)
     model_kwargs = (
         {"model_satellite": model_satellite, "estimator_models": entry_models}
-        if has_model
-        else {}
-    )
-    native_kwargs = (
-        {"model_satellite": model_satellite, "estimator_models": estimator_models}
         if has_model
         else {}
     )
@@ -180,7 +175,7 @@ def simulate(
         return cpp_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
-            **native_kwargs,
+            **model_kwargs,
         )
     if backend == "Rust":
         from GenADCS.backends.rust.simulate import simulate as rust_simulate
@@ -188,7 +183,7 @@ def simulate(
         return rust_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
-            **native_kwargs,
+            **model_kwargs,
         )
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:

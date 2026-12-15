@@ -1,5 +1,4 @@
 #include "uncoupled.hpp"
-#include <optional>
 #include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
@@ -455,6 +454,8 @@ hardware::obc::Mode extract_obc_mode(const py::handle &obj) {
 /// its ADCS; empty when no model satellite is given.
 std::optional<omni::propagation::ModelSatellite>
 model_from_python(const py::object &model_runtime, const py::object &model_adcs) {
+  if (model_runtime.is_none() != model_adcs.is_none())
+    throw py::value_error("model_runtime and model_adcs must be given together");
   if (model_runtime.is_none())
     return std::nullopt;
   omni::propagation::ModelSatellite model;
@@ -483,7 +484,7 @@ estimator_models_from_python(const py::object &entries) {
   if (entries.is_none())
     return models;
   for (py::handle item : entries) {
-    const py::tuple entry = py::reinterpret_borrow<py::tuple>(item);
+    const py::tuple entry(py::reinterpret_borrow<py::object>(item));
     if (entry.size() != 3)
       throw py::value_error(
           "estimator_models entries are (estimator, model runtime, model adcs)");
@@ -504,7 +505,11 @@ omni::propagation::ControlLoopContext build_control_context(
     const std::vector<hardware::Sensor> &sensors,
     std::shared_ptr<const omni::environment::DE421> &own_eph,
     const omni::propagation::ModelSatellite *model = nullptr) {
-  if (model && model->sensors.size() != sensors.size())
+  if (model && !std::equal(
+                   model->sensors.begin(), model->sensors.end(), sensors.begin(),
+                   sensors.end(), [](const auto &a, const auto &b) {
+                     return a.index() == b.index();
+                   }))
     throw py::value_error(
         "model satellite must list the same sensors as the satellite");
   if (model && (model->wheel_axes.rows() != runtime.wheel_axes.rows() ||
@@ -570,7 +575,9 @@ omni::propagation::ControlLoopContext build_control_context(
   }
 
   // Build ctrl_sensor_config matching SimulationSampler reading_layout_ offsets.
-  // The controller reads its sensors through the model's mounting.
+  // Masks index the whole plant sensor list. Keep a default (code -1)
+  // entry for sensors the controller does not read.
+  ctx.ctrl_sensor_config.resize(sensors.size());
   int total_off = 0;
   std::size_t sensor_i = 0;
   for (const auto &s : model ? model->sensors : sensors) {
@@ -596,7 +603,7 @@ omni::propagation::ControlLoopContext build_control_context(
           }
           if (width > 0) {
             if (code == 0 || code == 1) {
-              hardware::controllers::SensorEntry entry;
+              auto &entry = ctx.ctrl_sensor_config[sensor_i];
               entry.code = code;
               entry.enabled = ctx.sensor_enabled[sensor_i];
               entry.offset = total_off;
@@ -605,7 +612,6 @@ omni::propagation::ControlLoopContext build_control_context(
                 for (int k = 0; k < 4; ++k)
                   entry.orientation[k] = dev.orientation[k];
               }
-              ctx.ctrl_sensor_config.push_back(entry);
             }
             total_off += width;
           }
@@ -1130,7 +1136,7 @@ void bind_uncoupled(py::module_ &module) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         const std::size_t n_sats = initials.size();
-        if ((!model_runtimes.empty() && model_runtimes.size() != n_sats) ||
+        if ((model_runtimes.size() != 0 && model_runtimes.size() != n_sats) ||
             model_adcss.size() != model_runtimes.size())
           throw py::value_error("constellation argument lengths must match");
         if (runtimes.size() != n_sats || adcss.size() != n_sats ||
@@ -1154,16 +1160,23 @@ void bind_uncoupled(py::module_ &module) {
           m.estimator = estimator_object.is_none() ? nullptr :
               estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
           // One model per member: its controller and its estimator assume it.
-          std::optional<omni::propagation::ModelSatellite> model;
-          if (!model_runtimes.empty())
-            model = model_from_python(
-                py::reinterpret_borrow<py::object>(model_runtimes[i]),
-                py::reinterpret_borrow<py::object>(model_adcss[i]));
+          const auto model =
+              model_runtimes.size() == 0
+                  ? std::nullopt
+                  : model_from_python(
+                        py::reinterpret_borrow<py::object>(model_runtimes[i]),
+                        py::reinterpret_borrow<py::object>(model_adcss[i]));
           ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
               build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors,
                                     own_ephs[i], model ? &*model : nullptr));
-          if (model && m.estimator)
-            ctrl_ctxs[i]->estimator_models[m.estimator] = *model;
+          if (model) {
+            auto &models = ctrl_ctxs[i]->estimator_models;
+            if (m.estimator)
+              models.emplace(m.estimator, *model);
+            for (const auto *est : ctrl_ctxs[i]->mode_estimators())
+              if (est)
+                models.emplace(est, *model);
+          }
           m.ctrl_ctx = ctrl_ctxs[i].get();
           m.sensor_every =
               (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)

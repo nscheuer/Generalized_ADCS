@@ -53,6 +53,7 @@ from GenADCS import (
     Solver,
     State,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
@@ -106,10 +107,12 @@ def _expected_rate(model: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
     return _dcm(model[0]).T @ (reading - model[1])
 
 
-def _gyroscope(parameters: tuple[np.ndarray, np.ndarray]) -> Gyroscope:
+def _gyroscope(
+    parameters: tuple[np.ndarray, np.ndarray], variance: float = GYRO_VARIANCE
+) -> Gyroscope:
     orientation, bias = parameters
     return Gyroscope(
-        np.zeros(3), orientation, IDENTITY, 10.0, GYRO_VARIANCE * np.eye(3), bias.copy()
+        np.zeros(3), orientation, IDENTITY, 10.0, variance * np.eye(3), bias.copy()
     )
 
 
@@ -119,10 +122,12 @@ def _mekf() -> AttitudeMEKF:
     )
 
 
-def _satellite(parameters, estimator=None, machine=None) -> Satellite:
+def _satellite(parameters, estimator=None, machine=None, *, variance=GYRO_VARIANCE) -> Satellite:
     return Satellite(
         SatelliteGeometry(4.0, INERTIA, []),
-        ADCSSubsystem(sensors=[_gyroscope(parameters)], estimator=estimator, state_machine=machine),
+        ADCSSubsystem(
+            sensors=[_gyroscope(parameters, variance)], estimator=estimator, state_machine=machine
+        ),
     )
 
 
@@ -139,16 +144,19 @@ def _solver(name: str) -> object:
     return CoupledSolver(propagator(DT), tf=tf, progress=False)
 
 
-def _run(satellite: Satellite, backend: str, solver: str, **models) -> dict:
-    state = State(
+def _state() -> State:
+    return State(
         AttitudeState(IDENTITY, tuple(W0)),
         OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 5_383.0, 5_383.0), 2_461_000.5),
     )
+
+
+def _run(satellite: Satellite, backend: str, solver: str, **models) -> dict:
     result = simulate(
         satellite,
         Environment(planetary_body=Earth()),
         DynamicsConfig(forces=[], torques=[]),
-        state,
+        _state(),
         _solver(solver),
         backend=backend,
         seed=1,
@@ -203,6 +211,21 @@ def test_the_estimate_follows_the_model_satellite(backend: str, solver: str, mod
     )
 
 
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+def test_assumed_noise_changes_gain_but_not_plant_draws(backend: str, solver: str) -> None:
+    """At t=0 the prior rate variance and assumed R match, so the gain is 1/2."""
+    satellite = _satellite(TRUTH, estimator=_mekf())
+    truth = _run(satellite, backend, solver)
+    model = _satellite(MODEL_C, variance=1e-4)
+    fields = _run(satellite, backend, solver, model_satellite=model)
+    np.testing.assert_array_equal(fields["gyroscope_reading"], truth["gyroscope_reading"])
+    reading = np.asarray(fields["gyroscope_reading"])[0, :3]
+    corrected = _dcm(MODEL_C[0]).T @ (reading - MODEL_C[1])
+    np.testing.assert_allclose(fields["estimated_rate"][0], 0.5 * corrected, rtol=0, atol=1e-12)
+    posterior = np.asarray(fields["estimated_covariance"])[0].reshape(6, 6)
+    np.testing.assert_allclose(posterior[3:, 3:], 5e-5 * np.eye(3), rtol=0, atol=1e-12)
+
+
 def _switching_satellite() -> tuple[Satellite, list[AttitudeMEKF]]:
     estimators = [_mekf(), _mekf(), _mekf()]
     machine = ADCSStateMachine(
@@ -251,17 +274,19 @@ def test_each_table_entry_measures_through_its_own_model(backend: str, solver: s
 
 
 @pytest.mark.parametrize(("backend", "solver"), MODE_RUNS)
+@pytest.mark.parametrize("as_generator", [False, True], ids=["mapping", "generator"])
 def test_unnamed_entries_take_the_model_satellite_and_none_is_the_truth(
-    backend: str, solver: str
+    backend: str, solver: str, as_generator: bool
 ) -> None:
     """``model_satellite`` is the default; a pair overrides it, ``None`` means the plant."""
     satellite, estimators = _switching_satellite()
+    overrides = {estimators[1]: _satellite(MODEL_C), estimators[2]: None}
     fields = _run(
         satellite,
         backend,
         solver,
         model_satellite=_satellite(MODEL_A),
-        estimator_models={estimators[1]: _satellite(MODEL_C), estimators[2]: None},
+        estimator_models=(pair for pair in overrides.items()) if as_generator else overrides,
     )
     np.testing.assert_allclose(
         np.asarray(fields["estimated_rate"]),
@@ -269,6 +294,30 @@ def test_unnamed_entries_take_the_model_satellite_and_none_is_the_truth(
         rtol=0,
         atol=ATOL,
     )
+
+
+@pytest.mark.parametrize("backend", ("C", "Rust"))
+def test_constellation_model_applies_to_every_mode_estimator(backend: str) -> None:
+    """The native constellation loops support mode switches even without a subsystem filter."""
+    satellite, _ = _switching_satellite()
+    result = simulate_constellation(
+        satellite,
+        Environment(planetary_body=Earth()),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        _solver("rk4"),
+        backend=backend,
+        seed=1,
+        resultsformat=ResultsFormat(N=1, estimated_rate=True),
+        model_satellites=[_satellite(MODEL_C), None],
+    )
+    for name, model in (("sat_000", MODEL_C), ("sat_001", TRUTH)):
+        np.testing.assert_allclose(
+            result.satellites[name].fields["estimated_rate"],
+            np.tile(_expected_rate(model), (TICKS + 1, 1)),
+            rtol=0,
+            atol=ATOL,
+        )
 
 
 @pytest.mark.parametrize(("backend", "solver"), MODE_RUNS)

@@ -120,6 +120,12 @@ def test_native_entry_point_checks_the_model(backend: SimpleNamespace) -> None:
                 False, 1e-9, np.array([1e-12]), 0.1, 1e-6, False, 500, None,
                 model_runtime=model_runtime, model_adcs=_as_cpp_adcs(model.adcs),
             )
+        with pytest.raises(ValueError, match="given together"):
+            simulate_coupled(
+                y0, 2461000.5, 0.1, 0.2, 1, runtime, _as_cpp_adcs(truth.adcs), 0, set(),
+                False, 1e-9, np.array([1e-12]), 0.1, 1e-6, False, 500, None,
+                model_runtime=model_runtime,
+            )
     else:
         from GenADCS.backends.rust.propagation.coupled_propagators._coupled import (
             simulate_coupled,
