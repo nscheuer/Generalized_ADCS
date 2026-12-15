@@ -14,6 +14,7 @@ actuators
 sensors
 goals
 controllers/index
+filter_selection
 estimator
 orbit_estimator
 custom_estimator
