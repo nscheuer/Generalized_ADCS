@@ -71,34 +71,44 @@ def _type_name(obj: Any) -> str:
 
 
 def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
-    """Collect all Goal objects referenced by ADCS state machine, timeline, or OBC."""
+    """Visit goals that the ADCS and OBC runtimes register before integration."""
     goals: list[Any] = []
-    sm = getattr(adcs, "state_machine", None)
-    if sm is not None:
-        for mode in getattr(sm, "modes", ()) or ():
-            g = getattr(mode, "goal", None)
-            if g is not None:
-                goals.append(g)
-        for trig in getattr(sm, "triggers", ()) or ():
-            g = getattr(trig, "goal", None)
-            if g is not None:
-                goals.append(g)
-        for trans in getattr(sm, "transitions", ()) or ():
-            g = getattr(trans, "goal", None)
-            if g is not None:
-                goals.append(g)
-        for entry in getattr(sm, "adcs_timeline", ()) or ():
-            if isinstance(entry, (tuple, list)) and len(entry) >= 2:
-                goals.append(entry[1])
-    if obc is not None:
-        for st in getattr(obc, "states", ()) or ():
-            g = getattr(st, "adcs_goal", None)
-            if g is not None:
-                goals.append(g)
-        for tc in getattr(obc, "telecommands", ()) or ():
-            g = getattr(tc, "goal", None)
-            if g is not None:
-                goals.append(g)
+
+    def add(goal: Any) -> None:
+        if goal is not None:
+            goals.append(goal)
+
+    machine = getattr(adcs, "state_machine", None)
+    for mode in getattr(machine, "modes", ()) or ():
+        add(getattr(mode, "goal", None))
+    for _, item in getattr(machine, "timeline", ()) or ():
+        if not isinstance(item, str):
+            add(item)
+
+    mission = getattr(obc, "state_machine", None)
+    if mission is None:
+        return goals
+    # Both native adapters convert parent bindings even when every child
+    # supplies an override. A bare string selects a mode, never a goal.
+    pending = list(getattr(mission, "modes", ()) or ())
+    seen: set[int] = set()
+    while pending:
+        mode = pending.pop()
+        if id(mode) in seen:
+            continue
+        seen.add(id(mode))
+        pending.extend(getattr(mode, "submodes", ()) or ())
+        binding = (getattr(mode, "bindings", None) or {}).get("adcs")
+        if isinstance(binding, tuple) and len(binding) == 2:
+            add(binding[1])
+        elif not isinstance(binding, str):
+            add(binding)
+    for transition in getattr(mission, "transitions", ()) or ():
+        add(getattr(getattr(transition, "trigger", None), "goal", None))
+    for owner in (mission, obc):
+        for entry in getattr(owner, "timeline", ()) or ():
+            if len(entry) == 3:
+                add(entry[2])
     return goals
 
 
