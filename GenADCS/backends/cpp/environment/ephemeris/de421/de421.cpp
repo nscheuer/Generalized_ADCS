@@ -87,7 +87,7 @@ DE421::State DE421::segment_state(int target, double et) const {
     }
   }
   if (selected == nullptr) {
-    throw std::out_of_range("no DE421 segment covers target and epoch");
+    throw ModelCoverageError("no DE421 segment covers target and epoch");
   }
   const std::size_t trailer = selected->offset + selected->size - 4U;
   const double initial = data_[trailer], length = data_[trailer + 1U];
