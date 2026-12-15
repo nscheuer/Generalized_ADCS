@@ -2,6 +2,10 @@
 
 Coupled 6-DOF propagators integrate the full translational and rotational state simultaneously—including gravitational, aerodynamic, solar radiation pressure, and magnetic perturbations—using either fixed-step RK4 or adaptive 8th-order Dormand-Prince (DOP853).
 
+## Offline Rust sensor sampling
+
+The Rust extension's `sample_sensors()` helper samples a supplied trajectory. For augmented attitude filters it passes zero applied torque and zero wheel momentum to the prediction at every sample. It has no command-history input. Use `simulate()` when the estimator needs actuator torque or stored wheel momentum. Reusing the same positions, attitudes and sensor seed alone cannot reproduce that prediction on an actuated spacecraft.
+
 ## Mathematical Model
 
 The coupled state vector $\mathbf{y} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ evolves according to:
