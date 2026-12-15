@@ -16,6 +16,7 @@ void bdot_step(double gain, double dt_ctrl,
   const auto [ok_mag, b_body] =
       read_first_sensor_body(1, readings, sensor_config);
   if (!ok_mag) {
+    ctrl_work[3] = 0.0;
     dipole_commands.setZero();
     return;
   }
