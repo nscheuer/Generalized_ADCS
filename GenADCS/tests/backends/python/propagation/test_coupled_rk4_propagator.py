@@ -203,3 +203,89 @@ def test_rk4_step_refreshes_stage_parameters_on_reset() -> None:
     solver.reset_runtime()
     updated = solver.step(state, satellite, environment, dynamics)
     np.testing.assert_allclose(updated.attitude.rates, [0.0, 0.0, 1e-5], rtol=1e-14)
+
+
+def test_rk4_stage_tables_follow_dynamics_even_with_sensor_models() -> None:
+    from GenADCS.backends.python.environment import DE421, IGRF14, SMADAtmosphere
+    from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        _coupled_dynamics as dynamics,
+    )
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk,
+    )
+
+    air, eph, magnetic = SMADAtmosphere(), DE421(), IGRF14()
+    runtime = rk._prepare(
+        Satellite(SatelliteGeometry(10.0, np.eye(3))),
+        Environment(atmosphere=air, ephemeris=eph, magnetic_field=magnetic),
+        DynamicsConfig(),
+    )
+    tables = ("atmosphere_log_density", "sw_ap", "ephemeris_data", "magnetic_g")
+    compact = rk._stage_runtime(runtime)
+    assert runtime.magnetic_g.size and runtime.ephemeris_data.size
+    assert all(not hasattr(compact, name) for name in tables)
+
+    # A sunward position gives full illumination and nonzero density at 500 km.
+    jd = 2461000.5
+    tdb = utc_jd_to_tdb_jd(jd)
+    sun = 1000.0 * eph.position_eci("sun", tdb)
+    moon = 1000.0 * eph.position_eci("moon", tdb)
+    pos = 6_878_137.0 * sun / np.linalg.norm(sun)
+    vel = np.array([0.0, 7600.0, 0.0])
+    field = magnetic.field_inertial_tesla(pos, jd)
+    rho = air.density(pos, jd)
+
+    # Check the values against the individual models, independently of the
+    # shared selector. Torque alone can require a lookup.
+    y = np.concatenate(([1.0, 0.0, 0.0, 0.0], np.zeros(3), pos, vel))
+    for flag in (
+        "drag_force", "drag_torque", "srp_force", "srp_torque", "third_body",
+        "residual_dipole",
+    ):
+        stage = rk._stage_runtime(runtime._replace(**{flag: True}))
+        for name in tables:
+            assert getattr(stage, name) is getattr(runtime, name), flag
+        density, _, s, m, illumination, b = dynamics._environment_conditions(
+            pos, vel, jd, stage
+        )
+        if flag in ("drag_force", "drag_torque"):
+            np.testing.assert_allclose(density, rho, rtol=1e-12, atol=0.0)
+        elif flag == "residual_dipole":
+            np.testing.assert_allclose(b, field, rtol=1e-12, atol=0.0)
+        else:
+            np.testing.assert_allclose(s, sun, rtol=1e-12)
+            if flag == "third_body":
+                np.testing.assert_allclose(m, moon, rtol=1e-12)
+            else:
+                assert illumination == 1.0
+
+        # A stage selected incorrectly must fail before using placeholders.
+        with pytest.raises(ValueError, match="missing required environment tables"):
+            rk._rk4_step(y, jd, 0.1, compact._replace(**{flag: True}))
+
+
+def test_rk4_stage_sees_later_magnetorquer_commands() -> None:
+    from GenADCS.backends.python.environment import IGRF14
+    from GenADCS.backends.python.hardware import Magnetorquer
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk,
+    )
+
+    field = IGRF14()
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    satellite.adcs.magnetorquers = [
+        Magnetorquer((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0)
+    ]
+    runtime = rk._prepare(satellite, Environment(magnetic_field=field), DynamicsConfig())
+    stage = rk._stage_runtime(runtime)
+    jd = 2461000.5
+    y = np.zeros(13)
+    y[0], y[7], y[11] = 1.0, 6_878_137.0, 7600.0
+    np.testing.assert_array_equal(rk._derivative(y, jd, stage)[4:7], np.zeros(3))
+
+    # Identity attitude, unit inertia and zero rate give d(omega)/dt = m x B.
+    runtime.dipole_commands[0] = 0.3
+    expected = np.cross([0.3, 0.0, 0.0], field.field_inertial_tesla(y[7:10], jd))
+    assert np.linalg.norm(expected) > 0.0
+    np.testing.assert_allclose(rk._derivative(y, jd, stage)[4:7], expected, rtol=1e-12)

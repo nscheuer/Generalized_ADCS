@@ -11,11 +11,12 @@ Every expected value is a definition or a closed form, not a backend output:
 * A DOP853 run of tf seconds with a row every N steps of dt has
   tf / (N dt) + 1 rows, however many trial steps it took.
 * ``step()`` freezes the orbit but moves its epoch by dt / 86400 days.
-* Ctrl-C (SIGINT) raises KeyboardInterrupt long before a long run would end.
+* A pending SIGINT (what Ctrl-C leaves behind) raises KeyboardInterrupt long
+  before a long run would end.
 """
 
+import _thread
 import math
-import os
 import signal
 import threading
 import time
@@ -166,7 +167,10 @@ def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend
 
 
 def _interrupt_after(delay_s: float) -> threading.Timer:
-    timer = threading.Timer(delay_s, lambda: os.kill(os.getpid(), signal.SIGINT))
+    # interrupt_main() marks SIGINT as pending for the main thread, as Ctrl-C
+    # does, without sending the process a signal: os.kill(pid, SIGINT) ends the
+    # process on Windows and would take the test worker with it.
+    timer = threading.Timer(delay_s, _thread.interrupt_main)
     timer.daemon = True
     return timer
 
@@ -182,8 +186,13 @@ def test_ctrl_c_interrupts_a_long_run_promptly(backend, kind):
     # Warm up compiled kernels so the signal lands inside the long run.
     _run(backend, state, _solver(kind, 1.0, 5.0))
 
+    # The handler only raises inside the long run, so a late interrupt cannot
+    # reach pytest itself.
+    armed = [True]
+
     def raise_interrupt(signum, frame):
-        raise KeyboardInterrupt
+        if armed[0]:
+            raise KeyboardInterrupt
 
     previous = signal.signal(signal.SIGINT, raise_interrupt)
     try:
@@ -193,7 +202,10 @@ def test_ctrl_c_interrupts_a_long_run_promptly(backend, kind):
         # A million seconds at dt = 0.05 is 2e7 steps: tens of seconds on any backend.
         with pytest.raises(KeyboardInterrupt):
             _run(backend, state, _solver(kind, 0.05, 1.0e6), N=10**7)
+        armed[0] = False
         assert time.monotonic() - started < 8.0
     finally:
-        signal.signal(signal.SIGINT, previous)
+        armed[0] = False
         timer.cancel()
+        timer.join()
+        signal.signal(signal.SIGINT, previous)

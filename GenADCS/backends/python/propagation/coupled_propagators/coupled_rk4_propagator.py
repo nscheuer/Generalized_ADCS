@@ -57,6 +57,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
     check_integration_state,
+    environment_requirements,
     refresh_body_disturbances,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
@@ -88,12 +89,50 @@ _StageRuntime = namedtuple(
 _stage_values = attrgetter(*_StageRuntime._fields)
 
 
+# Only _environment_conditions reads these fields at a derivative stage.
+# Keep one more Numba signature for runs that never need those lookups.
+_ENVIRONMENT_TABLES = {
+    "sw_start_jd",
+    "sw_f107",
+    "sw_f107a",
+    "sw_ap",
+    "sw_pinned",
+    "sw_fallback",
+    "atmosphere_kind",
+    "atmosphere_altitude_km",
+    "atmosphere_log_density",
+    "ephemeris_segments",
+    "ephemeris_times",
+    "ephemeris_data",
+    "magnetic_kind",
+    "magnetic_times",
+    "magnetic_g",
+    "magnetic_h",
+    "magnetic_static_g",
+    "magnetic_static_h",
+    "magnetic_include_static",
+}
+_LocalStageRuntime = namedtuple(
+    "_LocalStageRuntime",
+    [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
+)
+_local_stage_values = attrgetter(*_LocalStageRuntime._fields)
+
+
 def _stage_runtime(runtime: _Runtime):
-    return _StageRuntime._make(_stage_values(runtime))
+    """Select once per integration. Sensors and control keep the full runtime."""
+    if any(environment_requirements(runtime)):
+        return _StageRuntime._make(_stage_values(runtime))
+    return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
+    # Guard a mismatched stage once per step, before any derivative can use it.
+    if not hasattr(p, "atmosphere_kind"):
+        for needed in environment_requirements(p):
+            if needed:
+                raise ValueError("RK4 stage is missing required environment tables")
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
     k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)

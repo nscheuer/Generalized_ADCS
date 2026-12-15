@@ -19,7 +19,7 @@ KM_TO_M = 1000.0
 #: Standard Earth gravitational parameter :math:`\mu` in m^3/s^2, the
 #: IERS Conventions (2010) section 1.2 TT-compatible value the Earth body
 #: and the gravity module carry.
-EARTH_MU = 3.986004415e14
+EARTH_MU = EARTH_MU_M3_S2
 
 # Tolerance on the eccentricity (dimensionless) and on |n|/|h| below which an
 # orbit is treated as circular or equatorial (same values as GenADCS 0.2.2).
