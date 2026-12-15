@@ -194,6 +194,8 @@ solver = Solver(orbital=OrbitalSolver(propagator),
 ```{toctree}
 :maxdepth: 1
 
+Sgp4 Kernel <../python_reference/propagation/orbital_propagators/_sgp4_kernel>
+Tle <../python_reference/propagation/orbital_propagators/_tle>
 Keplerian Orbital Propagator <../python_reference/propagation/orbital_propagators/keplerian_orbital_propagator>
 Sgp4 Orbital Propagator <../python_reference/propagation/orbital_propagators/sgp4_orbital_propagator>
 ```

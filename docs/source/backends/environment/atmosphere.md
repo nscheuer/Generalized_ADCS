@@ -62,3 +62,20 @@ Drag needs an atmosphere. Without one, or with a user subclass of `AtmosphericMo
 .. autoclass:: GenADCS.backends.python.environment.atmosphere.SMAD.smad.SMADAtmosphere
    :members: interpolate, log_density
 ```
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Nrlmsise00 Core <../python_reference/environment/atmosphere/NRMLSISE00/_nrlmsise00_core>
+Nrlmsise00 Data <../python_reference/environment/atmosphere/NRMLSISE00/_nrlmsise00_data>
+Nrlmsise00 <../python_reference/environment/atmosphere/NRMLSISE00/nrlmsise00>
+Smad <../python_reference/environment/atmosphere/SMAD/smad>
+Atmospheric Model <../python_reference/environment/atmosphere/atmospheric_model>
+Space Weather <../python_reference/environment/atmosphere/space_weather/space_weather>
+```
+
+<!-- Python module pages: generated end -->

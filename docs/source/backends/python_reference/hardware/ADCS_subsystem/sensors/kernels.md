@@ -1,4 +1,4 @@
-# Kernels
+# Sensors Kernels
 
 `GenADCS.backends.python.hardware.ADCS_subsystem.sensors.kernels`
 

@@ -35,3 +35,15 @@ environment = Environment(star_catalogue=StarCatalogue.bright_star(max_vmag=5.0)
 .. autoclass:: GenADCS.backends.python.environment.star_catalogue.star_catalogue.StarCatalogue
    :members: default, bright_star, from_ra_dec, visible_stars, count_visible_stars, stars_in_cone, stars_in_region
 ```
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Star Catalogue Kernels <../python_reference/environment/star_catalogue/kernels>
+```
+
+<!-- Python module pages: generated end -->

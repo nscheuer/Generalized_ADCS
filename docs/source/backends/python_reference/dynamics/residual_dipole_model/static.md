@@ -1,4 +1,4 @@
-# Static
+# Residual Dipole Model Static
 
 `GenADCS.backends.python.dynamics.residual_dipole_model.static`
 

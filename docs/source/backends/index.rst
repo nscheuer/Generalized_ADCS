@@ -185,3 +185,5 @@ The whole configuration API
 
    python_reference/simulate
    python_reference/simulate_constellation
+
+.. End auto-discovered API pages

@@ -21,4 +21,17 @@ The API below is generated from the module and function docstrings, including an
 
 :::
 
+:::{tab-item} Rust
+:sync: rust
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.rust.propagation.orbital_propagators.sgp4_orbital_propagator
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+   :no-index:
+```
+
+:::
+
 ::::

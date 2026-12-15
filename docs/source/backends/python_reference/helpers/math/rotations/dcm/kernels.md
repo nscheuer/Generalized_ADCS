@@ -1,4 +1,4 @@
-# Kernels
+# DCM Kernels
 
 `GenADCS.backends.python.helpers.math.rotations.dcm.kernels`
 

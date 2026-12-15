@@ -1,4 +1,4 @@
-# Base
+# Orbit Estimator Base
 
 `GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base`
 

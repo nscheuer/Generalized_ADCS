@@ -197,10 +197,10 @@ tests).
 ```{toctree}
 :maxdepth: 1
 
-Base <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/base>
+Orbit Estimator Base <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/base>
 Orbit EKF <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/orbit_ekf>
 Orbit GNSS <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/orbit_gnss>
-Runtime <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/runtime>
+Orbit Estimator Runtime <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/runtime>
 ```
 
 <!-- Python module pages: generated end -->

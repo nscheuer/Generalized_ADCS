@@ -827,12 +827,13 @@ Attitude Sequential UKF <../python_reference/hardware/ADCS_subsystem/estimator/a
 Augmented Attitude Mekf <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf>
 Augmented Attitude SRUKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf>
 Augmented Attitude UKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf>
-Base <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/base>
+Attitude Estimator Base <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/base>
 Censored Measurement <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/censored_measurement>
 Direction Updates <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/direction_updates>
 Handoff <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/handoff>
+Innovation <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/innovation>
 Process Model <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/process_model>
-Runtime <../python_reference/hardware/ADCS_subsystem/estimator/runtime>
+Estimator Runtime <../python_reference/hardware/ADCS_subsystem/estimator/runtime>
 ```
 
 <!-- Python module pages: generated end -->

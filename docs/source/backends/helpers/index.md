@@ -9,3 +9,15 @@ input_output
 random
 math/index
 ```
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Kepler <../python_reference/helpers/math/kepler>
+```
+
+<!-- Python module pages: generated end -->
