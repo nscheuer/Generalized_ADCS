@@ -503,7 +503,8 @@ def warn_if_mekf_step_unreliable(satellite: Any, solver: Any) -> None:
         f"can then move the attitude estimate by up to about {correction:.3g} rad, above "
         f"{MEKF_CORRECTION_LIMIT:g} rad, and the MEKF's first-order covariance reset can "
         "make the covariance grow without bound. Use propagation='dynamics' (AttitudeMEKF), "
-        "a dynamics block (AugmentedAttitudeMEKF), a shorter estimator step or a UKF.",
+        "a dynamics block (AugmentedAttitudeMEKF) or a shorter estimator step. A UKF keeps "
+        "the covariance bounded, but its rate still lags at constant rate.",
         UserWarning,
         stacklevel=3,
     )

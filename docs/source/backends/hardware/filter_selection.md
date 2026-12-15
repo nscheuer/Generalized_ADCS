@@ -119,5 +119,12 @@ $10^{-4}$ T and thrusts times their distance from the body origin, divided
 by the smallest principal inertia. For this spin-up
 $\alpha = 0.2\ \text{rad/s}^2$, so the warning fires at 5 s and 10 s but
 not at 2 s or 0.5 s. It does not account for disturbance torques or for
-model errors in the dynamics mode. When it fires, use the dynamics
-propagation, a shorter estimator step or a UKF.
+model errors in the dynamics mode.
+
+When it fires, use the dynamics propagation or a shorter estimator step. A
+UKF with `propagation="constant_rate"` keeps the covariance bounded (trace
+0.0022 at 10 s), but it does not fix the prediction. Its rate error in this
+run still reached 0.50 rad/s, as the MEKF's did, against 0.0011 rad/s with
+the dynamics propagation. Even at 0.5 s the constant-rate MEKF was wrong by
+up to 0.27 rad/s during the spin-up, so the absence of a warning does not
+show that the estimate is accurate.
