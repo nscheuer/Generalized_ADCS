@@ -294,6 +294,26 @@ def test_goals_keep_boresight_and_roll_constraint(api, tmp_path) -> None:
         assert rebuilt.constrain_roll
 
 
+@pytest.mark.parametrize("name", ["CoordinateGoal", "CoordinateFMCGoal"])
+def test_coordinate_goals_keep_the_roll_constraint(api, name, tmp_path) -> None:
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    hw = api.hardware
+    for constrain_roll in (False, True):
+        goal = getattr(goals, name)(10.0, 20.0, 0.3, constrain_roll=constrain_roll)
+        machine = hw.ADCSStateMachine(initial="point", modes=[hw.ADCSMode("point", goal=goal)])
+        sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(state_machine=machine))
+        rebuilt = stored(sat, tmp_path).adcs.state_machine.modes[0].goal
+        assert type(rebuilt) is type(goal)
+        assert rebuilt.constrain_roll is constrain_roll
+        # A file written before the option existed was run with roll fixed.
+        entry = satellite_codec.encode_value(goal, satellite_codec._Context(api.backend))
+        assert entry["config"].pop("constrain_roll") is constrain_roll
+        for target in ("python", "cpp", "rust"):
+            backend = load_backend(target).backend
+            ctx = satellite_codec._Context(backend, keep_backends=backend == api.backend)
+            assert satellite_codec.decode_value(entry, ctx).constrain_roll is True
+
+
 @pytest.mark.parametrize("value", [
     np.float32(-np.inf), np.array([np.nan, -np.inf, np.inf, -0.0]), np.array(np.inf),
 ])
