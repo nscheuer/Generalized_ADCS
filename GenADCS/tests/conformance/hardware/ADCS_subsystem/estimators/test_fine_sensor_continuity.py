@@ -187,6 +187,56 @@ def _reading(direction: np.ndarray, bias: Any = (0.0, 0.0)) -> np.ndarray:
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)
+@pytest.mark.parametrize("fraction", (0.5, 1.1))
+def test_half_turn_gain_inside_and_outside_the_band(
+    adcs_api: Any, filter_name: str, fraction: float
+) -> None:
+    """For a target directly behind the sensor, the two angles decouple.
+
+    The second angular deviation is minus the x rotation, with variance
+    0.01. Only this channel couples to x rate. A first-angle displacement
+    of 0.3 rad puts that reading outside its ambiguity band. At half the
+    second channel's band the common scale is 11/16, outside it is one.
+    """
+    noise = 1e-6
+    step = _step(adcs_api, filter_name, _unit(0.0, 0.0), noise, (0.0, 0.0))
+    prior = np.diag([0.01] * 3 + [1e-4] * 3)
+    cross = 2e-4
+    prior[0, 3] = prior[3, 0] = cross
+    offset = fraction * 0.01 / (4 * np.pi)
+    reading = np.array([0.3, offset])
+    _, w, p = step(np.array([0.0, 1.0, 0.0, 0.0]), np.zeros(3), prior, 0.0, reading)
+    a = 11.0 / 16.0 if fraction == 0.5 else 1.0
+    variance = 0.01 * a**2 + noise + (1 - a**2) * np.pi**2
+    rate_gain = -cross * a / variance
+    np.testing.assert_allclose(w[0], rate_gain * a * (offset - np.pi), rtol=1e-9, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(p)[3, 3], 1e-4 - rate_gain**2 * variance, atol=1e-15, rtol=1e-11)
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+@pytest.mark.parametrize("offset", (-1e-12, 0.0, 1e-12))
+def test_half_turn_innovation_leaves_the_prior_intact(
+    adcs_api: Any, filter_name: str, offset: float
+) -> None:
+    """A valid reading with no preferred turn must not create confidence.
+
+    A half turn about x leaves the target's x projection unchanged and
+    puts its second angle opposite the observed zero. The first angle
+    still has a nonzero residual. Test the pair, including both limits.
+    """
+    ref = _unit(0.97, 0.0)
+    step = _step(adcs_api, filter_name, ref, 1e-12, (0.0, 0.0))
+    prior = np.diag([1.44] * 3 + [1e-4] * 3)
+    initial = np.array([0.0, 1.0, 0.0, 0.0])
+    reading = _reading(ref) + np.array([0.0, offset])
+    q, w, p = step(initial.copy(), np.zeros(3), prior.copy(), 0.0, reading)
+    # Compare either quaternion sign, independently of backend convention.
+    assert min(np.linalg.norm(q - initial), np.linalg.norm(q + initial)) < 1e-12
+    np.testing.assert_allclose(w, 0.0, atol=1e-12)
+    np.testing.assert_allclose(p, prior, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
 @pytest.mark.parametrize("variance", (1.0, 0.16))
 def test_target_on_the_boresight_leaves_a_correct_attitude_alone(
     adcs_api: Any, filter_name: str, variance: float

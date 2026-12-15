@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
+use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, taper_bearing, second_order_noise};
 use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::innovation::{innovation_solve, sqrt_factor_singular};
@@ -1054,15 +1054,22 @@ fn step_impl(
                 } else {
                     [[0.0; 2]; 2]
                 };
+                let mut distance = 1.0_f64;
                 for a in 0..meas_width {
                     let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
+                    let (innovation, variance, gap) = fine_deviations(&mut angles, &w_m, observed[a]);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = angles[k];
                     }
-                    residual[a] = wrap_angle(observed[a] - mean);
+                    residual[a] = innovation;
+                    distance = distance.min(gap);
                     extra[a][a] += variance;
                 }
+                let variance = taper_bearing(
+                    dz_pts.as_flattened_mut(), 3, &mut residual, distance,
+                );
+                extra[0][0] += variance;
+                extra[1][1] += variance;
                 if extra[0][0] > 0.0 || extra[1][1] > 0.0 {
                     extra_noise = Some(extra);
                 }

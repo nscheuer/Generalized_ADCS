@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
+use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, taper_bearing};
 use super::augmented_attitude_mekf::{
     conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
@@ -830,17 +830,22 @@ pub(crate) fn compute_measurement_sigma_points(
             let mut res = vec![0.0; meas_width];
             let mut extra = [0.0; 2];
             let mut angles = vec![0.0; count];
+            let mut distance = 1.0_f64;
             for a in 0..meas_width {
                 for k in 0..count {
                     angles[k] = z_pts[k * meas_width + a];
                 }
-                let (mean, variance) = fine_deviations(&mut angles, &pts.w_m);
+                let (innovation, variance, gap) = fine_deviations(&mut angles, &pts.w_m, observed[a]);
                 for k in 0..count {
                     dz[k * meas_width + a] = angles[k];
                 }
-                res[a] = wrap_angle(observed[a] - mean);
+                res[a] = innovation;
+                distance = distance.min(gap);
                 extra[a] = variance;
             }
+            let variance = taper_bearing(&mut dz, meas_width, &mut res, distance);
+            extra[0] += variance;
+            extra[1] += variance;
             Some((dz, res, extra))
         } else {
             let mut z_mean = vec![0.0; meas_width];

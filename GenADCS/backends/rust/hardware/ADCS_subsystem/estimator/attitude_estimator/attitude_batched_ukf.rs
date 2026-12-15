@@ -15,7 +15,7 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
-    cholesky6, fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
+    cholesky6, fine_deviations, taper_bearing, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
     normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
     sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
     wrap_angle, SIGMA_COUNT,
@@ -469,15 +469,22 @@ fn fine_sensor_updates(
         let mut residual = [0.0; 3];
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let mut r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
+        let mut distance = 1.0_f64;
         for a in 0..2 {
             let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-            let (mean, variance) = fine_deviations(&mut angles, &w_m);
+            let (innovation, variance, gap) = fine_deviations(&mut angles, &w_m, observed[a]);
             for k in 0..SIGMA_COUNT {
                 dz_pts[k][a] = angles[k];
             }
-            residual[a] = wrap_angle(observed[a] - mean);
+            residual[a] = innovation;
+            distance = distance.min(gap);
             r[a][a] += variance;
         }
+        let variance = taper_bearing(
+            dz_pts.as_flattened_mut(), 3, &mut residual, distance,
+        );
+        r[0][0] += variance;
+        r[1][1] += variance;
 
         // A known attitude gives a constant bearing even when the rate varies.
         if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {

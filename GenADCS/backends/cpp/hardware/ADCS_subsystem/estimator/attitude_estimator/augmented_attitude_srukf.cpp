@@ -518,7 +518,7 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
         for (int c = 0; c < meas_width; ++c) {
           residual[c] = detail::wrap_angle(observed[c] - z_mean[c]);
         }
-        const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
+        const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, residual);
         if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
           add_fine_noise(s_r, extra);
         }

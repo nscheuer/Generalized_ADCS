@@ -384,7 +384,7 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
         for (int c = 0; c < meas_width; ++c) {
           residual[c] = detail::wrap_angle(observed[c] - z_mean[c]);
         }
-        r += smooth_fine_deviations(dz_pts, w_m);
+        r += smooth_fine_deviations(dz_pts, w_m, residual);
       } else {
         const Eigen::VectorXd z_mean = (w_m.transpose() * z_pts).transpose();
         dz_pts = z_pts.rowwise() - z_mean.transpose();

@@ -641,8 +641,8 @@ $$b=\min\left(1,C,\min_{1\le i\le n}
 The bound shrinks continuously as forward support disappears or as both
 members of a plus/minus pair approach a right angle from the centre.
 This is a numerical safeguard for the predicted angle. It is heuristic
-and can affect a broad, asymmetric prior. The innovation remains the
-wrapped difference between the actual reading and the prediction.
+and can affect a broad, asymmetric prior. Start with the wrapped
+difference between the actual reading and the prediction.
 
 A circular prediction alone still leaves a sign ambiguity in the gain.
 A sigma point directly opposite the predicted angle $\hat a$ can have a
@@ -671,7 +671,29 @@ that angle's innovation variance. At the antipode the signed contribution
 vanishes and the full variance remains. At the other end the interpolation
 matches the ordinary deviation and its first derivative.
 
-This is a local approximation that treats the two sign choices independently.
+The observation itself can also land opposite the predicted angle. An
+arbitrary sign for a half-turn innovation can send two nearly identical
+measurements in opposite directions. For the two wrapped innovations
+$r_j$ and the widths $B_j$ above, use one weight for the bearing,
+
+$$x=\min\left(1,\min_j\frac{\pi-|r_j|}{\max(B_j,\sqrt{\epsilon})}\right),
+\qquad a=x(3-x^2)/2,$$
+
+where $\epsilon$ is double-precision machine epsilon. The small floor
+keeps the rule defined even when all sigma angles coincide. Multiply
+both innovations and both columns of the measurement deviations by $a$.
+Add $(1-a^2)\pi^2 I$ to the measurement noise covariance. The effective
+innovation, covariance, gain and NIS refer to this weighted observation.
+The post-fit residual still uses the physical sensor angles.
+
+At an exact tie the entire bearing has zero gain. This avoids reducing
+the covariance on the strength of an arbitrarily signed correction.
+Outside both bands the ordinary update is unchanged. This heuristic can
+discard a useful angle along with its ambiguous partner. A filter exactly
+opposite the sole sensor may need another observation or an independent
+initial attitude to acquire. The rule does not model the full likelihood.
+
+The sigma-point interpolation treats the two sign choices independently.
 The optional underweighting adds its own covariance term. Check acquisition
 separately from tracking. An angle at a projection pole, with both arguments
 of its $\operatorname{atan2}$ zero, is undefined. A broad prior can put a

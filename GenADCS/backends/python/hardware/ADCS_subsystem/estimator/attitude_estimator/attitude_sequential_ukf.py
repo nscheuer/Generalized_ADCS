@@ -428,12 +428,16 @@ def _fine_deviations(
     """
     mean = _circular_mean(z_pts, w_m)
     dz = _wrap_angles(z_pts - mean)
+    residual = _wrap_angles(observed - mean)
+    distance = 1.0
     extra = np.zeros((2, 2))
     for a in range(2):
         spread = 0.0
         for k in range(1, len(w_m)):
             spread += w_m[k] * dz[k, a] ** 2
         width = min(0.5 * np.pi, spread / (4.0 * np.pi))
+        band = max(width, np.sqrt(np.finfo(np.float64).eps))
+        distance = min(distance, max(0.0, np.pi - abs(residual[a])) / band)
         for k in range(1, len(w_m)):
             angle = dz[k, a]
             gap = np.pi - abs(angle)
@@ -442,7 +446,16 @@ def _fine_deviations(
                 sign_mean = 0.5 * x * (3.0 - x * x)
                 dz[k, a] = np.copysign(np.pi * sign_mean - gap, angle)
                 extra[a, a] += w_m[k] * np.pi**2 * (1.0 - sign_mean**2)
-    return dz, _wrap_angles(observed - mean), extra
+    # A reading at the opposite bearing has two equally short innovations.
+    # Taper the whole pair so the gain and covariance reduction vanish too.
+    if distance < 1.0:
+        scale = 0.5 * distance * (3.0 - distance * distance)
+        dz *= scale
+        residual *= scale
+        variance = (1.0 - scale * scale) * np.pi**2
+        extra[0, 0] += variance
+        extra[1, 1] += variance
+    return dz, residual, extra
 
 
 @njit(cache=True, nogil=True)

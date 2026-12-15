@@ -625,7 +625,7 @@ void process_direction_sensor(
     s_r(0, 0) = std::sqrt(terms.noise);
   }
   if constexpr (M == 2) {
-    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
+    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, residual);
     if (fine_sensor_underweighting) {
       Eigen::Matrix2d curvature;
       if (!second_order_noise(sensor, mount_rot, q, dx_pts, w_m,

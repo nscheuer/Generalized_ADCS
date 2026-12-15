@@ -127,11 +127,13 @@ inline double circular_mean(int count, Angle angle, Weight weight,
 // side of the angle cut. Smooth its signed deviation there, retaining the
 // variance of the two possible branches as independent measurement noise.
 // Only the centre can have a negative weight, so leave it untouched.
-template <typename Deviations, typename Weights>
+template <typename Deviations, typename Weights, typename Residual>
 inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
-                                              const Weights &w_m) {
+                                              const Weights &w_m,
+                                              Residual &residual) {
   constexpr double pi = 3.14159265358979323846;
   Eigen::Matrix2d extra = Eigen::Matrix2d::Zero();
+  double confidence = 1.0;
   for (int j = 0; j < 2; ++j) {
     double spread = 0.0;
     for (Eigen::Index k = 1; k < dz.rows(); ++k) {
@@ -139,6 +141,9 @@ inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
       spread += w_m[k] * (angle * angle);
     }
     const double width = std::min(0.5 * pi, spread / (4.0 * pi));
+    const double gap_to_cut = std::max(0.0, pi - std::abs(residual[j]));
+    const double band = std::max(width, std::sqrt(std::numeric_limits<double>::epsilon()));
+    confidence = std::min(confidence, gap_to_cut / band);
     for (Eigen::Index k = 1; k < dz.rows(); ++k) {
       const double angle = dz(k, j);
       const double gap = pi - std::abs(angle);
@@ -149,6 +154,14 @@ inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
         extra(j, j) += w_m[k] * (pi * pi) * (1.0 - sign_mean * sign_mean);
       }
     }
+  }
+  // Attenuate both channels together at an ambiguous observed half turn.
+  // Scaling only the residual would still shrink the covariance at a tie.
+  if (confidence < 1.0) {
+    const double a = 0.5 * confidence * (3.0 - confidence * confidence);
+    dz *= a;
+    residual *= a;
+    extra.diagonal().array() += (1.0 - a * a) * (pi * pi);
   }
   return extra;
 }

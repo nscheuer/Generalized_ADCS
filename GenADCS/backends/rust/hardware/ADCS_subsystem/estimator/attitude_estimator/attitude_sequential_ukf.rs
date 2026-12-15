@@ -687,9 +687,11 @@ pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
 }
 
 /// Replace the angle column by its local deviations and return the
-/// circular prediction and the unresolved variance of the two possible
-/// lifts near the antipode. See the estimator guide for the mixture.
-pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64]) -> (f64, f64) {
+/// innovation, unresolved branch variance and normalized distance of the
+/// reading from the opposite bearing. See the estimator guide.
+pub(crate) fn fine_deviations(
+    angles: &mut [f64], weights: &[f64], observed: f64,
+) -> (f64, f64, f64) {
     let mean = circular_mean(angles, weights);
     let mut spread = 0.0;
     for (k, angle) in angles.iter_mut().enumerate() {
@@ -709,7 +711,28 @@ pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64]) -> (f64, f64)
             extra += weights[k] * (PI * PI) * (1.0 - sign_mean * sign_mean);
         }
     }
-    (mean, extra)
+    let residual = wrap_angle(observed - mean);
+    let band = width.max(f64::EPSILON.sqrt());
+    let distance = (PI - residual.abs()).max(0.0) / band;
+    (residual, extra, distance)
+}
+
+/// One weight for the complete bearing. Attenuating only the residual
+/// would still shrink the covariance at a tie. Return added variance.
+pub(crate) fn taper_bearing(
+    dz: &mut [f64], stride: usize, residual: &mut [f64], distance: f64,
+) -> f64 {
+    if distance >= 1.0 {
+        return 0.0;
+    }
+    let a = 0.5 * distance * (3.0 - distance * distance);
+    for row in dz.chunks_exact_mut(stride) {
+        row[0] *= a;
+        row[1] *= a;
+    }
+    residual[0] *= a;
+    residual[1] *= a;
+    (1.0 - a * a) * (PI * PI)
 }
 
 pub(crate) fn record_measurement_diagnostics(
@@ -944,15 +967,22 @@ fn step_impl(
             let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut residual = [0.0; 3];
             if kind == 4 || kind == 5 {
+                let mut distance = 1.0_f64;
                 for a in 0..meas_width {
                     let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
+                    let (innovation, variance, gap) = fine_deviations(&mut angles, &w_m, observed[a]);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = angles[k];
                     }
-                    residual[a] = wrap_angle(observed[a] - mean);
+                    residual[a] = innovation;
+                    distance = distance.min(gap);
                     r[a][a] += variance;
                 }
+                let variance = taper_bearing(
+                    dz_pts.as_flattened_mut(), 3, &mut residual, distance,
+                );
+                r[0][0] += variance;
+                r[1][1] += variance;
                 if fine_sensor_underweighting {
                     let Some(extra) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
                         continue;
