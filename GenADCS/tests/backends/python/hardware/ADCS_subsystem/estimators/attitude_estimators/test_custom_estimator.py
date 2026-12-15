@@ -1,6 +1,5 @@
 """Custom estimates through the public simulator, including closed-loop feedback."""
 
-from importlib.util import find_spec
 from threading import Lock
 
 import numpy as np
@@ -39,12 +38,6 @@ from GenADCS.backends.python.hardware import (
     QuaternionPD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
-
-# The earlier RunConfig API predates the satellite JSON codec.
-HAS_SATELLITE_JSON = (
-    hasattr(GenADCS, "RunConfig")
-    and find_spec("GenADCS.backends.shared.runconfig.satellite_codec") is not None
-)
 
 DT = 0.25
 Q = np.array([1.0, 0.0, 0.0, 0.0])
@@ -219,19 +212,15 @@ def test_saved_estimator_requires_reattachment(build, tmp_path):
     path = tmp_path / "estimator.h5"
     result = _run(estimator, save_to=path)
     entry = result.satellite_config["estimator"]
-    if HAS_SATELLITE_JSON:
-        assert entry["requires_reattachment"] is True
-        assert "kernel" not in entry["config"]
-        run = GenADCS.RunConfig.from_result(path)
-        restored = run.satellites[0].adcs.estimator
-    else:
-        assert entry["type"] == "CustomEstimator"
-        assert "kernel" not in entry
-        saved = SimulationResult.load(path).satellites["sat_000"]
-        restored = saved.to_satellite().adcs.estimator
-        # Configurations saved before this option always used strict checks.
-        del saved.satellite_config["estimator"]["validate_covariance"]
-        assert saved.to_satellite().adcs.estimator.validate_covariance is True
+    assert entry["requires_reattachment"] is True
+    assert "kernel" not in entry["config"]
+    saved = SimulationResult.load(path)
+    # The kernel is Python code, which the file does not hold: the result says so.
+    assert not saved.rerunnable
+    with pytest.raises(TypeError, match="CustomEstimator law is Python code"):
+        saved.rerun()
+    inputs = saved.to_inputs()
+    restored = inputs["satellite"].adcs.estimator
     assert isinstance(restored, CustomEstimator)
     for field in ("quaternion", "rate", "covariance", "params"):
         np.testing.assert_array_equal(
@@ -240,15 +229,13 @@ def test_saved_estimator_requires_reattachment(build, tmp_path):
     assert restored.state_size == 1
     assert restored.validate_covariance is False
     assert restored.record == estimator.record
-    if HAS_SATELLITE_JSON:
-        with pytest.raises(ValueError, match="Reattach"):
-            run.simulate()
-        run.satellites[0].adcs.estimator = estimator
-        replay = run.simulate().satellites["sat_000"]
-    else:
-        with pytest.raises(ValueError, match="Reattach"):
-            _run(restored)
-        replay = _run(estimator)
+    with pytest.raises(ValueError, match="Reattach"):
+        simulate(**inputs)
+    inputs["satellite"].adcs.estimator = estimator
+    replay = simulate(**inputs).satellites["sat_000"]
+    # Configurations saved before this option always used strict checks.
+    del entry["config"]["validate_covariance"]
+    assert result.to_satellite().adcs.estimator.validate_covariance is True
     np.testing.assert_array_equal(replay.estimated_rate, result.estimated_rate)
 
 

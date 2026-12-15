@@ -168,6 +168,7 @@ SeparateTrajectory integrate_uncoupled(
   if (rk4 && runtime->wheel_commands.size() != 0)
     project(state, *runtime);
   if (!rk4) apply_reference(state, 0.0);
+  check_integration_state(state, runtime ? runtime->radius : 0.0, 0.0);
 
   const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
@@ -211,6 +212,7 @@ SeparateTrajectory integrate_uncoupled(
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
     const double elapsed = std::min(static_cast<double>(step + 1) * dt, tf);
+    check_integration_state(state, runtime ? runtime->radius : 0.0, elapsed);
     if (!rk4) apply_reference(state, elapsed);
 
     const std::size_t completed = step + 1;
@@ -284,6 +286,7 @@ SeparateTrajectory integrate_separate_rk4(
   if (runtime.wheel_commands.size() != 0) {
     project(state, runtime);
   }
+  check_integration_state(state, runtime.radius, 0.0);
 
   const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
@@ -325,6 +328,8 @@ SeparateTrajectory integrate_separate_rk4(
         next_velocity);
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
+    check_integration_state(state, runtime.radius,
+                            std::min(static_cast<double>(step + 1) * dt, tf));
 
     const std::size_t completed = step + 1;
     const bool sensor_tick = sampler && completed <= full_steps &&
@@ -584,6 +589,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);
+    check_integration_state(y, m.runtime.radius, 0.0);
     states.push_back(std::move(y));
     recorded_states[s].reserve(static_cast<std::size_t>(alloc_rows));
   }
@@ -625,6 +631,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       auto &m = members[s];
       refresh_body_disturbances(m.runtime, step);
       states[s] = rk4_step(states[s], jd_step, h, m.runtime);
+      check_integration_state(states[s], m.runtime.radius, next_time);
 
       long long tick = 0;
       bool is_sensor_grid = false;

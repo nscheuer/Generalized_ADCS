@@ -3,11 +3,13 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
+use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
     latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
+use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -514,6 +516,78 @@ pub fn predict(
     Ok((q_mean, w_mean, sym6(p_pred)))
 }
 
+/// Propagate sigma points through the rigid-body process model.
+///
+/// The additive noise is the Van Loan `Qd` of the error-state Jacobian at the
+/// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`.
+#[allow(clippy::too_many_arguments)]
+pub fn predict_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    if dt == 0.0 {
+        return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
+    }
+    let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
+    let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
+    let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
+    let mut w_mean = [0.0; 3];
+    for k in 0..SIGMA_COUNT {
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        q_prop[k] = qk;
+        w_prop[k] = wk;
+        for i in 0..3 {
+            w_mean[i] += w_m[k] * wk[i];
+        }
+    }
+    let q_mean = quaternion_mean(&q_prop, &w_m);
+    let deviations = state_deviations(&q_prop, &w_prop, q_mean, w_mean);
+    let (_, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let mut p_pred = [[0.0; 6]; 6];
+    for a in 0..6 {
+        for b in 0..6 {
+            let mut sum = 0.0;
+            for k in 0..SIGMA_COUNT {
+                sum += w_c[k] * deviations[k][a] * deviations[k][b];
+            }
+            p_pred[a][b] = sum + noise[a][b];
+        }
+    }
+    Ok((q_mean, w_mean, sym6(p_pred)))
+}
+
+/// Dynamics prediction when a process model is given, constant rate otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn predict_with(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    match process {
+        Some((model, inputs)) => {
+            predict_dynamics(q, w, p, acceleration_psd, dt, alpha, beta, kappa, model, inputs)
+        }
+        None => predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa),
+    }
+}
+
 pub(crate) struct UnscentedCorrection {
     pub(crate) q: [f64; 4],
     pub(crate) w: [f64; 3],
@@ -611,10 +685,10 @@ pub(crate) fn correct_unscented(
     }
 
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let p_next = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));
@@ -651,26 +725,28 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
     (v + PI).rem_euclid(2.0 * PI) - PI
 }
 
-/// Weighted mean direction of `angles`: the angle of the weighted sum of unit vectors, or
-/// `angles[0]` if they cancel.
-///
-/// The mean of the sigma-point angles of a fine Sun or Earth sensor. `atan2` angles behind the
-/// sensor jump from +180 to -180 degrees where a sigma point crosses the plane `x = 0` (or
-/// `y = 0`), but as points on a circle they are close, and the weighted sum of `(cos, sin)` is
-/// continuous there. The mean is therefore unchanged by an arbitrarily small move of a sigma
-/// point across that plane, and symmetric sigma points around a target on the boresight (angles
-/// `+a` and `-a`) average to zero, whereas the mean of wrapped differences from the first sigma
-/// point jumps.
-///
-/// The sum is taken of the angles relative to the first one, which is added back afterwards:
-/// equal angles then give exactly that angle on every platform, so sigma points without attitude
-/// spread have deviations of exactly zero and the update is recognised as singular.
+/// Local circular prediction for a fine Sun or Earth sensor. Limit the
+/// angular shift by forward support and the paired projections at a pole.
+/// See the estimator guide. Relative angles keep equal predictions exact.
 pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
     let first = angles[0];
-    let sine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).sin()).sum();
-    let cosine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).cos()).sum();
-    if sine.hypot(cosine) > 1e-12 {
-        let value = first + sine.atan2(cosine);
+    let n = angles.len() / 2;
+    let mut sine = 0.0;
+    let mut cosine = 0.0;
+    let mut bound = 1.0_f64;
+    for (k, (&angle, &weight)) in angles.iter().zip(weights).enumerate() {
+        let relative = angle - first;
+        let projection = relative.cos();
+        sine += weight * relative.sin();
+        cosine += weight * projection;
+        if k > 0 && k <= n {
+            let pair = projection.abs() + (angles[k + n] - first).cos().abs();
+            bound = bound.min(pair);
+        }
+    }
+    if cosine > 1e-12 {
+        bound = bound.min(cosine);
+        let value = first + sine.atan2(cosine).clamp(-bound, bound);
         if value > std::f64::consts::PI {
             value - 2.0 * std::f64::consts::PI
         } else if value < -std::f64::consts::PI {
@@ -681,6 +757,32 @@ pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
     } else {
         first
     }
+}
+
+/// Replace the angle column by its local deviations and return the
+/// circular prediction and the unresolved variance of the two possible
+/// lifts near the antipode. See the estimator guide for the mixture.
+pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64]) -> (f64, f64) {
+    let mean = circular_mean(angles, weights);
+    let mut spread = 0.0;
+    for (k, angle) in angles.iter_mut().enumerate() {
+        *angle = wrap_angle(*angle - mean);
+        if k != 0 {
+            spread += weights[k] * (*angle * *angle);
+        }
+    }
+    let width = (spread / (4.0 * PI)).min(0.5 * PI);
+    let mut extra = 0.0;
+    for (k, angle) in angles.iter_mut().enumerate().skip(1) {
+        let gap = PI - angle.abs();
+        if gap < width {
+            let x = gap / width;
+            let sign_mean = 0.5 * x * (3.0 - x * x);
+            *angle = (PI * sign_mean - gap).copysign(*angle);
+            extra += weights[k] * (PI * PI) * (1.0 - sign_mean * sign_mean);
+        }
+    }
+    (mean, extra)
 }
 
 pub(crate) fn record_measurement_diagnostics(
@@ -740,10 +842,10 @@ fn correct_non_detection(
     }
     let delta = p_xz.map(|x| x * terms.shift);
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let mut p_raw = p;
@@ -777,8 +879,10 @@ fn step_impl(
     no_reading_update: bool,
     sun_lit: bool,
     mut diagnostics: Option<&mut [f64; 96]>,
+    process: Process,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let (mut q, mut w, mut p) = predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
+    let (mut q, mut w, mut p) =
+        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?;
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
@@ -795,6 +899,9 @@ fn step_impl(
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
         };
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             if no_reading_update
                 && observed.iter().all(|x| x.is_nan())
@@ -915,14 +1022,14 @@ fn step_impl(
             let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut residual = [0.0; 3];
             if kind == 4 || kind == 5 {
-                let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
-                    let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    z_mean[a] = circular_mean(&angles, &w_m);
+                    let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
                     for k in 0..SIGMA_COUNT {
-                        dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
+                        dz_pts[k][a] = angles[k];
                     }
-                    residual[a] = wrap_angle(observed[a] - z_mean[a]);
+                    residual[a] = wrap_angle(observed[a] - mean);
+                    r[a][a] += variance;
                 }
                 if fine_sensor_underweighting {
                     let Some(extra) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
@@ -1063,6 +1170,7 @@ pub fn step_with_underweighting(
         false,
         false,
         None,
+        None,
     )
 }
 
@@ -1098,6 +1206,7 @@ pub fn step_no_reading(
         false,
         true,
         sun_lit,
+        None,
         None,
     )
 }
@@ -1136,6 +1245,7 @@ pub fn step_with_switches(
         no_reading_update,
         sun_lit,
         None,
+        None,
     )
 }
 
@@ -1164,6 +1274,21 @@ pub fn step_diagnostics_sun(
     nees: bool,
     sun_lit: bool,
 ) -> Result<[f64; 96], &'static str> {
+    step_diagnostics_process(state, dt, readings, config, truth, nees, sun_lit, None)
+}
+
+/// [`step_diagnostics_sun`] with an optional dynamics process model.
+#[allow(clippy::too_many_arguments)]
+pub fn step_diagnostics_process(
+    state: &mut AttitudeSequentialUKF,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    sun_lit: bool,
+    process: Process,
+) -> Result<[f64; 96], &'static str> {
     let mut out = [f64::NAN; 96];
     let (q, w, p) = step_impl(
         state.base.quaternion,
@@ -1180,6 +1305,7 @@ pub fn step_diagnostics_sun(
         state.fine_sensor_no_reading_update,
         sun_lit,
         Some(&mut out),
+        process,
     )?;
 
     out[..4].copy_from_slice(&q);
@@ -1301,10 +1427,6 @@ pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {

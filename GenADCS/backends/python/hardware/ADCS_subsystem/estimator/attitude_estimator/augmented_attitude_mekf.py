@@ -695,6 +695,8 @@ def step_augmented(
             continue
         width = 3 if kind == 0 else 4
         value = readings[offsets[i] : offsets[i] + width]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mounting_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))

@@ -97,7 +97,12 @@ def test_simulate_uses_estimator_ukf_parameters(filter_name: str, solver_name: s
     q0 = rotation_vector_to_quaternion(np.array([0.6, -0.5, 0.4]))
     w0 = np.array([0.01, -0.02, 0.015])
     p0 = np.diag([0.5, 0.5, 0.5, 1e-2, 1e-2, 1e-2])
-    estimator = estimator_cls(q0, w0, p0, 1e-8, alpha=ALPHA, beta=BETA, kappa=KAPPA)
+    # The reference below is the constant-rate kernel step, so the run uses
+    # that process model too; the dynamics model has its own tests.
+    estimator = estimator_cls(
+        q0, w0, p0, 1e-8, alpha=ALPHA, beta=BETA, kappa=KAPPA,
+        propagation="constant_rate",
+    )
     environment = Environment(
         planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14()
     )

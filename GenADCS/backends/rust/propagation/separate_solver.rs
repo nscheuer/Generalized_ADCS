@@ -197,6 +197,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
             runtime,
         )?;
     }
+    super::check_integration_state(&y, runtime.radius, 0.0)?;
     let (full, remainder) = super::split_duration(tf, dt);
     let total = full + usize::from(remainder > 0.0);
     observe(0.0, &y, true, Some(0), runtime)?;
@@ -238,6 +239,8 @@ pub(super) fn integrate_uncoupled_on_orbit(
         }
         y[7..10].copy_from_slice(&position);
         y[10..13].copy_from_slice(&velocity);
+        let t_after = if row + 1 == total { tf } else { ((row + 1) as f64 * dt).min(tf) };
+        super::check_integration_state(&y, runtime.radius, t_after)?;
         if reference_mode >= 0 {
             super::attitude_propagators::reference_attitude_propagator::set_reference(
                 &mut y,

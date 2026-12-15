@@ -800,11 +800,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
     atmosphere = environment.atmosphere
-    if has_drag and not isinstance(atmosphere, (NRLMSISE00, SMADAtmosphere)):
+    if has_drag and type(atmosphere) not in (NRLMSISE00, SMADAtmosphere):
         raise ValueError(
             "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
         )
-    if (has_srp or third_body) and not isinstance(environment.ephemeris, DE421):
+    if (has_srp or third_body) and type(environment.ephemeris) is not DE421:
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
@@ -858,7 +858,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris = environment.ephemeris
     if third_body_model is not None and isinstance(ephemeris, DE421):
         model = third_body_model
-        if model.mass != mass or model.segments is not _prepared_array(ephemeris, "_segments"):
+        if (
+            model.mass != mass
+            or type(model.ephemeris) is not DE421
+            or model.segments is not _prepared_array(ephemeris, "_segments")
+        ):
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
@@ -1034,6 +1038,31 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         disturbances["disturbance_force_nominal"].copy(),
         bool(disturbances["body_fixed_force"]),
     )
+
+
+#: Fixed steps (or accepted adaptive steps) a compiled loop runs before control
+#: returns to Python, so Ctrl-C raises ``KeyboardInterrupt`` promptly.
+SIGNAL_CHUNK_STEPS = 2000
+
+
+@njit(cache=True, nogil=True)
+def check_integration_state(y: np.ndarray, radius: float) -> None:
+    """Raise unless ``y`` is finite and its position is outside the body.
+
+    The coupled layout holds the inertial position at ``y[7:10]``. Both
+    failures stop the run instead of returning a meaningless trajectory.
+    """
+    for k in range(y.size):
+        if not np.isfinite(y[k]):
+            raise ValueError(
+                "non-finite state: the integration diverged "
+                "(a state component is NaN or infinite)"
+            )
+    if y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius:
+        raise ValueError(
+            "orbit is inside the central body: "
+            "the position magnitude is below the body radius"
+        )
 
 
 # Public exports used by the coupled propagators.

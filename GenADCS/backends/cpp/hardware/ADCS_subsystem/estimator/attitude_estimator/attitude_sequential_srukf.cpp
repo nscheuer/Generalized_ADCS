@@ -2,6 +2,7 @@
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
+#include "reset_jacobian.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -50,12 +51,6 @@ inline Q quat(const Eigen::Vector4d &v) {
 inline Eigen::Vector4d vec(Q q) {
   q.normalize();
   return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 inline Q expmap(const Eigen::Vector3d &v) {
@@ -320,7 +315,9 @@ void state_deviations(const SigmaQuats &q_pts, const SigmaRates &w_pts,
 
 void predict_sqrt(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
                   const Eigen::Matrix3d &acceleration_psd, double dt,
-                  double alpha, double beta, double kappa) {
+                  double alpha, double beta, double kappa,
+                  const ProcessModel *model = nullptr,
+                  const ProcessInputs *inputs = nullptr) {
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
@@ -338,23 +335,36 @@ void predict_sqrt(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
                          w_c);
 
   SigmaQuats q_prop;
-  for (int k = 0; k < kSigmaCount; ++k) {
-    const Eigen::Vector3d w_k = w_pts.row(k).transpose();
-    const Q increment = expmap(-w_k * dt);
-    q_prop[k] = (increment * q_pts[k]).normalized();
+  SigmaRates w_prop = w_pts;
+  Matrix6 noise = Matrix6::Zero();
+  if (model != nullptr) {
+    // Rigid-body process model; the Van Loan noise at the prior mean plus the
+    // held actuator-noise term enters through the same QR.
+    for (int k = 0; k < kSigmaCount; ++k) {
+      const auto [q_k, w_k] =
+          propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);
+      q_prop[k] = quat(q_k);
+      w_prop.row(k) = w_k.transpose();
+    }
+    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt)
+                .second;
+  } else {
+    for (int k = 0; k < kSigmaCount; ++k) {
+      const Eigen::Vector3d w_k = w_pts.row(k).transpose();
+      const Q increment = expmap(-w_k * dt);
+      q_prop[k] = (increment * q_pts[k]).normalized();
+    }
+    noise.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
+    noise.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
+    noise.bottomLeftCorner<3, 3>() = noise.topRightCorner<3, 3>();
+    noise.bottomRightCorner<3, 3>() = acceleration_psd * dt;
   }
 
   const Q q_mean = quaternion_mean(q_prop, w_m);
-  const Eigen::Vector3d w_mean = (w_m.transpose() * w_pts).transpose();
+  const Eigen::Vector3d w_mean = (w_m.transpose() * w_prop).transpose();
 
   SigmaDeviations deviations;
-  state_deviations(q_prop, w_pts, q_mean, w_mean, deviations);
-
-  Matrix6 noise = Matrix6::Zero();
-  noise.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
-  noise.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
-  noise.bottomLeftCorner<3, 3>() = noise.topRightCorner<3, 3>();
-  noise.bottomRightCorner<3, 3>() = acceleration_psd * dt;
+  state_deviations(q_prop, w_prop, q_mean, w_mean, deviations);
 
   const bool has_noise = dt > 0.0 && noise.cwiseAbs().maxCoeff() > 0.0;
   Matrix6 s_pred;
@@ -477,7 +487,7 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   }
 
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   const Matrix6 s_next =
       qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
 
@@ -630,20 +640,17 @@ void process_direction_sensor(
     s_r(0, 0) = std::sqrt(terms.noise);
   }
   if constexpr (M == 2) {
+    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
     if (fine_sensor_underweighting) {
-      Eigen::Matrix2d extra;
+      Eigen::Matrix2d curvature;
       if (!second_order_noise(sensor, mount_rot, q, dx_pts, w_m,
-                              z_pts.row(0).transpose(), extra)) {
+                              z_pts.row(0).transpose(), curvature)) {
         return;
       }
-      // Lower Cholesky factor of s_r s_r^T + extra.
-      const Eigen::Matrix2d r = s_r * s_r.transpose() + extra;
-      s_r.setZero();
-      s_r(0, 0) = std::sqrt(std::max(r(0, 0), 0.0));
-      if (s_r(0, 0) > 0.0) {
-        s_r(1, 0) = 0.5 * (r(1, 0) + r(0, 1)) / s_r(0, 0);
-      }
-      s_r(1, 1) = std::sqrt(std::max(r(1, 1) - s_r(1, 0) * s_r(1, 0), 0.0));
+      extra += curvature;
+    }
+    if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
+      add_fine_noise(s_r, extra);
     }
   }
   Eigen::Matrix<double, M, M> innovation;
@@ -694,7 +701,7 @@ void correct_non_detection(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
       cholupdate<kDim>(s_mat, std::sqrt(std::abs(terms.spread)) * p_xz,
                        terms.spread > 0.0 ? 1.0 : -1.0);
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   s_mat = qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
   q = (expmap(delta.head<3>()) * q).normalized();
   w += delta.tail<3>();
@@ -707,9 +714,11 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                double kappa, bool fine_sensor_underweighting,
                bool no_reading_update, bool sun_lit,
                std::map<std::string, Eigen::MatrixXd> *output,
-               Eigen::Index row) {
+               Eigen::Index row, const ProcessModel *model = nullptr,
+               const ProcessInputs *inputs = nullptr) {
   Matrix6 s_mat = cholesky_psd<kDim>(p);
-  predict_sqrt(q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa);
+  predict_sqrt(q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa, model,
+               inputs);
 
   SigmaQuats q_pts;
   SigmaRates w_pts;
@@ -729,6 +738,9 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
+    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+      continue;
+    }
     if (!observed_seg.allFinite()) {
       if (no_reading_update && observed_seg.array().isNaN().all() &&
           non_detection_valid(sensor, sun_lit)) {
@@ -836,10 +848,12 @@ AttitudeSequentialSRUKF::AttitudeSequentialSRUKF(
     Eigen::MatrixXd covariance_in, Eigen::Matrix3d acceleration_psd_in,
     double alpha_in, double beta_in, double kappa_in,
     std::set<std::string> record_in, bool fine_sensor_underweighting_in,
-    bool fine_sensor_no_reading_update_in)
+    bool fine_sensor_no_reading_update_in,
+    PropagationOptions options_in)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
-                        std::move(acceleration_psd_in), std::move(record_in)),
+                        std::move(acceleration_psd_in), std::move(record_in),
+                        std::move(options_in)),
       alpha(alpha_in), beta(beta_in), kappa(kappa_in),
       ukf_params(alpha_in, beta_in, kappa_in),
       fine_sensor_underweighting(fine_sensor_underweighting_in),
@@ -862,6 +876,25 @@ State AttitudeSequentialSRUKF::predict(const State &state,
   Eigen::Vector3d w = state.rate;
   Matrix6 s_mat = cholesky_psd<kDim>(state.covariance);
   predict_sqrt(q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa);
+  Matrix6 p = s_mat * s_mat.transpose();
+  p = 0.5 * (p + p.transpose());
+  return {vec(q), w, p};
+}
+
+State AttitudeSequentialSRUKF::predict_dynamics(const State &state,
+                                const Eigen::Matrix3d &acceleration_psd,
+                                double dt, const ProcessModel &model,
+                                const ProcessInputs &inputs, double alpha,
+                                double beta, double kappa) {
+  if (state.covariance.rows() != COVARIANCE_SIZE ||
+      state.covariance.cols() != COVARIANCE_SIZE) {
+    throw std::invalid_argument("SRUKF covariance must be 6x6");
+  }
+  Q q = quat(state.quaternion);
+  Eigen::Vector3d w = state.rate;
+  Matrix6 s_mat = cholesky_psd<kDim>(state.covariance);
+  predict_sqrt(q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa, &model,
+               &inputs);
   Matrix6 p = s_mat * s_mat.transpose();
   p = 0.5 * (p + p.transpose());
   return {vec(q), w, p};
@@ -899,7 +932,8 @@ void AttitudeSequentialSRUKF::update_sample(
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
     double alpha, double beta, double kappa, bool fine_sensor_underweighting,
-    bool no_reading_update, bool sun_lit) {
+    bool no_reading_update, bool sun_lit, const ProcessModel *model,
+    const ProcessInputs *inputs) {
   if (current.covariance.rows() != COVARIANCE_SIZE ||
       current.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");
@@ -909,7 +943,7 @@ void AttitudeSequentialSRUKF::update_sample(
   Matrix6 p = current.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
             kappa, fine_sensor_underweighting, no_reading_update, sun_lit,
-            &output, row);
+            &output, row, model, inputs);
 
   current.quaternion = vec(q);
   current.rate = w;

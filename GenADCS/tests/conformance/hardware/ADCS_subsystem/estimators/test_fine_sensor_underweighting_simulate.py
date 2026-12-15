@@ -101,7 +101,10 @@ def _expected_attitude_covariance_trace(underweighting: bool) -> float:
 
 
 def _run(cls: Any, backend: str, underweighting: bool | None) -> dict[str, np.ndarray]:
-    extra = {} if underweighting is None else {"fine_sensor_underweighting": underweighting}
+    # The expected trace is computed for alpha = 1, beta = 2, kappa = 0.
+    extra: dict[str, Any] = {"kappa": 0.0}
+    if underweighting is not None:
+        extra["fine_sensor_underweighting"] = underweighting
     estimator = cls(
         IDENTITY,
         np.zeros(3),
