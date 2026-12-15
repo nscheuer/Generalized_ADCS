@@ -78,7 +78,7 @@ pub fn correct(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let pht = matmul6x3x6(p, h);
     let s = add3m(matmul3x6x6x3(h, pht), r);
-    let sinv = inverse3(s).ok_or("measurement innovation covariance is singular")?;
+    let sinv = inverse_submatrix(s, 3).ok_or("innovation covariance is singular")?;
     let k = matmul6x3(pht, sinv);
     let delta = mul6x3v(k, residual);
     let dq = rotation_to_q([delta[0], delta[1], delta[2]]);
@@ -358,34 +358,6 @@ fn matmul6x3x3x6_cov(k: [[f64; 3]; 6], r: Mat3) -> Mat6 {
 fn transpose6x3(a: [[f64; 3]; 6]) -> [[f64; 6]; 3] {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
 }
-fn inverse3(a: Mat3) -> Option<Mat3> {
-    let d = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if d.abs() < 1e-30 {
-        return None;
-    }
-    Some(
-        [
-            [
-                a[1][1] * a[2][2] - a[1][2] * a[2][1],
-                a[0][2] * a[2][1] - a[0][1] * a[2][2],
-                a[0][1] * a[1][2] - a[0][2] * a[1][1],
-            ],
-            [
-                a[1][2] * a[2][0] - a[1][0] * a[2][2],
-                a[0][0] * a[2][2] - a[0][2] * a[2][0],
-                a[0][2] * a[1][0] - a[0][0] * a[1][2],
-            ],
-            [
-                a[1][0] * a[2][1] - a[1][1] * a[2][0],
-                a[0][1] * a[2][0] - a[0][0] * a[2][1],
-                a[0][0] * a[1][1] - a[0][1] * a[1][0],
-            ],
-        ]
-        .map(|row| row.map(|x| x / d)),
-    )
-}
 
 /// One subsystem tick, including the diagnostics of the last valid correction.
 /// Diagnostic layout matches the shared simulation result fields.
@@ -444,7 +416,9 @@ pub fn step_diagnostics(
                     };
                 }
             }
-            if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
+            if let Some(nis) = corr.magnetic_nis {
+                out[55] = nis;
+            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
                 let mut nis = 0.0;
                 for a in 0..m {
                     for b in 0..m {
@@ -489,8 +463,8 @@ pub fn step_diagnostics(
         };
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
-        let Some(inv) = inverse3(s) else {
-            eprintln!("WARNING: MEKF measurement innovation covariance is singular; skipping measurement update");
+        let Some(inv) = inverse_submatrix(s, 3) else {
+            eprintln!("WARNING: MEKF measurement update skipped (innovation covariance is singular)");
             continue;
         };
         let gain = matmul6x3(pht, inv);

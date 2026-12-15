@@ -248,7 +248,7 @@ fn run() -> ControlLoopContext {
         if on_sensor {
             ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
         }
-        ctx.record(t, &y);
+        ctx.record(t, &y).unwrap();
     }
     ctx
 }

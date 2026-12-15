@@ -382,7 +382,14 @@ def _sat_columns(
     r_sun = env["r_sun"]
     r_moon = env["r_moon"]
     q_itrs_gcrs = env["q_itrs_gcrs"]
-    shadow = np.asarray(shadow_factor(r_sc, r_sun), dtype=float).reshape(-1, 1)
+    if "eclipse_state" in fields:
+        # The run can have a custom occulting radius. Preserve the recorded
+        # visible fraction, including penumbra, for lighting and sensor flags.
+        shadow = np.asarray(fields["eclipse_state"], dtype=float).reshape(-1, 1)
+        if not np.all(np.isfinite(shadow)) or np.any((shadow < 0.0) | (shadow > 1.0)):
+            raise ValueError("eclipse_state must contain visible fractions in [0, 1]")
+    else:
+        shadow = np.asarray(shadow_factor(r_sc, r_sun), dtype=float).reshape(-1, 1)
 
     cols: Dict[str, np.ndarray] = {
         "t_s": t_s.reshape(-1, 1),
@@ -702,6 +709,17 @@ def results_to_vizlog(
         scene["timeline"] = validate_timeline(bookmarks, sites, t_range=(0.0, t_last))
 
     metadata = manifest_metadata(ephem)
+    recorded = [key for key, sat in sat_items if "eclipse_state" in sat.fields]
+    if recorded:
+        # Saved samples do not identify the occulting radius. Keep the
+        # display ellipsoid separate from the simulated shadow.
+        earth = metadata["earth"]
+        fallback_radius = earth.pop("R_e_sim_km")
+        metadata["shadow_model"] = "recorded eclipse_state where available"
+        metadata["recorded_shadow_runs"] = recorded
+        if len(recorded) < len(sat_items):
+            metadata["shadow_model"] += ", conical fallback for other runs"
+            earth["fallback_occulter_radius_km"] = fallback_radius
     all_synthesized = sorted({ch for _, _, synth in per_run for ch in synth})
     if all_synthesized:
         metadata["synthesized_channels"] = all_synthesized
