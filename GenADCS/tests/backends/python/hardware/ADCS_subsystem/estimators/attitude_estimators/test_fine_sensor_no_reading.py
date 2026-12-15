@@ -226,7 +226,9 @@ def test_mode_table_keeps_the_two_fine_sensor_options_independent(cls) -> None:
     table = EstimatorTable()
     args = (IDENTITY, np.zeros(3), np.eye(6) * 1e-4, 1e-10)
     underweight = table.register(cls(*args, alpha=0.5, fine_sensor_underweighting=True))
-    missing = table.register(cls(*args, kappa=1.0, fine_sensor_no_reading_update=True))
+    missing = table.register(
+        cls(*args, kappa=1.0, fine_sensor_underweighting=False, fine_sensor_no_reading_update=True)
+    )
 
     rows = table.to_runtime().ukf_params
     np.testing.assert_array_equal(rows[0], [1.0, 2.0, 0.0, 0.0, 0.0])
@@ -239,8 +241,12 @@ def test_estimator_switch_is_off_by_default_and_reaches_the_compiled_update(cls)
     covariance = np.diag([0.05**2] * 3 + [1e-8] * 3)
     theta = HALF - 0.05
     q = np.array([np.cos(theta / 2), 0.0, np.sin(theta / 2), 0.0])
-    plain = cls(q, np.zeros(3), covariance, 1e-10)
-    switched = cls(q, np.zeros(3), covariance, 1e-10, fine_sensor_no_reading_update=True)
+    # Underweighting (on by default) is switched off to isolate this switch.
+    plain = cls(q, np.zeros(3), covariance, 1e-10, fine_sensor_underweighting=False)
+    switched = cls(
+        q, np.zeros(3), covariance, 1e-10,
+        fine_sensor_underweighting=False, fine_sensor_no_reading_update=True,
+    )
     assert plain.fine_sensor_no_reading_update is False
     assert switched.fine_sensor_no_reading_update is True
     # Fourth element: fine_sensor_underweighting (#306); fifth: this switch.
