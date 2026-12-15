@@ -414,10 +414,16 @@ pub(crate) fn sigma_points(
     for i in 0..COVARIANCE_SIZE {
         let d_theta = [gamma * chol[0][i], gamma * chol[1][i], gamma * chol[2][i]];
         let d_omega = [gamma * chol[3][i], gamma * chol[4][i], gamma * chol[5][i]];
-        let dq = rotation_to_q(d_theta);
-        q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+        // Normalizing the center again can create a false measurement spread.
+        if d_theta == [0.0; 3] {
+            q_pts[1 + i] = q_pts[0];
+            q_pts[1 + COVARIANCE_SIZE + i] = q_pts[0];
+        } else {
+            let dq = rotation_to_q(d_theta);
+            q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+            q_pts[1 + COVARIANCE_SIZE + i] = normalize(mul(conjugate(dq), q_pts[0]));
+        }
         w_pts[1 + i] = [w[0] + d_omega[0], w[1] + d_omega[1], w[2] + d_omega[2]];
-        q_pts[1 + COVARIANCE_SIZE + i] = normalize(mul(conjugate(dq), q_pts[0]));
         w_pts[1 + COVARIANCE_SIZE + i] = [w[0] - d_omega[0], w[1] - d_omega[1], w[2] - d_omega[2]];
     }
     Ok((q_pts, w_pts, w_m, w_c))
@@ -430,9 +436,15 @@ pub(crate) fn state_deviations(
     w_ref: [f64; 3],
 ) -> [[f64; 6]; SIGMA_COUNT] {
     let mut deviations = [[0.0; 6]; SIGMA_COUNT];
+    // For identical attitudes, q * conjugate(q) can invent a small rotation.
+    let fixed_attitude = q_pts.iter().all(|q| *q == q_pts[0]);
     let q_ref_conj = conjugate(q_ref);
     for k in 0..SIGMA_COUNT {
-        let d_theta = quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj));
+        let d_theta = if fixed_attitude {
+            [0.0; 3]
+        } else {
+            quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj))
+        };
         deviations[k][0] = d_theta[0];
         deviations[k][1] = d_theta[1];
         deviations[k][2] = d_theta[2];
@@ -456,6 +468,14 @@ pub fn predict(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     if dt < 0.0 {
         return Err("dt must be nonnegative");
+    }
+    // Recombining identical sigma points can invent uncertainty at zero dt.
+    if dt == 0.0 {
+        validate_ukf_params(alpha, beta, kappa)?;
+        if p.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("UKF covariance must be finite");
+        }
+        return Ok((normalize(q), w, p));
     }
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
     let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
@@ -494,15 +514,16 @@ pub fn predict(
     Ok((q_mean, w_mean, sym6(p_pred)))
 }
 
-struct UnscentedCorrection {
-    q: [f64; 4],
-    w: [f64; 3],
-    p: Mat6,
-    gain: [[f64; 3]; 6],
-    p_zz: Mat3,
+pub(crate) struct UnscentedCorrection {
+    pub(crate) q: [f64; 4],
+    pub(crate) w: [f64; 3],
+    pub(crate) p: Mat6,
+    pub(crate) gain: [[f64; 3]; 6],
+    pub(crate) p_zz: Mat3,
 }
 
-fn correct_unscented(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn correct_unscented(
     q: [f64; 4],
     w: [f64; 3],
     p: Mat6,
@@ -630,7 +651,39 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
     (v + PI).rem_euclid(2.0 * PI) - PI
 }
 
-fn record_measurement_diagnostics(
+/// Weighted mean direction of `angles`: the angle of the weighted sum of unit vectors, or
+/// `angles[0]` if they cancel.
+///
+/// The mean of the sigma-point angles of a fine Sun or Earth sensor. `atan2` angles behind the
+/// sensor jump from +180 to -180 degrees where a sigma point crosses the plane `x = 0` (or
+/// `y = 0`), but as points on a circle they are close, and the weighted sum of `(cos, sin)` is
+/// continuous there. The mean is therefore unchanged by an arbitrarily small move of a sigma
+/// point across that plane, and symmetric sigma points around a target on the boresight (angles
+/// `+a` and `-a`) average to zero, whereas the mean of wrapped differences from the first sigma
+/// point jumps.
+///
+/// The sum is taken of the angles relative to the first one, which is added back afterwards:
+/// equal angles then give exactly that angle on every platform, so sigma points without attitude
+/// spread have deviations of exactly zero and the update is recognised as singular.
+pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
+    let first = angles[0];
+    let sine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).sin()).sum();
+    let cosine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).cos()).sum();
+    if sine.hypot(cosine) > 1e-12 {
+        let value = first + sine.atan2(cosine);
+        if value > std::f64::consts::PI {
+            value - 2.0 * std::f64::consts::PI
+        } else if value < -std::f64::consts::PI {
+            value + 2.0 * std::f64::consts::PI
+        } else {
+            value
+        }
+    } else {
+        first
+    }
+}
+
+pub(crate) fn record_measurement_diagnostics(
     out: &mut [f64; 96],
     width: usize,
     residual: [f64; 3],
@@ -867,11 +920,8 @@ fn step_impl(
             if kind == 4 || kind == 5 {
                 let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
-                    let mut delta_sum = 0.0;
-                    for k in 0..SIGMA_COUNT {
-                        delta_sum += w_m[k] * wrap_angle(z_pts[k][a] - z_pts[0][a]);
-                    }
-                    z_mean[a] = wrap_angle(z_pts[0][a] + delta_sum);
+                    let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    z_mean[a] = circular_mean(&angles, &w_m);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
                     }

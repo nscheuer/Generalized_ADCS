@@ -8,13 +8,18 @@ import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 
 def _sensor_bias(sensor):
@@ -219,6 +224,9 @@ def _as_cpp_adcs(adcs):
     return SimpleNamespace(
         N=adcs.N,
         sensors=sensors,
+        # The user's sensors: device-mask keys (objects, classes, names) are
+        # resolved against these, not against the converted copies.
+        source_sensors=tuple(getattr(adcs, "sensors", ())),
         reaction_wheels=adcs.reaction_wheels,
         magnetorquers=adcs.magnetorquers,
         thrusters=getattr(adcs, "thrusters", ()),
@@ -230,14 +238,15 @@ def _as_cpp_adcs(adcs):
     )
 
 
+@records_configuration()
 def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
     """Integrate with the C++ propagator and assemble the sampled result in Python."""
     backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
     if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
-    validate_simulation_config(satellite, backend)
-    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend, solver, dynamics)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -262,6 +271,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     orbit_estimator = getattr(adcs, "orbit_estimator", None)
     if orbit_estimator is not None and orbit_estimator.record:
         resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    requested_format = resultsformat
+    resultsformat = with_actuator_logs(resultsformat, satellite, environment, "C")
     sensors = getattr(adcs, "sensors", ())
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
@@ -271,6 +283,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     seed = int(seed)
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
     separate = is_solver and getattr(solver, "coupled", None) is None
@@ -290,6 +304,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             "goal_attitude", "goal_rate",
             "feedforward_torque", "feedforward_attitude", "feedforward_rate",
             "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
+            "thruster_enabled",
         ) if getattr(resultsformat, name)
     }
     if separate:
@@ -410,9 +425,12 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         sensor_rows = {name: values[on_grid] for name, values in sensor_rows.items()}
     record_args = (times[on_grid], vectors[on_grid], resultsformat,
                    satellite, environment, dynamics, state.orbit.julian_date, "C")
+    record_kwargs = dict(seed=seed, dt=float(dt), thruster_force_applied=not (separate and ignore_force))
     if sensor_rows is None:
-        return record_samples(*record_args, seed=seed, dt=float(dt))
-    return record_samples(*record_args, sensor_rows, seed=seed, dt=float(dt))
+        result = record_samples(*record_args, **record_kwargs)
+    else:
+        result = record_samples(*record_args, sensor_rows, **record_kwargs)
+    return drop_unrequested_fields(result, requested_format, resultsformat)
 
 
 def _bind_sgp4(propagator, orbit, runtime):

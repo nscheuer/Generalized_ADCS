@@ -1,14 +1,30 @@
 //! Six-error-state batched unscented Kalman filter (UKF) with stack-allocated arrays.
+//!
+//! Each tick has two parts. Gyroscopes, magnetometers, star trackers and coarse Sun sensors
+//! with a finite reading are stacked into a single measurement update, which does not depend
+//! on the sensor order. Each fine Sun or fine Earth sensor with a finite reading is then
+//! applied on its own, in sensor order, with sigma points drawn again from the estimate left
+//! by the updates before it: the update of the sequential UKF. The two angles are far from
+//! linear over a wide prior, and stacking them on the prior sigma points made the filter
+//! overconfident.
+//!
+//! A fine sensor reading is fused whenever it is finite (the sensor saw the target); sigma
+//! points are not tested against the field of view. A sensor with a finite reading that
+//! cannot be used is skipped with a warning on stderr. Diagnostics describe the last update
+//! of the tick: the last fine sensor applied, or the first three rows of the stacked update.
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
-    cholesky6, conjugate, dcm, identity6, matmul6, mul, mul3v, normalize,
-    quaternion_to_rotation_vector, rotation_to_q, sensor_noise_matrix, sigma_points, skew,
-    state_deviations, sym6, transpose6, validate_ukf_params, wrap_angle, SIGMA_COUNT,
+    cholesky6, circular_mean, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
+    normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
+    sensor_noise_matrix, sigma_points, skew, state_deviations, sym6, transpose6,
+    validate_ukf_params, wrap_angle, SIGMA_COUNT,
 };
 pub use super::attitude_sequential_ukf::{predict, quaternion_mean};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{coarse_sun_censoring, latent_prediction, innovation_solve};
+use super::direction_correction::{
+    coarse_sun_censoring, direction_prediction_ungated, innovation_solve, latent_prediction,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const MAX_BATCH_MEAS: usize = 256;
@@ -44,8 +60,10 @@ impl AttitudeBatchedUKF {
     }
 }
 
+/// Predict, then apply the stacked update of every sensor except the fine Sun and Earth
+/// sensors (codes 4 and 5), which `fine_sensor_updates` applies afterwards.
 #[allow(clippy::too_many_arguments)]
-fn step_impl(
+fn predict_and_stack(
     q_init: [f64; 4],
     w_init: [f64; 3],
     p_init: Mat6,
@@ -58,11 +76,21 @@ fn step_impl(
     kappa: f64,
     mut diagnostics: Option<&mut [f64; 96]>,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let (mut q, mut w, mut p) =
-        predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
+    // Avoid creating spurious attitude variance from roundoff at zero dt.
+    let (mut q, mut w, mut p) = if dt == 0.0 {
+        (normalize(q_init), w_init, p_init)
+    } else {
+        predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?
+    };
 
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
-    let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
+    let mut dx_pts = state_deviations(&q_pts, &w_pts, q, w);
+    // A deterministic attitude has zero cross-covariance even if q*q* rounds.
+    if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
+        for point in &mut dx_pts {
+            point[..3].fill(0.0);
+        }
+    }
 
     let mut dz_t = [[0.0; SIGMA_COUNT]; MAX_BATCH_MEAS];
     let mut res_all = [0.0; MAX_BATCH_MEAS];
@@ -90,6 +118,10 @@ fn step_impl(
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+        if kind == 4 || kind == 5 {
+            // Applied one at a time after the stacked update (fine_sensor_updates).
             continue;
         }
         let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
@@ -151,45 +183,33 @@ fn step_impl(
                 z_pts[k] = z_k;
             }
             if !all_finite {
+                eprintln!(
+                    "WARNING: batched UKF sensor {i} update skipped (predicted measurement is not finite)"
+                );
                 continue;
             }
-            if kind == 4 || kind == 5 {
-                for a in 0..meas_width {
-                    let mut delta_sum = 0.0;
-                    for k in 0..SIGMA_COUNT {
-                        delta_sum += w_m[k] * wrap_angle(z_pts[k][a] - z_pts[0][a]);
-                    }
-                    let z_mean_a = wrap_angle(z_pts[0][a] + delta_sum);
-                    for k in 0..SIGMA_COUNT {
-                        dz_t[m_total + a][k] = wrap_angle(z_pts[k][a] - z_mean_a);
-                    }
-                    res_all[m_total + a] = wrap_angle(observed[a] - z_mean_a);
+            for a in 0..meas_width {
+                let mut sum = 0.0;
+                for k in 0..SIGMA_COUNT {
+                    sum += w_m[k] * z_pts[k][a];
                 }
-            } else {
-                for a in 0..meas_width {
-                    let mut sum = 0.0;
+                let z_mean_a = sum;
+                for k in 0..SIGMA_COUNT {
+                    dz_t[m_total + a][k] = z_pts[k][a] - z_mean_a;
+                }
+                res_all[m_total + a] = observed[a] - z_mean_a;
+                if kind == 3 {
+                    // Coarse Sun sensor: moments of the clipped reading.
+                    // Far from the limits this changes nothing.
+                    let variance: f64 = (0..SIGMA_COUNT)
+                        .map(|k| w_c[k] * dz_t[m_total][k] * dz_t[m_total][k])
+                        .sum();
+                    let terms = coarse_sun_censoring(config, i, z_mean_a, variance, observed[0]);
                     for k in 0..SIGMA_COUNT {
-                        sum += w_m[k] * z_pts[k][a];
+                        dz_t[m_total][k] *= terms.slope;
                     }
-                    let z_mean_a = sum;
-                    for k in 0..SIGMA_COUNT {
-                        dz_t[m_total + a][k] = z_pts[k][a] - z_mean_a;
-                    }
-                    res_all[m_total + a] = observed[a] - z_mean_a;
-                    if kind == 3 {
-                        // Coarse Sun sensor: moments of the clipped reading.
-                        // Far from the limits this changes nothing.
-                        let variance: f64 = (0..SIGMA_COUNT)
-                            .map(|k| w_c[k] * dz_t[m_total][k] * dz_t[m_total][k])
-                            .sum();
-                        let terms =
-                            coarse_sun_censoring(config, i, z_mean_a, variance, observed[0]);
-                        for k in 0..SIGMA_COUNT {
-                            dz_t[m_total][k] *= terms.slope;
-                        }
-                        res_all[m_total] = observed[0] - terms.expected;
-                        coarse_sun_noise = Some(terms.noise);
-                    }
+                    res_all[m_total] = observed[0] - terms.expected;
+                    coarse_sun_noise = Some(terms.noise);
                 }
             }
         }
@@ -399,7 +419,130 @@ fn step_impl(
     Ok((q, w, p))
 }
 
-/// Predict and batch-consume all valid attitude sensor readings from prepared sensor rows.
+/// Fine Sun and Earth sensors, one at a time in sensor order, after the stacked update of the
+/// other sensors: sigma points are drawn again from the current estimate and carry no
+/// field-of-view test (the finite reading is the gate). This is the update of the sequential
+/// UKF. Diagnostics are those of the last sensor applied.
+#[allow(clippy::too_many_arguments)]
+fn fine_sensor_updates(
+    mut q: [f64; 4],
+    mut w: [f64; 3],
+    mut p: Mat6,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    mut diagnostics: Option<&mut [f64; 96]>,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    for i in 0..config.code.len() {
+        let kind = config.code[i];
+        if !config.enabled[i] || !(kind == 4 || kind == 5) {
+            continue;
+        }
+        let offset = config.offsets[i];
+        let Some(observed) = readings.get(offset..offset + 2) else {
+            continue;
+        };
+        if observed.iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+
+        let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
+        let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
+        let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
+        let mut all_finite = true;
+        for k in 0..SIGMA_COUNT {
+            let (_, z_k) = direction_prediction_ungated(config, i, q_pts[k])?;
+            if z_k[..2].iter().any(|x| !x.is_finite()) {
+                all_finite = false;
+                break;
+            }
+            z_pts[k] = z_k;
+        }
+        if !all_finite {
+            eprintln!(
+                "WARNING: batched UKF sensor {i} update skipped (predicted measurement is not finite)"
+            );
+            continue;
+        }
+
+        let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
+        let mut residual = [0.0; 3];
+        for a in 0..2 {
+            let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+            let z_mean_a = circular_mean(&angles, &w_m);
+            for k in 0..SIGMA_COUNT {
+                dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean_a);
+            }
+            residual[a] = wrap_angle(observed[a] - z_mean_a);
+        }
+
+        // A known attitude gives a constant bearing even when the rate varies.
+        if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
+            dz_pts.fill([0.0; 3]);
+        }
+        let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
+        let r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
+        let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2) {
+            Ok(corr) => corr,
+            Err(msg) => {
+                eprintln!("WARNING: batched UKF sensor {i} update skipped ({msg})");
+                continue;
+            }
+        };
+        if let Some(out) = diagnostics.as_deref_mut() {
+            let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
+            let mut post_res = [f64::NAN; 3];
+            if post_pred[..2].iter().all(|x| x.is_finite()) {
+                for a in 0..2 {
+                    post_res[a] = wrap_angle(observed[a] - post_pred[a]);
+                }
+            }
+            if let Err(msg) =
+                record_measurement_diagnostics(out, 2, residual, corr.p_zz, post_res, corr.gain)
+            {
+                eprintln!("WARNING: batched UKF sensor {i} diagnostics skipped ({msg})");
+            }
+        }
+        q = corr.q;
+        w = corr.w;
+        p = corr.p;
+    }
+    Ok((q, w, p))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_impl(
+    q_init: [f64; 4],
+    w_init: [f64; 3],
+    p_init: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    mut diagnostics: Option<&mut [f64; 96]>,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    let (q, w, p) = predict_and_stack(
+        q_init,
+        w_init,
+        p_init,
+        acceleration_psd,
+        dt,
+        readings,
+        config,
+        alpha,
+        beta,
+        kappa,
+        diagnostics.as_deref_mut(),
+    )?;
+    fine_sensor_updates(q, w, p, readings, config, alpha, beta, kappa, diagnostics)
+}
+
+/// Predict and consume all valid attitude sensor readings from prepared sensor rows.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],

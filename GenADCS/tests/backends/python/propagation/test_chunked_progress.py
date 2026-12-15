@@ -1,4 +1,6 @@
 import inspect
+import weakref
+from importlib import import_module
 
 import numpy as np
 import pytest
@@ -268,6 +270,28 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
     )
 
 
+def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> None:
+    fleet = import_module("GenADCS.backends.python.simulate_constellation")
+    env, state, sat, dyn, rf = _make_setup(with_adcs=False)
+    integrate = fleet._integrate_constellation_chunk
+    chunks = []
+
+    def capture(*args):
+        chunks.append(args[7:9])  # start, count
+        integrate(*args)
+
+    monkeypatch.setattr(fleet, "SIGNAL_CHUNK_STEPS", 3)
+    monkeypatch.setattr(fleet, "_integrate_constellation_chunk", capture)
+    result = fleet.simulate_constellation(
+        sat, env, dyn, [state, state],
+        CoupledSolver(CoupledRK4Propagator(0.25), tf=2.0, progress=False),
+        resultsformat=rf,
+    )
+    assert chunks == [(0, 3), (3, 3), (6, 2)]
+    for member in result.satellites.values():
+        np.testing.assert_array_equal(member.times_s, np.arange(5) * 0.5)
+
+
 def test_coupled_rk4_progress_bar_output(capfd: pytest.CaptureFixture[str]) -> None:
     env, state, sat, dyn, _ = _make_setup(with_adcs=False, with_j2=True)
     simulate(
@@ -332,6 +356,33 @@ def test_coupled_dop853_progress_matches_non_progress_exact(chunk_steps: int) ->
             "commanded_wheel_torque",
         ),
     )
+
+
+def test_quiet_dop853_releases_chunks_between_sparse_samples(monkeypatch) -> None:
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop,
+    )
+
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False)
+    integrate = dop._integrate_adaptive_chunk
+    buffers = []
+
+    def capture(*args):
+        # A view of even an empty slice keeps the whole chunk allocation alive.
+        if len(buffers) >= 2:
+            assert buffers[-2]() is None
+        times, states, *other = integrate(*args)
+        owner = states.copy()
+        buffers.append(weakref.ref(owner))
+        return times, owner, *other
+
+    monkeypatch.setattr(dop, "SIGNAL_CHUNK_STEPS", 2)
+    monkeypatch.setattr(dop, "_integrate_adaptive_chunk", capture)
+    times, _ = CoupledDOP853Propagator(0.125, max_step=0.125).integrate(
+        state, sat, env, dyn, tf=2.0, record_every=8, progress=False,
+    )
+    assert len(buffers) >= 8
+    np.testing.assert_array_equal(times, [0.0, 1.0, 2.0])
 
 
 def test_coupled_dop853_progress_bar_output(capfd: pytest.CaptureFixture[str]) -> None:

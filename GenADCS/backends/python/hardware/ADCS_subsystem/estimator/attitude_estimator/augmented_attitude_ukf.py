@@ -18,9 +18,13 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
+from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
+    _identical_attitudes,
+    _sigma_attitudes,
     _CHART_LIMIT_ANGLE,
     _cholesky_psd,
+    _circular_mean,
     _sensor_noise_matrix,
     _ukf_weights,
     _wrap_angles,
@@ -336,6 +340,12 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
     (see its Args), plus the sigma-point parameters below.
 
+    Sensors are applied one at a time, in sensor order. A fine Sun or Earth
+    sensor reading is fused whenever it is finite (the sensor saw the
+    target). Sigma points are not tested against the sensor's field of view.
+    A sensor with a finite reading whose predicted measurement is not finite
+    is skipped with a printed warning.
+
     Args:
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
@@ -345,6 +355,31 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
             Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
             ``n`` is the size of the error state.
     """
+
+
+@njit(cache=True, nogil=True)
+def _ungated_direction_measurement(q, i, config, references, bias_override, use_override):
+    """``_direction_measurement`` with no field-of-view test on fine Sun/Earth angles.
+
+    The augmented UKF and SRUKF use this for sigma points: a sigma point is a
+    hypothesis about the attitude, not a statement that the sensor saw the
+    target. They gate on the reading instead, like the sequential UKF.
+    """
+    kind = config[0][i]
+    if kind == 4 or kind == 5:
+        direction = references[1] if kind == 4 else references[2]
+        b2 = bias_override[:2] if use_override else config[3][i, :2]
+        return fine_direction_measurement(
+            direction,
+            q,
+            config[1][i],
+            config[2][i],
+            b2,
+            config[4][i, :2, :2],
+            True,
+            False,
+        )
+    return _direction_measurement(q, i, config, references, bias_override, use_override)
 
 
 @njit(cache=True, nogil=True)
@@ -383,10 +418,8 @@ def _sigma_points_from_factor_augmented(
         theta_norm = np.sqrt(np.dot(d_theta, d_theta))
         if theta_norm > _CHART_LIMIT_ANGLE:
             d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
-        dq = rotation_vector_to_quaternion(d_theta)
-        q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
+        q_pts[1 + i], q_pts[1 + n_total + i] = _sigma_attitudes(q_pts[0], d_theta)
         w_pts[1 + i] = w + offset[3:6]
-        q_pts[1 + n_total + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
         w_pts[1 + n_total + i] = w - offset[3:6]
         if n_aug > 0:
             aug_pts[1 + i] = aug_state + offset[6:]
@@ -406,11 +439,15 @@ def _state_deviations_augmented(
     count = q_pts.shape[0]
     n_aug = aug_ref.size
     deviations = np.empty((count, 6 + n_aug))
+    fixed_attitude = _identical_attitudes(q_pts)
     q_ref_conj = conjugate(q_ref)
     for k in range(count):
-        deviations[k, :3] = quaternion_to_rotation_vector(
-            multiply(q_pts[k], q_ref_conj)
-        )
+        if fixed_attitude:
+            deviations[k, :3] = 0.0
+        else:
+            deviations[k, :3] = quaternion_to_rotation_vector(
+                multiply(q_pts[k], q_ref_conj)
+            )
         deviations[k, 3:6] = w_pts[k] - w_ref
         if n_aug > 0:
             deviations[k, 6:] = aug_pts[k] - aug_ref
@@ -629,8 +666,6 @@ def step_augmented_ukf(
             continue
         if not np.all(np.isfinite(observed)):
             continue
-        if kind in (1, 3, 4, 5) and references is None:
-            continue
 
         s_mat = _cholesky_psd(p)
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
@@ -670,6 +705,10 @@ def step_augmented_ukf(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
         else:
+            # Keep this guard in the direction branch so Numba can discard
+            # reference indexing when the caller omits the reference vectors.
+            if references is None:
+                continue
             b_off = sensor_bias_map[i, 0]
             use_override = b_off >= 0
             z_pts = np.empty((count, meas_width))
@@ -680,7 +719,8 @@ def step_augmented_ukf(
                     if use_override
                     else np.zeros(meas_width)
                 )
-                z_k = _direction_measurement(
+                # No field-of-view test on sigma points: the finite reading is the gate.
+                z_k = _ungated_direction_measurement(
                     q_pts[k], i, sensor_config, references, b_k, use_override
                 )
                 if not np.all(np.isfinite(z_k)):
@@ -688,10 +728,14 @@ def step_augmented_ukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
+                print(
+                    "WARNING: augmented UKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
             else:

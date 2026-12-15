@@ -19,6 +19,9 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_ukf import (
+    _circular_mean,
+    _correct_unscented,
+    _record_measurement_diagnostics,
     _sensor_noise_matrix,
     _sigma_points,
     _state_deviations,
@@ -30,7 +33,7 @@ from .innovation import innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     latent_measurement,
-    measurement as direction_measurement,
+    ungated_measurement,
 )
 
 
@@ -44,8 +47,29 @@ class AttitudeBatchedUKF(AttitudeFilter):
     and the post-update reset all use this convention, as in ``AttitudeMEKF``.
 
     Uses a 6-dimensional tangent error state ``[delta_theta, delta_omega]``
-    with 13 sigma points, stacking all active finite-sigma-point attitude
-    sensors into a single order-invariant measurement update per tick.
+    with 13 sigma points. Each tick has two parts:
+
+    1. Gyroscopes, magnetometers, star trackers and coarse Sun sensors with a
+       finite reading are stacked into a single measurement update, which
+       does not depend on the sensor order.
+    2. Each fine Sun or fine Earth sensor with a finite reading is then
+       applied on its own, in sensor order, with sigma points drawn again
+       from the estimate left by the updates before it. This is the update of
+       ``AttitudeSequentialUKF``. The two angles are far from linear over a
+       wide prior, and stacking them on the prior sigma points made the
+       filter overconfident.
+
+    A fine Sun or Earth sensor reading is fused whenever it is finite (the
+    sensor saw the target). Sigma points are not tested against the sensor's
+    field of view.
+
+    A sensor with a finite reading that cannot be used (its predicted
+    measurement is not finite, or its innovation covariance is singular) is
+    skipped with a printed warning.
+
+    Diagnostics (innovation, its covariance, NIS, residual, gain) describe the
+    last update of the tick: the last fine sensor applied, or the first three
+    rows of the stacked update when no fine sensor was applied.
 
     Args:
         quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
@@ -152,8 +176,16 @@ def step(
     beta: float = 2.0,
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and batch-consume all valid attitude sensor readings at one tick."""
-    q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
+    """Predict and consume all valid attitude sensor readings at one tick.
+
+    Fine Sun and fine Earth sensors (codes 4 and 5) are applied one at a time
+    after the stacked update of the other sensors; see ``AttitudeBatchedUKF``.
+    """
+    # Avoid creating spurious attitude variance from roundoff at zero dt.
+    if dt == 0.0:
+        q, w, p = normalize_quaternion(q), w.copy(), p.copy()
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     (
         code,
         orientation,
@@ -173,6 +205,10 @@ def step(
     count = q_pts.shape[0]
     dx_pts = _state_deviations(q_pts, w_pts, q, w)
 
+    # Exactly known attitudes have no cross-covariance even if q*q* rounds.
+    if np.all(p[:3, :3] == 0.0):
+        dx_pts[:, :3] = 0.0
+
     max_meas = 3 * code.size
     dz_buf = np.empty((max_meas, count))
     res_buf = np.empty(max_meas)
@@ -182,6 +218,8 @@ def step(
     block_width = np.empty(code.size, dtype=np.int64)
     n_blocks = 0
     m_total = 0
+    fine_sensor = np.empty(code.size, dtype=np.int64)
+    n_fine = 0
 
     for i in range(code.size):
         kind = code[i]
@@ -224,6 +262,11 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
+            if kind == 4 or kind == 5:
+                # Applied one at a time after the stacked update.
+                fine_sensor[n_fine] = i
+                n_fine += 1
+                continue
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
@@ -233,27 +276,26 @@ def step(
                     break
                 z_pts[k] = z_k
             if not all_finite:
+                print(
+                    "WARNING: batched UKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
                 continue
-            if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
-                dz_buf[m_total : m_total + meas_width, :] = _wrap_angles(z_pts - z_mean).T
-                res_buf[m_total : m_total + meas_width] = _wrap_angles(observed - z_mean)
-            else:
-                z_mean = w_m @ z_pts
-                dz_pts = z_pts - z_mean
-                if kind == 3:
-                    # Moments of the clipped reading; no change far from the limits.
-                    z_mean[0], slope, r_i[0, 0] = coarse_sun_censoring(
-                        z_mean[0],
-                        (w_c * dz_pts[:, 0] ** 2).sum(),
-                        observed[0],
-                        i,
-                        sensor_config,
-                    )
-                    dz_pts *= slope
-                dz_buf[m_total : m_total + meas_width, :] = dz_pts.T
-                res_buf[m_total : m_total + meas_width] = observed - z_mean
+            z_mean = w_m @ z_pts
+            dz_pts = z_pts - z_mean
+            if kind == 3:
+                # Moments of the clipped reading; no change far from the limits.
+                z_mean[0], slope, r_i[0, 0] = coarse_sun_censoring(
+                    z_mean[0],
+                    (w_c * dz_pts[:, 0] ** 2).sum(),
+                    observed[0],
+                    i,
+                    sensor_config,
+                )
+                dz_pts *= slope
+            dz_buf[m_total : m_total + meas_width, :] = dz_pts.T
+            res_buf[m_total : m_total + meas_width] = observed - z_mean
 
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
         block_sensor[n_blocks] = i
@@ -319,6 +361,59 @@ def step(
                     block = np.full((6, 3), np.nan)
                     block[:, :diag_w] = gain[:, :diag_w]
                     diagnostics[17:35] = block.ravel()
+
+    # Fine Sun and Earth sensors, one at a time: sigma points are drawn again
+    # from the current estimate and carry no field-of-view test (the finite
+    # reading is the gate), as in the sequential UKF.
+    if references is not None:
+        for f in range(n_fine):
+            i = fine_sensor[f]
+            observed = readings[offsets[i] : offsets[i] + 2]
+            q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
+            dx_pts = _state_deviations(q_pts, w_pts, q, w)
+            z_pts = np.empty((count, 2))
+            all_finite = True
+            for k in range(count):
+                z_k = ungated_measurement(q_pts[k], i, sensor_config, references)
+                if not np.all(np.isfinite(z_k)):
+                    all_finite = False
+                    break
+                z_pts[k] = z_k
+            if not all_finite:
+                print(
+                    "WARNING: batched UKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
+                continue
+            z_mean = _circular_mean(z_pts, w_m)
+            dz_pts = _wrap_angles(z_pts - z_mean)
+            residual = _wrap_angles(observed - z_mean)
+            # A known attitude gives a constant bearing even when the rate varies.
+            if np.all(p[:3, :3] == 0.0):
+                dz_pts[:] = 0.0
+            r_i = _sensor_noise_matrix(code[i], 2, chol[i], scalars[i])
+            try:
+                q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
+                    q, w, p, dx_pts, dz_pts, w_c, r_i, residual
+                )
+            except Exception:
+                print(
+                    "WARNING: batched UKF sensor",
+                    i,
+                    "update skipped (innovation covariance is singular)",
+                )
+                continue
+            if diagnostics is not None:
+                post_pred = ungated_measurement(q_next, i, sensor_config, references)
+                if np.all(np.isfinite(post_pred)):
+                    post_res = _wrap_angles(observed - post_pred)
+                else:
+                    post_res = np.full(2, np.nan)
+                _record_measurement_diagnostics(
+                    diagnostics, flags, 2, residual, innovation, post_res, gain
+                )
+            q, w, p = q_next, w_next, p_next
 
     if diagnostics is not None:
         if flags & 4:

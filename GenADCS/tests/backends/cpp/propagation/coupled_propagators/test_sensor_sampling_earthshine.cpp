@@ -41,7 +41,7 @@ CoarseSunSensor nadir_sensor(const Eigen::Vector3d &nadir, double albedo) {
           albedo};
 }
 void check_constellation_ephemeris() {
-  auto shared = std::make_shared<DefaultEphemeris>();
+  auto shared = std::make_shared<EphemerisCache>();
   Runtime dynamics, sensor, idle, custom;
   dynamics.constellation_ephemeris = shared;
   sensor.constellation_ephemeris = shared;
@@ -64,7 +64,18 @@ void check_constellation_ephemeris() {
   custom.initialize_models();
   CHECK(custom.ephemeris == supplied);
   CHECK(custom.ephemeris != dynamics.ephemeris);
-  CHECK(DefaultEphemeris().get() != dynamics.ephemeris);
+  CHECK(EphemerisCache().get() != dynamics.ephemeris);
+
+  // A previous successful lookup must never mask another member's bad path.
+  idle.ephemeris_path = dynamics.ephemeris->filepath().string() + ".missing";
+  bool rejected = false;
+  try {
+    idle.load_ephemeris();
+  } catch (const std::runtime_error &) {
+    rejected = true;
+  }
+  CHECK(rejected);
+  CHECK(shared->get() == dynamics.ephemeris);
 }
 } // namespace
 

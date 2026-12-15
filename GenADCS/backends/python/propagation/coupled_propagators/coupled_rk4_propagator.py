@@ -54,7 +54,12 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
 )
-from ._coupled_dynamics import environment_requirements, refresh_body_disturbances
+from ._coupled_dynamics import (
+    SIGNAL_CHUNK_STEPS,
+    check_integration_state,
+    environment_requirements,
+    refresh_body_disturbances,
+)
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     _estimator_actuator_state,
     _estimator_references,
@@ -206,6 +211,7 @@ def _integrate_chunk(
             y = _rk4_step(y, epoch_jd, step_dt, p)
         else:
             y = _rk4_step(y, epoch_jd, step_dt, stages)
+        check_integration_state(y, p.radius)
         goal_y = y
         completed = row + 1
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
@@ -458,6 +464,7 @@ class CoupledRK4Propagator:
         y = pack_state(state, runtime.wheel_commands.size)
         if runtime.wheel_commands.size:
             _project_wheel_momentum(y, runtime)
+        check_integration_state(y, runtime.radius)
         full_steps, remainder = split_duration(tf, self.dt)
         step_count = full_steps + int(remainder > 0.0)
         if (
@@ -573,9 +580,9 @@ class CoupledRK4Propagator:
         last_ff_w = np.full(3, np.nan, dtype=np.float64)
         last_ref_torque = np.full(3, np.nan, dtype=np.float64)
         sm_trace = (
-            np.full((len(elapsed), 3), -1, dtype=np.int64)
+            np.full((len(elapsed), 4), -1, dtype=np.int64)
             if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 3), dtype=np.int64)
+            else np.empty((0, 4), dtype=np.int64)
         )
         ctrl_log = (
             np.full((len(elapsed), 20), np.nan, dtype=np.float64)
@@ -811,56 +818,59 @@ class CoupledRK4Propagator:
                     )
                     bar.update(count)
         elif step_count:
-            _integrate_chunk(
-                y,
-                state.orbit.julian_date,
-                self.dt,
-                full_steps,
-                remainder,
-                runtime,
-                output,
-                0,
-                step_count,
-                record_every,
-                sensor_every,
-                sensor_config,
-                clean,
-                reading,
-                seed,
-                est_rt,
-                est_inherit,
-                est_work,
-                live,
-                cov_start,
-                estimates,
-                estimator_flags,
-                ctrl_rt,
-                adcs_sm_runtime,
-                obc_runtime,
-                obc_work,
-                adcs_work,
-                ctrl_work,
-                default_ctrl_idx,
-                obc_every,
-                adcs_sm_every,
-                rw_enabled,
-                mtq_enabled,
-                base_wheel_max,
-                base_mtq_max,
-                sm_scalars,
-                last_ff_torque,
-                last_ff_q,
-                last_ff_w,
-                last_ref_torque,
-                ctrl_log_flags,
-                sm_trace,
-                ctrl_log,
-                cmd_wheel_log,
-                cmd_dipole_log,
-                sensor_errors,
-                orbit_rt,
-                stages,
-            )
+            # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
+            for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
+                count = min(SIGNAL_CHUNK_STEPS, step_count - start)
+                y = _integrate_chunk(
+                    y,
+                    state.orbit.julian_date,
+                    self.dt,
+                    full_steps,
+                    remainder,
+                    runtime,
+                    output,
+                    start,
+                    count,
+                    record_every,
+                    sensor_every,
+                    sensor_config,
+                    clean,
+                    reading,
+                    seed,
+                    est_rt,
+                    est_inherit,
+                    est_work,
+                    live,
+                    cov_start,
+                    estimates,
+                    estimator_flags,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    obc_runtime,
+                    obc_work,
+                    adcs_work,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    obc_every,
+                    adcs_sm_every,
+                    rw_enabled,
+                    mtq_enabled,
+                    base_wheel_max,
+                    base_mtq_max,
+                    sm_scalars,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    sensor_errors,
+                    orbit_rt,
+                    stages,
+                )
         base_out = (
             (elapsed, output, clean, reading, estimates)
             if np.any(est_rt.kinds != 0) or orbit_rt.kind

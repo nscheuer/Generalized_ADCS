@@ -19,16 +19,18 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_ukf import (
+    _sigma_attitudes,
     _chart_limited_alpha,
     _cholesky_psd,
     _record_measurement_diagnostics,
     _state_deviations,
     _ukf_weights,
+    _circular_mean,
     _second_order_noise,
     _wrap_angles,
 )
 from .base import AttitudeFilter
-from .innovation import sqrt_factor_singular
+from .innovation import innovation_solve, sqrt_factor_singular
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -132,19 +134,24 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def _cholupdate(s_mat: np.ndarray, vec: np.ndarray, sign: float) -> np.ndarray:
+def _cholupdate(
+    s_mat: np.ndarray, vec: np.ndarray, sign: float, innovation: bool = False,
+) -> np.ndarray:
     """Rank-1 Cholesky update (sign=+1) or downdate (sign=-1) on lower-triangular S."""
     n = s_mat.shape[0]
     out = s_mat.copy()
     x = vec.copy()
     for k in range(n):
         diag = out[k, k]
-        if abs(diag) < 1.0e-15:
-            p_fallback = s_mat @ s_mat.T + sign * np.outer(vec, vec)
-            return _cholesky_psd(p_fallback)
         r2 = diag * diag + sign * x[k] * x[k]
-        if r2 <= 1.0e-30:
+        if abs(diag) < 1.0e-15 or r2 <= 1.0e-30:
             p_fallback = s_mat @ s_mat.T + sign * np.outer(vec, vec)
+            if innovation:
+                # Zero right-hand sides run only the relative pivot test.
+                # Check before the state covariance fallback adds jitter.
+                _, ok = innovation_solve(p_fallback, np.empty((n, 0)))
+                if not ok:
+                    raise ValueError("innovation covariance is singular")
             return _cholesky_psd(p_fallback)
         r = np.sqrt(r2)
         c = r / diag
@@ -176,10 +183,8 @@ def _sigma_points_from_sqrt(
     w_pts[0] = w
     for i in range(n):
         offset = gamma * s_mat[:, i]
-        dq = rotation_vector_to_quaternion(offset[:3])
-        q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
+        q_pts[1 + i], q_pts[1 + n + i] = _sigma_attitudes(q_pts[0], offset[:3])
         w_pts[1 + i] = w + offset[3:]
-        q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
         w_pts[1 + n + i] = w - offset[3:]
     return q_pts, w_pts, w_m, w_c
 
@@ -197,6 +202,11 @@ def _predict_sqrt(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
+    if dt == 0.0:
+        # No elapsed time. Avoid inventing spread by recombining sigma points.
+        _ukf_weights(alpha, beta, kappa)
+        # Match the float64 arrays returned by the propagated sigma points.
+        return normalize_quaternion(q.astype(np.float64)), w.astype(np.float64), s_mat.copy()
     q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)
     count = q_pts.shape[0]
     q_prop = np.empty((count, 4))
@@ -303,7 +313,7 @@ def _correct_srukf(
             s_z[:, i] = -s_z[:, i]
 
     sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
-    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
+    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
     if sqrt_factor_singular(s_z):
@@ -505,8 +515,7 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
                 if fine_sensor_underweighting:

@@ -6,15 +6,20 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .config import DynamicsConfig
 from .environment import Environment
-from .hardware import Satellite
+from .hardware import CustomEstimator, Satellite
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_RECORD_WIDTH
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
@@ -115,6 +120,13 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
     return np.flatnonzero(whole & (steps % every == 0))
 
 
+def thruster_enabled_rows(masks: np.ndarray, count: int) -> np.ndarray:
+    """Unpack the state-machine trace's enable bitmask into one 0/1 column per thruster."""
+    masks = np.asarray(masks, dtype=np.int64)
+    return ((masks[:, None] >> np.arange(count, dtype=np.int64)) & 1).astype(np.float64)
+
+
+@records_configuration()
 def simulate(
     satellite: Satellite,
     environment: Environment,
@@ -135,8 +147,7 @@ def simulate(
     ``"rust"``); names are case-sensitive.
     """
     backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend)
-    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend, solver, dynamics)
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
@@ -179,6 +190,7 @@ def simulate(
         dt = solver.propagator.dt
         tf = solver.tf
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
@@ -195,6 +207,11 @@ def simulate(
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
     # int64 specialization, while np.uint64 compiles a uint64 kernel.
     seed = validate_seed(seed)
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    requested_format = resultsformat
+    resultsformat = with_actuator_logs(resultsformat, satellite, environment, backend)
 
     sensor_every = (
         satellite.adcs.N
@@ -222,7 +239,7 @@ def simulate(
         and satellite.obc.state_machine is not None
     ):
         record_every = math.gcd(record_every, satellite.obc.N)
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, (satellite,))
     if separate:
         assert tf is not None
         sgp4_record = None
@@ -389,7 +406,14 @@ def simulate(
         sensor_rows["adcs_goal"] = integration[sm_idx][on_grid, 2:3].astype(np.float64)
     if ctrl_log_flags:
         _record_controls(sensor_rows, resultsformat, on_grid, *integration[-3:])
-    return record_samples(
+    if resultsformat.thruster_enabled and (
+        satellite.adcs.state_machine is not None
+        or (satellite.obc is not None and satellite.obc.state_machine is not None)
+    ):
+        sensor_rows["thruster_enabled"] = thruster_enabled_rows(
+            integration[sm_idx][on_grid, 3], len(satellite.adcs.thrusters)
+        )
+    result = record_samples(
         times_s,
         state_vectors,
         resultsformat,
@@ -401,10 +425,12 @@ def simulate(
         sensor_rows,
         seed=int(seed),
         dt=float(dt),
+        thruster_force_applied=not (separate and ignore_force),
     )
+    return drop_unrequested_fields(result, requested_format, resultsformat)
 
 
-def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
+def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     diagnostic_names = (
         "estimated_attitude",
@@ -425,6 +451,11 @@ def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
         for i, name in enumerate(diagnostic_names)
         if getattr(resultsformat, name)
     )
+    # Validate the full set before any member of a constellation gets its first tick.
+    if estimator_flags & 0x3F0 and any(
+        isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
+    ):
+        raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
     ctrl_log_flags = (
         (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
         | (2 if resultsformat.feedforward_torque else 0)

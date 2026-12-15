@@ -4,11 +4,18 @@
 
 ## Mathematical Model
 
-Given the desired body torque $\boldsymbol{\tau}_c \in \mathbb{R}^3$, reaction-wheel axis matrix $A_{\text{rw}} \in \mathbb{R}^{3 \times n_{\text{rw}}}$ with Moore-Penrose pseudoinverse $A_{\text{rw}}^+$, orthogonal nullspace projector $N = I_{n_{\text{rw}}} - A_{\text{rw}}^+ A_{\text{rw}}$, and nullspace desaturation bias $\mathbf{u}_0 \in \mathbb{R}^{n_{\text{rw}}}$, the commanded wheel torques are:
+Let $A$ have the wheel axes as columns. For the requested wheel torque $\boldsymbol{\tau}_{\rm req}$, the minimum-norm command is $\mathbf u_c=A^+\boldsymbol{\tau}_{\rm req}$. The [attitude controller](../attitude_controller.md) has already accounted for any magnetic dumping torque in this request.
+
+The allocator projects the momentum bias into the null space, $\mathbf d=(I-A^+A)\mathbf u_0$. If $\mathbf u_c$ is within the wheel limits, it uses the largest common scale that keeps every wheel within its limit.
 
 $$
-\mathbf{u}_{\text{rw}} = \operatorname{clip}\!\left(A_{\text{rw}}^+ \boldsymbol{\tau}_c + N \mathbf{u}_0,\, -\mathbf{u}_{\max},\, \mathbf{u}_{\max}\right)
+\mathbf u_{\rm rw}=\mathbf u_c+\alpha\mathbf d,\qquad
+\alpha=\max\{a\in[0,1]: |u_{c,i}+a d_i|\le u_{\max,i}\text{ for every }i\}.
 $$
+
+Since $A\mathbf d=0$, scaling the whole correction preserves the allocated body torque. For example, two parallel wheels with zero requested body torque, a requested bias of $(0.5,-0.5)$ mN m and limits of $(0.2,1.0)$ mN m receive $(0.2,-0.2)$ mN m. Clipping the two independently would introduce a net torque of $-0.3$ mN m.
+
+If the base command already exceeds a limit, the allocator drops the bias and clips the base command wheel by wheel. In this case the delivered body torque can differ from the request.
 
 ## API Reference
 

@@ -1,6 +1,6 @@
 # Orbital State
 
-`OrbitalState` represents the translational state of the spacecraft at an epoch Julian date $t_{\mathrm{JD}}$ in Cartesian coordinates:
+`OrbitalState` represents the translational state of the spacecraft at an epoch Julian date $t_{\mathrm{JD}}$ (UTC) in Cartesian coordinates:
 
 $$\mathbf{r} \in \mathbb{R}^3 \quad [\mathrm{m}], \qquad \mathbf{v} \in \mathbb{R}^3 \quad [\mathrm{m/s}]$$
 

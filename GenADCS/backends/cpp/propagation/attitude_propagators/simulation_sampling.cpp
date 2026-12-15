@@ -148,6 +148,7 @@ SimulationSampler::SimulationSampler(
         f != "feedforward_torque" && f != "feedforward_attitude" &&
         f != "feedforward_rate" && f != "reference_torque" &&
         f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
+        f != "thruster_enabled" &&
         f != "expected_reading_missing" && !sensor_fields.count(f) &&
         !orbit_fields.count(f)) {
       est_fields_.insert(f);

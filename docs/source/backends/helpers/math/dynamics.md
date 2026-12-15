@@ -16,7 +16,17 @@ $$
 \left(J - A^T D A\right)\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + A^T\mathbf{u}_w - \boldsymbol{\omega} \times \left(J\boldsymbol{\omega} + A^T \mathbf{h}_w\right), \qquad \dot{\mathbf{h}}_w = -\mathbf{u}_w - D A\dot{\boldsymbol{\omega}},
 $$
 
-where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is the effective inertia used in the angular-acceleration solve (the same matrix as $\mathbf{J}_{\text{bus}}$ in [Attitude Propagators](../../propagation/attitude_propagators.md)), and $\boldsymbol{\tau}_{\text{ext}}$ is the net external torque. Wheel torques follow the sign convention in [Actuators](../../hardware/actuators.md). The simulator integrates this law; the `wheel_momentum_derivative` helper below returns $\boldsymbol{\tau}_w - A\dot{\boldsymbol{\omega}}$ (with $\boldsymbol{\tau}_w$ its `wheel_torque` argument) and omits the rotor inertia.
+where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is the effective inertia used in the angular-acceleration solve (the same matrix as $\mathbf{J}_{\text{bus}}$ in [Attitude Propagators](../../propagation/attitude_propagators.md)), and $\boldsymbol{\tau}_{\text{ext}}$ is the net external torque. Wheel torques follow the sign convention in [Actuators](../../hardware/actuators.md).
+
+## Using the standalone helpers
+
+The simulator integrates the coupled equations above. To reproduce the angular acceleration with `wheel_coupled_angular_acceleration`, pass the effective bus inertia $J_b=J-A^T D A$, **absolute** rotor momenta $\mathbf h_{\rm abs}=\mathbf h_w+D A\boldsymbol\omega$, and combined torque $\boldsymbol\tau_{\rm ext}+A^T\mathbf u_w$. The helper uses the same inertia for the solve and the momentum calculation. With these inputs $J_b\boldsymbol\omega+A^T\mathbf h_{\rm abs}=J\boldsymbol\omega+A^T\mathbf h_w$.
+
+The standalone `wheel_momentum_derivative` returns `wheel_torque - wheel_axes_b @ angular_acceleration_b`. It has no rotor inertia argument, so its second term has units of angular acceleration. Using that output as a momentum rate can violate angular momentum conservation. For the simulator's relative wheel momenta, use the following expression with one spin inertia per wheel, one axis per row and the torque each wheel applies to the body.
+
+```python
+h_dot = -wheel_commands - rotor_inertias * (wheel_axes_b @ angular_acceleration_b)
+```
 
 ## API Reference
 

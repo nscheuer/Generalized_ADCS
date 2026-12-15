@@ -260,9 +260,19 @@ def test_rk4_stage_tables_follow_dynamics_even_with_sensor_models() -> None:
             else:
                 assert illumination == 1.0
 
-        # A stage selected incorrectly must fail before using placeholders.
+        # Direct callers can bypass the RK4 step. Reject missing tables at
+        # the lookup itself, before a derivative can consume placeholders.
+        invalid = compact._replace(**{flag: True})
         with pytest.raises(ValueError, match="missing required environment tables"):
-            rk._rk4_step(y, jd, 0.1, compact._replace(**{flag: True}))
+            dynamics._environment_conditions(pos, vel, jd, invalid)
+        with pytest.raises(ValueError, match="missing required environment tables"):
+            rk._rk4_step(y, jd, 0.1, invalid)
+
+    # Even a zero command can change on a later tick.
+    with pytest.raises(ValueError, match="missing required environment tables"):
+        dynamics._environment_conditions(
+            pos, vel, jd, compact._replace(dipole_commands=np.zeros(1))
+        )
 
 
 def test_rk4_stage_sees_later_magnetorquer_commands() -> None:
