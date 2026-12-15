@@ -277,7 +277,7 @@ def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> No
     chunks = []
 
     def capture(*args):
-        chunks.append(args[7:9])  # start, count
+        chunks.append(args[1:3])  # start, count
         integrate(*args)
 
     monkeypatch.setattr(fleet, "SIGNAL_CHUNK_STEPS", 3)

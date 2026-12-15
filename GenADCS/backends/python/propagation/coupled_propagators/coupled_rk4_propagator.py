@@ -205,8 +205,8 @@ def _integrate_chunk(
         if p.disturbance_factors.shape[0]:
             refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
-        # The constellation loop calls this for one step at a time. Passing a
-        # second tuple there costs more than the narrower stage calls save.
+        # The constellation loop leaves ``stages`` out and steps on the full
+        # runtime, as it did when it called this one step at a time.
         if stages is None:
             y = _rk4_step(y, epoch_jd, step_dt, p)
         else:

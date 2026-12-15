@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 import math
 
-from numba import njit
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
@@ -79,110 +78,20 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
-@njit(cache=True, nogil=True)
-def _integrate_constellation_chunk(
-    ys,
-    initial_jd: float,
-    dt: float,
-    full_steps: int,
-    remainder: float,
-    runtimes,
-    outputs,
-    start: int,
-    count: int,
-    record_every: int,
-    sensor_everys: np.ndarray,
-    sensor_configs,
-    cleans,
-    readings,
-    seeds: np.ndarray,
-    est_rts,
-    est_inherits: np.ndarray,
-    est_works,
-    lives,
-    cov_starts: np.ndarray,
-    estimates_all,
-    estimator_flags: int,
-    ctrl_rts,
-    adcs_sm_runtimes,
-    obc_runtimes,
-    obc_works,
-    adcs_works,
-    ctrl_works,
-    default_ctrl_idxs: np.ndarray,
-    obc_everys: np.ndarray,
-    adcs_sm_everys: np.ndarray,
-    rw_enableds,
-    mtq_enableds,
-    base_wheel_maxs,
-    base_mtq_maxs,
-    sm_scalars_all,
-    last_ff_torques,
-    last_ff_qs,
-    last_ff_ws,
-    last_ref_torques,
-    ctrl_log_flags: int,
-    sm_traces,
-    ctrl_logs,
-    cmd_wheel_logs,
-    cmd_dipole_logs,
-    sensor_errorss,
-    orbit_rts,
-) -> None:
-    """Advance all satellites synchronously inside a single Numba loop."""
-    n_sats = len(ys)
-    for row in range(start, start + count):
-        for i in range(n_sats):
-            y_next = _integrate_chunk(
-                ys[i],
-                initial_jd,
-                dt,
-                full_steps,
-                remainder,
-                runtimes[i],
-                outputs[i],
-                row,
-                1,
-                record_every,
-                int(sensor_everys[i]),
-                sensor_configs[i],
-                cleans[i],
-                readings[i],
-                seeds[i],
-                est_rts[i],
-                int(est_inherits[i]),
-                est_works[i],
-                lives[i],
-                int(cov_starts[i]),
-                estimates_all[i],
-                estimator_flags,
-                ctrl_rts[i],
-                adcs_sm_runtimes[i],
-                obc_runtimes[i],
-                obc_works[i],
-                adcs_works[i],
-                ctrl_works[i],
-                int(default_ctrl_idxs[i]),
-                int(obc_everys[i]),
-                int(adcs_sm_everys[i]),
-                rw_enableds[i],
-                mtq_enableds[i],
-                base_wheel_maxs[i],
-                base_mtq_maxs[i],
-                sm_scalars_all[i],
-                last_ff_torques[i],
-                last_ff_qs[i],
-                last_ff_ws[i],
-                last_ref_torques[i],
-                ctrl_log_flags,
-                sm_traces[i],
-                ctrl_logs[i],
-                cmd_wheel_logs[i],
-                cmd_dipole_logs[i],
-                sensor_errorss[i],
-                orbit_rts[i],
-            )
-            ys[i][:] = y_next
+def _integrate_constellation_chunk(members, start: int, count: int) -> None:
+    """Advance every satellite over output rows ``start`` to ``start + count``.
+
+    ``members`` holds one argument tuple per satellite for the compiled
+    ``_integrate_chunk``. The satellites share no state, so integrating each
+    one over the whole chunk in turn gives the same numbers as stepping the
+    fleet row by row. The fleet is never passed to Numba as one object: a
+    tuple of 1,000 or more members is refused, and each fleet size and member
+    mix would compile its own specialisation. Each member compiles (or loads
+    from the cache) the specialisation of its own types instead.
+    """
+    for head, tail in members:
+        y = head[0]
+        y[:] = _integrate_chunk(*head, start, count, *tail)
 
 
 def _normalize_inputs(
@@ -565,41 +474,44 @@ def simulate_constellation(
         sensor_errorss.append(s_err)
         orbit_rts.append(orbit_rt)
 
-    chunk_args = (
-        tuple(ys), epoch_jd, dt, full_steps, remainder, tuple(runtimes), tuple(outputs),
-    )
-    tail_args = (
-        record_every, sensor_everys, tuple(sensor_configs), tuple(cleans), tuple(readings),
-        seeds, tuple(est_rts), est_inherits, tuple(est_works),
-        tuple(lives), cov_starts, tuple(estimates_all), estimator_flags,
-        tuple(ctrl_rts), tuple(adcs_sm_runtimes), tuple(obc_runtimes),
-        tuple(obc_works), tuple(adcs_works), tuple(ctrl_works),
-        default_ctrl_idxs, obc_everys, adcs_sm_everys,
-        tuple(rw_enableds), tuple(mtq_enableds), tuple(base_wheel_maxs), tuple(base_mtq_maxs),
-        tuple(sm_scalars_all), tuple(last_ff_torques), tuple(last_ff_qs), tuple(last_ff_ws),
-        tuple(last_ref_torques), ctrl_log_flags,
-        tuple(sm_traces), tuple(ctrl_logs), tuple(cmd_wheel_logs), tuple(cmd_dipole_logs),
-        tuple(sensor_errorss),
-        tuple(orbit_rts),
-    )
+    members = [
+        (
+            (ys[i], epoch_jd, dt, full_steps, remainder, runtimes[i], outputs[i]),
+            (
+                record_every, int(sensor_everys[i]), sensor_configs[i], cleans[i], readings[i],
+                seeds[i], est_rts[i], int(est_inherits[i]), est_works[i],
+                lives[i], int(cov_starts[i]), estimates_all[i], estimator_flags,
+                ctrl_rts[i], adcs_sm_runtimes[i], obc_runtimes[i],
+                obc_works[i], adcs_works[i], ctrl_works[i],
+                int(default_ctrl_idxs[i]), int(obc_everys[i]), int(adcs_sm_everys[i]),
+                rw_enableds[i], mtq_enableds[i], base_wheel_maxs[i], base_mtq_maxs[i],
+                sm_scalars_all[i], last_ff_torques[i], last_ff_qs[i], last_ff_ws[i],
+                last_ref_torques[i], ctrl_log_flags,
+                sm_traces[i], ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i],
+                sensor_errorss[i],
+                orbit_rts[i],
+            ),
+        )
+        for i in range(n_sats)
+    ]
 
     if solver.progress and step_count:
         from tqdm import tqdm
 
         chunk = max(1, int(solver.progress_chunk_steps))
         with tqdm(total=1, desc="Compiling Numba constellation kernels", unit="stage") as bar:
-            _integrate_constellation_chunk(*chunk_args, 0, 0, *tail_args)
+            _integrate_constellation_chunk(members, 0, 0)
             bar.update(1)
         with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
             for start in range(0, step_count, chunk):
                 count = min(chunk, step_count - start)
-                _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
+                _integrate_constellation_chunk(members, start, count)
                 bar.update(count)
     else:
         # Return from Numba periodically so Python can deliver pending Ctrl-C.
         for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
             count = min(SIGNAL_CHUNK_STEPS, step_count - start)
-            _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
+            _integrate_constellation_chunk(members, start, count)
 
     sat_results: dict[str, SatelliteResult] = {}
     on_grid = recorded_rows(elapsed, dt, resultsformat.N)
