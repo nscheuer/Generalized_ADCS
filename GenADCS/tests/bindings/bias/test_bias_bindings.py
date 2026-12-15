@@ -128,16 +128,12 @@ def test_apply_reads_the_current_bias_without_advancing(
     for expected in (12.0, 12.5, 13.0):
         np.testing.assert_array_equal(model.apply(value, dt=1.0, rng=rng), expected)
         np.testing.assert_array_equal(model.apply(value, dt=0.0, rng=rng), expected)
-        if models.__name__ == "GenADCS.backends.rust.bias":
-            np.testing.assert_array_equal(
-                model.apply([10.0, 20.0], dt=1.0, rng=rng), [expected, expected + 10.0]
-            )
         model.advance(1.0, [1.0])
     assert rng.random() == np.random.default_rng(52).random()
 
 
 @pytest.mark.parametrize("name", NAMES[1:])
-def test_named_bias_uses_updated_state(
+def test_named_bias_uses_updated_state_and_requires_matching_width(
     models: ModuleType, name: str
 ) -> None:
     model = getattr(models, name)(0.5)
@@ -145,13 +141,8 @@ def test_named_bias_uses_updated_state(
     gain = 1.5 if name == "ScaleFactorError" else 1.0
     value = np.array([10.0, 20.0])
     np.testing.assert_array_equal(model.apply(value[:1], 0.0), gain * 10.0 + 1.0)
-    if models.__name__ == "GenADCS.backends.rust.bias":
-        # A named scalar model still applies one common bias to an entire vector.
-        np.testing.assert_array_equal(model.apply(value, 0.0), gain * value + 1.0)
-        np.testing.assert_array_equal(model.apply(value[:, None], 0.0), gain * value[:, None] + 1.0)
-    else:
-        with pytest.raises(ValueError, match="matching shapes"):
-            model.apply(value, 0.0)
+    with pytest.raises(ValueError, match="matching shapes"):
+        model.apply(value, 0.0)
     vector = model.broadcast_to(2)
     np.testing.assert_array_equal(vector.apply(value, 0.0), gain * value + 1.0)
 

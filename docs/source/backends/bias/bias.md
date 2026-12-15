@@ -37,9 +37,7 @@ Then `model.apply(value, dt)` reads the current bias. Calling `apply` again
 does not advance time or draw noise. Its `dt` and `rng` arguments are kept
 for compatibility. For a vector of length `n`, use
 `model = model.broadcast_to(n)` before the first advance. Sensors do this
-automatically. The Rust Python bindings also accept a vector directly on
-a named scalar model. In that case every component shares the same bias,
-including the same random walk.
+automatically.
 
 ## Using a model on a sensor
 
