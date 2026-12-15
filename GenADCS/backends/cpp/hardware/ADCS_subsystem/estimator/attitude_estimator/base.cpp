@@ -96,17 +96,19 @@ Eigen::Matrix3d validate_acceleration(Eigen::Matrix3d a) {
 } // namespace
 AttitudeEstimator::AttitudeEstimator(Eigen::Vector4d q, Eigen::Vector3d w,
                                      Eigen::MatrixXd p, Eigen::Matrix3d a,
-                                     std::set<std::string> r)
+                                     std::set<std::string> r,
+                                     PropagationOptions options)
     : AttitudeEstimator(std::move(q), std::move(w), std::move(p), std::move(a),
-                        std::move(r), false) {}
+                        std::move(r), false, std::move(options)) {}
 AttitudeEstimator::AttitudeEstimator(Eigen::Vector4d q, Eigen::Vector3d w,
                                      Eigen::MatrixXd p, Eigen::Matrix3d a,
                                      std::set<std::string> r,
-                                     bool allow_variable_covariance)
+                                     bool allow_variable_covariance,
+                                     PropagationOptions options_in)
     : quaternion(normalize(q)), rate(validate_rate(w)),
       covariance(validate_covariance(p, allow_variable_covariance)),
       acceleration_psd(validate_acceleration(a)),
-      record(validate_record(std::move(r))) {}
+      record(validate_record(std::move(r))), options(std::move(options_in)) {}
 State AttitudeEstimator::prepare() const {
   return {quaternion, rate, covariance};
 }

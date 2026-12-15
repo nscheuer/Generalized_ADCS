@@ -14,7 +14,8 @@ public:
                           double beta = 2.0, double kappa = 0.0,
                           std::set<std::string> record = {},
                           bool fine_sensor_underweighting = false,
-                          bool fine_sensor_no_reading_update = false);
+                          bool fine_sensor_no_reading_update = false,
+                          PropagationOptions options = {});
 
   const double alpha;
   const double beta;
@@ -42,12 +43,20 @@ public:
                             double beta = 2.0, double kappa = 0.0,
                             bool fine_sensor_underweighting = false,
                             bool no_reading_update = false,
-                            bool sun_lit = false);
+                            bool sun_lit = false,
+                            const ProcessModel *model = nullptr,
+                            const ProcessInputs *inputs = nullptr);
 
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt,
                        double alpha = 1.0, double beta = 2.0,
                        double kappa = 0.0);
+  /// Square-root prediction through the rigid-body process model.
+  static State predict_dynamics(const State &state,
+                                const Eigen::Matrix3d &acceleration_psd,
+                                double dt, const ProcessModel &model,
+                                const ProcessInputs &inputs, double alpha = 1.0,
+                                double beta = 2.0, double kappa = 0.0);
 
   // With no_reading_update, a fine Sun or fine Earth sensor whose reading is
   // NaN is used as "target outside the field of view" (see

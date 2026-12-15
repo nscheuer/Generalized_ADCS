@@ -1,12 +1,16 @@
 """Prepare the fixed model data used by native coupled integration."""
 from types import SimpleNamespace
-from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
+from GenADCS.backends.shared.validation import (
+    is_builtin_dynamics_model,
+    is_builtin_environment_model,
+)
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
-from GenADCS.backends.shared.space_weather import space_weather_runtime
+from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
+from GenADCS.backends.shared.ephemeris import ephemeris_path
 SECONDS_PER_DAY=86400.0
 _FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
 _TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
@@ -21,7 +25,7 @@ def _atmosphere_fields(atmosphere, has_drag):
             raise ValueError("drag requires environment.atmosphere")
         return {"atmosphere_kind":0,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
     kind=_ATMOSPHERE_KINDS.get(type(atmosphere).__name__,0)
-    if has_drag and kind==0:
+    if has_drag and not is_builtin_environment_model(atmosphere, _ATMOSPHERE_KINDS):
         raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
     if kind==2:
         return {
@@ -49,6 +53,52 @@ def _thruster_direction_with_misalignment(orientation, misalignment):
     rot_z = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
     direction = rot_z @ (rot_y @ (rot_x @ axis))
     return np.ascontiguousarray(direction / np.linalg.norm(direction))
+
+
+def _same_array(actual, expected):
+    """Equal up to rounding, so a model prepared by another backend's helper still matches."""
+    actual = np.asarray(actual, dtype=np.float64)
+    return actual.shape == expected.shape and bool(np.allclose(actual, expected, rtol=1e-12, atol=1e-15))
+
+
+def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, inertia, mass, ephemeris):
+    """Refuse models built from another geometry than ``satellite.geometry``.
+
+    The native kernels use the satellite's panels, inertia and mass, while the
+    recorded diagnostics evaluate the models themselves, so the two must
+    agree. The checks and messages are those of the Python backend.
+    """
+    normals, arms, areas, coefficients = panels
+    for flag, model in panel_models:
+        if model is None:
+            continue
+        same = (
+            _same_array(model.normals_b, normals)
+            and _same_array(model.arms_b, arms)
+            and _same_array(model.areas, areas)
+        )
+        # Sentman computes its coefficients; only the panels must match.
+        if same and not type(model).__name__.startswith("Sentman"):
+            if flag.startswith("drag"):
+                same = _same_array(model.drag_coefficients, coefficients[:, 0])
+            else:
+                same = _same_array(model.optical_coefficients, coefficients[:, 1:4])
+        if not same:
+            raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
+    if gravity_gradient is not None and not _same_array(gravity_gradient.inertia_b, inertia):
+        raise ValueError("gravity_gradient_model inertia differs from satellite.geometry")
+    if third_body is not None or any(
+        flag.startswith("srp") and model is not None for flag, model in panel_models
+    ):
+        if not is_builtin_environment_model(ephemeris, ("DE421",)):
+            raise ValueError("compiled SRP and third-body forces require environment.ephemeris=DE421()")
+    if third_body is not None:
+        if third_body.mass != mass or not is_builtin_environment_model(
+            third_body.ephemeris, ("DE421",)
+        ):
+            raise ValueError(
+                "third_body_model mass or ephemeris differs from the simulation configuration"
+            )
 
 
 def _prepare(satellite, environment, dynamics):
@@ -92,32 +142,38 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("planetary body requires positive finite mu and radius")
     forces=tuple(dynamics.forces)
     torques=tuple(dynamics.torques)
-    if any(type(model).__name__ not in _FORCE_NAMES for model in forces):
+    if any(not is_builtin_dynamics_model(model, _FORCE_NAMES) for model in forces):
         raise TypeError("dynamics.forces contains an unsupported force model")
-    if any(type(model).__name__ not in _TORQUE_NAMES for model in torques):
+    if any(not is_builtin_dynamics_model(model, _TORQUE_NAMES) for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
     if sum(type(m).__name__ in _DRAG_FORCE_NAMES for m in forces)>1:
         raise ValueError("dynamics.forces may contain at most one drag force model")
     if sum(type(m).__name__ in _DRAG_TORQUE_NAMES for m in torques)>1:
         raise ValueError("dynamics.torques may contain at most one drag torque model")
+    # The native kernels apply one instance of each model type, so a second
+    # one would be dropped. Constant torques and body-fixed forces are summed.
+    for label,models,single_names in (("forces",forces,_SINGLE_FORCE_NAMES),("torques",torques,_SINGLE_TORQUE_NAMES)):
+        for name in single_names:
+            if sum(type(m).__name__==name for m in models)>1:
+                raise ValueError(f"dynamics.{label} may contain at most one {name}")
     df=next((m for m in forces if type(m).__name__ in _DRAG_FORCE_NAMES),None)
     dt=next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES),None)
-    if (df is not None or dt is not None) and environment.atmosphere is None:
-        raise ValueError("drag requires environment.atmosphere")
-    atmosphere_fields=_atmosphere_fields(
-        environment.atmosphere,
-        any(type(m).__name__ in _DRAG_FORCE_NAMES + _DRAG_TORQUE_NAMES for m in forces+torques),
-    )
+    has_drag = df is not None or dt is not None
+    atmosphere_fields = _atmosphere_fields(environment.atmosphere, has_drag)
     if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
         raise ValueError("residual dipole requires environment.magnetic_field")
-    if any(type(m).__name__=="StaticGravityGradientModel" and not np.array_equal(m.inertia_b,inertia) for m in torques):
-        raise ValueError("gravity gradient inertia differs from satellite.geometry")
     pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)
+    tb=pick(forces,"LunisolarForceModel")
     zm=pick(forces,"ZonalForceModel")
     rd=pick(torques,"StaticResidualDipoleModel")
     normals,arms,areas,coefficients=prepare_panels(geometry)
+    _check_model_geometry(
+        (("drag_force",df),("drag_torque",dt),("srp_force",pick(forces,"ProjectedAreaSRPForceModel")),("srp_torque",pick(torques,"ProjectedAreaSRPTorqueModel"))),
+        pick(torques,"StaticGravityGradientModel"),pick(forces,"LunisolarForceModel"),
+        (normals,arms,areas,coefficients),inertia,mass,environment.ephemeris,
+    )
     magnetic=environment.magnetic_field
     mtqs = satellite.adcs.magnetorquers
     mtq_axes = np.ascontiguousarray(np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape((-1, 3)))
@@ -159,14 +215,16 @@ def _prepare(satellite, environment, dynamics):
         drag_torque=dt is not None,
         **_sentman_fields(df,dt),
         **atmosphere_fields,
-        **space_weather_runtime(environment.atmosphere),
+        **space_weather_runtime(
+            environment.atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+        ),
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
-        residual_dipole=bool(rd),third_body=bool(pick(forces,"LunisolarForceModel")),
+        residual_dipole=bool(rd),third_body=bool(tb),
         magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 3 if type(magnetic).__name__=="WMM" else 0,
         magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
-        ephemeris_path=str(Path(__file__).resolve().parents[4] / "kernels/environment/ephemeris/de421/de421.bsp"),
+        ephemeris_path=ephemeris_path(environment.ephemeris, tb, mass),
         wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,
         wheel_commands=commands,wheel_max_momentum=np.ascontiguousarray(wheel_max_momentum),
         mtq_axes=mtq_axes,mtq_max_dipole=mtq_max_dipole,dipole_commands=dipole_commands,
@@ -175,6 +233,8 @@ def _prepare(satellite, environment, dynamics):
     )
 
 
+_SINGLE_FORCE_NAMES=("ZonalForceModel","LunisolarForceModel","ProjectedAreaSRPForceModel")
+_SINGLE_TORQUE_NAMES=("StaticGravityGradientModel","StaticResidualDipoleModel","ProjectedAreaSRPTorqueModel")
 _DRAG_FORCE_NAMES=("ProjectedAreaDragForceModel","SentmanDragForceModel")
 _DRAG_TORQUE_NAMES=("ProjectedAreaDragTorqueModel","SentmanDragTorqueModel")
 

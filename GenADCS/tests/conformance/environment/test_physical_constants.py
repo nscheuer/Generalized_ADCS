@@ -45,9 +45,8 @@ Three things the numbers show, kept visible in the tests below:
 * The lunar GM is the DE421 value. (Until it was corrected the code carried
   4.9048695e12 m^3/s^2, 0.042% higher.)
 
-The geodetic flattening and the Earth rotation rate used by the OBC
-conditions (7.2921159e-5 rad/s) are not checked: no primary source for them
-could be opened.
+See helpers/math/frames/test_earth_rotation_rate.py for the WGS 84
+inertial rotation rate used by the atmosphere, goals and OBC conditions.
 """
 
 import math

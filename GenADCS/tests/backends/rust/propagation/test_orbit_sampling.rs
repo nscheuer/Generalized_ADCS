@@ -121,6 +121,44 @@ fn pass_through_estimate_drives_the_references_and_the_goal() {
 }
 
 #[test]
+fn sensor_only_field_follows_the_selected_orbit_for_attitude_references() {
+    let y = state();
+    let mut counts = [0; 8];
+    counts[1] = 3;
+    counts[6] = 6;
+    let mut s = SimulationSampler::new(
+        vec![spec(1, 0.0), spec(6, 1.0e3)],
+        counts,
+        None,
+        2_461_000.5,
+        3,
+        false,
+    );
+    s.sampling_magnetic = Some(magnetic_native::NativeMagneticField::wmm().unwrap());
+    s.set_orbit_estimator(orbit_gnss("sensor", Vec::new()).unwrap(), true)
+        .unwrap();
+    s.sample(&y, 0.0, 0, &runtime()).unwrap();
+    // Identity attitude and mounting. The magnetometer sees truth, but
+    // noisy GNSS moves the reference position by hundreds of metres.
+    let measured = &s.readings_flat()[..3];
+    let reference = s.estimator_config.reference[0];
+    assert!(measured.iter().all(|x| x.is_finite()));
+    assert!(reference.iter().all(|x| x.is_finite()));
+    assert!(measured
+        .iter()
+        .zip(reference)
+        .any(|(a, b)| (a - b).abs() > 1e-12));
+    // Check which position is passed to WMM, whose field values are
+    // tested independently against the published NOAA samples.
+    let model = s.sampling_magnetic.as_ref().unwrap();
+    let estimated = s.orbit.as_ref().unwrap().estimate.position;
+    assert_eq!(
+        reference,
+        model.field_inertial_tesla(estimated, 2_461_000.5).unwrap()
+    );
+}
+
+#[test]
 fn truth_option_keeps_the_true_orbit_and_still_records() {
     let mut s = sampler();
     s.set_orbit_estimator(orbit_gnss("sensor", Vec::new()).unwrap(), false)

@@ -1,5 +1,6 @@
 #pragma once
 #include "attitude_mekf.hpp"
+#include "innovation.hpp"
 #include "censored_measurement.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -7,13 +8,73 @@
 #include <limits>
 
 namespace omni::hardware::estimator {
+// All attitude sigma points can coincide even while rates or biases vary.
+// In this case the attitude error is exactly zero. Multiplying the common
+// quaternion by its conjugate can otherwise create a false cross-covariance.
+template <typename Quaternions>
+inline bool identical_attitudes(const Quaternions &points) {
+  return std::all_of(points.begin(), points.end(), [&](const auto &q) {
+    return q.coeffs() == points.front().coeffs();
+  });
+}
+
 struct DirectionCorrection {
   State state;
   Eigen::VectorXd innovation;
   Eigen::MatrixXd innovation_covariance;
   Eigen::MatrixXd gain;
   Eigen::VectorXd residual;
+  double nis;
 };
+
+struct MagneticProjection {
+  Eigen::Matrix<double, 2, 3> basis;
+  Eigen::Matrix<double, 2, 3> transform;
+  Eigen::Matrix2d noise;
+  Eigen::Vector3d u;
+  double variance;
+
+  Eigen::VectorXd project(const Eigen::VectorXd &residual) const {
+    // Avoid a packet copy from a two-double temporary into VectorXd. GCC
+    // can diagnose a four-double load past the end under AVX and -Werror.
+    Eigen::VectorXd result(2);
+    for (Eigen::Index i = 0; i < 2; ++i) {
+      result[i] = transform(i, 0) * residual[0] +
+                  transform(i, 1) * residual[1] +
+                  transform(i, 2) * residual[2];
+    }
+    return result;
+  }
+};
+
+// For a fixed-bias magnetometer u^T H = 0. Condition transverse noise on
+// the measured radial noise before discarding that row (see innovation.py).
+inline std::optional<MagneticProjection>
+magnetic_projection(const Sensor &sensor, const Eigen::VectorXd &expected,
+                    const Eigen::VectorXd &observed) {
+  if (sensor.code != 1 || expected.cwiseAbs().maxCoeff() >= sensor.saturation ||
+      observed.cwiseAbs().maxCoeff() >= sensor.saturation)
+    return std::nullopt;
+  const Eigen::Vector3d field = expected - sensor.bias;
+  if (!(field.norm() > 0.0))
+    return std::nullopt;
+  const Eigen::Vector3d u = field.normalized();
+  Eigen::Index axis;
+  u.cwiseAbs().minCoeff(&axis);
+  const Eigen::Vector3d tangent = u.cross(Eigen::Vector3d::Unit(axis)).normalized();
+  Eigen::Matrix<double, 2, 3> basis;
+  basis.row(0) = tangent.transpose();
+  basis.row(1) = u.cross(tangent).transpose();
+  const auto &factor = sensor.noise_cholesky;
+  const Eigen::Vector3d radial = factor.transpose() * u;
+  const double variance = radial.squaredNorm();
+  auto transform = basis;
+  if (variance > 0.0)
+    transform -= ((basis * factor * radial) / variance) * u.transpose();
+  const Eigen::Matrix<double, 2, 3> noise = transform * factor;
+  return MagneticProjection{basis, transform, noise * noise.transpose(), u, variance};
+}
+
 // Clipped-reading terms for a coarse Sun sensor whose unclipped prediction
 // sensitivity * cos(incidence) + bias has this mean and variance under the
 // state uncertainty. The sensor holds the bias below the cosine cut-off, adds
@@ -28,11 +89,92 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
+// Local circular prediction for a fine Sun or Earth sensor. Limit the
+// angular shift by forward support and the paired projections at a pole.
+// See the estimator guide. Relative angles keep equal predictions exact.
+template <typename Angle, typename Weight>
+inline double circular_mean(int count, Angle angle, Weight weight,
+                            double fallback) {
+  const double pi = 3.14159265358979323846;
+  double sine = 0.0;
+  double cosine = 0.0;
+  const int n = count / 2;
+  double bound = 1.0;
+  for (int k = 0; k < count; ++k) {
+    const double relative = angle(k) - fallback;
+    sine += weight(k) * std::sin(relative);
+    cosine += weight(k) * std::cos(relative);
+    if (k > 0 && k <= n) {
+      const double pair = std::abs(std::cos(relative)) +
+                          std::abs(std::cos(angle(k + n) - fallback));
+      bound = std::min(bound, pair);
+    }
+  }
+  if (!(cosine > 1e-12)) {
+    return fallback;
+  }
+  bound = std::min(bound, cosine);
+  double value = fallback + std::clamp(std::atan2(sine, cosine), -bound, bound);
+  if (value > pi) {
+    value -= 2.0 * pi;
+  } else if (value < -pi) {
+    value += 2.0 * pi;
+  }
+  return value;
+}
+
+// An off-centre sigma point near the opposite bearing can represent either
+// side of the angle cut. Smooth its signed deviation there, retaining the
+// variance of the two possible branches as independent measurement noise.
+// Only the centre can have a negative weight, so leave it untouched.
+template <typename Deviations, typename Weights>
+inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
+                                              const Weights &w_m) {
+  constexpr double pi = 3.14159265358979323846;
+  Eigen::Matrix2d extra = Eigen::Matrix2d::Zero();
+  for (int j = 0; j < 2; ++j) {
+    double spread = 0.0;
+    for (Eigen::Index k = 1; k < dz.rows(); ++k) {
+      const double angle = dz(k, j);
+      spread += w_m[k] * (angle * angle);
+    }
+    const double width = std::min(0.5 * pi, spread / (4.0 * pi));
+    for (Eigen::Index k = 1; k < dz.rows(); ++k) {
+      const double angle = dz(k, j);
+      const double gap = pi - std::abs(angle);
+      if (gap < width) {
+        const double x = gap / width;
+        const double sign_mean = 0.5 * x * (3.0 - x * x);
+        dz(k, j) = std::copysign(pi * sign_mean - gap, angle);
+        extra(j, j) += w_m[k] * (pi * pi) * (1.0 - sign_mean * sign_mean);
+      }
+    }
+  }
+  return extra;
+}
+
+// Lower Cholesky factor of s_r s_r^T + extra for a two-angle measurement.
+template <typename Factor>
+inline void add_fine_noise(Factor &s_r, const Eigen::Matrix2d &extra) {
+  const Eigen::Matrix2d factor = s_r;
+  const Eigen::Matrix2d r = factor * factor.transpose() + extra;
+  s_r.setZero();
+  s_r(0, 0) = std::sqrt(std::max(r(0, 0), 0.0));
+  if (s_r(0, 0) > 0.0) {
+    s_r(1, 0) = 0.5 * (r(1, 0) + r(0, 1)) / s_r(0, 0);
+  }
+  s_r(1, 1) = std::sqrt(std::max(r(1, 1) - s_r(1, 0) * s_r(1, 0), 0.0));
+}
+
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
+// With fov_gate = false the two angles of a fine Sun or Earth sensor are
+// returned for any attitude: the augmented UKF and SRUKF use this for sigma
+// points, which are hypotheses about the attitude, and gate on the reading.
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
                                             const Eigen::Vector4d &q,
-                                            bool clipped = true) {
+                                            bool clipped = true,
+                                            bool fov_gate = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
   const auto mount =
       (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
@@ -67,8 +209,8 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   const double angle_y = std::atan2(direction[1], direction[2]);
   // Match fine_direction_available(): unavailable directions produce no
   // predicted measurement, so the caller skips this correction.
-  if (std::abs(angle_x) > sensor.fov[0] ||
-      std::abs(angle_y) > sensor.fov[1]) {
+  if (fov_gate && (std::abs(angle_x) > sensor.fov[0] ||
+                   std::abs(angle_y) > sensor.fov[1])) {
     return Eigen::Vector2d::Constant(
         std::numeric_limits<double>::quiet_NaN());
   }
@@ -142,7 +284,8 @@ inline NonDetectionTerms non_detection_sigma_terms(Angles &dz_pts,
 }
 inline DirectionCorrection correct_direction(const State &prior,
                                              const Sensor &sensor,
-                                             const Eigen::VectorXd &observed) {
+                                             const Eigen::VectorXd &observed,
+                                             bool compute_nis = false) {
   const bool full = prior.covariance.rows() == 7;
   const int n = full ? 7 : 6;
   const Eigen::Index width = observed.size();
@@ -199,12 +342,29 @@ inline DirectionCorrection correct_direction(const State &prior,
   if (sensor.code == 3)
     r(0, 0) = coarse_sun_noise;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
-  const auto solver = s.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-20).any())
-    throw std::invalid_argument("direction innovation covariance is singular");
-  const Eigen::MatrixXd gain =
-      solver.solve((h * prior.covariance).eval()).transpose();
+  Eigen::MatrixXd gain;
+  double nis = std::numeric_limits<double>::quiet_NaN();
+  if (const auto projection = magnetic_projection(sensor, expected, observed)) {
+    const Eigen::MatrixXd h2 = projection->basis * h;
+    const Eigen::MatrixXd hp = h2 * prior.covariance;
+    const Eigen::MatrixXd s2 = hp * h2.transpose() + projection->noise;
+    const auto solved = innovation_solve(s2, hp);
+    if (!solved)
+      throw std::invalid_argument("innovation covariance is singular");
+    gain = solved->transpose() * projection->transform;
+    if (compute_nis && projection->variance > 0.0) {
+      const double radial = projection->u.dot(residual);
+      nis = innovation_nis(s2, projection->project(residual)) +
+            radial * radial / projection->variance;
+    }
+  } else {
+    const auto solved = innovation_solve(s, (h * prior.covariance).eval());
+    if (!solved)
+      throw std::invalid_argument("innovation covariance is singular");
+    gain = solved->transpose();
+    if (compute_nis)
+      nis = innovation_nis(s, residual);
+  }
   const Eigen::VectorXd delta = gain * residual;
   State next = prior;
   Eigen::MatrixXd a = Eigen::MatrixXd::Identity(n, n) - gain * h;
@@ -234,6 +394,6 @@ inline DirectionCorrection correct_direction(const State &prior,
     p = reset * p * reset.transpose();
   }
   next.covariance = 0.5 * (p + p.transpose()).eval();
-  return {next, residual, s, gain, residual - h * delta};
+  return {next, residual, s, gain, residual - h * delta, nis};
 }
 } // namespace omni::hardware::estimator

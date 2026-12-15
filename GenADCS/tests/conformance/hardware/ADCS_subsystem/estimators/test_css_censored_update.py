@@ -1,4 +1,4 @@
-"""Independent V&V of the clipped coarse Sun sensor update in the attitude filters.
+"""Independent check of the clipped coarse Sun sensor update in the attitude filters.
 
 The coarse Sun sensor reads ``clip(k * max(0, n . s) + bias + noise, 0, saturation)``.
 A reading at a limit says only that the Sun is at or beyond it, so the filters
