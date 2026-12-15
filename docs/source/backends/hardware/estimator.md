@@ -25,6 +25,12 @@ The `"drag"` predictor uses the projected area of the satellite panels and the c
 
 The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
 
+For wheel axis $\mathbf{a}_i$ and signed wheel momentum $h_i$, the augmented filters use the average reaction torque
+$-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
+The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
+
+The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual diagnostics remain NaN.
+
 The process model belongs to the estimator, not to the run: every estimator, including each ADCS mode's, carries its own propagation mode, inertia, disturbance torques and control noise, and its covariance prediction uses that model. When the state machine switches to another estimator, the new estimator's model takes over and starts without remembered inputs, so its first prediction uses the current inputs at both ends of the step.
 
 - `AttitudeEKF` estimates the quaternion directly, with a 7×7 covariance over `[q, ω]`.
