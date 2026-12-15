@@ -4,7 +4,7 @@
 
 ## Mathematical Model
 
-Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$ and derivative gain $K_D \succeq 0$ is:
+The feedback law uses rate error without gyroscopic or reference-acceleration feedforward. Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$ and derivative gain $K_D \succeq 0$ is:
 
 $$
 \boldsymbol{\tau}_{\text{des}} = -K_P \mathbf{e}_q - K_D \boldsymbol{\omega}_e

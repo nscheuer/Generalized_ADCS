@@ -5,21 +5,28 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    IGRF14,
+    WMM,
+    AttitudeSolver,
     AttitudeState,
     AugmentedAttitudeMEKF,
+    CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
     Environment,
-    IGRF14,
+    KeplerianOrbitalPropagator,
     Magnetorquer,
+    OrbitalSolver,
     OrbitalState,
     ResultsFormat,
+    RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
+    Solver,
     State,
-    WMM,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.dynamics import StaticResidualDipoleModel
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
@@ -209,3 +216,85 @@ def test_wmm_evaluated_only_when_needed(backend: str, consumer: str) -> None:
         adcs.N = 1
     with pytest.raises(ValueError, match="2025"):
         run()
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("solver", ("rk4", "dop853", "split", "fleet"))
+@pytest.mark.parametrize("consumer", ("magnetometer", "estimator"))
+def test_wmm_as_only_field_consumer(backend: str, solver: str, consumer: str) -> None:
+    """Check WMM against NOAA when the plant itself needs no field."""
+    # Use the 2025.0 equatorial point at 120 E, 100 km above WGS 84. As
+    # above, the frame conversion just places and recovers the test point.
+    jd = UTC_JD[2025.0]
+    module = {"Python": "python", "C": "cpp", "Rust": "rust"}[backend]
+    frames = import_module(f"GenADCS.backends.{module}.helpers.math.frames")
+    rotation = np.asarray(frames.gcrf_to_ecef_matrix(jd, jd + 69.184 / 86400.0))
+    radial = np.array([-0.5, np.sqrt(3) / 2, 0.0])
+    north = np.array([0.0, 0.0, 1.0])
+    east = np.cross(north, radial)
+    field_nt = 37688.6 * north - 96.2 * east + 10152.1 * radial
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    state = State(
+        AttitudeState(q, np.zeros(3)),
+        OrbitalState.from_cartesian(
+            rotation.T @ (6_478_137.0 * radial), rotation.T @ (7800.0 * east), jd
+        ),
+    )
+    adcs = ADCSSubsystem(N=1)
+    if consumer == "estimator":
+        adcs.estimator = AugmentedAttitudeMEKF(
+            q,
+            np.zeros(3),
+            1e-5 * np.eye(9),
+            0.0,
+            estimate_residual_dipole=True,
+            initial_residual_dipole=rotation.T @ north,
+        )
+    else:
+        adcs.sensors = [
+            Magnetometer(np.zeros(3), q, q, 1.0, 1e-18 * np.eye(3), np.zeros(3))
+        ]
+    satellite = Satellite(SatelliteGeometry(6.0, np.eye(3)), adcs)
+    dt = 1e-4
+    if solver == "split":
+        integration = Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt)),
+            tf=dt,
+            progress=False,
+        )
+    else:
+        method = CoupledDOP853Propagator if solver == "dop853" else CoupledRK4Propagator
+        integration = CoupledSolver(method(dt), tf=dt, progress=False)
+    fmt = ResultsFormat(
+        magnetometer_clean=consumer == "magnetometer",
+        estimated_rate=consumer == "estimator",
+    )
+    args = (
+        satellite,
+        Environment(magnetic_field=WMM()),
+        DynamicsConfig(forces=[], torques=[]),
+    )
+    if solver == "fleet":
+        result = simulate_constellation(
+            *args, [state, state], integration, backend=backend, resultsformat=fmt
+        ).satellites["sat_001"]
+    else:
+        result = simulate(
+            *args, state, integration, backend=backend, resultsformat=fmt
+        ).satellites["sat_000"]
+    # NOAA rounds each component to 0.1 nT. The orbit moves under 0.8 m
+    # during the step. Substituting IGRF-14 changes both checks by >2 nT.
+    if consumer == "magnetometer":
+        np.testing.assert_allclose(
+            1e9 * (rotation @ result.magnetometer_clean[0]), field_nt, rtol=0, atol=0.1
+        )
+    else:
+        # Unit inertia and unit dipole, starting from rest: rate / dt = m x B.
+        np.testing.assert_allclose(result.satellite_rate, 0.0, rtol=0, atol=1e-16)
+        np.testing.assert_allclose(
+            (1e9 / dt) * (rotation @ result.estimated_rate[1]),
+            np.cross(north, field_nt),
+            rtol=0,
+            atol=0.1,
+        )

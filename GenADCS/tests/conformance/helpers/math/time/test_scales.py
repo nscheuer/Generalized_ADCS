@@ -56,6 +56,14 @@ def test_utc_tai_leap_step_contract(time_api: Any) -> None:
         time_api.utc_jd_to_tai_jd(2441317.5 - 1e-5)
 
 
+@pytest.mark.parametrize("jd", [np.nan, np.inf, -np.inf])
+def test_utc_tai_rejects_nonfinite_dates(time_api: Any, jd: float) -> None:
+    with pytest.raises(ValueError):
+        time_api.utc_jd_to_tai_jd(jd)
+    with pytest.raises(ValueError):
+        time_api.tai_jd_to_utc_jd(jd)
+
+
 def test_ut1_dut1_forward_inverse_and_all_scale_paths(time_api: Any) -> None:
     utc = time_api.calendar_to_jd(2022, 9, 17, 3, 4, 5.0)
     dut1 = -0.137

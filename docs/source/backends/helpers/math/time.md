@@ -1,6 +1,6 @@
 # Time-Scale Conversions (`helpers.math.time`)
 
-Julian Date and astronomical time-scale conversions (`UTC`, `TAI`, `TT`, `UT1`, `TDB`) and proleptic Gregorian calendar utilities.
+Julian Date and astronomical time-scale conversions (`UTC`, `TAI`, `TT`, `UT1`, `TDB`) and proleptic Gregorian calendar utilities. The UTC–TAI table starts on 1972-01-01. From its last entry on 2017-01-01 onward, the conversion holds TAI − UTC at 37 seconds.
 
 ## Mathematical Model
 
