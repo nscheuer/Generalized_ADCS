@@ -77,6 +77,12 @@ Start here
 What you can do with Generalized ADCS
 -------------------------------------
 
+The downloads show the code for this documentation version. To run an
+example, use the matching script under ``GenADCS/examples/`` in a source
+checkout and run it from the repository root. This preserves the paths
+the script uses to import GenADCS. For C++ or Rust, follow the
+:doc:`local build instructions <local_build>` first.
+
 .. grid:: 1 2 2 2
    :gutter: 3
 
@@ -96,7 +102,7 @@ What you can do with Generalized ADCS
       each sensor, and bias models on every sensor but the star tracker.
 
       :doc:`Hardware API <backends/hardware/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
+      :download:`Example <../../GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>` ·
       :doc:`Lesson <learning_adcs/attitude_sensors>`
 
    .. grid-item-card:: Simulate the space environment
@@ -107,7 +113,7 @@ What you can do with Generalized ADCS
       gravity gradient, residual dipole and lunisolar perturbations.
 
       :doc:`Dynamics API <backends/dynamics/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/ephemeris/srp_torque.py>`__ ·
+      :download:`Example <../../GenADCS/examples/plotting/ephemeris/srp_torque.py>` ·
       :doc:`Lesson <learning_adcs/disturbance_torques>`
 
    .. grid-item-card:: Design attitude controllers
@@ -117,7 +123,7 @@ What you can do with Generalized ADCS
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 
       :doc:`Controllers API <backends/hardware/controllers/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>` ·
       :doc:`Lesson <learning_adcs/attitude_control>`
 
    .. grid-item-card:: Estimate attitude
@@ -127,7 +133,7 @@ What you can do with Generalized ADCS
       dipole, external torque or inertia.
 
       :doc:`Estimator API <backends/hardware/estimator>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>` ·
       :doc:`Lesson <learning_adcs/attitude_estimation>`
 
    .. grid-item-card:: Run a mission
@@ -137,7 +143,7 @@ What you can do with Generalized ADCS
       pointing.
 
       :doc:`State machine API <backends/hardware/state_machine>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py>` ·
       :doc:`Lesson <learning_adcs/first_mission>`
 
    .. grid-item-card:: Visualize the results
@@ -147,7 +153,7 @@ What you can do with Generalized ADCS
       viewer and render it to video.
 
       :doc:`Helpers API <backends/helpers/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>` ·
       :doc:`Plotting <learning_genadcs/plotting_results>` ·
       :doc:`Viewer <learning_genadcs/viewer>`
 
@@ -161,7 +167,7 @@ What you can do with Generalized ADCS
       C++ and Rust backends match Python.
 
       :doc:`Contributing <contributing/index>` ·
-      `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/tests>`__
+      `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/fe05cfb2cccb80fcff441a061305dbf9e3303289/GenADCS/tests>`__
 
 Research
 --------
