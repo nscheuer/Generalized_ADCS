@@ -2,8 +2,9 @@
 
 An ADCS mode, an OBC mode binding and a ``Telecommand`` switch devices with a
 dict whose keys name the devices. Every backend resolves those keys here, so a
-key means the same devices, and a key that names nothing raises the same
-``ValueError``, on Python, C++ and Rust.
+key means the same devices on Python, C++ and Rust. Whole-inventory wildcards
+are harmless on an empty inventory. Other keys must match at least one device
+or they raise ``ValueError``.
 
 A sensor key is one of
 
@@ -41,11 +42,12 @@ from typing import Any
 import numpy as np
 
 _SENSOR_GROUPS = ("*", "all", "sensors")
+_ACTUATOR_GROUPS = ("*", "all", "actuators")
 # (tuple-key kind and canonical-name prefix, group names)
 _ACTUATORS = (
-    ("reaction_wheel", ("*", "all", "actuators", "reaction_wheels", "ReactionWheel")),
-    ("magnetorquer", ("*", "all", "actuators", "magnetorquers", "Magnetorquer")),
-    ("thruster", ("*", "all", "actuators", "thrusters", "Thruster")),
+    ("reaction_wheel", (*_ACTUATOR_GROUPS, "reaction_wheels", "ReactionWheel")),
+    ("magnetorquer", (*_ACTUATOR_GROUPS, "magnetorquers", "Magnetorquer")),
+    ("thruster", (*_ACTUATOR_GROUPS, "thrusters", "Thruster")),
 )
 
 
@@ -79,10 +81,10 @@ def _items(spec: object, what: str) -> list[tuple[object, bool]]:
 def resolve_sensor_mask(spec: Mapping[object, Any] | None, sensors: Sequence[object]) -> list[int]:
     """One entry per sensor: ``-1`` unchanged, ``0`` off, ``1`` on."""
     mask = [-1] * len(sensors)
-    if not spec or not sensors:
+    if not spec:
         return mask
     for key, value in _items(spec, "sensor"):
-        matched = False
+        matched = isinstance(key, str) and key in _SENSOR_GROUPS
         for i, sensor in enumerate(sensors):
             if _matches_device(key, i, sensor, _SENSOR_GROUPS):
                 mask[i] = int(value)
@@ -102,14 +104,14 @@ def resolve_actuator_masks(
 ) -> tuple[list[int], list[int], list[int]]:
     """``(reaction wheel, magnetorquer, thruster)`` masks: ``-1`` unchanged, ``0`` off, ``1`` on.
 
-    With ``strict`` a key that names no actuator raises ``ValueError``.
+    With ``strict`` a non-wildcard key that names no actuator raises ``ValueError``.
     """
     devices = (reaction_wheels, magnetorquers, thrusters)
     masks = tuple([-1] * len(group) for group in devices)
-    if not spec or not any(len(group) for group in devices):
+    if not spec:
         return masks  # type: ignore[return-value]
     for key, value in _items(spec, "actuator"):
-        matched = False
+        matched = isinstance(key, str) and key in _ACTUATOR_GROUPS
         for (kind, groups), group, mask in zip(_ACTUATORS, devices, masks):
             for i, device in enumerate(group):
                 if isinstance(key, tuple):

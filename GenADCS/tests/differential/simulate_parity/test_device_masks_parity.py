@@ -13,7 +13,8 @@ is exactly zero. A switched-off wheel or magnetorquer commands exactly zero.
 Every backend resolves the keys in the shared Python layer
 (``GenADCS.backends.shared.device_masks``), so a key gives the same mask on
 Python, C++ and Rust, keys apply in dict order, and a key that names no device
-raises the same ``ValueError`` before anything is integrated.
+raises the same ``ValueError`` before anything is integrated. A wildcard
+over an empty inventory is a no-op.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from GenADCS.backends.python.hardware import (
     L2Allocator,
     Mode,
     MRPFeedbackLinearized,
+    NoController,
     OBCStateMachine,
     OBCSubsystem,
     Passthrough,
@@ -364,6 +366,44 @@ def test_unknown_device_key_raises_the_same_error(key: str, placement: str, back
     with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         simulate(case.satellite, case.environment, case.dynamics, case.state, case.solver,
                  backend=backend, seed=case.seed, resultsformat=case.resultsformat)
+
+
+def _simulate_without_devices(placement: str, backend: str, sensors: dict, actuators: dict) -> None:
+    require_backend(backend)
+    case = _build(
+        {"sensors": lambda d: sensors, "actuators": lambda d: actuators},
+        NoController(), NoGoal(), placement, wheels=False,
+    )
+    case.satellite.adcs.sensors.clear()
+    case.satellite.adcs.magnetorquers.clear()
+    simulate(case.satellite, case.environment, case.dynamics, case.state, case.solver,
+             backend=backend, seed=case.seed, resultsformat=fmt(satellite_rate=True))
+
+
+@pytest.mark.parametrize("placement", PLACEMENTS)
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(("kind", "key"), [
+    ("sensors", 0),
+    ("sensors", Gyroscope),
+    ("actuators", ("thruster", 0)),
+    ("actuators", "main"),
+])
+def test_explicit_key_with_no_devices_raises(kind, key, placement, backend) -> None:
+    masks = {"sensors": {"*": True}, "actuators": {"all": False}}
+    masks[kind][key] = kind == "actuators"
+    message = f"unknown {kind[:-1]} reference in state machine: {key!r}"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        _simulate_without_devices(placement, backend, **masks)
+
+
+@pytest.mark.parametrize("placement", PLACEMENTS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_wildcards_with_no_devices_are_noops(placement: str, backend: str) -> None:
+    _simulate_without_devices(
+        placement, backend,
+        sensors={"all": True, "*": False, "sensors": True},
+        actuators={"all": False, "*": True, "actuators": False},
+    )
 
 
 def test_builtin_actuator_objects_cannot_be_keys() -> None:
