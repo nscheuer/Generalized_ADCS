@@ -46,6 +46,13 @@ All results
 
 Headline numbers are for one full orbit (22,708 steps).
 
+.. note::
+
+   The archived results compare against a reference at the nominal end time.
+   The 2.x orbit ended about 29 ns later, equivalent to about 0.22 mm of
+   travel. Differences near 0.2 µm approach the precision of that reference.
+   Use a fresh run with matching epochs to compare integration errors.
+
 .. include:: ../_static/benchmarks/table.inc
 
 Method
@@ -55,9 +62,13 @@ Method
   per-step state recording, after an untimed setup and warm-up. Median of at
   least three runs; fast tools repeat until two seconds of samples are
   collected.
-* **Accuracy:** final position and attitude error against a reference that
-  integrates the same equations with SciPy's DOP853 at a relative tolerance of
-  1e-13.
+* **Accuracy in the archived table.** The reference used SciPy's DOP853
+  with a relative tolerance of 1e-13.
+* **Reproducing the comparison today.** The current scripts evaluate the
+  reference at the reported orbit and attitude epochs separately. They use
+  40-digit decimal RK4 at three step sizes and two Richardson extrapolations.
+  The scenario also uses updated EGM2008 gravity constants. Run all tools
+  together before replacing the table and charts.
 * **Fairness notes:** GenADCS 3.0 and Basilisk always integrate attitude
   together with the orbit, so their orbit-only runs include attitude. Orekit
   has no rigid-body attitude dynamics, so it runs only the orbit scenario.
