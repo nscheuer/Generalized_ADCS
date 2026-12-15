@@ -31,7 +31,7 @@ const LEAPS: [(f64, f64); 28] = [
 ];
 
 pub fn tai_offset_native(jd: f64) -> Result<f64, &'static str> {
-    if jd < LEAPS[0].0 {
+    if !jd.is_finite() || jd < LEAPS[0].0 {
         return Err("UTC/TAI conversion is supported from 1972-01-01");
     }
     Ok(LEAPS.iter().filter(|(e, _)| jd >= *e).last().unwrap().1)

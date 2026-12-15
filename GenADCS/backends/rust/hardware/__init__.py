@@ -17,6 +17,8 @@ _CONTROLLER_NAMES = {
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",
+    "LPAllocator",
+    "QPAllocator",
     "Desaturation",
     "NoDesaturation",
     "HoganSchaubManagement",
