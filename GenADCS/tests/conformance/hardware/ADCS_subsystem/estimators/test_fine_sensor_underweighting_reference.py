@@ -634,6 +634,11 @@ def test_run_that_starts_160_deg_off_acquires_quickly_with_underweighting(
     plain = _package_step(backend, kind, with_gyro=True)
     history, _ = _run(plain, scenario, 150)
     assert _first_tick_below(history, 0, 1.0) <= 130
+    # Bound the transient as well as eventual recovery. Faster acquisition
+    # or a less overconfident update should still pass.
+    assert history[29, 0] < 41.0
+    assert 0.0 <= history[29, 1] < 6.5e6
+    assert np.max(history[129:, 0]) < 1.0
     assert history[-1, 0] < 0.5
 
 
