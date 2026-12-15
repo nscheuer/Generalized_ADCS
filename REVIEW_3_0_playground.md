@@ -126,22 +126,24 @@ Debts (fixed or noted):
 - Python setup-time dedup (bus inertia etc.) shows no per-step cost; the Python backend
   benchmark re-verified after the machine went quiet.
 
-## 5. Fix branches (all stacked on `3_0/playground`, minimal diffs)
+## 5. Fix branches — PRs #599–#607 (stacked, merge in this order)
 
-| Branch | Content | Verification |
-|---|---|---|
-| `v100_benchmarks` | Regenerated benchmark artifacts (new machine) | charts regenerate cleanly |
-| `v100_rust_cleanup` | `#[cfg(test)]`-gate 3 Rust test modules; `fit_tle` wrapper test-only | 547 tests, **0 warnings** (was 26) |
-| `v100_rust_release_profile` | Thin LTO + codegen-units=1 | +1.7% avg Rust steps/s (measured) |
-| `v100_alignment` | Satellite order/default, stale C++ mu | C++ 119, Rust 547, Python 11,851 |
-| `v100_python_dead_code` | Unused locals/imports, shared EARTH_MU, `_validated_weights` | 11,851 tests, ruff F401/F841 clean |
-| `v100_model_bus_inertia` | `bus_inertia_excluding_rotors`, `max_torque_limits`, `inherited_estimator_init` | 11,851 tests, Python benchmark flat |
-| `v100_review_docs` | This document | — |
-| `v100_estimator_runtime` | (in progress) named kind dispatch, shared scaffolding, unified UKF params | 11,851 tests + benchmark |
-| `v100_rust_math_helpers` | (in progress) consolidate `normalize`/`mul3v` onto `common.rs` | 547 tests |
+Each PR's base is the previous branch; merge top to bottom.
 
-Merge order: the table above, top to bottom (linear stack; each branch rebases on the
-previous one).
+| # | Branch (PR) | Content | Verification |
+|---|---|---|---|
+| 1 | `v100_benchmarks` (#599) | Regenerated benchmark artifacts (new machine) | charts regenerate cleanly |
+| 2 | `v100_review_docs` (#600) | This document | — |
+| 3 | `v100_rust_cleanup` (#601) | `#[cfg(test)]`-gate 3 Rust test modules; `fit_tle` wrapper test-only | 547 tests, **0 warnings** (was 26) |
+| 4 | `v100_rust_release_profile` (#602) | Thin LTO + codegen-units=1 | +1.7% avg Rust steps/s (measured) |
+| 5 | `v100_alignment` (#603) | Satellite order/default, stale C++ mu | C++ 119, Rust 547, Python 11,851 |
+| 6 | `v100_python_dead_code` (#604) | Unused locals/imports, shared EARTH_MU, `_validated_weights` | 11,851 tests, ruff F401/F841 clean |
+| 7 | `v100_model_bus_inertia` (#605) | `bus_inertia_excluding_rotors`, `max_torque_limits`, `inherited_estimator_init` | 11,851 tests, Python benchmark flat |
+| 8 | `v100_estimator_runtime` (#606) | `EST_*`/`DIAGNOSTICS_MASK` constants, merged augmented branches, shared njit scaffolding, unified `_ukf_param_row` (net −46 lines) | 11,851 tests, JIT smoke, benchmark flat vs HEAD |
+| 9 | `v100_rust_math_helpers` (#607) | Consolidate `normalize`/`mul`/`mul3v` onto `common.rs` with per-site zero-norm semantics (+38/−194) | 547 Rust tests, 9,699 conformance+differential |
+
+Stack tip re-verified end to end: C++ 119/119, Rust 547/547 (0 warnings), Python
+11,851 passed / 63 skipped, differential 1,107/1,107.
 
 ## 6. Recommended follow-ups (not blocking)
 
