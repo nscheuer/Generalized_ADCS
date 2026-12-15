@@ -171,3 +171,39 @@ fn coupled_dop853_stops_stay_on_the_dt_grid() {
         assert!((states.last().unwrap()[0] - (0.05 * tf).cos()).abs() < 1e-7);
     }
 }
+
+#[test]
+fn dop853_observes_intermediate_stops_without_retaining_them() {
+    // Stop every two steps, record every six. Check a partial final step,
+    // a terminal sensor tick between outputs and a terminal output tick.
+    for tf in [3.125, 3.5, 4.5] {
+        let mut runtime = torque_free_runtime();
+        let initial = vec![
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+        ];
+        let mut seen = Vec::new();
+        let mut saved = Vec::new();
+        let (times, states) = crate::integrate_dop853_scheduled(
+            initial, 2_451_545.0, 0.25, tf, &mut runtime, 1e-9, vec![1e-12; 13],
+            1.0, 1e-6, false, 500, 2, 6, || Ok::<(), ()>(()),
+            |t, _, recorded, step, _| {
+                if let Some(k) = step {
+                    seen.push(k);
+                }
+                if recorded {
+                    saved.push(t);
+                }
+                Ok(false)
+            },
+        )
+        .unwrap();
+        let expected: Vec<_> = (0..=(tf * 4.0) as usize).step_by(2).collect();
+        assert_eq!(seen, expected);
+        assert_eq!(times, vec![0.0, 1.5, 3.0, tf]);
+        assert_eq!(saved, times);
+        assert_eq!(states.len(), times.len());
+        for (t, state) in times.iter().zip(states) {
+            assert!((state[0] - (0.05 * t).cos()).abs() < 1e-10);
+        }
+    }
+}

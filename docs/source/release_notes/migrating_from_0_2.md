@@ -1,0 +1,123 @@
+# Migrating from 0.2.x
+
+GenADCS 3.0 (package version 0.3.0) is a rewrite, not an upgrade. The 0.2.x package is on PyPI as `generalized-adcs` and imports as `ADCS`. The 3.0 package imports as `GenADCS`. Code written for 0.2.x does not run unchanged: the simulation entry point, the configuration objects and the quaternion convention all differ. The 0.2.2 documentation stays available from the version selector in the sidebar.
+
+Install 3.0 in its own environment, as the two packages are separate. See the {doc}`installation guide <../installation/index>`.
+
+## Check these first
+
+These differences give wrong numbers without an error if you port code line by line.
+
+### The attitude quaternion is conjugated
+
+Both versions use Hamilton quaternions with the scalar first, `[w, x, y, z]`. They store opposite rotations.
+
+| | 0.2.2 | 3.0 |
+| --- | --- | --- |
+| Stored quaternion | body to inertial: `rot_mat(q)` maps body vectors to inertial vectors | `q_body_from_gcrf`: `quaternion_to_dcm(q)` is the inertial-to-body matrix |
+
+Convert with the conjugate, which negates the vector part:
+
+```python
+q_new = np.array([q_old[0], -q_old[1], -q_old[2], -q_old[3]])
+```
+
+Convert initial attitudes, goal quaternions and any stored quaternion results. [Rotations](../backends/helpers/math/rotations.md) lists the sign conventions of the MRP, Rodrigues and Euler helpers.
+
+### The epoch is a UTC Julian date, and positions are in metres
+
+0.2.2's `Orbital_State` took its epoch in Julian centuries since J2000 on the TT scale (it converts them with `2451545.0 + 36525.0 * centuries` and reads the ephemeris with `tt_jd`), and its position and velocity in km and km/s. 3.0's `OrbitalState.julian_date` is a UTC Julian date, which the environment models convert to TT and TDB themselves, and its position and velocity are in m and m/s. Convert an old epoch before you use it:
+
+```python
+from GenADCS.backends.python.helpers.math.time import tt_jd_to_utc_jd
+
+julian_date = tt_jd_to_utc_jd(2451545.0 + 36525.0 * centuries)
+position_m = 1000.0 * position_km
+```
+
+TT is 69.184 s ahead of UTC in 2026. Passing the TT date unchanged shifts the Earth-fixed frame, the magnetic field direction and the Sun position by that time.
+
+### Inertia is about the centre of mass
+
+0.2.2's `Satellite(J_0, COM)` took the inertia about the reference origin and shifted it to the centre of mass with the parallel-axis theorem. 3.0's `SatelliteGeometry.inertia` is taken as given, about the centre of mass. `center_of_mass` moves the panel and thruster lever arms only. If you set a non-zero centre of mass in 0.2.2, apply the parallel-axis shift to `J_0` yourself before you pass it to `SatelliteGeometry`: $J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T)$. With the centre of mass at the origin nothing changes. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
+
+### Desaturation targets are per wheel
+
+0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
+
+## The simulation call
+
+0.2.2:
+
+```python
+results = simulate(x, satellite, est_satellite, controller, estimator, orbit_estimator,
+                   goal, os0, dt=1.0, tf=500.0, environment=environment)
+```
+
+3.0:
+
+```python
+from GenADCS import simulate
+
+result = simulate(satellite, environment, dynamics, state, solver, backend="Python")
+```
+
+| Concern | 0.2.2 | 3.0 |
+| --- | --- | --- |
+| Hardware | a `Satellite` plus a separate controller, estimator and orbit estimator passed to `simulate` | `Satellite(geometry=..., adcs=ADCSSubsystem(...), obc=...)`. Sensors, estimator, orbit estimator, controller and ADCS state machine live in `satellite.adcs`. |
+| Goals | one `Goal` or a `GoalList` | goals are bound to modes of an ADCS state machine, which an OBC state machine can command. See [Subsystems and state machines](../learning_genadcs/state_machines.md). |
+| Disturbances | `*_Disturbance` objects on the satellite | `DynamicsConfig(forces=[...], torques=[...])` of force and torque models. See [Forces and torques](../backends/dynamics/index.md). |
+| Time step and end time | `dt`, `tf` arguments | a `Solver` or `CoupledSolver` with a propagator that carries `dt`, and `tf`. See [Solvers](../backends/solver/index.md). |
+| State | `State` and `Orbital_State` (`os0`) | `State(attitude=AttitudeState(...), orbit=OrbitalState(...))` |
+| Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |
+| Output | `SimulationResults` | `SimulationResult`: `result.satellites["sat_000"]`, with `times_s` and `fields[...]`. `ResultsFormat` selects what is recorded. |
+
+The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed on the seed, the tick and the sensor index, so a run does not depend on the recording interval.
+
+## Names
+
+The 3.0 filters, sensors and models are new implementations. The table gives the closest class for each old name. Check the constructor and the API page of the 3.0 class; the arguments are not the same.
+
+| 0.2.2 (`ADCS`) | 3.0 (`GenADCS`) |
+| --- | --- |
+| `RW`, `MTQ` | `ReactionWheel`, `Magnetorquer` |
+| `Gyro`, `MTM` | `Gyroscope`, `Magnetometer` |
+| `SunSensor` | `CoarseSunSensor` (single photodiode), `FineSunSensor` (two-axis angle) |
+| `GPS` | `GNSS` |
+| `StarTrackerQuaternion` | `AutonomousStarTracker` |
+| `EKF`, `MEKF` | `AttitudeEKF`, `AttitudeMEKF` |
+| `UKF`, `SRUKF` | `AttitudeSequentialUKF`, `AttitudeSequentialSRUKF`, and the new `AttitudeBatchedUKF` |
+| `AugmentedMEKF`, `AugmentedUKF`, `AugmentedSRUKF` | `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`, `AugmentedAttitudeSRUKF` |
+| `Orbit_EKF`, `Orbit_GPS` | `OrbitEKF`, `OrbitGNSS` |
+| `Orbital_State` | `OrbitalState` |
+| `WMM2025` | `WMM` |
+| `Ephemeris`, `DE421` | `DE421` |
+| `StarCatalog` | `StarCatalogue` (import it from `GenADCS.backends.python.environment`) |
+| `MCConfig`, `simulate_mc` | `MonteCarloConfig` (`MCConfig` is an alias), `simulate_mc` |
+
+## Not in 3.0
+
+These 0.2.2 capabilities have no 3.0 equivalent today. Where a restore is planned or under review it is not listed as available until it is merged.
+
+| 0.2.2 capability | In 3.0 |
+| --- | --- |
+| `AugmentedEKF` | not provided; the augmented filters are `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF` |
+| `SunPair` sensor | not provided |
+| `QPW`, `QPG` and `QPC` allocators | not provided; the allocators are `L2Allocator`, `LInfinityAllocator`, `LPAllocator` and `QPAllocator` |
+| `GoalList` | replaced by the ADCS state machine |
+| `simulate_remote` and the hardware-in-the-loop helpers | not provided |
+| The flight-software scheduler | not provided |
+| Satellite factory (preset CubeSats and components) | not provided. See the {doc}`satellite factory page <../satellite_factory>`. |
+| `DE441` and `DE442` ephemerides | not provided; `DE421` only |
+| Actuator-bias estimation | not provided |
+| `WarmStart` | replaced by estimate and covariance handoff between estimators, and QUEST and TRIAD start-up (#311, #371) |
+| Public `Covariance` class and `MeasurementStack` | not provided |
+| Star-direction `StarTracker` | not provided; use `AutonomousStarTracker`. The catalogues are `StarCatalogue.default()` and `StarCatalogue.bright_star()`. |
+| Trajectory planner | not part of the 3.0 package |
+| 0.2.2 result files | not read: `SimulationResult.load` reads HDF5 schema version 5 only |
+
+Several of these were missing from early 3.0 builds and have since returned: Sentman drag, constant torque and leak force, SMAD atmosphere, recorded space weather, SGP4, orbit estimation, earthshine, star catalogues, the magnetic-field goals, per-wheel desaturation targets and Monte Carlo. See [What is new](0_3_0_whats_new.md).
+
+## What carried over
+
+The physics models, the estimators, the allocators and the Hogan-Schaub desaturation law follow the 0.2.2 implementations where the 3.0 pages say "restores" or "as in 0.2.2". Each such page lists what differs. The 0.2.x papers describe the 0.2.x code, and the paper pages link to it.

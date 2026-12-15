@@ -221,7 +221,8 @@ int main() {
   CHECK(std::abs(css_out.at("measurement_innovation")(0, 0) - (1.0 - 1.6)) <
         1e-9);
 
-  // 7. Fine sun sensor (code 4) and fine earth sensor (code 5) + FOV dropout.
+  // 7. Fine sun sensor (code 4) and fine earth sensor (code 5), sigma points
+  // outside the field of view.
   Sensor fss;
   fss.code = 4;
   fss.reference = Eigen::Vector3d(0.0, 0.0, 1.0);
@@ -235,9 +236,9 @@ int main() {
   CHECK(fss_step.covariance(0, 0) < 0.01);
   CHECK(fss_step.covariance(1, 1) < 0.01);
 
-  // FOV-boundary sigma-point dropout: large attitude covariance causes sigma
-  // points to exceed FOV, so sensor update must be cleanly skipped while other
-  // valid sensors in the batch still update.
+  // A valid reading is used although every sigma point that turns the Earth
+  // (0.49 rad away) is outside the 0.1 rad field of view: the reading is the
+  // gate, not the sigma points.
   Sensor fes;
   fes.code = 5;
   fes.reference = Eigen::Vector3d(0.0, 0.0, 1.0);
@@ -245,13 +246,30 @@ int main() {
   fes.noise_cholesky = Eigen::Matrix3d::Identity() * 1e-2;
   Eigen::VectorXd fes_readings(2);
   fes_readings << 0.02, 0.02;
-  const State large_cov{identity, zero, Matrix6::Identity() * 0.5};
-  const State fes_dropped = AttitudeBatchedUKF::step(
+  const State large_cov{identity, zero, Matrix6::Identity() * 0.04};
+  const State fes_fused = AttitudeBatchedUKF::step(
       large_cov, Eigen::Matrix3d::Zero(), 0.0, fes_readings, {fes});
-  CHECK((fes_dropped.quaternion - identity).norm() < 1e-13);
-  CHECK((fes_dropped.covariance - large_cov.covariance).norm() < 1e-12);
+  // Geometry: the target is the inertial z axis, so the estimate must turn
+  // until the target in the body frame has the two measured angles. The prior
+  // predicts (0, 0) and the reading is (0.02, 0.02).
+  const Eigen::Vector3d fes_target =
+      Eigen::Quaterniond(fes_fused.quaternion[0], fes_fused.quaternion[1],
+                         fes_fused.quaternion[2], fes_fused.quaternion[3])
+          .toRotationMatrix() *
+      fes.reference;
+  CHECK(std::abs(std::atan2(fes_target[0], fes_target[2]) - 0.02) < 1e-3);
+  CHECK(std::abs(std::atan2(fes_target[1], fes_target[2]) - 0.02) < 1e-3);
+  // The two observed axes are now known to about the sensor noise (1e-2 rad),
+  // far below the 0.04 rad^2 prior; the rotation about the target line is not
+  // observed.
+  CHECK(fes_fused.covariance(0, 0) < 2e-4);
+  CHECK(fes_fused.covariance(1, 1) < 2e-4);
+  CHECK(std::abs(fes_fused.covariance(2, 2) - 0.04) < 1e-4);
 
-  // 8. Order-invariance across multiple heterogeneous sensors.
+  // 8. Order-invariance across multiple heterogeneous sensors. The stacked
+  // sensors may come in any order. The fine Sun sensor stays ahead of the fine
+  // Earth sensor: those two are applied one at a time, in sensor order, after
+  // the stack.
   Sensor gyro_b = gyro;
   gyro_b.offset = 0;
   Sensor tracker_b = tracker;
@@ -277,7 +295,7 @@ int main() {
       {gyro_b, tracker_b, mag_b, css_b, fss_b, fes_b});
   const State batch_order_2 = AttitudeBatchedUKF::step(
       init_multi, psd, 0.1, multi_readings,
-      {fes_b, css_b, tracker_b, gyro_b, fss_b, mag_b});
+      {css_b, tracker_b, fss_b, gyro_b, fes_b, mag_b});
   CHECK((batch_order_1.quaternion - batch_order_2.quaternion).norm() < 1e-13);
   CHECK((batch_order_1.rate - batch_order_2.rate).norm() < 1e-13);
   CHECK((batch_order_1.covariance - batch_order_2.covariance).norm() < 1e-13);

@@ -27,6 +27,14 @@ Linux). On first launch, if planetary textures are not yet cached, the viewer
 prompts in the terminal to download optional 2K and 8K planet maps; declining
 still runs the viewer with built-in flat colors and procedural stars.
 
+## LVLH in the viewer
+
+The timeline and orbit triad use +X along track, +Y opposite the orbit normal
+and +Z toward Earth. For example, a nadir vector is `(0, 0, 1)` here and
+`(-1, 0, 0)` in the [library LVLH frame](../backends/helpers/math/frames.md).
+To compare attitude angles, change the reference axes of the attitude matrix
+before extracting the angles. Reordering the angles alone will give the wrong result.
+
 ## GUI controls
 
 The numbers below match the callouts in the screenshot above:

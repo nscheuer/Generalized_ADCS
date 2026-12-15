@@ -8,6 +8,16 @@
 #include <limits>
 
 namespace omni::hardware::estimator {
+// All attitude sigma points can coincide even while rates or biases vary.
+// In this case the attitude error is exactly zero. Multiplying the common
+// quaternion by its conjugate can otherwise create a false cross-covariance.
+template <typename Quaternions>
+inline bool identical_attitudes(const Quaternions &points) {
+  return std::all_of(points.begin(), points.end(), [&](const auto &q) {
+    return q.coeffs() == points.front().coeffs();
+  });
+}
+
 struct DirectionCorrection {
   State state;
   Eigen::VectorXd innovation;
@@ -79,11 +89,49 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
+// Weighted mean direction of count angles: the angle of the weighted sum of
+// unit vectors, fallback if they cancel. The mean of the sigma-point angles of
+// a fine Sun or Earth sensor. atan2 angles behind the sensor jump from +180 to
+// -180 degrees where a sigma point crosses the plane x = 0 (or y = 0), but as
+// points on a circle they are close, and the weighted sum of (cos, sin) is
+// continuous there. The mean is therefore unchanged by an arbitrarily small
+// move of a sigma point across that plane, and symmetric sigma points around a
+// target on the boresight (angles +a and -a) average to zero, whereas the mean
+// of wrapped differences from the first sigma point jumps. The sum is taken of
+// the angles relative to the first one (the fallback), which is added back
+// afterwards: equal angles then give exactly that angle on every platform, so
+// sigma points without attitude spread have deviations of exactly zero and the
+// update is recognised as singular.
+template <typename Angle, typename Weight>
+inline double circular_mean(int count, Angle angle, Weight weight,
+                            double fallback) {
+  const double pi = 3.14159265358979323846;
+  double sine = 0.0;
+  double cosine = 0.0;
+  for (int k = 0; k < count; ++k) {
+    sine += weight(k) * std::sin(angle(k) - fallback);
+    cosine += weight(k) * std::cos(angle(k) - fallback);
+  }
+  if (!(std::hypot(sine, cosine) > 1e-12)) {
+    return fallback;
+  }
+  double value = fallback + std::atan2(sine, cosine);
+  if (value > pi) {
+    value -= 2.0 * pi;
+  } else if (value < -pi) {
+    value += 2.0 * pi;
+  }
+  return value;
+}
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
+// With fov_gate = false the two angles of a fine Sun or Earth sensor are
+// returned for any attitude: the augmented UKF and SRUKF use this for sigma
+// points, which are hypotheses about the attitude, and gate on the reading.
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
                                             const Eigen::Vector4d &q,
-                                            bool clipped = true) {
+                                            bool clipped = true,
+                                            bool fov_gate = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
   const auto mount =
       (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
@@ -118,8 +166,8 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   const double angle_y = std::atan2(direction[1], direction[2]);
   // Match fine_direction_available(): unavailable directions produce no
   // predicted measurement, so the caller skips this correction.
-  if (std::abs(angle_x) > sensor.fov[0] ||
-      std::abs(angle_y) > sensor.fov[1]) {
+  if (fov_gate && (std::abs(angle_x) > sensor.fov[0] ||
+                   std::abs(angle_y) > sensor.fov[1])) {
     return Eigen::Vector2d::Constant(
         std::numeric_limits<double>::quiet_NaN());
   }

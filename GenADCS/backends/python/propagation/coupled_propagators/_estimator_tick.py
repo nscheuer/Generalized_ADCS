@@ -242,6 +242,9 @@ def estimator_tick(
             y[4:7],
             estimates[index, 43:],
             references=attitude_references(orbit_pos, jd, p, sensor_config),
+            custom=live.custom,
+            # Sensor samples lie on a uniform grid, including DOP853 stops.
+            time_s=index * dt,
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,

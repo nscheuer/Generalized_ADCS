@@ -1,4 +1,4 @@
-"""Only drag dynamics need the daily record inside a compiled runtime."""
+"""Drag dynamics and drag-aware estimators need the daily record at runtime."""
 
 from importlib import import_module
 from types import SimpleNamespace
@@ -73,3 +73,23 @@ def test_density_without_drag_uses_record_and_warns(propagation_backend: SimpleN
     # pymsis 0.13, version=0, from generate_space_weather_literals.py.
     density = result.satellites["sat_000"].fields["atmospheric_density"]
     assert density[0, 0] == pytest.approx(1.4198618843164201e-11, rel=1e-5, abs=0.0)
+
+
+@pytest.mark.parametrize("where", ("subsystem", "later_mode"))
+@pytest.mark.parametrize("propagation", ("constant_rate", "dynamics"))
+def test_estimator_record_requirements(where: str, propagation: str) -> None:
+    from GenADCS.backends.shared.space_weather import estimator_needs_drag
+
+    estimator = SimpleNamespace(propagation=propagation, disturbance_torques=("drag",))
+    adcs = SimpleNamespace(
+        estimator=estimator if where == "subsystem" else None,
+        state_machine=SimpleNamespace(
+            modes=[
+                SimpleNamespace(estimator=None),
+                SimpleNamespace(estimator=estimator if where == "later_mode" else None),
+            ]
+        ),
+    )
+    assert estimator_needs_drag(adcs) is (propagation == "dynamics")
+    estimator.disturbance_torques = ("srp",)
+    assert not estimator_needs_drag(adcs)

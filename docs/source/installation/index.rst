@@ -65,4 +65,5 @@ Build a simulation with ``from GenADCS import ...`` and select
 
 The older 0.2.x ``ADCS`` package is on PyPI as
 `generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its guide
-is available through the version selector in the sidebar.
+is available through the version selector in the sidebar. To port
+0.2.x code, read :doc:`/release_notes/migrating_from_0_2`.

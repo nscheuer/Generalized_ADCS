@@ -16,10 +16,12 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
-from .attitude_sequential_ukf import _cholesky_psd, _wrap_angles
+from .attitude_sequential_ukf import _cholesky_psd, _circular_mean, _wrap_angles
 from .augmented_attitude_mekf import _direction_measurement
 from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
@@ -29,6 +31,7 @@ from .augmented_attitude_ukf import (
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,
+    _ungated_direction_measurement,
 )
 
 
@@ -41,6 +44,10 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
 
     The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
     (see its Args), plus the sigma-point parameters below.
+
+    As in ``AugmentedAttitudeUKF``, a fine Sun or Earth sensor reading is
+    fused whenever it is finite; sigma points are not tested against the
+    sensor's field of view.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -181,7 +188,7 @@ def _correct_srukf_augmented(
             s_z[:, i] = -s_z[:, i]
 
     sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
-    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
+    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
     if sqrt_factor_singular(s_z):
@@ -200,8 +207,11 @@ def _correct_srukf_augmented(
     for j in range(m):
         s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
 
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(n_total)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     _, r_post = np.linalg.qr((reset @ s_raw).T)
     s_next = r_post.T
     for i in range(n_total):
@@ -274,9 +284,9 @@ def step_augmented_srukf(
             continue
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if not np.all(np.isfinite(observed)):
+        if kind == 2 and observed.size == 4 and not np.any(observed):
             continue
-        if kind in (1, 3, 4, 5) and references is None:
+        if not np.all(np.isfinite(observed)):
             continue
 
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
@@ -316,6 +326,10 @@ def step_augmented_srukf(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
         else:
+            # Keep this guard in the direction branch so Numba can discard
+            # reference indexing when the caller omits the reference vectors.
+            if references is None:
+                continue
             b_off = sensor_bias_map[i, 0]
             use_override = b_off >= 0
             z_pts = np.empty((count, meas_width))
@@ -326,7 +340,8 @@ def step_augmented_srukf(
                     if use_override
                     else np.zeros(meas_width)
                 )
-                z_k = _direction_measurement(
+                # No field-of-view test on sigma points: the finite reading is the gate.
+                z_k = _ungated_direction_measurement(
                     q_pts[k], i, sensor_config, references, b_k, use_override
                 )
                 if not np.all(np.isfinite(z_k)):
@@ -334,10 +349,14 @@ def step_augmented_srukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
+                print(
+                    "WARNING: augmented SRUKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
             else:

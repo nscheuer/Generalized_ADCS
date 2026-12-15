@@ -25,9 +25,11 @@ $$\mathbf{a}_{J_2} = \frac{3 J_2 \mu R_e^2}{2 r^5}
 \begin{bmatrix} x\,(5z^2/r^2 - 1) \\ y\,(5z^2/r^2 - 1) \\ z\,(5z^2/r^2 - 3) \end{bmatrix},$$
 
 over the time since the last tick. `gravity_degree=0` drops the J2 term. The
-constants are those of the GenADCS J-gravity model ($\mu = 3.986004418\times10^{14}$
-m³/s², $R_e = 6378137$ m, $J_2 = 1.08262668\times10^{-3}$). Drag and higher
-zonal terms are not modelled; `process_noise` must cover them.
+constants are those of the GenADCS J-gravity model ($\mu = 3.986004415\times10^{14}$
+m³/s², $R_e = 6378136.3$ m, $J_2 = 1.082626173852222\times10^{-3}$). Use the EGM2008
+reference radius with these coefficients. The WGS 84 semi-major axis
+(6378137 m) serves a different purpose in geometry and altitude calculations.
+The filter omits drag and higher zonal terms, so `process_noise` must cover them.
 
 The covariance propagates with the state transition matrix of the RK4 step
 itself, built from the stage Jacobians $\mathbf{A}_i = \partial \mathbf{f} / \partial \mathbf{x}$

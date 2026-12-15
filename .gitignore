@@ -168,6 +168,10 @@ env*/
 !GenADCS/tests/backends/rust/environment/**
 !GenADCS/backends/cpp/environment/
 !GenADCS/backends/cpp/environment/**
+!docs/source/backends/environment/
+!docs/source/backends/environment/**
+!docs/source/backends/python_reference/environment/
+!docs/source/backends/python_reference/environment/**
 !GenADCS/backends/rust/
 !GenADCS/backends/rust/**
 # Keep generated Python and Numba caches out of the included environment tree.

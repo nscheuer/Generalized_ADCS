@@ -9,6 +9,10 @@ from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_determination_weights,
@@ -64,6 +68,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
+    enabled_bitmask,
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
@@ -87,7 +92,9 @@ from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propa
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
+    SIGNAL_CHUNK_STEPS,
     RuntimeParameters,
+    check_integration_state,
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
@@ -122,6 +129,7 @@ def _init_uncoupled_step0(
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
@@ -228,6 +236,8 @@ def _init_uncoupled_step0(
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
+    if obc_every > 0 or adcs_sm_every > 0:
+        sm_trace[0, 3] = enabled_bitmask(runtime.thruster_enabled)
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
@@ -310,6 +320,8 @@ def _init_uncoupled_step0(
                 y[4:7],
                 estimates[0, 43:],
                 references=attitude_references(orbit[0:3], initial_jd, runtime, sensor_config),
+                custom=custom_estimator,
+                time_s=0.0,
                 ukf_params=ukf_params,
                 weights=weights,
             )
@@ -467,6 +479,7 @@ def _simulate_uncoupled_loop(
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
@@ -546,6 +559,7 @@ def _simulate_uncoupled_loop(
             )
         y[7:10] = position
         y[10:13] = velocity
+        check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
             set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
         completed = row + 1
@@ -715,6 +729,8 @@ def _simulate_uncoupled_loop(
                     y[4:7],
                     estimates[index, 43:],
                     references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                    custom=custom_estimator,
+                    time_s=completed * dt,
                     ukf_params=ukf_params,
                     weights=weights,
                 )
@@ -800,6 +816,8 @@ def _simulate_uncoupled_loop(
             if adcs_sm_every > 0:
                 sm_trace[rec_idx, 1] = active_adcs_mode
                 sm_trace[rec_idx, 2] = active_adcs_goal
+            if obc_every > 0 or adcs_sm_every > 0:
+                sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
                 if ctrl_log_flags & 1:
                     cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
@@ -832,6 +850,8 @@ def _simulate_uncoupled_loop(
             if adcs_sm_every > 0:
                 sm_trace[-1, 1] = active_adcs_mode
                 sm_trace[-1, 2] = active_adcs_goal
+            if obc_every > 0 or adcs_sm_every > 0:
+                sm_trace[-1, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
                 if ctrl_log_flags & 1:
                     cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
@@ -1009,6 +1029,7 @@ def simulate_uncoupled(
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
     y = pack_state(state, runtime.wheel_commands.size)
+    check_integration_state(y, runtime.radius)
     sgp4_residual_s = 0.0
     if sgp4_record is None:
         require_two_body_orbit(runtime, ignore_thruster_force)
@@ -1064,6 +1085,7 @@ def simulate_uncoupled(
     determination_weights = prepare_determination_weights(
         satellite.adcs.estimator, len(satellite.adcs.sensors)
     )
+    custom_estimator = prepare_custom_estimator(satellite.adcs.estimator)
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     orbit_rt = prepare_orbit_runtime(
         getattr(satellite.adcs, "orbit_estimator", None),
@@ -1155,7 +1177,7 @@ def simulate_uncoupled(
     adcs_sm_every = satellite.adcs.N if (adcs_sm_runtime.enabled or obc_every > 0) else 0
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
-    sm_trace = np.full((elapsed.size, 3), -1, dtype=np.int64)
+    sm_trace = np.full((elapsed.size, 4), -1, dtype=np.int64)
     ctrl_log = (
         np.full((elapsed.size, 20), np.nan, dtype=np.float64)
         if (ctrl_log_flags & 31)
@@ -1199,6 +1221,7 @@ def simulate_uncoupled(
             estimate_q,
             estimate_w,
             estimate_p,
+            custom_estimator,
             acceleration_psd,
             estimates,
             estimator_flags,
@@ -1258,6 +1281,7 @@ def simulate_uncoupled(
             estimate_q,
             estimate_w,
             estimate_p,
+            custom_estimator,
             acceleration_psd,
             estimates,
             estimator_flags,
@@ -1318,8 +1342,9 @@ def simulate_uncoupled(
                 bar.update(count)
     else:
         _init_step0()
-        if total_steps:
-            _run_chunk(0, total_steps)
+        # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
+        for start in range(0, total_steps, SIGNAL_CHUNK_STEPS):
+            y = _run_chunk(start, min(SIGNAL_CHUNK_STEPS, total_steps - start))
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)

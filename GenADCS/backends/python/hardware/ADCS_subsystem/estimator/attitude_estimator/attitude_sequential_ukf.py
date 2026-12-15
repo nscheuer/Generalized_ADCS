@@ -16,7 +16,9 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve
@@ -213,6 +215,16 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
+def _sigma_attitudes(q: np.ndarray, delta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    # A second normalization can move a component by one rounding step.
+    # Zero attitude offsets must preserve the central prediction exactly.
+    if delta[0] == 0.0 and delta[1] == 0.0 and delta[2] == 0.0:
+        return q, q
+    dq = rotation_vector_to_quaternion(delta)
+    return normalize_quaternion(multiply(dq, q)), normalize_quaternion(multiply(conjugate(dq), q))
+
+
+@njit(cache=True, nogil=True)
 def _sigma_points(
     q: np.ndarray,
     w: np.ndarray,
@@ -232,12 +244,21 @@ def _sigma_points(
     w_pts[0] = w
     for i in range(n):
         offset = gamma * chol[:, i]
-        dq = rotation_vector_to_quaternion(offset[:3])
-        q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
+        q_pts[1 + i], q_pts[1 + n + i] = _sigma_attitudes(q_pts[0], offset[:3])
         w_pts[1 + i] = w + offset[3:]
-        q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
         w_pts[1 + n + i] = w - offset[3:]
     return q_pts, w_pts, w_m, w_c
+
+
+@njit(cache=True, nogil=True)
+def _identical_attitudes(q_pts: np.ndarray) -> bool:
+    # A zero attitude error must give zero cross-covariance even if other
+    # state components vary. A quaternion product can introduce roundoff.
+    for i in range(1, q_pts.shape[0]):
+        for j in range(4):
+            if q_pts[i, j] != q_pts[0, j]:
+                return False
+    return True
 
 
 @njit(cache=True, nogil=True)
@@ -246,11 +267,15 @@ def _state_deviations(
 ) -> np.ndarray:
     count = q_pts.shape[0]
     deviations = np.empty((count, 6))
+    fixed_attitude = _identical_attitudes(q_pts)
     q_ref_conj = conjugate(q_ref)
     for k in range(count):
-        deviations[k, :3] = quaternion_to_rotation_vector(
-            multiply(q_pts[k], q_ref_conj)
-        )
+        if fixed_attitude:
+            deviations[k, :3] = 0.0
+        else:
+            deviations[k, :3] = quaternion_to_rotation_vector(
+                multiply(q_pts[k], q_ref_conj)
+            )
         deviations[k, 3:] = w_pts[k] - w_ref
     return deviations
 
@@ -269,6 +294,13 @@ def predict(
     """Propagate sigma points and add continuous white angular-acceleration noise."""
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
+    if dt == 0.0:
+        # No elapsed time. Avoid inventing spread by recombining sigma points.
+        _ukf_weights(alpha, beta, kappa)
+        if not np.all(np.isfinite(p)):
+            raise ValueError("UKF covariance must be finite")
+        # Match the float64 arrays returned by the propagated sigma points.
+        return normalize_quaternion(q.astype(np.float64)), w.astype(np.float64), p.astype(np.float64)
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
     count = q_pts.shape[0]
     q_prop = np.empty((count, 4))
@@ -313,8 +345,11 @@ def _correct_unscented(
     )
     w_next = w + delta[3:]
     p_raw = p - gain @ p_zz @ gain.T
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(6)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     p_next = reset @ p_raw @ reset.T
     return q_next, w_next, 0.5 * (p_next + p_next.T), gain, p_zz, delta
 
@@ -337,6 +372,42 @@ def _sensor_noise_matrix(
 @njit(cache=True, nogil=True)
 def _wrap_angles(values: np.ndarray) -> np.ndarray:
     return (values + np.pi) % (2.0 * np.pi) - np.pi
+
+
+@njit(cache=True, nogil=True)
+def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Weighted mean direction of the angles in each column: the angle of the weighted sum of unit vectors.
+
+    The mean of the sigma-point angles of a fine Sun or Earth sensor.
+    ``atan2`` angles behind the sensor jump from +180 to -180 degrees where a
+    sigma point crosses the plane x = 0 (or y = 0), but as points on a circle
+    they are close, and the weighted sum of ``(cos, sin)`` is continuous
+    there. The mean is therefore unchanged by an arbitrarily small move of a
+    sigma point across that plane, and symmetric sigma points around a target
+    on the boresight (angles ``+a`` and ``-a``) average to zero, whereas the
+    mean of wrapped differences from the first sigma point jumps. If the
+    weighted unit vectors cancel (no mean direction) the first angle is used.
+
+    The sum is taken of the angles relative to the first one, which is added
+    back afterwards: equal angles then give exactly that angle on every
+    platform, so sigma points without attitude spread have deviations of
+    exactly zero and the update is recognised as singular.
+    """
+    mean = np.empty(angles.shape[1])
+    for j in range(angles.shape[1]):
+        first = angles[0, j]
+        sine = weights @ np.sin(angles[:, j] - first)
+        cosine = weights @ np.cos(angles[:, j] - first)
+        if np.hypot(sine, cosine) > 1e-12:
+            value = first + np.arctan2(sine, cosine)
+            if value > np.pi:
+                value -= 2.0 * np.pi
+            elif value < -np.pi:
+                value += 2.0 * np.pi
+            mean[j] = value
+        else:
+            mean[j] = first
+    return mean
 
 
 @njit(cache=True, nogil=True)
@@ -488,6 +559,8 @@ def step(
             continue
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
+        if kind == 2 and observed.size == 4 and not np.any(observed):
+            continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update
@@ -506,7 +579,7 @@ def step(
                     p_xz = (dx_pts.T * w_c) @ dz_pts
                     delta = p_xz * shift
                     reset = np.eye(6)
-                    reset[:3, :3] += 0.5 * skew(delta[:3])
+                    reset[:3, :3] = so3_left_jacobian(delta[:3])
                     p = reset @ (p + spread * np.outer(p_xz, p_xz)) @ reset.T
                     p = 0.5 * (p + p.T)
                     q = normalize_quaternion(
@@ -591,8 +664,7 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
                 if fine_sensor_underweighting:

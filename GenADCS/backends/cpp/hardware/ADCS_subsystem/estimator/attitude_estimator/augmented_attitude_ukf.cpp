@@ -40,7 +40,7 @@ AugmentedState correct_unscented_augmented(
 
   const Eigen::MatrixXd p_raw = p - gain * p_zz * gain.transpose();
   Eigen::MatrixXd reset = Eigen::MatrixXd::Identity(n_total, n_total);
-  reset.topLeftCorner<3, 3>() += 0.5 * detail::skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   const Eigen::MatrixXd p_next = reset * p_raw * reset.transpose();
   return {q_next, w_next, std::move(aug_next),
           0.5 * (p_next + p_next.transpose())};
@@ -265,6 +265,9 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd observed = readings.segment(sensor.offset, obs_width);
+    if (sensor.code == 2 && (observed.array() == 0.0).all()) {
+      continue;
+    }
     if (!observed.allFinite()) {
       continue;
     }
@@ -275,6 +278,8 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
     }
     if ((kind == 1 || kind == 3 || kind == 4 || kind == 5) &&
         !local_sensor.reference.allFinite()) {
+      std::cerr << "WARNING: augmented UKF sensor " << i
+                << " update skipped (predicted measurement is not finite)\n";
       continue;
     }
 
@@ -359,19 +364,16 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
         z_pts.row(k) = z_k.transpose();
       }
       if (!all_finite) {
+        std::cerr << "WARNING: augmented UKF sensor " << i
+                  << " update skipped (predicted measurement is not finite)\n";
         continue;
       }
       if (kind == 4 || kind == 5) {
-        Eigen::MatrixXd wrapped_deltas(count, meas_width);
-        for (Eigen::Index k = 0; k < count; ++k) {
-          for (int c = 0; c < meas_width; ++c) {
-            wrapped_deltas(k, c) = detail::wrap_angle(z_pts(k, c) - z_pts(0, c));
-          }
-        }
         Eigen::VectorXd z_mean(meas_width);
         for (int c = 0; c < meas_width; ++c) {
-          z_mean[c] = detail::wrap_angle(z_pts(0, c) +
-                                         w_m.dot(wrapped_deltas.col(c)));
+          z_mean[c] = circular_mean(
+              static_cast<int>(count), [&](int k) { return z_pts(k, c); },
+              [&](int k) { return w_m[k]; }, z_pts(0, c));
         }
         for (Eigen::Index k = 0; k < count; ++k) {
           for (int c = 0; c < meas_width; ++c) {
