@@ -562,6 +562,37 @@ def test_skipped_fine_sensor_is_reported(adcs_api: Any, filter_name: str, capfd:
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)
+def test_skipped_fine_sensor_is_reported_at_any_attitude(
+    adcs_api: Any, filter_name: str, capfd: Any
+) -> None:
+    """The same singular case at eight other attitudes.
+
+    Without attitude uncertainty every sigma point predicts the same two
+    angles, so their mean must be exactly that pair and the deviations exactly
+    zero. ``atan2(sum w sin z, sum w cos z)`` returns ``z`` only to rounding
+    (for about four angles in ten it differs in the last bit), which left a
+    nonzero innovation covariance of about 1e-32 that was not recognised as
+    singular.
+    """
+    step = _make_step(adcs_api, filter_name, noiseless_fine=True)
+    p0 = np.diag([0.0, 0.0, 0.0, 1e-4, 1e-4, 1e-4])
+    rng = np.random.default_rng(416)
+    gain = 1e-4 / (1e-4 + 1e-8)
+    for _ in range(8):
+        q0 = _mul(_exp(rng.uniform(-0.05, 0.05, 3)), PRIOR_Q)
+        capfd.readouterr()
+        q1, w1, p1 = step(q0, PRIOR_RATE, p0, 0.0, READINGS)
+        captured = capfd.readouterr()
+        text = captured.out + captured.err
+        assert text.count("update skipped (innovation covariance is singular)") == 2, text
+        _same_rotation(np.asarray(q1), q0, 1e-12)
+        np.testing.assert_allclose(np.asarray(p1)[:3, :3], 0.0, atol=1e-18)
+        np.testing.assert_allclose(
+            w1, PRIOR_RATE + gain * (READINGS[:3] - PRIOR_RATE), atol=1e-12
+        )
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
 def test_reported_angle_can_exceed_nominal_fov(adcs_api: Any, filter_name: str) -> None:
     """Visibility is decided before adding the fixed bias and noise."""
     readings = READINGS.copy()

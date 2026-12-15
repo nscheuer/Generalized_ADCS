@@ -87,17 +87,31 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
 // continuous there. The mean is therefore unchanged by an arbitrarily small
 // move of a sigma point across that plane, and symmetric sigma points around a
 // target on the boresight (angles +a and -a) average to zero, whereas the mean
-// of wrapped differences from the first sigma point jumps.
+// of wrapped differences from the first sigma point jumps. The sum is taken of
+// the angles relative to the first one (the fallback), which is added back
+// afterwards: equal angles then give exactly that angle on every platform, so
+// sigma points without attitude spread have deviations of exactly zero and the
+// update is recognised as singular.
 template <typename Angle, typename Weight>
 inline double circular_mean(int count, Angle angle, Weight weight,
                             double fallback) {
+  const double pi = 3.14159265358979323846;
   double sine = 0.0;
   double cosine = 0.0;
   for (int k = 0; k < count; ++k) {
-    sine += weight(k) * std::sin(angle(k));
-    cosine += weight(k) * std::cos(angle(k));
+    sine += weight(k) * std::sin(angle(k) - fallback);
+    cosine += weight(k) * std::cos(angle(k) - fallback);
   }
-  return std::hypot(sine, cosine) > 1e-12 ? std::atan2(sine, cosine) : fallback;
+  if (!(std::hypot(sine, cosine) > 1e-12)) {
+    return fallback;
+  }
+  double value = fallback + std::atan2(sine, cosine);
+  if (value > pi) {
+    value -= 2.0 * pi;
+  } else if (value < -pi) {
+    value += 2.0 * pi;
+  }
+  return value;
 }
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
