@@ -1,10 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::{
-    bias_py::{array_values, numpy_array, PyBias},
-    scale_factor_error::ScaleFactorError as NativeScaleFactorError,
-};
+use super::{bias_py::PyBias, scale_factor_error::ScaleFactorError as NativeScaleFactorError};
 
 #[pyclass(name = "ScaleFactorError", extends = PyBias)]
 pub struct ScaleFactorError {
@@ -34,16 +31,16 @@ impl ScaleFactorError {
         self_.as_mut().inner = model;
         Ok(())
     }
+
     #[pyo3(signature = (value, dt, rng=None))]
     fn apply(
-        &self,
+        slf: PyRef<'_, Self>,
         py: Python<'_>,
         value: &PyAny,
         dt: f64,
         rng: Option<&PyAny>,
     ) -> PyResult<PyObject> {
         let _ = (dt, rng);
-        let (values, shape) = array_values(py, value)?;
-        numpy_array(py, &self.inner.apply(&values), &shape)
+        slf.as_ref().apply_named(py, value)
     }
 }
