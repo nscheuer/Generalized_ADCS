@@ -1,7 +1,7 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display spacecraft position over 4,000 DOP853 intervals.
 
 Run from the repository root:
-    venv/bin/python GenADCS/examples/plotting/attitude/position.py
+    python GenADCS/examples/plotting/position/position.py
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
