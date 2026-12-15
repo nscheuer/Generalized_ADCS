@@ -31,6 +31,10 @@ environment = Environment(ephemeris=DE421("/path/to/de421.bsp"))
 
 SRP, `LunisolarForceModel` and the Sun and star-tracker sensors raise `ValueError` without an ephemeris, and the compiled propagators accept `DE421` only.
 
+For a custom kernel, pass the same `DE421` instance to `Environment` and `LunisolarForceModel` when you enable lunisolar gravity. Keep the file accessible to all workers. The Python, C++ and Rust backends use this path in coupled simulations.
+
+The Python package includes the kernel data. Build the native extensions separately. If you call the C++ `DE421()` constructor directly, its default path is relative to the source tree used to compile it. Pass a file path explicitly when deploying the extension elsewhere.
+
 ## API reference
 
 ```{eval-rst}
