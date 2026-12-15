@@ -14,6 +14,7 @@
 #include "vector.hpp"
 
 #include <pybind11/eigen.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -28,10 +29,22 @@ void bind_dynamics(py::module_ &module) {
              &math::rigid_body_angular_acceleration);
   module.def("wheel_coupled_angular_acceleration",
              &math::wheel_coupled_angular_acceleration);
-  module.def("relative_wheel_momentum_derivative",
-             &math::relative_wheel_momentum_derivative, py::arg("motor_torque"),
-             py::arg("angular_acceleration_b"), py::arg("wheel_axes_b"),
-             py::arg("wheel_inertias"));
+  module.def(
+      "relative_wheel_momentum_derivative",
+      [](const py::array_t<double> &torque, const py::array_t<double> &alpha,
+         const py::array_t<double> &axes, const py::array_t<double> &inertias) {
+        // Check ranks before Eigen can treat a column matrix as a vector.
+        if (torque.ndim() != 1 || alpha.ndim() != 1 || alpha.size() != 3 ||
+            axes.ndim() != 2 || axes.shape(1) != 3 || inertias.ndim() != 1) {
+          throw py::value_error("expected one torque, axis and inertia per wheel");
+        }
+        return math::relative_wheel_momentum_derivative(
+            torque.cast<Eigen::VectorXd>(), alpha.cast<Eigen::Vector3d>(),
+            axes.cast<Eigen::Matrix<double, Eigen::Dynamic, 3>>(),
+            inertias.cast<Eigen::VectorXd>());
+      },
+      py::arg("motor_torque"), py::arg("angular_acceleration_b"),
+      py::arg("wheel_axes_b"), py::arg("wheel_inertias"));
   module.def(
       "wheel_momentum_derivative",
       [](const Eigen::VectorXd &torque, const Eigen::Vector3d &alpha,

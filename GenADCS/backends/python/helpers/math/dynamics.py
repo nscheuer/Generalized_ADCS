@@ -77,8 +77,11 @@ def relative_wheel_momentum_derivative(
     """
     if (
         motor_torque.ndim != 1
-        or wheel_inertias.shape != motor_torque.shape
-        or angular_acceleration_b.shape != (3,)
+        or wheel_inertias.ndim != 1
+        or angular_acceleration_b.ndim != 1
+        or wheel_axes_b.ndim != 2
+        or wheel_inertias.size != motor_torque.size
+        or angular_acceleration_b.size != 3
         or wheel_axes_b.shape != (motor_torque.size, 3)
     ):
         raise ValueError("expected one torque, axis and inertia per wheel")
@@ -90,7 +93,10 @@ def relative_wheel_momentum_derivative(
         or np.any(wheel_inertias <= 0)
     ):
         raise ValueError("wheel inputs must be finite and wheel inertias positive")
-    return motor_torque - wheel_inertias * (wheel_axes_b @ angular_acceleration_b)
+    # Numba requires matching floating dtypes for the matrix product.
+    axes = np.asarray(wheel_axes_b, dtype=np.float64)
+    alpha = np.asarray(angular_acceleration_b, dtype=np.float64)
+    return motor_torque - wheel_inertias * (axes @ alpha)
 
 
 @njit(cache=True, nogil=True)

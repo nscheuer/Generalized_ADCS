@@ -54,3 +54,28 @@ def test_legacy_unit_inertia_warning(math_api: ModuleType) -> None:
             np.array([0.01]), np.array([0.0, 0.0, 0.2]), np.array([[0.0, 0.0, 1.0]])
         )
     np.testing.assert_allclose(legacy, [-0.19])
+
+
+@pytest.mark.parametrize("axis_dtype", [np.int64, np.float32])
+def test_body_aligned_wheel_with_mixed_dtypes(math_api: ModuleType, axis_dtype: type) -> None:
+    # A unit acceleration along the spin axis takes 0.1 N*m of the motor torque.
+    rate = math_api.relative_wheel_momentum_derivative(
+        np.array([0.5]), np.array([0.0, 0.0, 1.0]),
+        np.array([[0, 0, 1]], dtype=axis_dtype), np.array([0.1]),
+    )
+    np.testing.assert_allclose(rate, [0.4], rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+def test_wheel_input_ranks(math_api: ModuleType, index: int) -> None:
+    args = [np.zeros(1), np.zeros(3), np.array([[0.0, 0.0, 1.0]]), np.ones(1)]
+    args[index] = args[index].ravel() if index == 2 else args[index][:, None]
+    with pytest.raises(ValueError):
+        math_api.relative_wheel_momentum_derivative(*args)
+
+
+def test_empty_wheel_axes_keep_three_columns(math_api: ModuleType) -> None:
+    with pytest.raises(ValueError):
+        math_api.relative_wheel_momentum_derivative(
+            np.empty(0), np.zeros(3), np.empty((0, 2)), np.empty(0)
+        )

@@ -28,7 +28,16 @@ fn relative_wheel_momentum_derivative(
 ) -> PyResult<PyObject> {
     let torque = vals(py, motor_torque, "motor_torque")?;
     let alpha = fixed::<3>(py, angular_acceleration_b, "angular_acceleration_b")?;
-    let axes = wheel_axes(py, wheel_axes_b, torque.len())?;
+    // tolist() alone would discard the width of an empty axes matrix.
+    let matrix = py
+        .import("numpy")?
+        .call_method1("asarray", (wheel_axes_b, "float64"))?;
+    if matrix.getattr("shape")?.extract::<(usize, usize)>().ok() != Some((torque.len(), 3)) {
+        return Err(PyValueError::new_err(
+            "expected one torque, axis and inertia per wheel",
+        ));
+    }
+    let axes: Vec<[f64; 3]> = matrix.call_method0("tolist")?.extract()?;
     let inertias = vals(py, wheel_inertias, "wheel_inertias")?;
     pyvec(
         py,

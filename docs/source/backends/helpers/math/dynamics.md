@@ -27,6 +27,9 @@ takes the motor torque **on each rotor** in N m. Its sign is opposite to
 `wheel_commands`, the torque each wheel applies to the body. Supply one
 positive spin-axis inertia in kg m² per wheel. Use the actual applied torques
 for freely spinning wheels, before any momentum limit becomes active.
+Use flat arrays of shape `(N,)` for torque and inertia, `(3,)` for body
+acceleration and `(N, 3)` for the axes, including `(0, 3)` with no wheels.
+The axis projection uses double precision, including for integer axes.
 
 ```python
 from GenADCS.backends.python.helpers.math import (
