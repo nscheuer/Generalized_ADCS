@@ -277,7 +277,7 @@ def _environment_conditions(
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        else:
+        elif p.magnetic_kind == 2:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -288,6 +288,8 @@ def _environment_conditions(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        else:
+            raise ValueError("magnetic torque requires environment.magnetic_field")
     return density, relative_velocity, sun, moon, illumination, field
 
 
@@ -594,6 +596,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
     torque_models = dynamics.torques
     all_models = force_models + torque_models
