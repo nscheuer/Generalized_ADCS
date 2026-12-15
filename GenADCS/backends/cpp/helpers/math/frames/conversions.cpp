@@ -109,8 +109,12 @@ double gmst82(double jd_ut1) {
   const double t = (jd_ut1 - kJ2000) / kDaysPerCentury;
   const double t_squared = t * t;
   const double t_cubed = t_squared * t;
-  const double seconds = 67310.54841 +
-                         ((876600.0 * 3600.0) + 8640184.812866) * t +
+  // Round the large linear term before adding the offset, as in Python and
+  // Rust. A fused multiply-add can shift the fractional turn by a full ulp
+  // of the unreduced day count.
+  const volatile double linear_seconds =
+      ((876600.0 * 3600.0) + 8640184.812866) * t;
+  const double seconds = 67310.54841 + linear_seconds +
                          0.093104 * t_squared - 6.2e-6 * t_cubed;
   const double turns =
       (seconds / kSecondsPerDay) - std::floor(seconds / kSecondsPerDay);

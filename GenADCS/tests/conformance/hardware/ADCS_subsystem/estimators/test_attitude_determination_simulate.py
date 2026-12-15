@@ -401,7 +401,9 @@ def test_mode_without_estimator_records_nan(backend: str) -> None:
 def test_idle_ticks_do_not_accumulate_prediction_time(backend: str) -> None:
     # With no measurements and a constant 0.1 rad/s about +Z, each active
     # one-second tick rotates the inertial-to-body attitude by -0.1 rad.
-    filt = AttitudeMEKF(IDENTITY, np.array([0.0, 0.0, 0.1]), np.eye(6) * 1e-2, 0.0)
+    filt = AttitudeMEKF(
+        IDENTITY, np.array([0.0, 0.0, 0.1]), np.eye(6) * 1e-2, 0.0, propagation="constant_rate"
+    )
     machine = ADCSStateMachine(
         initial="active",
         modes=[ADCSMode(name="active", estimator=filt), ADCSMode(name="idle")],

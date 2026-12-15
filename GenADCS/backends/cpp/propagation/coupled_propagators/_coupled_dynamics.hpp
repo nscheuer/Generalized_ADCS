@@ -5,6 +5,8 @@
 #include "../../dynamics/drag_model/sentman.hpp"
 #include <Eigen/Dense>
 #include <cstdint>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -13,6 +15,18 @@ class StarCatalogue;
 }
 namespace omni::propagation {
 using Vector = Eigen::VectorXd;
+// Populated during serial setup. Share a kernel only among members of this
+// constellation that requested the same file.
+class EphemerisCache {
+public:
+  std::shared_ptr<const omni::environment::DE421>
+  get(const std::filesystem::path &path = {});
+
+private:
+  std::map<std::filesystem::path,
+           std::shared_ptr<const omni::environment::DE421>> models_;
+};
+
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
@@ -51,7 +65,10 @@ struct Runtime {
   bool body_fixed_force = false;
   mutable Eigen::Vector3d disturbance_torque_b = Eigen::Vector3d::Zero(),
                           disturbance_force_b = Eigen::Vector3d::Zero();
-  std::unique_ptr<omni::environment::DE421> ephemeris;
+  std::filesystem::path ephemeris_path;
+  std::shared_ptr<const omni::environment::DE421> ephemeris;
+  std::shared_ptr<EphemerisCache> constellation_ephemeris;
+  std::shared_ptr<const omni::environment::DE421> load_ephemeris() const;
   std::shared_ptr<const omni::environment::StarCatalogue> star_catalogue;
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;

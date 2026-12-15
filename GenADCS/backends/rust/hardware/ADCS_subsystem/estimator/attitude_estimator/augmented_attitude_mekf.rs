@@ -2,9 +2,10 @@
 
 use std::f64::consts::PI;
 
+use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::direction_prediction;
+use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
@@ -766,8 +767,8 @@ pub fn correct_augmented(
     }
 
     // Solve innovation * X = H * P  =>  gain = X^T (n_total x m)
-    let x = solve_linear_multi(&innovation, m, &hp, n_total)
-        .ok_or("measurement innovation covariance is singular")?;
+    let mut x = hp.clone();
+    innovation_solve(&innovation, m, &mut x, n_total).ok_or("innovation covariance is singular")?;
     let mut gain = vec![0.0; n_total * m];
     for i in 0..m {
         for j in 0..n_total {
@@ -828,6 +829,28 @@ pub(crate) fn direction_measurement_with_bias(
         cfg_copy.bias[index][j] = bias_override[j];
     }
     direction_prediction(&cfg_copy, index, q)
+}
+
+/// [`direction_measurement_with_bias`] with no field-of-view test on fine Sun/Earth angles.
+///
+/// The augmented UKF and SRUKF use this for sigma points: a sigma point is a hypothesis about
+/// the attitude, not a statement that the sensor saw the target. They gate on the reading
+/// instead, like the sequential UKF.
+pub(crate) fn direction_measurement_with_bias_ungated(
+    q: [f64; 4],
+    index: usize,
+    config: &SensorConfig,
+    bias_override: &[f64],
+    use_override: bool,
+) -> Result<(usize, [f64; 3]), &'static str> {
+    if !use_override {
+        return direction_prediction_ungated(config, index, q);
+    }
+    let mut cfg_copy = config.clone();
+    for j in 0..bias_override.len().min(6) {
+        cfg_copy.bias[index][j] = bias_override[j];
+    }
+    direction_prediction_ungated(&cfg_copy, index, q)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -978,6 +1001,23 @@ pub fn step_augmented(
             residual[j] = r;
         }
 
+        // A fitted bias makes the radial observation informative about the state.
+        if !use_override {
+            if let Some(proj) = magnetic_projection(sensor_config, i, expected, observed) {
+                let e = [residual[0], residual[1], residual[2]];
+                residual = proj.transform.map(|row| dot3(row, e)).to_vec();
+                let mut h2 = vec![0.0; 2 * n_total];
+                for a in 0..2 {
+                    for j in 0..n_total {
+                        h2[a * n_total + j] = (0..3)
+                            .map(|k| proj.basis[a][k] * h[k * n_total + j])
+                            .sum();
+                    }
+                }
+                h = h2;
+                r_cov = proj.noise.into_iter().flatten().collect();
+            }
+        }
         if let Ok((qn, wn, an, pn)) =
             correct_augmented(q, w, &aug_state, &p, n_total, &residual, &h, &r_cov)
         {
@@ -985,6 +1025,8 @@ pub fn step_augmented(
             w = wn;
             aug_state = an;
             p = pn;
+        } else {
+            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
         }
     }
 
@@ -1003,6 +1045,9 @@ pub fn step_augmented(
             continue;
         }
         let value = &readings[off..off + width];
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -1073,6 +1118,8 @@ pub fn step_augmented(
             w = wn;
             aug_state = an;
             p = pn;
+        } else {
+            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
         }
     }
 
@@ -1254,7 +1301,11 @@ pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
+/// SO(3) left Jacobian `J_l(v) = I + a [v x] + b [v x]^2`. Also the covariance
+/// reset of the unscented filters: with `q_true = Exp(e) q_hat` and the estimate
+/// moved by `Exp(delta)`, the error about the new estimate is
+/// `J_l(delta) (e - delta)` to first order in `(e - delta)`.
+pub(crate) fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
     let theta = dot3(v, v).sqrt();
     let k = skew(v);
     let k2 = matmul3(k, k);
@@ -1366,53 +1417,4 @@ pub(crate) fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], 
         }
     }
     out
-}
-
-pub(crate) fn solve_linear_multi(a: &[f64], n: usize, rhs: &[f64], rhs_cols: usize) -> Option<Vec<f64>> {
-    let mut mat = a.to_vec();
-    let mut b = rhs.to_vec();
-    for col in 0..n {
-        let mut pivot = col;
-        let mut max_val = mat[col * n + col].abs();
-        for row in (col + 1)..n {
-            let v = mat[row * n + col].abs();
-            if v > max_val {
-                max_val = v;
-                pivot = row;
-            }
-        }
-        if max_val < 1e-18 || !max_val.is_finite() {
-            return None;
-        }
-        if pivot != col {
-            for c in 0..n {
-                mat.swap(col * n + c, pivot * n + c);
-            }
-            for c in 0..rhs_cols {
-                b.swap(col * rhs_cols + c, pivot * rhs_cols + c);
-            }
-        }
-        let diag = mat[col * n + col];
-        for row in (col + 1)..n {
-            let factor = mat[row * n + col] / diag;
-            for c in col..n {
-                mat[row * n + c] -= factor * mat[col * n + c];
-            }
-            for c in 0..rhs_cols {
-                b[row * rhs_cols + c] -= factor * b[col * rhs_cols + c];
-            }
-        }
-    }
-    let mut x = vec![0.0; n * rhs_cols];
-    for i in (0..n).rev() {
-        let diag = mat[i * n + i];
-        for c in 0..rhs_cols {
-            let mut sum = b[i * rhs_cols + c];
-            for j in (i + 1)..n {
-                sum -= mat[i * n + j] * x[j * rhs_cols + c];
-            }
-            x[i * rhs_cols + c] = sum / diag;
-        }
-    }
-    Some(x)
 }

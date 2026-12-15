@@ -15,7 +15,7 @@ import pytest
 
 from GenADCS.backends.shared.orbit_factory import random_circular_orbital_state
 
-MU = 3.986004418e14
+MU = 3.986004415e14  # IERS Conventions (2010), section 6.1
 RADIUS = 6_878_137.0
 
 

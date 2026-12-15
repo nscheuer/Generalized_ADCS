@@ -11,6 +11,18 @@ from .state_machine import ADCSStateMachine
 
 @dataclass(slots=True)
 class ADCSSubsystem:
+    """Sensors, actuators, estimation and control for one spacecraft.
+
+    ``N`` gives the number of solver steps between ADCS ticks. The first
+    tick is at zero. The order of the sensor and actuator lists determines
+    the order of their readings and commands within each output field.
+
+    ``estimator`` and ``controller`` provide the subsystem defaults. A
+    ``state_machine`` can select them by mode. An ``orbit_estimator``
+    requires a GNSS receiver. With ``use_estimated_orbit=True``, attitude
+    references and goals use the estimated orbit once available.
+    """
+
     reaction_wheels: list[ReactionWheel] = field(
         default_factory=lambda: cast(list[ReactionWheel], [])
     )

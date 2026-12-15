@@ -23,7 +23,12 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
 )
-from GenADCS.backends.python.state import AttitudeState, State, WheelMomentumState
+from GenADCS.backends.python.state import (
+    AttitudeState,
+    OrbitalState,
+    State,
+    WheelMomentumState,
+)
 
 
 @njit(cache=True, nogil=True)
@@ -214,8 +219,16 @@ class RK4AttitudePropagator:
             project_wheel_momentum(y, runtime)
         refresh_body_disturbances(runtime, 0, 0)
         result = _rk4_attitude_step(y, state.orbit.julian_date, self.dt, runtime)
+        # The orbit stays frozen but its epoch advances by dt, so a loop of
+        # step() calls evaluates time-dependent torques at the right time.
+        orbit = OrbitalState.from_cartesian(
+            state.orbit.position,
+            state.orbit.velocity,
+            state.orbit.julian_date + self.dt / 86400.0,
+            state.orbit.ephemeris,
+        )
         return State(
             AttitudeState(result[:4].copy(), result[4:7].copy()),
-            state.orbit,
+            orbit,
             WheelMomentumState(wheel_momentum=result[13:].copy()),
         )

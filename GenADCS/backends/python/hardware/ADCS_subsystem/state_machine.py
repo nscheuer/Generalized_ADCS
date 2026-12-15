@@ -11,6 +11,7 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
+from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
 
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
@@ -174,39 +175,16 @@ class GoalTable:
         )
 
 
-def _matches_device(key: object, idx: int, device: object, group_aliases: tuple[str, ...]) -> bool:
-    if key is device:
-        return True
-    if isinstance(key, type) and isinstance(device, key):
-        return True
-    if isinstance(key, int) and not isinstance(key, bool):
-        return key == idx
-    if isinstance(key, str):
-        if key in group_aliases or key == type(device).__name__:
-            return True
-        dev_name = getattr(device, "name", None)
-        return dev_name is not None and key == dev_name
-    return False
-
-
 def compile_sensor_mask(
     spec: Mapping[object, bool] | None,
     sensors: Sequence[object],
 ) -> np.ndarray:
-    """Compile a sensor enable/disable dict into an ``int8`` mask (``-1`` = unchanged)."""
-    mask = np.full(len(sensors), -1, dtype=np.int8)
-    if not spec or not sensors:
-        return mask
-    for key, val in spec.items():
-        matched = False
-        code = np.int8(1 if val else 0)
-        for i, sensor in enumerate(sensors):
-            if _matches_device(key, i, sensor, ("*", "all", "sensors")):
-                mask[i] = code
-                matched = True
-        if not matched:
-            raise ValueError(f"unknown sensor reference in state machine: {key!r}")
-    return mask
+    """Compile a sensor enable/disable dict into an ``int8`` mask (``-1`` = unchanged).
+
+    The keys are resolved by ``GenADCS.backends.shared.device_masks``, which
+    every backend uses.
+    """
+    return np.array(resolve_sensor_mask(spec, sensors), dtype=np.int8)
 
 
 def compile_actuator_masks(
@@ -216,45 +194,8 @@ def compile_actuator_masks(
     thrusters: Sequence[object] = (),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compile an actuator enable/disable dict into ``(rw_mask, mtq_mask)``."""
-    rw_mask = np.full(len(reaction_wheels), -1, dtype=np.int8)
-    mtq_mask = np.full(len(magnetorquers), -1, dtype=np.int8)
-    if not spec or (not reaction_wheels and not magnetorquers and not thrusters):
-        return rw_mask, mtq_mask
-    for key, val in spec.items():
-        matched = False
-        code = np.int8(1 if val else 0)
-        for i, rw in enumerate(reaction_wheels):
-            is_indexed = isinstance(key, tuple) and key == ("reaction_wheel", i)
-            if is_indexed or (
-                not isinstance(key, int)
-                and _matches_device(
-                    key, i, rw, ("*", "all", "actuators", "reaction_wheels", "ReactionWheel")
-                )
-            ):
-                rw_mask[i] = code
-                matched = True
-        for i, mtq in enumerate(magnetorquers):
-            is_indexed = isinstance(key, tuple) and key == ("magnetorquer", i)
-            if is_indexed or (
-                not isinstance(key, int)
-                and _matches_device(
-                    key, i, mtq, ("*", "all", "actuators", "magnetorquers", "Magnetorquer")
-                )
-            ):
-                mtq_mask[i] = code
-                matched = True
-        for i, thr in enumerate(thrusters):
-            is_indexed = isinstance(key, tuple) and key == ("thruster", i)
-            if is_indexed or (
-                not isinstance(key, int)
-                and _matches_device(
-                    key, i, thr, ("*", "all", "actuators", "thrusters", "Thruster")
-                )
-            ):
-                matched = True
-        if not matched:
-            raise ValueError(f"unknown actuator reference in state machine: {key!r}")
-    return rw_mask, mtq_mask
+    rw_mask, mtq_mask, _ = resolve_actuator_masks(spec, reaction_wheels, magnetorquers, thrusters)
+    return np.array(rw_mask, dtype=np.int8), np.array(mtq_mask, dtype=np.int8)
 
 
 def compile_thruster_mask(
@@ -262,21 +203,7 @@ def compile_thruster_mask(
     thrusters: Sequence[object],
 ) -> np.ndarray:
     """Compile a thruster enable/disable dict into an int8 mask."""
-    mask = np.full(len(thrusters), -1, dtype=np.int8)
-    if not spec or not thrusters:
-        return mask
-    for key, val in spec.items():
-        code = np.int8(1 if val else 0)
-        for i, thr in enumerate(thrusters):
-            is_indexed = isinstance(key, tuple) and key == ("thruster", i)
-            if is_indexed or (
-                not isinstance(key, int)
-                and _matches_device(
-                    key, i, thr, ("*", "all", "actuators", "thrusters", "Thruster")
-                )
-            ):
-                mask[i] = code
-    return mask
+    return np.array(resolve_actuator_masks(spec, (), (), thrusters, strict=False)[2], dtype=np.int8)
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -288,6 +215,16 @@ def apply_hw_mask(mask: np.ndarray, enabled: np.ndarray) -> None:
             enabled[i] = False
         elif m == 1:
             enabled[i] = True
+
+
+@njit(cache=True, inline="always")
+def enabled_bitmask(enabled: np.ndarray) -> int:
+    """Pack up to 62 enable flags into an integer, bit ``i`` for item ``i``."""
+    mask = 0
+    for i in range(min(enabled.size, 62)):
+        if enabled[i]:
+            mask |= 1 << i
+    return mask
 
 
 @dataclass(slots=True)
@@ -508,8 +445,10 @@ def step_adcs_sm(
     mode = work[0]
     goal = work[1]
 
-    # 1. Apply OBC-commanded mode/goal if provided.
-    if cmd_mode >= 0 and cmd_mode != mode:
+    # 1. Apply OBC-commanded mode/goal if provided. A command is sent when an
+    # OBC mode is entered, so it also drops an override goal when it names the
+    # mode the ADCS is already in; the OBC's own goal binding comes after.
+    if cmd_mode >= 0:
         mode = cmd_mode
         goal = adcs_sm.mode_default_goal[mode]
     if cmd_goal >= 0:

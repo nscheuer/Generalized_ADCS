@@ -12,10 +12,16 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
+from .process_model import discrete_noise, propagate, substeps
+from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeEKF(AttitudeFilter):
-    """Full quaternion state ``[q (scalar first), body rate]`` with 7x7 covariance."""
+    """Full quaternion state ``[q (scalar first), body rate]`` with 7x7 covariance.
+
+    The mean is propagated with the rigid-body dynamics model by default
+    (``propagation="dynamics"``) or at constant rate (``"constant_rate"``).
+    """
 
     COVARIANCE_SIZE = 7
 
@@ -68,6 +74,50 @@ def predict(q, w, p, acceleration_psd, dt):
 
 
 @njit(cache=True, nogil=True)
+def predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs):
+    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+
+    The transition is the central difference of the RK4 step in the full
+    seven-state, as in the constant-rate :func:`predict`. The process noise is
+    the Van Loan error-state ``Qd`` plus the held actuator-noise term, lifted
+    to the quaternion tangent space.
+    """
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    x = np.empty(7)
+    x[:4], x[4:] = q, w
+    # Fixed substep count so the central differences see one smooth map.
+    steps = substeps(w, dt)
+    q_next, w_next = propagate(normalize_quaternion(q), w, model, inputs, dt, steps)
+    xp = np.empty(7)
+    xp[:4], xp[4:] = q_next, w_next
+    f = np.empty((7, 7))
+    eps = 1e-7
+    for j in range(7):
+        plus, minus = x.copy(), x.copy()
+        plus[j] += eps
+        minus[j] -= eps
+        qp, wp = propagate(normalize_quaternion(plus[:4]), plus[4:], model, inputs, dt, steps)
+        qm, wm = propagate(normalize_quaternion(minus[:4]), minus[4:], model, inputs, dt, steps)
+        if np.dot(qp, xp[:4]) < 0.0:
+            qp = -qp
+        if np.dot(qm, xp[:4]) < 0.0:
+            qm = -qm
+        yp, ym = np.empty(7), np.empty(7)
+        yp[:4], yp[4:] = qp, wp
+        ym[:4], ym[4:] = qm, wm
+        f[:, j] = (yp - ym) / (2.0 * eps)
+    _, q6 = discrete_noise(normalize_quaternion(q), w, acceleration_psd, model, inputs, dt)
+    lift = np.zeros((7, 6))
+    lift[0, :3] = -0.5 * xp[1:4]
+    lift[1:4, :3] = 0.5 * (xp[0] * np.eye(3) - _skew(xp[1:4]))
+    lift[4:, 3:] = np.eye(3)
+    result = f @ p @ f.T + lift @ q6 @ lift.T
+    result = _tangent_covariance(xp[:4], result)
+    return xp[:4], xp[4:], 0.5 * (result + result.T)
+
+
+@njit(cache=True, nogil=True)
 def _skew(v):
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
 
@@ -83,7 +133,10 @@ def _tangent_covariance(q, p):
 @njit(cache=True, nogil=True)
 def correct(q, w, p, residual, h, covariance):
     s = h @ p @ h.T + covariance
-    k = np.linalg.solve(s, h @ p).T
+    solved, ok = innovation_solve(s, h @ p)
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    k = solved.T
     delta = k @ residual
     qn = normalize_quaternion(q + delta[:4])
     wn = w + delta[4:]
@@ -113,9 +166,13 @@ def _state_error_jacobian(q):
 
 @njit(cache=True, nogil=True)
 def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
-         flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None):
+         flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None,
+         model=None, inputs=None):
     """Predict, then apply valid sensor readings one at a time in sensor-list order."""
-    q, w, p = predict(q, w, p, acceleration_psd, dt)
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt)
     (code, orientation, misalignment, bias, chol, _normal, _fov, _scalars,
      enabled, offsets, _counts, _starts) = sensor_config
     for i in range(code.size):
@@ -128,6 +185,8 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             continue
         kind = code[i]
         value = readings[offsets[i]:offsets[i] + (3 if kind == 0 else 4)]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
@@ -153,19 +212,16 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
                 rm = _tracker_residual(normalize_quaternion(qm), value, mount_q)
                 h[:, j] = -(rp - rm) / (2.0 * eps)
         innovation = h @ p @ h.T + r
-        if not np.all(np.isfinite(innovation)):
-            print("WARNING: EKF innovation matrix is non-finite; skipping measurement")
+        solved, ok = innovation_solve(innovation, h @ p)
+        if not ok:
+            print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
             continue
-        try:
-            gain = np.linalg.solve(innovation, h @ p).T
-        except Exception:
-            print("WARNING: EKF innovation matrix is singular; skipping measurement")
-            continue
+        gain = solved.T
         delta = gain @ residual
         try:
             q_next, w_next, p_next = correct(q, w, p, residual, h, r)
         except Exception:
-            print("WARNING: EKF correction failed (singular innovation); skipping measurement")
+            print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
             continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain
@@ -174,10 +230,7 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             if flags & 32:
                 diagnostics[3:12] = innovation.ravel()
             if flags & 64:
-                try:
-                    diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
-                except Exception:
-                    diagnostics[12] = np.nan
+                diagnostics[12] = innovation_nis(innovation, residual)
             if flags & 256:
                 diagnostics[14:17] = residual - h @ delta
             if flags & 512:
