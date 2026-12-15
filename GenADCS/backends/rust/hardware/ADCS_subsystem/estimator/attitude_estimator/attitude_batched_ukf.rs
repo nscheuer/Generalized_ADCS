@@ -15,13 +15,14 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
-    cholesky6, circular_mean, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
+    cholesky6, fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
     normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
-    sensor_noise_matrix, sigma_points, skew, state_deviations, sym6, transpose6,
-    validate_ukf_params, wrap_angle, SIGMA_COUNT,
+    sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
+    wrap_angle, SIGMA_COUNT,
 };
 #[allow(unused_imports)]
 pub use super::attitude_sequential_ukf::{predict, predict_dynamics, predict_with, quaternion_mean};
+use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::process_model::Process;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
@@ -79,12 +80,8 @@ fn predict_and_stack(
     mut diagnostics: Option<&mut [f64; 96]>,
     process: Process,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    // Avoid creating spurious attitude variance from roundoff at zero dt.
-    let (mut q, mut w, mut p) = if dt == 0.0 {
-        (normalize(q_init), w_init, p_init)
-    } else {
-        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?
-    };
+    let (mut q, mut w, mut p) =
+        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?;
 
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
     let mut dx_pts = state_deviations(&q_pts, &w_pts, q, w);
@@ -364,10 +361,10 @@ fn predict_and_stack(
         }
 
         let mut reset = identity6();
-        let sk = skew([delta[0], delta[1], delta[2]]);
+        let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
         for i in 0..3 {
             for j in 0..3 {
-                reset[i][j] += 0.5 * sk[i][j];
+                reset[i][j] = jl[i][j];
             }
         }
         p = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));
@@ -469,21 +466,22 @@ fn fine_sensor_updates(
 
         let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
         let mut residual = [0.0; 3];
+        let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
+        let mut r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
         for a in 0..2 {
-            let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-            let z_mean_a = circular_mean(&angles, &w_m);
+            let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+            let (mean, variance) = fine_deviations(&mut angles, &w_m);
             for k in 0..SIGMA_COUNT {
-                dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean_a);
+                dz_pts[k][a] = angles[k];
             }
-            residual[a] = wrap_angle(observed[a] - z_mean_a);
+            residual[a] = wrap_angle(observed[a] - mean);
+            r[a][a] += variance;
         }
 
         // A known attitude gives a constant bearing even when the rate varies.
         if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
             dz_pts.fill([0.0; 3]);
         }
-        let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
-        let r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
         let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2) {
             Ok(corr) => corr,
             Err(msg) => {

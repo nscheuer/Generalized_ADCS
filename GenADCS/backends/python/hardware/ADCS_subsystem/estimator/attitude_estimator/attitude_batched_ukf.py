@@ -16,11 +16,13 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .attitude_sequential_ukf import (
-    _circular_mean,
     _correct_unscented,
+    _fine_deviations,
     _record_measurement_diagnostics,
     _sensor_noise_matrix,
     _sigma_points,
@@ -30,12 +32,12 @@ from .attitude_sequential_ukf import (
     predict_dynamics,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     latent_measurement,
     ungated_measurement,
 )
+from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -192,10 +194,7 @@ def step(
     Fine Sun and fine Earth sensors (codes 4 and 5) are applied one at a time
     after the stacked update of the other sensors; see ``AttitudeBatchedUKF``.
     """
-    # Avoid creating spurious attitude variance from roundoff at zero dt.
-    if dt == 0.0:
-        q, w, p = normalize_quaternion(q), w.copy(), p.copy()
-    elif model is not None and model[0][0] == 1:
+    if dt != 0.0 and model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
             q, w, p, acceleration_psd, dt, model, inputs, alpha, beta, kappa
         )
@@ -348,8 +347,11 @@ def step(
             )
             w = w + delta[3:]
             p_raw = p - gain @ p_zz @ gain.T
+            # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+            # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+            # to first order in (e - delta), for any size of delta.
             reset = np.eye(6)
-            reset[:3, :3] += 0.5 * skew(delta[:3])
+            reset[:3, :3] = so3_left_jacobian(delta[:3])
             p = reset @ p_raw @ reset.T
             p = 0.5 * (p + p.T)
 
@@ -399,13 +401,11 @@ def step(
                     "update skipped (predicted measurement is not finite)",
                 )
                 continue
-            z_mean = _circular_mean(z_pts, w_m)
-            dz_pts = _wrap_angles(z_pts - z_mean)
-            residual = _wrap_angles(observed - z_mean)
+            dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
             # A known attitude gives a constant bearing even when the rate varies.
             if np.all(p[:3, :3] == 0.0):
                 dz_pts[:] = 0.0
-            r_i = _sensor_noise_matrix(code[i], 2, chol[i], scalars[i])
+            r_i = _sensor_noise_matrix(code[i], 2, chol[i], scalars[i]) + extra
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r_i, residual
