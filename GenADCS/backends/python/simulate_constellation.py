@@ -13,6 +13,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
+    check_constellation_bias_request,
     check_requested_fields,
     drop_unrequested_fields,
     record_samples,
@@ -316,7 +317,7 @@ def simulate_constellation(
         resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
     # Before integrating: a field that cannot be recorded must not cost a run.
-    # The format is shared, so only the environment and model checks apply.
+    check_constellation_bias_request(resultsformat, sat_list)
     for sat, dyn in zip(sat_list, dyn_list):
         check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(validate_seed(seed))
@@ -701,40 +702,6 @@ def simulate_constellation(
                     if 0 <= tick < est_all.shape[0]:
                         values[row_idx] = est_all[tick, start:stop]
                 sensor_rows[name] = values
-        else:
-            # No estimator at all: record the requested estimate diagnostics
-            # as NaN at the standard (MEKF) widths, but only when a core
-            # estimate field is requested. This mirrors the C++ backend,
-            # whose sampler allocates the estimate columns only when one of
-            # the five core fields is present (otherwise record() raises
-            # "requires an estimator").
-            core_estimate_fields = (
-                "estimated_attitude",
-                "estimated_rate",
-                "estimated_covariance",
-                "estimated_attitude_covariance",
-                "estimated_rate_covariance",
-            )
-            if any(getattr(resultsformat, name, False) for name in core_estimate_fields):
-                for name, width in (
-                    ("estimated_attitude", 4),
-                    ("estimated_rate", 3),
-                    ("estimated_covariance", 36),
-                    ("estimated_attitude_covariance", 9),
-                    ("estimated_rate_covariance", 9),
-                    ("measurement_innovation", 3),
-                    ("measurement_innovation_covariance", 9),
-                    ("normalized_innovation_squared", 1),
-                    ("normalized_estimation_error_squared", 1),
-                    ("measurement_residual", 3),
-                    ("kalman_gain", 18),
-                ):
-                    if getattr(resultsformat, name, False):
-                        sensor_rows[name] = np.full((len(times_out), width), np.nan)
-                if getattr(resultsformat, "expected_reading_missing", False):
-                    sensor_rows["expected_reading_missing"] = np.full(
-                        (len(times_out), expected_reading_width(sensor_configs[i])), np.nan
-                    )
 
         if getattr(resultsformat, "obc_mode", False):
             sensor_rows["obc_mode"] = sm_traces[i][on_grid, 0:1].astype(np.float64)

@@ -8,6 +8,11 @@ from typing import Any
 class ResultsFormat:
     """Flags that select the recorded fields, and the recording interval ``N``.
 
+    Without an attitude estimator, attitude, rate and covariance estimates
+    and their accompanying diagnostics contain ``NaN``, even if the satellite
+    estimates its orbit. A diagnostic requested alone requires an estimator.
+    Explicit field selections apply to every member of a constellation.
+
     Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
     in newton metres in the body frame, about the centre of mass. Each
     ``DynamicsConfig`` model has its own field, and three aggregates sum them:
@@ -109,6 +114,8 @@ class ResultsFormat:
     measurement_residual: bool = False
     kalman_gain: bool = False
     expected_reading_missing: bool = False
+    # Each member must have the requested mode source, even in a fleet.
+    # obc_mode needs an OBC machine. ADCS indices can also come from it.
     obc_mode: bool = False
     adcs_mode: bool = False
     adcs_goal: bool = False
