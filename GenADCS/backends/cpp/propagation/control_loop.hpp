@@ -41,6 +41,9 @@ struct ControlLoopContext {
   std::vector<bool> thruster_enabled;
   Eigen::VectorXd base_wheel_max;
   Eigen::VectorXd base_mtq_max;
+  Eigen::VectorXd plant_wheel_max;
+  Eigen::VectorXd plant_mtq_max;
+  void apply_plant_limits(Runtime &runtime) const;
 
   int ctrl_log_flags = 0;
   bool record_obc_mode = false;
@@ -66,6 +69,10 @@ struct ControlLoopContext {
 
   void allocate(Eigen::Index rows, Eigen::Index n_wheels, Eigen::Index n_mtqs,
                 const std::set<std::string> &fields);
+
+  // The model satellite each estimator assumes (see EstimatorModels); the
+  // simulation loops hand it to the sampler. Empty: all assume the plant.
+  EstimatorModels estimator_models;
 
   // The estimators of the ADCS modes (null entries: none), for the sampler.
   std::vector<const omni::hardware::estimator::AttitudeEstimator *>

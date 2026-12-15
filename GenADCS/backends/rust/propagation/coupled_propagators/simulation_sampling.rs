@@ -285,6 +285,60 @@ pub(super) fn scaled_bias(
     bias
 }
 
+/// Hardware the flight software assumes when it differs from the plant (a
+/// "model satellite"). It lists the same devices as the plant, in the same
+/// order; only their parameters and the inertia may differ.
+#[derive(Clone, Debug)]
+pub struct ModelSatellite {
+    /// One per plant sensor: mounting, misalignment, bias, noise and limits.
+    pub specs: Vec<SensorSpec>,
+    /// Total inertia, rotors included (kg m^2).
+    pub inertia: [[f64; 3]; 3],
+    /// Wheel spin axes, rotor inertias and torque limits.
+    pub wheel_axes: Vec<[f64; 3]>,
+    pub wheel_inertias: Vec<f64>,
+    pub wheel_max_torque: Vec<f64>,
+    /// Magnetorquer axes and dipole limits.
+    pub mtq_axes: Vec<[f64; 3]>,
+    pub mtq_max_dipole: Vec<f64>,
+}
+
+impl ModelSatellite {
+    /// Inertia without the wheel rotors' spin-axis inertia.
+    pub fn bus_inertia(&self) -> [[f64; 3]; 3] {
+        let mut bus = self.inertia;
+        for (axis, &rotor) in self.wheel_axes.iter().zip(self.wheel_inertias.iter()) {
+            for r in 0..3 {
+                for c in 0..3 {
+                    bus[r][c] -= rotor * axis[r] * axis[c];
+                }
+            }
+        }
+        bus
+    }
+}
+
+/// The measurement models an estimator uses, one per sensor in `specs`.
+fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
+    let mut config = super::attitude_mekf::SensorConfig::default();
+    let mut total_width = 0;
+    for s in specs {
+        config.code.push(s.kind as i64);
+        config.orientation.push(s.ori);
+        config.misalignment.push(s.mis);
+        config.bias.push(s.bias);
+        config.noise_cholesky.push(s.chol);
+        config.normal.push(s.normal);
+        config.fov.push(s.fov);
+        config.scalars.push([s.saturation, s.sensitivity, s.std]);
+        config.reference.push([0.0; 3]);
+        config.enabled.push(s.enabled);
+        config.offsets.push(total_width);
+        total_width += SENSOR_WIDTH[s.kind];
+    }
+    config
+}
+
 #[derive(Clone, Debug)]
 pub enum EstimateState {
     Mekf(super::base::AttitudeEstimator),
@@ -585,55 +639,29 @@ fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
     z.iter().map(|x| x * x).sum()
 }
 
-fn compute_augmented_torques(
-    r: &Runtime,
-    y: &[f64],
-    q_est: [f64; 4],
-    field: [f64; 3],
-    mut applied_torque: [f64; 3],
+/// Project the relative wheel momenta and their loss per second through
+/// the active estimator's axes. With full inertia the body receives -delta h,
+/// including the part delivered before a wheel reaches its momentum limit.
+fn augmented_wheel_inputs(
+    axes: &[[f64; 3]],
+    momenta: &[f64],
+    previous: &mut Vec<f64>,
+    dt: f64,
 ) -> ([f64; 3], [f64; 3]) {
-    let mut wheel_momentum = [0.0; 3];
-    for (i, axis) in r.wheel_axes.iter().enumerate() {
-        for k in 0..3 {
-            wheel_momentum[k] += axis[k] * y[13 + i];
+    let mut torque = [0.0; 3];
+    let mut momentum = [0.0; 3];
+    for (i, &axis) in axes.iter().enumerate() {
+        momentum = super::add3(momentum, super::scale3(axis, momenta[i]));
+        if dt > 0.0 && !previous.is_empty() {
+            let rate = (previous[i] - momenta[i]) / dt;
+            torque = super::add3(torque, super::scale3(axis, rate));
         }
     }
-    if !r.dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
-        let mut mtq_dipole = [0.0; 3];
-        for (m_i, &cmd) in r.dipole_commands.iter().enumerate() {
-            let ax = r.mtq_axes[m_i];
-            for k_i in 0..3 {
-                mtq_dipole[k_i] += ax[k_i] * cmd;
-            }
-        }
-        let (qw, qx, qy, qz) = (q_est[0], q_est[1], q_est[2], q_est[3]);
-        let r_bi = [
-            [
-                1.0 - 2.0 * (qy * qy + qz * qz),
-                2.0 * (qx * qy - qw * qz),
-                2.0 * (qx * qz + qw * qy),
-            ],
-            [
-                2.0 * (qx * qy + qw * qz),
-                1.0 - 2.0 * (qx * qx + qz * qz),
-                2.0 * (qy * qz - qw * qx),
-            ],
-            [
-                2.0 * (qx * qz - qw * qy),
-                2.0 * (qy * qz + qw * qx),
-                1.0 - 2.0 * (qx * qx + qy * qy),
-            ],
-        ];
-        let b_body = [
-            r_bi[0][0] * field[0] + r_bi[0][1] * field[1] + r_bi[0][2] * field[2],
-            r_bi[1][0] * field[0] + r_bi[1][1] * field[1] + r_bi[1][2] * field[2],
-            r_bi[2][0] * field[0] + r_bi[2][1] * field[1] + r_bi[2][2] * field[2],
-        ];
-        applied_torque[0] += mtq_dipole[1] * b_body[2] - mtq_dipole[2] * b_body[1];
-        applied_torque[1] += mtq_dipole[2] * b_body[0] - mtq_dipole[0] * b_body[2];
-        applied_torque[2] += mtq_dipole[0] * b_body[1] - mtq_dipole[1] * b_body[0];
-    }
-    (applied_torque, wheel_momentum)
+    // Keep per-wheel values so an estimator switch projects both endpoints
+    // through the new axes. The first sample only seeds the interval.
+    previous.clear();
+    previous.extend_from_slice(momenta);
+    (torque, momentum)
 }
 
 /// In-loop orbit estimator: its configuration, run-time estimate and the
@@ -806,9 +834,10 @@ fn thruster_torque(r: &Runtime, enabled: &[bool]) -> [f64; 3] {
     torque
 }
 
-fn held_commands(r: &Runtime) -> Vec<f64> {
-    let mut commands = r.wheel_commands.clone();
-    commands.extend_from_slice(&r.dipole_commands);
+fn held_commands((wheels, dipoles): (&[f64], &[f64])) -> Vec<f64> {
+    let mut commands = Vec::with_capacity(wheels.len() + dipoles.len());
+    commands.extend_from_slice(wheels);
+    commands.extend_from_slice(dipoles);
     commands
 }
 
@@ -828,13 +857,14 @@ fn process_inputs(
     y: &[f64],
     jd: f64,
     interval: Option<ThrusterInterval>,
+    requests: (&[f64], &[f64]),
 ) -> Result<ProcessInputs, String> {
     let mut env = estimator_environment(r, y, jd, model.flags)?;
     let commands = if let Some(interval) = interval {
         env[14..17].copy_from_slice(&interval.torque);
         interval.commands
     } else {
-        held_commands(r)
+        held_commands(requests)
     };
     let n_w = r.wheel_commands.len();
     let momentum = (0..n_w).map(|i| y[13 + i]).collect();
@@ -844,7 +874,16 @@ fn process_inputs(
 pub struct SimulationSampler {
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
+    /// Measurement models of the live estimator: its own model satellite's
+    /// sensors, or the plant's. The enable flags always follow the plant.
     pub estimator_config: super::attitude_mekf::SensorConfig,
+    /// The plant's sensors as an estimator without a model sees them.
+    plant_config: super::attitude_mekf::SensorConfig,
+    /// The model satellite of the live estimator (`None`: the plant). Each
+    /// estimator owns its model; see [`SimulationSampler::set_estimator_model`].
+    pub estimator_model: Option<ModelSatellite>,
+    /// What the controllers assume, when it differs from the plant.
+    pub controller_model: Option<ModelSatellite>,
     pub estimate: Option<EstimateState>,
     /// Dynamics model of the live plain filter, set with the estimator by
     /// [`SimulationSampler::switch_estimator`]; `None` keeps constant-rate
@@ -912,24 +951,9 @@ impl SimulationSampler {
         nees: bool,
     ) -> Self {
         let is_ekf = matches!(estimate, Some(EstimateState::Ekf(_)));
-        let mut estimator_config = super::attitude_mekf::SensorConfig::default();
-        let mut total_width = 0;
-        for s in &specs {
-            estimator_config.code.push(s.kind as i64);
-            estimator_config.orientation.push(s.ori);
-            estimator_config.misalignment.push(s.mis);
-            estimator_config.bias.push(s.bias);
-            estimator_config.noise_cholesky.push(s.chol);
-            estimator_config.normal.push(s.normal);
-            estimator_config.fov.push(s.fov);
-            estimator_config
-                .scalars
-                .push([s.saturation, s.sensitivity, s.std]);
-            estimator_config.reference.push([0.0; 3]);
-            estimator_config.enabled.push(s.enabled);
-            estimator_config.offsets.push(total_width);
-            total_width += SENSOR_WIDTH[s.kind];
-        }
+        let estimator_config = estimator_config(&specs);
+        let plant_config = estimator_config.clone();
+        let total_width: usize = specs.iter().map(|s| SENSOR_WIDTH[s.kind]).sum();
         let sun_needed = counts[2] + counts[3] + counts[4] > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
@@ -952,6 +976,9 @@ impl SimulationSampler {
             specs,
             counts,
             estimator_config,
+            plant_config,
+            estimator_model: None,
+            controller_model: None,
             estimate,
             process,
             thruster_intervals: Vec::new(),
@@ -1066,6 +1093,7 @@ impl SimulationSampler {
         y: &[f64],
         r: &Runtime,
         next_enabled: &[bool],
+        requests: Option<(&[f64], &[f64])>,
     ) {
         let torque = thruster_torque(r, &r.thruster_enabled);
         if torque == thruster_torque(r, next_enabled) {
@@ -1075,10 +1103,11 @@ impl SimulationSampler {
             time,
             state: y.to_vec(),
             torque,
-            commands: held_commands(r),
+            commands: held_commands(requests.unwrap_or((&r.wheel_commands, &r.dipole_commands))),
         });
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sample(
         &mut self,
         y: &[f64],
@@ -1086,6 +1115,20 @@ impl SimulationSampler {
         tick: u64,
         r: &Runtime,
     ) -> Result<(), String> {
+        self.sample_with_requests(y, time, tick, r, None)
+    }
+
+    /// Plain filters use requests even when the plant clips them. Augmented
+    /// filters use relative wheel momentum changes and requested dipoles.
+    pub(super) fn sample_with_requests(
+        &mut self,
+        y: &[f64],
+        time: f64,
+        tick: u64,
+        r: &Runtime,
+        requests: Option<(&[f64], &[f64])>,
+    ) -> Result<(), String> {
+        let requests = requests.unwrap_or((&r.wheel_commands, &r.dipole_commands));
         for k in 0..8 {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
@@ -1130,11 +1173,11 @@ impl SimulationSampler {
             visible = sunlit(pos, sp);
         }
         let moon = gate_moon(&self.star_gates, r, jd, pos)?;
-        let need_aug_mag = self
-            .estimate
-            .as_ref()
-            .and_then(|e| e.aug_meta())
-            .is_some_and(|m| m.estimate_residual_dipole);
+        let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta());
+        // An MTQ request needs a body field even without a magnetometer.
+        let need_aug_mag = augmented.is_some_and(|m| {
+            m.estimate_residual_dipole || requests.1.iter().any(|&cmd| cmd != 0.0)
+        });
         let field = if self.counts[1] > 0 {
             self.magnetic_model(r)
                 .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
@@ -1147,7 +1190,7 @@ impl SimulationSampler {
             } else {
                 [f64::NAN; 3]
             }
-        } else if self.estimate.as_ref().and_then(|e| e.aug_meta()).is_some() {
+        } else if augmented.is_some() {
             [f64::NAN; 3]
         } else {
             [0.0; 3]
@@ -1329,6 +1372,25 @@ impl SimulationSampler {
         // estimator predicts over one sensor interval, as in Python.
         let mut start = self.previous_time;
         self.previous_time = time;
+        // Sample even in other modes so a switch uses just the last interval.
+        let (mut applied_torque, wheel_momentum) =
+            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+                let axes = self
+                    .estimator_model
+                    .as_ref()
+                    .map_or(&r.wheel_axes, |m| &m.wheel_axes);
+                let momenta = y
+                    .get(13..13 + axes.len())
+                    .ok_or("missing wheel momenta in estimator state")?;
+                augmented_wheel_inputs(
+                    axes,
+                    momenta,
+                    &mut self.previous_wheel_momenta,
+                    time - start,
+                )
+            } else {
+                ([0.0; 3], [0.0; 3])
+            };
         // Replay after mode selection, so intermediate OBC monitors saw
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
@@ -1344,37 +1406,36 @@ impl SimulationSampler {
                         }
                         let state = std::mem::take(&mut interval.state);
                         let end_jd = self.epoch_jd + end / 86400.0;
-                        let inputs = process_inputs(model, r, &state, end_jd, Some(interval))?;
+                        let inputs = process_inputs(
+                            model, r, &state, end_jd, Some(interval), requests,
+                        )?;
                         est.predict_interval(end - start, model, &inputs)?;
                         start = end;
                     }
                 }
-                Some(process_inputs(model, r, y, jd, last)?)
+                Some(process_inputs(model, r, y, jd, last, requests)?)
             }
             _ => None,
         };
         self.thruster_intervals.clear();
         let dt = time - start;
         let process = self.process.as_ref().zip(inputs.as_ref());
-        // The body receives -delta h, including the impulse before saturation.
-        // Sample even in other modes so a switch uses just the last interval.
-        let mut wheel_torque = [0.0; 3];
-        if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
-            let momenta = y
-                .get(13..13 + r.wheel_axes.len())
-                .ok_or("missing wheel momenta in estimator state")?;
-            if dt > 0.0 {
-                for (i, old) in self.previous_wheel_momenta.iter().enumerate() {
-                    let torque = (old - momenta[i]) / dt;
-                    for k in 0..3 {
-                        wheel_torque[k] += r.wheel_axes[i][k] * torque;
-                    }
-                }
-            }
-            self.previous_wheel_momenta.clear();
-            self.previous_wheel_momenta.extend_from_slice(momenta);
-        }
         if let Some(est) = self.estimate.as_mut() {
+            if est.aug_meta().is_some()
+                && !requests.1.is_empty()
+                && field.iter().all(|x| x.is_finite())
+            {
+                let axes = self
+                    .estimator_model
+                    .as_ref()
+                    .map_or(&r.mtq_axes, |m| &m.mtq_axes);
+                let mut dipole = [0.0; 3];
+                for (&axis, &cmd) in axes.iter().zip(requests.1) {
+                    dipole = super::add3(dipole, super::scale3(axis, cmd));
+                }
+                let body_field = k::rotate(est.quaternion(), field);
+                applied_torque = super::add3(applied_torque, super::cross3(dipole, body_field));
+            }
             match est {
                 EstimateState::Mekf(mekf) => {
                     let values = super::attitude_mekf::step_diagnostics_process(
@@ -1539,8 +1600,6 @@ impl SimulationSampler {
                     }
                 }
                 EstimateState::AugmentedMekf(aug) => {
-                    let (applied_torque, wheel_momentum) =
-                        compute_augmented_torques(r, y, aug.quaternion, field, wheel_torque);
                     let values = super::augmented_attitude_mekf::step_diagnostics(
                         aug,
                         dt,
@@ -1557,8 +1616,6 @@ impl SimulationSampler {
                     }
                 }
                 EstimateState::AugmentedUkf(aug) => {
-                    let (applied_torque, wheel_momentum) =
-                        compute_augmented_torques(r, y, aug.base.quaternion, field, wheel_torque);
                     let values = super::augmented_attitude_ukf::step_diagnostics(
                         aug,
                         dt,
@@ -1575,8 +1632,6 @@ impl SimulationSampler {
                     }
                 }
                 EstimateState::AugmentedSrukf(aug) => {
-                    let (applied_torque, wheel_momentum) =
-                        compute_augmented_torques(r, y, aug.base.quaternion, field, wheel_torque);
                     let values = super::augmented_attitude_srukf::step_diagnostics(
                         aug,
                         dt,
@@ -1607,12 +1662,14 @@ impl SimulationSampler {
                 if s.kind != 4 && s.kind != 5 {
                     continue;
                 }
+                // The estimate expects a reading through the estimator's
+                // own model of the sensor.
                 let expected = k::fine_direction_expected(
                     if s.kind == 4 { sun } else { earth },
                     q_est,
-                    s.ori,
-                    s.mis,
-                    s.fov,
+                    self.estimator_config.orientation[i],
+                    self.estimator_config.misalignment[i],
+                    self.estimator_config.fov[i],
                     covariance,
                     EXPECTED_READING_MARGIN_SIGMA,
                     s.enabled,
@@ -1631,6 +1688,64 @@ impl SimulationSampler {
             }
         }
         Ok(())
+    }
+
+    /// Check that `model` lists the plant's sensors and the actuators of `r`.
+    pub fn check_model(&self, model: &ModelSatellite, r: &Runtime) -> Result<(), String> {
+        let same_sensors = model.specs.len() == self.specs.len()
+            && model
+                .specs
+                .iter()
+                .zip(self.specs.iter())
+                .all(|(m, s)| m.kind == s.kind);
+        if !same_sensors {
+            return Err("model satellite must list the same sensors as the satellite".to_owned());
+        }
+        if model.wheel_axes.len() != r.wheel_commands.len()
+            || model.wheel_inertias.len() != r.wheel_commands.len()
+            || model.wheel_max_torque.len() != r.wheel_commands.len()
+            || model.mtq_axes.len() != r.dipole_commands.len()
+            || model.mtq_max_dipole.len() != r.dipole_commands.len()
+        {
+            return Err("model satellite must list the same actuators as the satellite".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The sensor models `model` describes (the plant's for `None`), with
+    /// the plant sensors' current enable flags.
+    pub fn sensor_config_of(
+        &self,
+        model: Option<&ModelSatellite>,
+    ) -> super::attitude_mekf::SensorConfig {
+        let mut config = match model {
+            Some(m) => estimator_config(&m.specs),
+            None => self.plant_config.clone(),
+        };
+        for (flag, plant) in config.enabled.iter_mut().zip(self.specs.iter()) {
+            *flag = plant.enabled;
+        }
+        config
+    }
+
+    /// Give the live estimator its own sensor models and actuator axes.
+    /// The plant sensors keep sampling the truth. `None` is the plant.
+    /// Call it with the estimator's model whenever the estimator changes.
+    pub fn set_estimator_model(&mut self, model: Option<ModelSatellite>) {
+        self.estimator_config = self.sensor_config_of(model.as_ref());
+        self.estimator_model = model;
+    }
+
+    /// One model satellite for the controllers and the live estimator: the
+    /// single-estimator case. The model must list the plant's devices. The
+    /// simulation loops set the two models on their own; the native tests
+    /// use this one.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn with_model(mut self, model: ModelSatellite, r: &Runtime) -> Result<Self, String> {
+        self.check_model(&model, r)?;
+        self.controller_model = Some(model.clone());
+        self.set_estimator_model(Some(model));
+        Ok(self)
     }
 
     pub fn set_sensor_enabled(&mut self, index: usize, enabled: bool) {

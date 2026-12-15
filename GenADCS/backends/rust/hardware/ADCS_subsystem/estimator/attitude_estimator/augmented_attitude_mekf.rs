@@ -749,6 +749,69 @@ pub fn predict_augmented(
     ))
 }
 
+/// Use the accepted innovation solve's convention. A failed diagnostic never
+/// changes an accepted measurement or its posterior.
+pub(crate) fn diagnostic_nis(covariance: &[f64], residual: &[f64]) -> f64 {
+    let m = residual.len();
+    let mut solved = [0.0; 3];
+    solved[..m].copy_from_slice(residual);
+    if innovation_solve(covariance, m, &mut solved[..m], 1).is_none() {
+        return f64::NAN;
+    }
+    (0..m).map(|j| residual[j] * solved[j]).sum()
+}
+
+/// Natural augmented row. Keep NEES at 56 and replace all measurement
+/// columns, even when a scalar update follows a wider one in the same tick.
+pub(crate) fn record_augmented_measurement(
+    out: &mut [f64],
+    residual: &[f64],
+    covariance: &[f64],
+    nis: f64,
+    post: &[f64],
+    gain: &[f64],
+) {
+    let m = residual.len();
+    out[43..55].fill(f64::NAN);
+    out[57..78].fill(f64::NAN);
+    out[43..43 + m].copy_from_slice(residual);
+    out[55] = if nis.is_finite() { nis } else { f64::NAN };
+    out[57..57 + m].copy_from_slice(&post[..m]);
+    for i in 0..m {
+        let start = 46 + 3 * i;
+        out[start..start + m].copy_from_slice(&covariance[i * m..(i + 1) * m]);
+    }
+    for i in 0..6 {
+        let start = 60 + 3 * i;
+        out[start..start + m].copy_from_slice(&gain[i * m..(i + 1) * m]);
+    }
+}
+
+struct Correction {
+    next: ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>),
+    innovation: Vec<f64>,
+    gain: Vec<f64>,
+    delta: Vec<f64>,
+}
+
+impl Correction {
+    fn record(&self, out: &mut [f64], residual: &[f64], h: &[f64]) {
+        let post = self.post_fit(residual, h);
+        let nis = diagnostic_nis(&self.innovation, residual);
+        record_augmented_measurement(out, residual, &self.innovation, nis, &post, &self.gain);
+    }
+
+    fn post_fit(&self, residual: &[f64], h: &[f64]) -> [f64; 3] {
+        // Include all augmented columns (in particular, estimated sensor biases).
+        let mut post = [f64::NAN; 3];
+        for (i, row) in h.chunks_exact(self.delta.len()).enumerate() {
+            let change: f64 = row.iter().zip(&self.delta).map(|(a, b)| a * b).sum();
+            post[i] = residual[i] - change;
+        }
+        post
+    }
+}
+
 pub fn correct_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -759,6 +822,20 @@ pub fn correct_augmented(
     h: &[f64],
     r_cov: &[f64],
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    Ok(correct_detail(q, w, aug_state, p, n_total, residual, h, r_cov)?.next)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn correct_detail(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    residual: &[f64],
+    h: &[f64],
+    r_cov: &[f64],
+) -> Result<Correction, &'static str> {
     let m = residual.len();
     let hp = matmul_dyn(h, m, n_total, p, n_total);
     let mut innovation = matmul_nt_dyn(&hp, m, n_total, h, m);
@@ -811,7 +888,12 @@ pub fn correct_augmented(
     }
     let ru = matmul_dyn(&reset, n_total, n_total, &updated, n_total);
     let reset_u = matmul_nt_dyn(&ru, n_total, n_total, &reset, n_total);
-    Ok((q_next, w_next, aug_next, sym_dyn(&reset_u, n_total)))
+    Ok(Correction {
+        next: (q_next, w_next, aug_next, sym_dyn(&reset_u, n_total)),
+        innovation,
+        gain,
+        delta,
+    })
 }
 
 pub(crate) fn direction_measurement_with_bias(
@@ -870,6 +952,31 @@ pub fn step_augmented(
     dt: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    step_impl(
+        q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_impl(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    mut diagnostics: Option<&mut [f64]>,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     let mag_field_i = sensor_config
         .code
@@ -1001,6 +1108,7 @@ pub fn step_augmented(
             residual[j] = r;
         }
 
+        let mut projected = None;
         // A fitted bias makes the radial observation informative about the state.
         if !use_override {
             if let Some(proj) = magnetic_projection(sensor_config, i, expected, observed) {
@@ -1014,13 +1122,37 @@ pub fn step_augmented(
                             .sum();
                     }
                 }
+                let noise = proj.noise.into_iter().flatten().collect();
+                if diagnostics.is_some() {
+                    projected = Some((proj, e, h, r_cov));
+                }
                 h = h2;
-                r_cov = proj.noise.into_iter().flatten().collect();
+                r_cov = noise;
             }
         }
-        if let Ok((qn, wn, an, pn)) =
-            correct_augmented(q, w, &aug_state, &p, n_total, &residual, &h, &r_cov)
-        {
+        if let Ok(corr) = correct_detail(q, w, &aug_state, &p, n_total, &residual, &h, &r_cov) {
+            if let Some(out) = diagnostics.as_deref_mut() {
+                if let Some((proj, raw, raw_h, noise)) = projected {
+                    // Report in sensor coordinates. Only the correction and its
+                    // transverse NIS use the conditioned two-component system.
+                    let hp = matmul_dyn(&raw_h, 3, n_total, &p, n_total);
+                    let mut s = matmul_nt_dyn(&hp, 3, n_total, &raw_h, 3);
+                    for (v, r) in s.iter_mut().zip(noise) {
+                        *v += r;
+                    }
+                    let gain: [f64; 18] = std::array::from_fn(|k| {
+                        let row = 2 * (k / 3);
+                        corr.gain[row] * proj.transform[0][k % 3]
+                            + corr.gain[row + 1] * proj.transform[1][k % 3]
+                    });
+                    let nis = diagnostic_nis(&corr.innovation, &residual) + proj.radial_nis(raw);
+                    let post = corr.post_fit(&raw, &raw_h);
+                    record_augmented_measurement(out, &raw, &s, nis, &post, &gain);
+                } else {
+                    corr.record(out, &residual, &h);
+                }
+            }
+            let (qn, wn, an, pn) = corr.next;
             q = qn;
             w = wn;
             aug_state = an;
@@ -1103,9 +1235,11 @@ pub fn step_augmented(
             quaternion_to_rotation_vector(mul(q_meas, conjugate(predicted)))
         };
 
-        if let Ok((qn, wn, mut an, pn)) =
-            correct_augmented(q, w, &aug_state, &p, n_total, &residual, &h, &noise)
-        {
+        if let Ok(corr) = correct_detail(q, w, &aug_state, &p, n_total, &residual, &h, &noise) {
+            if let Some(out) = diagnostics.as_deref_mut() {
+                corr.record(out, &residual, &h);
+            }
+            let (qn, wn, mut an, pn) = corr.next;
             if aug_meta.estimate_inertia {
                 let idx_j = aug_meta.idx_inertia;
                 for k in 0..3 {
@@ -1144,7 +1278,11 @@ pub fn step_diagnostics(
             cfg.reference[0] = mag_field_i;
         }
     }
-    let (qn, wn, an, pn) = step_augmented(
+    let n_aug = state.aug_state.len();
+    let n_total = state.n_total;
+    let cov_len = n_total * n_total;
+    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
+    let (qn, wn, an, pn) = step_impl(
         state.quaternion,
         state.rate,
         &state.aug_state,
@@ -1160,16 +1298,13 @@ pub fn step_diagnostics(
         dt,
         readings,
         &cfg,
+        Some(&mut out),
     )?;
     state.quaternion = qn;
     state.rate = wn;
     state.aug_state = an;
     state.covariance = pn;
 
-    let n_aug = state.aug_state.len();
-    let n_total = state.n_total;
-    let cov_len = n_total * n_total;
-    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
     out[..4].copy_from_slice(&state.quaternion);
     out[4..7].copy_from_slice(&state.rate);
     for a in 0..6 {

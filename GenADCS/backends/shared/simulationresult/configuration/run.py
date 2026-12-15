@@ -217,6 +217,14 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         # Python's default warning filter shows each message once per call site.
         warnings.warn(f"simulate() did not record its configuration: {exc}", ConfigurationWarning, stacklevel=4)
         return not_rerunnable(header, f"unexpected error while recording: {exc}"), blocks
+    # Version 1 stores the plant only. Keep the satellite blocks for inspection
+    # but omit the run inputs so to_inputs() cannot rebuild the wrong model.
+    # Do not consume a one-shot iterator of estimator overrides here.
+    model = arguments.get("model_satellite")
+    if ((model is not None and model is not given)
+            or arguments.get("model_satellites") is not None
+            or arguments.get("estimator_models") is not None):
+        return not_rerunnable(header, "the model satellite inputs were not stored"), blocks
     if blocks is None:
         return not_rerunnable(run, "the satellite configuration could not be recorded"), blocks
     unsaved = [block["unsaved"] for block in blocks if "unsaved" in block]

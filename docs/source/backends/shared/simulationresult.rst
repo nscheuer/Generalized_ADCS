@@ -225,6 +225,37 @@ Modes and commands
 API reference
 -------------
 
+Augmented attitude filter diagnostics
+-------------------------------------
+
+For an augmented MEKF, UKF or SRUKF, request the following fields with
+``ResultsFormat``. Each recorded estimator tick reports its last successful
+sensor correction. The MEKF processes direction sensors first, then gyros
+and trackers. The unscented filters follow sensor order. A skipped reading
+leaves the last accepted correction on that tick intact. With no accepted
+correction the measurement fields remain NaN.
+
+* ``measurement_innovation`` is the pre-fit error used for the update.
+  ``measurement_innovation_covariance`` is its covariance.
+* ``normalized_innovation_squared`` is the squared Mahalanobis distance
+  in the active measurement coordinates. It describes one correction.
+  For a fixed-bias magnetometer the three-axis score includes the radial
+  component. A zero radial variance leaves that score undefined.
+* ``measurement_residual`` is the post-fit error. The MEKF subtracts the
+  linearized effect of the full state correction. The unscented filters
+  evaluate the measurement model at the updated estimate.
+* ``kalman_gain`` contains the six attitude-error and angular-rate rows.
+  The update itself also uses the gain rows for the augmented states.
+
+The innovation and residual have three slots each. Reshape covariance to
+3 by 3 and gain to 6 by 3 in row-major order. Unused rows or columns are
+NaN. A fine sensor uses two coordinates and a coarse Sun sensor uses one.
+A star tracker uses three rotation coordinates even though the input is a
+quaternion.
+
+Result classes
+--------------
+
 .. autoclass:: GenADCS.backends.shared.simulationresult.SimulationResult
    :members:
    :undoc-members: false
@@ -328,11 +359,11 @@ field of zeros.
      - Body
      - N m
    * - ``magnetorquer_torque``
-     - :math:`\mathbf m \times \mathbf B`, with :math:`\mathbf m` the sum of the commanded dipoles along the magnetorquer axes.
+     - :math:`\mathbf m \times \mathbf B`, with :math:`\mathbf m` the sum of the delivered dipoles along the physical magnetorquer axes.
      - Body
      - N m
    * - ``reaction_wheel_torque``
-     - Motor torque of the wheels on the body: the sum of ``axis * commanded_wheel_torque``. A wheel held at its momentum limit applies none.
+     - Sum of the delivered motor torques along the physical wheel axes. A wheel held at its momentum limit applies none.
      - Body
      - N m
    * - ``AOCS_torque``
@@ -370,9 +401,13 @@ Notes:
   inertias. The gyroscopic term of the stored wheel momentum is not part of
   ``reaction_wheel_torque``. Momentum that the saturation clip moves from a
   wheel to the body between steps is an impulse and is not in it either.
-* The actuator fields use the commands and thruster enable flags held over
-  the step that starts at each sample, like ``commanded_wheel_torque`` and
-  ``commanded_magnetic_dipole``. ``thruster_enabled`` records the flags, one
+* ``commanded_wheel_torque`` and ``commanded_magnetic_dipole`` record the
+  controller's request for each device over the step starting at that
+  sample. The plant clips each request to the device's actual rating.
+  For example, if the controller model allows 20 µN m and the physical
+  wheel can deliver only 10 µN m, a 20 µN m request contributes at most
+  10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
+* ``thruster_enabled`` records the flags held over the same step, one
   column per thruster (1 firing, 0 off).
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``

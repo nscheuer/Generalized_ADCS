@@ -194,10 +194,7 @@ def step(
     Fine Sun and fine Earth sensors (codes 4 and 5) are applied one at a time
     after the stacked update of the other sensors; see ``AttitudeBatchedUKF``.
     """
-    # Avoid creating spurious attitude variance from roundoff at zero dt.
-    if dt == 0.0:
-        q, w, p = normalize_quaternion(q), w.copy(), p.copy()
-    elif model is not None and model[0][0] == 1:
+    if dt != 0.0 and model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
             q, w, p, acceleration_psd, dt, model, inputs, alpha, beta, kappa
         )
