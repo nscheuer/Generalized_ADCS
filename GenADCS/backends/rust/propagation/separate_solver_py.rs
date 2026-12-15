@@ -249,7 +249,7 @@ pub(super) fn simulate_uncoupled(
         states.into_iter().flatten().collect(),
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let samples_dict = sampler_to_pydict(py, &sampler)?;
+    let samples_dict = sampler_to_pydict(py, sampler)?;
     if let Some(ctx) = ctrl_ctx.as_ref() {
         attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
     }
