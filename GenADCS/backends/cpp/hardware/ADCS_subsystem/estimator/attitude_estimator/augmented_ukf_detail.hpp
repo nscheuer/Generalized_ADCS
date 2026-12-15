@@ -536,29 +536,25 @@ inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
     throw std::invalid_argument(
         "aug_meta[0] (n_bias) must be in [0, aug_state.size()]");
   }
-  if (aug_meta[1] != 0 && aug_meta[1] != 1) {
-    throw std::invalid_argument(
-        "aug_meta[1] (estimate_inertia flag) must be 0 or 1");
-  }
-  if (aug_meta[1] == 1 && (aug_meta[2] < 0 || aug_meta[2] + 6 > n_aug)) {
-    throw std::invalid_argument(
-        "aug_meta[2] (inertia index) is out of bounds for aug_state");
-  }
-  if (aug_meta[3] != 0 && aug_meta[3] != 1) {
-    throw std::invalid_argument(
-        "aug_meta[3] (estimate_residual_dipole flag) must be 0 or 1");
-  }
-  if (aug_meta[3] == 1 && (aug_meta[4] < 0 || aug_meta[4] + 3 > n_aug)) {
-    throw std::invalid_argument(
-        "aug_meta[4] (dipole index) is out of bounds for aug_state");
-  }
-  if (aug_meta[5] != 0 && aug_meta[5] != 1) {
-    throw std::invalid_argument(
-        "aug_meta[5] (estimate_external_torque flag) must be 0 or 1");
-  }
-  if (aug_meta[5] == 1 && (aug_meta[6] < 0 || aug_meta[6] + 3 > n_aug)) {
-    throw std::invalid_argument(
-        "aug_meta[6] (external torque index) is out of bounds for aug_state");
+  // Biases occupy the prefix. Other active blocks may occur in any order.
+  for (std::size_t i = 1; i <= 5; i += 2) {
+    if (aug_meta[i] == 0) {
+      continue;
+    }
+    const auto start = aug_meta[i + 1];
+    const int width = i == 1 ? 6 : 3;
+    if (aug_meta[i] != 1 || start < aug_meta[0] || start > n_aug - width) {
+      throw std::invalid_argument("invalid aug_meta block layout");
+    }
+    for (std::size_t j = 1; j < i; j += 2) {
+      if (aug_meta[j] == 1) {
+        const auto other = aug_meta[j + 1];
+        const int other_width = j == 1 ? 6 : 3;
+        if (start < other + other_width && other < start + width) {
+          throw std::invalid_argument("overlapping aug_meta blocks");
+        }
+      }
+    }
   }
   if (aug_meta[7] != n_aug) {
     throw std::invalid_argument(

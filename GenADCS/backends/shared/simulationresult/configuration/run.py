@@ -170,6 +170,16 @@ def rerun(result, backend: str | None = None):
 _ACTIVE = threading.local()
 
 
+def first_binding_check(mission: Any) -> bool:
+    """Check each mission once when public entry points dispatch to one another."""
+    if not getattr(_ACTIVE, "depth", 0):
+        return True
+    if id(mission) in _ACTIVE.binding_checks:
+        return False
+    _ACTIVE.binding_checks.add(id(mission))
+    return True
+
+
 def snapshot_taken() -> bool:
     """Whether the running ``simulate()`` call already holds its satellite blocks."""
     return bool(getattr(_ACTIVE, "depth", 0)) and bool(getattr(_ACTIVE, "taken", False))
@@ -280,10 +290,12 @@ def records_configuration(constellation: bool = False):
                 return function(*args, **kwargs)  # the call itself reports its arguments
             configuration, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth, _ACTIVE.taken = 1, blocks is not None
+            _ACTIVE.binding_checks = set()
             try:
                 result = function(*args, **kwargs)
             finally:
                 _ACTIVE.depth, _ACTIVE.taken = 0, False
+                del _ACTIVE.binding_checks
             if blocks is not None:
                 _attach_satellite_blocks(result, blocks)
             if hasattr(result, "configuration"):

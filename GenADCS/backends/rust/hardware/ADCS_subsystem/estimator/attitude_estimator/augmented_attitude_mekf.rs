@@ -837,6 +837,10 @@ fn correct_detail(
     r_cov: &[f64],
 ) -> Result<Correction, &'static str> {
     let m = residual.len();
+    if n_total != 6 + aug_state.len() || m == 0 || n_total.checked_mul(n_total) != Some(p.len())
+        || m.checked_mul(n_total) != Some(h.len()) || m.checked_mul(m) != Some(r_cov.len()) {
+        return Err("inconsistent augmented correction dimensions");
+    }
     let hp = matmul_dyn(h, m, n_total, p, n_total);
     let mut innovation = matmul_nt_dyn(&hp, m, n_total, h, m);
     for k in 0..(m * m) {

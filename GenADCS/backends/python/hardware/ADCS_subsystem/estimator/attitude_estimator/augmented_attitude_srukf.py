@@ -27,7 +27,11 @@ from .attitude_sequential_ukf import (
     _record_measurement_diagnostics,
     _ukf_scale,
 )
-from .augmented_attitude_mekf import _direction_measurement
+from .augmented_attitude_mekf import (
+    _check_augmented_layout,
+    _check_bias_map,
+    _direction_measurement,
+)
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _augmented_post_residual,
@@ -154,6 +158,7 @@ def predict_augmented_srukf(
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -261,7 +266,12 @@ def step_augmented_srukf(
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_srukf(
         q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,

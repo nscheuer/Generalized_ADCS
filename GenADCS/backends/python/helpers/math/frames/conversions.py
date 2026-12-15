@@ -98,6 +98,8 @@ def _nutation_4term(jd_tt: float) -> tuple[float, float, float]:
 
 @njit(cache=True, nogil=True)
 def _gcrf_to_teme(jd_tt: float) -> np.ndarray:
+    if not np.isfinite(jd_tt):
+        raise ValueError("jd_tt must be finite")
     precession = _precession_gcrf_to_mod(jd_tt)
     dpsi, deps, eps = _nutation_4term(jd_tt)
     nutation = _r1(eps + deps) @ _r3(dpsi) @ _r1(-eps)
@@ -123,6 +125,12 @@ def _gmst82(jd_ut1: float) -> float:
 
 @njit(cache=True, nogil=True)
 def _teme_to_ecef(jd_ut1: float, xp: float, yp: float) -> np.ndarray:
+    if not np.isfinite(jd_ut1):
+        raise ValueError("jd_ut1 must be finite")
+    if not np.isfinite(xp):
+        raise ValueError("xp must be finite")
+    if not np.isfinite(yp):
+        raise ValueError("yp must be finite")
     # GMST82 is the conventional TEME-to-PEF rotation; polar motion then maps
     # PEF to the terrestrial frame (passive ROT2(-xp) ROT1(-yp), active form).
     return _r2(xp) @ _r1(yp) @ _r3(-_gmst82(jd_ut1))
@@ -299,7 +307,11 @@ def ecef_to_teme_matrix(
 @njit(cache=True, nogil=True)
 def ecef_to_geodetic(position_ecef_m: np.ndarray) -> tuple[float, float, float]:
     """Convert ECEF metres to WGS84 geodetic latitude/longitude [deg], altitude [km]."""
+    if len(position_ecef_m) != 3:
+        raise ValueError("position_ecef_m must have three components")
     x, y, z = position_ecef_m[0], position_ecef_m[1], position_ecef_m[2]
+    if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
+        raise ValueError("position_ecef_m must contain only finite values")
     a = 6378137.0
     e2 = 6.6943799901413165e-3
     p = np.hypot(x, y)

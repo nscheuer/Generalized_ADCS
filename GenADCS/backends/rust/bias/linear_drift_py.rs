@@ -1,10 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::{
-    bias_py::{array_values, numpy_array, PyBias},
-    linear_drift::LinearDrift as NativeLinearDrift,
-};
+use super::{bias_py::PyBias, linear_drift::LinearDrift as NativeLinearDrift};
 
 #[pyclass(name = "LinearDrift", extends = PyBias)]
 pub struct LinearDrift {
@@ -48,20 +45,16 @@ impl LinearDrift {
         self_.as_mut().inner = model;
         Ok(())
     }
+
     #[pyo3(signature = (value, dt, rng=None))]
     fn apply(
-        &self,
+        slf: PyRef<'_, Self>,
         py: Python<'_>,
         value: &PyAny,
         dt: f64,
         rng: Option<&PyAny>,
     ) -> PyResult<PyObject> {
-        let _ = rng;
-        let (values, shape) = array_values(py, value)?;
-        let result = self
-            .inner
-            .apply(&values, dt)
-            .map_err(PyValueError::new_err)?;
-        numpy_array(py, &result, &shape)
+        let _ = (dt, rng);
+        slf.as_ref().apply_named(py, value)
     }
 }

@@ -6,14 +6,14 @@ use pyo3::types::PyTuple;
 
 use crate::bias::{Bias as CoreBias, BIAS_STREAM};
 
-pub(super) fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<PyObject> {
+fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<PyObject> {
     let numpy = py.import("numpy")?;
     let array = numpy.call_method1("asarray", (values.to_vec(),))?;
     let shape = PyTuple::new(py, shape);
     Ok(array.call_method1("reshape", (shape,))?.into())
 }
 
-pub(super) fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
+fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
     let numpy = py.import("numpy")?;
     let array = numpy.call_method1("atleast_1d", (value,))?;
     let array = numpy.call_method1("asarray", (array, "float64"))?;
@@ -57,6 +57,25 @@ fn core_error(error: String) -> PyErr {
 #[pyclass(name = "Bias", subclass)]
 pub struct PyBias {
     pub(super) inner: CoreBias,
+}
+
+impl PyBias {
+    // Named scalar models have always accepted a vector or matrix in Rust.
+    // Read the state updated by advance(), sharing one bias across its entries.
+    pub(super) fn apply_named(&self, py: Python<'_>, value: &PyAny) -> PyResult<PyObject> {
+        let (values, shape) = array_values(py, value)?;
+        if values.is_empty() {
+            return numpy_array(py, &values, &shape);
+        }
+        let result = if values.len() == self.inner.bias.len() {
+            self.inner.apply(&values)
+        } else {
+            self.inner
+                .broadcast_to(values.len(), "measurement")
+                .and_then(|model| model.apply(&values))
+        };
+        numpy_array(py, &result.map_err(core_error)?, &shape)
+    }
 }
 
 #[pymethods]
