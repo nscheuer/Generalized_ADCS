@@ -55,9 +55,16 @@ class Sensor:
             raise ValueError("noise must be a 3x3 covariance and bias a 3-vector")
         if saturation_value <= 0.0:
             raise ValueError("saturation_value must be positive")
+        orientation_norm = np.sqrt(np.dot(orientation, orientation))
+        misalignment_norm = np.sqrt(np.dot(misalignment, misalignment))
+        for norm in (orientation_norm, misalignment_norm):
+            if not np.isfinite(norm) or norm == 0.0:
+                raise ValueError("quaternion must have nonzero finite norm")
+        if not np.isfinite(noise).all():
+            raise ValueError("noise covariance must be finite")
         self.position = position
-        self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))
-        self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))
+        self.orientation = orientation / orientation_norm
+        self.misalignment = misalignment / misalignment_norm
         self.saturation_value = saturation_value
         self.noise = noise
         owner = owner or type(self).__name__

@@ -56,7 +56,11 @@ M outer(const V &a, const V &b) {
   return matrix(EM(ev(a) * ev(b).transpose()));
 }
 M cholesky(const M &a) {
-  Eigen::LLT<EM> factor(em(a));
+  const EM covariance = em(a);
+  if (!covariance.allFinite()) {
+    throw std::invalid_argument("noise covariance must be finite");
+  }
+  Eigen::LLT<EM> factor(covariance);
   if (factor.info() != Eigen::Success) {
     throw std::invalid_argument("noise covariance must be positive definite");
   }

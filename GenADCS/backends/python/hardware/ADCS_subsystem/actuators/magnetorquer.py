@@ -33,6 +33,8 @@ class Magnetorquer:
     name: str | None = None
 
     def __post_init__(self) -> None:
+        if np.shape(self.orientation) != (3,):
+            raise ValueError("orientation has an invalid shape")
         if not math.isfinite(self.max_dipole) or self.max_dipole <= 0.0:
             raise ValueError("max_dipole must be finite and positive")
         if not math.isfinite(self.noise) or self.noise < 0.0:
