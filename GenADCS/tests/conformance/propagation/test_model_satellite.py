@@ -18,6 +18,8 @@ inertial-to-body DCM, ``C(q) = (w^2 - v.v) I + 2 v v^T + 2 w [v x]``.
 from __future__ import annotations
 
 import copy
+import sys
+from importlib import import_module
 
 import numpy as np
 import pytest
@@ -813,3 +815,28 @@ def test_wheel_axis_error_settles_like_the_matched_loop(backend: str) -> None:
     predicted = _linear_settling_time(1.0, times)
     assert abs(_settling_time(times, angle) - predicted) <= 0.02 * predicted + DT
     assert angle[-1] <= 2.0 * ANGLE * _linear_envelope(1.0, TF)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_model_satellite_example(
+    backend: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Check the published runs and the reported 2 percent settling times."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    example = import_module("GenADCS.examples.hardware.example_model_satellite")
+    results = example.main(show=False, backend=backend)
+    output = capsys.readouterr().out
+    assert set(results) == {-0.3, 0.0, 0.3}
+    for error, result in results.items():
+        assert result.backend == backend
+        samples = result.satellites["sat_000"]
+        times = np.asarray(samples.times_s)
+        np.testing.assert_allclose(times, np.arange(151), rtol=0.0, atol=1e-10)
+        angles = np.array([_rotation_angle(_dcm(q)) for q in samples.satellite_attitude])
+        assert angles[0] == pytest.approx(ANGLE)
+        assert np.isfinite(angles).all()
+        assert angles[-1] < 0.02 * ANGLE
+        measured = _settling_time(times, angles)
+        # Allow one sample for the one-second output grid.
+        assert measured == pytest.approx(_linear_settling_time(1.0 + error, times), abs=1.0)
+        assert f"model inertia {1.0 + error:.1f} J, settles (2 %) at {measured:5.1f} s" in output
