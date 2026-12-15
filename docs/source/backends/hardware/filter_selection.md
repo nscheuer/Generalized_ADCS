@@ -65,6 +65,18 @@ Compare settings using the same initial covariance and measurements.
 Report both time to acquire and consistency after acquisition. A smaller
 reported covariance alone does not establish better accuracy.
 
+Also check the rotation due to **rate uncertainty** between updates.
+For an independent rate axis with standard deviation $\sigma_\omega$,
+a constant-rate sigma point travels an extra
+$\alpha\sqrt{n+\kappa}\,\sigma_\omega\Delta t$ radians over one filter
+interval $\Delta t$. Once the offset passes $\pi$, the shorter rotation
+back to the mean can point the other way. At $2\pi$ the displaced point
+returns to the same attitude. For example, with six-state defaults,
+zero nominal rate and $\sigma_\omega=1$ rad/s, one such turn takes
+$2\pi/\sqrt{6}\approx 2.57$ s. The predicted attitude covariance can
+then miss the effect of the rate uncertainty. Check a shorter filter
+interval while preserving the same prior and process noise model.
+
 For a nonsingular Gaussian innovation $r$ with covariance $S$, normalized
 innovation squared (NIS) is $r^T S^{-1}r$. Compare against a chi-square
 distribution with as many degrees of freedom as independent residual
