@@ -268,6 +268,9 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   // apparent variance and make a singular noiseless update look usable.
   if (dt == 0.0) {
     validate_ukf_params(alpha, beta, kappa);
+    if (!p.allFinite()) {
+      throw std::invalid_argument("UKF covariance must be finite");
+    }
     q.normalize();
     return;
   }
