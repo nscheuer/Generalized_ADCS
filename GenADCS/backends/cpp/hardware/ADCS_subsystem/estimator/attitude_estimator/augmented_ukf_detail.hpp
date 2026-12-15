@@ -2,6 +2,7 @@
 
 #include "augmented_attitude_mekf.hpp"
 #include "direction_correction.hpp"
+#include "reset_jacobian.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -27,12 +28,6 @@ inline Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
 inline Eigen::Vector4d vec(Q q) {
   q.normalize();
   return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 inline Q expmap(const Eigen::Vector3d &v) {

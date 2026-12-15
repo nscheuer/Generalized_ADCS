@@ -2,6 +2,7 @@
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
+#include "reset_jacobian.hpp"
 
 #include <vector>
 #include <Eigen/Cholesky>
@@ -51,12 +52,6 @@ inline Q quat(const Eigen::Vector4d &v) {
 inline Eigen::Vector4d vec(Q q) {
   q.normalize();
   return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 inline Q expmap(const Eigen::Vector3d &v) {
@@ -481,7 +476,7 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     w = w + delta.tail<3>();
     const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
     Matrix6 reset = Matrix6::Identity();
-    reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+    reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
     p = 0.5 * (p_next + p_next.transpose());
 
@@ -720,7 +715,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
 
     const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
     Matrix6 reset = Matrix6::Identity();
-    reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+    reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
     p = 0.5 * (p_next + p_next.transpose());
 

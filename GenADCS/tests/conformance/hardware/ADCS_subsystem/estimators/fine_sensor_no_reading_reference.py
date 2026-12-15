@@ -72,6 +72,15 @@ def _qlog(q: np.ndarray) -> np.ndarray:
     return 2.0 * np.arctan2(norm, q[0]) / norm * q[1:]
 
 
+def _left_jacobian(d: np.ndarray) -> np.ndarray:
+    """Left Jacobian of SO(3): I + (1 - cos t)/t^2 [d x] + (t - sin t)/t^3 [d x]^2."""
+    t = float(np.linalg.norm(d))
+    k = np.array([[0.0, -d[2], d[1]], [d[2], 0.0, -d[0]], [-d[1], d[0], 0.0]])
+    if t < 1e-8:
+        return np.eye(3) + 0.5 * k
+    return np.eye(3) + (1.0 - np.cos(t)) / t**2 * k + (t - np.sin(t)) / t**3 * k @ k
+
+
 def _rotm(q: np.ndarray) -> np.ndarray:
     w, x, y, z = q / np.sqrt(q @ q)
     return np.array(
@@ -194,7 +203,7 @@ def reference_update(
     delta = cross * (expected - mean) / variance
     reset = np.eye(6)
     d = delta[:3]
-    reset[:3, :3] += 0.5 * np.array([[0, -d[2], d[1]], [d[2], 0, -d[0]], [-d[1], d[0], 0]])
+    reset[:3, :3] = _left_jacobian(d)
     raw = covariance + np.outer(cross, cross) * (spread - variance) / variance**2
     return _qmul(_qexp(d), q), reset @ raw @ reset.T
 

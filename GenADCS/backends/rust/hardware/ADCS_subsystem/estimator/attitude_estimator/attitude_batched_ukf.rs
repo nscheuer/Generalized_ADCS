@@ -17,10 +17,11 @@ use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
     cholesky6, circular_mean, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
     normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
-    sensor_noise_matrix, sigma_points, skew, state_deviations, sym6, transpose6,
-    validate_ukf_params, wrap_angle, SIGMA_COUNT,
+    sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
+    wrap_angle, SIGMA_COUNT,
 };
 pub use super::attitude_sequential_ukf::{predict, quaternion_mean};
+use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_solve, latent_prediction,
@@ -364,10 +365,10 @@ fn predict_and_stack(
         }
 
         let mut reset = identity6();
-        let sk = skew([delta[0], delta[1], delta[2]]);
+        let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
         for i in 0..3 {
             for j in 0..3 {
-                reset[i][j] += 0.5 * sk[i][j];
+                reset[i][j] = jl[i][j];
             }
         }
         p = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));

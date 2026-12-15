@@ -176,7 +176,7 @@ void correct_srukf_augmented(
   }
 
   Eigen::MatrixXd reset = Eigen::MatrixXd::Identity(n_total, n_total);
-  reset.topLeftCorner<3, 3>() += 0.5 * detail::skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   const Eigen::MatrixXd s_next =
       qr_lower_triangular_dyn((reset * s_raw).transpose());
 
