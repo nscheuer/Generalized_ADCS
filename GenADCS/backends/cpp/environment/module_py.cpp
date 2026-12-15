@@ -1,6 +1,6 @@
+#include <pybind11/pybind11.h>
 #include "native_helpers.hpp"
 #include <exception>
-#include <pybind11/pybind11.h>
 namespace py = pybind11;
 void bind_planetary_body_planetary_body(py::module_ &module);
 void bind_planetary_body_earth(py::module_ &module);

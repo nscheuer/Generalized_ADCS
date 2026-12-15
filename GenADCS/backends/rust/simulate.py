@@ -1,8 +1,6 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
-import numpy as np
-
 from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
@@ -20,6 +18,8 @@ from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
+
+import numpy as np
 
 __all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
 
