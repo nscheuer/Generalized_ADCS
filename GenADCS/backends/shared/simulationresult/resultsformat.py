@@ -6,7 +6,12 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class ResultsFormat:
-    """Flags that select the recorded fields, and the recording interval ``N``.
+    """Select output arrays and their common recording interval.
+
+    Each Boolean option selects the field of the same name. By default
+    the simulation records attitude, body rate and wheel momenta. The
+    positive integer ``N`` sets the spacing in full solver steps, starting
+    at zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
 
     Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
     in newton metres in the body frame, about the centre of mass. Each
