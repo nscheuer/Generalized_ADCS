@@ -120,7 +120,8 @@ Model the environment and errors
       :link-type: doc
 
       The ``Noise`` and ``GaussianWhiteNoise`` classes that the constant-torque
-      and body-fixed force models use. Sensors take a noise covariance matrix.
+      and body-fixed force models use. Sensors take a covariance
+      matrix or, for ``CoarseSunSensor``, a scalar ``noise_variance``.
       The uniform, quantization, Gauss–Markov and flicker classes are not
       applied by any model yet.
 
