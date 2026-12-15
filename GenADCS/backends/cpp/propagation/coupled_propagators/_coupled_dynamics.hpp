@@ -31,6 +31,9 @@ struct Runtime {
   Eigen::VectorXd zonals, areas, drag_coefficients, wheel_inertias,
       wheel_commands, wheel_max_momentum, mtq_max_dipole, dipole_commands,
       thruster_thrust;
+  // Held physical inputs when a model requests more than the plant can
+  // deliver. Empty vectors mean the requests can be used directly.
+  Eigen::VectorXd applied_wheel, applied_dipole;
   Eigen::MatrixXd normals, arms, optical_coefficients, wheel_axes, mtq_axes,
       thruster_axes, thruster_arms;
   std::vector<bool> thruster_enabled;

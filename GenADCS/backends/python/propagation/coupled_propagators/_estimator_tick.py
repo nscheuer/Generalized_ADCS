@@ -101,23 +101,23 @@ def _estimator_actuator_state(
     wheel_axes: np.ndarray,
     mtq_axes: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Torque the held commands apply and the wheel momentum, in the body frame.
+    """Predicted torque and wheel momentum in the body frame.
 
-    ``wheel_axes`` and ``mtq_axes`` are the actuator axes the estimator
-    assumes (its model satellite's); the commands and the wheel momenta are
-    the simulated ones.
+    Project the requested commands and simulated wheel momenta through
+    the actuator axes the estimator assumes. Plant limits can change
+    the delivered torque without changing those requests.
     """
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
-    for w_i in range(p.wheel_commands.size):
-        applied_torque += wheel_axes[w_i] * p.wheel_commands[w_i]
+    for w_i in range(p.requested_wheel.size):
+        applied_torque += wheel_axes[w_i] * p.requested_wheel[w_i]
         wheel_momentum += wheel_axes[w_i] * y[13 + w_i]
-    if p.dipole_commands.size > 0 and references is not None:
+    if p.requested_dipole.size > 0 and references is not None:
         mag_i = references[0]
         if np.all(np.isfinite(mag_i)):
             mtq_dipole = np.zeros(3)
-            for m_i in range(p.dipole_commands.size):
-                mtq_dipole += mtq_axes[m_i] * p.dipole_commands[m_i]
+            for m_i in range(p.requested_dipole.size):
+                mtq_dipole += mtq_axes[m_i] * p.requested_dipole[m_i]
             applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
     return applied_torque, wheel_momentum
 

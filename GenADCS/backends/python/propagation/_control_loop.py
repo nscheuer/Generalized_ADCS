@@ -77,9 +77,9 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
     Without a model satellite these are the truth ``runtime`` and
     ``sensor_config`` objects themselves. With one, the inertia, wheel and
     magnetorquer geometry and limits, and every sensor parameter come from
-    the model, while the environment, the command buffers and the sensor
-    enable flags stay shared with the truth arrays, so the plant applies
-    the commands and hardware masks switch a device in both views.
+    the model. The views share the environment and sensor enable flags.
+    The controller allocates against its model before the plant enforces
+    its own actuator limits.
     """
     if model_satellite is None or model_satellite is satellite:
         return runtime, sensor_config
@@ -89,6 +89,7 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
         inverse_inertia=hardware.inverse_inertia,
         wheel_axes=hardware.wheel_axes,
         wheel_inertias=hardware.wheel_inertias,
+        wheel_max_torque=hardware.wheel_max_torque,
         inverse_bus_inertia=hardware.inverse_bus_inertia,
         wheel_max_momentum=hardware.wheel_max_momentum,
         mtq_axes=hardware.mtq_axes,
@@ -150,9 +151,15 @@ def prepare_control_loop(
         )
         ctrl_sensors = model_satellite.adcs.sensors
         ctrl_orientation = ctrl_config[1]
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in model_satellite.adcs.reaction_wheels], dtype=np.float64
-        )
+        wheel_torque_limits = ctrl_runtime.wheel_max_torque
+        if np.any(wheel_torque_limits > runtime.wheel_max_torque) or np.any(
+            ctrl_runtime.mtq_max_dipole > runtime.mtq_max_dipole
+        ):
+            runtime = runtime._replace(
+                requested_wheel=runtime.wheel_commands.copy(),
+                requested_dipole=runtime.dipole_commands.copy(),
+                limit_commands=True,
+            )
         # Preserve the solver's own rounding when the bus is unchanged.
         # Split propagation recovers J_bus from its precomputed inverse.
         if not np.array_equal(ctrl_runtime.inverse_bus_inertia, runtime.inverse_bus_inertia):
@@ -452,9 +459,10 @@ def init_control_loop_state(
         base_wheel_max,
         base_mtq_max,
         ctrl_rt,
-        runtime.wheel_commands,
-        runtime.dipole_commands,
+        runtime.requested_wheel,
+        runtime.requested_dipole,
     )
+    apply_plant_limits(runtime)
     return (
         obc_work,
         adcs_work,
@@ -563,9 +571,10 @@ def step_obc_and_sm(
             base_wheel_max,
             base_mtq_max,
             ctrl_rt,
-            runtime.wheel_commands,
-            runtime.dipole_commands,
+            runtime.requested_wheel,
+            runtime.requested_dipole,
         )
+        apply_plant_limits(runtime)
 
     return (
         active_obc_mode,
@@ -574,6 +583,18 @@ def step_obc_and_sm(
         pending_cmd_mode,
         pending_cmd_goal,
     )
+
+
+@njit(cache=True, nogil=True, inline="always")
+def apply_plant_limits(runtime):
+    """Limit the held physical inputs without changing the flight software's requests."""
+    if runtime.limit_commands:
+        for i in range(runtime.wheel_commands.size):
+            limit = runtime.wheel_max_torque[i]
+            runtime.wheel_commands[i] = min(max(runtime.requested_wheel[i], -limit), limit)
+        for i in range(runtime.dipole_commands.size):
+            limit = runtime.mtq_max_dipole[i]
+            runtime.dipole_commands[i] = min(max(runtime.requested_dipole[i], -limit), limit)
 
 
 @njit(cache=True, nogil=True)
@@ -664,10 +685,11 @@ def step_ctrl(
             sensor_config,
             ctrl_rt,
             ctrl_work,
-            runtime.wheel_commands,
-            runtime.dipole_commands,
+            runtime.requested_wheel,
+            runtime.requested_dipole,
             elapsed_s,
         )
+        apply_plant_limits(runtime)
     return (
         prev_ctrl_idx,
         last_ff_torque,
@@ -725,7 +747,7 @@ def record_control_row(
             ctrl_log[rec_idx, 14:17] = last_ff_w
         if ctrl_log_flags & 16:
             ctrl_log[rec_idx, 17:20] = last_ref_torque
-        if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-            cmd_wheel_log[rec_idx, :] = runtime.wheel_commands
-        if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-            cmd_dipole_log[rec_idx, :] = runtime.dipole_commands
+        if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+            cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
+        if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+            cmd_dipole_log[rec_idx, :] = runtime.requested_dipole

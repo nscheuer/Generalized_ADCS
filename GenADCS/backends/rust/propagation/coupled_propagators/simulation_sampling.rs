@@ -601,10 +601,11 @@ impl EstimateState {
     }
 }
 
-/// Torque the commands apply and the wheel momentum, through the actuator
+/// Predicted torque from the requests and wheel momentum, through the actuator
 /// axes the estimator assumes (its `model`, else the plant's).
 fn compute_augmented_torques(
     r: &Runtime,
+    (wheel_commands, dipole_commands): (&[f64], &[f64]),
     model: Option<&ModelSatellite>,
     y: &[f64],
     q_est: [f64; 4],
@@ -616,16 +617,16 @@ fn compute_augmented_torques(
     };
     let mut applied_torque = [0.0; 3];
     let mut wheel_momentum = [0.0; 3];
-    for (w_i, &cmd) in r.wheel_commands.iter().enumerate() {
+    for (w_i, &cmd) in wheel_commands.iter().enumerate() {
         let ax = wheel_axes[w_i];
         for k_i in 0..3 {
             applied_torque[k_i] += ax[k_i] * cmd;
             wheel_momentum[k_i] += ax[k_i] * y[13 + w_i];
         }
     }
-    if !r.dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
+    if !dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
         let mut mtq_dipole = [0.0; 3];
-        for (m_i, &cmd) in r.dipole_commands.iter().enumerate() {
+        for (m_i, &cmd) in dipole_commands.iter().enumerate() {
             let ax = mtq_axes[m_i];
             for k_i in 0..3 {
                 mtq_dipole[k_i] += ax[k_i] * cmd;
@@ -831,9 +832,10 @@ fn thruster_torque(r: &Runtime, enabled: &[bool]) -> [f64; 3] {
     torque
 }
 
-fn held_commands(r: &Runtime) -> Vec<f64> {
-    let mut commands = r.wheel_commands.clone();
-    commands.extend_from_slice(&r.dipole_commands);
+fn held_commands((wheels, dipoles): (&[f64], &[f64])) -> Vec<f64> {
+    let mut commands = Vec::with_capacity(wheels.len() + dipoles.len());
+    commands.extend_from_slice(wheels);
+    commands.extend_from_slice(dipoles);
     commands
 }
 
@@ -853,13 +855,14 @@ fn process_inputs(
     y: &[f64],
     jd: f64,
     interval: Option<ThrusterInterval>,
+    requests: (&[f64], &[f64]),
 ) -> Result<ProcessInputs, String> {
     let mut env = estimator_environment(r, y, jd, model.flags)?;
     let commands = if let Some(interval) = interval {
         env[14..17].copy_from_slice(&interval.torque);
         interval.commands
     } else {
-        held_commands(r)
+        held_commands(requests)
     };
     let n_w = r.wheel_commands.len();
     let momentum = (0..n_w).map(|i| y[13 + i]).collect();
@@ -1086,6 +1089,7 @@ impl SimulationSampler {
         y: &[f64],
         r: &Runtime,
         next_enabled: &[bool],
+        requests: Option<(&[f64], &[f64])>,
     ) {
         let torque = thruster_torque(r, &r.thruster_enabled);
         if torque == thruster_torque(r, next_enabled) {
@@ -1095,10 +1099,11 @@ impl SimulationSampler {
             time,
             state: y.to_vec(),
             torque,
-            commands: held_commands(r),
+            commands: held_commands(requests.unwrap_or((&r.wheel_commands, &r.dipole_commands))),
         });
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sample(
         &mut self,
         y: &[f64],
@@ -1106,6 +1111,19 @@ impl SimulationSampler {
         tick: u64,
         r: &Runtime,
     ) -> Result<(), String> {
+        self.sample_with_requests(y, time, tick, r, None)
+    }
+
+    /// Predict from the controller's requests even when the plant clips them.
+    pub(super) fn sample_with_requests(
+        &mut self,
+        y: &[f64],
+        time: f64,
+        tick: u64,
+        r: &Runtime,
+        requests: Option<(&[f64], &[f64])>,
+    ) -> Result<(), String> {
+        let requests = requests.unwrap_or((&r.wheel_commands, &r.dipole_commands));
         for k in 0..8 {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
@@ -1361,12 +1379,14 @@ impl SimulationSampler {
                         }
                         let state = std::mem::take(&mut interval.state);
                         let end_jd = self.epoch_jd + end / 86400.0;
-                        let inputs = process_inputs(model, r, &state, end_jd, Some(interval))?;
+                        let inputs = process_inputs(
+                            model, r, &state, end_jd, Some(interval), requests,
+                        )?;
                         est.predict_interval(end - start, model, &inputs)?;
                         start = end;
                     }
                 }
-                Some(process_inputs(model, r, y, jd, last)?)
+                Some(process_inputs(model, r, y, jd, last, requests)?)
             }
             _ => None,
         };
@@ -1541,6 +1561,7 @@ impl SimulationSampler {
                     let (applied_torque, wheel_momentum) =
                         compute_augmented_torques(
                             r,
+                            requests,
                             self.estimator_model.as_ref(),
                             y,
                             aug.quaternion,
@@ -1562,6 +1583,7 @@ impl SimulationSampler {
                     let (applied_torque, wheel_momentum) =
                         compute_augmented_torques(
                             r,
+                            requests,
                             self.estimator_model.as_ref(),
                             y,
                             aug.base.quaternion,
@@ -1583,6 +1605,7 @@ impl SimulationSampler {
                     let (applied_torque, wheel_momentum) =
                         compute_augmented_torques(
                             r,
+                            requests,
                             self.estimator_model.as_ref(),
                             y,
                             aug.base.quaternion,

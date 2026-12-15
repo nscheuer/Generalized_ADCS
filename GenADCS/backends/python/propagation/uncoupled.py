@@ -62,6 +62,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     init_obc_work,
 )
 from ._control_loop import (
+    apply_plant_limits,
     compute_obc_cond_inputs,
     prepare_control_loop,
     step_obc_and_sm,
@@ -214,9 +215,10 @@ def _init_uncoupled_step0(
         base_wheel_max,
         base_mtq_max,
         ctrl_rt,
-        runtime.wheel_commands,
-        runtime.dipole_commands,
+        runtime.requested_wheel,
+        runtime.requested_dipole,
     )
+    apply_plant_limits(runtime)
     prev_ctrl_idx = -1
     if sensor_every:
         sample_sensors(
@@ -551,10 +553,11 @@ def _simulate_uncoupled_loop(
                     sensor_config,
                     ctrl_rt,
                     ctrl_work,
-                    runtime.wheel_commands,
-                    runtime.dipole_commands,
+                    runtime.requested_wheel,
+                    runtime.requested_dipole,
                     completed * dt,
                 )
+                apply_plant_limits(runtime)
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
                 last_ff_w[:] = ff_w
@@ -588,10 +591,10 @@ def _simulate_uncoupled_loop(
                     ctrl_log[rec_idx, 14:17] = last_ff_w
                 if ctrl_log_flags & 16:
                     ctrl_log[rec_idx, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-                    cmd_wheel_log[rec_idx, :] = runtime.wheel_commands
-                if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-                    cmd_dipole_log[rec_idx, :] = runtime.dipole_commands
+                if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+                    cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
+                if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+                    cmd_dipole_log[rec_idx, :] = runtime.requested_dipole
         elif completed == total_steps:
             output[-1] = y
             if obc_every > 0:
@@ -620,10 +623,10 @@ def _simulate_uncoupled_loop(
                     ctrl_log[-1, 14:17] = last_ff_w
                 if ctrl_log_flags & 16:
                     ctrl_log[-1, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-                    cmd_wheel_log[-1, :] = runtime.wheel_commands
-                if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-                    cmd_dipole_log[-1, :] = runtime.dipole_commands
+                if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+                    cmd_wheel_log[-1, :] = runtime.requested_wheel
+                if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+                    cmd_dipole_log[-1, :] = runtime.requested_dipole
     sm_scalars[0] = active_obc_mode
     sm_scalars[1] = active_adcs_mode
     sm_scalars[2] = active_adcs_goal

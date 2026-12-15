@@ -77,6 +77,10 @@ _STEP_ONLY = {
     "disturbance_is_force",
     "disturbance_streams",
     "mtq_max_dipole",
+    "requested_wheel",
+    "requested_dipole",
+    "wheel_max_torque",
+    "limit_commands",
 }
 _StageRuntime = namedtuple(
     "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]

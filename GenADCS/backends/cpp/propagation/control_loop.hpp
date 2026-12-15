@@ -41,6 +41,9 @@ struct ControlLoopContext {
   std::vector<bool> thruster_enabled;
   Eigen::VectorXd base_wheel_max;
   Eigen::VectorXd base_mtq_max;
+  Eigen::VectorXd plant_wheel_max;
+  Eigen::VectorXd plant_mtq_max;
+  void apply_plant_limits(Runtime &runtime) const;
 
   int ctrl_log_flags = 0;
   bool record_obc_mode = false;

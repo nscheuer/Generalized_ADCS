@@ -345,6 +345,54 @@ def test_inertia_mismatch_changes_first_torque_by_hand_formula(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("solver", ["coupled_rk4", "coupled_dop853", "split_rk4"])
+@pytest.mark.parametrize(
+    "plant_tighter, disable_y",
+    [(True, False), (False, False), (True, True)],
+    ids=["plant_limit", "model_limit", "disabled_y"],
+)
+def test_wheel_plant_limits_after_model_allocation(
+    backend: str, solver: str, plant_tighter: bool, disable_y: bool
+) -> None:
+    """The controller logs its request. The wheel and bus see the real motor limits."""
+    angle = -0.2 if disable_y else 0.2
+    state = _state(angle)
+    truth = _satellite(sensors=[], estimator=_mekf(state.attitude.quaternion_array))
+    model = _satellite(sensors=[])
+    # Only x and y would saturate. Leave z free to catch whole-vector scaling.
+    lower = np.array([10e-6, 12e-6, 80e-6])
+    upper = np.full(3, 5e-3)
+    actual, assumed = (lower, upper) if plant_tighter else (upper, lower)
+    for i in range(3):
+        truth.adcs.reaction_wheels[i].max_torque = float(actual[i])
+        model.adcs.reaction_wheels[i].max_torque = float(assumed[i])
+    truth.adcs.reaction_wheels[1].enabled = not disable_y
+
+    fmt = ResultsFormat(
+        commanded_wheel_torque=True, satellite_wheel_momenta=True, estimated_rate=True
+    )
+    run = _run(truth, model, backend, solver, tf=0.2, state=state, fmt=fmt)
+    torque = _expected_torque(INERTIA, angle, np.zeros(3))
+    assert np.all(np.abs(torque[:2]) > lower[:2]) and abs(torque[2]) < lower[2]
+    request = np.clip(torque, -assumed, assumed)
+    if disable_y:
+        request[1] = 0.0
+    np.testing.assert_allclose(run.commanded_wheel_torque[0], request, rtol=1e-10, atol=1e-16)
+
+    # With no external torque and zero initial angular momentum, J w + h = 0
+    # throughout. Each wheel satisfies h_dot + I_rotor w_dot = -u_applied.
+    applied = np.clip(request, -actual, actual)
+    dt = run.times_s[1] - run.times_s[0]
+    dh = run.satellite_wheel_momenta[1] - run.satellite_wheel_momenta[0]
+    dw = run.satellite_rate[1] - run.satellite_rate[0]
+    np.testing.assert_allclose(-(dh + ROTOR * dw) / dt, applied, rtol=1e-10, atol=1e-15)
+    bus = INERTIA - ROTOR * np.eye(3)
+    np.testing.assert_allclose(bus @ dw / dt, applied, rtol=1e-10, atol=1e-15)
+    # The sensorless MEKF predicts with the controller's request from the same rest state.
+    np.testing.assert_allclose(bus @ run.estimated_rate[1] / dt, request, rtol=1e-10, atol=1e-15)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_wheel_axis_mismatch_allocates_through_model_axes(backend: str) -> None:
     """With model axes A_m the command is u = pinv(A_m) tau (L2 allocation)."""
     truth = _satellite()
@@ -527,13 +575,34 @@ def _magnetorquer_satellite(
     return Satellite(SatelliteGeometry(6.0, np.diag((0.08, 0.06, 0.03))), adcs=adcs)
 
 
-
 def _mtq_axes(tilt_deg: float = 0.0) -> np.ndarray:
     """Three magnetorquers on the body axes; the x one tilted towards z by ``tilt_deg``."""
     axes = np.eye(3)
     tilt = np.radians(tilt_deg)
     axes[0] = (np.cos(tilt), 0.0, np.sin(tilt))
     return axes
+
+
+def _run_bdot(truth: Satellite, model: Satellite, backend: str, solver: str, tf: float, dt: float):
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.06, -0.05, 0.04]),
+        OrbitalState.from_cartesian(
+            [6_900_000.0, 0.0, 0.0], [0.0, 7_600.0 * np.cos(1.0), 7_600.0 * np.sin(1.0)], EPOCH_JD
+        ),
+    )
+    return simulate(
+        truth,
+        Environment(magnetic_field=IGRF14()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        _solver(solver, tf=tf, dt=dt),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            commanded_magnetic_dipole=True, magnetometer_reading=True, magnetometer_clean=True
+        ),
+        seed=7,
+        model_satellite=model,
+    ).satellites["sat_000"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -554,23 +623,7 @@ def test_magnetorquer_commands_use_model_axes_and_limits(
     mounting = np.array([np.cos(0.1), 0.0, 0.0, np.sin(0.1)])
     model = _magnetorquer_satellite(_mtq_axes(2.0), model_max_dipole, mounting)
     dt = 0.5
-    state = State(
-        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.06, -0.05, 0.04]),
-        OrbitalState.from_cartesian(
-            [6_900_000.0, 0.0, 0.0], [0.0, 7_600.0 * np.cos(1.0), 7_600.0 * np.sin(1.0)], EPOCH_JD
-        ),
-    )
-    run = simulate(
-        truth,
-        Environment(magnetic_field=IGRF14()),
-        DynamicsConfig(forces=[], torques=[]),
-        state,
-        _solver(solver, tf=10.0, dt=dt),
-        backend=backend,
-        resultsformat=ResultsFormat(commanded_magnetic_dipole=True, magnetometer_reading=True),
-        seed=7,
-        model_satellite=model,
-    ).satellites["sat_000"]
+    run = _run_bdot(truth, model, backend, solver, tf=10.0, dt=dt)
     dipole = np.asarray(run.commanded_magnetic_dipole)
     field = np.asarray(run.magnetometer_reading).reshape(len(dipole), -1)[:, :3]
     wanted = -BDOT_GAIN * np.diff(field @ _dcm(mounting), axis=0) / dt
@@ -582,6 +635,51 @@ def test_magnetorquer_commands_use_model_axes_and_limits(
     assert np.max(np.abs(truth_axes - expected)) > 1e-4
     if model_max_dipole < 0.3:
         assert np.max(np.abs(wanted @ pinv_model.T)) > 2.0 * model_max_dipole
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("solver", ["coupled_rk4", "coupled_dop853", "split_rk4"])
+@pytest.mark.parametrize(
+    "plant_tighter, disable_y",
+    [(True, False), (False, False), (True, True)],
+    ids=["plant_limit", "model_limit", "disabled_y"],
+)
+def test_magnetorquer_plant_limits_after_model_allocation(
+    backend: str, solver: str, plant_tighter: bool, disable_y: bool
+) -> None:
+    """Check both the requested dipole and the torque inferred from a spherical bus."""
+    lower = np.array([0.005, 0.007, 0.1])
+    upper = np.full(3, 0.3)
+    actual, assumed = (lower, upper) if plant_tighter else (upper, lower)
+    inertia = 0.08
+    truth = _magnetorquer_satellite(_mtq_axes(), 0.3)
+    model = _magnetorquer_satellite(_mtq_axes(), 0.3)
+    for satellite, limits in ((truth, actual), (model, assumed)):
+        satellite.geometry.inertia = inertia * np.eye(3)
+        for device, limit in zip(satellite.adcs.magnetorquers, limits):
+            device.max_dipole = float(limit)
+    truth.adcs.magnetorquers[1].enabled = not disable_y
+
+    dt = 0.05
+    run = _run_bdot(truth, model, backend, solver, tf=2 * dt, dt=dt)
+
+    # B-dot starts at zero and uses the first two noisy readings for the next interval.
+    target = -BDOT_GAIN * (run.magnetometer_reading[1] - run.magnetometer_reading[0]) / dt
+    assert np.all(np.abs(target[:2]) > lower[:2]) and abs(target[2]) < lower[2]
+    request = np.clip(target, -assumed, assumed)
+    if disable_y:
+        request[1] = 0.0
+    np.testing.assert_allclose(run.commanded_magnetic_dipole[1], request, rtol=1e-9, atol=1e-12)
+
+    # With spherical inertia the mean torque is J delta_w / dt. Integrate
+    # m x B by the trapezoid rule using the noiseless body field. The body
+    # turns less than 0.005 rad per interval, giving a few ppm of error.
+    applied = np.clip(request, -actual, actual)
+    field = 0.5 * (run.magnetometer_clean[1] + run.magnetometer_clean[2])
+    expected = np.cross(applied, field)
+    measured = inertia * (run.satellite_rate[2] - run.satellite_rate[1]) / dt
+    assert np.linalg.norm(expected) > 1e-8
+    np.testing.assert_allclose(measured, expected, rtol=0.0, atol=2e-5 * np.linalg.norm(expected))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

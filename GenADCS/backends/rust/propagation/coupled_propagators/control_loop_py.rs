@@ -1193,9 +1193,9 @@ pub(super) fn build_control_loop_context(
     // The controllers assume their model satellite's inertia and actuators
     // (the plant's without one).
     let assumed: Option<ModelSatellite> = sampler.controller_model.clone();
-    let rw_max_torque = match assumed.as_ref() {
-        Some(model) => model.wheel_max_torque.clone(),
-        None => rw_max_torque,
+    let (rw_max_torque, plant_wheel_max) = match assumed.as_ref() {
+        Some(model) => (model.wheel_max_torque.clone(), rw_max_torque),
+        None => (rw_max_torque, Vec::new()),
     };
     let rw_axes: Vec<[f64; 3]> = match assumed.as_ref() {
         Some(model) => model.wheel_axes.clone(),
@@ -1345,7 +1345,8 @@ pub(super) fn build_control_loop_context(
         mode_slot,
     )
     .with_mode_processes(mode_processes)
-    .with_mode_models(mode_models);
+    .with_mode_models(mode_models)
+    .with_plant_limits(plant_wheel_max, &runtime.mtq_max_dipole);
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         let package_file: String = _py.import("GenADCS")?.getattr("__file__")?.extract()?;
         let path = std::path::Path::new(&package_file)

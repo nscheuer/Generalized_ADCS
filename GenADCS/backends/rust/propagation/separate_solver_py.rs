@@ -193,7 +193,8 @@ pub(super) fn simulate_uncoupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
-                    sampler.sample(state, t, tick, rt)?;
+                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
                     }

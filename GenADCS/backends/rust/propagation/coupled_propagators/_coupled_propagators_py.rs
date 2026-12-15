@@ -271,7 +271,8 @@ pub(super) fn simulate_coupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
-                    sampler.sample(state, t, tick, rt)?;
+                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
                         mutated = true;
@@ -480,8 +481,9 @@ pub(super) fn simulate_constellation_coupled(
                 }
             }
             if on_sensor {
+                let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                 samplers[s]
-                    .sample(&state_vecs[s], 0.0, 0, &mut rt_vec[s])
+                    .sample_with_requests(&state_vecs[s], 0.0, 0, &rt_vec[s], requests)
                     .map_err(IntegrationError::Native)?;
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
@@ -522,8 +524,9 @@ pub(super) fn simulate_constellation_coupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
+                    let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                     samplers[s]
-                        .sample(&state_vecs[s], t, tick, &mut rt_vec[s])
+                        .sample_with_requests(&state_vecs[s], t, tick, &rt_vec[s], requests)
                         .map_err(IntegrationError::Native)?;
                     if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                         ctx.step_control(t, &state_vecs[s], &samplers[s], &mut rt_vec[s])

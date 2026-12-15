@@ -649,8 +649,13 @@ omni::propagation::ControlLoopContext build_control_context(
     ctx.mtq_enabled.push_back(
         py::hasattr(mtq, "enabled") ? mtq.attr("enabled").cast<bool>() : true);
   }
-  if (model)
+  if (model) {
+    if ((model->wheel_max_torque.array() > ctx.base_wheel_max.array()).any())
+      ctx.plant_wheel_max = ctx.base_wheel_max;
+    if ((model->mtq_max_dipole.array() > runtime.mtq_max_dipole.array()).any())
+      ctx.plant_mtq_max = runtime.mtq_max_dipole;
     ctx.base_wheel_max = model->wheel_max_torque;
+  }
   ctx.base_mtq_max = model ? model->mtq_max_dipole : runtime.mtq_max_dipole;
 
   std::vector<std::string> thruster_names;

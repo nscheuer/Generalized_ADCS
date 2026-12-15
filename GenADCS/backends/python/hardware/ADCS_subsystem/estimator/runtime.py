@@ -252,10 +252,10 @@ def estimator_inputs(model, y: np.ndarray, jd: float, p):
         environment[14:17] = thruster_body_torque(
             p.thruster_axes, p.thruster_arms, p.thruster_thrust, p.thruster_enabled
         )
-    n_w = p.wheel_commands.size
-    commands = np.empty(n_w + p.dipole_commands.size)
-    commands[:n_w] = p.wheel_commands
-    commands[n_w:] = p.dipole_commands
+    n_w = p.requested_wheel.size
+    commands = np.empty(n_w + p.requested_dipole.size)
+    commands[:n_w] = p.requested_wheel
+    commands[n_w:] = p.requested_dipole
     return advance_inputs(model, environment, commands, y[13 : 13 + n_w].copy())
 
 
@@ -272,7 +272,7 @@ def thruster_history(models, runtime, sensor_every, obc_every):
     ):
         return np.empty((0, 0))
     slots = 1 + (1 + (sensor_every - 1) // obc_every if obc_every else 0)
-    width = 4 + runtime.wheel_commands.size * 2 + runtime.dipole_commands.size + 13
+    width = 4 + runtime.requested_wheel.size * 2 + runtime.requested_dipole.size + 13
     return np.zeros((1 + slots, width))
 
 
@@ -299,10 +299,10 @@ def end_thruster_interval(history, old, elapsed, y, runtime):
     row = history[slot]
     row[0] = elapsed
     row[1:4] = old
-    w = 4 + runtime.wheel_commands.size
-    c = w + runtime.dipole_commands.size
-    row[4:w] = runtime.wheel_commands
-    row[w:c] = runtime.dipole_commands
+    w = 4 + runtime.requested_wheel.size
+    c = w + runtime.requested_dipole.size
+    row[4:w] = runtime.requested_wheel
+    row[w:c] = runtime.requested_dipole
     row[c:] = y[:row.size - c]
 
 
@@ -316,7 +316,7 @@ def prediction_interval(history, kind, q, w, cov, psd, params, model, y, now, jd
     if not history.size or history[0, 0] == 0 or not (model[0][1] & THRUSTER):
         return dt, estimator_inputs(model, y, jd, runtime)
     start = now - dt
-    c = 4 + runtime.wheel_commands.size + runtime.dipole_commands.size
+    c = 4 + runtime.requested_wheel.size + runtime.requested_dipole.size
     for i in range(1, int(history[0, 0]) + 1):
         row = history[i]
         end = row[0]
