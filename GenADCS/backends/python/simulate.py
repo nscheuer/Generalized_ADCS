@@ -7,9 +7,9 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .config import DynamicsConfig
 from .environment import Environment
@@ -177,6 +177,7 @@ def simulate(
         dt = solver.propagator.dt
         tf = solver.tf
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
@@ -193,6 +194,8 @@ def simulate(
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
     # int64 specialization, while np.uint64 compiles a uint64 kernel.
     seed = validate_seed(seed)
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     sensor_every = (
         satellite.adcs.N
