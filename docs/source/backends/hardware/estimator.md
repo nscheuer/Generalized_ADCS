@@ -145,7 +145,7 @@ the other states. Shortening only individual rotations while keeping the
 original weights would shrink the prior before any observation.
 
 - The **sequential** UKF draws fresh sigma points around each corrected estimate. Changing sensor order can change the result, especially during acquisition.
-- The **batched** UKF jointly updates on gyroscopes, magnetometers, star trackers and coarse Sun sensors. Reordering a fixed, nonsingular stack gives the same joint correction up to roundoff. If the stack is singular, order can affect which sensor blocks survive. The Rust implementation accepts up to 256 stacked components before singular blocks are removed. For example, 86 three-axis gyros need 258 components.
+- The **batched** UKF jointly updates on gyroscopes, magnetometers, star trackers and coarse Sun sensors. Reordering a fixed, nonsingular stack gives the same joint correction up to roundoff. If the stack is singular, order can affect which sensor blocks survive. For $m$ stacked components the innovation covariance has $m^2$ entries. Doubling the number of simultaneous gyros quadruples its storage.
 - The batched filter then applies fine Sun and fine Earth readings one at a time in sensor order. It draws new sigma points before each reading because these angles can be highly nonlinear over a wide prior.
 - The **sequential square-root** UKF uses QR and rank-one updates and downdates within a tick. It returns a full covariance and factors that covariance again at the next tick. This can improve conditioning but does not guarantee positive definiteness.
 

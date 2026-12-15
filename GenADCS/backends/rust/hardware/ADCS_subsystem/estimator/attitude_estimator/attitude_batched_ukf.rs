@@ -1,8 +1,8 @@
-//! Six-error-state batched unscented Kalman filter (UKF) with stack-allocated arrays.
+//! Six-error-state batched unscented Kalman filter (UKF).
 //!
 //! Each tick has two parts. Gyroscopes, magnetometers, star trackers and coarse Sun sensors
-//! with a finite reading are stacked into a single measurement update, which does not depend
-//! on the sensor order. Each fine Sun or fine Earth sensor with a finite reading is then
+//! with a finite reading are stacked into a single measurement update. If it is singular,
+//! sensor order can affect which blocks survive. Each fine Sun or fine Earth reading is then
 //! applied on its own, in sensor order, with sigma points drawn again from the estimate left
 //! by the updates before it: the update of the sequential UKF. The two angles are far from
 //! linear over a wide prior, and stacking them on the prior sigma points made the filter
@@ -11,7 +11,8 @@
 //! A fine sensor reading is fused whenever it is finite (the sensor saw the target); sigma
 //! points are not tested against the field of view. A sensor with a finite reading that
 //! cannot be used is skipped with a warning on stderr. Diagnostics describe the last update
-//! of the tick: the last fine sensor applied, or the first three rows of the stacked update.
+//! of the tick. For a stacked update NIS uses all accepted rows. The diagnostic vectors
+//! show at most the first three components.
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
@@ -30,7 +31,6 @@ use super::direction_correction::{
 };
 
 pub const COVARIANCE_SIZE: usize = 6;
-const MAX_BATCH_MEAS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeBatchedUKF {
@@ -92,12 +92,11 @@ fn predict_and_stack(
         }
     }
 
-    let mut dz_t = [[0.0; SIGMA_COUNT]; MAX_BATCH_MEAS];
-    let mut res_all = [0.0; MAX_BATCH_MEAS];
-    let mut p_zz = vec![[0.0; MAX_BATCH_MEAS]; MAX_BATCH_MEAS];
+    let mut dz_t = Vec::new();
+    let mut res_all = Vec::new();
     let mut m_total = 0usize;
-    // (sensor index, first row, width) of each stacked measurement block.
-    let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
+    // Keep the small noise blocks until the number of accepted rows is known.
+    let mut blocks: Vec<(usize, usize, usize, Mat3)> = Vec::new();
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
@@ -125,9 +124,8 @@ fn predict_and_stack(
             continue;
         }
         let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
-        if m_total + meas_width > MAX_BATCH_MEAS {
-            return Err("too many active attitude measurements for batched UKF stack buffer");
-        }
+        dz_t.resize(m_total + meas_width, [0.0; SIGMA_COUNT]);
+        res_all.resize(m_total + meas_width, 0.0);
         let mut coarse_sun_noise = None;
 
         if kind == 0 {
@@ -219,76 +217,79 @@ fn predict_and_stack(
         if let Some(noise) = coarse_sun_noise {
             r[0][0] = noise;
         }
-        for a in 0..meas_width {
-            for b in 0..meas_width {
-                p_zz[m_total + a][m_total + b] = r[a][b];
-            }
-        }
-        blocks.push((i, m_total, meas_width));
+        blocks.push((i, m_total, meas_width, r));
         m_total += meas_width;
     }
 
     if m_total > 0 {
+        // Store P_zz in the row-major layout used by innovation_solve.
+        let size = m_total
+            .checked_mul(m_total)
+            .ok_or("batched UKF matrix too large")?;
+        let mut p_zz = Vec::new();
+        p_zz.try_reserve_exact(size)
+            .map_err(|_| "cannot allocate batched UKF matrix")?;
+        p_zz.resize(size, 0.0);
+        for &(_, start, width, ref noise) in &blocks {
+            for a in 0..width {
+                for b in 0..width {
+                    p_zz[(start + a) * m_total + start + b] = noise[a][b];
+                }
+            }
+        }
         for a in 0..m_total {
             for b in a..m_total {
-                let mut sum = p_zz[a][b];
+                let mut sum = p_zz[a * m_total + b];
                 for k in 0..SIGMA_COUNT {
                     sum += w_c[k] * dz_t[a][k] * dz_t[b][k];
                 }
                 let avg = if a == b {
                     sum
                 } else {
-                    let mut sum_ba = p_zz[b][a];
+                    let mut sum_ba = p_zz[b * m_total + a];
                     for k in 0..SIGMA_COUNT {
                         sum_ba += w_c[k] * dz_t[b][k] * dz_t[a][k];
                     }
                     0.5 * (sum + sum_ba)
                 };
-                p_zz[a][b] = avg;
-                p_zz[b][a] = avg;
+                p_zz[a * m_total + b] = avg;
+                p_zz[b * m_total + a] = avg;
             }
         }
 
-        let mut p_xz = [[0.0; MAX_BATCH_MEAS]; 6];
+        let mut p_zx = vec![[0.0; 6]; m_total];
         for a in 0..6 {
             for b in 0..m_total {
                 let mut sum = 0.0;
                 for k in 0..SIGMA_COUNT {
                     sum += w_c[k] * dx_pts[k][a] * dz_t[b][k];
                 }
-                p_xz[a][b] = sum;
+                p_zx[b][a] = sum;
             }
         }
 
         // Solve P_zz [K^T | y] = [P_xz^T | res] rather than forming inv(P_zz);
         // the last column gives the NIS res^T y.
-        let stack = |p_zz: &[[f64; MAX_BATCH_MEAS]],
-                     p_xz: &[[f64; MAX_BATCH_MEAS]; 6],
-                     res_all: &[f64; MAX_BATCH_MEAS],
-                     m_total: usize| {
-            let mut a_zz = vec![0.0; m_total * m_total];
-            let mut rhs = vec![0.0; m_total * 7];
-            for a in 0..m_total {
-                for b in 0..m_total {
-                    a_zz[a * m_total + b] = p_zz[a][b];
-                }
-                for b in 0..6 {
-                    rhs[a * 7 + b] = p_xz[b][a];
-                }
-                rhs[a * 7 + 6] = res_all[a];
+        let stack = |p_zx: &[[f64; 6]], residual: &[f64]| {
+            let mut rhs = vec![0.0; residual.len() * 7];
+            for (i, row) in rhs.chunks_exact_mut(7).enumerate() {
+                row[..6].copy_from_slice(&p_zx[i]);
+                row[6] = residual[i];
             }
-            (a_zz, rhs)
+            rhs
         };
-        let (a_zz, mut rhs) = stack(&p_zz, &p_xz, &res_all, m_total);
-        if innovation_solve(&a_zz, m_total, &mut rhs, 7).is_none() {
+        let mut rhs = stack(&p_zx, &res_all[..m_total]);
+        if innovation_solve(&p_zz, m_total, &mut rhs, 7).is_none() {
             // Drop only the offending sensors: keep each block, in sensor order, while the
             // kept rows still pass the shared singular test.
             let mut rows: Vec<usize> = Vec::new();
-            for &(sensor, start, width) in &blocks {
+            for &(sensor, start, width, _) in &blocks {
                 let mut trial = rows.clone();
                 trial.extend(start..start + width);
                 let n = trial.len();
-                let sub: Vec<f64> = (0..n * n).map(|k| p_zz[trial[k / n]][trial[k % n]]).collect();
+                let sub: Vec<f64> = (0..n * n)
+                    .map(|k| p_zz[trial[k / n] * m_total + trial[k % n]])
+                    .collect();
                 let mut zero = vec![0.0; n];
                 if innovation_solve(&sub, n, &mut zero, 1).is_some() {
                     rows = trial;
@@ -301,39 +302,29 @@ fn predict_and_stack(
             if rows.is_empty() {
                 return Ok((q, w, p));
             }
-            let kept_zz: Vec<[f64; MAX_BATCH_MEAS]> = rows
-                .iter()
-                .map(|&a| std::array::from_fn(|b| if b < rows.len() { p_zz[a][rows[b]] } else { 0.0 }))
-                .collect();
-            for (a, row) in kept_zz.into_iter().enumerate() {
-                p_zz[a] = row;
+            // The kept indices increase, so every source is at or after
+            // its destination. Compact in place in row-major order.
+            for (a, &i) in rows.iter().enumerate() {
+                res_all[a] = res_all[i];
+                p_zx[a] = p_zx[i];
+                for (b, &j) in rows.iter().enumerate() {
+                    p_zz[a * rows.len() + b] = p_zz[i * m_total + j];
+                }
             }
-            let kept_xz: [[f64; MAX_BATCH_MEAS]; 6] = std::array::from_fn(|a| {
-                std::array::from_fn(|b| if b < rows.len() { p_xz[a][rows[b]] } else { 0.0 })
-            });
-            p_xz = kept_xz;
-            let kept_res: [f64; MAX_BATCH_MEAS] =
-                std::array::from_fn(|b| if b < rows.len() { res_all[rows[b]] } else { 0.0 });
-            res_all = kept_res;
             m_total = rows.len();
-            let (a_zz, kept_rhs) = stack(&p_zz, &p_xz, &res_all, m_total);
-            rhs = kept_rhs;
-            if innovation_solve(&a_zz, m_total, &mut rhs, 7).is_none() {
+            p_zz.truncate(m_total * m_total);
+            rhs = stack(&p_zx, &res_all[..m_total]);
+            if innovation_solve(&p_zz, m_total, &mut rhs, 7).is_none() {
                 return Ok((q, w, p));
             }
         }
-        let mut gain = [[0.0; MAX_BATCH_MEAS]; 6];
-        for a in 0..6 {
-            for b in 0..m_total {
-                gain[a][b] = rhs[b * 7 + a];
-            }
-        }
 
+        let gain = |a: usize, b: usize| rhs[b * 7 + a];
         let mut delta = [0.0; 6];
         for a in 0..6 {
             let mut sum = 0.0;
             for b in 0..m_total {
-                sum += gain[a][b] * res_all[b];
+                sum += gain(a, b) * res_all[b];
             }
             delta[a] = sum;
         }
@@ -342,22 +333,20 @@ fn predict_and_stack(
         q = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
         w = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
 
-        let mut gp = [[0.0; MAX_BATCH_MEAS]; 6];
+        let mut gp = vec![0.0; m_total];
+        let mut p_raw = [[0.0; 6]; 6];
         for a in 0..6 {
             for b in 0..m_total {
                 let mut sum = 0.0;
                 for k in 0..m_total {
-                    sum += gain[a][k] * p_zz[k][b];
+                    sum += gain(a, k) * p_zz[k * m_total + b];
                 }
-                gp[a][b] = sum;
+                gp[b] = sum;
             }
-        }
-        let mut p_raw = [[0.0; 6]; 6];
-        for a in 0..6 {
             for b in 0..6 {
                 let mut sum = 0.0;
                 for k in 0..m_total {
-                    sum += gp[a][k] * gain[b][k];
+                    sum += gp[k] * gain(b, k);
                 }
                 p_raw[a][b] = p[a][b] - sum;
             }
@@ -378,7 +367,7 @@ fn predict_and_stack(
                 out[43 + a] = if a < diag_w { res_all[a] } else { f64::NAN };
                 for b in 0..3 {
                     out[46 + a * 3 + b] = if a < diag_w && b < diag_w {
-                        p_zz[a][b]
+                        p_zz[a * m_total + b]
                     } else {
                         f64::NAN
                     };
@@ -394,7 +383,7 @@ fn predict_and_stack(
                     if a < diag_w {
                         let mut h_delta = 0.0;
                         for k in 0..6 {
-                            h_delta += p_xz[k][a] * p_inv_delta[k];
+                            h_delta += p_zx[a][k] * p_inv_delta[k];
                         }
                         out[57 + a] = res_all[a] - h_delta;
                     } else {
@@ -410,7 +399,7 @@ fn predict_and_stack(
 
             for a in 0..6 {
                 for b in 0..3 {
-                    out[60 + a * 3 + b] = if b < diag_w { gain[a][b] } else { f64::NAN };
+                    out[60 + a * 3 + b] = if b < diag_w { gain(a, b) } else { f64::NAN };
                 }
             }
         }
