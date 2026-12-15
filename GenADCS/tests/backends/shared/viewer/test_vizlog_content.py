@@ -210,6 +210,39 @@ def test_actuator_torque_matches_the_simulation_torque_sum(log):
         np.testing.assert_allclose(torque[row], expected, rtol=1e-12, atol=1e-18)
 
 
+def test_export_prefers_delivered_torque_over_commands(tmp_path):
+    config = from_satellite(_satellite(), "Python")
+    sat = SatelliteResult(TIMES, _fields(), config)
+    delivered = np.array([(12e-6, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, -1e-5), (0.0, 5e-6, 0.0)])
+    sat.fields["AOCS_torque"] = delivered
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
+    log = VizLog.open(results_to_vizlog(sim, tmp_path / "log"), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_000", "tau_act_body"), delivered)
+    assert "AOCS_torque" in log.channels["tau_act_body"].provenance
+
+    path = results_to_vizlog(sim, tmp_path / "omit", include_actuator_torque=False)
+    omitted = VizLog.open(path, mmap=False)
+    assert "tau_act_body" not in omitted
+    assert "tau_act_body" not in {overlay.get("source") for overlay in omitted.scene["overlays"]}
+    assert "h_rw_body" in omitted
+
+
+def test_export_tracks_torque_source_per_satellite(tmp_path):
+    thruster = hardware.Thruster((0.1, 0.0, 0.0), (0.0, 0.0, 1.0), 0.5, 220.0)
+    config = from_satellite(_satellite(thrusters=[thruster]), "Python")
+    sat = SatelliteResult(TIMES, _fields(commanded_wheel_torque=None, commanded_magnetic_dipole=None), config)
+    delivered = np.tile((0.0, -0.05, 0.0), (len(TIMES), 1))
+    sat.fields["AOCS_torque"] = delivered
+    other = SatelliteResult(TIMES, _fields(), from_satellite(_satellite(), "Python"))
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": other, "sat_001": sat})
+    log = VizLog.open(results_to_vizlog(sim, tmp_path / "log"), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_001", "tau_act_body"), delivered)
+    np.testing.assert_allclose(log.read("sat_000", "tau_act_body")[0], (1e-3, 1e-3 - 3e-6, 0.0))
+    assert "actuator_torque_by_run" in log.channels["tau_act_body"].provenance
+    assert "AOCS_torque" in log.manifest["actuator_torque_by_run"]["sat_001"]
+    assert "recorded commands" in log.manifest["actuator_torque_by_run"]["sat_000"]
+
+
 def test_boresight_follows_the_active_goal(log):
     # adcs_goal is 1 (nadir with +X), 2 (Sun with +Y), 3 (quaternion goal), 0 (no goal).
     expected = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.0)]

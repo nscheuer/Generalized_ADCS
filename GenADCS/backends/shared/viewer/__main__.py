@@ -122,7 +122,7 @@ def main(argv=None) -> int:
     p.add_argument("--ephem", default="de421", choices=["de421"],
                    help="ephemeris for recomputed quantities (default: de421, as the simulation)")
     p.add_argument("--torques", default="nominal", choices=["nominal", "none"],
-                   help="include recomputed actuator torque (nominal, default) or omit it (none)")
+                   help="use recorded actuator torque with a command fallback (nominal, default) or omit it (none)")
     p.add_argument("--model", type=Path, help="spacecraft model sidecar (.viz.json) from GenADCS.backends.shared.viewer.mesh_import")
     p.add_argument("--overwrite", action="store_true")
     p.set_defaults(func=_convert)
