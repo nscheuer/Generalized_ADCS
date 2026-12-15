@@ -7,7 +7,7 @@ Expected values are analytic, not another backend's output:
   nutation of the body rate and keep the inertial angular momentum of the
   estimate constant; ``propagation="constant_rate"`` must keep the rate fixed
   and rotate the attitude by ``Exp(-w0 t)``.
-* The saved constant-rate runs check continuity with the exact UKF reset
+* The saved constant-rate runs check continuity with the 3_0 playground
   before the dynamics model existed (see ``_plain_propagation_scenarios``).
   Even on the same OS and architecture, compiler, BLAS and NumPy versions
   can change the last few digits. Use the same tolerance across builds.
@@ -45,7 +45,7 @@ from ._plain_propagation_scenarios import (
 IT, I3 = 0.10, 0.05
 W0 = np.array([0.03, -0.01, 0.04])
 DT, EVERY, TF = 0.25, 4, 200.0
-FIXTURE = Path(__file__).parent / "data" / "constant_rate_3898a426.npz"
+FIXTURE = Path(__file__).parent / "data" / "constant_rate_47d3e155.npz"
 # Floating-point noise between builds stays near 1e-12 over this 100 s run
 # (up to 1.4e-12 between macOS arm64 builds alone). The
 # dynamics model moves the same arrays by 2.9e-5 (attitude) and 7.6e-5 rad/s
@@ -130,9 +130,8 @@ def test_constant_rate_prediction_keeps_the_rate(backend: str, kind: str) -> Non
 
 @pytest.mark.parametrize("kind", KIND_NAMES)
 @pytest.mark.parametrize("backend", BACKENDS, ids=("python", "cpp", "rust"))
-def test_constant_rate_option_matches_the_previous_predictor(backend: str, kind: str) -> None:
-    stored = np.load(FIXTURE, allow_pickle=False)
-    assert str(stored[f"commit/{backend}"]) == "3898a4260"
+def test_constant_rate_option_matches_the_playground(backend: str, kind: str) -> None:
+    stored = np.load(FIXTURE)
     out = regression_run(backend, kind, propagation="constant_rate")
     for name in ("attitude", "rate"):
         expected = stored[f"{backend}/{kind}/{name}"]

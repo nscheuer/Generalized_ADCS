@@ -1,11 +1,14 @@
 """Shared simulate() scenarios for the plain-filter propagation tests.
 
-The archive ``data/constant_rate_3898a426.npz`` contains a separate run of
-``regression_run(backend, kind)`` for each filter on Python, C++ and Rust at
-3898a4260. That revision includes the exact UKF reset and predates the
-optional process model, so it uses constant rate without a propagation
-keyword. Record all backends at the same revision in clean builds. Each
-backend is compared with its own saved output.
+``regression_run`` is also how ``data/constant_rate_47d3e155.npz`` was
+recorded: this module run on a playground checkout, without the
+``propagation`` keyword (constant rate was the playground's only model
+before the dynamics model existed), on Linux x86_64 (the file's
+``recorded_on`` entry). The ``commit/<backend>`` entries all point to
+playground 47d3e155, which re-records the earlier 11f37d8dd arrays after
+the exact SO(3) reset moved the filter outputs by up to 3.6e-9.
+Keep the three backends on the same revision when updating these arrays.
+The fixture is a cross-build regression check.
 """
 
 from typing import Any

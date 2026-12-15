@@ -655,6 +655,9 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
+    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+      continue;
+    }
     if (!observed_seg.allFinite()) {
       if (no_reading_update && observed_seg.array().isNaN().all() &&
           non_detection_valid(sensor, sun_lit)) {
