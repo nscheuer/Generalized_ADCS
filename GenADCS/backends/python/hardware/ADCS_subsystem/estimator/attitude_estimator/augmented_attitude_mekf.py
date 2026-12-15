@@ -27,8 +27,9 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     vector_measurement,
 )
+from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .base import AttitudeFilter
-from .innovation import innovation_solve, magnetic_projection
+from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -499,6 +500,11 @@ def correct_augmented(
     r_cov: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Joseph-form Kalman correction and multiplicative attitude covariance reset."""
+    return _correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov)[:4]
+
+
+@njit(cache=True, nogil=True)
+def _correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov):
     n_total = p.shape[0]
     innovation = h @ p @ h.T + r_cov
     solved, ok = innovation_solve(innovation, h @ p)
@@ -515,7 +521,7 @@ def correct_augmented(
     reset = np.eye(n_total)
     reset[:3, :3] += 0.5 * skew(delta[:3])
     updated = reset @ updated @ reset.T
-    return q_next, w_next, aug_next, 0.5 * (updated + updated.T)
+    return q_next, w_next, aug_next, 0.5 * (updated + updated.T), innovation, gain, delta
 
 
 @njit(cache=True, nogil=True)
@@ -595,6 +601,19 @@ def step_augmented(
     references=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF."""
+    return _step_augmented(
+        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+        references, 0, None,
+    )
+
+
+@njit(cache=True, nogil=True)
+def _step_augmented(
+    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+    references, flags, diagnostics,
+):
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     q, w, aug_state, p = predict_augmented(
         q,
@@ -673,18 +692,44 @@ def step_augmented(
         if kind == 4 or kind == 5:
             residual = (residual + np.pi) % (2.0 * np.pi) - np.pi
         # A fitted bias makes the radial observation informative about the state.
+        projection = None
         if kind == 1 and not use_override:
             projection = magnetic_projection(
                 expected, observed, bias[i, :3], scalars[i, 0], chol[i, :3, :3]
             )
-            if projection is not None:
-                basis, transform, r_cov, _, _ = projection
-                residual = transform @ residual
-                h = basis @ h
+        prior = p
+        r_update, h_update, noise = residual, h, r_cov
+        if projection is not None:
+            basis, transform, noise, _, _ = projection
+            r_update = transform @ residual
+            h_update = basis @ h
         try:
-            q, w, aug_state, p = correct_augmented(q, w, aug_state, p, residual, h, r_cov)
+            q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
+                q, w, aug_state, p, r_update, h_update, noise
+            )
         except Exception:
             print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            continue
+
+        if diagnostics is not None and flags & 0x370:
+            record_flags = flags
+            if projection is not None:
+                # Return to sensor coordinates. The radial noise contributes
+                # to the three-axis NIS even though it carries no state signal.
+                _, transform, _, u, variance = projection
+                if flags & 64:
+                    diagnostics[12] = np.nan
+                    if variance > 0.0:
+                        diagnostics[12] = innovation_nis(s, r_update) + np.dot(u, residual) ** 2 / variance
+                    record_flags &= ~64
+                if flags & 32:
+                    s = h @ prior @ h.T + r_cov
+                if flags & 512:
+                    gain = gain @ transform
+            post = residual - h @ delta if flags & 256 else residual
+            _record_measurement_diagnostics(
+                diagnostics, record_flags, width, residual, s, post, gain[:6]
+            )
 
     # 2. Gyroscope and AutonomousStarTracker
     for i in range(code.size):
@@ -718,7 +763,9 @@ def step_augmented(
             residual = quaternion_to_rotation_vector(multiply(value, conjugate(predicted)))
 
         try:
-            q, w, aug_state, p = correct_augmented(q, w, aug_state, p, residual, h, noise)
+            q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
+                q, w, aug_state, p, residual, h, noise
+            )
             if aug_meta[1] == 1:
                 idx_j = aug_meta[2]
                 for k in range(3):
@@ -726,5 +773,10 @@ def step_augmented(
                         aug_state[idx_j + k] = 1e-5
         except Exception:
             print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            continue
+
+        if diagnostics is not None and flags & 0x370:
+            post = residual - h @ delta if flags & 256 else residual
+            _record_measurement_diagnostics(diagnostics, flags, 3, residual, s, post, gain[:6])
 
     return q, w, aug_state, p

@@ -1,7 +1,7 @@
 #include "augmented_attitude_srukf.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
-#include "augmented_ukf_detail.hpp"
+#include "augmented_diagnostics.hpp"
 #include <Eigen/QR>
 #include <cmath>
 #include <limits>
@@ -130,7 +130,8 @@ void correct_srukf_augmented(
     Eigen::MatrixXd &s_mat, const Eigen::MatrixXd &dx_pts,
     const Eigen::MatrixXd &dz_pts, const Eigen::VectorXd &w_c,
     const Eigen::MatrixXd &s_r, const Eigen::VectorXd &residual,
-    const std::array<Eigen::Index, 8> &aug_meta) {
+    const std::array<Eigen::Index, 8> &aug_meta,
+    detail::UnscentedMeasurement *measurement) {
   const Eigen::Index count = dz_pts.rows();
   const Eigen::Index m = dz_pts.cols();
   const Eigen::Index n_total = s_mat.rows();
@@ -155,7 +156,7 @@ void correct_srukf_augmented(
   const Eigen::MatrixXd p_xz = dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
   const Eigen::MatrixXd y_solve =
       s_z.triangularView<Eigen::Lower>().solve(p_xz.transpose());
-  const Eigen::MatrixXd gain =
+  Eigen::MatrixXd gain =
       s_z.transpose().triangularView<Eigen::Upper>().solve(y_solve).transpose();
   if (!gain.allFinite()) {
     throw std::invalid_argument("non-finite Kalman gain");
@@ -184,6 +185,10 @@ void correct_srukf_augmented(
   w = w_next;
   aug_state = std::move(aug_next);
   s_mat = s_next;
+  if (measurement) {
+    measurement->gain = std::move(gain);
+    measurement->innovation = std::move(s_z);
+  }
 }
 
 } // namespace
@@ -352,7 +357,8 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
           0.5 * (p_pred + p_pred.transpose())};
 }
 
-AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
+namespace {
+AugmentedState step_impl(
     const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
     const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
     const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
@@ -363,7 +369,7 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::Vector3d &wheel_momentum, double dt,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
-    std::optional<double> kappa_in) {
+    std::optional<double> kappa_in, const detail::AugmentedDiagnostics *log) {
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
@@ -532,18 +538,46 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
       }
     }
 
+    detail::UnscentedMeasurement measurement;
     try {
       correct_srukf_augmented(q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r,
-                              residual, aug_meta);
+                              residual, aug_meta, log ? &measurement : nullptr);
     } catch (const std::exception &e) {
       std::cerr << "WARNING: augmented SRUKF measurement update skipped (" << e.what()
                 << ")\n";
+      continue;
+    }
+    if (log) {
+      const Eigen::Index b_off =
+          i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
+      measurement.record(*log, local_sensor, observed, residual,
+                         detail::vec(q), w, aug_state, b_off, true);
     }
   }
 
   const Eigen::MatrixXd p_out = s_mat * s_mat.transpose();
   return {detail::vec(q), w, std::move(aug_state),
           0.5 * (p_out + p_out.transpose())};
+}
+
+} // namespace
+
+AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
+    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
+    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
+    const Eigen::Matrix3d &nominal_inertia,
+    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, double dt,
+    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+    const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
+    std::optional<double> kappa) {
+  return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd,
+                   aug_meta, sensor_bias_map, nominal_inertia, applied_torque,
+                   wheel_momentum, dt, readings, sensors, mag_field_i_override,
+                   alpha, beta, kappa, nullptr);
 }
 
 std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeSRUKF::allocate_samples(
@@ -560,11 +594,13 @@ void AugmentedAttitudeSRUKF::update_sample(
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
     double alpha, double beta, std::optional<double> kappa) {
-  current = step_augmented_srukf(
+  const detail::AugmentedDiagnostics log(output, row);
+  current = step_impl(
       current.quaternion, current.rate, current.aug_state, current.covariance,
       acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
       config.nominal_inertia, applied_torque, wheel_momentum, dt, readings,
-      sensors, &mag_field_i, alpha, beta, kappa);
+      sensors, &mag_field_i, alpha, beta, kappa,
+      log.requested() ? &log : nullptr);
   detail::store_augmented_sample_diagnostics(current, config, truth, output,
                                              row, "AugmentedSRUKF");
 }

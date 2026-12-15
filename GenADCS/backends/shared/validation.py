@@ -400,3 +400,130 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
                 stacklevel=3,
             )
             return
+
+
+_MODEL_DEVICE_GROUPS = ("sensors", "reaction_wheels", "magnetorquers", "thrusters")
+
+
+def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python") -> None:
+    """Check that ``model`` describes the same devices as ``satellite``.
+
+    A model satellite is the hardware the controller and estimator assume.
+    Its geometry and every device parameter may differ from the truth
+    ``satellite``, but it must list the same sensors, reaction wheels,
+    magnetorquers and thrusters, in the same order, with the same classes
+    and names: readings, commands and state-machine hardware masks address
+    devices by position and name. ``None`` (no model) always passes.
+
+    :raises TypeError: if ``model`` has no ``geometry`` or ``adcs``.
+    :raises ValueError: naming the first device that does not match.
+    """
+    if model is None or model is satellite:
+        return
+    model_adcs = getattr(model, "adcs", None)
+    if model_adcs is None or getattr(model, "geometry", None) is None:
+        raise TypeError("model_satellite must be a Satellite with geometry and adcs")
+    truth_adcs = getattr(satellite, "adcs", None)
+    for group in _MODEL_DEVICE_GROUPS:
+        truth = tuple(getattr(truth_adcs, group, ()) or ())
+        modeled = tuple(getattr(model_adcs, group, ()) or ())
+        if len(modeled) != len(truth):
+            raise ValueError(
+                f"model_satellite has {len(modeled)} {group}; the satellite has {len(truth)}"
+            )
+        for index, (device, model_device) in enumerate(zip(truth, modeled)):
+            if _type_name(model_device) != _type_name(device):
+                raise ValueError(
+                    f"model_satellite {group}[{index}] is a {_type_name(model_device)}; "
+                    f"the satellite's is a {_type_name(device)}"
+                )
+            name = getattr(device, "name", None)
+            model_name = getattr(model_device, "name", None)
+            if model_name != name:
+                raise ValueError(
+                    f"model_satellite {group}[{index}] is named {model_name!r}; "
+                    f"the satellite's is named {name!r}"
+                )
+    _validate_magnetorquers(model_adcs, backend)
+
+
+def normalize_model_satellites(model_satellites: Any, satellites: list[Any]) -> list[Any]:
+    """Broadcast ``model_satellites`` to one entry (or ``None``) per satellite."""
+    count = len(satellites)
+    if model_satellites is None:
+        return [None] * count
+    if hasattr(model_satellites, "adcs"):
+        return [model_satellites] * count
+    models = list(model_satellites)
+    if len(models) != count:
+        raise ValueError(
+            f"expected {count} model satellites to match states, got {len(models)}"
+        )
+    return models
+
+
+def run_estimators(adcs: Any) -> list[Any]:
+    """The attitude estimator objects of a run, in estimator-table order.
+
+    The subsystem estimator first, then each ADCS mode's estimator, an object
+    once (by identity). A mode without its own estimator adds none.
+    """
+    found: list[Any] = []
+
+    def add(estimator: Any) -> None:
+        if estimator is None or not hasattr(estimator, "prepare"):
+            return
+        if not any(known is estimator for known in found):
+            found.append(estimator)
+
+    add(getattr(adcs, "estimator", None))
+    machine = getattr(adcs, "state_machine", None)
+    for mode in getattr(machine, "modes", ()) or ():
+        add(getattr(mode, "estimator", None))
+    return found
+
+
+def resolve_estimator_models(
+    satellite: Any,
+    model_satellite: Any = None,
+    estimator_models: Any = None,
+    backend: str = "Python",
+) -> list[tuple[Any, Any]]:
+    """One ``(estimator, model satellite or None)`` pair per estimator of the run.
+
+    Every estimator owns its model. ``model_satellite`` is the model of each
+    estimator that ``estimator_models`` does not name. ``estimator_models``
+    is a mapping or an iterable of ``(estimator, model)`` pairs; an estimator
+    is named by the object itself (``adcs.estimator`` or a mode's
+    ``estimator``), and a ``None`` model means the truth satellite. Each
+    model is checked with :func:`validate_model_satellite`.
+
+    :raises ValueError: if a pair names an object that is not an estimator of
+        the run, or names one twice.
+    """
+    validate_model_satellite(satellite, model_satellite, backend)
+    estimators = run_estimators(getattr(satellite, "adcs", None))
+    models = [None if model_satellite is satellite else model_satellite] * len(estimators)
+    if estimator_models is None:
+        return list(zip(estimators, models))
+    pairs = estimator_models.items() if hasattr(estimator_models, "items") else estimator_models
+    named: list[Any] = []
+    for pair in pairs:
+        try:
+            estimator, model = pair
+        except (TypeError, ValueError) as exc:
+            raise TypeError(
+                "estimator_models must be a mapping or (estimator, model satellite) pairs"
+            ) from exc
+        index = next((i for i, known in enumerate(estimators) if known is estimator), None)
+        if index is None:
+            raise ValueError(
+                "estimator_models names an object that is not adcs.estimator "
+                "or the estimator of an ADCS mode"
+            )
+        if any(known is estimator for known in named):
+            raise ValueError("estimator_models names the same estimator twice")
+        named.append(estimator)
+        validate_model_satellite(satellite, model, backend)
+        models[index] = None if model is satellite else model
+    return list(zip(estimators, models))

@@ -8,7 +8,7 @@ Attitude estimators fuse gyroscope, magnetometer, Sun sensor, star tracker, and 
 
 $$\dot{\mathbf{q}} = -\frac{1}{2} \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix} \otimes \mathbf{q}.$$
 
-The rate is a filter state and the gyroscope is a measurement of it, like any other sensor; there is no gyro-driven propagation. The filters record `normalized_estimation_error_squared` from the attitude and rate block of the covariance; the innovation, gain and residual diagnostics stay NaN.
+The rate is a filter state and the gyroscope is a measurement of it, like any other sensor; there is no gyro-driven propagation.
 
 Between sensor samples the plain filters (`AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF`) propagate with one of two models, chosen by the `propagation` argument:
 
@@ -25,9 +25,11 @@ The `"drag"` predictor uses the projected area of the satellite panels and the c
 
 The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
 
-For wheel axis $\mathbf{a}_i$ and signed wheel momentum $h_i$, the augmented filters use the average reaction torque
+For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$ relative to the body, the augmented filters use the full inertia with average reaction torque
 $-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
-The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
+This torque includes the effect of body acceleration on relative wheel speed. The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
+
+The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual describe the last accepted measurement at that update. Without an accepted measurement these fields remain NaN.
 
 The process model belongs to the estimator, not to the run: every estimator, including each ADCS mode's, carries its own propagation mode, inertia, disturbance torques and control noise, and its covariance prediction uses that model. When the state machine switches to another estimator, the new estimator's model takes over and starts without remembered inputs, so its first prediction uses the current inputs at both ends of the step.
 
@@ -141,6 +143,8 @@ original weights would shrink the prior before any observation.
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one measurement vector and one update, which does not depend on their order, at the cost of a larger innovation covariance. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
 - The **square-root** UKF is sequential, but propagates and updates the Cholesky factor directly (QR decompositions and rank-1 updates), which keeps the covariance positive definite in poorly conditioned cases.
+
+The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator is given each sensor's true mounting and its true bias at the start of the run as a known calibration.
 
 All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
 

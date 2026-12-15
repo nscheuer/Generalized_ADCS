@@ -87,7 +87,8 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0,model_runtime=None,model_adcs=None,estimator_models=None))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -112,6 +113,9 @@ pub(super) fn simulate_uncoupled(
     ignore_thruster_force: bool,
     sgp4_tle: Option<(String, String)>,
     sgp4_residual_s: f64,
+    model_runtime: Option<&PyAny>,
+    model_adcs: Option<&PyAny>,
+    estimator_models: Option<&PyAny>,
 ) -> PyResult<PyObject> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
@@ -142,6 +146,9 @@ pub(super) fn simulate_uncoupled(
         nees,
         reference_mode == 2,
         adcs,
+        model_runtime,
+        model_adcs,
+        estimator_models,
         &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
@@ -163,6 +170,7 @@ pub(super) fn simulate_uncoupled(
         ctrl_log_flags,
         mu,
         runtime_py,
+        estimator_models,
         &mut ephemerides,
     )?;
     let (result, signal_error) = py.allow_threads(move || {
@@ -185,7 +193,8 @@ pub(super) fn simulate_uncoupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
-                    sampler.sample(state, t, tick, rt)?;
+                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
                     }

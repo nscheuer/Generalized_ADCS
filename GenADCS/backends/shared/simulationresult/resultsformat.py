@@ -68,14 +68,6 @@ class ResultsFormat:
     disturbance_torque: bool = False
     body_fixed_force: bool = False
     body_fixed_torque: bool = False
-    thruster_force: bool = False
-    thruster_torque: bool = False
-    magnetorquer_torque: bool = False
-    reaction_wheel_torque: bool = False
-    environmental_force: bool = False
-    environmental_torque: bool = False
-    AOCS_force: bool = False
-    AOCS_torque: bool = False
     total_force: bool = False
     total_torque: bool = False
     gyroscope_clean: bool = False
@@ -126,6 +118,16 @@ class ResultsFormat:
     commanded_wheel_torque: bool = False
     commanded_magnetic_dipole: bool = False
     thruster_enabled: bool = False
+    # Fields added in 3.0 after the 0.2 order are appended here, so that
+    # positional ResultsFormat(...) calls keep their meaning.
+    thruster_force: bool = False
+    thruster_torque: bool = False
+    magnetorquer_torque: bool = False
+    reaction_wheel_torque: bool = False
+    environmental_force: bool = False
+    environmental_torque: bool = False
+    AOCS_force: bool = False
+    AOCS_torque: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:

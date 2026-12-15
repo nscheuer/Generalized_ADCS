@@ -1,5 +1,4 @@
 #include "uncoupled.hpp"
-#include <optional>
 #include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
@@ -44,6 +43,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 
 namespace py = pybind11;
@@ -456,10 +456,74 @@ hardware::obc::Mode extract_obc_mode(const py::handle &obj,
                              duration, auto_target, std::move(bindings));
 }
 
+/// Hardware a model satellite describes, read from its prepared runtime and
+/// its ADCS; empty when no model satellite is given.
+std::optional<omni::propagation::ModelSatellite>
+model_from_python(const py::object &model_runtime, const py::object &model_adcs) {
+  if (model_runtime.is_none() != model_adcs.is_none())
+    throw py::value_error("model_runtime and model_adcs must be given together");
+  if (model_runtime.is_none())
+    return std::nullopt;
+  omni::propagation::ModelSatellite model;
+  for (py::handle sensor : model_adcs.attr("sensors"))
+    model.sensors.push_back(as_sensor(sensor));
+  model.inertia = model_runtime.attr("inertia").cast<Eigen::Matrix3d>();
+  model.wheel_axes = model_runtime.attr("wheel_axes").cast<Eigen::MatrixXd>();
+  model.wheel_inertias =
+      model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
+  std::vector<double> max_torque;
+  for (py::handle rw : model_adcs.attr("reaction_wheels"))
+    max_torque.push_back(rw.attr("max_torque").cast<double>());
+  model.wheel_max_torque = Eigen::Map<const Eigen::VectorXd>(
+      max_torque.data(), static_cast<Eigen::Index>(max_torque.size()));
+  model.mtq_axes = model_runtime.attr("mtq_axes").cast<Eigen::MatrixXd>();
+  model.mtq_max_dipole =
+      model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
+  return model;
+}
+
+/// The model satellite of each estimator, from ``(estimator, model runtime,
+/// model ADCS)`` triples; an estimator that is not listed assumes the plant.
+omni::propagation::EstimatorModels
+estimator_models_from_python(const py::object &entries) {
+  omni::propagation::EstimatorModels models;
+  if (entries.is_none())
+    return models;
+  for (py::handle item : entries) {
+    const py::tuple entry(py::reinterpret_borrow<py::object>(item));
+    if (entry.size() != 3)
+      throw py::value_error(
+          "estimator_models entries are (estimator, model runtime, model adcs)");
+    const auto *estimator =
+        entry[0].cast<const hardware::estimator::AttitudeEstimator *>();
+    auto model = model_from_python(
+        py::reinterpret_borrow<py::object>(entry[1]),
+        py::reinterpret_borrow<py::object>(entry[2]));
+    if (model)
+      models[estimator] = std::move(*model);
+  }
+  return models;
+}
+
 omni::propagation::ControlLoopContext build_control_context(
     const py::object &adcs, const py::object &obc_obj, double mu,
     omni::propagation::Runtime &runtime,
-    const std::vector<hardware::Sensor> &sensors) {
+    const std::vector<hardware::Sensor> &sensors,
+    const omni::propagation::ModelSatellite *model = nullptr) {
+  if (model && !std::equal(
+                   model->sensors.begin(), model->sensors.end(), sensors.begin(),
+                   sensors.end(), [](const auto &a, const auto &b) {
+                     return a.index() == b.index();
+                   }))
+    throw py::value_error(
+        "model satellite must list the same sensors as the satellite");
+  if (model && (model->wheel_axes.rows() != runtime.wheel_axes.rows() ||
+                model->wheel_inertias.size() != runtime.wheel_axes.rows() ||
+                model->wheel_max_torque.size() != runtime.wheel_axes.rows() ||
+                model->mtq_axes.rows() != runtime.mtq_axes.rows() ||
+                model->mtq_max_dipole.size() != runtime.mtq_axes.rows()))
+    throw py::value_error(
+        "model satellite must list the same actuators as the satellite");
   omni::propagation::ControlLoopContext ctx;
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
@@ -516,8 +580,12 @@ omni::propagation::ControlLoopContext build_control_context(
   }
 
   // Build ctrl_sensor_config matching SimulationSampler reading_layout_ offsets.
+  // Masks index the whole plant sensor list. Keep a default (code -1)
+  // entry for sensors the controller does not read.
+  ctx.ctrl_sensor_config.resize(sensors.size());
   int total_off = 0;
-  for (const auto &s : sensors) {
+  std::size_t sensor_i = 0;
+  for (const auto &s : model ? model->sensors : sensors) {
     std::visit(
         [&](const auto &dev) {
           using T = std::decay_t<decltype(dev)>;
@@ -540,21 +608,21 @@ omni::propagation::ControlLoopContext build_control_context(
           }
           if (width > 0) {
             if (code == 0 || code == 1) {
-              hardware::controllers::SensorEntry entry;
+              auto &entry = ctx.ctrl_sensor_config[sensor_i];
               entry.code = code;
-              entry.enabled = dev.enabled;
+              entry.enabled = ctx.sensor_enabled[sensor_i];
               entry.offset = total_off;
               if constexpr (!std::is_same_v<T, hardware::sensors::GNSS> &&
                             !std::is_same_v<T, hardware::sensors::Accelerometer>) {
                 for (int k = 0; k < 4; ++k)
                   entry.orientation[k] = dev.orientation[k];
               }
-              ctx.ctrl_sensor_config.push_back(entry);
             }
             total_off += width;
           }
         },
         s);
+    ++sensor_i;
   }
 
   std::vector<double> rw_max_momentum;
@@ -574,7 +642,14 @@ omni::propagation::ControlLoopContext build_control_context(
     ctx.mtq_enabled.push_back(
         py::hasattr(mtq, "enabled") ? mtq.attr("enabled").cast<bool>() : true);
   }
-  ctx.base_mtq_max = runtime.mtq_max_dipole;
+  if (model) {
+    if ((model->wheel_max_torque.array() > ctx.base_wheel_max.array()).any())
+      ctx.plant_wheel_max = ctx.base_wheel_max;
+    if ((model->mtq_max_dipole.array() > runtime.mtq_max_dipole.array()).any())
+      ctx.plant_mtq_max = runtime.mtq_max_dipole;
+    ctx.base_wheel_max = model->wheel_max_torque;
+  }
+  ctx.base_mtq_max = model ? model->mtq_max_dipole : runtime.mtq_max_dipole;
 
   if (py::hasattr(adcs, "thrusters")) {
     for (py::handle thr : adcs.attr("thrusters")) {
@@ -902,19 +977,25 @@ omni::propagation::ControlLoopContext build_control_context(
 
   auto default_ctrl = extract_controller(adcs_ctrl_obj);
   ctx.default_ctrl_idx = ctrl_table.register_controller(default_ctrl);
+  // The controllers assume the model satellite's inertia and actuators.
+  omni::propagation::ModelSatellite assumed;
+  if (model) {
+    assumed = *model;
+  } else {
+    assumed.inertia = runtime.inertia;
+    assumed.wheel_axes = runtime.wheel_axes;
+    assumed.wheel_inertias = runtime.wheel_inertias;
+    assumed.mtq_axes = runtime.mtq_axes;
+    assumed.mtq_max_dipole = runtime.mtq_max_dipole;
+  }
   ctx.ctrl_rt = hardware::controllers::prepare_controllers(
-      {}, sensor_names, runtime.mtq_axes, runtime.mtq_max_dipole, &ctrl_table,
-      &runtime.wheel_axes, &ctx.base_wheel_max, &runtime.inertia,
-      &runtime.inertia);
+      {}, sensor_names, assumed.mtq_axes, assumed.mtq_max_dipole, &ctrl_table,
+      &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
+      &assumed.inertia);
   hardware::controllers::validate_desaturation_targets(
       ctx.ctrl_rt, runtime.wheel_max_momentum);
-  // Compute bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController:
-  Eigen::Matrix3d bus_inertia = runtime.inertia;
-  for (Eigen::Index i = 0; i < runtime.wheel_inertias.size(); ++i) {
-    const Eigen::Vector3d ax = runtime.wheel_axes.row(i).transpose();
-    bus_inertia -= runtime.wheel_inertias[i] * (ax * ax.transpose());
-  }
-  ctx.ctrl_rt.bus_inertia = bus_inertia;
+  // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
+  ctx.ctrl_rt.bus_inertia = assumed.bus_inertia();
   ctx.ctrl_work = hardware::controllers::init_controller_work();
 
   ctx.goal_runtime.mu = mu;
@@ -964,7 +1045,9 @@ void bind_uncoupled(py::module_ &module) {
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
          bool progress, std::size_t chunk_steps, py::object obc,
-         bool ignore_thruster_force, py::object sgp4_tle, double sgp4_residual_s) {
+         bool ignore_thruster_force, py::object sgp4_tle, double sgp4_residual_s,
+         py::object model_runtime, py::object model_adcs,
+         py::object estimator_models) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         std::optional<omni::propagation::Sgp4Record> sgp4;
@@ -983,8 +1066,11 @@ void bind_uncoupled(py::module_ &module) {
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
+        const auto model = model_from_python(model_runtime, model_adcs);
         auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
-                                              sensors);
+                                              sensors,
+                                              model ? &*model : nullptr);
+        ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
         py::gil_scoped_release release;
         return omni::propagation::simulate_uncoupled(initial, mu, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
@@ -998,13 +1084,17 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("attitude_mode"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
-      py::arg("sgp4_tle") = py::none(), py::arg("sgp4_residual_s") = 0.0);
+      py::arg("sgp4_tle") = py::none(), py::arg("sgp4_residual_s") = 0.0,
+      py::arg("model_runtime") = py::none(), py::arg("model_adcs") = py::none(),
+      py::arg("estimator_models") = py::none());
   module.def("simulate_coupled",
       [check_interrupted](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          bool adaptive, double rtol, Eigen::VectorXd atol, double max_step, double min_step,
-         bool progress, std::size_t chunk_steps, py::object obc) {
+         bool progress, std::size_t chunk_steps, py::object obc,
+         py::object model_runtime, py::object model_adcs,
+         py::object estimator_models) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
@@ -1015,8 +1105,11 @@ void bind_uncoupled(py::module_ &module) {
         const py::object estimator_object = adcs.attr("estimator");
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
+        const auto model = model_from_python(model_runtime, model_adcs);
         auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
-                                              native_runtime, sensors);
+                                              native_runtime, sensors,
+                                              model ? &*model : nullptr);
+        ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
         const int sensor_every =
             (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
                 ? 0
@@ -1033,15 +1126,21 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("adaptive"), py::arg("rtol"), py::arg("atol"),
       py::arg("max_step"), py::arg("min_step"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obc") = py::none());
+      py::arg("obc") = py::none(), py::arg("model_runtime") = py::none(),
+      py::arg("model_adcs") = py::none(),
+      py::arg("estimator_models") = py::none());
   module.def("simulate_constellation_coupled",
       [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch,
          double dt, double tf, int record_every, py::list runtimes,
          py::list adcss, std::vector<std::uint64_t> seeds, std::set<std::string> fields,
-         bool progress, std::size_t chunk_steps, py::list obcs) {
+         bool progress, std::size_t chunk_steps, py::list obcs,
+         py::list model_runtimes, py::list model_adcss) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         const std::size_t n_sats = initials.size();
+        if ((model_runtimes.size() != 0 && model_runtimes.size() != n_sats) ||
+            model_adcss.size() != model_runtimes.size())
+          throw py::value_error("constellation argument lengths must match");
         if (runtimes.size() != n_sats || adcss.size() != n_sats ||
             seeds.size() != n_sats || obcs.size() != n_sats)
           throw py::value_error("constellation argument lengths must match");
@@ -1061,8 +1160,24 @@ void bind_uncoupled(py::module_ &module) {
           const py::object estimator_object = adcs.attr("estimator");
           m.estimator = estimator_object.is_none() ? nullptr :
               estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
+          // One model per member: its controller and its estimator assume it.
+          const auto model =
+              model_runtimes.size() == 0
+                  ? std::nullopt
+                  : model_from_python(
+                        py::reinterpret_borrow<py::object>(model_runtimes[i]),
+                        py::reinterpret_borrow<py::object>(model_adcss[i]));
           ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
-              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors));
+              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors,
+                                    model ? &*model : nullptr));
+          if (model) {
+            auto &models = ctrl_ctxs[i]->estimator_models;
+            if (m.estimator)
+              models.emplace(m.estimator, *model);
+            for (const auto *est : ctrl_ctxs[i]->mode_estimators())
+              if (est)
+                models.emplace(est, *model);
+          }
           m.ctrl_ctx = ctrl_ctxs[i].get();
           m.sensor_every =
               (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)
@@ -1079,7 +1194,8 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtimes"),
       py::arg("adcss"), py::arg("seeds"), py::arg("fields"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obcs") = py::list());
+      py::arg("obcs") = py::list(), py::arg("model_runtimes") = py::list(),
+      py::arg("model_adcss") = py::list());
   module.def("integrate_separate_reference",
              [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
                 double dt, double tf, int record_every,

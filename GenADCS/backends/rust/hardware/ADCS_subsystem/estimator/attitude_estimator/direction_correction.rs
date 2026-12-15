@@ -31,6 +31,16 @@ pub(crate) struct MagneticProjection {
     variance: f64,
 }
 
+impl MagneticProjection {
+    pub(crate) fn radial_nis(&self, residual: [f64; 3]) -> f64 {
+        if self.variance > 0.0 {
+            dot3(self.u, residual).powi(2) / self.variance
+        } else {
+            f64::NAN
+        }
+    }
+}
+
 /// For a fixed-bias magnetometer u^T H = 0. Condition transverse noise on
 /// the measured radial noise before discarding that row (see innovation.py).
 pub(crate) fn magnetic_projection(
@@ -432,12 +442,9 @@ pub fn correct_direction<const N: usize>(
             }
         }
         let [a, b] = proj.transform.map(|row| dot3(row, residual));
-        magnetic_nis = Some(if proj.variance > 0.0 {
-            innovation_nis(s2, 2, [a, b, 0.0]).unwrap_or(f64::NAN)
-                + dot3(proj.u, residual).powi(2) / proj.variance
-        } else {
-            f64::NAN
-        });
+        magnetic_nis = Some(
+            innovation_nis(s2, 2, [a, b, 0.0]).unwrap_or(f64::NAN) + proj.radial_nis(residual),
+        );
     } else {
         let s_flat: Vec<f64> = (0..width * width).map(|k| s[k / width][k % width]).collect();
         let mut hp: Vec<f64> = (0..width * N).map(|k| pht[k % N][k / N]).collect();

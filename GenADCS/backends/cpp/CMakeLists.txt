@@ -1034,6 +1034,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_expected_reading_missing.cpp")
     target_link_libraries(cpp_test_expected_reading_missing PRIVATE separate_propagation_native)
     add_test(NAME cpp_expected_reading_missing COMMAND cpp_test_expected_reading_missing)
+    add_executable(cpp_test_simulation_sampling_model
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/attitude_propagators/test_simulation_sampling_model.cpp")
+    target_link_libraries(cpp_test_simulation_sampling_model PRIVATE separate_propagation_native)
+    add_test(NAME cpp_simulation_sampling_model COMMAND cpp_test_simulation_sampling_model)
     add_executable(cpp_test_orbit_sampling
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/attitude_propagators/test_orbit_sampling.cpp")
     target_link_libraries(cpp_test_orbit_sampling PRIVATE separate_propagation_native)
