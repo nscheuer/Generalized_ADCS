@@ -1,13 +1,20 @@
 #pragma once
 #include "_coupled_dynamics.hpp"
+#include <cstddef>
 #include <functional>
 #include <vector>
-#include <functional>
 namespace omni::propagation {
 /// Cooperative Ctrl-C flag checked by native integration loops.
 void set_interrupted(bool value);
 /// Whether the cooperative Ctrl-C flag is set.
 bool interrupted();
+/// Most DOP853 trial steps (accepted and rejected) one run may take. It matches
+/// the Python and Rust backends.
+inline constexpr std::size_t kMaxDop853Trials = 2147483647;
+/// Throw std::invalid_argument unless every state component is finite and the
+/// position (components 7..9) is at least `radius` from the body centre.
+/// `elapsed_s` is only reported in the message.
+void check_integration_state(const Vector &y, double radius, double elapsed_s);
 /// Coupled integration output containing elapsed times (s) and state vectors.
 struct Trajectory {
   std::vector<double> times;
@@ -25,8 +32,10 @@ Trajectory integrate_rk4(Vector, double, double, double, const Runtime &,
                          const Progress &, std::size_t, const Observer & = {},
                          const SignalCheck & = {});
 /// Integrate coupled 6-DOF dynamics with adaptive DOP853.
+/// An optional stop_every lets the observer update the plant between
+/// recorded rows. It must divide record_every. Zero uses the recording grid.
 Trajectory integrate_dop853(Vector, double, double, double, const Runtime &,
                             double, Vector, double, double, const Progress &,
                             std::size_t, const Observer & = {},
-                            const SignalCheck & = {});
+                            const SignalCheck & = {}, std::size_t stop_every = 0);
 } // namespace omni::propagation

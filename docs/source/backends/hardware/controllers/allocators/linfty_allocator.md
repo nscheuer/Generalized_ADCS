@@ -14,11 +14,9 @@ $$
 - For $r = 1$ ($V = [\mathbf{v}]$), the exact 1D minimum is found by evaluating all pairwise equality points $z = -(u_{\text{base}, i} \mp u_{\text{base}, j}) / (v_i \mp v_j)$ with $|v_i \mp v_j| > 10^{-12}$.
 - For $r \ge 2$, a 40-iteration subgradient descent on $\|\mathbf{u}_{\text{base}} + V \mathbf{z}\|_\infty$ is run, tracking the lowest-norm iterate $\mathbf{u}^*$.
 
-Nullspace desaturation and per-wheel torque saturation are then applied:
+If the candidate exceeds a wheel limit, the allocator tries a bounded allocation that minimizes the peak fraction of available wheel torque. This can recover a feasible request when wheels have unequal limits. For two parallel wheels with limits of 0.2 and 1.0 mN m, a request of 0.8 mN m uses two thirds of each limit.
 
-$$
-\mathbf{u}_{\text{rw}} = \operatorname{clip}\!\left(\mathbf{u}^* + N \mathbf{u}_0,\, -\mathbf{u}_{\max},\, \mathbf{u}_{\max}\right)
-$$
+The allocator then uses the [same nullspace scaling as L2](l2_allocator.md). If the base command still exceeds a limit, it drops the desaturation bias and clips the base command.
 
 ## API Reference
 

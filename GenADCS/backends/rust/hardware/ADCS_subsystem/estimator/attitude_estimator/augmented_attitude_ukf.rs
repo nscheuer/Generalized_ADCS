@@ -4,9 +4,9 @@ use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{sensor_noise_matrix, wrap_angle};
+use super::attitude_sequential_ukf::{circular_mean, sensor_noise_matrix, wrap_angle};
 use super::augmented_attitude_mekf::{
-    conjugate, dcm, direction_measurement_with_bias, dot3, identity_dyn, matmul_dyn,
+    conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
     rotation_to_q, skew, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
     AugmentedRuntimeState, PsdSpec,
@@ -407,10 +407,16 @@ pub(crate) fn sigma_points_from_factor_augmented(
             d_theta[1] *= scale;
             d_theta[2] *= scale;
         }
-        let dq = rotation_to_q(d_theta);
-        q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+        // Normalizing the center again can create a false measurement spread.
+        if d_theta == [0.0; 3] {
+            q_pts[1 + i] = q_pts[0];
+            q_pts[1 + n_total + i] = q_pts[0];
+        } else {
+            let dq = rotation_to_q(d_theta);
+            q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+            q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
+        }
         w_pts[1 + i] = [w[0] + offset[3], w[1] + offset[4], w[2] + offset[5]];
-        q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
         w_pts[1 + n_total + i] = [w[0] - offset[3], w[1] - offset[4], w[2] - offset[5]];
         if n_aug > 0 {
             for j in 0..n_aug {
@@ -440,9 +446,15 @@ pub(crate) fn state_deviations_augmented(
     let n_aug = aug_ref.len();
     let n_total = 6 + n_aug;
     let mut deviations = vec![0.0; count * n_total];
+    // For identical attitudes, q * conjugate(q) can invent a small rotation.
+    let fixed_attitude = q_pts.iter().all(|q| *q == q_pts[0]);
     let q_ref_conj = conjugate(q_ref);
     for k in 0..count {
-        let d_theta = quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj));
+        let d_theta = if fixed_attitude {
+            [0.0; 3]
+        } else {
+            quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj))
+        };
         deviations[k * n_total] = d_theta[0];
         deviations[k * n_total + 1] = d_theta[1];
         deviations[k * n_total + 2] = d_theta[2];
@@ -789,9 +801,14 @@ pub(crate) fn compute_measurement_sigma_points(
             } else {
                 vec![0.0; meas_width]
             };
-            let Ok((_, z_k)) =
-                direction_measurement_with_bias(pts.q_pts[k], i, sensor_config, &b_k, use_override)
-            else {
+            // No field-of-view test on sigma points: the finite reading is the gate.
+            let Ok((_, z_k)) = direction_measurement_with_bias_ungated(
+                pts.q_pts[k],
+                i,
+                sensor_config,
+                &b_k,
+                use_override,
+            ) else {
                 return None;
             };
             if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
@@ -804,11 +821,8 @@ pub(crate) fn compute_measurement_sigma_points(
         if kind == 4 || kind == 5 {
             let mut z_mean = vec![0.0; meas_width];
             for a in 0..meas_width {
-                let mut delta_avg = 0.0;
-                for k in 0..count {
-                    delta_avg += pts.w_m[k] * wrap_angle(z_pts[k * meas_width + a] - z_pts[a]);
-                }
-                z_mean[a] = wrap_angle(z_pts[a] + delta_avg);
+                let angles: Vec<f64> = (0..count).map(|k| z_pts[k * meas_width + a]).collect();
+                z_mean[a] = circular_mean(&angles, &pts.w_m);
             }
             let mut dz = vec![0.0; count * meas_width];
             for k in 0..count {
@@ -941,6 +955,9 @@ pub fn step_augmented_ukf(
             sensor_config,
             sensor_bias_map,
         ) else {
+            eprintln!(
+                "WARNING: augmented UKF sensor {i} update skipped (predicted measurement is not finite)"
+            );
             continue;
         };
 

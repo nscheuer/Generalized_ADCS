@@ -6,6 +6,30 @@ Nothing in it is pickled.
 """
 
 
+def _estimator_snapshot(estimator, backend):
+    if estimator is None:
+        return None
+    if backend == "Rust":
+        return {"type": type(estimator).__name__, "args": [_values(getattr(estimator, name))
+                for name in ("quaternion", "rate", "covariance", "acceleration_psd")],
+                "record": list(estimator.record)}
+    from GenADCS.backends.python.hardware import CustomEstimator
+
+    if isinstance(estimator, CustomEstimator):
+        # Do not pickle the user's function, its closures or external resources.
+        return {
+            "type": "CustomEstimator",
+            "quaternion": _values(estimator.quaternion),
+            "rate": _values(estimator.rate),
+            "covariance": _values(estimator.covariance),
+            "params": _values(estimator.params),
+            "state_size": estimator.state_size,
+            "validate_covariance": estimator.validate_covariance,
+            "record": sorted(estimator.record),
+        }
+    return _packed(estimator)
+
+
 def from_satellite(satellite, backend=None, environment=None):
     """Return the satellite block of ``satellite``.
 

@@ -18,11 +18,21 @@ $$
 \boldsymbol{\tau}_c = \operatorname{Feedback}(\mathbf{q}, \boldsymbol{\omega}, \mathbf{q}_d, \boldsymbol{\omega}_d, \dot{\boldsymbol{\omega}}_d, \boldsymbol{\tau}_{\text{ff}}, \mathbf{h}_w)
 $$
 
-3. **Desaturation**: computes a nullspace momentum-management vector $\mathbf{u}_0 \in \mathbb{R}^{n_{\text{rw}}}$ and, when magnetorquer dumping is active, magnetorquer dipole commands $\mathbf{m}_{\text{cmd}} \in \mathbb{R}^{n_{\text{mtq}}}$.
+3. **Desaturation.** [Hogan–Schaub management](desaturation/hogan_schaub_desaturation.md) computes a wheel bias $\mathbf u_0$. With positive `mtq_gain` and magnetorquers installed, it also commands the magnetorquers to unload wheel momentum.
 
-4. **Allocation**:
-   - For wheel-only allocators (`L2Allocator`, `LInfinityAllocator`), maps $(\boldsymbol{\tau}_c, \mathbf{u}_0)$ to reaction-wheel torque commands $\mathbf{u}_{\text{rw}}$ subject to $|\mathbf{u}_{\text{rw}}| \le \mathbf{u}_{\text{rw},\max}$.
-   - For combined RW + MTQ allocators (`LPAllocator`, `QPAllocator`), reads the body magnetic field $\mathbf{B}_b$ from the first enabled magnetometer and jointly allocates $(\mathbf{u}_{\text{rw}}, \mathbf{u}_{\text{mtq}})$ subject to $|\mathbf{u}_{\text{rw}}| \le \mathbf{u}_{\text{rw},\max}$ and $|\mathbf{u}_{\text{mtq}}| \le \mathbf{m}_{\max}$.
+4. **Allocation.** When dumping is active, all four allocators request the remaining body torque from the wheels. The controller uses the measured body field $\mathbf B_b$ and the dipole **after** applying the actuator limits.
+
+$$
+\boldsymbol{\tau}_{\rm req} = \boldsymbol{\tau}_c -
+(A_{\rm mtq}\mathbf m_{\rm cmd})\times\mathbf B_b .
+$$
+
+Without a usable field reading, the dump command is zero. With no magnetic dumping, the request is $\boldsymbol{\tau}_c$.
+
+- `L2Allocator` and `LInfinityAllocator` allocate the request to the wheels and scale the projected bias to fit the wheel limits.
+- `LPAllocator` and `QPAllocator` normally allocate jointly to the wheels and magnetorquers. During magnetic dumping they leave the dipole commands intact and solve for the wheels alone. In either case, Hogan–Schaub management applies its bounded wheel nullspace correction after allocation.
+
+`reference_torque` records $\boldsymbol{\tau}_c$. To compare it with the commands during dumping, add the predicted magnetic torque to the body torque from the wheels. Agreement requires enough wheel authority to supply the remaining torque.
 
 ## API Reference
 

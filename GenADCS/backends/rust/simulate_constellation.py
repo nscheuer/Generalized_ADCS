@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-import math
 
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .simulate import simulate as _rust_simulate
 
@@ -70,9 +69,10 @@ def simulate_constellation(
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat in sat_list:
-        validate_simulation_config(sat, "Rust")
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        validate_simulation_config(sat, "Rust", solver, dyn)
 
     if resultsformat is None:
         resultsformat = ResultsFormat()
@@ -83,6 +83,10 @@ def simulate_constellation(
 
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    # The format is shared, so only the environment and model checks apply.
+    for sat, dyn in zip(sat_list, dyn_list):
+        check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(seed)
     is_solver = type(solver).__name__ == "Solver"
     coupled_solver = solver.coupled if is_solver else solver
@@ -117,7 +121,6 @@ def simulate_constellation(
         ys, sensor_everys, runtimes, sensorss, seeds, estimators, adcss, obcs = (
             [], [], [], [], [], [], [], []
         )
-        stride = resultsformat.N
         for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
             rust_st = st if isinstance(st, RustState) else RustState.from_python(st)
             rt = _prepare(sat, environment, dyn)
@@ -132,10 +135,6 @@ def simulate_constellation(
             # An OBC without a state machine has no modes and takes no part in the loop.
             has_obc = obc is not None and getattr(obc, "state_machine", None) is not None
             eff_sensor_every = sensor_n if (has_sensor or est is not None or has_ctrl or has_adcs_sm or has_obc) else 0
-            if has_sensor or est is not None or has_ctrl or has_adcs_sm:
-                stride = math.gcd(stride, sensor_n)
-            if has_obc and getattr(obc, "N", 0) > 0:
-                stride = math.gcd(stride, int(obc.N))
             sensor_everys.append(eff_sensor_every)
             runtimes.append(rt)
             sensorss.append(adcs.sensors)
@@ -149,7 +148,7 @@ def simulate_constellation(
             epoch_jd,
             dt,
             tf,
-            stride,
+            resultsformat.N,
             sensor_everys,
             runtimes,
             sensorss,

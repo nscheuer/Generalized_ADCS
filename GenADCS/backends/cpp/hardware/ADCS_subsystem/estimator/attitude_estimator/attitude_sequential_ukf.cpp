@@ -227,10 +227,15 @@ void sigma_points(const Q &q, const Eigen::Vector3d &w, const Matrix6 &p,
   w_pts.row(0) = w.transpose();
   for (int i = 0; i < kDim; ++i) {
     const Vector6 offset = gamma * chol.col(i);
-    const Q dq = expmap(offset.head<3>());
-    q_pts[1 + i] = (dq * q_pts[0]).normalized();
+    // Re-normalizing a zero rotation can create spurious measurement spread.
+    if (offset.head<3>() == Eigen::Vector3d::Zero()) {
+      q_pts[1 + i] = q_pts[1 + kDim + i] = q_pts[0];
+    } else {
+      const Q dq = expmap(offset.head<3>());
+      q_pts[1 + i] = (dq * q_pts[0]).normalized();
+      q_pts[1 + kDim + i] = (dq.conjugate() * q_pts[0]).normalized();
+    }
     w_pts.row(1 + i) = (w + offset.tail<3>()).transpose();
-    q_pts[1 + kDim + i] = (dq.conjugate() * q_pts[0]).normalized();
     w_pts.row(1 + kDim + i) = (w - offset.tail<3>()).transpose();
   }
 }
@@ -238,9 +243,14 @@ void sigma_points(const Q &q, const Eigen::Vector3d &w, const Matrix6 &p,
 void state_deviations(const SigmaQuats &q_pts, const SigmaRates &w_pts,
                       const Q &q_ref, const Eigen::Vector3d &w_ref,
                       SigmaDeviations &deviations) {
+  const bool fixed_attitude = identical_attitudes(q_pts);
   const Q q_ref_conj = q_ref.conjugate();
   for (int k = 0; k < kSigmaCount; ++k) {
-    deviations.row(k).head<3>() = logmap(q_pts[k] * q_ref_conj).transpose();
+    if (fixed_attitude) {
+      deviations.row(k).head<3>().setZero();
+    } else {
+      deviations.row(k).head<3>() = logmap(q_pts[k] * q_ref_conj).transpose();
+    }
     deviations.row(k).tail<3>() = w_pts.row(k) - w_ref.transpose();
   }
 }
@@ -250,6 +260,16 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                    double alpha, double beta, double kappa) {
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  // No propagation at the initial measurement. Recombining an identical
+  // attitude cloud can manufacture spread in a known direction.
+  if (dt == 0.0) {
+    validate_ukf_params(alpha, beta, kappa);
+    if (!p.allFinite()) {
+      throw std::invalid_argument("UKF covariance must be finite");
+    }
+    q.normalize();
+    return;
   }
   SigmaQuats q_pts;
   SigmaRates w_pts;
@@ -503,16 +523,10 @@ void process_direction_sensor(
   Eigen::Matrix<double, kSigmaCount, M> dz_pts;
   Eigen::Matrix<double, M, 1> residual;
   if (sensor.code == 4 || sensor.code == 5) {
-    Eigen::Matrix<double, kSigmaCount, M> wrapped_deltas;
-    for (int k = 0; k < kSigmaCount; ++k) {
-      for (int j = 0; j < M; ++j) {
-        wrapped_deltas(k, j) = wrap_angle(z_pts(k, j) - z_pts(0, j));
-      }
-    }
-    const Eigen::Matrix<double, M, 1> delta_mean =
-        (w_m.transpose() * wrapped_deltas).transpose();
     for (int j = 0; j < M; ++j) {
-      z_mean[j] = wrap_angle(z_pts(0, j) + delta_mean[j]);
+      z_mean[j] = circular_mean(
+          kSigmaCount, [&](int k) { return z_pts(k, j); },
+          [&](int k) { return w_m[k]; }, z_pts(0, j));
       residual[j] = wrap_angle(observed[j] - z_mean[j]);
     }
     for (int k = 0; k < kSigmaCount; ++k) {
