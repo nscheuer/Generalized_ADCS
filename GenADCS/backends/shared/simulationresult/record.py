@@ -210,6 +210,27 @@ def _estimators_of(satellite: Any, attribute: str) -> list:
     return [e for e in found if e is not None]
 
 
+def _check_estimator_environment(estimators: list[Any], environment: Any) -> None:
+    """Predictors compile disturbance models even when the plant omits them."""
+    from GenADCS.backends.shared.validation import is_builtin_environment_model
+
+    for estimator in estimators:
+        if getattr(estimator, "propagation", None) != "dynamics":
+            continue
+        torques = getattr(estimator, "disturbance_torques", ())
+        if "drag" in torques:
+            # No atmosphere explicitly selects the predictor's quiet NRLMSISE-00 default.
+            atmosphere = environment.atmosphere
+            if atmosphere is not None and not is_builtin_environment_model(
+                atmosphere, ("NRLMSISE00", "SMADAtmosphere")
+            ):
+                raise ValueError(
+                    "estimator drag requires environment.atmosphere to be NRLMSISE00, SMADAtmosphere or None"
+                )
+        if "srp" in torques and not is_builtin_environment_model(environment.ephemeris, ("DE421",)):
+            raise ValueError("the srp disturbance torque requires environment.ephemeris=DE421()")
+
+
 def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
@@ -234,6 +255,7 @@ def check_requested_fields(
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
     adcs = getattr(satellite, "adcs", None)
     estimators = _estimators_of(satellite, "estimator")
+    _check_estimator_environment(estimators, environment)
     if getattr(environment, "magnetic_field", None) is None and any(
         getattr(estimator, "estimate_residual_dipole", False) for estimator in estimators
     ):

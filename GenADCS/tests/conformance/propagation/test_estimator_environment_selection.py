@@ -1,0 +1,138 @@
+"""Estimator-only torques must not silently substitute a built-in environment."""
+
+from __future__ import annotations
+
+import warnings
+
+import numpy as np
+import pytest
+
+import GenADCS as g
+from GenADCS.backends.python.dynamics import BodyFixedForceModel
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+
+BACKENDS = ("Python", "C", "Rust")
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+
+
+def _vacuum(*_args: object, **_kwargs: object) -> float:
+    return 0.0
+
+
+def _shifted_sun(*_args: object, **_kwargs: object) -> np.ndarray:
+    return np.array([0, 0, 1.5e11])
+
+
+def _state() -> g.State:
+    return g.State(
+        g.AttitudeState(IDENTITY, np.zeros(3)),
+        g.OrbitalState.from_cartesian((6_778_137, 0, 0), (0, 0, 7600), 2460442.75),
+    )
+
+
+def _satellite(torque: str, mode: bool = False) -> g.Satellite:
+    estimator = AttitudeMEKF(
+        IDENTITY, np.zeros(3), 1e-6 * np.eye(6), 0.0, disturbance_torques=(torque,)
+    )
+    if mode:
+        machine = ADCSStateMachine(
+            initial="coast",
+            modes=[ADCSMode("coast"), ADCSMode("predict", estimator=estimator)],
+            timeline=[(1.0, "predict")],
+        )
+        adcs = g.ADCSSubsystem(state_machine=machine, N=1)
+    else:
+        adcs = g.ADCSSubsystem(estimator=estimator, N=1)
+    panel = g.SatellitePanel((0.2, 0, 0), (0, 0, 0), (0.3, 0.6), cd=2.2)
+    return g.Satellite(
+        g.SatelliteGeometry(4.0, np.diag([0.08, 0.06, 0.05]), [panel]), adcs
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("where", ("subsystem", "mode", "fleet"))
+@pytest.mark.parametrize("torque", ("drag", "srp"))
+def test_estimator_cannot_ignore_a_custom_environment(
+    backend: str, where: str, torque: str
+) -> None:
+    """Only the estimator uses the supplied model. A later mode still needs validation."""
+    if torque == "drag":
+        vacuum = type("NRLMSISE00", (g.NRLMSISE00,), {"density": _vacuum})
+        environment = g.Environment(atmosphere=vacuum())
+        field = "atmosphere"
+    else:
+        shifted = type("DE421", (g.DE421,), {"sun_position_eci": _shifted_sun})
+        environment = g.Environment(ephemeris=shifted())
+        field = "ephemeris"
+    satellite = _satellite(torque, where == "mode")
+    solver = g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=0.5, progress=False)
+    dynamics = g.DynamicsConfig()
+    with pytest.raises(ValueError, match=rf"environment\.{field}"):
+        if where == "fleet":
+            other = g.Satellite(satellite.geometry)
+            g.simulate_constellation(
+                [other, satellite],
+                environment,
+                dynamics,
+                [_state(), _state()],
+                solver,
+                backend=backend,
+            )
+        else:
+            g.simulate(
+                satellite, environment, dynamics, _state(), solver, backend=backend
+            )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_estimator_drag_keeps_the_default_density_when_atmosphere_is_absent(
+    backend: str,
+) -> None:
+    """Estimator-only drag defaults to NRLMSISE-00 at 150/150/4 when no atmosphere is supplied."""
+    solver = g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=0.5, progress=False)
+
+    def predict(environment: g.Environment) -> np.ndarray:
+        rate = (
+            g.simulate(
+                _satellite("drag"),
+                environment,
+                g.DynamicsConfig(),
+                _state(),
+                solver,
+                backend=backend,
+                resultsformat=g.ResultsFormat(estimated_rate=True),
+            )
+            .satellites["sat_000"]
+            .estimated_rate
+        )
+        assert rate is not None
+        return rate
+
+    implicit = predict(g.Environment())
+    explicit = predict(
+        g.Environment(atmosphere=g.NRLMSISE00(f107=150.0, f107a=150.0, ap=4.0))
+    )
+    assert implicit[-1, 1] > 0.0
+    np.testing.assert_array_equal(implicit, explicit)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unused_zonals_do_not_disable_other_forces(backend: str) -> None:
+    """Omitting the zonal model need not make an orbit two-body."""
+    force = np.array([1.0, 2.0, 0.0])
+    with warnings.catch_warnings(record=True) as messages:
+        warnings.simplefilter("always")
+        run = g.simulate(
+            g.Satellite(g.SatelliteGeometry(4.0, np.eye(3))),
+            g.Environment(j_gravity=g.J2()),
+            g.DynamicsConfig(forces=[BodyFixedForceModel(force)]),
+            _state(),
+            g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=0.5, progress=False),
+            backend=backend,
+            resultsformat=g.ResultsFormat(environmental_force=True),
+        ).satellites["sat_000"]
+    np.testing.assert_array_equal(run.fields["environmental_force"][0], force)
+    zonal = [str(m.message) for m in messages if "j_gravity" in str(m.message)]
+    assert len(zonal) == 1 and "ZonalForceModel" in zonal[0]
+    assert "two-body" not in zonal[0]
