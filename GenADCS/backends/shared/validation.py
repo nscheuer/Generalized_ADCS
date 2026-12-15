@@ -71,6 +71,52 @@ def _type_name(obj: Any) -> str:
     return type(obj).__name__
 
 
+def _obc_modes(mission: Any) -> list[Any]:
+    """Visit nested modes once, including parents with overridden bindings."""
+    modes: list[Any] = []
+    pending = list(getattr(mission, "modes", ()) or ())
+    seen: set[int] = set()
+    while pending:
+        mode = pending.pop()
+        if id(mode) in seen:
+            continue
+        seen.add(id(mode))
+        pending.extend(getattr(mode, "submodes", ()) or ())
+        modes.append(mode)
+    return modes
+
+
+def _warn_ignored_obc_bindings(obc: Any) -> None:
+    """Flag likely mistakes once per mission without rewriting application metadata."""
+    mission = getattr(obc, "state_machine", None)
+    if mission is None:
+        return
+
+    from .simulationresult.configuration.run import first_binding_check
+
+    if not first_binding_check(mission):
+        return
+    hints = {
+        "actuator": "actuators",
+        "sensor": "sensors",
+        "goal": "adcs",
+        "actuators": "actuators",
+        "sensors": "sensors",
+        "adcs": "adcs",
+    }
+    for mode in _obc_modes(mission):
+        bindings = getattr(mode, "bindings", None) or {}
+        for key in bindings:
+            suggestion = hints.get(key.lower()) if isinstance(key, str) else None
+            if suggestion and suggestion != key:
+                warnings.warn(
+                    f"OBC mode {mode.name!r} ignores binding {key!r} during simulation. "
+                    f"Use {suggestion!r} instead.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
+
 def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
     """Visit goals that the ADCS and OBC runtimes register before integration."""
     goals: list[Any] = []
@@ -91,14 +137,7 @@ def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
         return goals
     # Both native adapters convert parent bindings even when every child
     # supplies an override. A bare string selects a mode, never a goal.
-    pending = list(getattr(mission, "modes", ()) or ())
-    seen: set[int] = set()
-    while pending:
-        mode = pending.pop()
-        if id(mode) in seen:
-            continue
-        seen.add(id(mode))
-        pending.extend(getattr(mode, "submodes", ()) or ())
+    for mode in _obc_modes(mission):
         binding = (getattr(mode, "bindings", None) or {}).get("adcs")
         if isinstance(binding, tuple) and len(binding) == 2:
             add(binding[1])
@@ -322,6 +361,7 @@ def validate_simulation_config(
         return
 
     _validate_magnetorquers(adcs, backend)
+    _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
 
     if backend == "Python":
         for ctrl in _iter_controllers_from_adcs(adcs):
