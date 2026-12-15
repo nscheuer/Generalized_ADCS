@@ -7,6 +7,160 @@ from .satellite_configuration import from_satellite
 from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
 
 
+# Model types that take one instance per list. Constant torques and
+# body-fixed forces are summed instead, and drag is one model of either kind.
+_SINGLE_FORCE_MODELS = ("ZonalForceModel", "LunisolarForceModel", "ProjectedAreaSRPForceModel")
+_SINGLE_TORQUE_MODELS = ("StaticGravityGradientModel", "StaticResidualDipoleModel",
+                         "ProjectedAreaSRPTorqueModel")
+_DRAG_FORCE_MODELS = ("ProjectedAreaDragForceModel", "SentmanDragForceModel")
+_DRAG_TORQUE_MODELS = ("ProjectedAreaDragTorqueModel", "SentmanDragTorqueModel")
+
+
+_ORBIT_ESTIMATE_FIELDS = ("estimated_position", "estimated_velocity", "estimated_orbit_covariance")
+_ESTIMATE_FIELDS = frozenset({
+    "estimated_attitude", "estimated_rate", "estimated_covariance",
+    "estimated_attitude_covariance", "estimated_rate_covariance",
+    "estimated_sensor_biases", "estimated_inertia",
+    "estimated_residual_dipole", "estimated_external_torque",
+    "expected_reading_missing", *_ORBIT_ESTIMATE_FIELDS,
+    "measurement_innovation", "measurement_innovation_covariance",
+    "normalized_innovation_squared", "normalized_estimation_error_squared",
+    "measurement_residual", "kalman_gain",
+})
+_AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
+                     "estimated_inertia": "estimate_inertia=True",
+                     "estimated_residual_dipole": "estimate_residual_dipole=True",
+                     "estimated_external_torque": "estimate_external_torque=True"}
+_CORE_ESTIMATE_FIELDS = frozenset({
+    "estimated_attitude", "estimated_rate", "estimated_covariance",
+    "estimated_attitude_covariance", "estimated_rate_covariance",
+})
+_NAN_WITHOUT_ESTIMATOR = _CORE_ESTIMATE_FIELDS | frozenset({
+    "measurement_innovation", "measurement_innovation_covariance",
+    "normalized_innovation_squared", "normalized_estimation_error_squared",
+    "measurement_residual", "kalman_gain", "expected_reading_missing",
+})
+_SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
+_ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})
+
+
+_AUGMENTED_FLAGS = {"estimated_inertia": "estimate_inertia",
+                    "estimated_residual_dipole": "estimate_residual_dipole",
+                    "estimated_external_torque": "estimate_external_torque"}
+
+
+def _records_augmented_block(estimator: Any, name: str) -> bool:
+    """Whether ``estimator`` can record the augmented state block ``name``.
+
+    A filter without an augmented state (a plain MEKF or UKF) never can. An
+    augmented filter records the inertia, dipole and external-torque blocks
+    only when its ``estimate_*`` flag is set; the sensor-bias block depends on
+    the sensors, which the filter does not list.
+    """
+    augmented = hasattr(estimator, "estimate_inertia") or "Augmented" in type(estimator).__name__
+    if not augmented:
+        return False
+    flag = _AUGMENTED_FLAGS.get(name)
+    return flag is None or bool(getattr(estimator, flag, True))
+
+
+def _estimators_of(satellite: Any, attribute: str) -> list:
+    """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
+    ``"estimator"`` or ``"orbit_estimator"``."""
+    adcs = getattr(satellite, "adcs", None)
+    found = [getattr(adcs, attribute, None)]
+    machines = [getattr(adcs, "state_machine", None)]
+    machines.append(getattr(getattr(satellite, "obc", None), "state_machine", None))
+    for machine in machines:
+        for mode in getattr(machine, "modes", None) or ():
+            found.append(getattr(mode, attribute, None))
+    return [e for e in found if e is not None]
+
+
+def _estimator_error(name: str) -> ValueError:
+    if name in _AUGMENTED_BLOCKS:
+        return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
+    return ValueError(f"{name} requires an estimator")
+
+
+def check_requested_fields(
+    format: Any, satellite: Any, environment: Any, dynamics: Any, *, hardware: bool = True
+) -> None:
+    """Raise for a requested field that this configuration cannot record.
+
+    ``simulate`` calls this before integrating, so a missing model, estimator
+    or state machine is reported at once and not after the whole run. The
+    messages are those ``record_samples`` and ``simulate`` gave afterwards.
+    ``format`` may be ``None`` (the default fields). Fields listed in an
+    estimator's ``record`` count as requested.
+
+    ``hardware=False`` skips checks on which hardware can record each field.
+    Fleets share one format, but every member still needs the environment
+    models used by its estimators.
+    """
+    requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
+    adcs = getattr(satellite, "adcs", None)
+    estimators = _estimators_of(satellite, "estimator")
+    if getattr(environment, "magnetic_field", None) is None and any(
+        getattr(estimator, "estimate_residual_dipole", False) for estimator in estimators
+    ):
+        raise ValueError("estimate_residual_dipole=True requires environment.magnetic_field")
+    if hardware:
+        # Any mode of an ADCS or OBC state machine may bring an estimator, and
+        # until it does the estimate fields record NaN, so a field is only
+        # unsatisfiable when no estimator can ever be present.
+        orbit_estimators = _estimators_of(satellite, "orbit_estimator")
+        for source in (*estimators, *orbit_estimators):
+            requested |= set(getattr(source, "record", None) or ())
+        for name in RESULT_FIELDS:
+            if name not in requested or name not in _ESTIMATE_FIELDS:
+                continue
+            pool = orbit_estimators if name in _ORBIT_ESTIMATE_FIELDS else estimators
+            if not pool:
+                # With no estimator anywhere, a requested core estimate field
+                # records NaN at the standard widths on every backend, and so do
+                # the other attitude-filter diagnostics requested with it.
+                if (name in _NAN_WITHOUT_ESTIMATOR and not estimators and not orbit_estimators
+                        and requested & _CORE_ESTIMATE_FIELDS):
+                    continue
+                raise _estimator_error(name)
+            if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
+                raise _estimator_error(name)
+        obc = getattr(satellite, "obc", None)
+        obc_machine = getattr(obc, "state_machine", None)
+        if "obc_mode" in requested and obc_machine is None:
+            raise ValueError("obc_mode requires an OBCSubsystem with a state_machine")
+        for name in ("adcs_mode", "adcs_goal"):
+            if name in requested and obc_machine is None and getattr(adcs, "state_machine", None) is None:
+                raise ValueError(f"{name} requires an ADCS or OBC state_machine")
+    if requested & _SUN_FIELDS and getattr(environment, "ephemeris", None) is None:
+        raise ValueError("Sun diagnostics require an ephemeris")
+    if requested & _ATMOSPHERE_FIELDS and getattr(environment, "atmosphere", None) is None:
+        raise ValueError("atmospheric diagnostics require an atmosphere")
+    if "magnetic_field" in requested and getattr(environment, "magnetic_field", None) is None:
+        raise ValueError("magnetic_field requires an environment magnetic model")
+    check_single_models(dynamics)
+
+
+def check_single_models(dynamics: Any) -> None:
+    """Raise ``ValueError`` if a model type appears twice in ``dynamics``.
+
+    The propagators apply one instance of each type and the diagnostics
+    evaluate one, so a second instance would be dropped. The rule and the
+    messages are those of the backends' ``_prepare``.
+    """
+    for label, single, drag, kind in (
+        ("forces", _SINGLE_FORCE_MODELS, _DRAG_FORCE_MODELS, "force"),
+        ("torques", _SINGLE_TORQUE_MODELS, _DRAG_TORQUE_MODELS, "torque"),
+    ):
+        names = [type(model).__name__ for model in getattr(dynamics, label, ())]
+        if sum(name in drag for name in names) > 1:
+            raise ValueError(f"dynamics.{label} may contain at most one drag {kind} model")
+        for name in single:
+            if names.count(name) > 1:
+                raise ValueError(f"dynamics.{label} may contain at most one {name}")
+
+
 def record_samples(
     times: Any,
     vectors: Any,
@@ -38,26 +192,10 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-    estimate_fields = {"estimated_attitude", "estimated_rate", "estimated_covariance",
-                       "estimated_attitude_covariance", "estimated_rate_covariance",
-                       "estimated_sensor_biases", "estimated_inertia",
-                       "estimated_residual_dipole", "estimated_external_torque",
-                       "expected_reading_missing",
-                       "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-                       "measurement_innovation", "measurement_innovation_covariance",
-                       "normalized_innovation_squared", "normalized_estimation_error_squared",
-                       "measurement_residual", "kalman_gain"}
-    augmented_blocks = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
-                        "estimated_inertia": "estimate_inertia=True",
-                        "estimated_residual_dipole": "estimate_residual_dipole=True",
-                        "estimated_external_torque": "estimate_external_torque=True"}
+    estimate_fields = _ESTIMATE_FIELDS
     for name in requested & estimate_fields:
         if sensor_samples is None or name not in sensor_samples:
-            if name in augmented_blocks:
-                raise ValueError(
-                    f"{name} requires an augmented estimator with {augmented_blocks[name]}"
-                )
-            raise ValueError(f"{name} requires an estimator")
+            raise _estimator_error(name)
         fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
     requested -= estimate_fields
     for name in (
@@ -83,6 +221,7 @@ def record_samples(
         from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
+        check_single_models(dynamics)
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
         # Sentman drag fills the same aerodynamic fields as projected-area drag.
         for kind in ("Force", "Torque"):
@@ -94,8 +233,9 @@ def record_samples(
         mu = float(body.gravitational_parameter)
         radius = float(body.reference_radius)
         output = {name: [] for name in diagnostics}
-        sun_fields = {"relative_sun_vector", "eclipse_state"}
-        atmosphere_fields = {"atmospheric_density", "relative_atmospheric_velocity"}
+        sun_fields = _SUN_FIELDS
+        record_density = "atmospheric_density" in diagnostics
+        record_velocity = "relative_atmospheric_velocity" in diagnostics
         zonal_fields = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
         force_fields = {"gravity_force", *zonal_fields, "lunisolar_force", "aerodynamic_force", "solar_radiation_force", "body_fixed_force", "total_force"}
         torque_fields = {"gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
@@ -153,11 +293,13 @@ def record_samples(
                 values["relative_sun_vector"] = sun - pos
                 if "eclipse_state" in diagnostics:
                     values["eclipse_state"] = [eclipse_state(pos, sun, radius, SUN_RADIUS_M)[0]]
-            if diagnostics & atmosphere_fields:
+            if record_density or record_velocity:
                 if environment.atmosphere is None:
                     raise ValueError("atmospheric diagnostics require an atmosphere")
-                values["atmospheric_density"] = [environment.atmosphere.density(pos, jd)]
-                values["relative_atmospheric_velocity"] = vel - co_rotating_atmosphere_velocity(pos, jd)
+                if record_density:
+                    values["atmospheric_density"] = [environment.atmosphere.density(pos, jd)]
+                if record_velocity:
+                    values["relative_atmospheric_velocity"] = vel - co_rotating_atmosphere_velocity(pos, jd)
             if "magnetic_field" in diagnostics:
                 if environment.magnetic_field is None:
                     raise ValueError("magnetic_field requires an environment magnetic model")

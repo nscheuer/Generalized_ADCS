@@ -200,7 +200,9 @@ def main():
         "scenario": {
             "dt_s": S.DT, "orbit_period_s": S.ORBIT_PERIOD, "altitude_m": S.ALTITUDE,
             "inclination_deg": S.INCLINATION_DEG, "mass_kg": S.MASS, "inertia_kg_m2": S.INERTIA_DIAG,
-            "mu": S.MU, "r_earth": S.R_EARTH, "j2": S.J2, "fractions": list(fractions),
+            "mu": S.MU, "r_earth": S.R_EARTH, "j2": S.J2,
+            "r_geometry": S.R_GEOMETRY, "gravity_model": "EGM2008-TT-J2",
+            "fractions": list(fractions),
             "descriptions": S.SCENARIOS,
         },
         "reference": {

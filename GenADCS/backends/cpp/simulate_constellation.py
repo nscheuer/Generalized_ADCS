@@ -9,10 +9,10 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .simulate import _as_cpp_adcs, simulate as _cpp_simulate
 
@@ -82,6 +82,7 @@ def simulate_constellation(
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     for sat, dyn in zip(sat_list, dyn_list, strict=True):
         validate_simulation_config(sat, "C", solver, dyn)
@@ -95,6 +96,10 @@ def simulate_constellation(
 
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    # The format is shared, so only the environment and model checks apply.
+    for sat, dyn in zip(sat_list, dyn_list):
+        check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(seed)
     is_solver = type(solver).__name__ == "Solver"
     coupled_solver = solver.coupled if is_solver else solver

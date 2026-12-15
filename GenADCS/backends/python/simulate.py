@@ -6,18 +6,18 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .config import DynamicsConfig
 from .environment import Environment
-from .hardware import Satellite
+from .hardware import CustomEstimator, Satellite
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_RECORD_WIDTH
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
+    SensorConfig,
     expected_reading_width,
     prepare_sensors,
     sensor_ticks,
@@ -46,6 +46,36 @@ from .solver import CoupledSolver, Solver
 from .state import State
 
 __all__ = ["MonteCarloResult", "SimulationResult", "simulate"]
+
+
+def _record_sensors(
+    resultsformat: ResultsFormat,
+    config: SensorConfig,
+    ticks: np.ndarray,
+    clean: np.ndarray | None,
+    reading: np.ndarray | None,
+) -> dict[str, np.ndarray]:
+    """Gather only requested sensor fields, leaving rows between ticks as NaN."""
+    counts, starts = config[-2:]
+    sensor_rows: dict[str, np.ndarray] = {}
+    for kind, name in enumerate(SENSOR_NAMES):
+        start, width = starts[kind], counts[kind]
+        for suffix, source in (("_clean", clean), ("_reading", reading)):
+            field = name + suffix
+            if not getattr(resultsformat, field):
+                continue
+            values = np.full((len(ticks), width), np.nan)
+            sensor_rows[field] = values
+            if source is None or width == 0:
+                continue
+            # Bound the temporary float64 gather to 1 MiB (or one wide row).
+            block_size = max(1, (1 << 20) // (width * values.itemsize))
+            for first in range(0, len(ticks), block_size):
+                block = ticks[first : first + block_size]
+                valid = (block >= 0) & (block < source.shape[0])
+                target = values[first : first + block_size]
+                target[valid] = source[block[valid], start : start + width]
+    return sensor_rows
 
 
 def _record_orbit_estimates(
@@ -147,6 +177,7 @@ def simulate(
         dt = solver.propagator.dt
         tf = solver.tf
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
@@ -163,6 +194,8 @@ def simulate(
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
     # int64 specialization, while np.uint64 compiles a uint64 kernel.
     seed = validate_seed(seed)
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     sensor_every = (
         satellite.adcs.N
@@ -190,7 +223,7 @@ def simulate(
         and satellite.obc.state_machine is not None
     ):
         record_every = math.gcd(record_every, satellite.obc.N)
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, (satellite,))
     if separate:
         assert tf is not None
         sgp4_record = None
@@ -237,21 +270,14 @@ def simulate(
     state_vectors = state_vectors[on_grid]
 
     config = prepare_sensors(satellite.adcs.sensors, environment)
-    counts, starts = config[-2:]
-    sensor_rows: dict[str, np.ndarray] = {}
     ticks = sensor_ticks(times_s, dt, sensor_every)
-    for kind, name in enumerate(SENSOR_NAMES):
-        width = counts[kind]
-        for suffix, source in (
-            ("_clean", integration[2] if sensor_every else None),
-            ("_reading", integration[3] if sensor_every else None),
-        ):
-            values = np.full((len(times_s), width), np.nan)
-            if source is not None:
-                for row, tick in enumerate(ticks):
-                    if 0 <= tick < source.shape[0]:
-                        values[row] = source[tick, starts[kind] : starts[kind] + width]
-            sensor_rows[name + suffix] = values
+    sensor_rows = _record_sensors(
+        resultsformat,
+        config,
+        ticks,
+        integration[2] if sensor_every else None,
+        integration[3] if sensor_every else None,
+    )
     _adcs_sm = satellite.adcs.state_machine
     _mode_estimators = (
         [m.estimator for m in _adcs_sm.modes if m.estimator is not None]
@@ -379,7 +405,7 @@ def simulate(
     )
 
 
-def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
+def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     diagnostic_names = (
         "estimated_attitude",
@@ -400,6 +426,11 @@ def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
         for i, name in enumerate(diagnostic_names)
         if getattr(resultsformat, name)
     )
+    # Validate the full set before any member of a constellation gets its first tick.
+    if estimator_flags & 0x3F0 and any(
+        isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
+    ):
+        raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
     ctrl_log_flags = (
         (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
         | (2 if resultsformat.feedforward_torque else 0)

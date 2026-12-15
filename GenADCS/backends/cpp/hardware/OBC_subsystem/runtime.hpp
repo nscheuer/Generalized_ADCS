@@ -177,6 +177,18 @@ OBCRuntime prepare_obc(
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime);
 
+// Merge commands both within an OBC tick and between ADCS ticks.
+// A mode replaces the whole command. A goal alone keeps the queued mode.
+inline void merge_adcs_command(int &pending_mode, int &pending_goal, int mode,
+                               int goal) {
+  if (mode >= 0) {
+    pending_mode = mode;
+    pending_goal = goal;
+  } else if (goal >= 0) {
+    pending_goal = goal;
+  }
+}
+
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,

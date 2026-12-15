@@ -111,8 +111,23 @@ fn extract_constrain_roll(obj: &PyAny) -> PyResult<bool> {
     Ok(false)
 }
 
+// Goals and OBC conditions access the same file as dynamics and sensors.
+// Defer reading it until a Sun goal or a Sun-dependent trigger needs it.
+struct GoalEphemeris<'a> {
+    runtime: &'a PyAny,
+    cache: &'a mut ephemeris_native::EphemerisCache,
+}
+
+impl GoalEphemeris<'_> {
+    fn load(&mut self) -> PyResult<ephemeris_native::NativeEphemeris> {
+        let path: std::path::PathBuf = self.runtime.getattr("ephemeris_path")?.extract()?;
+        self.cache.load(&path).map_err(PyValueError::new_err)
+    }
+}
+
 fn extract_goal(
     obj: &PyAny,
+    eph: &mut GoalEphemeris<'_>,
 ) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
     if obj.is_none() {
         return Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string()));
@@ -170,8 +185,12 @@ fn extract_goal(
             ))
         }
         "SunGoal" => {
-            let g = SunGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
-                .map_err(PyValueError::new_err)?;
+            let g = SunGoal::from_ephemeris_with_options(
+                Arc::new(eph.load()?),
+                extract_boresight(obj)?,
+                extract_constrain_roll(obj)?,
+            )
+            .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
         }
         // Field goals are bound to the simulation's field model in
@@ -590,13 +609,13 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
     Ok(Some(est))
 }
 
-fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
+fn extract_adcs_sm(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<ADCSStateMachine> {
     let initial: String = obj.getattr("initial")?.extract()?;
     let mut modes = Vec::new();
     for item in obj.getattr("modes")?.iter()? {
         let m = item?;
         let name: String = m.getattr("name")?.extract()?;
-        let (goal_arc, goal_kind, goal_params, goal_label) = extract_goal(m.getattr("goal")?)?;
+        let (goal_arc, goal_kind, goal_params, goal_label) = extract_goal(m.getattr("goal")?, eph)?;
         let ctrl_arc = extract_controller(m.getattr("controller")?)?;
         let sensors = parse_device_mask(m.getattr("sensors")?)?;
         let actuators = parse_device_mask(m.getattr("actuators")?)?;
@@ -635,7 +654,7 @@ fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
             if let Ok(m_name) = target.extract::<String>() {
                 timeline.push((t, ADCSTimelineTarget::ModeName(m_name)));
             } else {
-                let (goal, kind, params, label) = extract_goal(target)?;
+                let (goal, kind, params, label) = extract_goal(target, eph)?;
                 timeline.push((
                     t,
                     ADCSTimelineTarget::GoalSpec {
@@ -651,14 +670,14 @@ fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
     ADCSStateMachine::new(initial, modes, timeline).map_err(PyValueError::new_err)
 }
 
-fn extract_obc_mode(obj: &PyAny) -> PyResult<Mode> {
+fn extract_obc_mode(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Mode> {
     let name: String = obj.getattr("name")?.extract()?;
     let initial_submode: Option<String> = obj.getattr("initial_submode")?.extract()?;
     let duration: Option<f64> = obj.getattr("duration")?.extract()?;
     let auto_target: Option<String> = obj.getattr("auto_target")?.extract()?;
     let mut submodes = Vec::new();
     for item in obj.getattr("submodes")?.iter()? {
-        submodes.push(extract_obc_mode(item?)?);
+        submodes.push(extract_obc_mode(item?, eph)?);
     }
     let mut bindings = ModeBindings::default();
     let b_obj = obj.getattr("bindings")?;
@@ -669,10 +688,10 @@ fn extract_obc_mode(obj: &PyAny) -> PyResult<Mode> {
                 bindings.adcs = Some(ADCSBinding::ModeName(s));
             } else if let Ok(tup) = adcs_val.downcast::<PyTuple>() {
                 let m_name: String = tup.get_item(0)?.extract()?;
-                let (g, _, _, _) = extract_goal(tup.get_item(1)?)?;
+                let (g, _, _, _) = extract_goal(tup.get_item(1)?, eph)?;
                 bindings.adcs = Some(ADCSBinding::ModeAndGoal(m_name, g));
             } else if !adcs_val.is_none() {
-                let (g, _, _, _) = extract_goal(adcs_val)?;
+                let (g, _, _, _) = extract_goal(adcs_val, eph)?;
                 bindings.adcs = Some(ADCSBinding::GoalOnly(g));
             }
         }
@@ -687,7 +706,7 @@ fn extract_obc_mode(obj: &PyAny) -> PyResult<Mode> {
         .map_err(PyValueError::new_err)
 }
 
-fn extract_obc_timeline(obj: &PyAny) -> PyResult<Vec<TimelineEntry>> {
+fn extract_obc_timeline(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Vec<TimelineEntry>> {
     let mut out = Vec::new();
     if obj.is_none() {
         return Ok(out);
@@ -697,7 +716,7 @@ fn extract_obc_timeline(obj: &PyAny) -> PyResult<Vec<TimelineEntry>> {
         let t: f64 = tup.get_item(0)?.extract()?;
         let cmd: String = tup.get_item(1)?.extract()?;
         let g = if tup.len() >= 3 && !tup.get_item(2)?.is_none() {
-            Some(extract_goal(tup.get_item(2)?)?.0)
+            Some(extract_goal(tup.get_item(2)?, eph)?.0)
         } else {
             None
         };
@@ -706,7 +725,7 @@ fn extract_obc_timeline(obj: &PyAny) -> PyResult<Vec<TimelineEntry>> {
     Ok(out)
 }
 
-fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
+fn extract_obc_trigger(trig_obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Trigger> {
     match trig_obj.get_type().name()? {
         "Telecommand" => {
             let command: String = trig_obj.getattr("command")?.extract()?;
@@ -714,7 +733,7 @@ fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
             let goal = if g_obj.is_none() {
                 None
             } else {
-                Some(extract_goal(g_obj)?.0)
+                Some(extract_goal(g_obj, eph)?.0)
             };
             let sensors = parse_opt_mask(trig_obj.getattr("sensors")?)?;
             let actuators = parse_opt_mask(trig_obj.getattr("actuators")?)?;
@@ -733,7 +752,7 @@ fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
             let goal = if g_obj.is_none() {
                 None
             } else {
-                Some(extract_goal(g_obj)?.0)
+                Some(extract_goal(g_obj, eph)?.0)
             };
             Ok(Trigger::InFOV(
                 InFOV::new(lat, lon, alt, max_off, negate, goal)
@@ -752,19 +771,19 @@ fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
         "And" => {
             let mut trigs = Vec::new();
             for sub in trig_obj.getattr("triggers")?.iter()? {
-                trigs.push(extract_obc_trigger(sub?)?);
+                trigs.push(extract_obc_trigger(sub?, eph)?);
             }
             Ok(Trigger::And(And::new(trigs).map_err(PyValueError::new_err)?))
         }
         "Or" => {
             let mut trigs = Vec::new();
             for sub in trig_obj.getattr("triggers")?.iter()? {
-                trigs.push(extract_obc_trigger(sub?)?);
+                trigs.push(extract_obc_trigger(sub?, eph)?);
             }
             Ok(Trigger::Or(Or::new(trigs).map_err(PyValueError::new_err)?))
         }
         "Not" => {
-            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?)?;
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, eph)?;
             Ok(Trigger::Not(Not::new(sub).map_err(PyValueError::new_err)?))
         }
         "RateBelow" => Ok(Trigger::RateBelow(
@@ -804,7 +823,7 @@ fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
             Ok(Trigger::InEclipse(InEclipse::new(negate)))
         }
         "HoldFor" => {
-            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?)?;
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, eph)?;
             let duration: f64 = trig_obj.getattr("duration")?.extract()?;
             Ok(Trigger::HoldFor(
                 HoldFor::new(sub, duration).map_err(PyValueError::new_err)?,
@@ -881,7 +900,7 @@ fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
     }
 }
 
-fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
+fn extract_obc_subsystem(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<OBCSubsystem> {
     let sm_obj = obj.getattr("state_machine")?;
     let sm = if sm_obj.is_none() {
         None
@@ -889,7 +908,7 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
         let initial: String = sm_obj.getattr("initial")?.extract()?;
         let mut modes = Vec::new();
         for item in sm_obj.getattr("modes")?.iter()? {
-            modes.push(extract_obc_mode(item?)?);
+            modes.push(extract_obc_mode(item?, eph)?);
         }
         let mut transitions = Vec::new();
         for item in sm_obj.getattr("transitions")?.iter()? {
@@ -898,10 +917,10 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
             let target: String = tr.getattr("target")?.extract()?;
             let priority: i32 = tr.getattr("priority")?.extract()?;
             let trig_obj = tr.getattr("trigger")?;
-            let trig = extract_obc_trigger(trig_obj)?;
+            let trig = extract_obc_trigger(trig_obj, eph)?;
             transitions.push(Transition::new(source, target, trig, priority).map_err(PyValueError::new_err)?);
         }
-        let tl = extract_obc_timeline(sm_obj.getattr("timeline")?)?;
+        let tl = extract_obc_timeline(sm_obj.getattr("timeline")?, eph)?;
         Some(StateMachine::new(initial, modes, transitions, tl).map_err(PyValueError::new_err)?)
     };
 
@@ -962,7 +981,7 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
     };
 
     let n_val: usize = obj.getattr("N")?.extract()?;
-    let tl = extract_obc_timeline(obj.getattr("timeline")?)?;
+    let tl = extract_obc_timeline(obj.getattr("timeline")?, eph)?;
     OBCSubsystem::new(sm, fdir, n_val, tl).map_err(PyValueError::new_err)
 }
 
@@ -998,7 +1017,8 @@ pub(super) fn build_control_loop_context(
     dt_obc: f64,
     ctrl_log_flags: u32,
     mu: f64,
-    goal_magnetic: (i32, bool),
+    runtime_py: &PyAny,
+    ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
@@ -1125,10 +1145,11 @@ pub(super) fn build_control_loop_context(
         return Ok(None);
     }
 
+    let mut eph = GoalEphemeris { runtime: runtime_py, cache: ephemerides };
     let mut adcs_gt = AdcsGoalTable::new();
     let mut ctrl_table = ControllerTable::new();
     let adcs_sm_native = if has_adcs_sm {
-        Some(extract_adcs_sm(sm_obj)?)
+        Some(extract_adcs_sm(sm_obj, &mut eph)?)
     } else {
         None
     };
@@ -1152,7 +1173,7 @@ pub(super) fn build_control_loop_context(
         adcs_mode_to_id.insert(name.clone(), idx);
     }
     let obc_native = match obc_obj {
-        Some(o) => Some(extract_obc_subsystem(o)?),
+        Some(o) => Some(extract_obc_subsystem(o, &mut eph)?),
         None => None,
     };
     let obc_rt = prepare_obc_with_rw_limits(
@@ -1170,6 +1191,7 @@ pub(super) fn build_control_loop_context(
         adcs_sm_rt.goal_objects.push(obj);
     }
     if adcs_sm_rt.goal_objects.iter().any(|g| g.requires_magnetic_field()) {
+        let goal_magnetic = goal_magnetic_source(runtime_py)?;
         let field = shared_field_model(goal_magnetic.0, goal_magnetic.1)
             .map_err(PyValueError::new_err)?;
         for goal in &adcs_sm_rt.goal_objects {
@@ -1279,15 +1301,7 @@ pub(super) fn build_control_loop_context(
         mode_slot,
     );
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
-        let package_file: String = _py.import("GenADCS")?.getattr("__file__")?.extract()?;
-        let path = std::path::Path::new(&package_file)
-            .parent()
-            .ok_or_else(|| PyValueError::new_err("cannot locate GenADCS package directory"))?
-            .join("kernels/environment/ephemeris/de421/de421.bsp");
-        ctx.ephemeris = Some(
-            ephemeris_native::NativeEphemeris::from_path(&path)
-                .map_err(PyValueError::new_err)?,
-        );
+        ctx.ephemeris = Some(eph.load()?);
     }
     Ok(Some(ctx))
 }

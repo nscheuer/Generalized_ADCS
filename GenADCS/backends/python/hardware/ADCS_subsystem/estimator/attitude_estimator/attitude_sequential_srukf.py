@@ -28,6 +28,7 @@ from .attitude_sequential_ukf import (
     _wrap_angles,
 )
 from .base import AttitudeFilter
+from .innovation import sqrt_factor_singular
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -305,8 +306,8 @@ def _correct_srukf(
     s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
-    if not np.all(np.isfinite(s_z)):
-        raise ValueError("non-finite innovation square-root matrix")
+    if sqrt_factor_singular(s_z):
+        raise ValueError("innovation covariance is singular")
     # Solve S_z @ Y = P_xz.T, then S_z.T @ K.T = Y
     y_solve = np.linalg.solve(s_z, p_xz.T)
     gain = np.linalg.solve(s_z.T, y_solve).T
@@ -446,7 +447,7 @@ def step(
                     q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
                 )
             except Exception:
-                print("WARNING: sequential SRUKF update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
                 continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
@@ -474,7 +475,7 @@ def step(
                     q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
                 )
             except Exception:
-                print("WARNING: sequential SRUKF update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -533,7 +534,7 @@ def step(
                     q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
                 )
             except Exception:
-                print("WARNING: sequential SRUKF update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)

@@ -1,0 +1,47 @@
+name: Compiled Python smoke tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: numba-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NUMBA_DISABLE_JIT: '0'
+      NUMBA_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba_cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install the Python backend and pytest
+        run: python -m pip install -e . pytest
+      # Numba does not invalidate a caller when a different module changes.
+      # Reuse compiled code only for the exact source and dependency versions.
+      - name: Record resolved packages
+        run: python -m pip freeze --exclude-editable > .numba-packages
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ runner.os }}-py312-smoke-${{ hashFiles('GenADCS/**/*.py', 'pyproject.toml', '.numba-packages') }}
+      - name: Exercise all Python simulation loops in one process
+        run: |
+          python -c "from numba import config; assert not config.DISABLE_JIT"
+          python -m pytest -v \
+            GenADCS/tests/backends/python/propagation/test_compiled_simulate.py \
+            GenADCS/tests/backends/python/hardware/ADCS_subsystem/estimators/attitude_estimators/test_augmented_without_references.py

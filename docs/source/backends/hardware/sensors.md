@@ -10,6 +10,7 @@ attitude estimators do not use them.
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
 
+(sensor-bias-models)=
 ## Bias models
 
 The `bias` argument of a sensor is a constant vector or a
@@ -26,8 +27,11 @@ Rust backends.
   the sensor owns (a copy, sized to the sensor output).
 - `simulate()` advances the bias once per sensor tick;
   `sensor.advance_bias(elapsed_seconds)` does it for a standalone sensor.
-- The estimator only knows the initial bias. An augmented estimator can
-  estimate the bias of a sensor with `estimate_bias=True`.
+- By default the estimator uses the configured initial bias. With
+  `estimate_bias=True` on a supported sensor, an augmented filter uses its
+  own bias estimate. Set the initial estimate and its uncertainty in the
+  {ref}`estimator configuration <magnetic-bias-uncertainty>`.
+  A plain filter has no bias states.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
 
