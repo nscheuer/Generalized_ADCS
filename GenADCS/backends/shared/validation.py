@@ -128,6 +128,20 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
+def validate_wheel_misalignment(wheels: list[Any]) -> None:
+    """Reject ignored wheel offsets when preparing a simulation or standalone step."""
+    for idx, wheel in enumerate(wheels):
+        offset = np.asarray(wheel.misalignment, dtype=np.float64)
+        if offset.shape != (3,) or not np.isfinite(offset).all():
+            raise ValueError(f"ReactionWheel[{idx}].misalignment must be a finite 3-vector")
+        if np.any(offset != 0.0):
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].misalignment is not implemented. "
+                "Set orientation to the actual spin axis in body coordinates "
+                "and leave misalignment at (0, 0, 0)."
+            )
+
+
 def _validate_magnetorquers(adcs: Any, backend: str) -> None:
     """Reject magnetorquer noise, bias, or misalignment (unsupported on all backends)."""
     for idx, mtq in enumerate(getattr(adcs, "magnetorquers", ()) or ()):
