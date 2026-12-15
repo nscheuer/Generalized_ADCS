@@ -3,7 +3,7 @@
 Positions are metres, Julian dates are UTC, and density is kg/m³. The model
 uses default F10.7 = F10.7A = 150 sfu and Ap = 4 when indices are omitted.
 :class:`NRLMSISE00` can instead pin indices or look them up by date in a
-recorded :class:`~GenADCS.backends.python.environment.atmosphere.space_weather.SpaceWeather`
+recorded :class:`~GenADCS.backends.python.environment.atmosphere.space_weather.space_weather.SpaceWeather`
 table. The numerical model and coefficient tables are implemented in Numba
 modules.
 """

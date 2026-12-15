@@ -7,7 +7,7 @@ enough for compute-constrained operation such as safe mode. REQUEST
 accumulates the directions of successive ticks, turned with the gyroscope
 rate. QUEST and TRIAD serve two roles:
 
-* attached to an :class:`~GenADCS.backends.python.hardware.ADCS_subsystem.ADCSSubsystem`
+* attached to an :class:`~GenADCS.backends.python.hardware.ADCS_subsystem.adcs_subsystem.ADCSSubsystem`
   (or selected per ADCS state machine mode) they run inside the simulation
   loop as estimator kinds 9 and 10, resolving attitude at every sensor tick
   from the enabled magnetometer, coarse Sun, fine Sun and fine Earth

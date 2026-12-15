@@ -2,8 +2,8 @@ Monte Carlo
 ===========
 
 ``GenADCS.backends.shared.montecarlo`` runs ensembles of randomized
-simulations across every backend. :func:`simulate_mc` draws per-run inputs from
-an :class:`MonteCarloConfig`, executes the runs in parallel, and collects the
+simulations across every backend. :func:`~GenADCS.backends.shared.montecarlo.simulate_mc` draws per-run inputs from
+an :class:`~GenADCS.backends.shared.montecarlo.MonteCarloConfig`, executes the runs in parallel, and collects the
 outcome in a :class:`~GenADCS.backends.shared.simulationresult.MonteCarloResult`
 that keeps the successful runs, their seeds, their randomized parameters, and
 any failures.

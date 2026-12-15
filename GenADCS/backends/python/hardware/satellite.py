@@ -17,7 +17,7 @@ class Satellite:
     :param obc: Optional On-Board Computer subsystem.
     :type obc: OBCSubsystem | None
     :param state_machine: Top-level spacecraft mode state machine.
-    :type state_machine: StateMachine
+    :type state_machine: ~GenADCS.backends.python.hardware.state_machine.state_machine.StateMachine
     """
 
     geometry: SatelliteGeometry

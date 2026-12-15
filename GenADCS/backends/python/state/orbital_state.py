@@ -356,7 +356,7 @@ class OrbitalState:
 
         TLEs hold SGP4 mean elements, so these lines are an approximation and
         not an SGP4 fit to the state (B* is 0); use
-        :func:`GenADCS.backends.python.propagation.fit_tle` for a fitted set.
+        :func:`~GenADCS.backends.python.propagation.orbital_propagators.sgp4_orbital_propagator.fit_tle` for a fitted set.
 
         :param satellite_number: Five-digit catalogue number, 0 to 99999.
         :type satellite_number: int
