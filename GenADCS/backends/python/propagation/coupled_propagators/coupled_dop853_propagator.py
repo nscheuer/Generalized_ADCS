@@ -478,6 +478,7 @@ def _integrate_adaptive_chunk(
                         base_wheel_max,
                         base_mtq_max,
                         ctrl_rt,
+                        est_rt.thruster_changes,
                         live_trace(est_rt, live, est_work),
                     )
                 if on_ctrl:

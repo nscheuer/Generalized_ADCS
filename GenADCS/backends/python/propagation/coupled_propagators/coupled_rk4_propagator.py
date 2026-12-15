@@ -133,11 +133,6 @@ def _stage_runtime(runtime: _Runtime):
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
-    # Guard a mismatched stage once per step, before any derivative can use it.
-    if not hasattr(p, "atmosphere_kind"):
-        for needed in environment_requirements(p):
-            if needed:
-                raise ValueError("RK4 stage is missing required environment tables")
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
     k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
@@ -268,6 +263,7 @@ def _integrate_chunk(
                 base_wheel_max,
                 base_mtq_max,
                 ctrl_rt,
+                est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
             )
         if on_sensor:

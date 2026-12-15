@@ -22,6 +22,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
+    prediction_interval,
     EstimatorTable,
     live_augmented,
     live_covariance,
@@ -146,12 +147,16 @@ def estimator_tick(
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
     the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
-    the orbit estimate and stay untouched.
+    the orbit estimate and stay untouched. A plain filter predicts with the
+    process model of its own row, ``est_rt.models[est_idx]``.
     """
     # Keep index on the physical sensor clock for callback timestamps.
     row = history_index(index, history_every, estimates.shape[0])
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
+    changes = est_rt.thruster_changes
     if kind == EST_NONE:
+        if changes.size:
+            changes[0, 0] = 0
         return kind
     covariance = live_covariance(est_rt, live, est_idx)
     if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
@@ -189,6 +194,13 @@ def estimator_tick(
             estimates[row, 96 : 96 + aug_len] = aug_state
         live.aug[:aug_len] = aug_state
     else:
+        # The row's own process model: its propagation mode, inertia,
+        # disturbance torques and control noise.
+        model = est_rt.models[est_idx]
+        dt, inputs = prediction_interval(
+            changes, kind, live.q, live.w, covariance, live.psd,
+            est_rt.ukf_params[est_idx], model, y, index * dt, jd, dt, p,
+        )
         update_estimator(
             kind,
             live.q,
@@ -209,7 +221,11 @@ def estimator_tick(
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,
+            model=model,
+            inputs=inputs,
         )
+    if changes.size:
+        changes[0, 0] = 0
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]
     live.p[: n * n] = covariance.ravel()

@@ -32,6 +32,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     build_estimator_table,
+    end_thruster_interval,
+    snapshot_thrusters,
+    thruster_history,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
@@ -154,6 +157,8 @@ def prepare_control_loop(
     adcs_sm_every = (
         int(satellite.adcs.N) if (adcs_sm_runtime.enabled or obc_every > 0) else 0
     )
+    models = est_table.build_models(satellite, runtime)
+    changes = thruster_history(models, runtime, satellite.adcs.N, obc_every)
     return (
         ctrl_rt,
         adcs_sm_runtime,
@@ -165,7 +170,7 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
-        est_table.to_runtime(),
+        est_table.to_runtime(models, changes),
         est_inherit,
         est_table,
         runtime,
@@ -372,6 +377,7 @@ def step_obc_and_sm(
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
     ctrl_rt: ControllerRuntime,
+    thruster_changes: np.ndarray,
     cov_trace: float = -1.0,
 ):
     """Step the OBC clock, the ADCS state machine, and the hardware masks.
@@ -383,6 +389,7 @@ def step_obc_and_sm(
     """
     if cov_trace < 0.0:
         cov_trace = np.nan
+    old_torque = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
         ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
@@ -433,6 +440,7 @@ def step_obc_and_sm(
             hw_dirty = True
 
     if hw_dirty:
+        end_thruster_interval(thruster_changes, old_torque, elapsed_s, y, runtime)
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,

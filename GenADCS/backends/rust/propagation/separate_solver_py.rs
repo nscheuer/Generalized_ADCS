@@ -141,6 +141,7 @@ pub(super) fn simulate_uncoupled(
         estimator,
         nees,
         reference_mode == 2,
+        adcs,
         &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
