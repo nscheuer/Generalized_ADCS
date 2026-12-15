@@ -14,7 +14,11 @@ from GenADCS.backends.shared.simulationresult import SatelliteResult, Simulation
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import (
+    normalize_model_satellites,
+    resolve_estimator_models,
+    validate_simulation_config,
+)
 
 from .config import DynamicsConfig
 from .environment import Environment
@@ -204,6 +208,7 @@ def simulate_constellation(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
+    model_satellites: Satellite | Sequence[Satellite | None] | None = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites synchronously.
 
@@ -214,8 +219,15 @@ def simulate_constellation(
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
     on the output grid until the next update.
+
+    ``model_satellites`` (one, broadcast, or one per state; ``None`` entries
+    allowed) is the hardware each spacecraft's controller and estimator
+    assume, as ``model_satellite`` in :func:`simulate`.
     """
     backend = normalize_backend(backend)
+    native_kwargs = (
+        {} if model_satellites is None else {"model_satellites": model_satellites}
+    )
     if backend == "C":
         from GenADCS.backends.cpp.simulate_constellation import (
             simulate_constellation as cpp_simulate_constellation,
@@ -230,6 +242,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            **native_kwargs,
         )
     if backend == "Rust":
         from GenADCS.backends.rust.simulate_constellation import (
@@ -245,6 +258,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            **native_kwargs,
         )
     if isinstance(solver, Solver):
         if solver.coupled is None:
@@ -255,6 +269,7 @@ def simulate_constellation(
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
     n_sats = len(sat_list)
+    model_list = normalize_model_satellites(model_satellites, sat_list)
 
     epoch_jd = float(state_list[0].orbit.julian_date)
     for idx, st in enumerate(state_list):
@@ -318,7 +333,12 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
-    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+    for i, (sat, dyn, st, model_sat) in enumerate(
+        zip(sat_list, dyn_list, state_list, model_list)
+    ):
+        entry_models = resolve_estimator_models(sat, model_sat)
+        if model_sat is sat:
+            model_sat = None
         rt = _prepare(sat, environment, dyn)
         y = pack_state(st, rt.wheel_commands.size)
         if rt.wheel_commands.size:
@@ -368,7 +388,16 @@ def simulate_constellation(
             est_inherit,
             est_table,
             rt,
-        ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
+        ) = prepare_control_loop(
+            sat,
+            rt,
+            wheel_torque_limits,
+            bus_inertia,
+            s_cfg,
+            environment,
+            model_sat,
+            entry_models if model_sat is not None else None,
+        )
         if sat.adcs.state_machine is not None and any(
             m.estimator is not None for m in sat.adcs.state_machine.modes
         ):

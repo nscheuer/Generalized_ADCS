@@ -4,6 +4,8 @@
 
 The API below is generated from the module and function docstrings, including any equations they contain.
 
+`model_satellites` is one model satellite (broadcast), or one per state with `None` for "no model"; see {ref}`the model satellite <model-satellite>`.
+
 ## API
 
 ::::{tab-set}

@@ -682,6 +682,8 @@ class CoupledDOP853Propagator:
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
+        model_satellite: Satellite | None = None,
+        estimator_models=None,
     ) -> tuple[np.ndarray, ...]:
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
@@ -740,6 +742,10 @@ class CoupledDOP853Propagator:
             p,
             wheel_torque_limits,
             bus_inertia,
+            sensor_config,
+            environment,
+            model_satellite,
+            estimator_models,
         )
         if ctrl_rt.enabled and sensor_every == 0:
             raise ValueError(

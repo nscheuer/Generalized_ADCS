@@ -77,6 +77,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from ._control_loop import (
     compute_obc_cond_inputs,
+    prepare_model,
     record_control_row,
     step_ctrl,
 )
@@ -154,6 +155,9 @@ def _init_uncoupled_step0(
     ukf_params: np.ndarray,
     weights: np.ndarray,
     est_model,
+    est_config: SensorConfig,
+    est_wheel_axes: np.ndarray,
+    est_mtq_axes: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
 ) -> None:
@@ -249,7 +253,9 @@ def _init_uncoupled_step0(
             refs = _estimator_references(
                 orbit[0:3], initial_jd, runtime, sensor_config, aug_meta
             )
-            applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+            applied_t, wheel_h = _estimator_actuator_state(
+                y, estimate_q, runtime, refs, est_wheel_axes, est_mtq_axes
+            )
             update_augmented_estimator(
                 estimate_q,
                 estimate_w,
@@ -264,7 +270,7 @@ def _init_uncoupled_step0(
                 wheel_h,
                 0.0,
                 reading[0],
-                sensor_config,
+                est_config,
                 references=refs,
                 estimator_kind=estimator_kind,
                 ukf_params=ukf_params,
@@ -292,7 +298,7 @@ def _init_uncoupled_step0(
                 acceleration_psd,
                 0.0,
                 reading[0],
-                sensor_config,
+                est_config,
                 estimator_flags,
                 y[:4],
                 y[4:7],
@@ -321,7 +327,7 @@ def _init_uncoupled_step0(
                 orbit[0:3],
                 initial_jd,
                 runtime,
-                sensor_config,
+                est_config,
                 # The orbit estimate keeps the last columns.
                 estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
                 0,
@@ -492,6 +498,9 @@ def _simulate_uncoupled_loop(
     ukf_params: np.ndarray,
     weights: np.ndarray,
     est_model,
+    est_config: SensorConfig,
+    est_wheel_axes: np.ndarray,
+    est_mtq_axes: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
     sgp4_record: np.ndarray,
@@ -646,7 +655,9 @@ def _simulate_uncoupled_loop(
                     sensor_config,
                     aug_meta,
                 )
-                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+                applied_t, wheel_h = _estimator_actuator_state(
+                    y, estimate_q, runtime, refs, est_wheel_axes, est_mtq_axes
+                )
                 update_augmented_estimator(
                     estimate_q,
                     estimate_w,
@@ -661,7 +672,7 @@ def _simulate_uncoupled_loop(
                     wheel_h,
                     dt * sensor_every,
                     reading[index],
-                    sensor_config,
+                    est_config,
                     references=refs,
                     estimator_kind=estimator_kind,
                     ukf_params=ukf_params,
@@ -689,7 +700,7 @@ def _simulate_uncoupled_loop(
                     acceleration_psd,
                     dt * sensor_every,
                     reading[index],
-                    sensor_config,
+                    est_config,
                     estimator_flags,
                     y[:4],
                     y[4:7],
@@ -720,7 +731,7 @@ def _simulate_uncoupled_loop(
                     orbit[0:3],
                     initial_jd + completed * dt / SECONDS_PER_DAY,
                     runtime,
-                    sensor_config,
+                    est_config,
                     # The orbit estimate keeps the last columns.
                     estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
                     index,
@@ -938,8 +949,15 @@ def simulate_uncoupled(
     ctrl_log_flags: int = 0,
     ignore_thruster_force: bool = False,
     sgp4_record: np.ndarray | None = None,
+    model_satellite: Satellite | None = None,
+    estimator_models=None,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
+
+    ``model_satellite`` is the hardware the controllers assume and
+    ``estimator_models`` one ``(estimator, model satellite or None)`` pair
+    per estimator; the subsystem estimator assumes its own pair's model.
+    ``None`` for both: everything assumes ``satellite``.
 
     :param state: Initial simulation state.
     :type state: State
@@ -1039,13 +1057,25 @@ def simulate_uncoupled(
     estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
         prepare_estimator(satellite.adcs.estimator)
     )
+    # The estimator's own model satellite, and the controllers'.
+    est_satellite = satellite
+    for known, model in estimator_models or ():
+        if known is satellite.adcs.estimator and model is not None:
+            est_satellite = model
+    est_runtime, est_config = prepare_model(
+        satellite, est_satellite, runtime, sensor_config, environment
+    )
+    ctrl_satellite = satellite if model_satellite is None else model_satellite
+    ctrl_runtime, _ = prepare_model(
+        satellite, ctrl_satellite, runtime, sensor_config, environment
+    )
     aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
         prepare_augmented_estimator(
-            satellite.adcs.estimator, satellite.adcs.sensors, runtime.inertia
+            satellite.adcs.estimator, est_satellite.adcs.sensors, est_runtime.inertia
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-    est_model = prepare_estimator_model(satellite.adcs.estimator, satellite, runtime)
+    est_model = prepare_estimator_model(satellite.adcs.estimator, est_satellite, est_runtime)
     determination_weights = prepare_determination_weights(
         satellite.adcs.estimator, len(satellite.adcs.sensors)
     )
@@ -1082,18 +1112,22 @@ def simulate_uncoupled(
         magnetorquers=satellite.adcs.magnetorquers,
     )
     wheel_torque_limits = np.asarray(
-        [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
+        [w.max_torque for w in ctrl_satellite.adcs.reaction_wheels], dtype=np.float64
     )
-    bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia
+    bus_inertia = (
+        np.linalg.inv(ctrl_runtime.inverse_bus_inertia)
+        if ctrl_runtime.wheel_axes.shape[0] > 0
+        else ctrl_runtime.inertia
+    )
     ctrl_rt = prepare_controllers(
         (),
-        satellite.adcs.sensors,
-        runtime.mtq_axes,
-        runtime.mtq_max_dipole,
+        ctrl_satellite.adcs.sensors,
+        ctrl_runtime.mtq_axes,
+        ctrl_runtime.mtq_max_dipole,
         ctrl_table,
-        wheel_axes=runtime.wheel_axes,
+        wheel_axes=ctrl_runtime.wheel_axes,
         wheel_max_torque=wheel_torque_limits,
-        total_inertia=runtime.inertia,
+        total_inertia=ctrl_runtime.inertia,
         bus_inertia=bus_inertia,
     )
     validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
@@ -1211,6 +1245,9 @@ def simulate_uncoupled(
             ukf_params,
             determination_weights,
             est_model,
+            est_config,
+            est_runtime.wheel_axes,
+            est_runtime.mtq_axes,
             sensor_errors,
             orbit_rt,
         )
@@ -1271,6 +1308,9 @@ def simulate_uncoupled(
             ukf_params,
             determination_weights,
             est_model,
+            est_config,
+            est_runtime.wheel_axes,
+            est_runtime.mtq_axes,
             sensor_errors,
             orbit_rt,
             sgp4_record,

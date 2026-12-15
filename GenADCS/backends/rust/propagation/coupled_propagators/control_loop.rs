@@ -10,7 +10,7 @@ use adcs_subsystem::state_machine::{
 use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
 
 use super::process_model::ProcessModel;
-use super::simulation_sampling::{EstimateState, SimulationSampler};
+use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
 use super::Runtime;
 
 #[allow(clippy::too_many_arguments)]
@@ -210,6 +210,9 @@ pub struct ControlLoopContext {
     /// The dynamics process model of each slot's estimator (each estimator
     /// carries its own); a switch loads a fresh clone of the slot's model.
     slot_processes: Vec<Option<ProcessModel>>,
+    /// The model satellite of each slot's estimator (each estimator owns its
+    /// model; `None` is the plant). A switch loads the slot's model.
+    slot_models: Vec<Option<ModelSatellite>>,
     /// The slot of each ADCS mode.
     mode_slot: Vec<usize>,
     /// The slot loaded in the sampler (None before the first switch).
@@ -258,18 +261,21 @@ impl ControlLoopContext {
         let base_wheel_max = ctrl_rt.wheel_max_torque.clone();
         let base_mtq_max = ctrl_rt.mtq_max_dipole.clone();
         let sensor_enabled = sampler.estimator_config.enabled.clone();
+        // The controllers read the sensors through the mounting their own
+        // model satellite gives (the plant's without one).
+        let assumed = sampler.sensor_config_of(sampler.controller_model.as_ref());
         let sensor_config = AdcsSensorConfig {
-            code: sampler.estimator_config.code.clone(),
-            orientation: sampler.estimator_config.orientation.clone(),
-            misalignment: sampler.estimator_config.misalignment.clone(),
-            bias: sampler.estimator_config.bias.clone(),
-            noise_cholesky: sampler.estimator_config.noise_cholesky.clone(),
-            normal: sampler.estimator_config.normal.clone(),
-            fov: sampler.estimator_config.fov.clone(),
-            scalars: sampler.estimator_config.scalars.clone(),
+            code: assumed.code,
+            orientation: assumed.orientation,
+            misalignment: assumed.misalignment,
+            bias: assumed.bias,
+            noise_cholesky: assumed.noise_cholesky,
+            normal: assumed.normal,
+            fov: assumed.fov,
+            scalars: assumed.scalars,
             reference: sampler.estimator_config.reference.clone(),
-            enabled: sampler.estimator_config.enabled.clone(),
-            offsets: sampler.estimator_config.offsets.clone(),
+            enabled: assumed.enabled,
+            offsets: assumed.offsets,
         };
         Self {
             has_obc,
@@ -319,6 +325,7 @@ impl ControlLoopContext {
                 .chain(mode_estimators)
                 .collect(),
             slot_processes: vec![sampler.process.clone()],
+            slot_models: vec![sampler.estimator_model.clone()],
             mode_slot,
             active_slot: None,
             initialized: false,
@@ -330,6 +337,13 @@ impl ControlLoopContext {
     /// constant rate).
     pub fn with_mode_processes(mut self, mode_processes: Vec<Option<ProcessModel>>) -> Self {
         self.slot_processes.extend(mode_processes);
+        self
+    }
+
+    /// Set the model satellites of the mode estimators, one per slot after
+    /// the subsystem estimator's (`None`: that estimator assumes the plant).
+    pub fn with_mode_models(mut self, mode_models: Vec<Option<ModelSatellite>>) -> Self {
+        self.slot_models.extend(mode_models);
         self
     }
 
@@ -614,6 +628,8 @@ impl ControlLoopContext {
                     .unwrap_or(false);
             let first = self.active_slot.is_none();
             if first || self.active_slot != Some(slot) || reset {
+                // The estimator brings its own model satellite.
+                sampler.set_estimator_model(self.slot_models.get(slot).cloned().flatten());
                 sampler.switch_estimator(
                     self.estimator_slots[slot].clone(),
                     self.slot_processes.get(slot).cloned().flatten(),

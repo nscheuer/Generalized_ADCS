@@ -13,9 +13,13 @@ from GenADCS.backends.shared.simulationresult import SatelliteResult, Simulation
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import (
+    normalize_model_satellites,
+    validate_model_satellite,
+    validate_simulation_config,
+)
 
-from .simulate import simulate as _rust_simulate
+from .simulate import _prepare_model, simulate as _rust_simulate
 
 __all__ = ["simulate_constellation"]
 
@@ -56,8 +60,13 @@ def simulate_constellation(
     backend: str = "Rust",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
+    model_satellites=None,
 ) -> SimulationResult:
-    """Simulate a constellation of satellites synchronously in Rust."""
+    """Simulate a constellation of satellites synchronously in Rust.
+
+    ``model_satellites`` is broadcast like ``satellites``; see the Python
+    backend's ``simulate_constellation``.
+    """
     backend = normalize_backend(backend)
     if backend != "Rust":
         raise ValueError(f"expected Rust backend, got {backend!r}")
@@ -69,8 +78,10 @@ def simulate_constellation(
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
 
-    for sat in sat_list:
+    model_list = normalize_model_satellites(model_satellites, sat_list)
+    for sat, model_sat in zip(sat_list, model_list):
         validate_simulation_config(sat, "Rust")
+        validate_model_satellite(sat, model_sat, "Rust")
 
     if resultsformat is None:
         resultsformat = ResultsFormat()
@@ -115,8 +126,11 @@ def simulate_constellation(
         ys, sensor_everys, runtimes, sensorss, seeds, estimators, adcss, obcs = (
             [], [], [], [], [], [], [], []
         )
+        model_runtimes, model_adcss = [], []
         stride = resultsformat.N
-        for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+        for i, (sat, dyn, st, model_sat) in enumerate(
+            zip(sat_list, dyn_list, state_list, model_list)
+        ):
             rust_st = st if isinstance(st, RustState) else RustState.from_python(st)
             rt = _prepare(sat, environment, dyn)
             ys.append(pack_state(rust_st, len(rt.wheel_commands)))
@@ -141,6 +155,9 @@ def simulate_constellation(
             estimators.append(est)
             adcss.append(adcs)
             obcs.append(obc)
+            model_rt, model_adcs = _prepare_model(sat, model_sat, environment)
+            model_runtimes.append(model_rt)
+            model_adcss.append(model_adcs)
 
         raw_results = simulate_constellation_coupled(
             ys,
@@ -161,6 +178,11 @@ def simulate_constellation(
             obcs=obcs,
             ctrl_log_flags=ctrl_log_flags,
             mu=mu,
+            **(
+                dict(model_runtimes=model_runtimes, model_adcss=model_adcss)
+                if any(m is not None for m in model_runtimes)
+                else {}
+            ),
         )
 
         from ._simulate import recorded_rows
@@ -189,11 +211,14 @@ def simulate_constellation(
 
     # Fallback for adaptive DOP853 or split Solver
     sat_results = {}
-    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+    for i, (sat, dyn, st, model_sat) in enumerate(
+        zip(sat_list, dyn_list, state_list, model_list)
+    ):
         sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
         single = _rust_simulate(
             sat, environment, dyn, st, solver, backend="Rust",
             resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,
+            **({} if model_sat is None else {"model_satellite": model_sat}),
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

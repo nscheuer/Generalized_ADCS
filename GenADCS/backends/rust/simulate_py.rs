@@ -17,7 +17,8 @@ pub fn recorded_rows(
 }
 
 #[pyfunction]
-#[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0))]
+#[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0,model_runtime=None,model_adcs=None,estimator_models=None))]
+#[allow(clippy::too_many_arguments)]
 pub fn simulate(
     py: Python<'_>,
     satellite: PyObject,
@@ -28,7 +29,23 @@ pub fn simulate(
     backend: &str,
     resultsformat: Option<PyObject>,
     seed: u64,
+    model_runtime: Option<PyObject>,
+    model_adcs: Option<PyObject>,
+    estimator_models: Option<PyObject>,
 ) -> PyResult<PyObject> {
+    // A model satellite's prepared hardware and ADCS for the controllers,
+    // and the model each estimator owns (see simulate.py). No keyword is
+    // passed on without a model.
+    let model_kwargs = PyDict::new(py);
+    if let Some(value) = model_runtime.filter(|v| !v.is_none(py)) {
+        model_kwargs.set_item("model_runtime", value)?;
+    }
+    if let Some(value) = model_adcs.filter(|v| !v.is_none(py)) {
+        model_kwargs.set_item("model_adcs", value)?;
+    }
+    if let Some(value) = estimator_models.filter(|v| !v.is_none(py)) {
+        model_kwargs.set_item("estimator_models", value)?;
+    }
     if !backend.eq_ignore_ascii_case("rust") {
         return Err(PyValueError::new_err("backend must be 'rust'"));
     }
@@ -255,7 +272,9 @@ pub fn simulate(
                 mu.into_py(py),
             ],
         );
-        let res = coupled_mod.getattr("simulate_coupled")?.call1(args)?;
+        let res = coupled_mod
+            .getattr("simulate_coupled")?
+            .call(args, Some(model_kwargs))?;
         (dt, res)
     } else {
         let orbital = solver_ref.getattr("orbital")?;
@@ -355,7 +374,9 @@ pub fn simulate(
                 sgp4_residual_s.into_py(py),
             ],
         );
-        let res = coupled_mod.getattr("simulate_uncoupled")?.call1(args)?;
+        let res = coupled_mod
+            .getattr("simulate_uncoupled")?
+            .call(args, Some(model_kwargs))?;
         (dt, res)
     };
     let trajectory = result.downcast::<PyTuple>().map_err(|_| {

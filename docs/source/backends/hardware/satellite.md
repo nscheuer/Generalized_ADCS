@@ -16,6 +16,36 @@ $$
 \mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \, \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T
 $$
 
+(model-satellite)=
+## Model satellite and truth satellite
+
+`simulate(..., model_satellite=...)` (and `simulate_constellation(..., model_satellites=...)`) gives the flight software its own description of the hardware, as the estimated satellite did in GenADCS 0.2.2. It is an ordinary `Satellite` of the same backend. The plant always integrates the truth `satellite`, and its sensors sample the truth. The controllers, allocators and estimator use the model:
+
+- **May differ:** `geometry` (the inertia; for a filter without its own `inertia=` it is the nominal inertia), each reaction wheel's `orientation`, `rotational_inertia` and `max_torque`, each magnetorquer's `orientation` and `max_dipole`, and each sensor's `orientation`, `misalignment`, `bias` (the filter's known bias), noise (the filter's $\mathbf{R}$), limits, field of view and `estimate_bias`.
+- **Must match:** the number, order, class and `name` of the sensors, reaction wheels, magnetorquers and thrusters. Readings, commands and state-machine hardware masks address devices by position and name, so `simulate` raises `ValueError` naming the first device that differs.
+- **Ignored on the model:** `adcs.controller`, `estimator`, `state_machine`, `N` and `obc`. The flight software always comes from the truth satellite, so a `copy.deepcopy(satellite)` with a few changed parameters is a valid model.
+- **Not modelled:** disturbance torques live in `DynamicsConfig`, not on the satellite, so the controller and the plain filters do not see them either way. Goals keep their own boresights.
+
+Each estimator owns its model. `model_satellite` is the model of the controllers and of every estimator. `estimator_models` gives single estimators another one: a mapping, or `(estimator, model)` pairs, that names `adcs.estimator` or the `estimator` of an ADCS mode by the object itself. A `None` model is the truth satellite. When the state machine switches estimators, the measurement models, the nominal inertia and the actuator axes switch with them.
+
+```python
+result = simulate(
+    satellite, environment, dynamics, state, solver,
+    model_satellite=model,  # the controllers and every other estimator
+    estimator_models={safe_mode.estimator: coarse_model, fine_mode.estimator: None},
+)
+```
+
+`simulate_constellation` takes one model per spacecraft (`model_satellites`) and has no per-estimator models.
+
+Without a model, the flight software sees the truth satellite exactly as before (bit-identical results). With a model, the feedback-linearised controller cancels $\boldsymbol{\omega} \times \mathbf{H}$ and scales its command with the model's $\mathbf{J}_{\text{bus}}$, so a 10 % inertia error scales the closed-loop gains by 1.1.
+
+```python
+model = copy.deepcopy(satellite)
+model.geometry = SatelliteGeometry(mass, 1.1 * inertia)  # the controller believes +10 %
+result = simulate(satellite, environment, dynamics, state, solver, model_satellite=model)
+```
+
 ## API Reference
 
 ::::{tab-set}

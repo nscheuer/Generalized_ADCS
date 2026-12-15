@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+
 import numpy as np
 from numba import njit
 
@@ -35,6 +37,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
+    prepare_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     GOAL_SUN,
@@ -56,7 +59,52 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
+    prepare_runtime,
 )
+
+# A model satellite only describes hardware: its own dynamics models are not
+# prepared, so they are not checked against its geometry.
+_NO_DYNAMICS = SimpleNamespace(forces=(), torques=())
+
+
+def prepare_model(satellite, model_satellite, runtime, sensor_config, environment):
+    """Return the runtime and sensor arrays one model satellite describes.
+
+    Without a model satellite these are the truth ``runtime`` and
+    ``sensor_config`` objects themselves. With one, the inertia, wheel and
+    magnetorquer geometry and limits, and every sensor parameter come from
+    the model, while the environment, the command buffers and the sensor
+    enable flags stay shared with the truth arrays, so the plant applies
+    the commands and hardware masks switch a device in both views.
+    """
+    if model_satellite is None or model_satellite is satellite:
+        return runtime, sensor_config
+    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS)
+    model_runtime = runtime._replace(
+        inertia=hardware.inertia,
+        inverse_inertia=hardware.inverse_inertia,
+        wheel_axes=hardware.wheel_axes,
+        wheel_inertias=hardware.wheel_inertias,
+        inverse_bus_inertia=hardware.inverse_bus_inertia,
+        wheel_max_momentum=hardware.wheel_max_momentum,
+        mtq_axes=hardware.mtq_axes,
+        mtq_max_dipole=hardware.mtq_max_dipole,
+    )
+    model_config = prepare_sensors(
+        model_satellite.adcs.sensors if sensor_config[0].size else [], environment
+    )
+    model_config = (*model_config[:8], sensor_config[8], *model_config[9:])
+    return model_runtime, model_config
+
+
+def model_bus_inertia(model_runtime) -> np.ndarray:
+    """Inertia without the wheel rotors' spin-axis inertia."""
+    bus_inertia = model_runtime.inertia.copy()
+    for w_i in range(model_runtime.wheel_axes.shape[0]):
+        bus_inertia -= model_runtime.wheel_inertias[w_i] * np.outer(
+            model_runtime.wheel_axes[w_i], model_runtime.wheel_axes[w_i]
+        )
+    return bus_inertia
 
 
 def prepare_control_loop(
@@ -64,18 +112,48 @@ def prepare_control_loop(
     runtime,
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
+    sensor_config: SensorConfig | None = None,
+    environment=None,
+    model_satellite: Satellite | None = None,
+    estimator_models=None,
 ):
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
     The last two entries are the estimator table's index of the subsystem
     estimator and the ``EstimatorTable`` itself (for the live buffers and the
     recorded layout).
+
+    ``model_satellite`` is the hardware the controllers assume (``None``: the
+    satellite, with the given ``wheel_torque_limits`` and ``bus_inertia``).
+    ``estimator_models`` holds one ``(estimator, model satellite or None)``
+    pair per estimator (``resolve_estimator_models``): each estimator-table
+    row gets its own sensor models, inertia and actuator axes from its pair.
+    Both need the truth ``sensor_config`` and the ``environment``.
     """
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
+    if sensor_config is None:
+        if model_satellite is not None or estimator_models is not None:
+            raise ValueError("a model satellite needs the truth sensor configuration")
+        sensor_config = prepare_sensors([], environment) if environment is not None else None
+    # What the controllers assume.
+    ctrl_runtime = runtime
+    ctrl_sensors = satellite.adcs.sensors
+    if model_satellite is not None and model_satellite is not satellite:
+        ctrl_runtime, _ = prepare_model(
+            satellite, model_satellite, runtime, sensor_config, environment
+        )
+        ctrl_sensors = model_satellite.adcs.sensors
+        wheel_torque_limits = np.asarray(
+            [w.max_torque for w in model_satellite.adcs.reaction_wheels], dtype=np.float64
+        )
+        bus_inertia = model_bus_inertia(ctrl_runtime)
     # One table row per estimator (subsystem and modes), each with its own
-    # covariance size; prepare_adcs_sm looks the mode estimators up again.
-    est_table, est_inherit = build_estimator_table(satellite.adcs, runtime.inertia)
+    # covariance size and its own model satellite; prepare_adcs_sm looks the
+    # mode estimators up again.
+    est_table, est_inherit = build_estimator_table(
+        satellite.adcs, runtime.inertia, estimator_models
+    )
     adcs_sm_runtime = prepare_adcs_sm(
         satellite.adcs.state_machine,
         goal_table,
@@ -94,15 +172,16 @@ def prepare_control_loop(
     )
     ctrl_rt = prepare_controllers(
         (),
-        satellite.adcs.sensors,
-        runtime.mtq_axes,
-        runtime.mtq_max_dipole,
+        ctrl_sensors,
+        ctrl_runtime.mtq_axes,
+        ctrl_runtime.mtq_max_dipole,
         ctrl_table,
-        wheel_axes=runtime.wheel_axes,
+        wheel_axes=ctrl_runtime.wheel_axes,
         wheel_max_torque=wheel_torque_limits,
-        total_inertia=runtime.inertia,
+        total_inertia=ctrl_runtime.inertia,
         bus_inertia=bus_inertia,
     )
+    # The targets are checked against the real wheels' capacity.
     validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
     obc_runtime = prepare_obc(
         satellite.obc,
@@ -159,10 +238,42 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
-        est_table.to_runtime(est_table.build_models(satellite, runtime)),
+        _estimator_runtime(est_table, satellite, runtime, sensor_config, environment),
         est_inherit,
         est_table,
         runtime,
+    )
+
+
+def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment):
+    """Flatten the estimator table with each row's own model satellite.
+
+    A row without a model holds the truth runtime's actuator axes and the
+    truth sensor configuration object itself, so its results do not change.
+    """
+    views = {}
+    model_runtimes = []
+    sensor_models = []
+    for model in est_table.model_satellites:
+        if model is None or sensor_config is None:
+            model_runtimes.append(None)
+            sensor_models.append(sensor_config)
+            continue
+        if id(model) not in views:
+            views[id(model)] = prepare_model(
+                satellite, model, runtime, sensor_config, environment
+            )
+        model_runtimes.append(views[id(model)][0])
+        sensor_models.append(views[id(model)][1])
+    return est_table.to_runtime(
+        est_table.build_models(satellite, runtime, model_runtimes),
+        sensor_models=None if sensor_config is None else tuple(sensor_models),
+        wheel_axes=np.stack(
+            [(runtime if m is None else m).wheel_axes for m in model_runtimes]
+        ),
+        mtq_axes=np.stack(
+            [(runtime if m is None else m).mtq_axes for m in model_runtimes]
+        ),
     )
 
 

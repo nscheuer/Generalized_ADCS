@@ -156,6 +156,9 @@ mod test_sensor_sampling_earthshine;
 #[path = "../../../../tests/backends/rust/propagation/test_expected_reading_missing.rs"]
 mod test_expected_reading_missing;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_simulation_sampling_model.rs"]
+mod test_simulation_sampling_model;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;
 #[cfg(test)]

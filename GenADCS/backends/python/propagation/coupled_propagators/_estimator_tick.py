@@ -74,18 +74,26 @@ def _estimator_actuator_state(
     q_est: np.ndarray,
     p: _Runtime,
     references,
+    wheel_axes: np.ndarray,
+    mtq_axes: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Torque the held commands apply and the wheel momentum, in the body frame.
+
+    ``wheel_axes`` and ``mtq_axes`` are the actuator axes the estimator
+    assumes (its model satellite's); the commands and the wheel momenta are
+    the simulated ones.
+    """
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
     for w_i in range(p.wheel_commands.size):
-        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
-        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
+        applied_torque += wheel_axes[w_i] * p.wheel_commands[w_i]
+        wheel_momentum += wheel_axes[w_i] * y[13 + w_i]
     if p.dipole_commands.size > 0 and references is not None:
         mag_i = references[0]
         if np.all(np.isfinite(mag_i)):
             mtq_dipole = np.zeros(3)
             for m_i in range(p.dipole_commands.size):
-                mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
+                mtq_dipole += mtq_axes[m_i] * p.dipole_commands[m_i]
             applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
     return applied_torque, wheel_momentum
 
@@ -122,17 +130,28 @@ def estimator_tick(
     the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
     the orbit estimate and stay untouched. A plain filter predicts with the
     process model of its own row, ``est_rt.models[est_idx]``.
+
+    ``sensor_config`` is the truth configuration that sampled
+    ``reading_row``. The estimator predicts its readings with its own row's
+    ``est_rt.sensor_models[est_idx]`` (mounting, misalignment, known bias,
+    noise and limits of its model satellite) and maps the commands through
+    its own row's actuator axes.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     if kind == EST_NONE:
         return kind
+    # From here on the row's own measurement models; the model lists the
+    # same sensor kinds, offsets and enable flags as the truth configuration.
+    sensor_config = est_rt.sensor_models[est_idx]
     covariance = live_covariance(est_rt, live, est_idx)
     if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
         refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
-        applied_t, wheel_h = _estimator_actuator_state(y, live.q, p, refs)
+        applied_t, wheel_h = _estimator_actuator_state(
+            y, live.q, p, refs, est_rt.wheel_axes[est_idx], est_rt.mtq_axes[est_idx]
+        )
         update_augmented_estimator(
             live.q,
             live.w,
