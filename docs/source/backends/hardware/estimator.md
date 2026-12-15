@@ -60,20 +60,23 @@ sigma points do not describe the two angles over that range, and the
 covariance after such an update is too small before any reset is applied.
 The reset changes coordinates only after the correction. The first-order
 form enlarged the covariance after a large correction and so hid part of
-this. The exact reset removes that inflation. `fine_sensor_underweighting=True` reduces the
-gain of those updates.
+this. The exact reset removes that inflation. The sequential UKF and SRUKF
+therefore underweight fine-sensor updates by default
+(`fine_sensor_underweighting=True`), which reduces the gain of those updates.
+Pass `fine_sensor_underweighting=False` for the plain unscented update.
 
 The Python sequential UKF regression test covers 20 runs from a 1 rad prior with
-gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. By
-default 17 runs are below 1° within 5 ticks and the others after 57, 88 and
-254 ticks. With underweighting it is 17 within 6 ticks, then 16, 46 and 214.
-In a separate run that starts 160° off (seed 58), the sequential UKF and
-SRUKF first get below 1° at tick 105 by default and tick 4 with
-underweighting. At tick 30 the default attitude error is 39.7° and the
-six-state normalized estimation error squared (NEES) is about 6.2 million.
-With underweighting those values are 0.096° and 12.2. The default error
-falls to 0.13° by tick 150. These measurements apply to this sensor
-geometry, noise sequence and initial covariance.
+gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. With
+underweighting (the default) 17 runs are below 1° within 6 ticks and the
+others after 16, 46 and 214 ticks. Without it 17 are below 1° within 5 ticks,
+then 57, 88 and 254. In a separate run that starts 160° off (seed 58), the
+sequential UKF and SRUKF first get below 1° at tick 4 by default and at tick
+105 without underweighting. At tick 30 the default attitude error is 0.096°
+and the six-state normalized estimation error squared (NEES) is 12.2.
+Without underweighting those values are 39.7° and about 6.2 million, and the
+error falls to 0.13° by tick 150. These measurements apply to this sensor
+geometry, noise sequence and initial covariance. Underweighting does not
+remove the slow tail.
 
 Direct initialization from a quaternion and covariance remains supported.
 With two reliable, well-separated directions, consider QUEST or TRIAD for
@@ -444,7 +447,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. cpp:class:: AttitudeSequentialUKF
 
    Sequential Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
@@ -455,7 +458,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. cpp:class:: AttitudeSequentialSRUKF
 
    Sequential Square-Root Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
@@ -524,7 +527,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. describe:: struct AttitudeSequentialUKF
 
    Sequential Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
@@ -535,7 +538,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. describe:: struct AttitudeSequentialSRUKF
 
    Sequential Square-Root Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth

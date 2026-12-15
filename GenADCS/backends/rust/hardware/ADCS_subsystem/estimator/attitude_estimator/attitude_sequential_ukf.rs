@@ -27,7 +27,7 @@ pub struct AttitudeSequentialUKF {
     pub kappa: f64,
     /// `true`: a fine Sun/Earth update adds to its noise covariance `R` the
     /// covariance of the angle curvature the sigma points miss, computed from
-    /// the prior by `second_order_noise`. No tuning parameter. Default `false`.
+    /// the prior by `second_order_noise`. No tuning parameter. Default `true`.
     pub fine_sensor_underweighting: bool,
     /// Off by default. When set, a fine Sun or fine Earth sensor that returns
     /// no reading is used as "target outside the field of view".
@@ -49,7 +49,7 @@ impl AttitudeSequentialUKF {
             alpha,
             beta,
             kappa,
-            fine_sensor_underweighting: false,
+            fine_sensor_underweighting: true,
             fine_sensor_no_reading_update: false,
         })
     }

@@ -389,8 +389,8 @@ fn srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
 
     // The switch is off by default and stored on the estimator.
     let filter = AttitudeSequentialSRUKF::new(make_base(), 1.0, 2.0, 0.0).unwrap();
-    assert!(!filter.fine_sensor_underweighting);
-    assert!(filter.with_fine_sensor_underweighting(true).fine_sensor_underweighting);
+    assert!(filter.fine_sensor_underweighting); // on by default
+    assert!(!filter.with_fine_sensor_underweighting(false).fine_sensor_underweighting);
 
     // The reading is the gate: without fine readings the step is a prediction.
     let (q_nan, _, p_nan) =

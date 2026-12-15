@@ -61,12 +61,12 @@ def test_ukf_fine_sensor_underweighting_binding(
 ) -> None:
     args = (IDENTITY, np.zeros(3), np.eye(6) * 0.25, 1e-5)
     estimator_cls = subsystem_backend.AttitudeSequentialUKF
-    assert estimator_cls(*args).fine_sensor_underweighting is False
-    switched = estimator_cls(*args, fine_sensor_underweighting=True)
-    assert switched.fine_sensor_underweighting is True
+    assert estimator_cls(*args).fine_sensor_underweighting is True
+    switched = estimator_cls(*args, fine_sensor_underweighting=False)
+    assert switched.fine_sensor_underweighting is False
     if subsystem_backend_name == "cpp":
         # The C++ classes are copied through copyreg.
-        assert copy.deepcopy(switched).fine_sensor_underweighting is True
+        assert copy.deepcopy(switched).fine_sensor_underweighting is False
 
 
 def test_ukf_kernel_bindings_roundtrip_numpy_arrays(subsystem_backend_name: str) -> None:
