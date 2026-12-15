@@ -128,7 +128,9 @@ def _pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_
 
 
 @njit(cache=True, nogil=True)
-def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
+def _reference(
+    state, epoch_jd, runtime, mode, boresight, constrain_roll=False, sun_orbit_normal=False
+):
     """Construct attitude/rate using the propagator's moving-frame convention.
 
     Body +Z (or ``boresight``) is the primary pointing axis. When
@@ -176,7 +178,10 @@ def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
         sun *= 1000.0
         sun_velocity *= 1000.0
         z, z_dot = _unit_rate(sun - position, sun_velocity - velocity)
-        x_raw, x_dot_raw = tangent, tangent_dot
+        if sun_orbit_normal:
+            x_raw, x_dot_raw = orbit_normal, orbit_normal_dot
+        else:
+            x_raw, x_dot_raw = tangent, tangent_dot
         projected = x_raw - np.dot(x_raw, z) * z
         if np.linalg.norm(projected) < 1e-10:
             x_raw, x_dot_raw = radial, radial_dot
@@ -212,5 +217,5 @@ def _velocity(state, epoch_jd, runtime, boresight, constrain_roll=False):
 
 
 @njit(cache=True, nogil=True)
-def _sun(state, epoch_jd, runtime, boresight, constrain_roll=False):
-    return _reference(state, epoch_jd, runtime, 5, boresight, constrain_roll)
+def _sun(state, epoch_jd, runtime, boresight, constrain_roll=False, orbit_normal=False):
+    return _reference(state, epoch_jd, runtime, 5, boresight, constrain_roll, orbit_normal)
