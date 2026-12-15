@@ -11,9 +11,10 @@
 namespace omni::hardware::estimator {
 AttitudeMEKF::AttitudeMEKF(Eigen::Vector4d q, Eigen::Vector3d w,
                            Eigen::MatrixXd p, Eigen::Matrix3d a,
-                           std::set<std::string> record)
+                           std::set<std::string> record,
+                         PropagationOptions options)
     : AttitudeEstimator(std::move(q), std::move(w), std::move(p), std::move(a),
-                        std::move(record)) {
+                        std::move(record), std::move(options)) {
   if (covariance.rows() != 6) {
     throw std::invalid_argument("MEKF covariance must be 6x6");
   }
@@ -120,6 +121,20 @@ AttitudeMEKF::correct_star_tracker(const State &state,
                  logmap(quat(measured_quaternion) * predicted.conjugate()), h,
                  covariance);
 }
+State AttitudeMEKF::predict_dynamics(const State &state,
+                                     const Eigen::Matrix3d &a, double dt,
+                                     const ProcessModel &model,
+                                     const ProcessInputs &inputs) {
+  if (!std::isfinite(dt) || dt < 0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  const auto [phi, noise] =
+      discrete_noise(state.quaternion, state.rate, a, model, inputs, dt);
+  const auto [q_next, w_next] =
+      propagate(state.quaternion, state.rate, model, inputs, dt);
+  const Matrix6 p = phi * state.covariance * phi.transpose() + noise;
+  return {q_next, w_next, 0.5 * (p + p.transpose())};
+}
 State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
                          double dt, const Eigen::VectorXd &readings,
                          const std::vector<Sensor> &sensors) {
@@ -136,6 +151,9 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }
@@ -233,8 +251,11 @@ void AttitudeMEKF::update_sample(State &current,
                                  const Eigen::VectorXd &readings,
                                  const std::vector<Sensor> &sensors,
                                  std::map<std::string, Eigen::MatrixXd> &output,
-                                 Eigen::Index row) {
-  current = predict(current, acceleration_psd, dt);
+                                 Eigen::Index row, const ProcessModel *model,
+                                 const ProcessInputs *inputs) {
+  current = model != nullptr ? predict_dynamics(current, acceleration_psd, dt,
+                                                *model, *inputs)
+                             : predict(current, acceleration_psd, dt);
   auto store = [&](const std::string &name, const auto &value) {
     auto found = output.find(name);
     if (found == output.end()) {
@@ -265,6 +286,9 @@ void AttitudeMEKF::update_sample(State &current,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }

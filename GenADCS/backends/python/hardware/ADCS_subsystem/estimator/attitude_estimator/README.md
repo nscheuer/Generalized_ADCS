@@ -35,8 +35,21 @@ enable magnetic corrections. Optical direction measurements likewise use
 inertial references from the environment. Disabled or unavailable readings are
 skipped. `AttitudeMEKF` and `AttitudeEKF` subtract each sensor's configured
 bias; the augmented filters estimate it for sensors built with
-`estimate_bias=True`. Without a dynamics block, propagation assumes constant
-body rate with white angular acceleration. The initial attitude and rate must be supplied by the caller; there is no
+`estimate_bias=True`.
+By default (`propagation="dynamics"`, as v0.2.2) the plain filters propagate
+the mean with normalized RK4 of Euler's equations for the estimator model: the
+estimator inertia (`inertia`, default the satellite's), the wheel torques and
+magnetorquer dipoles commanded at the previous control update, the simulated
+(true) wheel momentum as the augmented filters use (there is no wheel-speed
+sensor model yet), and the disturbance torques listed in `disturbance_torques`
+(default none). The covariance uses the left-error Jacobian at the prior mean,
+Van Loan discretization of `acceleration_psd`, and a zero-order-hold term for
+the actuator command noise (`control_noise`, default each actuator's `noise`).
+`propagation="constant_rate"` keeps the earlier model, constant body rate with
+white angular acceleration, bit for bit. `process_model.py` holds the model.
+The options belong to each estimator object: every entry of the estimator
+table, including each ADCS mode's estimator, predicts with its own model.
+The initial attitude and rate must be supplied by the caller; there is no
 measurement-based initializer.
 
 A coarse Sun sensor reading is clipped: zero in the dark, the saturation value

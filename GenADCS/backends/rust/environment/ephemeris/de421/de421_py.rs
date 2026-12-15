@@ -66,7 +66,10 @@ impl EphemerisModel {
 }
 
 #[pyclass(extends = EphemerisModel)]
-struct DE421;
+struct DE421 {
+    #[pyo3(get)]
+    filepath: PathBuf,
+}
 
 #[pymethods]
 impl DE421 {
@@ -81,8 +84,9 @@ impl DE421 {
         } else {
             default_kernel_path(py)?
         };
-        let kernel = Kernel::load(&path).map_err(PyValueError::new_err)?;
-        Ok(PyClassInitializer::from(EphemerisModel { kernel }).add_subclass(Self))
+        let filepath = std::env::current_dir()?.join(path);
+        let kernel = Kernel::load(&filepath).map_err(PyValueError::new_err)?;
+        Ok(PyClassInitializer::from(EphemerisModel { kernel }).add_subclass(Self { filepath }))
     }
 
     #[getter]

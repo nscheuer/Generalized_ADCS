@@ -7,6 +7,11 @@ $$\tilde{\mathbf{y}} = \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{
 `GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
 attitude estimators do not use them.
 
+An `Accelerometer` reads the specific force: the acceleration from drag, solar
+radiation pressure, thrust and body-fixed forces divided by the mass. Central,
+zonal and Sun and Moon gravity are not sensed, so a satellite in free fall reads
+zero.
+
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
 
@@ -126,7 +131,8 @@ Pass `env` to `simulate()` or `simulate_constellation()`. The simulation resolve
 the catalogue at setup and leaves the original tracker unchanged. A standalone
 `tracker.availability(...)` has no environment, so it uses the tracker's own
 catalogue or the 30-star fallback. The saved result retains the catalogue used
-by the run for `to_satellite()` and the viewer.
+by the run for `to_satellite()` and the viewer. `result.to_inputs()` returns
+the tracker and the environment as they were given.
 
 `simulate()` looks the Moon up in DE421 only when a tracker uses a gate. The
 same keywords work on the C++ and Rust trackers, and each backend accepts a

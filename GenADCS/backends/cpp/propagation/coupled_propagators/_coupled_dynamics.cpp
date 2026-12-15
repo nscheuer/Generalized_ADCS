@@ -18,17 +18,22 @@ namespace omni::propagation {
 using V = Eigen::Vector3d;
 using Q = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
-std::shared_ptr<const omni::environment::DE421> DefaultEphemeris::get() {
-  if (!model_)
-    model_ = std::make_shared<const omni::environment::DE421>();
-  return model_;
+std::shared_ptr<const omni::environment::DE421>
+EphemerisCache::get(const std::filesystem::path &path) {
+  const auto found = models_.find(path);
+  if (found != models_.end())
+    return found->second;
+  auto model = std::make_shared<const omni::environment::DE421>(path);
+  models_.emplace(path, model);
+  return model;
 }
 
 std::shared_ptr<const omni::environment::DE421> Runtime::load_ephemeris() const {
   if (ephemeris)
     return ephemeris;
-  return constellation_ephemeris ? constellation_ephemeris->get()
-                                 : std::make_shared<const omni::environment::DE421>();
+  if (constellation_ephemeris)
+    return constellation_ephemeris->get(ephemeris_path);
+  return std::make_shared<const omni::environment::DE421>(ephemeris_path);
 }
 
 void Runtime::initialize_models() {

@@ -5,6 +5,8 @@
 #include "../../dynamics/drag_model/sentman.hpp"
 #include <Eigen/Dense>
 #include <cstdint>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -13,14 +15,16 @@ class StarCatalogue;
 }
 namespace omni::propagation {
 using Vector = Eigen::VectorXd;
-// A single constellation shares only the bundled kernel. Populated lazily
-// during serial setup, before the propagation loop starts.
-class DefaultEphemeris {
+// Populated during serial setup. Share a kernel only among members of this
+// constellation that requested the same file.
+class EphemerisCache {
 public:
-  std::shared_ptr<const omni::environment::DE421> get();
+  std::shared_ptr<const omni::environment::DE421>
+  get(const std::filesystem::path &path = {});
 
 private:
-  std::shared_ptr<const omni::environment::DE421> model_;
+  std::map<std::filesystem::path,
+           std::shared_ptr<const omni::environment::DE421>> models_;
 };
 
 struct Runtime {
@@ -61,8 +65,9 @@ struct Runtime {
   bool body_fixed_force = false;
   mutable Eigen::Vector3d disturbance_torque_b = Eigen::Vector3d::Zero(),
                           disturbance_force_b = Eigen::Vector3d::Zero();
+  std::filesystem::path ephemeris_path;
   std::shared_ptr<const omni::environment::DE421> ephemeris;
-  std::shared_ptr<DefaultEphemeris> constellation_ephemeris;
+  std::shared_ptr<EphemerisCache> constellation_ephemeris;
   std::shared_ptr<const omni::environment::DE421> load_ephemeris() const;
   std::shared_ptr<const omni::environment::StarCatalogue> star_catalogue;
   std::unique_ptr<omni::environment::IGRF14> igrf;

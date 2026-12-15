@@ -226,9 +226,11 @@ def _environment_conditions(
     field = position
     # Numba resolves this at compile time. The compact RK4 tuple omits all
     # three sets of environment tables together when no stage consumes them.
-    if not hasattr(p, "atmosphere_kind"):
-        return density, relative_velocity, sun, moon, illumination, field
     need_air, need_illumination, need_moon, need_field = environment_requirements(p)
+    if not hasattr(p, "atmosphere_kind"):
+        if need_air or need_illumination or need_moon or need_field:
+            raise ValueError("RK4 stage is missing required environment tables")
+        return density, relative_velocity, sun, moon, illumination, field
     if need_air:
         if p.atmosphere_kind == ATMOSPHERE_SMAD:
             density = smad_density(
@@ -275,7 +277,7 @@ def _environment_conditions(
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        else:
+        elif p.magnetic_kind == 2:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -286,6 +288,8 @@ def _environment_conditions(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        else:
+            raise ValueError("magnetic torque requires environment.magnetic_field")
     return density, relative_velocity, sun, moon, illumination, field
 
 
@@ -592,6 +596,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
     torque_models = dynamics.torques
     all_models = force_models + torque_models
@@ -601,6 +608,29 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError("dynamics.forces may contain at most one drag force model")
     if sum(isinstance(m, drag_torque_types) for m in torque_models) > 1:
         raise ValueError("dynamics.torques may contain at most one drag torque model")
+    # The kernels apply one instance of each model type, so a second one
+    # would be dropped. Constant torques and body-fixed forces are summed.
+    for label, models, single_types in (
+        (
+            "forces",
+            force_models,
+            (ZonalForceModel, LunisolarForceModel, ProjectedAreaSRPForceModel),
+        ),
+        (
+            "torques",
+            torque_models,
+            (
+                StaticGravityGradientModel,
+                StaticResidualDipoleModel,
+                ProjectedAreaSRPTorqueModel,
+            ),
+        ),
+    ):
+        for single_type in single_types:
+            if sum(isinstance(m, single_type) for m in models) > 1:
+                raise ValueError(
+                    f"dynamics.{label} may contain at most one {single_type.__name__}"
+                )
     drag_force_model = next(
         (m for m in force_models if isinstance(m, drag_force_types)), None
     )
@@ -678,6 +708,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for wheel in cast(list[object], wheels)
     ):
         raise TypeError("reaction wheels must be ReactionWheel instances")
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+
+    validate_wheel_misalignment(wheels)
     if any(wheel.bias != 0.0 or wheel.noise != 0.0 for wheel in wheels):
         raise NotImplementedError(
             "compiled wheel torque bias and noise are not yet supported"
@@ -735,8 +768,13 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         ConstantTorqueModel,
         BodyFixedForceModel,
     )
-    if any(not isinstance(model, supported) for model in all_models):
-        raise TypeError("dynamics lists contain an unsupported force or torque model")
+    # Exact types only: the compiled kernels evaluate the built-in physics,
+    # so a subclass with its own evaluate() would be ignored without a word.
+    if any(type(model) not in supported for model in all_models):
+        raise TypeError(
+            "dynamics lists contain an unsupported force or torque model "
+            "(subclasses of the built-in models are not supported)"
+        )
     if any(
         isinstance(
             model,
@@ -770,11 +808,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
     atmosphere = environment.atmosphere
-    if has_drag and not isinstance(atmosphere, (NRLMSISE00, SMADAtmosphere)):
+    if has_drag and type(atmosphere) not in (NRLMSISE00, SMADAtmosphere):
         raise ValueError(
             "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
         )
-    if (has_srp or third_body) and not isinstance(environment.ephemeris, DE421):
+    if (has_srp or third_body) and type(environment.ephemeris) is not DE421:
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
@@ -828,7 +866,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris = environment.ephemeris
     if third_body_model is not None and isinstance(ephemeris, DE421):
         model = third_body_model
-        if model.mass != mass or model.segments is not _prepared_array(ephemeris, "_segments"):
+        if (
+            model.mass != mass
+            or type(model.ephemeris) is not DE421
+            or model.segments is not _prepared_array(ephemeris, "_segments")
+        ):
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
@@ -873,9 +915,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris_data = (
         _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
     )
-    from GenADCS.backends.shared.space_weather import space_weather_runtime
+    from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 
-    space_weather = space_weather_runtime(atmosphere, include_record=has_drag)
+    space_weather = space_weather_runtime(
+        atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+    )
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))
@@ -1002,6 +1046,31 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         disturbances["disturbance_force_nominal"].copy(),
         bool(disturbances["body_fixed_force"]),
     )
+
+
+#: Fixed steps (or accepted adaptive steps) a compiled loop runs before control
+#: returns to Python, so Ctrl-C raises ``KeyboardInterrupt`` promptly.
+SIGNAL_CHUNK_STEPS = 2000
+
+
+@njit(cache=True, nogil=True)
+def check_integration_state(y: np.ndarray, radius: float) -> None:
+    """Raise unless ``y`` is finite and its position is outside the body.
+
+    The coupled layout holds the inertial position at ``y[7:10]``. Both
+    failures stop the run instead of returning a meaningless trajectory.
+    """
+    for k in range(y.size):
+        if not np.isfinite(y[k]):
+            raise ValueError(
+                "non-finite state: the integration diverged "
+                "(a state component is NaN or infinite)"
+            )
+    if y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius:
+        raise ValueError(
+            "orbit is inside the central body: "
+            "the position magnitude is below the body radius"
+        )
 
 
 # Public exports used by the coupled propagators.

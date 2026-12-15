@@ -8,7 +8,7 @@ to that run's own recorded state, so no backend is the reference for another.
   reference torque equals the law on the recorded attitude, rate and wheel
   momenta, with ``q_e`` the vector part of ``q_goal (x) q^-1`` taken the short
   way round, ``w_e = w - w_goal`` and ``H = J w + sum_i a_i h_i``.
-  A goal without a rate means ``w_goal = 0``.
+  ``QuaternionGoal`` without a rate defaults to ``w_goal = 0``.
 * ``AngularRateGoal``: the goal carries a rate and no attitude (recorded as
   NaN), so the attitude term vanishes and the law is
   ``tau = -Kd (w - w_goal) + w x H``. For a rate about one principal axis,
@@ -245,10 +245,8 @@ def test_reference_torque_follows_the_quaternion_pd_law(
     else:
         error = _error_vector(attitude, fields["goal_attitude"])
     if case == "attitude":
-        # No rate target: the rate term damps the full body rate. Python
-        # records the missing rate as NaN, C++ and Rust as zero.
-        assert np.all(np.isnan(goal_rate)) or np.all(goal_rate == 0.0)
-        goal_rate = np.zeros_like(rate)
+        # QuaternionGoal defaults to an explicit zero body rate.
+        np.testing.assert_array_equal(goal_rate, np.zeros_like(rate))
     momentum = rate @ INERTIA.T + fields["satellite_wheel_momenta"] @ WHEEL_AXES
     expected = -error @ KP.T - (rate - goal_rate) @ KD.T + np.cross(rate, momentum)
     torque = fields["reference_torque"]

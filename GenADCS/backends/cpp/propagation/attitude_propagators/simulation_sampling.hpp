@@ -9,6 +9,7 @@
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/orbit_estimator/base.hpp"
 #include "../coupled_propagators/sensor_sampling.hpp"
+#include <optional>
 
 namespace omni::propagation {
 // A fine Sun or Earth sensor reading is expected when the estimate puts the
@@ -33,6 +34,9 @@ public:
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
   void set_sensor_enabled(const std::vector<bool> &enabled);
+  // Close a held-torque interval before an actuator mask takes effect.
+  void remember_thruster_switch(const Vector &state, double time,
+                                const std::vector<bool> &next_enabled);
   const Eigen::VectorXd &readings() const { return readings_; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
@@ -75,9 +79,29 @@ private:
   Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
       omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
+  /// Dynamics model of the live plain filter, built from that estimator's own
+  /// options when it is loaded; empty keeps constant-rate prediction.
+  std::optional<omni::hardware::estimator::ProcessModel> process_;
+  struct ThrusterBoundary {
+    double time;
+    Vector state;
+    Vector commands;
+    Eigen::Vector3d torque;
+  };
+  // Only changes since the last estimator tick. The filter selected at the
+  // next tick decides whether to replay these prediction intervals.
+  bool tracks_thrusters_ = false;
+  std::vector<ThrusterBoundary> thruster_boundaries_;
+  void predict_interval(double dt,
+                        const omni::hardware::estimator::ProcessInputs &inputs);
+  void ensure_process_environment(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
+  void load_process_model(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
   double previous_time_ = 0.0;
+  Eigen::VectorXd previous_wheel_momenta_;
   std::vector<omni::hardware::estimator::Sensor> devices_;
   struct Reading {
     std::string field;

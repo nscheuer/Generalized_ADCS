@@ -6,6 +6,8 @@ numeric arrays and the compiled kernels supplied by a concrete estimator.
 
 import numpy as np
 
+from .process_model import DISTURBANCE_TORQUES, PROPAGATION_MODES
+
 
 def _validate_psd(value: np.ndarray, name: str) -> None:
     """Test in correlation units so a large variance cannot hide a bad small one."""
@@ -38,6 +40,28 @@ class AttitudeEstimator:
     be symmetric and positive semidefinite. A zero variance requires a zero
     row and column. Validation scales positive variances to one so changing
     units does not hide a negative eigenvalue in a low-variance coordinate.
+
+    The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) use the
+    propagation options; the augmented filters keep their own model.
+
+    :param propagation: ``"dynamics"`` (default, as v0.2.2) propagates the
+        mean with the rigid-body dynamics of the estimator model: nominal
+        inertia, the commanded wheel torques and magnetorquer dipoles held
+        over the step, the simulated (true) wheel momentum as the augmented
+        filters use (there is no wheel-speed sensor model yet) and the
+        configured disturbance torques. ``"constant_rate"`` keeps the body rate constant
+        with white angular acceleration.
+    :param inertia: Estimator inertia [kg m^2] including the wheel rotors.
+        ``None`` uses the simulated satellite's inertia.
+    :param disturbance_torques: Disturbance torques the estimator models, any
+        of ``"gravity_gradient"``, ``"residual_dipole"``, ``"drag"``,
+        ``"srp"`` and ``"thruster"``. Evaluated with the simulated satellite's
+        nominal parameters. Default none, as v0.2.2.
+    :param control_noise: One-sigma command noise per actuator, wheels first
+        [N m] then magnetorquers [A m^2], entered as a held input error.
+        ``None`` uses each actuator's ``noise``. The simulated truth does
+        not inject actuator noise yet, so a nonzero ``noise`` only widens
+        the estimator's process noise.
     """
 
     DIAGNOSTIC_FIELDS = frozenset(
@@ -65,6 +89,10 @@ class AttitudeEstimator:
         acceleration_psd: float | np.ndarray,
         *,
         record: tuple[str, ...] = (),
+        propagation: str = "dynamics",
+        inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
     ) -> None:
         q = np.asarray(quaternion, dtype=np.float64)
         w = np.asarray(rate, dtype=np.float64)
@@ -94,6 +122,34 @@ class AttitudeEstimator:
         unknown = self.record - self.DIAGNOSTIC_FIELDS
         if unknown:
             raise ValueError(f"unknown estimator diagnostic fields: {sorted(unknown)}")
+        if propagation not in PROPAGATION_MODES:
+            raise ValueError(f"propagation must be one of {PROPAGATION_MODES}")
+        self.propagation = propagation
+        if inertia is None:
+            self.inertia = None
+        else:
+            j = np.asarray(inertia, dtype=np.float64)
+            if (
+                j.shape != (3, 3)
+                or not np.all(np.isfinite(j))
+                or not np.allclose(j, j.T)
+                or np.linalg.eigvalsh(j).min() <= 0.0
+            ):
+                raise ValueError("inertia must be a finite symmetric positive definite 3x3 matrix")
+            self.inertia = np.ascontiguousarray(0.5 * (j + j.T))
+        names = tuple(disturbance_torques)
+        if any(name not in DISTURBANCE_TORQUES for name in names) or len(set(names)) != len(names):
+            raise ValueError(
+                f"disturbance_torques must be distinct names from {DISTURBANCE_TORQUES}"
+            )
+        self.disturbance_torques = names
+        if control_noise is None:
+            self.control_noise = None
+        else:
+            noise = np.asarray(control_noise, dtype=np.float64)
+            if noise.ndim != 1 or not np.all(np.isfinite(noise)) or np.any(noise < 0.0):
+                raise ValueError("control_noise must be a finite nonnegative 1-D array")
+            self.control_noise = np.ascontiguousarray(noise)
 
     def prepare(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Return independent numeric state for one simulation run."""

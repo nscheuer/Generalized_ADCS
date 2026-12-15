@@ -22,6 +22,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
+    prediction_interval,
     EstimatorTable,
     live_augmented,
     live_covariance,
@@ -36,8 +37,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     count_missing_expected_readings,
     expected_reading_width,
 )
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_to_rotation_vector,
 )
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
@@ -97,12 +105,24 @@ def _estimator_actuator_state(
     q_est: np.ndarray,
     p: _Runtime,
     references,
+    previous_wheel_momenta: np.ndarray,
+    dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Use the interval-average wheel torque in the full-inertia rate equation.
+
+    The body receives the opposite change in wheel momentum, including the
+    part before a wheel fills. A wheel held for the whole interval contributes
+    zero. The initial sample only seeds the next interval.
+    """
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
     for w_i in range(p.wheel_commands.size):
-        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
-        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
+        momentum = y[13 + w_i]
+        if dt > 0.0:
+            torque = (previous_wheel_momenta[w_i] - momentum) / dt
+            applied_torque += p.wheel_axes[w_i] * torque
+        previous_wheel_momenta[w_i] = momentum
+        wheel_momentum += p.wheel_axes[w_i] * momentum
     if p.dipole_commands.size > 0 and references is not None:
         mag_i = references[0]
         if np.all(np.isfinite(mag_i)):
@@ -111,6 +131,25 @@ def _estimator_actuator_state(
                 mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
             applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
     return applied_torque, wheel_momentum
+
+
+@njit(cache=True, nogil=True)
+def _augmented_nees(
+    q: np.ndarray, w: np.ndarray, covariance: np.ndarray, truth: np.ndarray
+) -> float:
+    """NEES of the attitude and rate block: ``e' P6^-1 e``, NaN if ``P6`` is singular.
+
+    ``e`` is the rotation vector of ``q_true q_est^-1`` followed by
+    ``w_true - w_est``, as for the plain filters and the C++ augmented filters.
+    """
+    error = np.empty(6)
+    error[:3] = quaternion_to_rotation_vector(multiply(truth[:4], conjugate(q)))
+    error[3:] = truth[4:7] - w
+    block = np.ascontiguousarray(covariance[:6, :6])
+    try:
+        return np.dot(error, np.linalg.solve(block, error))
+    except Exception:
+        return np.nan
 
 
 @njit(cache=True, nogil=True)
@@ -143,18 +182,28 @@ def estimator_tick(
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
     the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
-    the orbit estimate and stay untouched.
+    the orbit estimate and stay untouched. A plain filter predicts with the
+    process model of its own row, ``est_rt.models[est_idx]``.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
+    changes = est_rt.thruster_changes
+    augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
+    if not augmented and live.previous_wheel_momenta.size:
+        # A later switch to an augmented filter predicts over just one tick.
+        live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
     if kind == EST_NONE:
+        if changes.size:
+            changes[0, 0] = 0
         return kind
     covariance = live_covariance(est_rt, live, est_idx)
-    if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
+    if augmented:
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
         refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
-        applied_t, wheel_h = _estimator_actuator_state(y, live.q, p, refs)
+        applied_t, wheel_h = _estimator_actuator_state(
+            y, live.q, p, refs, live.previous_wheel_momenta, dt
+        )
         update_augmented_estimator(
             live.q,
             live.w,
@@ -174,6 +223,8 @@ def estimator_tick(
             estimator_kind=kind,
             ukf_params=est_rt.ukf_params[est_idx],
         )
+        if estimator_flags & 128:
+            estimates[index, 56] = _augmented_nees(live.q, live.w, covariance, y)
         if estimator_flags & 4:
             estimates[index, 78:87] = covariance[:3, :3].ravel()
         if estimator_flags & 8:
@@ -182,6 +233,13 @@ def estimator_tick(
             estimates[index, 96 : 96 + aug_len] = aug_state
         live.aug[:aug_len] = aug_state
     else:
+        # The row's own process model: its propagation mode, inertia,
+        # disturbance torques and control noise.
+        model = est_rt.models[est_idx]
+        dt, inputs = prediction_interval(
+            changes, kind, live.q, live.w, covariance, live.psd,
+            est_rt.ukf_params[est_idx], model, y, index * dt, jd, dt, p,
+        )
         update_estimator(
             kind,
             live.q,
@@ -196,10 +254,17 @@ def estimator_tick(
             y[4:7],
             estimates[index, 43:],
             references=attitude_references(orbit_pos, jd, p, sensor_config),
+            custom=live.custom,
+            # Sensor samples lie on a uniform grid, including DOP853 stops.
+            time_s=index * dt,
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,
+            model=model,
+            inputs=inputs,
         )
+    if changes.size:
+        changes[0, 0] = 0
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]
     live.p[: n * n] = covariance.ravel()

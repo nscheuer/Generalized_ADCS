@@ -12,7 +12,9 @@ from .attitude_estimator import (
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
+    CustomEstimator,
     EstimateHandoffReport,
+    EstimatorInput,
 )
 from .orbit_estimator import OrbitEKF, OrbitEstimate, OrbitEstimator, OrbitGNSS
 
@@ -30,7 +32,9 @@ __all__ = [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeSRUKF",
     "AugmentedAttitudeUKF",
+    "CustomEstimator",
     "EstimateHandoffReport",
+    "EstimatorInput",
     "OrbitEKF",
     "OrbitEstimate",
     "OrbitEstimator",
