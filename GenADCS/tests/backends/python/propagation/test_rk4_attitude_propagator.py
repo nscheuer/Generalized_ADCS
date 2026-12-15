@@ -26,7 +26,10 @@ def test_torque_free_rotation_preserves_orbit_and_rate() -> None:
         atol=1e-8,
     )
     np.testing.assert_allclose(result.attitude.rates, state.attitude.rates)
-    assert result.orbit is state.orbit
+    # The orbit is frozen; only its epoch advances, by dt.
+    np.testing.assert_array_equal(result.orbit.position, state.orbit.position)
+    np.testing.assert_array_equal(result.orbit.velocity, state.orbit.velocity)
+    assert result.orbit.julian_date == pytest.approx(2451545.0 + 1.0 / 86400.0, abs=1e-12)
     if hasattr(_rk4_attitude_step, "nopython_signatures"):
         assert _rk4_attitude_step.nopython_signatures
 

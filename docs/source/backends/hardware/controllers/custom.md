@@ -89,16 +89,15 @@ Copy any state or command arrays you want to log, since GenADCS reuses them.
 
 Saved results omit your controller code and any objects it captures.
 For both compiled and regular Python controllers, keep your original law.
-After `satellite_result.to_satellite()`, set
-`satellite.adcs.controller = original_controller` before rerunning. For a
+After `satellite_result.to_satellite()` or `result.to_inputs()`, set
+`satellite.adcs.controller = original_controller` before running again. For a
 mode schedule, set `satellite.adcs.state_machine = original_machine` to
 reattach every law.
 
-The versioned satellite JSON format keeps parameters, state size, modes,
-goals and hardware masks. Replay stops before integration if a law is
-missing. Earlier builds retain mode information for plots and substitute
-`NoController` in the metadata copy. They do not restore the controller or
-mode schedule automatically.
+The saved configuration keeps parameters, state size, modes, goals and
+hardware masks. Such a result is marked as not rerunnable: `result.rerun()`
+raises with the reason, and a run of the rebuilt satellite stops before
+integration if a law is missing.
 
 Write commands into the zeroed `wheel_torque` (N·m) and `magnetic_dipole`
 (A·m²) arrays in configured actuator order and return `None`. A positive wheel

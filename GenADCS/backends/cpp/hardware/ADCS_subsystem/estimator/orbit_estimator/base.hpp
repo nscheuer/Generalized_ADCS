@@ -4,6 +4,7 @@
 // The estimate is x = [r, v] in GCRF (m, m/s) with a 6x6 covariance.
 // References: Montenbruck & Gill, Satellite Orbits (2000), chs. 3, 7, 8;
 // Tapley, Schutz & Born, Statistical Orbit Determination (2004), ch. 4.
+#include "../../../../environment/gravity/j_gravity_model.hpp"
 #include <Eigen/Dense>
 #include <limits>
 #include <set>
@@ -16,9 +17,10 @@ using Vector6 = Eigen::Matrix<double, 6, 1>;
 using Matrix6 = Eigen::Matrix<double, 6, 6>;
 
 // Earth constants of the GenADCS J-gravity model (environment/gravity).
-inline constexpr double kEarthMu = 3.986004415e14;
-inline constexpr double kEarthRadius = 6378137.0;
-inline constexpr double kEarthJ2 = 1.082626173852222e-3;
+inline constexpr double kEarthMu = omni::environment::kEarthGravityMuM3S2;
+inline constexpr double kEarthRadius =
+    omni::environment::kEarthGravityReferenceRadiusM;
+inline constexpr double kEarthJ2 = omni::environment::kEarthZonalCoefficients[0];
 
 inline constexpr int kOrbitNone = 0;
 inline constexpr int kOrbitGNSS = 1;

@@ -97,6 +97,14 @@ fn coupled_dop853_attempt_and_short_integration_succeed() {
     assert!(err.is_finite() && err >= 0.0);
     assert!((next[0] - 0.025_f64.cos()).abs() < 1e-10);
 
+    // The SciPy reference in test_dop853_embedded_error_and_endpoint_derivative
+    // gives 0.0641769507 for 12 s. A fifth-order RMS alone would give 32.18.
+    let (trial, slope, error) =
+        dop853_vec(&initial, &deriv, 2_451_545.0, 12.0, &runtime, 1e-9, &atol).unwrap();
+    assert!((error - 0.0641769507).abs() < 1e-8);
+    assert!((slope[3] + 0.05 * trial[0]).abs() < 1e-12);
+    assert!((slope[7] - trial[10]).abs() < 1e-12);
+
     let (times, states) = integrate_dop853_native(
         initial,
         2_451_545.0,
@@ -169,5 +177,41 @@ fn coupled_dop853_stops_stay_on_the_dt_grid() {
         }
         assert_eq!(*times.last().unwrap(), tf, "dt {dt} max_step {max_step}");
         assert!((states.last().unwrap()[0] - (0.05 * tf).cos()).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn dop853_observes_intermediate_stops_without_retaining_them() {
+    // Stop every two steps, record every six. Check a partial final step,
+    // a terminal sensor tick between outputs and a terminal output tick.
+    for tf in [3.125, 3.5, 4.5] {
+        let mut runtime = torque_free_runtime();
+        let initial = vec![
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+        ];
+        let mut seen = Vec::new();
+        let mut saved = Vec::new();
+        let (times, states) = crate::integrate_dop853_scheduled(
+            initial, 2_451_545.0, 0.25, tf, &mut runtime, 1e-9, vec![1e-12; 13],
+            1.0, 1e-6, false, 500, 2, 6, || Ok::<(), ()>(()),
+            |t, _, recorded, step, _| {
+                if let Some(k) = step {
+                    seen.push(k);
+                }
+                if recorded {
+                    saved.push(t);
+                }
+                Ok(false)
+            },
+        )
+        .unwrap();
+        let expected: Vec<_> = (0..=(tf * 4.0) as usize).step_by(2).collect();
+        assert_eq!(seen, expected);
+        assert_eq!(times, vec![0.0, 1.5, 3.0, tf]);
+        assert_eq!(saved, times);
+        assert_eq!(states.len(), times.len());
+        for (t, state) in times.iter().zip(states) {
+            assert!((state[0] - (0.05 * t).cos()).abs() < 1e-10);
+        }
     }
 }

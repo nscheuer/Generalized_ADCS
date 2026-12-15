@@ -16,7 +16,11 @@ void bind_estimator_sequential_srukf(py::module_ &m) {
                        py::object acceleration_psd, double alpha, double beta,
                        double kappa, bool fine_sensor_underweighting,
                        std::set<std::string> record,
-                       bool fine_sensor_no_reading_update) {
+                       bool fine_sensor_no_reading_update,
+                       std::string propagation,
+                       std::optional<Eigen::Matrix3d> inertia,
+                       std::vector<std::string> disturbance_torques,
+                       std::optional<Eigen::VectorXd> control_noise) {
              Eigen::Matrix3d psd;
              if (py::isinstance<py::float_>(acceleration_psd) ||
                  py::isinstance<py::int_>(acceleration_psd)) {
@@ -27,14 +31,20 @@ void bind_estimator_sequential_srukf(py::module_ &m) {
              }
              return AttitudeSequentialSRUKF(q, w, p, psd, alpha, beta, kappa,
                                             record, fine_sensor_underweighting,
-                                            fine_sensor_no_reading_update);
+                                            fine_sensor_no_reading_update,
+                 PropagationOptions::make(propagation, inertia,
+                                          disturbance_torques, control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
            py::arg("fine_sensor_underweighting") = false,
            py::arg("record") = std::set<std::string>{},
-           py::arg("fine_sensor_no_reading_update") = false)
+           py::arg("fine_sensor_no_reading_update") = false,
+           py::arg("propagation") = "dynamics",
+           py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
+           py::arg("disturbance_torques") = std::vector<std::string>{},
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
       .def_property_readonly_static(
           "COVARIANCE_SIZE",
           [](py::object) { return AttitudeSequentialSRUKF::COVARIANCE_SIZE; })

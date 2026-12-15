@@ -104,7 +104,7 @@ def _build_and_run(mode: str, *, tf: float = 60.0, progress: bool = False):
     sun = _sun_direction(JD0)
     q_true_init = _sun_aligned_attitude(sun)
     radius = 6_878_137.0
-    speed = math.sqrt(3.986004418e14 / radius)
+    speed = math.sqrt(Earth().gravitational_parameter / radius)
     pos = radius * sun
     axis = np.array([0.0, 0.0, 1.0])
     vel = speed * np.cross(axis, pos) / np.linalg.norm(np.cross(axis, pos))
