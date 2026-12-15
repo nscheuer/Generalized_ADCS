@@ -994,7 +994,7 @@ def simulate_uncoupled(
         only their torque; the two-body orbit ignores their force.
     :type ignore_thruster_force: bool
     :param sgp4_record: SGP4 record from the bound
-        :class:`SGP4OrbitalPropagator`, or ``None`` for the Keplerian orbit.
+        :class:`~GenADCS.backends.python.propagation.orbital_propagators.sgp4_orbital_propagator.SGP4OrbitalPropagator`, or ``None`` for the Keplerian orbit.
         With SGP4 the initial orbit is replaced by SGP4 at the initial epoch.
     :type sgp4_record: np.ndarray | None
     :return: Tuple of elapsed times, state matrix, and optional sensor/control arrays.

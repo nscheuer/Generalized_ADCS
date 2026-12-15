@@ -18,7 +18,7 @@ class PerpBFieldGoal(MagneticFieldGoal):
     :math:`\|\hat{\mathbf{B}} \times \hat{\mathbf{v}}\| < 10^{-6}` it falls
     back to :math:`\hat{\mathbf{B}} \times \mathbf{e}_x`, then to
     :math:`\hat{\mathbf{B}} \times \mathbf{e}_y` (as in 0.2.2). Roll and the
-    field model are as for :class:`BFieldGoal`.
+    field model are as for :class:`~GenADCS.backends.python.hardware.ADCS_subsystem.goals.bfield_goal.BFieldGoal`.
 
     Differs from 0.2.2: ``PerpBField_Goal`` used the inertial orbital rate
     :math:`\mathbf{r}\times\mathbf{v}/\|\mathbf{r}\|^2` as an approximate

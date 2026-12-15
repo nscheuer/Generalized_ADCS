@@ -28,7 +28,7 @@ def advance_sensor_bias(
 class Sensor:
     """Numba-compatible sensor configuration; noise is a 3x3 covariance.
 
-    ``bias`` is a constant 3-vector or a :class:`~GenADCS.backends.python.bias.Bias`
+    ``bias`` is a constant 3-vector or a :class:`~GenADCS.backends.python.bias.bias.Bias`
     model. The sensor owns a copy of the model in ``bias_model``; ``bias`` is
     always the current bias vector.
     """

@@ -106,7 +106,7 @@ class SGP4OrbitalPropagator:
     Positions and velocities are GCRF metres and
     metres per second; SGP4's TEME output is rotated with the package's
     IAU-76/80 frame model.  SGP4 includes its own WGS-72 :math:`J_2`-:math:`J_4`
-    gravity and B* drag, so it runs only in the split :class:`Solver`, and
+    gravity and B* drag, so it runs only in the split :class:`~GenADCS.backends.python.solver.solver.Solver`, and
     zonal, SRP, third-body and thrust forces are rejected; a drag model is
     used only as the B* source.
 
