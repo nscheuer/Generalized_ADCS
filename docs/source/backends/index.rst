@@ -14,6 +14,9 @@ fit together, start with :doc:`/learning_genadcs/index`.
 Run a simulation
 ----------------
 
+See :doc:`limitations` for custom Python callbacks, supported controller
+stages and restrictions on force models and solvers.
+
 .. grid:: 1 2 2 2
    :gutter: 3
 
@@ -163,6 +166,7 @@ The whole configuration API
 .. toctree::
    :hidden:
 
+   limitations
    state/index
    config/index
    hardware/index
