@@ -30,6 +30,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -269,7 +270,7 @@ def find_ffmpeg() -> Optional[str]:
 
 
 def ffmpeg_command(ffmpeg: str, frames_dir: Path, fps: float, out: Path, codec: str, crf: int) -> List[str]:
-    cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "%06d.png")]
+    cmd = [ffmpeg, "-n", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "%06d.png")]
     if codec == "gif":
         palette = (
             "fps=10,scale=640:-1:flags=lanczos,split[s0][s1];"
@@ -292,8 +293,12 @@ def _work_dir(binary: Path, name: str) -> Path:
         base = _windows_local_appdata()
         if base is not None:
             return base / "genADCS" / "viewer" / "render" / name
-    import tempfile
     return Path(tempfile.gettempdir()) / "generalized_adcs_render" / name
+
+
+def _require_unused(path: Path) -> None:
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"{path} already exists. Please choose another output name.")
 
 
 def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binary: Optional[str | Path] = None,
@@ -310,12 +315,11 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     :param keep_frames: Keep the final PNG frames next to the video, in a new directory ``<out stem>_frames``.
         An existing directory of that name is never replaced: the call stops before rendering.
     :param keep_work: Keep the viewer's raw images and the job (for debugging); their folder is in the metadata.
-    :return: Paths and the metadata also written to ``<out>.json``.
+    :return: Paths and metadata written to ``<out stem>.json``, or ``render.json`` for PNG output.
     :raises RuntimeError: If the viewer fails, or ffmpeg is needed but not found.
-    :raises FileExistsError: If ``keep_frames`` is set and ``<out stem>_frames`` already exists.
+    :raises FileExistsError: If the video, metadata, a target PNG or the kept frames directory already exists.
+        For PNG output, an existing directory with unrelated files is allowed.
     """
-    from PIL import Image
-
     from GenADCS.backends.shared.viewer.binary_manager import find_viewer
     from GenADCS.backends.shared.viewer.launcher import (
         _default_assets,
@@ -330,27 +334,38 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     job.validate()
     if codec not in CODECS:
         raise ValueError(f"codec must be one of {list(CODECS)}")
+    out = Path(out)
+    if codec == "none":
+        if out.is_dir():
+            for i in range(job.n_frames):
+                _require_unused(out / f"{i:06d}.png")
+        else:
+            _require_unused(out)
+        side = out / "render.json"
+    else:
+        out = out.with_suffix(CODECS[codec][0])
+        _require_unused(out)
+        if keep_frames:
+            _require_unused(out.with_name(out.stem + "_frames"))
+        side = out.with_suffix(".json")
+    _require_unused(side)
+
+    from PIL import Image
+
     ffmpeg = find_ffmpeg() if codec != "none" else None
     if codec != "none" and ffmpeg is None:
         raise RuntimeError("ffmpeg not found: install it, or `pip install imageio-ffmpeg` (extra viewer), "
                            "or use codec='none' for PNG frames")
-    out = Path(out)
-    if codec != "none":
-        out = out.with_suffix(CODECS[codec][0])
-        if keep_frames and out.with_name(out.stem + "_frames").exists():
-            # Checked before the render so no time is lost. The directory may hold anything, so it is left alone.
-            raise FileExistsError(
-                f"{out.with_name(out.stem + '_frames')} already exists and keep_frames would write there; "
-                "move or delete it, or choose another output name")
     vlog = VizLog.open(log_path)
     rid = str(run_id) if run_id is not None else str(vlog.run_ids[0])
     ts = vlog.read(rid, "t_s")[:, 0]
     plan = samples(job, float(ts[0]), float(ts[-1]))
     exe = find_viewer(binary)
     job_hash = hashlib.sha256(json.dumps(job.to_json(), sort_keys=True).encode()).hexdigest()[:16]
-    work = _work_dir(exe, f"{out.stem}_{job_hash}")
-    if work.exists():
-        shutil.rmtree(work)
+    # Preserve raw images kept by a previous render with the same name and job.
+    base = _work_dir(exe, f"{out.stem}_{job_hash}")
+    base.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=base.name + "_", dir=base.parent))
     raw = work / "raw"
     raw.mkdir(parents=True)
     rate = (plan[-1]["t"] - plan[0]["t"]) / max(plan[-1]["u"] - plan[0]["u"], 1e-9) if len(plan) > 1 else 1.0
@@ -389,13 +404,15 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     for i in range(job.n_frames):
         img = lambda j: np.asarray(Image.open(raw / f"{i:06d}_{j:02d}.png").convert("RGB"))
         m = job.motion_blur
+        frame = frames_dir / f"{i:06d}.png"
         if simple:
-            shutil.copyfile(raw / f"{i:06d}_00.png", frames_dir / f"{i:06d}.png")
-        elif m == 1:
-            Image.fromarray(average_linear([img(0)], job.supersample)).save(frames_dir / f"{i:06d}.png")
+            with (raw / f"{i:06d}_00.png").open("rb") as src, frame.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
         else:
-            Image.fromarray(average_linear([img(j) for j in range(m)], job.supersample, sharp=(img(m), img(m + 1)))
-                            ).save(frames_dir / f"{i:06d}.png")
+            sharp = (img(m), img(m + 1)) if m > 1 else None
+            pixels = average_linear([img(j) for j in range(m)], job.supersample, sharp=sharp)
+            with frame.open("xb") as dst:
+                Image.fromarray(pixels).save(dst, format="PNG")
     video = None
     ffmpeg_version = None
     if codec != "none":
@@ -415,12 +432,11 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
             "ffmpeg": ffmpeg_version, "viewer": viewer_meta, "render_wall_s": t_render,
             "work_dir": str(work) if keep_work else None,
             "total_wall_s": time.perf_counter() - t_wall}
-    side = (out.with_suffix(".json") if codec != "none" else out / "render.json")
-    side.write_text(json.dumps(meta, indent=1, default=str))
+    with side.open("x", encoding="utf-8") as stream:
+        json.dump(meta, stream, indent=1, default=str)
     if not keep_work:
-        shutil.rmtree(work / "raw", ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
         if codec != "none" and not keep_frames:
-            shutil.rmtree(work, ignore_errors=True)
             frames_dir = Path()
     log(f"[render] done in {meta['total_wall_s']:.1f} s -> {video or out}")
     return RenderResult(video, frames_dir, meta)

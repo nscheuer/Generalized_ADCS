@@ -277,3 +277,43 @@ def test_render_video_keeps_an_existing_frames_directory(tmp_path, monkeypatch):
         render_module.render_video(tmp_path / "missing_log", job, tmp_path / "orbit.mp4", keep_frames=True)
     assert notes.read_text() == "not a frame"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["orbit_frames"]
+
+
+@pytest.mark.parametrize("flags, include", [([], True), (["--torques", "none"], False)])
+def test_convert_respects_torque_option(tmp_path, flags, include):
+    cli = import_module("GenADCS.backends.shared.viewer.__main__")
+    config = from_satellite(_satellite(), "Python")
+    sat = SatelliteResult(TIMES, _fields(), config)
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
+    source = sim.save(tmp_path / "orbit.h5")
+    path = tmp_path / "orbit.vizlog"
+    assert cli.main(["convert", str(source), str(path), *flags]) == 0
+    log = VizLog.open(path, mmap=False)
+    assert log.manifest["ephemeris"]["name"] == "DE421"
+    assert ("tau_act_body" in log.channels) is include
+    sources = {overlay.get("source") for overlay in log.scene["overlays"]}
+    assert ("tau_act_body" in sources) is include
+    assert "h_rw_body" in sources
+
+
+@pytest.mark.parametrize("ephem", ("de440s", "de442s"))
+def test_convert_rejects_unavailable_ephemeris(ephem, capsys):
+    cli = import_module("GenADCS.backends.shared.viewer.__main__")
+    with pytest.raises(SystemExit) as error:
+        cli.main(["convert", "input.h5", "output.vizlog", "--ephem", ephem])
+    assert error.value.code == 2
+    assert "--ephem" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags, codec", [([], "h264"), (["--codec", "gif"], "gif")])
+def test_cli_render_codec(tmp_path, monkeypatch, flags, codec):
+    cli = import_module("GenADCS.backends.shared.viewer.__main__")
+    calls = []
+
+    def capture(path, job, out, **options):
+        calls.append(options["codec"])
+        return render_module.RenderResult(out, tmp_path, {})
+
+    monkeypatch.setattr(render_module, "render_video", capture)
+    assert cli.main(["render", "input", str(tmp_path / "out"), *flags]) == 0
+    assert calls == [codec]

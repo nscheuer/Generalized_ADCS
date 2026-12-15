@@ -13,7 +13,7 @@ def _convert(args: argparse.Namespace) -> int:
     ephem = DE421()
     sim = SimulationResult.load(args.input)
     out = results_to_vizlog(sim, args.output, ephem=ephem, overwrite=args.overwrite,
-                            model=args.model)
+                            model=args.model, include_actuator_torque=args.torques != "none")
     print(f"wrote {out}")
     return 0
 
@@ -94,7 +94,7 @@ def _render(args: argparse.Namespace) -> int:
         res = render_video(args.path, job, args.out, binary=args.viewer, project=args.viewer_project,
                            assets=args.assets, codec=args.codec, crf=args.crf, keep_frames=args.keep_frames,
                            run_id=args.run)
-    except (ViewerNotFoundError, RuntimeError, ValueError) as e:
+    except (ViewerNotFoundError, RuntimeError, ValueError, FileExistsError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(res.video or res.frames_dir)
@@ -119,9 +119,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("convert", help="convert a saved .sim results file to an adcs-vizlog directory")
     p.add_argument("input", type=Path)
     p.add_argument("output", type=Path)
-    p.add_argument("--ephem", default="de421", choices=["de421", "de440s", "de442s"],
+    p.add_argument("--ephem", default="de421", choices=["de421"],
                    help="ephemeris for recomputed quantities (default: de421, as the simulation)")
-    p.add_argument("--torques", default="nominal", choices=["nominal", "none"])
+    p.add_argument("--torques", default="nominal", choices=["nominal", "none"],
+                   help="include recomputed actuator torque (nominal, default) or omit it (none)")
     p.add_argument("--model", type=Path, help="spacecraft model sidecar (.viz.json) from GenADCS.backends.shared.viewer.mesh_import")
     p.add_argument("--overwrite", action="store_true")
     p.set_defaults(func=_convert)
@@ -143,12 +144,13 @@ def main(argv=None) -> int:
     p.set_defaults(func=_view)
 
     p = sub.add_parser("render", help="render a vizlog to a video (offline, frame-exact)",
-                       description="Examples:\n  python -m GenADCS.backends.shared.viewer render run.vizlog run.mp4 --duration 10 --res 1920x1080 "
+                       description="Use a new output name. Existing video, metadata and frame files are preserved.\n"
+                                   "Examples:\n  python -m GenADCS.backends.shared.viewer render run.vizlog run.mp4 --duration 10 --res 1920x1080 "
                        "--supersample 2 --motion-blur 4\n  python -m GenADCS.backends.shared.viewer render run.vizlog fly.mp4 "
                        "--key at=0,dist=1.5 --key at=8,dist=2e6,yaw=-60,pitch=30\n  python -m GenADCS.backends.shared.viewer render run.vizlog "
                        "out.mp4 --job job.json", formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("path", type=Path)
-    p.add_argument("out", type=Path, help="output video (.mp4 / .mov), or a directory with --codec none")
+    p.add_argument("out", type=Path, help="output video (.mp4 / .mov / .gif), or a directory with --codec none")
     p.add_argument("--job", type=Path, help="RenderJob as JSON (fields of GenADCS.backends.shared.viewer.render.RenderJob)")
     p.add_argument("--duration", type=float, help="video length [s] (default 10)")
     p.add_argument("--fps", type=float)
@@ -161,7 +163,7 @@ def main(argv=None) -> int:
     p.add_argument("--ui", action="store_true", help="draw the timeline and HUD into the video")
     p.add_argument("--key", action="append", help="camera key: at=T,mode=orbit|earth,frame=lvlh|inertial|body,"
                    "dist=M,yaw=DEG,pitch=DEG,fov=DEG,ease=smooth|linear (repeat)")
-    p.add_argument("--codec", default="h264", choices=["h264", "h265", "prores", "none"])
+    p.add_argument("--codec", default="h264", choices=["h264", "h265", "prores", "gif", "none"])
     p.add_argument("--crf", type=int, default=16, help="h264/h265 quality (lower is better)")
     p.add_argument("--keep-frames", action="store_true")
     p.add_argument("--run", help="run id (default: the first)")

@@ -351,6 +351,8 @@ def _sat_columns(
     satellite: Any,
     epoch_jd: float,
     ephem: Any,
+    *,
+    include_actuator_torque: bool = True,
 ) -> tuple[Dict[str, np.ndarray], Dict[str, Channel], List[str]]:
     t_s = np.asarray(sat_res.times_s, dtype=float)
     n = len(t_s)
@@ -428,7 +430,7 @@ def _sat_columns(
             cols["h_rw_body"] = h_wheel @ _unit_axes(wheels)
             specs["h_rw_body"] = channel_spec("h_rw_body")
 
-    tau_act = _actuator_torque(fields, adcs, n)
+    tau_act = _actuator_torque(fields, adcs, n) if include_actuator_torque else None
     if tau_act is not None:
         cols["tau_act_body"] = tau_act
         specs["tau_act_body"] = channel_spec("tau_act_body", provenance=_ACTUATOR_TORQUE_PROVENANCE)
@@ -629,6 +631,7 @@ def results_to_vizlog(
     path: str | Path,
     *,
     ephem: Any = None,
+    include_actuator_torque: bool = True,
     overwrite: bool = False,
     model: Optional[str | Path] = None,
     overlays: Optional[Any] = "default",
@@ -636,13 +639,21 @@ def results_to_vizlog(
     bookmarks: Optional[List[Any]] = None,
     sites: Optional[List[Any]] = None,
 ) -> Path:
-    """Convert a GenADCS :class:`SimulationResult` into a vizlog directory."""
+    """Convert a GenADCS :class:`SimulationResult` into a vizlog directory.
+
+    Set ``include_actuator_torque=False`` to omit the derived actuator
+    torque and its default overlay while retaining wheel momentum.
+    """
     if ephem is None:
         ephem = DE421()
 
     sat_items = list(sim.satellites.items())
     first_sat = sat_items[0][1].to_satellite()
-    per_run = [_sat_columns(sat_res, sat_res.to_satellite(), sim.epoch_jd, ephem) for _, sat_res in sat_items]
+    per_run = [
+        _sat_columns(sat_res, sat_res.to_satellite(), sim.epoch_jd, ephem,
+                     include_actuator_torque=include_actuator_torque)
+        for _, sat_res in sat_items
+    ]
 
     for name, arr in (extra_channels or {}).items():
         arr = np.asarray(arr, dtype=float)
