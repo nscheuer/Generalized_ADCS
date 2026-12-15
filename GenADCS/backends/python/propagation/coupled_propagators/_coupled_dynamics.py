@@ -805,11 +805,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
     atmosphere = environment.atmosphere
-    if has_drag and not isinstance(atmosphere, (NRLMSISE00, SMADAtmosphere)):
+    if has_drag and type(atmosphere) not in (NRLMSISE00, SMADAtmosphere):
         raise ValueError(
             "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
         )
-    if (has_srp or third_body) and not isinstance(environment.ephemeris, DE421):
+    if (has_srp or third_body) and type(environment.ephemeris) is not DE421:
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
@@ -863,7 +863,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris = environment.ephemeris
     if third_body_model is not None and isinstance(ephemeris, DE421):
         model = third_body_model
-        if model.mass != mass or model.segments is not _prepared_array(ephemeris, "_segments"):
+        if (
+            model.mass != mass
+            or type(model.ephemeris) is not DE421
+            or model.segments is not _prepared_array(ephemeris, "_segments")
+        ):
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
