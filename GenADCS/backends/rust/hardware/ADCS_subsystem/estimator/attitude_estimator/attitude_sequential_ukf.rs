@@ -652,26 +652,28 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
     (v + PI).rem_euclid(2.0 * PI) - PI
 }
 
-/// Weighted mean direction of `angles`: the angle of the weighted sum of unit vectors, or
-/// `angles[0]` if they cancel.
-///
-/// The mean of the sigma-point angles of a fine Sun or Earth sensor. `atan2` angles behind the
-/// sensor jump from +180 to -180 degrees where a sigma point crosses the plane `x = 0` (or
-/// `y = 0`), but as points on a circle they are close, and the weighted sum of `(cos, sin)` is
-/// continuous there. The mean is therefore unchanged by an arbitrarily small move of a sigma
-/// point across that plane, and symmetric sigma points around a target on the boresight (angles
-/// `+a` and `-a`) average to zero, whereas the mean of wrapped differences from the first sigma
-/// point jumps.
-///
-/// The sum is taken of the angles relative to the first one, which is added back afterwards:
-/// equal angles then give exactly that angle on every platform, so sigma points without attitude
-/// spread have deviations of exactly zero and the update is recognised as singular.
+/// Local circular prediction for a fine Sun or Earth sensor. Limit the
+/// angular shift by forward support and the paired projections at a pole.
+/// See the estimator guide. Relative angles keep equal predictions exact.
 pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
     let first = angles[0];
-    let sine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).sin()).sum();
-    let cosine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).cos()).sum();
-    if sine.hypot(cosine) > 1e-12 {
-        let value = first + sine.atan2(cosine);
+    let n = angles.len() / 2;
+    let mut sine = 0.0;
+    let mut cosine = 0.0;
+    let mut bound = 1.0_f64;
+    for (k, (&angle, &weight)) in angles.iter().zip(weights).enumerate() {
+        let relative = angle - first;
+        let projection = relative.cos();
+        sine += weight * relative.sin();
+        cosine += weight * projection;
+        if k > 0 && k <= n {
+            let pair = projection.abs() + (angles[k + n] - first).cos().abs();
+            bound = bound.min(pair);
+        }
+    }
+    if cosine > 1e-12 {
+        bound = bound.min(cosine);
+        let value = first + sine.atan2(cosine).clamp(-bound, bound);
         if value > std::f64::consts::PI {
             value - 2.0 * std::f64::consts::PI
         } else if value < -std::f64::consts::PI {
@@ -682,6 +684,32 @@ pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
     } else {
         first
     }
+}
+
+/// Replace the angle column by its local deviations and return the
+/// circular prediction and the unresolved variance of the two possible
+/// lifts near the antipode. See the estimator guide for the mixture.
+pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64]) -> (f64, f64) {
+    let mean = circular_mean(angles, weights);
+    let mut spread = 0.0;
+    for (k, angle) in angles.iter_mut().enumerate() {
+        *angle = wrap_angle(*angle - mean);
+        if k != 0 {
+            spread += weights[k] * (*angle * *angle);
+        }
+    }
+    let width = (spread / (4.0 * PI)).min(0.5 * PI);
+    let mut extra = 0.0;
+    for (k, angle) in angles.iter_mut().enumerate().skip(1) {
+        let gap = PI - angle.abs();
+        if gap < width {
+            let x = gap / width;
+            let sign_mean = 0.5 * x * (3.0 - x * x);
+            *angle = (PI * sign_mean - gap).copysign(*angle);
+            extra += weights[k] * (PI * PI) * (1.0 - sign_mean * sign_mean);
+        }
+    }
+    (mean, extra)
 }
 
 pub(crate) fn record_measurement_diagnostics(
@@ -916,14 +944,14 @@ fn step_impl(
             let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut residual = [0.0; 3];
             if kind == 4 || kind == 5 {
-                let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
-                    let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    z_mean[a] = circular_mean(&angles, &w_m);
+                    let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
                     for k in 0..SIGMA_COUNT {
-                        dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
+                        dz_pts[k][a] = angles[k];
                     }
-                    residual[a] = wrap_angle(observed[a] - z_mean[a]);
+                    residual[a] = wrap_angle(observed[a] - mean);
+                    r[a][a] += variance;
                 }
                 if fine_sensor_underweighting {
                     let Some(extra) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {

@@ -42,10 +42,10 @@ form enlarged the covariance after a large correction and so hid part of
 this. The exact reset removes that inflation. `fine_sensor_underweighting=True` reduces the
 gain of those updates.
 
-The regression tests include 20 runs from a 1 rad prior with
+The Python sequential UKF regression test covers 20 runs from a 1 rad prior with
 gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. By
 default 17 runs are below 1° within 5 ticks and the others after 57, 88 and
-254 ticks. With underweighting it is 17 within 6 ticks, then 16, 49 and 214.
+254 ticks. With underweighting it is 17 within 6 ticks, then 16, 46 and 214.
 In a separate run that starts 160° off (seed 58), the sequential UKF and
 SRUKF first get below 1° at tick 105 by default and tick 4 with
 underweighting. At tick 30 the default attitude error is 39.7° and the
@@ -66,7 +66,56 @@ For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf
 
 $$\lambda = \alpha^2 (n + \kappa) - n, \quad \gamma = \sqrt{n + \lambda}, \quad w^m_0 = \frac{\lambda}{n + \lambda}, \quad w^c_0 = w^m_0 + 1 - \alpha^2 + \beta, \quad w^m_i = w^c_i = \frac{1}{2(n + \lambda)}.$$
 
-The defaults $\alpha = 1$, $\beta = 2$, $\kappa = 0$ give $\lambda = 0$, $w^m_0 = 0$, $w^c_0 = 2$ and, for the 6-state filters, $\gamma = \sqrt{6}$. The attitude part of each sigma point is applied as $\operatorname{Exp}(\gamma\,\mathbf{S}_i) \otimes \hat{\mathbf{q}}$; if the widest point would rotate more than $2\arcsin 0.95$ (about 144°), the six-state UKFs shrink $\alpha$ for that step so that every point stays on the chart, and the augmented UKFs clip that point's attitude offset. `alpha`, `beta` and `kappa` are constructor arguments.
+The defaults are $\alpha=1$ and $\beta=2$. Six-state sequential, square-root
+and batched filters default to $\kappa=0$. The augmented UKF and SRUKF use
+$3-n$ when given `kappa=None`, including when no extra blocks are enabled.
+An explicit value overrides the default.
+
+With $\alpha=1$ and $\kappa=3-n$, $\gamma=\sqrt{3}$ and every off-centre
+weight is $1/6$. In standardized coordinates the two points on each axis
+reproduce the Gaussian fourth moment $2(\sqrt{3})^4/6=3$. The same points
+give zero for mixed fourth moments $E[x_i^2 x_j^2]$ with $i\ne j$, where
+independent standard Gaussians give one. This motivates the tuning. Accuracy still depends on the nonlinear sensor model. See Julier and Uhlmann,
+[Unscented Filtering and Nonlinear Estimation, Appendix II](https://www.cs.ubc.ca/~murphyk/Papers/Julier_Uhlmann_mar04.pdf).
+
+For the augmented default, $w_0^m=1-n/3$ and $w_0^c=3-n/3$. With twelve
+states these are $-3$ and $-1$. The square-root filter handles negative
+covariance weight by a Cholesky downdate. Check the resulting covariance
+when using broad priors or custom parameters.
+
+### Tuning for acquisition
+
+The augmented default keeps the nominal distance of a sigma point independent
+of how many bias or dynamics states are added. Setting `kappa=0.0` restores
+the previous tuning. Compare the two with the same initial errors and
+measurements. In the twelve-state turning-reference test, both filters
+estimate gyroscope and magnetometer biases with a 0.4 rad prior. The field
+rotates about the inertial y axis at 0.01 rad/s. After 120 one-second samples
+the attitude errors for seed 418 were 0.74° with $\kappa=-9$ and 0.84°
+with $\kappa=0$. This example tests the state and both bias estimates
+against known truth. Different priors and viewing geometries can change
+the ranking.
+
+See `test_ukf_default_tuning.py` in the conformance estimator tests for the
+paired run, an independent single-update reference and a test of covariance
+and state agreement between both implementations during acquisition.
+
+### Limiting the rotation spread
+
+The attitude part of a sigma point uses a rotation vector. To stay in the
+local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
+the largest norm of the first three entries of a factor column. When
+$\alpha\sqrt{n+\kappa}\,m>c$, use
+
+$$\alpha_{\rm eff}=\frac{c}{m\sqrt{n+\kappa}}$$
+
+for this set of points and recompute **all** weights with that value.
+Otherwise use the requested $\alpha$. This does not change the stored
+tuning. For each column, the two points at offsets $\pm\gamma\mathbf S_i$
+contribute $2(1/(2\gamma^2))\gamma^2\mathbf S_i\mathbf S_i^T$ to the
+covariance. Together they reproduce $P$, including correlations with
+the other states. Shortening only individual rotations while keeping the
+original weights would shrink the prior before any observation.
 
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one measurement vector and one update, which does not depend on their order, at the cost of a larger innovation covariance. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
@@ -264,7 +313,7 @@ K.-L. Lai and R. R. Harman,
 For sigma-point moments see S. J. Julier and J. K. Uhlmann,
 [Unscented Filtering and Nonlinear Estimation](https://www.cs.ubc.ca/~murphyk/Papers/Julier_Uhlmann_mar04.pdf).
 
-References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
+References: S. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear Estimation," *Proc. IEEE* 92(3):401–422, 2004, doi:10.1109/JPROC.2003.823141; E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
 
 ## Non-recursive determination
 
@@ -563,22 +612,71 @@ See [Kalman filtering with censored measurements](https://arxiv.org/abs/2002.085
 and the discussion of bounded fields and negative information in
 [LeGrand and Ferrari](https://arxiv.org/abs/2207.11356).
 
-The UKFs compare the two angles as angles on a circle. Behind the sensor
-$\operatorname{atan2}(x,z)$ jumps from $+180^\circ$ to $-180^\circ$ across the
-half plane $x=0$ (and $\operatorname{atan2}(y,z)$ across $y=0$), so a sigma point
-a hair on either side of it has a prediction a full turn apart on the real
-line, although the two are the same point on a circle. The mean of the sigma
-points' angles $a_k$ with weights $w_k$ is therefore the circular mean
-$\bar a = \operatorname{atan2}(\sum_k w_k \sin a_k, \sum_k w_k \cos a_k)$, and the
-deviations and the residual are wrapped to $(-180^\circ, 180^\circ]$ about
-it. $\bar a$ is continuous across the cut and a prior that is symmetric about
-the boresight, with a target on it, predicts $\bar a = 0$, so a correct
-estimate is not moved, whereas the mean of wrapped differences from one sigma
-point would jump with the sign of an offset of $10^{-12}$ rad. The
-deviations of the sigma points that lie exactly opposite $\bar a$ on the circle
-can still change sign across the cut; they scale the gain, not the mean, so
-the correction of a matched reading stays continuous but the covariance after it
-need not be.
+### Fine-sensor angle prediction for broad priors
+
+All five UKFs use the same local circular prediction for each fine Sun
+or Earth angle. Behind the sensor, directions immediately to either side of
+the cut at $180^\circ$ have nearly equal sines and cosines. Averaging
+angles directly can put their mean on the opposite side of the circle.
+
+Let $a_0$ be the predicted angle of the central sigma point, including its
+assumed bias. With $d_k=a_k-a_0$ and the mean weights, compute
+
+$$C=\sum_k w^m_k\cos d_k,\qquad S=\sum_k w^m_k\sin d_k.$$
+
+For a tight cloud the prediction is $a_0+\operatorname{atan2}(S,C)$,
+wrapped to the principal interval. The relative angles preserve identical
+predictions exactly. With negative weights a symmetric cloud can have
+$S=0$ and $C<0$, which would move the prediction by half a turn. There
+is another ambiguity when a pair of rotations takes the target to the
+sensor horizon. At the pole one of the two angle projections can vanish.
+
+The implementation uses a **local approximation** in these cases. If
+$C\le 10^{-12}$ it keeps $a_0$. Otherwise it limits the circular shift
+in radians to $[-b,b]$, with $n$ the dimension of the error state and
+
+$$b=\min\left(1,C,\min_{1\le i\le n}
+\left(|\cos d_i|+|\cos d_{i+n}|\right)\right).$$
+
+The bound shrinks continuously as forward support disappears or as both
+members of a plus/minus pair approach a right angle from the centre.
+This is a numerical safeguard for the predicted angle. It is heuristic
+and can affect a broad, asymmetric prior. The innovation remains the
+wrapped difference between the actual reading and the prediction.
+
+A circular prediction alone still leaves a sign ambiguity in the gain.
+A sigma point directly opposite the predicted angle $\hat a$ can have a
+deviation of either $+\pi$ or $-\pi$. Picking one makes the cross-covariance
+jump when a target passes behind the sensor. Dropping the point would
+discard its uncertainty.
+
+For each angle separately, let $u_k=\operatorname{wrap}(a_k-\hat a)$ and
+$g_k=\pi-|u_k|$. The two nearest representations of the deviation have
+lengths $\pi-g_k$ and $\pi+g_k$. Their squared lengths differ by $4\pi g_k$.
+The filters treat them as ambiguous when that difference is smaller than
+the second moment of the off-centre points, while keeping deviations
+within $\pm\pi/2$ unchanged. Specifically, the blending width in radians is
+
+$$B=\min\left(\frac{\pi}{2},
+\frac{1}{4\pi}\sum_{k=1}^{2n} w_k^m u_k^2\right).$$
+
+The off-centre weights are positive and equal for the mean and covariance.
+The central point stays within one radian of the prediction. For $g_k\ge B$
+the filter uses $u_k$ unchanged. For $g_k<B$, set $x=g_k/B$ and
+$m=x(3-x^2)/2$. Give the shorter and longer representations weights
+$(1+m)/2$ and $(1-m)/2$. Use their mean
+$\operatorname{sign}(u_k)(\pi m-g_k)$ for the cross-covariance and the
+innovation covariance. Add the remaining variance $w_k^c\pi^2(1-m^2)$ to
+that angle's innovation variance. At the antipode the signed contribution
+vanishes and the full variance remains. At the other end the interpolation
+matches the ordinary deviation and its first derivative.
+
+This is a local approximation that treats the two sign choices independently.
+The optional underweighting adds its own covariance term. Check acquisition
+separately from tracking. An angle at a projection pole, with both arguments
+of its $\operatorname{atan2}$ zero, is undefined. A broad prior can put a
+sigma point there even for a valid reading. The interpolation does not
+guarantee continuity at such a pole.
 
 The update approximates the posterior and does not integrate the visibility
 indicator above. A missing sample can also have causes such as eclipse or

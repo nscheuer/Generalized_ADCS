@@ -21,24 +21,24 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .attitude_sequential_ukf import (
-    _sigma_attitudes,
     _chart_limited_alpha,
     _cholesky_psd,
+    _fine_deviations,
     _record_measurement_diagnostics,
+    _second_order_noise,
+    _sigma_attitudes,
     _state_deviations,
     _ukf_weights,
-    _circular_mean,
-    _second_order_noise,
     _wrap_angles,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_solve, sqrt_factor_singular
 from .direction_updates import (
     coarse_sun_censoring,
-    ungated_latent_measurement as latent_measurement,
-    ungated_measurement as direction_measurement,
     non_detection_sigma_terms,
 )
+from .direction_updates import ungated_latent_measurement as latent_measurement
+from .direction_updates import ungated_measurement as direction_measurement
+from .innovation import innovation_solve, sqrt_factor_singular
 
 
 class AttitudeSequentialSRUKF(AttitudeFilter):
@@ -518,15 +518,14 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                z_mean = _circular_mean(z_pts, w_m)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 if fine_sensor_underweighting:
-                    extra = _second_order_noise(
+                    extra += _second_order_noise(
                         q, i, sensor_config, references, dx_pts, w_m, z_pts[0]
                     )
                     if not np.all(np.isfinite(extra)):
                         continue
+                if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
             else:
                 z_mean = w_m @ z_pts

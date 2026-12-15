@@ -235,6 +235,7 @@ fn predict_sqrt_augmented(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
     let pts = sigma_points_from_factor_augmented(
@@ -535,7 +536,7 @@ pub fn step_augmented_srukf(
             }
         }
 
-        let Some((dz_pts, residual)) = compute_measurement_sigma_points(
+        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -549,6 +550,15 @@ pub fn step_augmented_srukf(
             );
             continue;
         };
+
+        if extra[0] > 0.0 || extra[1] > 0.0 {
+            let noise = super::attitude_sequential_srukf::noise_sqrt_plus(
+                [[s_r[0], s_r[1]], [s_r[2], s_r[3]]],
+                [[extra[0], 0.0], [0.0, extra[1]]],
+            );
+            s_r[..2].copy_from_slice(&noise[0]);
+            s_r[2..].copy_from_slice(&noise[1]);
+        }
 
         if let Ok((qn, wn, an, sn)) = correct_srukf_augmented(
             q,
