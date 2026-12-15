@@ -5,8 +5,8 @@ use pyo3::pyclass_init::PyClassInitializer;
 use super::attitude_mekf_py::parse_sensor_config;
 use super::augmented_attitude_mekf::AUGMENTED_DIAGNOSTIC_FIELDS;
 use super::augmented_attitude_mekf_py::{
-    dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_inertia_vec6,
-    parse_meta, parse_psd_spec, vector,
+    dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_bias_map,
+    parse_inertia_vec6, parse_meta, parse_psd_spec, vector,
 };
 use super::augmented_attitude_ukf::{self, AugmentedAttitudeUKF};
 use super::base::{AttitudeEstimator, DIAGNOSTIC_FIELDS};
@@ -407,7 +407,7 @@ fn predict_augmented_ukf(
     let kappa = kappa.unwrap_or(3.0 - n_total as f64);
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
-    let meta = parse_meta(py, aug_meta)?;
+    let meta = parse_meta(py, aug_meta, aug_v.len(), n_total, apsd_v.len())?;
     let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
     let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
     let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
@@ -460,16 +460,7 @@ fn step_augmented_ukf(
     let kappa = kappa.unwrap_or(3.0 - n_total as f64);
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
-    let meta = parse_meta(py, aug_meta)?;
-    let sbm_rows: Vec<Vec<i64>> = py
-        .import("numpy")?
-        .call_method1("asarray", (sensor_bias_map, "int64"))?
-        .call_method0("tolist")?
-        .extract()?;
-    let sbm: Vec<[isize; 2]> = sbm_rows
-        .into_iter()
-        .map(|r| [r[0] as isize, r[1] as isize])
-        .collect();
+    let meta = parse_meta(py, aug_meta, aug_v.len(), n_total, apsd_v.len())?;
     let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
     let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
     let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
@@ -479,6 +470,7 @@ fn step_augmented_ukf(
         .call_method0("ravel")?
         .extract()?;
     let cfg = parse_sensor_config(py, sensor_config, references)?;
+    let sbm = parse_bias_map(py, sensor_bias_map, &cfg.code, meta.n_bias)?;
     // Row 0 of `references` is the inertial magnetic field, as in the Python kernel.
     let mag_i = match references {
         Some(refs) if !refs.is_none() => matrix::<3, 3>(py, refs, "references")?[0],
@@ -486,8 +478,8 @@ fn step_augmented_ukf(
     };
 
     let (qn, wn, an, pn) = augmented_attitude_ukf::step_augmented_ukf(
-        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h,
-        mag_i, dt, &reading, &cfg, alpha, beta, kappa,
+        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h, mag_i,
+        dt, &reading, &cfg, alpha, beta, kappa,
     )
     .map_err(PyValueError::new_err)?;
 

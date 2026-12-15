@@ -16,13 +16,118 @@
 
 namespace omni::propagation {
 namespace est = omni::hardware::estimator;
+namespace {
+/// The estimator's view of one sensor: its kind, mounting, misalignment,
+/// known bias, noise and limits, with the recorded field and reading width.
+/// False for a sensor the attitude estimators do not read (GNSS and
+/// accelerometer). The offset and sensor index are the caller's.
+bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
+                      std::string &field, int &width) {
+  return std::visit(
+      [&](const auto &device) {
+        using T = std::decay_t<decltype(device)>;
+        if constexpr (std::is_same_v<T, omni::hardware::sensors::Gyroscope>) {
+          entry.code = 0;
+          field = "gyroscope_reading";
+          width = 3;
+        } else if constexpr (std::is_same_v<
+                                 T, omni::hardware::sensors::Magnetometer>) {
+          entry.code = 1;
+          field = "magnetometer_reading";
+          width = 3;
+          entry.saturation = device.saturation_value;
+        } else if constexpr (std::is_same_v<T, omni::hardware::sensors::
+                                                   AutonomousStarTracker>) {
+          entry.code = 2;
+          field = "autonomous_star_tracker_reading";
+          width = 4;
+        } else if constexpr (std::is_same_v<
+                                 T, omni::hardware::sensors::CoarseSunSensor>) {
+          entry.code = 3;
+          field = "coarse_sun_sensor_reading";
+          width = 1;
+          for (int i = 0; i < 3; ++i)
+            entry.normal[i] = device.normal[i];
+          entry.sensitivity = device.sensitivity;
+          entry.saturation = device.saturation_value;
+          entry.noise_std = device.noise_std;
+        } else if constexpr (std::is_same_v<
+                                 T, omni::hardware::sensors::FineSunSensor>) {
+          entry.code = 4;
+          field = "fine_sun_sensor_reading";
+          width = 2;
+          entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
+        } else if constexpr (std::is_same_v<
+                                 T, omni::hardware::sensors::FineEarthSensor>) {
+          entry.code = 5;
+          field = "fine_earth_sensor_reading";
+          width = 2;
+          entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
+        }
+        if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS> ||
+                      std::is_same_v<T, omni::hardware::sensors::Accelerometer>)
+          return false;
+        else {
+          entry.enabled = device.enabled;
+          entry.estimate_bias = device.estimate_bias;
+          for (int i = 0; i < 4; ++i) {
+            entry.orientation[i] = device.orientation[i];
+            entry.misalignment[i] = device.misalignment[i];
+          }
+          if constexpr (!std::is_same_v<
+                            T, omni::hardware::sensors::CoarseSunSensor>) {
+            for (int i = 0; i < (entry.code == 2 ? 3 : width); ++i) {
+              if (entry.code != 2)
+                entry.bias[i] = device.bias[i];
+              for (int j = 0; j < (entry.code == 2 ? 3 : width); ++j)
+                entry.noise_cholesky(i, j) = device.noise_cholesky[i][j];
+            }
+          } else {
+            entry.bias[0] = device.bias;
+          }
+          return true;
+        }
+      },
+      sensor);
+}
+} // namespace
+Eigen::Matrix3d ModelSatellite::bus_inertia() const {
+  Eigen::Matrix3d bus = inertia;
+  for (Eigen::Index i = 0; i < wheel_inertias.size(); ++i) {
+    const Eigen::Vector3d axis = wheel_axes.row(i).transpose();
+    bus -= wheel_inertias[i] * (axis * axis.transpose());
+  }
+  return bus;
+}
+const ModelSatellite *
+SimulationSampler::model_of(const est::AttitudeEstimator *candidate) const {
+  const auto found = models_.find(candidate);
+  return found == models_.end() ? nullptr : &found->second;
+}
+const std::vector<est::Sensor> &
+SimulationSampler::devices_of(const est::AttitudeEstimator *candidate) const {
+  const auto found = model_devices_.find(candidate);
+  return found == model_devices_.end() ? plant_devices_ : found->second;
+}
+const Eigen::Matrix3d &
+SimulationSampler::inertia_of(const est::AttitudeEstimator *candidate) const {
+  const ModelSatellite *model = model_of(candidate);
+  return model ? model->inertia : runtime_.inertia;
+}
+void SimulationSampler::load_devices(const est::AttitudeEstimator *candidate) {
+  // The enable flags are the plant's: they survive a change of model.
+  std::vector<est::Sensor> next = devices_of(candidate);
+  for (std::size_t i = 0; i < next.size() && i < devices_.size(); ++i)
+    next[i].enabled = devices_[i].enabled;
+  devices_ = std::move(next);
+}
 SimulationSampler::SimulationSampler(
     Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
     const est::AttitudeEstimator *estimator, double epoch, std::uint64_t seed,
     std::set<std::string> fields,
     std::vector<const est::AttitudeEstimator *> mode_estimators,
     const est::orbit::OrbitEstimator *orbit_estimator,
-    bool use_estimated_orbit)
+    bool use_estimated_orbit, const EstimatorModels *models)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
       estimator_(nullptr), scratch_(sensors_.allocate(1)),
       sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
@@ -35,93 +140,63 @@ SimulationSampler::SimulationSampler(
   int gnss_offset = 0;
   for (std::size_t sensor_idx = 0; sensor_idx < sensors.size(); ++sensor_idx) {
     const auto &sensor = sensors[sensor_idx];
-    std::visit(
-        [&](const auto &device) {
-          using T = std::decay_t<decltype(device)>;
-          est::Sensor entry;
-          std::string field;
-          int width = 0;
-          if constexpr (std::is_same_v<T, omni::hardware::sensors::Gyroscope>) {
-            entry.code = 0;
-            field = "gyroscope_reading";
-            width = 3;
-          } else if constexpr (std::is_same_v<
-                                   T, omni::hardware::sensors::Magnetometer>) {
-            entry.code = 1;
-            field = "magnetometer_reading";
-            width = 3;
-            entry.saturation = device.saturation_value;
-          } else if constexpr (std::is_same_v<T, omni::hardware::sensors::
-                                                     AutonomousStarTracker>) {
-            entry.code = 2;
-            field = "autonomous_star_tracker_reading";
-            width = 4;
-          } else if constexpr (std::is_same_v<
-                                   T,
-                                   omni::hardware::sensors::CoarseSunSensor>) {
-            entry.code = 3;
-            field = "coarse_sun_sensor_reading";
-            width = 1;
-            for (int i = 0; i < 3; ++i)
-              entry.normal[i] = device.normal[i];
-            entry.sensitivity = device.sensitivity;
-            entry.saturation = device.saturation_value;
-            entry.noise_std = device.noise_std;
-          } else if constexpr (std::is_same_v<
-                                   T, omni::hardware::sensors::FineSunSensor>) {
-            entry.code = 4;
-            field = "fine_sun_sensor_reading";
-            width = 2;
-            entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
-          } else if constexpr (std::is_same_v<
-                                   T,
-                                   omni::hardware::sensors::FineEarthSensor>) {
-            entry.code = 5;
-            field = "fine_earth_sensor_reading";
-            width = 2;
-            entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
-          }
-          if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS>) {
-            GNSSDevice gnss{static_cast<int>(sensor_idx), gnss_offset,
-                            device.enabled, est::orbit::Matrix6::Zero()};
-            est::orbit::Matrix6 chol;
-            for (int i = 0; i < 6; ++i)
-              for (int j = 0; j < 6; ++j)
-                chol(i, j) = device.noise_cholesky[i][j];
-            gnss.noise = chol * chol.transpose();
-            gnss_devices_.push_back(gnss);
-            gnss_offset += 6;
-            return;
-          } else if constexpr (std::is_same_v<
-                                   T, omni::hardware::sensors::Accelerometer>)
-            return;
-          else {
-            entry.offset = total;
-            entry.sensor_index = static_cast<int>(sensor_idx);
-            entry.enabled = device.enabled;
-            entry.estimate_bias = device.estimate_bias;
-            for (int i = 0; i < 4; ++i) {
-              entry.orientation[i] = device.orientation[i];
-              entry.misalignment[i] = device.misalignment[i];
-            }
-            if constexpr (!std::is_same_v<
-                              T, omni::hardware::sensors::CoarseSunSensor>) {
-              for (int i = 0; i < (entry.code == 2 ? 3 : width); ++i) {
-                if (entry.code != 2)
-                  entry.bias[i] = device.bias[i];
-                for (int j = 0; j < (entry.code == 2 ? 3 : width); ++j)
-                  entry.noise_cholesky(i, j) = device.noise_cholesky[i][j];
-              }
-            } else {
-              entry.bias[0] = device.bias;
-            }
-            devices_.push_back(entry);
-            reading_layout_.push_back({field, offsets[field], width});
-            offsets[field] += width;
-            total += width;
-          }
-        },
-        sensor);
+    if (const auto *device =
+            std::get_if<omni::hardware::sensors::GNSS>(&sensor)) {
+      GNSSDevice gnss{static_cast<int>(sensor_idx), gnss_offset,
+                      device->enabled, est::orbit::Matrix6::Zero()};
+      est::orbit::Matrix6 chol;
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j)
+          chol(i, j) = device->noise_cholesky[i][j];
+      gnss.noise = chol * chol.transpose();
+      gnss_devices_.push_back(gnss);
+      gnss_offset += 6;
+      continue;
+    }
+    est::Sensor entry;
+    std::string field;
+    int width = 0;
+    if (!estimator_sensor(sensor, entry, field, width))
+      continue;
+    entry.offset = total;
+    entry.sensor_index = static_cast<int>(sensor_idx);
+    plant_devices_.push_back(entry);
+    reading_layout_.push_back({field, offsets[field], width});
+    offsets[field] += width;
+    total += width;
+  }
+  devices_ = plant_devices_;
+  // Each model lists the plant's devices; its entries keep the plant's
+  // offsets, sensor indices and enable flags (hardware masks switch the
+  // plant's device and the model follows it).
+  if (models)
+    models_ = *models;
+  for (const auto &[owner, model] : models_) {
+    if (model.sensors.size() != sensors.size())
+      throw std::invalid_argument(
+          "model satellite must list the same sensors as the satellite");
+    if (model.wheel_axes.rows() != runtime.wheel_commands.size() ||
+        model.wheel_inertias.size() != runtime.wheel_commands.size() ||
+        model.mtq_axes.rows() != runtime.dipole_commands.size())
+      throw std::invalid_argument(
+          "model satellite must list the same actuators as the satellite");
+    std::vector<est::Sensor> modeled;
+    for (std::size_t sensor_idx = 0; sensor_idx < sensors.size(); ++sensor_idx) {
+      if (model.sensors[sensor_idx].index() != sensors[sensor_idx].index())
+        throw std::invalid_argument(
+            "model satellite must list the same sensors as the satellite");
+      est::Sensor entry;
+      std::string field;
+      int width = 0;
+      if (!estimator_sensor(model.sensors[sensor_idx], entry, field, width))
+        continue;
+      const est::Sensor &plant = plant_devices_[modeled.size()];
+      entry.offset = plant.offset;
+      entry.sensor_index = plant.sensor_index;
+      entry.enabled = plant.enabled;
+      modeled.push_back(entry);
+    }
+    model_devices_[owner] = std::move(modeled);
   }
   readings_.resize(total);
   static const std::set<std::string> orbit_fields = {
@@ -172,12 +247,13 @@ SimulationSampler::SimulationSampler(
   for (const auto *e : all) {
     p_max = std::max(p_max, e->covariance.rows());
     std::optional<est::AugmentedConfig> config;
+    // Each estimator names its bias blocks from its own model's sensors.
     if (const auto *mekf = dynamic_cast<const est::AugmentedAttitudeMEKF *>(e))
-      config = mekf->build_augmented_config(devices_, runtime_.inertia);
+      config = mekf->build_augmented_config(devices_of(e), inertia_of(e));
     else if (const auto *ukf = dynamic_cast<const est::AugmentedAttitudeUKF *>(e))
-      config = ukf->build_augmented_config(devices_, runtime_.inertia);
+      config = ukf->build_augmented_config(devices_of(e), inertia_of(e));
     else if (const auto *srukf = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(e))
-      config = srukf->build_augmented_config(devices_, runtime_.inertia);
+      config = srukf->build_augmented_config(devices_of(e), inertia_of(e));
     if (!config)
       continue;
     if (shared && (shared->aug_meta != config->aug_meta ||
@@ -280,9 +356,14 @@ void SimulationSampler::load_process_model(
   const est::PropagationOptions &options = candidate->options;
   const Eigen::Index n_actuators =
       runtime_.wheel_axes.rows() + runtime_.mtq_axes.rows();
+  // The estimator's own model satellite supplies the inertia and the
+  // actuator geometry; without one they are the plant's.
+  const ModelSatellite *hardware = model_of(candidate);
   process_.emplace(
-      options.flags(), options.inertia.value_or(runtime_.inertia),
-      runtime_.wheel_axes, runtime_.wheel_inertias, runtime_.mtq_axes,
+      options.flags(), options.inertia.value_or(inertia_of(candidate)),
+      hardware ? hardware->wheel_axes : runtime_.wheel_axes,
+      hardware ? hardware->wheel_inertias : runtime_.wheel_inertias,
+      hardware ? hardware->mtq_axes : runtime_.mtq_axes,
       options.control_noise.value_or(Eigen::VectorXd::Zero(n_actuators)),
       runtime_.normals, runtime_.arms, runtime_.areas,
       runtime_.drag_coefficients, runtime_.optical_coefficients,
@@ -512,17 +593,11 @@ void SimulationSampler::sample(const Vector &state, double time,
   }
   if (orbit_estimator_)
     update_orbit(time);
-  // The body receives -delta h, including the impulse before saturation.
-  // Sample even in other modes so a switch uses just the last interval.
-  Eigen::Vector3d wheel_torque = Eigen::Vector3d::Zero();
-  const double dt = time - previous_time_;
-  for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i) {
-    const double h = state[13 + i];
-    if (dt > 0.0)
-      wheel_torque += runtime_.wheel_axes.row(i).transpose() *
-                      ((previous_wheel_momenta_[i] - h) / dt);
-    previous_wheel_momenta_[i] = h;
-  }
+  // Keep the last relative momentum per wheel, even in modes without an
+  // augmented filter. After a switch both samples use the new model's axes.
+  const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
+  if (!augmented && previous_wheel_momenta_.size() > 0)
+    previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
   if (!estimator_) {
     // A mode without an estimator still advances the clock, so the next
     // estimator predicts over one sensor interval, as in Python.
@@ -601,17 +676,31 @@ void SimulationSampler::sample(const Vector &state, double time,
   const est::ProcessModel *model = process_ ? &*process_ : nullptr;
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;
   try {
-    if (aug_mekf_ || aug_ukf_ || aug_srukf_) {
-      Eigen::Vector3d applied_torque = wheel_torque;
+    if (augmented) {
+      // With full inertia, the wheel contribution is -delta h / dt. This
+      // includes the part of the interval before a wheel saturates.
+      const ModelSatellite *hardware = model_of(estimator_);
+      const Eigen::MatrixXd &wheel_axes =
+          hardware ? hardware->wheel_axes : runtime_.wheel_axes;
+      const Eigen::MatrixXd &mtq_axes =
+          hardware ? hardware->mtq_axes : runtime_.mtq_axes;
+      Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
       Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
-      for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i)
-        wheel_momentum += runtime_.wheel_axes.row(i).transpose() * state[13 + i];
+      const double dt = time - previous_time_;
+      for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i) {
+        const Eigen::Vector3d axis = wheel_axes.row(i).transpose();
+        const double h = state[13 + i];
+        if (dt > 0.0)
+          applied_torque += axis * ((previous_wheel_momenta_[i] - h) / dt);
+        wheel_momentum += axis * h;
+        previous_wheel_momenta_[i] = h;
+      }
       if (runtime_.dipole_commands.size() > 0 && field.allFinite()) {
         Eigen::Vector3d mtq_dipole = Eigen::Vector3d::Zero();
         for (Eigen::Index m_i = 0; m_i < runtime_.dipole_commands.size();
              ++m_i) {
-          mtq_dipole += runtime_.mtq_axes.row(m_i).transpose() *
-                        runtime_.dipole_commands[m_i];
+          mtq_dipole +=
+              mtq_axes.row(m_i).transpose() * runtime_.dipole_commands[m_i];
         }
         const Eigen::Quaterniond q_est(
             estimate_.quaternion[0], estimate_.quaternion[1],
@@ -622,18 +711,18 @@ void SimulationSampler::sample(const Vector &state, double time,
       if (aug_mekf_) {
         est::AugmentedAttitudeMEKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            applied_torque, wheel_momentum, field, dt, state,
             readings_, devices_, scratch_, 0);
       } else if (aug_ukf_) {
         est::AugmentedAttitudeUKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            applied_torque, wheel_momentum, field, dt, state,
             readings_, devices_, scratch_, 0, aug_ukf_->alpha, aug_ukf_->beta,
             aug_ukf_->kappa);
       } else {
         est::AugmentedAttitudeSRUKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            applied_torque, wheel_momentum, field, dt, state,
             readings_, devices_, scratch_, 0, aug_srukf_->alpha,
             aug_srukf_->beta, aug_srukf_->kappa);
       }
@@ -830,15 +919,17 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     throw std::invalid_argument("unsupported native attitude estimator");
   }
   load_process_model(estimator_);
+  load_devices(estimator_);
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const est::State prior = estimator_->prepare();
   est::AugmentedState target{prior.quaternion, prior.rate, Eigen::VectorXd(),
                              prior.covariance};
   if (augmented) {
+    const Eigen::Matrix3d &inertia = inertia_of(estimator_);
     aug_config_ =
-        aug_mekf_ ? aug_mekf_->build_augmented_config(devices_, runtime_.inertia)
-        : aug_ukf_ ? aug_ukf_->build_augmented_config(devices_, runtime_.inertia)
-                   : aug_srukf_->build_augmented_config(devices_, runtime_.inertia);
+        aug_mekf_ ? aug_mekf_->build_augmented_config(devices_, inertia)
+        : aug_ukf_ ? aug_ukf_->build_augmented_config(devices_, inertia)
+                   : aug_srukf_->build_augmented_config(devices_, inertia);
     target.aug_state = aug_config_.aug_state;
     if (aug_config_.aug_meta[3] == 1)
       ensure_magnetic_model();

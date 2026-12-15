@@ -6,8 +6,8 @@ from collections.abc import Sequence
 from dataclasses import replace
 import math
 
-from numba import njit
 import numpy as np
+from numba import config, literal_unroll, njit, typed, typeof
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
@@ -21,6 +21,8 @@ from GenADCS.backends.shared.simulationresult.record import (
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
+    normalize_model_satellites,
+    resolve_estimator_models,
     validate_simulation_config,
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
@@ -29,6 +31,7 @@ from GenADCS.backends.shared.validation import (
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .propagation._sensor_history import history_rows, history_stride
 from .propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -83,110 +86,45 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
+def _custom_groups(members):
+    """Group like Numba signatures without changing the tick order."""
+    groups = {}
+    route = np.empty((len(members), 2), dtype=np.int64)
+    for i, member in enumerate(members):
+        # With JIT off a single Python list can hold any mix of layouts.
+        key = None if config.DISABLE_JIT else typeof(member)
+        if key not in groups:
+            groups[key] = (len(groups), typed.List())
+        index, group = groups[key]
+        route[i] = index, len(group)
+        group.append(member)
+    return tuple(group for _, group in groups.values()), route
+
+
 @njit(cache=True, nogil=True)
-def _integrate_constellation_chunk(
-    ys,
-    initial_jd: float,
-    dt: float,
-    full_steps: int,
-    remainder: float,
-    runtimes,
-    outputs,
-    start: int,
-    count: int,
-    record_every: int,
-    sensor_everys: np.ndarray,
-    sensor_configs,
-    cleans,
-    readings,
-    seeds: np.ndarray,
-    est_rts,
-    est_inherits: np.ndarray,
-    est_works,
-    lives,
-    cov_starts: np.ndarray,
-    estimates_all,
-    estimator_flags: int,
-    ctrl_rts,
-    adcs_sm_runtimes,
-    obc_runtimes,
-    obc_works,
-    adcs_works,
-    ctrl_works,
-    default_ctrl_idxs: np.ndarray,
-    obc_everys: np.ndarray,
-    adcs_sm_everys: np.ndarray,
-    rw_enableds,
-    mtq_enableds,
-    base_wheel_maxs,
-    base_mtq_maxs,
-    sm_scalars_all,
-    last_ff_torques,
-    last_ff_qs,
-    last_ff_ws,
-    last_ref_torques,
-    ctrl_log_flags: int,
-    sm_traces,
-    ctrl_logs,
-    cmd_wheel_logs,
-    cmd_dipole_logs,
-    sensor_errorss,
-    orbit_rts,
-) -> None:
-    """Advance all satellites synchronously inside a single Numba loop."""
-    n_sats = len(ys)
-    for row in range(start, start + count):
-        for i in range(n_sats):
-            y_next = _integrate_chunk(
-                ys[i],
-                initial_jd,
-                dt,
-                full_steps,
-                remainder,
-                runtimes[i],
-                outputs[i],
-                row,
-                1,
-                record_every,
-                int(sensor_everys[i]),
-                sensor_configs[i],
-                cleans[i],
-                readings[i],
-                seeds[i],
-                est_rts[i],
-                int(est_inherits[i]),
-                est_works[i],
-                lives[i],
-                int(cov_starts[i]),
-                estimates_all[i],
-                estimator_flags,
-                ctrl_rts[i],
-                adcs_sm_runtimes[i],
-                obc_runtimes[i],
-                obc_works[i],
-                adcs_works[i],
-                ctrl_works[i],
-                int(default_ctrl_idxs[i]),
-                int(obc_everys[i]),
-                int(adcs_sm_everys[i]),
-                rw_enableds[i],
-                mtq_enableds[i],
-                base_wheel_maxs[i],
-                base_mtq_maxs[i],
-                sm_scalars_all[i],
-                last_ff_torques[i],
-                last_ff_qs[i],
-                last_ff_ws[i],
-                last_ref_torques[i],
-                ctrl_log_flags,
-                sm_traces[i],
-                ctrl_logs[i],
-                cmd_wheel_logs[i],
-                cmd_dipole_logs[i],
-                sensor_errorss[i],
-                orbit_rts[i],
-            )
-            ys[i][:] = y_next
+def _integrate_custom_chunk(groups, route, stride, start, count):
+    """Visit custom laws in time order, breaking ties in satellite order."""
+    for row in range(start, start + count, stride):
+        size = min(stride, start + count - row)
+        for i in range(len(route)):
+            # Only distinct runtime types are unrolled, never the fleet size.
+            index = 0
+            for group in literal_unroll(groups):
+                if index == route[i, 0]:
+                    head, tail = group[route[i, 1]]
+                    head[0][:] = _integrate_chunk(*head, row, size, *tail)
+                index += 1  # noqa: SIM113 - Numba must unroll the heterogeneous tuple directly.
+
+
+def _integrate_constellation_chunk(members, start: int, count: int) -> None:
+    """Advance each member by ``count`` integration steps from ``start``.
+
+    Numba specialises the compiled kernel for individual member types,
+    avoiding a separate signature for every fleet size and member mix.
+    """
+    for head, tail in members:
+        y = head[0]
+        y[:] = _integrate_chunk(*head, start, count, *tail)
 
 
 def _normalize_inputs(
@@ -226,6 +164,7 @@ def simulate_constellation(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
+    model_satellites: Satellite | Sequence[Satellite | None] | None = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites synchronously.
 
@@ -233,11 +172,22 @@ def simulate_constellation(
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
 
+    Custom controllers and estimators, including compiled kernels, run in
+    time order with simultaneous ticks in satellite order. For independent
+    random streams, keep generator state in each member's custom state.
+
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
     on the output grid until the next update.
+
+    ``model_satellites`` (one, broadcast, or one per state; ``None`` entries
+    allowed) is the hardware each spacecraft's controller and estimator
+    assume, as ``model_satellite`` in :func:`simulate`.
     """
     backend = normalize_backend(backend)
+    native_kwargs = (
+        {} if model_satellites is None else {"model_satellites": model_satellites}
+    )
     if backend == "C":
         from GenADCS.backends.cpp.simulate_constellation import (
             simulate_constellation as cpp_simulate_constellation,
@@ -252,6 +202,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            **native_kwargs,
         )
     if backend == "Rust":
         from GenADCS.backends.rust.simulate_constellation import (
@@ -267,6 +218,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            **native_kwargs,
         )
     configured_solver = solver
     if isinstance(solver, Solver):
@@ -278,6 +230,7 @@ def simulate_constellation(
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
     n_sats = len(sat_list)
+    model_list = normalize_model_satellites(model_satellites, sat_list)
 
     epoch_jd = float(state_list[0].orbit.julian_date)
     for idx, st in enumerate(state_list):
@@ -334,6 +287,7 @@ def simulate_constellation(
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
+    history_everys = np.ones(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
     seeds = np.zeros(n_sats, dtype=np.uint64)
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
@@ -351,6 +305,9 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
+    entries_by_satellite = [
+        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
+    ]
     # Check the entire fleet before sampling or controlling its first member.
     for sat, dyn, st in zip(sat_list, dyn_list, state_list):
         rt = _prepare(sat, environment, dyn)
@@ -362,6 +319,8 @@ def simulate_constellation(
         runtimes.append(rt)
 
     for i, (sat, y, rt) in enumerate(zip(sat_list, ys, runtimes)):
+        model_sat = None if model_list[i] is sat else model_list[i]
+        entry_models = entries_by_satellite[i]
         out = np.empty((len(elapsed), y.size), dtype=np.float64)
         out[0, :] = y
 
@@ -379,7 +338,8 @@ def simulate_constellation(
             sat.adcs.sensors if s_every else [], dt * s_every, environment
         )
         width = max(1, int(np.sum(s_cfg[-2])))
-        s_rows = full_steps // s_every + 1 if s_every else 1
+        history_everys[i] = history_stride(s_every, record_every)
+        s_rows = history_rows(full_steps, s_every, history_everys[i])
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
@@ -407,7 +367,16 @@ def simulate_constellation(
             est_inherit,
             est_table,
             rt,
-        ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
+        ) = prepare_control_loop(
+            sat,
+            rt,
+            wheel_torque_limits,
+            bus_inertia,
+            s_cfg,
+            environment,
+            model_sat,
+            entry_models if model_sat is not None else None,
+        )
         if sat.adcs.state_machine is not None and any(
             m.estimator is not None for m in sat.adcs.state_machine.modes
         ):
@@ -546,8 +515,10 @@ def simulate_constellation(
         lives.append(live)
         estimates_all.append(estimates)
         ctrl_rts.append(ctrl_rt)
-        adcs_sm_runtimes.append(adcs_sm_rt)
-        obc_runtimes.append(obc_rt)
+        # Name lookup is complete. Keep labels out of the compiled signature
+        # so varying mode counts do not create a layout per spacecraft.
+        adcs_sm_runtimes.append(adcs_sm_rt._replace(mode_names=(), goal_names=()))
+        obc_runtimes.append(obc_rt._replace(mode_names=()))
         obc_works.append(obc_work)
         adcs_works.append(adcs_work)
         ctrl_works.append(ctrl_work)
@@ -570,41 +541,66 @@ def simulate_constellation(
         sensor_errorss.append(s_err)
         orbit_rts.append(orbit_rt)
 
-    chunk_args = (
-        tuple(ys), epoch_jd, dt, full_steps, remainder, tuple(runtimes), tuple(outputs),
-    )
-    tail_args = (
-        record_every, sensor_everys, tuple(sensor_configs), tuple(cleans), tuple(readings),
-        seeds, tuple(est_rts), est_inherits, tuple(est_works),
-        tuple(lives), cov_starts, tuple(estimates_all), estimator_flags,
-        tuple(ctrl_rts), tuple(adcs_sm_runtimes), tuple(obc_runtimes),
-        tuple(obc_works), tuple(adcs_works), tuple(ctrl_works),
-        default_ctrl_idxs, obc_everys, adcs_sm_everys,
-        tuple(rw_enableds), tuple(mtq_enableds), tuple(base_wheel_maxs), tuple(base_mtq_maxs),
-        tuple(sm_scalars_all), tuple(last_ff_torques), tuple(last_ff_qs), tuple(last_ff_ws),
-        tuple(last_ref_torques), ctrl_log_flags,
-        tuple(sm_traces), tuple(ctrl_logs), tuple(cmd_wheel_logs), tuple(cmd_dipole_logs),
-        tuple(sensor_errorss),
-        tuple(orbit_rts),
-    )
+    members = [
+        (
+            (ys[i], epoch_jd, dt, full_steps, remainder, runtimes[i], outputs[i]),
+            (
+                record_every, int(sensor_everys[i]), sensor_configs[i], cleans[i], readings[i],
+                seeds[i], est_rts[i], int(est_inherits[i]), est_works[i],
+                lives[i], int(cov_starts[i]), estimates_all[i], estimator_flags,
+                ctrl_rts[i], adcs_sm_runtimes[i], obc_runtimes[i],
+                obc_works[i], adcs_works[i], ctrl_works[i],
+                int(default_ctrl_idxs[i]), int(obc_everys[i]), int(adcs_sm_everys[i]),
+                rw_enableds[i], mtq_enableds[i], base_wheel_maxs[i], base_mtq_maxs[i],
+                sm_scalars_all[i], last_ff_torques[i], last_ff_qs[i], last_ff_ws[i],
+                last_ref_torques[i], ctrl_log_flags,
+                sm_traces[i], ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i],
+                sensor_errorss[i],
+                orbit_rts[i],
+                int(history_everys[i]),
+            ),
+        )
+        for i in range(n_sats)
+    ]
+
+    # Different custom laws may share a callback or the thread's random
+    # stream. Check the prepared tables so selectable modes count too.
+    custom = {
+        i for i in range(n_sats)
+        if len(ctrl_rts[i].custom.kernels) or len(lives[i].custom.kernels)
+    }
+    if len(custom) > 1:
+        # An interval (start, end] this long contains at most one distinct
+        # sensor tick time, even when a progress chunk starts off-grid.
+        stride = math.gcd(*(int(sensor_everys[i]) for i in custom))
+        groups, route = _custom_groups([m for i, m in enumerate(members) if i in custom])
+        independent = [m for i, m in enumerate(members) if i not in custom]
+    else:
+        stride, groups, route, independent = 0, (), None, members
+
+    def advance(start: int, count: int) -> None:
+        if independent:
+            _integrate_constellation_chunk(independent, start, count)
+        if groups:
+            _integrate_custom_chunk(groups, route, stride, start, count)
 
     if solver.progress and step_count:
         from tqdm import tqdm
 
         chunk = max(1, int(solver.progress_chunk_steps))
         with tqdm(total=1, desc="Compiling Numba constellation kernels", unit="stage") as bar:
-            _integrate_constellation_chunk(*chunk_args, 0, 0, *tail_args)
+            advance(0, 0)
             bar.update(1)
         with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
             for start in range(0, step_count, chunk):
                 count = min(chunk, step_count - start)
-                _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
+                advance(start, count)
                 bar.update(count)
     else:
         # Return from Numba periodically so Python can deliver pending Ctrl-C.
         for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
             count = min(SIGNAL_CHUNK_STEPS, step_count - start)
-            _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
+            advance(start, count)
 
     sat_results: dict[str, SatelliteResult] = {}
     on_grid = recorded_rows(elapsed, dt, resultsformat.N)
@@ -613,6 +609,7 @@ def simulate_constellation(
     for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):
         s_every = int(sensor_everys[i])
         ticks = sensor_ticks(times_out, dt, s_every)
+        ticks //= history_everys[i]
         sensor_rows = _record_sensors(
             resultsformat,
             sensor_configs[i],

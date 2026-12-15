@@ -1,0 +1,55 @@
+# Backend support and limitations
+
+Choose a backend with `simulate(..., backend="Python")`, `"C"` for C++, or
+`"Rust"`. If you want to run your own Python control law or attitude estimator,
+select `"Python"`. C++ and Rust reject both kinds of callback during setup.
+
+## Python callbacks
+
+| What you supply | Numba compiles the function | Call ordinary Python |
+|---|---|---|
+| [Control law](hardware/controllers/custom.md) | `CustomController(fn)` | `CustomController.from_python(fn)` |
+| [Attitude update](hardware/custom_estimator.md) | `CustomEstimator(fn, ...)` | `CustomEstimator.from_python(fn, ...)` |
+
+With JIT enabled, propagation stays compiled. The simulator calls an active
+controller on ADCS ticks and an active estimator on sensor ticks. Attach a
+custom estimator to `ADCSSubsystem`. Leave a mode's estimator unset to inherit
+it. Assigning a custom estimator directly to a mode raises `NotImplementedError`.
+
+Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
+controller or estimator, then pass the rebuilt arguments to `simulate()`.
+
+## Built-in models on all three backends
+
+The four stages of an [attitude controller](hardware/controllers/index.md)
+accept the following built-ins. A custom stage raises `NotImplementedError`
+during setup, including in a state machine mode. For a different algorithm,
+wrap the whole control law in `CustomController` on Python.
+
+| Stage | Choices |
+|---|---|
+| Feedback | `MRPFeedbackLinearized`, `QuaternionPD` |
+| Feedforward | `Passthrough` |
+| Allocation | `L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator` |
+| Desaturation | `NoDesaturation`, `HoganSchaubManagement` |
+
+- **Goals and sensors.** Use the built-in types. A subclass can be
+  rejected at setup or processed as its base type. For example, a
+  `QuaternionGoal` subclass can use its stored quaternion and rate
+  without calling the overridden `reference()`.
+  To change the pointing axis, use the `boresight` argument on
+  [goals that support it](hardware/goals.md).
+- **Sensor errors.** Supply a covariance matrix for Gaussian noise, or
+  scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
+  [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
+  no bias.
+- **Magnetorquers.** Keep `noise` and `bias` at zero and `misalignment` at
+  `(0, 0, 0)`. Nonzero values raise `NotImplementedError`.
+- **Forces and torques.** Pass built-in models in the `dynamics` argument of
+  `simulate()`. Subclasses raise `TypeError` during dynamics preparation.
+  If `Solver.dynamics` also lists models, the lists must match.
+- **Orbit propagation.** Use a [coupled solver](solver/index.md) to integrate
+  orbital forces or thrust. A split solver advances the orbit separately
+  using two-body Keplerian propagation or SGP4. To apply only the torque of
+  a thruster with nonzero thrust, set `Solver(ignore_thruster_force=True)`.
+  The simulator warns that the orbit omits the thruster force.

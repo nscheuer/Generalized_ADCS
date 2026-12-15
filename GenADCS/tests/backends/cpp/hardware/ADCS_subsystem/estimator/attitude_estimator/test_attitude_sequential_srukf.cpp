@@ -315,7 +315,7 @@ int main() {
   const Eigen::Matrix3d wide_psd = Eigen::Matrix3d::Identity() * 1e-8;
   const State wide_fused = AttitudeSequentialSRUKF::step(
       wide_fov_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes}, 1.0,
-      2.0, 0.0); // the pinned values are for alpha = 1, beta = 2, kappa = 0
+      2.0, 0.0, false); // pinned for alpha = 1, beta = 2, kappa = 0, no underweighting
   Matrix6 wide_p_ref;
   wide_p_ref <<
       0.0659937892881, -0.00140022725783, 0.0134183954085,
@@ -381,7 +381,7 @@ int main() {
       0.0, true);
   const State small_plain = AttitudeSequentialSRUKF::step(
       small_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes}, 1.0, 2.0,
-      0.0);
+      0.0, false);
   Matrix6 small_under_p_ref;
   small_under_p_ref <<
       1.32042408631e-06, 4.12128421959e-07, 1.28899741611e-06,
@@ -405,12 +405,12 @@ int main() {
   CHECK((small_under.covariance - small_under_p_ref).norm() < 1e-11);
   CHECK((small_plain.quaternion - small_under_q_ref).norm() > 1e-6);
 
-  // The switch is off by default and stored on the estimator.
-  CHECK(!AttitudeSequentialSRUKF(identity, zero, Matrix6::Identity(),
+  // The switch is on by default and stored on the estimator.
+  CHECK(AttitudeSequentialSRUKF(identity, zero, Matrix6::Identity(),
                Eigen::Matrix3d::Identity())
              .fine_sensor_underweighting);
-  CHECK(AttitudeSequentialSRUKF(identity, zero, Matrix6::Identity(),
-              Eigen::Matrix3d::Identity(), 1.0, 2.0, 0.0, {}, true)
+  CHECK(!AttitudeSequentialSRUKF(identity, zero, Matrix6::Identity(),
+              Eigen::Matrix3d::Identity(), 1.0, 2.0, 0.0, {}, false)
             .fine_sensor_underweighting);
 
   // The reading is the gate: without fine readings the step is a prediction.

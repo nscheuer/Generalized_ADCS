@@ -29,6 +29,18 @@ $$
 \mathbf{y} = (\mathbf{1} + \mathbf{f}) \odot \mathbf{y}_{\text{nom}} + \mathbf{b}_k
 $$
 
+(standalone-bias-apply)=
+## Applying a standalone model in Python
+
+On all three backends, call `model.advance(dt)` once per elapsed interval.
+Then `model.apply(value, dt)` reads the current bias. Calling `apply` again
+does not advance time or draw noise. Its `dt` and `rng` arguments are kept
+for compatibility. For a vector of length `n`, use
+`model = model.broadcast_to(n)` before the first advance. Sensors do this
+automatically. The Rust Python bindings also accept a vector directly on
+a named scalar model. In that case every component shares the same bias,
+including the same random walk.
+
 ## Using a model on a sensor
 
 Every sensor except the star tracker accepts a model as its `bias` argument, in place of a constant vector. The sensor keeps its own copy in `bias_model`, sized to its output (a scalar model is repeated on every axis; any other size is an error), and `sensor.bias` is always the current bias vector.

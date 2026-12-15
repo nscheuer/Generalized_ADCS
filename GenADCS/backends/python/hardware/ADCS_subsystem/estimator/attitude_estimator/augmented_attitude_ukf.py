@@ -26,12 +26,16 @@ from .attitude_sequential_ukf import (
     _cholesky_psd,
     _fine_deviations,
     _identical_attitudes,
+    _record_measurement_diagnostics,
     _sensor_noise_matrix,
     _sigma_attitudes,
     _ukf_scale,
     _ukf_weights,
+    _wrap_angles,
 )
 from .augmented_attitude_mekf import (
+    _check_augmented_layout,
+    _check_bias_map,
     _direction_measurement,
     _rk4_propagate_state,
     _to_inertia_vec6,
@@ -401,6 +405,30 @@ def _ungated_direction_measurement(q, i, config, references, bias_override, use_
 
 
 @njit(cache=True, nogil=True)
+def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_map, references):
+    """Evaluate the accepted sensor model at the updated state, including its fitted bias."""
+    kind = config[0][i]
+    offset = sensor_bias_map[i, 0]
+    if kind == 0 or kind == 2:
+        mount = normalize_quaternion(multiply(config[2][i], config[1][i]))
+        if kind == 0:
+            bias = aug_state[offset : offset + 3] if offset >= 0 else config[3][i, :3]
+            return observed - (quaternion_to_dcm(mount) @ w + bias)
+        predicted = normalize_quaternion(multiply(mount, q))
+        return quaternion_to_rotation_vector(
+            multiply(normalize_quaternion(observed), conjugate(predicted))
+        )
+    if references is None:
+        return np.full(observed.size, np.nan)
+    bias = aug_state[offset : offset + observed.size] if offset >= 0 else config[3][i, :observed.size]
+    predicted = _ungated_direction_measurement(q, i, config, references, bias, offset >= 0)
+    if not np.all(np.isfinite(predicted)):
+        return np.full(observed.size, np.nan)
+    residual = observed - predicted
+    return _wrap_angles(residual) if kind == 4 or kind == 5 else residual
+
+
+@njit(cache=True, nogil=True)
 def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
     if aug_meta[1] == 1:
         idx_j = aug_meta[2]
@@ -559,6 +587,7 @@ def predict_augmented_ukf(
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points and add process noise."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -603,7 +632,7 @@ def _correct_unscented_augmented(
     r: np.ndarray,
     residual: np.ndarray,
     aug_meta: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_total = p.shape[0]
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
@@ -624,7 +653,7 @@ def _correct_unscented_augmented(
     reset = np.eye(n_total)
     reset[:3, :3] = so3_left_jacobian(delta[:3])
     p_next = reset @ p_raw @ reset.T
-    return q_next, w_next, aug_next, 0.5 * (p_next + p_next.T)
+    return q_next, w_next, aug_next, 0.5 * (p_next + p_next.T), p_zz, gain
 
 
 @njit(cache=True, nogil=True)
@@ -648,7 +677,25 @@ def step_augmented_ukf(
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF."""
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
+    return _step_augmented_ukf(
+        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+        references, alpha, beta, kappa, 0, None,
+    )
+
+
+@njit(cache=True, nogil=True)
+def _step_augmented_ukf(
+    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+    references, alpha, beta, kappa, flags, diagnostics,
+):
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -774,10 +821,18 @@ def step_augmented_ukf(
                 residual = observed - z_mean
 
         try:
-            q, w, aug_state, p = _correct_unscented_augmented(
+            q, w, aug_state, p, s, gain = _correct_unscented_augmented(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
         except Exception:
             print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
+            continue
+        if diagnostics is not None and flags & 0x370:
+            post = residual
+            if flags & 256:
+                post = _augmented_post_residual(
+                    q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
+                )
+            _record_measurement_diagnostics(diagnostics, flags, meas_width, residual, s, post, gain[:6])
 
     return q, w, aug_state, p

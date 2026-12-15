@@ -32,8 +32,11 @@ impl Sensor {
         if noise.len() != 3 || noise.iter().any(|row| row.len() != 3) || bias.len() != 3 {
             return Err("noise must be a 3x3 covariance and bias a 3-vector");
         }
-        if saturation_value <= 0.0 {
+        if saturation_value.is_nan() || saturation_value <= 0.0 {
             return Err("saturation_value must be positive");
+        }
+        if noise.iter().flatten().any(|value| !value.is_finite()) {
+            return Err("noise covariance must be finite");
         }
         let position = [position[0], position[1], position[2]];
         let orientation = normalize([
@@ -41,13 +44,13 @@ impl Sensor {
             orientation[1],
             orientation[2],
             orientation[3],
-        ]);
+        ])?;
         let misalignment = normalize([
             misalignment[0],
             misalignment[1],
             misalignment[2],
             misalignment[3],
-        ]);
+        ])?;
         let noise = std::array::from_fn(|i| std::array::from_fn(|j| noise[i][j]));
         let bias = [bias[0], bias[1], bias[2]];
         Ok(Self {
@@ -93,7 +96,10 @@ impl Sensor {
     }
 }
 
-fn normalize(q: [f64; 4]) -> [f64; 4] {
+fn normalize(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
     let norm = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / norm)
+    if norm == 0.0 || !norm.is_finite() {
+        return Err("quaternion must have nonzero finite norm");
+    }
+    Ok(q.map(|x| x / norm))
 }

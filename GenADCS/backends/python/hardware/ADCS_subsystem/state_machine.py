@@ -106,6 +106,7 @@ class GoalTable:
             kind = GOAL_SUN
             p[0:3] = goal._boresight
             p[3] = 1.0 if goal.constrain_roll else 0.0
+            p[4] = 1.0 if goal.roll_reference == "orbit_normal" else 0.0
             label = "SunGoal"
         elif isinstance(goal, BFieldGoal):
             kind = GOAL_BFIELD
@@ -495,6 +496,7 @@ def evaluate_goal(
             kind - 1,
             goal_params[goal_idx, :3],
             goal_params[goal_idx, 3] != 0.0,
+            goal_params[goal_idx, 4] != 0.0,
         )
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(

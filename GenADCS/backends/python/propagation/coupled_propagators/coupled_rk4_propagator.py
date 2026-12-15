@@ -37,6 +37,11 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_ctrl,
     step_obc_and_sm,
 )
+from GenADCS.backends.python.propagation._sensor_history import (
+    history_rows,
+    history_stride,
+    prepare_history_row,
+)
 from GenADCS.backends.python.state import State
 
 from ._coupled_dynamics import (
@@ -82,6 +87,10 @@ _STEP_ONLY = {
     "disturbance_is_force",
     "disturbance_streams",
     "mtq_max_dipole",
+    "requested_wheel",
+    "requested_dipole",
+    "wheel_max_torque",
+    "limit_commands",
 }
 _StageRuntime = namedtuple(
     "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
@@ -191,6 +200,7 @@ def _integrate_chunk(
     cmd_dipole_log: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
+    history_every: int = 1,
     stages=None,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
@@ -200,8 +210,8 @@ def _integrate_chunk(
         if p.disturbance_factors.shape[0]:
             refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
-        # The constellation loop calls this for one step at a time. Passing a
-        # second tuple there costs more than the narrower stage calls save.
+        # The constellation loop leaves ``stages`` out and steps on the full
+        # runtime, as it did when it called this one step at a time.
         if stages is None:
             y = _rk4_step(y, epoch_jd, step_dt, p)
         else:
@@ -261,7 +271,8 @@ def _integrate_chunk(
                 live_trace(est_rt, live, est_work),
             )
         if on_sensor:
-            index = completed // sensor_every
+            tick = completed // sensor_every
+            index = prepare_history_row(tick, history_every, clean, reading, estimates)
             sample_sensors(
                 y,
                 jd_now,
@@ -270,7 +281,7 @@ def _integrate_chunk(
                 clean[index],
                 reading[index],
                 seed,
-                index,
+                tick,
                 sensor_errors,
             )
             orbit = orbit_tick(
@@ -309,10 +320,11 @@ def _integrate_chunk(
                 reading[index],
                 estimator_flags,
                 estimates,
-                index,
+                tick,
                 cov_start,
                 orbit[0:3],
                 orbit_record_width(orbit_rt),
+                history_every,
             )
             if ctrl_rt.enabled:
                 (
@@ -441,12 +453,17 @@ class CoupledRK4Propagator:
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
+        model_satellite: Satellite | None = None,
+        estimator_models=None,
+        output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
         """Return elapsed seconds and numeric states for the complete interval.
 
         Numeric state columns are quaternion (0:4), body rates (4:7),
         inertial position (7:10), inertial velocity (10:13), and wheel momenta
-        (13:).
+        (13:). ``model_satellite`` is the hardware the controllers assume and
+        ``estimator_models`` one ``(estimator, model satellite or None)``
+        pair per estimator (``None``: everything assumes ``satellite``).
         """
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
@@ -484,7 +501,8 @@ class CoupledRK4Propagator:
             satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every, environment
         )
         width = max(1, int(np.sum(sensor_config[-2])))
-        sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
+        history_every = history_stride(sensor_every, output_every)
+        sensor_rows = history_rows(full_steps, sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         wheel_torque_limits = np.asarray(
@@ -510,7 +528,16 @@ class CoupledRK4Propagator:
             est_inherit,
             est_table,
             runtime,
-        ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        ) = prepare_control_loop(
+            satellite,
+            runtime,
+            wheel_torque_limits,
+            bus_inertia,
+            sensor_config,
+            environment,
+            model_satellite,
+            estimator_models,
+        )
         live = est_table.allocate_live(runtime.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
@@ -756,6 +783,7 @@ class CoupledRK4Propagator:
                     cmd_dipole_log,
                     sensor_errors,
                     orbit_rt,
+                    history_every,
                     stages,
                 )
                 bar.update(1)
@@ -810,6 +838,7 @@ class CoupledRK4Propagator:
                         cmd_dipole_log,
                         sensor_errors,
                         orbit_rt,
+                        history_every,
                         stages,
                     )
                     bar.update(count)
@@ -865,6 +894,7 @@ class CoupledRK4Propagator:
                     cmd_dipole_log,
                     sensor_errors,
                     orbit_rt,
+                    history_every,
                     stages,
                 )
         base_out = (

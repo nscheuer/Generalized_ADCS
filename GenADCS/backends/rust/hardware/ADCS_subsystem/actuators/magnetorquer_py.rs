@@ -31,6 +31,10 @@ impl Magnetorquer {
         enabled: bool,
         name: Option<String>,
     ) -> PyResult<Self> {
+        let axis = py.import("numpy")?.call_method1("asarray", (&orientation,))?;
+        if axis.getattr("shape")?.extract::<(usize,)>().ok() != Some((3,)) {
+            return Err(PyValueError::new_err("orientation has an invalid shape"));
+        }
         validate_max_dipole(max_dipole).map_err(PyValueError::new_err)?;
         if !noise.is_finite() || noise < 0.0 {
             return Err(PyValueError::new_err("noise must be finite and nonnegative"));

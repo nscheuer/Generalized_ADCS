@@ -17,6 +17,7 @@ pub fn step(
 ) {
     let (ok_mag, b_body) = read_first_sensor_body(1, readings, sensor_config);
     if !ok_mag {
+        ctrl_work[3] = 0.0;
         dipole_commands.fill(0.0);
         return;
     }

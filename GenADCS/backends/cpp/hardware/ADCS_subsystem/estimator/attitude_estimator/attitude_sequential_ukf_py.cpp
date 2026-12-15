@@ -38,7 +38,7 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
-           py::arg("fine_sensor_underweighting") = false,
+           py::arg("fine_sensor_underweighting") = true,
            py::arg("record") = std::set<std::string>{},
            py::arg("fine_sensor_no_reading_update") = false,
            py::arg("propagation") = "dynamics",
@@ -84,6 +84,6 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("dt"), py::arg("readings"), py::arg("sensors"),
       py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
-      py::arg("fine_sensor_underweighting") = false,
+      py::arg("fine_sensor_underweighting") = true,
       py::arg("no_reading_update") = false, py::arg("sun_lit") = false);
 }

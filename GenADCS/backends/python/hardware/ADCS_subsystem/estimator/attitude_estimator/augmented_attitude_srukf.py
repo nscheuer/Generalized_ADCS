@@ -24,11 +24,17 @@ from .attitude_sequential_srukf import _cholupdate, _noise_sqrt_plus, _sensor_no
 from .attitude_sequential_ukf import (
     _cholesky_psd,
     _fine_deviations,
+    _record_measurement_diagnostics,
     _ukf_scale,
 )
-from .augmented_attitude_mekf import _direction_measurement
+from .augmented_attitude_mekf import (
+    _check_augmented_layout,
+    _check_bias_map,
+    _direction_measurement,
+)
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
+    _augmented_post_residual,
     _build_process_noise_augmented,
     _clamp_inertia_augmented,
     _propagate_sigma_points_augmented,
@@ -152,6 +158,7 @@ def predict_augmented_srukf(
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -190,7 +197,7 @@ def _correct_srukf_augmented(
     s_r: np.ndarray,
     residual: np.ndarray,
     aug_meta: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     count = dz_pts.shape[0]
     m = dz_pts.shape[1]
     n_total = s_mat.shape[0]
@@ -235,7 +242,7 @@ def _correct_srukf_augmented(
         if s_next[i, i] < 0.0:
             s_next[:, i] = -s_next[:, i]
 
-    return q_next, w_next, aug_next, s_next
+    return q_next, w_next, aug_next, s_next, s_z, gain
 
 
 @njit(cache=True, nogil=True)
@@ -259,7 +266,25 @@ def step_augmented_srukf(
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
+    return _step_augmented_srukf(
+        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+        references, alpha, beta, kappa, 0, None,
+    )
+
+
+@njit(cache=True, nogil=True)
+def _step_augmented_srukf(
+    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+    references, alpha, beta, kappa, flags, diagnostics,
+):
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -386,11 +411,26 @@ def step_augmented_srukf(
                 residual = observed - z_mean
 
         try:
-            q, w, aug_state, s_mat = _correct_srukf_augmented(
+            q, w, aug_state, s_mat, s_z, gain = _correct_srukf_augmented(
                 q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
             )
         except Exception:
             print("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)")
+            continue
+        if diagnostics is not None and flags & 0x370:
+            post = residual
+            if flags & 256:
+                post = _augmented_post_residual(
+                    q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
+                )
+            if flags & 64:
+                # The accepted lower factor already passed the scaled pivot test.
+                whitened = np.linalg.solve(s_z, residual)
+                diagnostics[12] = np.dot(whitened, whitened)
+            innovation = s_z @ s_z.T if flags & 32 else s_z
+            _record_measurement_diagnostics(
+                diagnostics, flags & ~64, meas_width, residual, innovation, post, gain[:6]
+            )
 
     p_out = s_mat @ s_mat.T
     return q, w, aug_state, 0.5 * (p_out + p_out.T)

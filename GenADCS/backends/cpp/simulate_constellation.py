@@ -19,12 +19,15 @@ from GenADCS.backends.shared.simulationresult.record import (
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
+    normalize_model_satellites,
+    run_estimators,
+    validate_model_satellite,
     validate_simulation_config,
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
 )
 
-from .simulate import _as_cpp_adcs, _check_adcs_estimators, simulate as _cpp_simulate
+from .simulate import _as_cpp_adcs, _check_adcs_estimators, _prepare_model, simulate as _cpp_simulate
 
 __all__ = ["simulate_constellation"]
 
@@ -82,8 +85,13 @@ def simulate_constellation(
     backend: str = "C",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
+    model_satellites=None,
 ) -> SimulationResult:
-    """Simulate a constellation of satellites synchronously in C++."""
+    """Simulate a constellation of satellites synchronously in C++.
+
+    ``model_satellites`` is broadcast like ``satellites``; see the Python
+    backend's ``simulate_constellation``.
+    """
     backend = normalize_backend(backend)
     if backend != "C":
         raise ValueError(f"expected C backend, got {backend!r}")
@@ -96,9 +104,11 @@ def simulate_constellation(
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+    model_list = normalize_model_satellites(model_satellites, sat_list)
+    for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
         validate_simulation_config(sat, "C", solver, dyn)
         warn_if_mekf_step_unreliable(sat, solver)
+        validate_model_satellite(sat, model_sat, "C")
 
     if resultsformat is None:
         resultsformat = ResultsFormat()
@@ -132,14 +142,28 @@ def simulate_constellation(
         diagnostic_fields = {name for name in _DIAGNOSTIC_FIELDS if getattr(resultsformat, name)}
 
         initials, runtimes, adcss, seeds, obcs = [], [], [], [], []
-        for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+        model_runtimes, model_adcss = [], []
+        for i, (sat, dyn, st, model_sat) in enumerate(
+            zip(sat_list, dyn_list, state_list, model_list)
+        ):
             rt = _prepare(sat, environment, dyn)
             initials.append(pack_state(st, rt.wheel_commands.size))
             runtimes.append(rt)
             _check_adcs_estimators(sat.adcs, environment)
-            adcss.append(_as_cpp_adcs(sat.adcs))
+            # The member's estimator takes its default control noise from
+            # the actuators of its own model.
+            adcss.append(
+                _as_cpp_adcs(sat.adcs)
+                if model_sat is None or model_sat is sat
+                else _as_cpp_adcs(
+                    sat.adcs, {id(est): model_sat.adcs for est in run_estimators(sat.adcs)}
+                )
+            )
             seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
             obcs.append(getattr(sat, "obc", None))
+            model_rt, model_adcs = _prepare_model(sat, model_sat, environment)
+            model_runtimes.append(model_rt)
+            model_adcss.append(model_adcs)
 
         raw_results = simulate_constellation_coupled(
             initials,
@@ -154,6 +178,11 @@ def simulate_constellation(
             bool(coupled_solver.progress),
             int(coupled_solver.progress_chunk_steps),
             obcs,
+            *(
+                (model_runtimes, model_adcss)
+                if any(m is not None for m in model_runtimes)
+                else ()
+            ),
         )
 
         from .propagation._separate import recorded_rows
@@ -189,11 +218,14 @@ def simulate_constellation(
 
     # Fallback for adaptive DOP853 or split Solver
     sat_results = {}
-    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+    for i, (sat, dyn, st, model_sat) in enumerate(
+        zip(sat_list, dyn_list, state_list, model_list)
+    ):
         sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
         single = _cpp_simulate(
             sat, environment, dyn, st, solver, backend="C",
             resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,
+            **({} if model_sat is None else {"model_satellite": model_sat}),
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

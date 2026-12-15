@@ -63,6 +63,18 @@ void apply_adcs_mode_masks(
 
 } // namespace
 
+void ControlLoopContext::apply_plant_limits(Runtime &runtime) const {
+  // Keep the request for telemetry and the next estimator prediction.
+  const auto deliver = [](const Vector &request, const Vector &limits,
+                          Vector &applied) {
+    applied.resize(limits.size());
+    for (Eigen::Index i = 0; i < limits.size(); ++i)
+      applied[i] = std::clamp(request[i], -limits[i], limits[i]);
+  };
+  deliver(runtime.wheel_commands, plant_wheel_max, runtime.applied_wheel);
+  deliver(runtime.dipole_commands, plant_mtq_max, runtime.applied_dipole);
+}
+
 void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
                                   Eigen::Index n_mtqs,
                                   const std::set<std::string> &fields) {
@@ -236,6 +248,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     omni::hardware::controllers::sync_actuator_enable(
         rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max, ctrl_rt,
         runtime.wheel_commands, runtime.dipole_commands);
+    apply_plant_limits(runtime);
     runtime.thruster_enabled = thruster_enabled;
   }
 
@@ -293,6 +306,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
               ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels,
               sampler.readings(), ctrl_sensor_config, ctrl_rt, ctrl_work,
               runtime.wheel_commands, runtime.dipole_commands);
+      apply_plant_limits(runtime);
     }
   }
 }
@@ -408,6 +422,7 @@ bool ControlLoopContext::on_step_pre_record(
     omni::hardware::controllers::sync_actuator_enable(
         rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max, ctrl_rt,
         runtime.wheel_commands, runtime.dipole_commands);
+    apply_plant_limits(runtime);
     runtime.thruster_enabled = thruster_enabled;
   }
 
@@ -466,6 +481,7 @@ bool ControlLoopContext::on_step_pre_record(
               ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels,
               sampler.readings(), ctrl_sensor_config, ctrl_rt, ctrl_work,
               runtime.wheel_commands, runtime.dipole_commands);
+      apply_plant_limits(runtime);
     }
   }
   return hw_dirty || (sensor_tick && ctrl_rt.enabled);

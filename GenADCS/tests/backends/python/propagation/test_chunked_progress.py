@@ -12,6 +12,8 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
+    CustomController,
+    CustomEstimator,
     NoController,
     Satellite,
     SatelliteGeometry,
@@ -270,6 +272,105 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
     )
 
 
+@pytest.mark.parametrize("role", ["controller", "mode", "estimator"])
+@pytest.mark.parametrize("progress", [False, True])
+def test_constellation_preserves_python_callback_order(role: str, progress: bool) -> None:
+    fleet = import_module("GenADCS.backends.python.simulate_constellation")
+    env, state, sat, dyn, _ = _make_setup()
+    ticks: list[float] = []
+
+    def control(inputs, memory, torque, dipole):
+        ticks.append(inputs.time_s)
+        torque[0] = 0.001 * len(ticks)
+
+    def estimate(inputs, memory, attitude, rate, covariance):
+        ticks.append(inputs.time_s)
+        rate[2] = 0.001 * len(ticks)
+
+    if role == "estimator":
+        sat.adcs.estimator = CustomEstimator.from_python(
+            estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+        )
+    elif role == "mode":
+        mode = ADCSMode("track", controller=CustomController.from_python(control))
+        sat.adcs.state_machine = ADCSStateMachine(initial="track", modes=[mode])
+    else:
+        sat.adcs.controller = CustomController.from_python(control)
+
+    result = fleet.simulate_constellation(
+        sat, env, dyn, [state, state],
+        CoupledSolver(
+            CoupledRK4Propagator(0.25), tf=1.5, progress=progress, progress_chunk_steps=3
+        ),
+        resultsformat=ResultsFormat(N=2, commanded_wheel_torque=True, estimated_rate=True),
+    )
+    assert ticks == [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5]
+    for i, member in enumerate(result.satellites.values()):
+        values = (
+            member.estimated_rate[:, 2]
+            if role == "estimator"
+            else member.commanded_wheel_torque[:, 0]
+        )
+        np.testing.assert_allclose(values, 0.001 * np.arange(i + 1, 9, 2), rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("role", ["controller", "estimator"])
+def test_compiled_custom_laws_share_random_draws_in_tick_order(role: str) -> None:
+    fleet = import_module("GenADCS.backends.python.simulate_constellation")
+    env, state, first, dyn, _ = _make_setup()
+    second = _make_setup()[2]
+    second.adcs.N = 3
+
+    def control(inputs, memory, torque, dipole):
+        if inputs.time_s == 0.0:
+            np.random.seed(17)
+        torque[0] = 0.01 * np.random.random()
+
+    def estimate(inputs, memory, attitude, rate, covariance):
+        if inputs.time_s == 0.0:
+            np.random.seed(17)
+        rate[2] = 0.01 * np.random.random()
+
+    if role == "controller":
+        first.adcs.controller = CustomController(control)
+        second.adcs.state_machine = ADCSStateMachine(
+            initial="track",
+            modes=[ADCSMode("track", controller=CustomController(control)), ADCSMode("idle")],
+        )
+    else:
+        for sat in (first, second):
+            sat.adcs.estimator = CustomEstimator(
+                estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+            )
+
+    # Each law restarts the stream at t=0. Then ticks 2, 3, 4, 6, 6 consume
+    # the next five draws, with the first member winning the tie at tick 6.
+    draws = 0.01 * np.random.RandomState(17).random_sample(6)
+    saved = np.random.get_state()
+    try:
+        for progress, chunk in ((False, 6), (True, 1), (True, 4)):
+            result = fleet.simulate_constellation(
+                [first, second], env, dyn, [state, state],
+                CoupledSolver(
+                    CoupledRK4Propagator(0.25), tf=1.625,
+                    progress=progress, progress_chunk_steps=chunk,
+                ),
+                resultsformat=ResultsFormat(N=1, commanded_wheel_torque=True, estimated_rate=True),
+            )
+            for member, ticks, indices in zip(
+                result.satellites.values(), ([0, 2, 4, 6], [0, 3, 6]),
+                ([0, 1, 3, 4], [0, 2, 5]), strict=True,
+            ):
+                values = (
+                    member.estimated_rate[ticks, 2]
+                    if role == "estimator"
+                    else member.commanded_wheel_torque[ticks, 0]
+                )
+                np.testing.assert_allclose(values, draws[indices], rtol=0, atol=1e-15)
+    finally:
+        np.random.set_state(saved)
+
+
 def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> None:
     fleet = import_module("GenADCS.backends.python.simulate_constellation")
     env, state, sat, dyn, rf = _make_setup(with_adcs=False)
@@ -277,7 +378,7 @@ def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> No
     chunks = []
 
     def capture(*args):
-        chunks.append(args[7:9])  # start, count
+        chunks.append(args[1:3])  # start, count
         integrate(*args)
 
     monkeypatch.setattr(fleet, "SIGNAL_CHUNK_STEPS", 3)

@@ -44,6 +44,10 @@ initial covariance. Augmented filters also need priors for their added states.
   updates and downdates. It is useful when covariance conditioning is a
   concern. It shares the sequential filter's sensitivity to nonlinear
   measurements and initial conditions.
+- The sequential UKF and SRUKF underweight fine Sun and Earth sensor updates
+  from a wide prior by default. Set `fine_sensor_underweighting=False` to
+  compare against the plain unscented update. See
+  [Attitude estimator](estimator.md).
 
 In the repository's `run_tracking` example, the spherical spacecraft starts
 with a 0.439 rad attitude error. It has a gyro, magnetometer and unobscured

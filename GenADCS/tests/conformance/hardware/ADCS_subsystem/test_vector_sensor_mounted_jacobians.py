@@ -79,6 +79,16 @@ PARAMETERS = {
 ERRORS = (np.zeros(3), np.array([0.05, -0.08, 0.11]))
 
 
+@pytest.mark.parametrize("kind", ("Gyroscope", "Magnetometer", "Accelerometer"))
+def test_vector_sensor_rejects_nan_saturation(adcs_api: Any, kind: str) -> None:
+    cls = getattr(adcs_api.sensors, kind)
+    args = (np.zeros(3), ORIENTATION, MISALIGNMENT)
+    noise, bias = 1e-12 * np.eye(3), np.zeros(3)
+    cls(*args, np.inf, noise, bias)
+    with pytest.raises(ValueError, match="saturation_value"):
+        cls(*args, np.nan, noise, bias)
+
+
 def _sensor(adcs_api: Any, kind: str) -> Any:
     cls = getattr(adcs_api.sensors, kind)
     return cls(np.zeros(3), ORIENTATION, MISALIGNMENT, 1e3, 1e-12 * np.eye(3), np.zeros(3))
@@ -141,3 +151,17 @@ def test_zero_error_jacobian_is_mounting_times_body_cross_matrix(
         rtol=0.0,
         atol=1e-13 * np.linalg.norm(body),
     )
+
+
+def test_magnetometer_information_rotates_inertial_field_covariance(adcs_api: Any) -> None:
+    """Anisotropy makes the reference frame matter in the Fisher matrix."""
+    sensor = _sensor(adcs_api, "Magnetometer")
+    body = _matrix(ATTITUDE)
+    mounting = _matrix(MISALIGNMENT) @ _matrix(ORIENTATION)
+    field_covariance = np.diag([1.0, 4.0, 16.0]) * 1e-12
+    rotation = mounting @ body
+    measurement_covariance = 1e-12 * np.eye(3) + rotation @ field_covariance @ rotation.T
+    jacobian = -mounting @ _cross_matrix(body @ FIELD)
+    expected = jacobian.T @ np.linalg.solve(measurement_covariance, jacobian)
+    actual = sensor.fisher_information_matrix(FIELD, ATTITUDE, field_covariance)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)

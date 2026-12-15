@@ -80,12 +80,8 @@ fn predict_and_stack(
     mut diagnostics: Option<&mut [f64; 96]>,
     process: Process,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    // Avoid creating spurious attitude variance from roundoff at zero dt.
-    let (mut q, mut w, mut p) = if dt == 0.0 {
-        (normalize(q_init), w_init, p_init)
-    } else {
-        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?
-    };
+    let (mut q, mut w, mut p) =
+        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?;
 
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
     let mut dx_pts = state_deviations(&q_pts, &w_pts, q, w);

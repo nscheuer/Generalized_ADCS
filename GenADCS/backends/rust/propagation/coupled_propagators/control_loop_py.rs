@@ -48,7 +48,8 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::control_loop::ControlLoopContext;
 use super::process_model::ProcessModel;
-use super::sensor_sampling::{estimate_state_from_py, process_model_for};
+use super::sensor_sampling::{estimate_state_from_py, estimator_model_for, process_model_for};
+use super::simulation_sampling::ModelSatellite;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
@@ -186,11 +187,13 @@ fn extract_goal(
             ))
         }
         "SunGoal" => {
+            let roll_reference = obj.getattr("roll_reference")?.extract()?;
             let g = SunGoal::from_ephemeris_with_options(
                 Arc::new(eph.load()?),
                 extract_boresight(obj)?,
                 extract_constrain_roll(obj)?,
             )
+            .and_then(|goal| goal.with_roll_reference(roll_reference))
             .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
         }
@@ -1029,6 +1032,7 @@ pub(super) fn build_control_loop_context(
     ctrl_log_flags: u32,
     mu: f64,
     runtime_py: &PyAny,
+    estimator_models: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
@@ -1193,11 +1197,32 @@ pub(super) fn build_control_loop_context(
         has_ctrl = true;
     }
 
-    let rw_axes: Vec<[f64; 3]> = runtime.wheel_axes.clone();
-    let mtq_axes: Vec<[f64; 3]> = runtime.mtq_axes.clone();
-    let mtq_max_dipole: Vec<f64> = runtime.mtq_max_dipole.clone();
-    let total_inertia = runtime.inertia;
-    let bus_inertia = if adcs.hasattr("inertia")? {
+    // The controllers assume their model satellite's inertia and actuators
+    // (the plant's without one).
+    let assumed: Option<ModelSatellite> = sampler.controller_model.clone();
+    let (rw_max_torque, plant_wheel_max) = match assumed.as_ref() {
+        Some(model) => (model.wheel_max_torque.clone(), rw_max_torque),
+        None => (rw_max_torque, Vec::new()),
+    };
+    let rw_axes: Vec<[f64; 3]> = match assumed.as_ref() {
+        Some(model) => model.wheel_axes.clone(),
+        None => runtime.wheel_axes.clone(),
+    };
+    let mtq_axes: Vec<[f64; 3]> = match assumed.as_ref() {
+        Some(model) => model.mtq_axes.clone(),
+        None => runtime.mtq_axes.clone(),
+    };
+    let mtq_max_dipole: Vec<f64> = match assumed.as_ref() {
+        Some(model) => model.mtq_max_dipole.clone(),
+        None => runtime.mtq_max_dipole.clone(),
+    };
+    let total_inertia = match assumed.as_ref() {
+        Some(model) => model.inertia,
+        None => runtime.inertia,
+    };
+    let bus_inertia = if let Some(model) = assumed.as_ref() {
+        model.bus_inertia()
+    } else if adcs.hasattr("inertia")? {
         mat3_from_py(adcs.getattr("inertia")?)?
     } else {
         let mut bi = total_inertia;
@@ -1234,6 +1259,8 @@ pub(super) fn build_control_loop_context(
     let mut mode_states: Vec<Option<EstimateState>> = Vec::new();
     // Each estimator's own dynamics process model, parallel to `mode_states`.
     let mut mode_processes: Vec<Option<ProcessModel>> = Vec::new();
+    // Each estimator's own model satellite, parallel to `mode_states`.
+    let mut mode_models: Vec<Option<ModelSatellite>> = Vec::new();
     let mut mode_slot: Vec<usize> = Vec::new();
     if has_adcs_sm {
         let subsystem = adcs.getattr("estimator")?;
@@ -1250,14 +1277,50 @@ pub(super) fn build_control_loop_context(
                 mode_slot.push(1 + k);
             } else {
                 objects.push(est);
-                mode_states.push(estimate_state_from_py(
-                    _py,
-                    est,
-                    sampler.specs.len(),
-                    sensors_py,
-                    inertia_py,
-                )?);
-                mode_processes.push(process_model_for(_py, est, runtime, Some(adcs))?);
+                // The mode estimator's own model satellite: its sensors name
+                // the bias blocks and its inertia is the nominal inertia.
+                match estimator_model_for(_py, est, estimator_models)? {
+                    Some((model, entry_adcs)) => {
+                        sampler
+                            .check_model(&model, runtime)
+                            .map_err(PyValueError::new_err)?;
+                        mode_states.push(estimate_state_from_py(
+                            _py,
+                            est,
+                            sampler.specs.len(),
+                            entry_adcs.getattr("sensors")?,
+                            pyo3::types::PyList::new(
+                                _py,
+                                model.inertia.iter().map(|row| pyo3::types::PyList::new(_py, row)),
+                            ),
+                        )?);
+                        mode_processes.push(process_model_for(
+                            _py,
+                            est,
+                            runtime,
+                            Some(entry_adcs),
+                            Some(&model),
+                        )?);
+                        mode_models.push(Some(model));
+                    }
+                    None => {
+                        mode_states.push(estimate_state_from_py(
+                            _py,
+                            est,
+                            sampler.specs.len(),
+                            sensors_py,
+                            inertia_py,
+                        )?);
+                        mode_processes.push(process_model_for(
+                            _py,
+                            est,
+                            runtime,
+                            Some(adcs),
+                            None,
+                        )?);
+                        mode_models.push(None);
+                    }
+                }
                 mode_slot.push(objects.len());
             }
         }
@@ -1288,7 +1351,9 @@ pub(super) fn build_control_loop_context(
         mode_states,
         mode_slot,
     )
-    .with_mode_processes(mode_processes);
+    .with_mode_processes(mode_processes)
+    .with_mode_models(mode_models)
+    .with_plant_limits(plant_wheel_max, &runtime.mtq_max_dipole);
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         ctx.ephemeris = Some(eph.load()?);
     }
