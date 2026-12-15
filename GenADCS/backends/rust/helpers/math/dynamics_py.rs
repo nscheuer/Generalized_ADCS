@@ -19,12 +19,37 @@ fn wheel_axes(py: Python<'_>, value: &PyAny, expected: usize) -> PyResult<Vec<[f
 }
 
 #[pyfunction]
+fn relative_wheel_momentum_derivative(
+    py: Python<'_>,
+    motor_torque: &PyAny,
+    angular_acceleration_b: &PyAny,
+    wheel_axes_b: &PyAny,
+    wheel_inertias: &PyAny,
+) -> PyResult<PyObject> {
+    let torque = vals(py, motor_torque, "motor_torque")?;
+    let alpha = fixed::<3>(py, angular_acceleration_b, "angular_acceleration_b")?;
+    let axes = wheel_axes(py, wheel_axes_b, torque.len())?;
+    let inertias = vals(py, wheel_inertias, "wheel_inertias")?;
+    pyvec(
+        py,
+        relative_wheel_momentum_derivative_native(&torque, alpha, &axes, &inertias)
+            .map_err(PyValueError::new_err)?,
+    )
+}
+
+#[pyfunction]
 fn wheel_momentum_derivative(
     py: Python<'_>,
     tau: &PyAny,
     alpha: &PyAny,
     axes: &PyAny,
 ) -> PyResult<PyObject> {
+    PyErr::warn(
+        py,
+        py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
+        "wheel_momentum_derivative assumes unit rotor inertia. Use relative_wheel_momentum_derivative with wheel_inertias.",
+        1,
+    )?;
     let torque = vals(py, tau, "wheel_torque")?;
     let alpha = fixed::<3>(py, alpha, "angular_acceleration")?;
     let axes = wheel_axes(py, axes, torque.len())?;
