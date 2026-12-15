@@ -5,6 +5,7 @@ The documentation is built with Sphinx. Pages are written in reStructuredText
 or MyST Markdown; the API reference is assembled from docstrings and doc
 comments in the three backends. To build it on your machine, see
 :doc:`../local_build`.
+Sphinx runs ``docs/generate_python_api.py`` to rebuild ``docs/source/backends/python_reference/``. Edit the Python docstrings for those pages and maintain the component guides by hand.
 
 API pages for the three backends
 --------------------------------
