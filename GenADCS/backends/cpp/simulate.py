@@ -8,10 +8,10 @@ import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -235,9 +235,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
     if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
-    validate_simulation_config(satellite, backend)
-    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend, solver, dynamics)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -271,6 +271,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     seed = int(seed)
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
     separate = is_solver and getattr(solver, "coupled", None) is None

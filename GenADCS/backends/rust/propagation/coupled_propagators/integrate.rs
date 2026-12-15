@@ -362,6 +362,7 @@ where
         progress,
         progress_chunk_steps,
         record_every,
+        record_every,
         poll,
         |_, _, _, _, _| Ok(false),
     )
@@ -386,6 +387,35 @@ pub fn integrate_dop853_observed<E, F, O>(
     progress_chunk_steps: usize,
     record_every: usize,
     poll: F,
+    observe: O,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+where
+    F: FnMut() -> Result<(), E>,
+    O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
+{
+    integrate_dop853_scheduled(
+        y, jd, dt, tf, runtime, rtol, atol, max_step, min_step, progress,
+        progress_chunk_steps, record_every, record_every, poll, observe,
+    )
+}
+
+/// Keep the observer clock independent of which rows the caller retains.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn integrate_dop853_scheduled<E, F, O>(
+    y: Vec<f64>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    runtime: &mut Runtime,
+    rtol: f64,
+    atol: Vec<f64>,
+    max_step: f64,
+    min_step: f64,
+    progress: bool,
+    progress_chunk_steps: usize,
+    stop_every: usize,
+    record_every: usize,
+    poll: F,
     mut observe: O,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
@@ -404,6 +434,7 @@ where
         min_step,
         progress,
         progress_chunk_steps,
+        stop_every,
         record_every,
         poll,
         |t, state, recorded, step, rt| match rt {
@@ -426,6 +457,7 @@ fn integrate_dop853_core<E, F, O>(
     min_step: f64,
     progress: bool,
     progress_chunk_steps: usize,
+    stop_every: usize,
     record_every: usize,
     mut poll: F,
     mut observe: O,
@@ -486,10 +518,10 @@ where
         return Ok((times, states));
     }
     let mut t = 0.;
-    let sample_interval = if record_every == 0 {
+    let sample_interval = if stop_every == 0 {
         0.
     } else {
-        dt * record_every as f64
+        dt * stop_every as f64
     };
     let mut sample_idx: usize = 1;
     let mut next_sample = sample_interval;
@@ -592,9 +624,10 @@ where
             y = candidate;
             f = next_f;
             check_integration_state(&y, runtime.as_ref().radius, t)?;
-            let recorded = sample_interval == 0. || hit_sample;
-            // Stop sample_idx ends whole step sample_idx * record_every.
-            let stop_step = hit_sample.then_some(sample_idx * record_every);
+            let stop_step = hit_sample.then_some(sample_idx * stop_every);
+            // Keep the native endpoint, even if the caller will later drop it.
+            let recorded = record_every == 0
+                || stop_step.is_some_and(|k| k % record_every == 0 || t == tf);
             let mutated = observe(t, &y, recorded, stop_step, &mut runtime)
                 .map_err(IntegrationError::Native)?;
             if mutated && t < tf {
@@ -603,10 +636,10 @@ where
             if recorded {
                 times.push(t);
                 states.push(y.clone());
-                if sample_interval > 0. {
-                    sample_idx += 1;
-                    next_sample = (sample_idx * record_every) as f64 * dt;
-                }
+            }
+            if hit_sample {
+                sample_idx += 1;
+                next_sample = (sample_idx * stop_every) as f64 * dt;
             }
             if hit_hold {
                 hold_tick += 1;

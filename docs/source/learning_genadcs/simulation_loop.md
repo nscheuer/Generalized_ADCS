@@ -94,7 +94,17 @@ at its set thrust until a state machine switches it off.
 ## Choosing what to record
 
 `ResultsFormat` has one switch per output. Only the attitude, body rate and
-wheel momenta are on by default, which keeps results small for long runs.
+wheel momenta are on by default. To reduce the number of rows, increase
+`ResultsFormat.N`. With `dt=0.25`, `adcs.N=4` and `ResultsFormat.N=20`, a
+60 s run produces 13 result rows, including the initial row. The estimator
+and controller still run on all 61 scheduled ADCS ticks. An end time
+between recording ticks adds no row to the public result.
+
+The C++ and Rust propagators retain sampled state and measurement histories
+on the output grid, plus at most one internal terminal row. DOP853 still
+stops for intermediate updates. Peak memory also includes the solver,
+environment data and temporary arrays. Selecting fewer output fields
+reduces the final result size without necessarily reducing all of those costs.
 
 ```python
 from GenADCS import ResultsFormat

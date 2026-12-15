@@ -162,8 +162,10 @@ fn batched_ukf_step_is_order_invariant() {
             [0.0, 0.0, 1.0],
         ],
     };
+    // The stacked sensors (codes 0 to 3) are reversed. The fine Sun sensor stays ahead of the
+    // fine Earth sensor: those two are applied one at a time, in sensor order, after the stack.
     let config_b = SensorConfig {
-        code: vec![5, 4, 3, 2, 1, 0],
+        code: vec![4, 5, 3, 2, 1, 0],
         orientation: vec![[1.0, 0.0, 0.0, 0.0]; 6],
         misalignment: vec![[1.0, 0.0, 0.0, 0.0]; 6],
         bias: vec![[0.0; 6]; 6],
@@ -207,8 +209,8 @@ fn batched_ukf_step_is_order_invariant() {
         -0.01, 0.02, // fine earth
     ];
     let readings_b = [
-        -0.01, 0.02, // fine earth
         0.01, -0.01, // fine sun
+        -0.01, 0.02, // fine earth
         0.99, // coarse sun
         1.0, 0.0, 0.0, 0.0, // star tracker
         1.0, 0.02, -0.01, // magnetometer
@@ -237,7 +239,7 @@ fn batched_ukf_step_is_order_invariant() {
 }
 
 #[test]
-fn batched_ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
+fn batched_ukf_step_consumes_all_six_sensor_types_skips_nan_and_fuses_at_the_fov_edge() {
     let config = SensorConfig {
         code: vec![0, 1, 2, 3, 4, 5],
         orientation: vec![[1.0, 0.0, 0.0, 0.0]; 6],
@@ -325,7 +327,8 @@ fn batched_ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout(
         assert!((w_nan[j] - w1[j]).abs() < 1e-14);
     }
 
-    // FOV-boundary sigma-point dropout: fine sun with tight FOV and large covariance skips update.
+    // A valid fine Sun reading is used although every sigma point that turns the Sun (0.49 rad
+    // away) is outside the 0.05 rad field of view: the reading is the gate, not the sigma points.
     let tight_fov_config = SensorConfig {
         code: vec![4],
         orientation: vec![[1.0, 0.0, 0.0, 0.0]],
@@ -339,10 +342,10 @@ fn batched_ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout(
         offsets: vec![0],
         reference: vec![[0.0, 0.0, 1.0]],
     };
-    let (q_fov, w_fov, _) = step(
+    let (q_fov, w_fov, p_fov) = step(
         [1.0, 0.0, 0.0, 0.0],
         [0.0; 3],
-        eye6(0.5),
+        eye6(0.04),
         [[0.0; 3]; 3],
         0.0,
         &[0.02, 0.02],
@@ -352,8 +355,18 @@ fn batched_ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout(
         0.0,
     )
     .unwrap();
-    assert_eq!(q_fov, [1.0, 0.0, 0.0, 0.0]);
+    // Geometry: the Sun reference is the inertial z axis, so the estimate must turn until the
+    // Sun direction in the body frame (third column of the attitude matrix) has the two
+    // measured angles. The prior predicts (0, 0) and the reading is (0.02, 0.02).
+    let [s, x, y, z] = q_fov;
+    let sun = [2.0 * (x * z + s * y), 2.0 * (y * z - s * x), 1.0 - 2.0 * (x * x + y * y)];
+    assert!((sun[0].atan2(sun[2]) - 0.02).abs() < 1e-4, "angle x {}", sun[0].atan2(sun[2]));
+    assert!((sun[1].atan2(sun[2]) - 0.02).abs() < 1e-4, "angle y {}", sun[1].atan2(sun[2]));
     assert_eq!(w_fov, [0.0; 3]);
+    // The two observed axes are now known to the sensor noise (1e-3 rad), far below the 0.04
+    // rad^2 prior; the rotation about the Sun line is not observed.
+    assert!(p_fov[0][0] < 1e-5 && p_fov[1][1] < 1e-5);
+    assert!((p_fov[2][2] - 0.04).abs() < 1e-4);
 }
 
 #[test]
@@ -385,12 +398,22 @@ fn batched_ukf_step_diagnostics_populates_96_element_layout_and_nees() {
     assert!(diag[..4].iter().all(|x| x.is_finite()));
     assert!(diag[4..7].iter().all(|x| x.is_finite()));
     assert!(diag[7..43].iter().all(|x| x.is_finite()));
-    assert!(diag[43..46].iter().all(|x| x.is_finite())); // m_total = 5 -> diag_w = 3
-    assert!(diag[46..55].iter().all(|x| x.is_finite())); // p_zz 3x3
+    // The last update of the tick is the fine Sun sensor, applied on its own after the
+    // stacked gyroscope update: the measurement diagnostics are two wide, padded with NaN.
+    assert!(diag[43..45].iter().all(|x| x.is_finite()) && diag[45].is_nan()); // innovation
+    for a in 0..3 {
+        for b in 0..3 {
+            assert_eq!(diag[46 + a * 3 + b].is_finite(), a < 2 && b < 2); // p_zz 2x2
+        }
+    }
     assert!(diag[55].is_finite()); // NIS
     assert!(diag[56].is_finite()); // NEES
-    assert!(diag[57..60].iter().all(|x| x.is_finite())); // post_res
-    assert!(diag[60..78].iter().all(|x| x.is_finite())); // gain 6x3
+    assert!(diag[57..59].iter().all(|x| x.is_finite()) && diag[59].is_nan()); // post_res
+    for a in 0..6 {
+        for b in 0..3 {
+            assert_eq!(diag[60 + a * 3 + b].is_finite(), b < 2); // gain 6x2
+        }
+    }
     assert!(diag[78..96].iter().all(|x| x.is_finite()));
 }
 

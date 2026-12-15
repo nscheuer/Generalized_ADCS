@@ -11,10 +11,10 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .config import DynamicsConfig
 from .environment import Environment
@@ -256,6 +256,7 @@ def simulate_constellation(
             resultsformat=resultsformat,
             seed=seed,
         )
+    configured_solver = solver
     if isinstance(solver, Solver):
         if solver.coupled is None:
             raise TypeError("simulate_constellation requires a CoupledSolver with CoupledRK4Propagator")
@@ -271,9 +272,10 @@ def simulate_constellation(
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat in sat_list:
-        validate_simulation_config(sat, "Python")
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        validate_simulation_config(sat, "Python", configured_solver, dyn)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
 
@@ -285,6 +287,10 @@ def simulate_constellation(
                 resultsformat, **{name: True for name in sat.adcs.estimator.record}
             )
 
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    # The format is shared, so only the environment and model checks apply.
+    for sat, dyn in zip(sat_list, dyn_list):
+        check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(validate_seed(seed))
     dt = float(solver.propagator.dt)
     tf = float(solver.tf)
@@ -306,7 +312,7 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
 
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []

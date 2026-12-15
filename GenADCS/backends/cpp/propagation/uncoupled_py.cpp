@@ -452,9 +452,8 @@ hardware::obc::Mode extract_obc_mode(const py::handle &obj) {
 
 omni::propagation::ControlLoopContext build_control_context(
     const py::object &adcs, const py::object &obc_obj, double mu,
-    const omni::propagation::Runtime &runtime,
-    const std::vector<hardware::Sensor> &sensors,
-    std::shared_ptr<const omni::environment::DE421> &own_eph) {
+    omni::propagation::Runtime &runtime,
+    const std::vector<hardware::Sensor> &sensors) {
   omni::propagation::ControlLoopContext ctx;
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
@@ -924,8 +923,8 @@ omni::propagation::ControlLoopContext build_control_context(
       }
     }
     if (need_eph) {
-      own_eph = runtime.load_ephemeris();
-      ctx.goal_runtime.ephemeris = own_eph.get();
+      runtime.ephemeris = runtime.load_ephemeris();
+      ctx.goal_runtime.ephemeris = runtime.ephemeris.get();
     }
   }
   ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
@@ -978,9 +977,8 @@ void bind_uncoupled(py::module_ &module) {
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
-        std::shared_ptr<const omni::environment::DE421> own_eph;
         auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
-                                              sensors, own_eph);
+                                              sensors);
         py::gil_scoped_release release;
         return omni::propagation::simulate_uncoupled(initial, mu, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
@@ -1011,9 +1009,8 @@ void bind_uncoupled(py::module_ &module) {
         const py::object estimator_object = adcs.attr("estimator");
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
-        std::shared_ptr<const omni::environment::DE421> own_eph;
         auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
-                                              native_runtime, sensors, own_eph);
+                                              native_runtime, sensors);
         const int sensor_every =
             (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
                 ? 0
@@ -1044,8 +1041,7 @@ void bind_uncoupled(py::module_ &module) {
           throw py::value_error("constellation argument lengths must match");
         std::vector<omni::propagation::ConstellationMember> members;
         members.reserve(n_sats);
-        auto ephemeris = std::make_shared<omni::propagation::DefaultEphemeris>();
-        std::vector<std::shared_ptr<const omni::environment::DE421>> own_ephs(n_sats);
+        auto ephemeris = std::make_shared<omni::propagation::EphemerisCache>();
         std::vector<std::unique_ptr<omni::propagation::ControlLoopContext>> ctrl_ctxs(n_sats);
         for (std::size_t i = 0; i < n_sats; ++i) {
           omni::propagation::ConstellationMember m;
@@ -1060,7 +1056,7 @@ void bind_uncoupled(py::module_ &module) {
           m.estimator = estimator_object.is_none() ? nullptr :
               estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
           ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
-              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors, own_ephs[i]));
+              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors));
           m.ctrl_ctx = ctrl_ctxs[i].get();
           m.sensor_every =
               (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)
