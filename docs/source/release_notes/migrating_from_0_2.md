@@ -98,6 +98,7 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed 
 - **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
+- **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
 ## Names
@@ -157,9 +158,11 @@ correction unchanged, but the next reading sees the transformed uncertainty.
 With a broad initial attitude distribution, a fine sensor can give a large
 first correction and leave the filter overconfident. Compare the time to
 acquire and the error against the reported uncertainty. If you have an
-independent initial attitude, use it. Otherwise, test
-`fine_sensor_underweighting=True` against your expected starting errors
-before enabling it. See the [estimator guide](../backends/hardware/estimator.md).
+independent initial attitude, use it. For the sequential UKF and SRUKF,
+compare the default with `fine_sensor_underweighting=False` using the same
+initial error, sensor geometry and noise seed. The default reduces the
+gain on fine Sun and Earth readings. A wide initial distribution can still
+lead to slow acquisition. See the [estimator guide](../backends/hardware/estimator.md).
 
 ## Repeating a saved 3.0 run
 

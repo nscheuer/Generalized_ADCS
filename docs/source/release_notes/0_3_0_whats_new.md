@@ -82,8 +82,9 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 - **State covariance.** The UKF and square-root UKF predictors reject a nonfinite input covariance, even for a zero-duration update (#465).
 - **Sensor readings.** The accelerometer excludes solar and lunar gravity (#452). In sunlight a back-facing coarse Sun sensor retains a reading on C++ (#472). Its direct signal is zero. The reading can still include bias and noise.
 - **Recorded trajectories.** Rust `sample_sensors` now accepts `AttitudeREQUEST` (#475).
+- **Fine-sensor visibility.** UKFs use the actual Sun or Earth reading to decide visibility and take the circular mean of the predicted angles (#458). A sigma point outside the field of view no longer vetoes a valid reading.
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
-- **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305). For fine sensors, the UKFs use the actual reading to decide visibility and take the circular mean of the predicted angles (#458). A sigma point outside the field of view no longer vetoes a valid reading.
+- **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305). The sequential UKF and SRUKF now enable that underweighting by default. In the off-boresight regression run that starts 160° off, they get below 1° after 4 ticks instead of 105, with 0.096° error and a six-state NEES of 12.2 at tick 30 instead of 39.7° and 6.2 million. Pass `fine_sensor_underweighting=False` for the earlier behaviour.
 
 ### Mission logic (3.0 series)
 
