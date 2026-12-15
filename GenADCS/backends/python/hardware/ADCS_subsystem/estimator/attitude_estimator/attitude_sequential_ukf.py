@@ -19,6 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeFilter
+from .innovation import innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -302,7 +303,10 @@ def _correct_unscented(
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
     p_xz = (dx_pts.T * w_c) @ dz_pts
-    gain = np.linalg.solve(p_zz, p_xz.T).T
+    solved, ok = innovation_solve(p_zz, p_xz.T.copy())
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    gain = solved.T
     delta = gain @ residual
     q_next = normalize_quaternion(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
@@ -422,10 +426,7 @@ def _record_measurement_diagnostics(
         block[:width, :width] = innovation
         diagnostics[3:12] = block.ravel()
     if flags & 64:
-        try:
-            diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
-        except Exception:
-            diagnostics[12] = np.nan
+        diagnostics[12] = innovation_nis(innovation, residual)
     if flags & 256:
         diagnostics[14:17] = np.nan
         diagnostics[14 : 14 + width] = post_residual
@@ -534,7 +535,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF gyro update skipped (innovation covariance is singular)")
                 continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
@@ -562,7 +563,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF star tracker update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)")
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -620,7 +621,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF direction update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF direction update skipped (innovation covariance is singular)")
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
