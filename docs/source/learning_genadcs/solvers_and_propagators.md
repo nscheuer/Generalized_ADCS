@@ -38,7 +38,7 @@ The Python API exports `AdaptiveRK45AttitudePropagator` as a placeholder.
 Its `step()` raises `NotImplementedError` and the split solver rejects it at
 setup. Use `RK4AttitudePropagator` for integrated split attitude or
 `CoupledDOP853Propagator` for adaptive coupled integration. See the
-[backend support table](../backends/limitations.md#choosing-an-execution-path)
+{ref}`backend support table <solver-backend-support>`
 when using custom laws or multiple satellites.
 
 ## Choosing between `Solver` (split) and `CoupledSolver`

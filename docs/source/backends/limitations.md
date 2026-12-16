@@ -19,6 +19,7 @@ it. Assigning a custom estimator directly to a mode raises `NotImplementedError`
 Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
 controller or estimator, then pass the rebuilt arguments to `simulate()`.
 
+(solver-backend-support)=
 ### Choosing an execution path
 
 | Solver and configuration | Python | C++ and Rust |
