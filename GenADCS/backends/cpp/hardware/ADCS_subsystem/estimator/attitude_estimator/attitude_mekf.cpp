@@ -53,8 +53,10 @@ Eigen::Vector3d logmap(Q q) {
 Eigen::Matrix3d left_jacobian(const Eigen::Vector3d &v) {
   const double angle = v.norm();
   const Eigen::Matrix3d k = skew(v);
-  if (angle < 1e-6) {
-    return Eigen::Matrix3d::Identity() + 0.5 * k + k * k / 6.0;
+  if (angle < 1e-5) {
+    const double a = 0.5 - angle * angle / 24.0;
+    const double b = 1.0 / 6.0 - angle * angle / 120.0;
+    return Eigen::Matrix3d::Identity() + a * k + b * k * k;
   }
   return Eigen::Matrix3d::Identity() +
          ((1 - std::cos(angle)) / (angle * angle)) * k +
