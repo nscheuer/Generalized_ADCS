@@ -1,3 +1,7 @@
+"""Scalar-first Hamilton quaternions. Attitude maps GCRF to body.
+See docs/source/CONVENTIONS.md for composition and frame direction.
+"""
+
 import numpy as np
 from numba import njit
 

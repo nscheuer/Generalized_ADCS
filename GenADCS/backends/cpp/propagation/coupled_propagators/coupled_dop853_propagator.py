@@ -1,4 +1,4 @@
-"""Adaptive coupled Dormand-Prince 8(5,3) propagation in Numba."""
+"""Adaptive coupled Dormand-Prince 8(5,3) propagation in C++."""
 
 import numpy as np
 from numba import njit
@@ -92,13 +92,15 @@ class CoupledDOP853Propagator:
 
     def integrate(self, state, satellite, environment, dynamics, tf, progress=False,
                   progress_chunk_steps=500, record_every=0, seed=0):
+        """Integrate dynamics only. Use simulate() for sensor and controller updates."""
         from ._coupled import integrate_dop853
         runtime = _prepare(satellite, environment, dynamics)
         runtime.disturbance_seed = int(seed)
         y = pack_state(state, runtime.wheel_commands.size)
         atol = np.array([self.atol[0]]) if self._scalar_atol else self.atol
         return integrate_dop853(y, state.orbit.julian_date, self.dt, float(tf),
-                                runtime, self.rtol, atol, self.max_step, self.min_step, progress, record_every)
+                                runtime, self.rtol, atol, self.max_step, self.min_step,
+                                progress, record_every, progress_chunk_steps=progress_chunk_steps)
 
     def step(self, state, satellite, environment, dynamics):
         """Advance by dt seconds using as many adaptive substeps as needed."""

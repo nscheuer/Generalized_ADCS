@@ -476,15 +476,11 @@ void AttitudeEKF::update_sample(State &current,
     error.head<3>() =
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
-    // Same rule as the Rust and Python NEES: any non-positive pivot.
-    const Eigen::LDLT<Matrix6d> solver(error_covariance);
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() <= 0.0).any()) {
+    const double score = attitude_nees(error_covariance, error);
+    if (std::isnan(score)) {
       std::cerr << "WARNING: EKF NEES skipped (EKF tangent covariance is singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
     }
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 } // namespace omni::hardware::estimator

@@ -170,8 +170,12 @@ SeparateTrajectory integrate_uncoupled(
     state.segment<3>(7) = orbit_after(state, 0.0, 0.0, v0);
     state.segment<3>(10) = v0;
   }
-  if (rk4 && runtime->wheel_commands.size() != 0)
+  if (runtime && runtime->wheel_commands.size() != 0) {
+    if (state.size() != 13 + runtime->wheel_commands.size()) {
+      throw std::invalid_argument("state has incompatible wheel momentum size");
+    }
     project(state, *runtime);
+  }
   if (!rk4) apply_reference(state, 0.0);
   check_integration_state(state, runtime ? runtime->radius : 0.0, 0.0);
 

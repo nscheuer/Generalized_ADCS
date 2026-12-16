@@ -13,11 +13,17 @@ namespace omni::hardware::goals {
 /// at 1 / fmc_level of the ground speed and crosses the target at t_c.
 /// Outside the pass window (target above the horizon, line of sight within
 /// max_off_nadir_deg of nadir and at least 1 degree inside the limb) the goal
-/// returns nadir pointing.
+/// returns nadir pointing. Body +X follows the velocity projected normal to
+/// the line of sight; with constrain_roll = false roll is free, as in
+/// CoordinateGoal.
 class CoordinateFMCGoal final : public CoordinateGoal {
 public:
+  /// Imagers need the footprint motion along a known body axis (+X).
+  static constexpr bool kDefaultConstrainRoll = true;
+
   CoordinateFMCGoal(double lat, double lon, double alt = 0.0,
-                    double fmc_level = 1.0, double max_off_nadir_deg = 45.0);
+                    double fmc_level = 1.0, double max_off_nadir_deg = 45.0,
+                    bool constrain_roll = kDefaultConstrainRoll);
 
   GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                           double epoch_jd,

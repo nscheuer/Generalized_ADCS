@@ -63,7 +63,7 @@ def tracked_pass(request, earth_orientation):
     e0 = earth_orientation
     target = geo.sub_point(0.0, e0)
     lat, lon = geo.geodetic_of_surface_point(target)
-    goal = CoordinateFMCGoal(lat, lon, 0.0, LEVEL)
+    goal = CoordinateFMCGoal(lat, lon, 0.0, LEVEL, constrain_roll=True)
 
     pyramid = np.array([[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1]], dtype=float)
     pyramid /= np.linalg.norm(pyramid, axis=1)[:, None]

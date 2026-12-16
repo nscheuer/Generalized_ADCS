@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 import math
-from typing import cast
 
 
 class FDIRMonitor:
@@ -93,16 +93,15 @@ class CovarianceMonitor(FDIRMonitor):
             raise ValueError("monitor name must be nonempty")
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class FDIR:
     """FDIR supervisor running on the OBC to detect faults and command safe mode."""
 
-    monitors: list[FDIRMonitor] = field(
-        default_factory=lambda: cast(list[FDIRMonitor], [])
-    )
+    monitors: Sequence[FDIRMonitor] = ()
     safe_mode: str = "safe_mode"
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "monitors", tuple(self.monitors))
         if not self.safe_mode:
             raise ValueError("safe_mode must be a nonempty mode name")
         seen: set[str] = set()

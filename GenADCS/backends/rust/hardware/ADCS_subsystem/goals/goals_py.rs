@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use ephemeris_native::NativeEphemeris;
 use numpy::{PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
-use pyo3::exceptions::{PyIOError, PyValueError};
+use pyo3::exceptions::{PyIOError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBool;
 
@@ -656,6 +656,13 @@ define_py_magnetic_field_goal!(PyBFieldGoal, NativeBFieldGoal, "BFieldGoal");
 define_py_magnetic_field_goal!(PyAntiBFieldGoal, NativeAntiBFieldGoal, "AntiBFieldGoal");
 define_py_magnetic_field_goal!(PyPerpBFieldGoal, NativePerpBFieldGoal, "PerpBFieldGoal");
 
+fn constrain_roll_flag(value: &PyAny) -> PyResult<bool> {
+    if !value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("constrain_roll must be a bool"));
+    }
+    value.extract()
+}
+
 #[pyclass(name = "CoordinateGoal", extends = PyGoal, subclass)]
 pub struct PyCoordinateGoal {
     inner: NativeCoordinateGoal,
@@ -664,13 +671,14 @@ pub struct PyCoordinateGoal {
 #[pymethods]
 impl PyCoordinateGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, boresight=None))]
+    #[pyo3(signature = (lat, lon, alt=0.0, boresight=None, constrain_roll=NativeCoordinateGoal::DEFAULT_CONSTRAIN_ROLL))]
     fn new(
         py: Python<'_>,
         lat: f64,
         lon: f64,
         alt: f64,
         boresight: Option<&PyAny>,
+        #[pyo3(from_py_with = "constrain_roll_flag")] constrain_roll: bool,
     ) -> PyResult<(Self, PyGoal)> {
         let b = match boresight {
             Some(val) => Some(extract_vec::<3>(
@@ -682,13 +690,19 @@ impl PyCoordinateGoal {
         };
         let inner = NativeCoordinateGoal::new(lat, lon, Some(alt))
             .and_then(|g| g.with_boresight(b))
-            .map_err(PyValueError::new_err)?;
+            .map_err(PyValueError::new_err)?
+            .with_constrain_roll(constrain_roll);
         Ok((Self { inner }, PyGoal))
     }
 
     #[getter]
     fn _boresight(&self, py: Python<'_>) -> PyObject {
         self.inner.boresight().to_pyarray(py).into_py(py)
+    }
+
+    #[getter]
+    fn constrain_roll(&self) -> bool {
+        self.inner.constrain_roll()
     }
 
     #[getter]
@@ -751,18 +765,20 @@ fn fmc_number(value: &PyAny) -> PyResult<f64> {
 #[pymethods]
 impl PyCoordinateFMCGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=1.0, max_off_nadir_deg=45.0))]
+    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=1.0, max_off_nadir_deg=45.0, constrain_roll=NativeCoordinateFMCGoal::DEFAULT_CONSTRAIN_ROLL))]
     fn new(
         lat: f64,
         lon: f64,
         alt: f64,
         #[pyo3(from_py_with = "fmc_number")] fmc_level: f64,
         #[pyo3(from_py_with = "fmc_number")] max_off_nadir_deg: f64,
+        #[pyo3(from_py_with = "constrain_roll_flag")] constrain_roll: bool,
     ) -> PyResult<(Self, PyGoal)> {
         let inner = NativeCoordinateFMCGoal::new(
             lat, lon, Some(alt), Some(fmc_level), Some(max_off_nadir_deg),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_constrain_roll(constrain_roll);
         Ok((Self { inner }, PyGoal))
     }
 
@@ -794,6 +810,11 @@ impl PyCoordinateFMCGoal {
     #[getter]
     fn max_off_nadir_deg(&self) -> f64 {
         self.inner.max_off_nadir_deg
+    }
+
+    #[getter]
+    fn constrain_roll(&self) -> bool {
+        self.inner.constrain_roll()
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]

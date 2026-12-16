@@ -7,7 +7,7 @@ from the local geomagnetic field ``B`` in the inertial frame:
 * mode 1, ``AntiBFieldGoal``: ``z = -B / |B|``;
 * mode 2, ``PerpBFieldGoal``: ``z = unit(B_hat x v_hat)``, falling back to
   ``B_hat x e_x`` and then ``B_hat x e_y`` when the cross product norm is below
-  ``1e-6`` (the v0.2.2 rule).
+  ``1e-6``.
 
 Roll follows the orbit goals' ``constrain_roll`` rule. When False (the
 default), the shortest-arc rotation from the current attitude aligns the

@@ -57,6 +57,15 @@ def test_covariance_noise_rejects_invalid_inputs() -> None:
         Noise(np.eye(2)).apply([1.0], 0.1)
 
 
+@pytest.mark.parametrize("model", [
+    FlickerNoise(0.25), GaussMarkovNoise(0.5, 12.0), GaussianWhiteNoise(0.1),
+    QuantizationNoise(0.01), UniformNoise(-1.0, 1.0),
+])
+def test_parameter_objects_explain_how_to_sample_directly(model) -> None:
+    with pytest.raises(NotImplementedError, match=r"Noise\(covariance="):
+        model.apply([0.0], 1.0)
+
+
 def test_concrete_noise_models_store_parameters() -> None:
     assert FlickerNoise(0.25).amplitude == 0.25
     assert GaussMarkovNoise(0.5, 12.0).correlation_time == 12.0

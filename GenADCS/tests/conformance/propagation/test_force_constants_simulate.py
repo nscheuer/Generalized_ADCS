@@ -57,6 +57,7 @@ from GenADCS.backends.python.dynamics import (
     ZonalForceModel,
 )
 from GenADCS.backends.python.hardware.satellite_geometry import SatellitePanel
+from GenADCS.tests.conformance._oracles import import_oracle
 
 BACKENDS = ("Python", "C", "Rust")
 FORCES = ("J2", "J3", "J4", "J5", "J6", "srp")
@@ -113,7 +114,7 @@ SUN_POSITIONS_M = np.array(
 
 def test_sun_table_matches_jplephem() -> None:
     """Regenerate the independent solar positions when jplephem is installed."""
-    spk = pytest.importorskip("jplephem.spk")
+    spk = import_oracle("jplephem.spk")
     kernel = spk.SPK.open(str(DE421._packaged_ephemeris_path()))
     try:
         rows = []

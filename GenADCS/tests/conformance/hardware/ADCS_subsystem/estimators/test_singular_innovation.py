@@ -409,4 +409,7 @@ def test_batched_ukf_drops_only_the_singular_sensor(backend: str, capfd: Any) ->
     for q_both, q_alone in zip(both["estimated_attitude"], alone["estimated_attitude"]):
         assert np.linalg.norm(_left_error(q_both, q_alone)) < 1e-12
     captured = capfd.readouterr()
-    assert "batched UKF sensor 1 " + SINGULAR_WARNING in captured.out + captured.err
+    warnings = captured.out + captured.err
+    assert "batched UKF sensor 1 " + SINGULAR_WARNING in warnings
+    assert "batched UKF sensor 0 " + SINGULAR_WARNING not in warnings
+    assert warnings.count(SINGULAR_WARNING) == len(both["estimated_attitude"])

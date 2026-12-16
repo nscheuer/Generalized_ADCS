@@ -19,7 +19,13 @@ from GenADCS import (
     SatelliteGeometry,
     simulate,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
+    AttitudeEKF,
+    AttitudeMEKF,
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     Gyroscope,
     Magnetometer,
@@ -69,6 +75,54 @@ def test_ekf_nees_with_precise_rate_prior(backend: str) -> None:
     np.testing.assert_allclose(
         result.normalized_estimation_error_squared[0, 0], 14.0, rtol=1e-12, atol=0
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("singular", [True, False])
+@pytest.mark.parametrize(
+    "filter_type",
+    [AttitudeEKF, AttitudeMEKF, *FILTERS.values(),
+     AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF],
+)
+def test_nees_uses_the_rank_of_the_physical_error_covariance(
+    backend: str, singular: bool, filter_type: type
+) -> None:
+    """A rank-one rate block has no full-state NEES. A small full-rank one does."""
+    augmented = filter_type in (AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF)
+    offset = 4 if filter_type is AttitudeEKF else 3
+    p = np.eye(offset + 3 + (3 if augmented else 0))
+    if filter_type is AttitudeEKF:
+        p[:4, :4] = np.diag([0.0, 0.25, 0.25, 0.25])
+    if singular:
+        v = np.array([3.0, 17.0]) / 1024.0
+        p[offset:offset + 2, offset:offset + 2] = np.outer(v, v)
+        # Square-root filters add jitter to a singular correlation matrix
+        # when factoring it. A zero marginal variance stays exactly zero.
+        if filter_type in (FILTERS["sequential_srukf"], AugmentedAttitudeSRUKF):
+            p[offset + 2, offset + 2] = 0.0
+        error = np.array([1.0, 0.0, 0.0])
+    else:
+        # L^{-1} error = [1, -2, 3], including a nonzero rate correlation.
+        lower = 1e-9 * np.array([[2., 0., 0.], [1., 3., 0.], [0., 0., 1.]])
+        p[offset:offset + 3, offset:offset + 3] = lower @ lower.T
+        error = lower @ np.array([1., -2., 3.])
+    options = {"estimate_external_torque": True, "inertia": np.eye(3)} if augmented else {}
+    estimator = filter_type(IDENTITY, np.zeros(3), p, 0.0, **options)
+    sat = Satellite(SatelliteGeometry(4.0, np.eye(3)), ADCSSubsystem(estimator=estimator))
+    result = simulate(
+        sat, Environment(), DynamicsConfig(), _state(error), _solver("rk4", 0.25, 0.0),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            normalized_estimation_error_squared=True, estimated_rate_covariance=True,
+        ),
+    ).satellites["sat_000"]
+    rate_cov = result.estimated_rate_covariance[0].reshape(3, 3)
+    np.testing.assert_allclose(rate_cov, p[offset:offset + 3, offset:offset + 3], atol=1e-28)
+    score = result.normalized_estimation_error_squared[0, 0]
+    if singular:
+        assert np.isnan(score)
+    else:
+        np.testing.assert_allclose(score, 14.0, rtol=1e-10)
 
 
 @pytest.mark.parametrize("kernel", [_ukf_kernels, _srukf_kernels, _batched_ukf_kernels])
