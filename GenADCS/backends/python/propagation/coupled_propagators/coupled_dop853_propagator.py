@@ -75,6 +75,7 @@ from ._coupled_dynamics import (
 from ._estimator_tick import allocate_estimates, estimator_tick
 from ._dop853_coefficients import E3, E5, A, B, C
 from ._state_layout import pack_state, unpack_state
+from .coupled_rk4_propagator import _stage_runtime
 
 DEFAULT_SEED = 0
 
@@ -209,6 +210,7 @@ def _integrate_adaptive_chunk(
     initial_jd: float,
     tf: float,
     p: _Runtime,
+    stages,
     rtol: float,
     atol: np.ndarray,
     max_step: float,
@@ -324,7 +326,7 @@ def _integrate_adaptive_chunk(
         hold_tick = split_duration(t, hold_interval)[0]
         next_hold = (hold_tick + 1) * hold_interval
         refresh_body_disturbances(p, seed, hold_tick)
-        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
+        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
 
     while t < tf and accepted < max_accepted_steps:
         remaining = tf - t
@@ -334,7 +336,7 @@ def _integrate_adaptive_chunk(
         if hold_interval > 0.0 and next_hold < tf:
             step = min(step, next_hold - t)
         f, event_step = _wheel_saturation_step(
-            y, f, initial_jd + t / SECONDS_PER_DAY, p, rtol, atol
+            y, f, initial_jd + t / SECONDS_PER_DAY, stages, rtol, atol
         )
         event_limited = event_step < step
         step = min(step, event_step)
@@ -357,7 +359,7 @@ def _integrate_adaptive_chunk(
             f,
             initial_jd + t / SECONDS_PER_DAY,
             step,
-            p,
+            stages,
             rtol,
             atol,
         )
@@ -581,7 +583,7 @@ def _integrate_adaptive_chunk(
                         last_ff_w[:] = ff_w
                         last_ref_torque[:] = ref_t
                 if (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)) and t < tf:
-                    f = _derivative(y, jd_now, p)
+                    f = _derivative(y, jd_now, stages)
                 if save:
                     record_control_row(
                         count,
@@ -617,7 +619,7 @@ def _integrate_adaptive_chunk(
                 hold_tick += 1
                 next_hold = (hold_tick + 1) * hold_interval
                 refresh_body_disturbances(p, seed, hold_tick)
-                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
+                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
             accepted += 1
             factor = (
                 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))
@@ -999,7 +1001,8 @@ class CoupledDOP853Propagator:
 
         t = 0.0
         h = min(self.dt, self.max_step)
-        f = _derivative(y, state.orbit.julian_date, p)
+        stage_rt = _stage_runtime(p)
+        f = _derivative(y, state.orbit.julian_date, stage_rt)
         if progress:
             from tqdm import tqdm
 
@@ -1012,6 +1015,7 @@ class CoupledDOP853Propagator:
                     state.orbit.julian_date,
                     tf,
                     p,
+                    stage_rt,
                     self.rtol,
                     atol,
                     self.max_step,
@@ -1099,6 +1103,7 @@ class CoupledDOP853Propagator:
                     state.orbit.julian_date,
                     tf,
                     p,
+                    stage_rt,
                     self.rtol,
                     atol,
                     self.max_step,

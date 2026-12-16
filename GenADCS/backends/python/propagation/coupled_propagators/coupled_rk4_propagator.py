@@ -200,8 +200,8 @@ def _integrate_chunk(
     cmd_dipole_log: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
-    history_every: int = 1,
-    stages=None,
+    history_every: int,
+    stages,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -210,12 +210,7 @@ def _integrate_chunk(
         if p.disturbance_factors.shape[0]:
             refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
-        # The constellation loop leaves ``stages`` out and steps on the full
-        # runtime, as it did when it called this one step at a time.
-        if stages is None:
-            y = _rk4_step(y, epoch_jd, step_dt, p)
-        else:
-            y = _rk4_step(y, epoch_jd, step_dt, stages)
+        y = _rk4_step(y, epoch_jd, step_dt, stages)
         check_integration_state(y, p.radius)
         goal_y = y
         completed = row + 1
