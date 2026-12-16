@@ -1,5 +1,7 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
+from collections import namedtuple
+from operator import attrgetter
 from typing import NamedTuple, cast
 
 import numpy as np
@@ -211,6 +213,66 @@ def environment_requirements(p: _Runtime) -> tuple[bool, bool, bool, bool]:
         p.third_body,
         p.residual_dipole or p.dipole_commands.size > 0,
     )
+
+
+# Numba passes each member of a namedtuple by value, including the array
+# descriptors. Keep noise generation and controller limits out of the four
+# derivative calls. The held values and commands still share their arrays
+# with the full runtime, so each update is visible to the next stage.
+_STEP_ONLY = {
+    "disturbance_torque_nominal",
+    "disturbance_force_nominal",
+    "disturbance_factors",
+    "disturbance_arms",
+    "disturbance_is_force",
+    "disturbance_streams",
+    "mtq_max_dipole",
+    "requested_wheel",
+    "requested_dipole",
+    "wheel_max_torque",
+    "limit_commands",
+}
+_StageRuntime = namedtuple(
+    "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
+)
+_stage_values = attrgetter(*_StageRuntime._fields)
+
+
+# Only _environment_conditions reads these fields at a derivative stage.
+# Keep one more Numba signature for runs that never need those lookups.
+_ENVIRONMENT_TABLES = {
+    "sw_start_jd",
+    "sw_f107",
+    "sw_f107a",
+    "sw_ap",
+    "sw_pinned",
+    "sw_fallback",
+    "atmosphere_kind",
+    "atmosphere_altitude_km",
+    "atmosphere_log_density",
+    "ephemeris_segments",
+    "ephemeris_times",
+    "ephemeris_data",
+    "magnetic_kind",
+    "magnetic_times",
+    "magnetic_g",
+    "magnetic_h",
+    "magnetic_static_g",
+    "magnetic_static_h",
+    "magnetic_include_static",
+}
+_LocalStageRuntime = namedtuple(
+    "_LocalStageRuntime",
+    [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
+)
+_local_stage_values = attrgetter(*_LocalStageRuntime._fields)
+
+
+def _stage_runtime(runtime: _Runtime):
+    """Select once per integration. Sensors and control keep the full runtime."""
+    if any(environment_requirements(runtime)):
+        return _StageRuntime._make(_stage_values(runtime))
+    return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True, inline="always")
