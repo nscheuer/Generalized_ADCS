@@ -72,6 +72,15 @@ wrap the whole control law in `CustomController` on Python.
 - **Forces and torques.** Pass built-in models in the `dynamics` argument of
   `simulate()`. Subclasses raise `TypeError` during dynamics preparation.
   If `Solver.dynamics` also lists models, the lists must match.
+- **Thrusters.** Set `noise=0.0` on both the simulated and model satellite.
+  Nonzero noise raises `NotImplementedError` at setup. Positive specific
+  impulse (`isp`, seconds) is stored for reference. Mass stays constant
+  and the simulation does not track propellant consumption.
+- **Standalone noise.** Use `Noise(covariance=...)` for direct Gaussian
+  samples in Python. The flicker, Gauss–Markov, quantization, uniform and
+  white-noise parameter objects do not implement standalone sampling.
+  Disturbance models that accept `GaussianWhiteNoise` still use its
+  standard deviation.
 - **Orbit propagation.** Use a [coupled solver](solver/index.md) to integrate
   orbital forces or thrust. A split solver advances the orbit separately
   using two-body Keplerian propagation or SGP4. To apply only the torque of
