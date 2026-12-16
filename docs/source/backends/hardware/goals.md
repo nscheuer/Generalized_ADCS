@@ -2,6 +2,12 @@
 
 ADCS pointing goals compute the reference attitude quaternion $\mathbf{q}_{\text{ref}}$ and the reference angular velocity $\boldsymbol{\omega}_{\text{ref}}$ at each control step. The quaternion is scalar-first and takes inertial coordinates to body coordinates, the same convention as the attitude state $\mathbf{q}$. The angular velocity is in the body frame. A goal returns NaN for a part it does not set.
 
+At setup, all three backends read the same goal fields into immutable
+records. Use an exported goal class when configuring a simulation. A subclass
+that overrides `reference()` raises `NotImplementedError` during setup because
+the compiled loop cannot execute that override. See
+[Adding a goal](../../contributing/adding_a_goal.md) to implement a new law.
+
 Each controller forms its own error from the reference, and none of them rotates $\boldsymbol{\omega}_{\text{ref}}$:
 
 - `Lovera` and `Wisniewski` use $\mathbf{q}_{\text{err}} = \mathbf{q} \otimes \mathbf{q}_{\text{ref}}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.

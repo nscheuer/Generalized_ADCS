@@ -506,7 +506,7 @@ class CoordinateGoal(Goal):
             self._boresight = validate_vector(boresight, "boresight")
 
     @staticmethod
-    def _geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
+    def geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
         lat = math.radians(lat_deg)
         lon = math.radians(lon_deg)
         semi_major = 6378137.0
@@ -525,6 +525,8 @@ class CoordinateGoal(Goal):
             ],
             dtype=np.float64,
         )
+
+    _geodetic_to_ecef = geodetic_to_ecef
 
     def reference(
         self, state: np.ndarray, epoch_jd: float, runtime: Any

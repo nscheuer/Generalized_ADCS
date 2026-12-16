@@ -3,22 +3,14 @@
 import numpy as np
 from numba import njit
 
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import dcm_to_quaternion
 from .goal import Goal, validate_reference_state, validate_vector
+from .vector_goal import fixed_attitude
 
 
 @njit(cache=True, nogil=True)
 def _two_vector_reference(state, epoch_jd, runtime, inertial_first, inertial_second,
                           body_first, body_second):
-    i0 = inertial_first
-    i1 = inertial_second - np.dot(inertial_second, i0) * i0
-    i1 /= np.linalg.norm(i1)
-    i2 = np.cross(i0, i1)
-    b0 = body_first
-    b1 = body_second - np.dot(body_second, b0) * b0
-    b1 /= np.linalg.norm(b1)
-    b2 = np.cross(b0, b1)
-    q = dcm_to_quaternion(np.column_stack((b0, b1, b2)) @ np.column_stack((i0, i1, i2)).T)
+    q = fixed_attitude(inertial_first, body_first, inertial_second, body_second)
     return q, np.zeros(3)
 
 

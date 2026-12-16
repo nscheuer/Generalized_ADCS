@@ -8,8 +8,13 @@ from .goal import Goal, shortest_arc_goal_quaternion, validate_reference_state, 
 
 
 @njit(cache=True, nogil=True)
-def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inertial_roll, body_roll):
-    # Build corresponding right-handed triads, resolving the otherwise-free roll.
+def fixed_attitude(
+    inertial_axis: np.ndarray,
+    body_axis: np.ndarray,
+    inertial_roll: np.ndarray,
+    body_roll: np.ndarray,
+) -> np.ndarray:
+    """Resolve roll by aligning the two right-handed triads."""
     i0 = inertial_axis
     i1 = inertial_roll - np.dot(inertial_roll, i0) * i0
     i1 /= np.linalg.norm(i1)
@@ -20,7 +25,12 @@ def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inerti
     b2 = np.cross(b0, b1)
     inertial_basis = np.column_stack((i0, i1, i2))
     body_basis = np.column_stack((b0, b1, b2))
-    return dcm_to_quaternion(body_basis @ inertial_basis.T), np.zeros(3)
+    return dcm_to_quaternion(body_basis @ inertial_basis.T)
+
+
+@njit(cache=True, nogil=True)
+def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inertial_roll, body_roll):
+    return fixed_attitude(inertial_axis, body_axis, inertial_roll, body_roll), np.zeros(3)
 
 
 @njit(cache=True, nogil=True)

@@ -1,4 +1,4 @@
-"""Native capability checks must visit the same goal sources as the runtimes."""
+"""Capability checks must visit the same goal sources as the runtimes."""
 
 import warnings
 
@@ -70,12 +70,12 @@ def _satellite(
     )
 
 
-@pytest.mark.parametrize("backend", ["C", "Rust"])
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize(
     "route",
     ["adcs", "inherited", "overridden", "pair", "telecommand", "fov", "nested", "mission", "obc"],
 )
-def test_unregistered_goal_is_caught_before_native_conversion(
+def test_unregistered_goal_is_caught_before_compilation(
     backend: str, route: str
 ) -> None:
     validate_simulation_config(_satellite(route, NadirGoal()), backend)
@@ -83,19 +83,18 @@ def test_unregistered_goal_is_caught_before_native_conversion(
         validate_simulation_config(_satellite(route, UnregisteredGoal()), backend)
 
 
-@pytest.mark.parametrize("backend", ["C", "Rust"])
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize("route", ["adcs", "inherited", "nested"])
 def test_same_name_does_not_register_a_different_goal(backend: str, route: str) -> None:
-    # Python sees a zenith goal. Native name-based conversion would point at nadir.
+    # Neither the inherited implementation nor a copied name registers this class.
     impostor = type("NadirGoal", (ZenithGoal,), {"__module__": NadirGoal.__module__})
     validate_simulation_config(_satellite(route, ZenithGoal()), backend)
     sat = _satellite(route, impostor())
-    validate_simulation_config(sat, "Python")
     with pytest.raises(NotImplementedError, match="NadirGoal.*built-in"):
         validate_simulation_config(sat, backend)
 
 
-@pytest.mark.parametrize("backend", ["C", "Rust"])
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_adcs_mode_and_command_names_are_not_goals(backend: str) -> None:
     sat = _satellite("overridden", NadirGoal())
     sat.obc.timeline[:] = [(0.0, "command"), (1.0, "another", None)]

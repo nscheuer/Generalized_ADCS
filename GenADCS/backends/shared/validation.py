@@ -16,24 +16,7 @@ from typing import Any
 
 import numpy as np
 
-_NATIVE_GOALS = frozenset({
-    "NoGoal",
-    "NadirGoal",
-    "ZenithGoal",
-    "AlongTrackGoal",
-    "CrossTrackGoal",
-    "VelocityGoal",
-    "SunGoal",
-    "QuaternionGoal",
-    "AngularRateGoal",
-    "VectorGoal",
-    "TwoVectorGoal",
-    "CoordinateGoal",
-    "CoordinateFMCGoal",
-    "BFieldGoal",
-    "AntiBFieldGoal",
-    "PerpBFieldGoal",
-})
+from .goal_records import goal_kind
 
 _NATIVE_CONTROLLERS = frozenset({
     "NoController",
@@ -322,29 +305,6 @@ def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
         )
 
 
-def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Allow only exported goal types without importing optional native modules."""
-    gname = _type_name(goal)
-    # Native conversion uses the class name, which a different goal can share.
-    if gname in _NATIVE_GOALS and not any(
-        getattr(sys.modules.get(module), gname, None) is type(goal)
-        for module in (
-            "GenADCS.backends.python.hardware.ADCS_subsystem.goals",
-            "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
-            "GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem",
-        )
-    ):
-        raise NotImplementedError(
-            f"Goal {gname!r} on the {backend} backend requires the built-in "
-            f"{gname} class. A custom class with the same name cannot be converted."
-        )
-    if gname not in _NATIVE_GOALS:
-        raise NotImplementedError(
-            f"Goal {gname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_GOALS)})."
-        )
-
-
 def _same_model(left: Any, right: Any) -> bool:
     """Compare built-in model parameters exactly, including array shape and values."""
     if left is right:
@@ -470,9 +430,10 @@ def validate_simulation_config(
             raise NotImplementedError("CustomEstimator is supported only on the Python backend")
         for ctrl in _iter_controllers_from_adcs(adcs):
             _validate_native_controller(ctrl, backend)
-        obc = getattr(satellite, "obc", None)
-        for goal in _iter_goals_from_adcs(adcs, obc):
-            _validate_native_goal(goal, backend)
+
+    obc = getattr(satellite, "obc", None)
+    for goal in _iter_goals_from_adcs(adcs, obc):
+        goal_kind(goal)
 
 
 def _is_builtin_model(model: object, package: str, supported: Collection[str]) -> bool:
