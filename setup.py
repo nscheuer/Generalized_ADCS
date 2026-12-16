@@ -23,6 +23,10 @@ def build_cpp(work, output, notices, env):
     eigen = Path(env.get("GENADCS_EIGEN_SOURCE_DIR", work / "cpp/_deps/eigen-src"))
     options = [
         "-DBUILD_TESTING=OFF",
+        # Keep -Werror / /WX in the separate developer and CI builds.
+        # Toolchains used by pip include GCC 14, which diagnoses Eigen's
+        # dynamic isApprox reduction as maybe-uninitialized at -O3.
+        "-DGENADCS_STRICT_WARNINGS=OFF",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF",
         "-DCMAKE_DISABLE_FIND_PACKAGE_Eigen3=ON",
