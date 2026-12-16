@@ -47,6 +47,8 @@ development.
 Start here
 ----------
 
+Trace a run in :doc:`start_here` or look up :doc:`CONVENTIONS`.
+
 .. grid:: 1 2 2 4
    :gutter: 3
 
@@ -201,6 +203,8 @@ and models.
 
    installation/index
    local_build
+   start_here
+   CONVENTIONS
    learning_genadcs/index
    learning_adcs/index
 

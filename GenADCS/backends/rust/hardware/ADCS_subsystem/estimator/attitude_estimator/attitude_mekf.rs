@@ -40,6 +40,7 @@ pub fn predict(
     if dt < 0.0 {
         return Err("dt must be nonnegative");
     }
+    // A fixed GCRF vector moves opposite the body rate in body coordinates.
     let rotation = w.map(|x| -x * dt);
     let increment = rotation_to_q(rotation);
     let q_next = normalize(mul(increment, q));

@@ -472,6 +472,7 @@ pub fn fine_direction_expected(
         && s[1].atan2(s[2]).abs() + margin_sigma * sigma[1] <= fov[1]
 }
 
+/// Apply the scalar-first Hamilton rotation to v. For attitude q, v goes from GCRF to body.
 pub fn rotate(q: [f64; 4], v: Vec3) -> Vec3 {
     mul3v(dcm(q), v)
 }

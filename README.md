@@ -30,6 +30,8 @@
 
 ## Start here
 
+[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md)
+
 <table>
   <tr>
     <td><a href="https://nscheuer.github.io/Generalized_ADCS/installation/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-installation-dark.svg"><img src="assets/tile-installation-light.svg" width="400" alt="Installation: set up a checkout and build the backends"></picture></a></td>
@@ -96,14 +98,15 @@ together when comparing versions.
     </td>
     <td valign="top">
       <b>Design attitude controllers</b><br>
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller built from MRP feedback, L2 or L∞ allocation and Hogan–Schaub momentum desaturation.<br>
+      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller with MRP feedback linearization or quaternion PD, L2, L∞, LP or QP allocation and optional Hogan–Schaub momentum management.<br>
+      <a href="docs/source/backends/hardware/goals.md">Goals</a> include nadir, zenith, along-track, cross-track, velocity, Sun, parallel, antiparallel or perpendicular magnetic field, ground coordinates with or without forward motion compensation, one or two vectors, quaternion, angular rate and no goal.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers/index.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
     </td>
   </tr>
   <tr>
     <td valign="top">
       <b>Estimate attitude</b><br>
-      EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
+      TRIAD, QUEST and REQUEST attitude determination, EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF. Augmented MEKF, UKF and square-root UKF models can also estimate sensor bias, residual dipole, external torque or inertia. For orbit estimation, use OrbitGNSS or OrbitEKF.<br>
       Bring a regular Python estimator with <code>CustomEstimator.from_python(fn, ...)</code> or compile your update with <code>CustomEstimator(fn, ...)</code>.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="docs/source/backends/hardware/custom_estimator.md">Custom estimator guide</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py">Gyro example</a>
     </td>
