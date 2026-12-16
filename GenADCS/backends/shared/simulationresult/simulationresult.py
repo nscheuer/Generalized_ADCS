@@ -280,6 +280,28 @@ class SimulationResult:
             )
 
 
+def _write_member_configuration(group, configuration, shared) -> None:
+    """Link repeated input blocks to the first copy in this file.
+
+    Compare encoded values bit for bit. A different solver or environment
+    in a later member must survive even when it differs by just one bit.
+    """
+    from .configuration.tree import canonical
+
+    remaining = configuration.copy()
+    for key in ("environment", "dynamics", "solver", "resultsformat"):
+        if not isinstance(remaining.get(key), (dict, list)):
+            continue
+        encoded = canonical(remaining[key])
+        if key not in shared:
+            write_tree(group, {key: remaining.pop(key)})
+            shared[key] = encoded, group[key]
+        elif encoded == shared[key][0]:
+            group[key] = shared[key][1]
+            del remaining[key]
+    write_tree(group, remaining)
+
+
 @dataclass(slots=True)
 class MonteCarloResult:
     """Monte Carlo ensemble indexed by run IDs (``run_000``) -> satellites (``sat_000``).
@@ -414,8 +436,39 @@ class MonteCarloResult:
         """Return the list of :class:`SatelliteResult` objects for ``sat_id`` across all runs."""
         return [run.satellites[sat_id] for run in self.runs.values()]
 
+    @property
+    def rerunnable(self) -> bool:
+        """Whether all requested trials have a saved, rerunnable configuration."""
+        return not self.failures and all(run.rerunnable for run in self)
+
+    def rerun(self, backend: str | None = None) -> MonteCarloResult:
+        """Replay the realized trials in order without invoking any samplers.
+
+        A failed trial has no saved inputs. In a partial ensemble, rerun a
+        successful member directly with ``result.runs["run_000"].rerun()``.
+        """
+        from copy import deepcopy
+
+        from .configuration import NotStoredError
+        from .configuration.run import check
+
+        if self.failures:
+            raise ValueError("cannot replay failed trials, rerun a successful member individually")
+        for key, run in self.runs.items():
+            if run.configuration is None:
+                raise ValueError(f"{key} has no saved run configuration")
+            configuration = check(run.configuration)
+            if not run.rerunnable:
+                reason = configuration.get("reason", "no reason was saved")
+                raise NotStoredError(f"{key} cannot be replayed: {reason}")
+        return MonteCarloResult(
+            runs={key: run.rerun(backend) for key, run in self.runs.items()},
+            seeds=deepcopy(self.seeds),
+            parameters=deepcopy(self.parameters),
+        )
+
     def save(self, path: str | Path) -> Path:
-        """Write one HDF5 group per Monte Carlo run (each containing satellite subgroups)."""
+        """Write satellite data and the available input configuration for each trial."""
         import h5py
 
         path = Path(path)
@@ -425,6 +478,7 @@ class MonteCarloResult:
             file.attrs["num_runs"] = len(self.runs)
             if self.failures:
                 file.attrs["failures"] = json.dumps(self.failures)
+            shared = {}
             for run_key, run in self.runs.items():
                 run_group = file.create_group(run_key)
                 run_group.attrs["backend"] = run.backend
@@ -435,6 +489,10 @@ class MonteCarloResult:
                     run_group.attrs["seed"] = self.seeds[run_key]
                 if self.parameters is not None:
                     run_group.attrs["parameters"] = json.dumps(self.parameters[run_key])
+                if run.configuration is not None:
+                    _write_member_configuration(
+                        run_group.create_group(CONFIGURATION_GROUP), run.configuration, shared
+                    )
                 _write_satellites(run_group, run.satellites)
         return path
 
@@ -456,6 +514,8 @@ class MonteCarloResult:
                     N=int(run_group.attrs["N"]),
                     backend=str(run_group.attrs["backend"]),
                     satellites=_read_satellites(run_group),
+                    configuration=(read_tree(run_group[CONFIGURATION_GROUP])
+                                   if CONFIGURATION_GROUP in run_group else None),
                 )
                 if "seed" in run_group.attrs:
                     seeds[run_key] = int(run_group.attrs["seed"])

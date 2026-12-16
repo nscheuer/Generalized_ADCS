@@ -94,6 +94,35 @@ Example
         attitude = run.satellites["sat_000"].satellite_attitude
     print(result.failures)  # None when every run succeeded
 
+Replay saved trials
+-------------------
+
+Saving an ensemble records the inputs that each successful trial actually
+used. Replay uses those inputs and seeds directly. It never executes the
+original sampling functions. For bitwise comparison, use the same backend,
+GenADCS version and machine.
+
+.. code-block:: python
+
+    result.save("trials.h5")
+    saved = g.MonteCarloResult.load("trials.h5")
+    trial = saved.runs["run_000"]
+    if trial.rerunnable:
+        repeated_trial = trial.rerun()
+    if saved.rerunnable:
+        repeated_ensemble = saved.rerun()
+
+A complete replay runs members in order. If any trial failed or lacks its
+inputs, replay the available members individually. Older ensemble files
+without inputs still load for analysis.
+
+The two file layouts have independent versions. Single runs use schema 5
+with satellites at the root. Ensembles use schema 6 with
+``kind="monte_carlo"`` and one group per trial. Within a trial, the optional
+``configuration`` group sits alongside the satellites. Identical input
+blocks can share storage through HDF5 hard links. Editing a linked block
+in place changes every link to it.
+
 API
 ---
 
