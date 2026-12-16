@@ -461,3 +461,24 @@ def test_a_changed_bundled_catalogue_is_saved_as_arrays(tmp_path) -> None:
         restored = satellite_codec.decode_satellite(block).adcs.sensors[0].star_catalogue
         np.testing.assert_array_equal(restored.directions, stars.directions)
         assert restored.source == stars.source
+
+
+def test_read_only_restore_requires_an_exact_match() -> None:
+    class ReadOnly:
+        @property
+        def axis(self):
+            return np.array([1.0, 0.0, 0.0])
+
+    device = ReadOnly()
+    satellite_codec._set(device, "axis", np.array([1.0, 0.0, 0.0]))
+    with pytest.raises(CodecError, match="ReadOnly.axis"):
+        satellite_codec._set(device, "axis", np.array([0.0, 1.0, 0.0]))
+
+
+def test_satellite_geometry_codec_covers_public_fields() -> None:
+    from dataclasses import fields
+
+    from GenADCS.backends.python.hardware import SatelliteGeometry, SatellitePanel
+
+    assert {f.name for f in fields(SatellitePanel)} == set(satellite_codec._PANEL_FIELDS)
+    assert {f.name for f in fields(SatelliteGeometry)} == {"mass", "inertia", "panels", "center_of_mass"}

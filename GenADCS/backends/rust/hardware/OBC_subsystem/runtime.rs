@@ -48,6 +48,29 @@ pub const COND_RATE_ERR_BELOW: i64 = 24;
 pub const COND_RATE_ERR_ABOVE: i64 = 25;
 pub const COND_EST_VALID: i64 = 26;
 
+const CONDITION_STACK_SIZE: usize = 32;
+
+// Count live operands in evaluation order. A flat And or Or reduces each
+// pair immediately, whereas right-nested expressions retain earlier values.
+fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
+    let mut depth = 0_usize;
+    for &kind in ops {
+        match kind {
+            COND_AND | COND_OR => depth -= 1,
+            COND_NOT | COND_HOLD_FOR => {}
+            _ => {
+                depth += 1;
+                if depth > CONDITION_STACK_SIZE {
+                    return Err(format!(
+                        "OBC condition exceeds the limit of {CONDITION_STACK_SIZE} simultaneous operands"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Default)]
 pub struct GoalTable {
     pub objects: Vec<Arc<dyn Goal + Send + Sync>>,
@@ -969,6 +992,7 @@ pub fn prepare_obc_with_rw_limits(
                 cctx.cur_sources = sources.clone();
                 compile_cond(other, &mut cctx)?;
                 let op_end = cctx.op_kind.len();
+                check_condition_stack(&cctx.op_kind[op_start..op_end])?;
                 for _ in hold_start..cctx.n_hold_timers {
                     hold_sources.push(sources.clone());
                 }
@@ -1431,7 +1455,7 @@ fn eval_cond_rpn(
     sun_pos: [f64; 3],
     est_valid: bool,
 ) -> bool {
-    let mut stack = [false; 32];
+    let mut stack = [false; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
     let rate_norm = (y[4] * y[4] + y[5] * y[5] + y[6] * y[6]).sqrt();
     let mut wheel_norm = 0.0;

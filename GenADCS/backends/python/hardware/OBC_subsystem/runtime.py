@@ -99,6 +99,7 @@ _COND_WHEEL_SAT_ABOVE = 23
 _COND_RATE_ERR_BELOW = 24
 _COND_RATE_ERR_ABOVE = 25
 _COND_EST_VALID = 26
+_CONDITION_STACK_SIZE = 32
 
 _OBC_WORK_BASE = 6
 _R_EARTH_M = 6378137.0
@@ -318,6 +319,21 @@ def _disabled_runtime() -> OBCRuntime:
         has_rate_err_cond=False,
         mode_names=(),
     )
+
+
+def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
+    """Count live operands in evaluation order, including each immediate reduction."""
+    depth = 0
+    for index in range(start, end):
+        kind = ops[index]
+        if kind in (_COND_AND, _COND_OR):
+            depth -= 1
+        elif kind not in (_COND_NOT, _COND_HOLD_FOR):
+            depth += 1
+            if depth > _CONDITION_STACK_SIZE:
+                raise ValueError(
+                    f"OBC condition exceeds the limit of {_CONDITION_STACK_SIZE} simultaneous operands"
+                )
 
 
 def prepare_obc(
@@ -719,6 +735,7 @@ def prepare_obc(
             cond_sources = list(sources)
             _compile_cond(tr.trigger)
             op_end = len(flat_cond_op_kind)
+            _check_condition_stack(flat_cond_op_kind, op_start, op_end)
             hold_sources.extend([list(sources)] * (n_hold_timers - hold_start))
             for src in sources:
                 per_state_cond[src].append((tr.priority, op_start, op_end, target_id))
@@ -1103,7 +1120,7 @@ def _eval_cond_rpn(
     sun_z: float,
     est_valid: bool,
 ) -> bool:
-    stack = np.zeros(32, dtype=np.bool_)
+    stack = np.zeros(_CONDITION_STACK_SIZE, dtype=np.bool_)
     sp = 0
     rate_norm = np.sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6])
     w_sq = 0.0
