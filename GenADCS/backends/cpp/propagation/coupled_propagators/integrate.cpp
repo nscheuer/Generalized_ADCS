@@ -57,10 +57,11 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
   std::vector<Vector> states{y};
   if (observe) observe(0.0, y, true, 0);
   const auto [full, remainder] = split_duration(tf, dt);
+  RK4Workspace workspace;
   for (std::size_t i = 0; i < full + (remainder > 0); ++i) {
     double elapsed = i * dt, h = i == full ? remainder : dt;
     refresh_body_disturbances(p, i);
-    y = rk4_step(y, jd + elapsed / 86400., h, p);
+    rk4_step(y, jd + elapsed / 86400., h, p, workspace);
     check_integration_state(y, p.radius, std::min((i + 1) * dt, tf));
     const bool recorded = (i + 1) % record_every == 0 || i + 1 == full + (remainder > 0);
     if (observe)
@@ -121,6 +122,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   double next_hold = hold;
   refresh_body_disturbances(p, 0);
   Vector f = derivative(y, jd, p);
+  DOP853Workspace workspace;
   std::size_t trials = 0;
   while (t < tf) {
     if (++trials > kMaxDop853Trials) {
@@ -150,8 +152,8 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       throw std::invalid_argument(
           "DOP853 reached min_step before satisfying tolerances");
     }
-    auto [candidate, next_f, error] =
-        dop853_attempt(y, f, jd + t / 86400., step, p, rtol, atol);
+    const double error = dop853_attempt(y, f, jd + t / 86400., step, p, rtol,
+                                        atol, workspace);
     if (!std::isfinite(error)) {
       throw std::invalid_argument("DOP853 produced a nonfinite error estimate");
     }
@@ -168,8 +170,8 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
         t = time_reached(next_hold, tf) ? tf : next_hold;
       else
         t += step;
-      y = candidate;
-      f = next_f;
+      y.swap(workspace.next);
+      f.swap(workspace.k[12]);
       check_integration_state(y, p.radius, t);
       // Keep the exact integer stop index even at unrecorded ADCS ticks.
       // A terminal stop is always returned by the native integrator.
@@ -178,7 +180,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       const bool recorded = interval == 0 ||
           (hit_sample && (stop % record_every == 0 || t == tf));
       if (observe && observe(t, y, recorded, stop_step) && t < tf) {
-        f = derivative(y, jd + t / 86400., p);
+        derivative(y, jd + t / 86400., p, f);
       }
       if (recorded) {
         times.push_back(t);
@@ -192,7 +194,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
         ++hold_tick;
         next_hold = static_cast<double>(hold_tick + 1) * hold;
         refresh_body_disturbances(p, hold_tick);
-        f = derivative(y, jd + t / 86400., p);
+        derivative(y, jd + t / 86400., p, f);
       }
       if (progress) {
         const auto main_done = std::min(

@@ -37,23 +37,34 @@
 /* ------------------------- SHARED VARIABLES ------------------------ */
 /* ------------------------------------------------------------------- */
 
+/* The model passes its working values between functions in these globals. Each
+ * thread needs its own copy, because Monte Carlo runs the simulations in
+ * threads. */
+#if defined(_MSC_VER)
+#define THREAD_LOCAL __declspec(thread)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define THREAD_LOCAL _Thread_local
+#else
+#define THREAD_LOCAL __thread
+#endif
+
 /* PARMB */
-static double gsurf;
-static double re;
+static THREAD_LOCAL double gsurf;
+static THREAD_LOCAL double re;
 
 /* GTS3C */
-static double lower_atmosphere_density;
+static THREAD_LOCAL double lower_atmosphere_density;
 
 /* DMIX */
-static double dm04, dm16, dm28, dm32, dm40, dm01, dm14;
+static THREAD_LOCAL double dm04, dm16, dm28, dm32, dm40, dm01, dm14;
 
 /* MESO7 */
-static double meso_tn1[5];
-static double meso_tn2[4];
-static double meso_tn3[5];
-static double meso_tgn1[2];
-static double meso_tgn2[2];
-static double meso_tgn3[2];
+static THREAD_LOCAL double meso_tn1[5];
+static THREAD_LOCAL double meso_tn2[4];
+static THREAD_LOCAL double meso_tn3[5];
+static THREAD_LOCAL double meso_tgn1[2];
+static THREAD_LOCAL double meso_tgn2[2];
+static THREAD_LOCAL double meso_tgn3[2];
 
 /* POWER7 */
 extern double pt[150];
@@ -70,12 +81,12 @@ extern double pdm[8][10];
 extern double pavgm[10];
 
 /* LPOLY */
-static double dfa;
-static double plg[4][9];
-static double ctloc, stloc;
-static double c2tloc, s2tloc;
-static double s3tloc, c3tloc;
-static double apdf, apt[4];
+static THREAD_LOCAL double dfa;
+static THREAD_LOCAL double plg[4][9];
+static THREAD_LOCAL double ctloc, stloc;
+static THREAD_LOCAL double c2tloc, s2tloc;
+static THREAD_LOCAL double s3tloc, c3tloc;
+static THREAD_LOCAL double apdf, apt[4];
 
 /* ------------------------------------------------------------------- */
 /* ------------------------------ TSELEC ----------------------------- */
