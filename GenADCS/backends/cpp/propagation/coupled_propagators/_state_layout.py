@@ -1,5 +1,13 @@
 """State packing for the C coupled backend."""
 import numpy as np
+
+from GenADCS.backends.shared._runtime_spec import (
+    QUATERNION,
+    RATES,
+    POSITION,
+    VELOCITY,
+    WHEEL_MOMENTUM,
+)
 from GenADCS.backends.cpp.state import AttitudeState, OrbitalState, State, WheelMomentumState
 
 def pack_state(state, wheel_count):
@@ -11,9 +19,9 @@ def pack_state(state, wheel_count):
 
 def unpack_state(values, initial_state, elapsed_s):
     return State(
-        AttitudeState(values[:4].copy(), values[4:7].copy()),
-        OrbitalState.from_cartesian(values[7:10].copy(), values[10:13].copy(),
+        AttitudeState(values[QUATERNION].copy(), values[RATES].copy()),
+        OrbitalState.from_cartesian(values[POSITION].copy(), values[VELOCITY].copy(),
             initial_state.orbit.julian_date + elapsed_s / 86400.0,
             initial_state.orbit.ephemeris),
-        WheelMomentumState(wheel_momentum=values[13:].copy()),
+        WheelMomentumState(wheel_momentum=values[WHEEL_MOMENTUM].copy()),
     )

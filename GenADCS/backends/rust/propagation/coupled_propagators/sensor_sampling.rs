@@ -595,14 +595,15 @@ fn sampling_magnetic_model(
     need_aug_mag: bool,
 ) -> PyResult<Option<magnetic_native::NativeMagneticField>> {
     use magnetic_native::NativeMagneticField;
+    use super::simulation_sampling::{MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
 
     if runtime.magnetic.is_some() || !(has_magnetometer || need_aug_mag) {
         return Ok(None);
     }
     let model = match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
-        1 => NativeMagneticField::igrf14(),
-        2 => NativeMagneticField::chaos8(runtime_py.getattr("magnetic_include_static")?.extract()?),
-        3 => NativeMagneticField::wmm(),
+        MAGNETIC_IGRF14 => NativeMagneticField::igrf14(),
+        MAGNETIC_CHAOS8 => NativeMagneticField::chaos8(runtime_py.getattr("magnetic_include_static")?.extract()?),
+        MAGNETIC_WMM => NativeMagneticField::wmm(),
         _ if has_magnetometer => {
             return Err(PyValueError::new_err(
                 "magnetometer requires a magnetic model",

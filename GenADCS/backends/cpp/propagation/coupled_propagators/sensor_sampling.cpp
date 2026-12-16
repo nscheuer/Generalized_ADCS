@@ -13,15 +13,7 @@ namespace {
 using namespace omni::hardware::sensors;
 using V = std::array<double, 3>;
 V array(const Eigen::Vector3d &v) { return {v[0], v[1], v[2]}; }
-const char *names[] = {"gyroscope",
-                       "magnetometer",
-                       "accelerometer",
-                       "coarse_sun_sensor",
-                       "fine_sun_sensor",
-                       "fine_earth_sensor",
-                       "gnss",
-                       "autonomous_star_tracker"};
-const int widths[] = {3, 3, 3, 1, 2, 2, 6, 4};
+using namespace omni::hardware::layout;
 } // namespace
 SensorSampler::SensorSampler(Runtime &runtime,
     std::vector<omni::hardware::Sensor> devices, double initial_epoch,
@@ -30,9 +22,9 @@ SensorSampler::SensorSampler(Runtime &runtime,
   for (auto &sensor : sensors) {
     auto kind = sensor.index();
     offsets.push_back(counts[kind]);
-    counts[kind] += widths[kind];
+    counts[kind] += sensor_widths[kind];
   }
-  need_sun = counts[3] || counts[4] || counts[7];
+  need_sun = counts[COARSE_SUN_SENSOR] || counts[FINE_SUN_SENSOR] || counts[AUTONOMOUS_STAR_TRACKER];
   // The Moon is looked up only when a star tracker gates on it or on stars.
   for (auto &sensor : sensors) {
     if (auto *tracker = std::get_if<AutonomousStarTracker>(&sensor)) {
@@ -45,13 +37,13 @@ SensorSampler::SensorSampler(Runtime &runtime,
   if (need_sun && !r.ephemeris) {
     r.ephemeris = r.load_ephemeris();
   }
-  if (counts[1] && !r.igrf && !r.chaos && !r.wmm) {
-    if (r.magnetic_kind == 1) {
+  if (counts[MAGNETOMETER] && !r.igrf && !r.chaos && !r.wmm) {
+    if (r.magnetic_kind == MAGNETIC_IGRF14) {
       r.igrf = std::make_unique<omni::environment::IGRF14>();
-    } else if (r.magnetic_kind == 2) {
+    } else if (r.magnetic_kind == MAGNETIC_CHAOS8) {
       r.chaos = std::make_unique<omni::environment::CHAOS8>(
           r.magnetic_include_static);
-    } else if (r.magnetic_kind == 3) {
+    } else if (r.magnetic_kind == MAGNETIC_WMM) {
       r.wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("magnetometer requires a magnetic model");
@@ -60,9 +52,9 @@ SensorSampler::SensorSampler(Runtime &runtime,
 }
 SampleRows SensorSampler::allocate(Eigen::Index rows) const {
   std::map<std::string, Eigen::MatrixXd> result;
-  for (int k = 0; k < 8; ++k) {
+  for (std::size_t k = 0; k < sensor_names.size(); ++k) {
     for (auto suffix : {"_clean", "_reading"}) {
-      result[std::string(names[k]) + suffix] = Eigen::MatrixXd::Constant(
+      result[std::string(sensor_names[k]) + suffix] = Eigen::MatrixXd::Constant(
           rows, counts[k], std::numeric_limits<double>::quiet_NaN());
     }
   }
@@ -97,8 +89,8 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   }
   double jd = epoch + time / 86400.;
   std::array<double, 4> q{y[0], y[1], y[2], y[3]};
-  V w = array(y.segment<3>(4)), pos = array(y.segment<3>(7)),
-    vel = array(y.segment<3>(10));
+  V w = array(y.segment<3>(RATES)), pos = array(y.segment<3>(POSITION)),
+    vel = array(y.segment<3>(VELOCITY));
   V earth{-pos[0], -pos[1], -pos[2]}, sun{}, sun_dir{}, field{}, acceleration{},
       gravity{};
   bool visible = false;
@@ -106,37 +98,37 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   if (need_moon) {
     const Eigen::Vector3d moon_vec =
         1000. * r.ephemeris->position(2, omni::time::utc_jd_to_tdb_jd(jd)) -
-        y.segment<3>(7);
+        y.segment<3>(POSITION);
     moon = array(moon_vec);
   }
   if (need_sun) {
     Eigen::Vector3d sp =
         1000. * r.ephemeris->position(0, omni::time::utc_jd_to_tdb_jd(jd));
-    const Eigen::Vector3d sun_vec = sp - y.segment<3>(7);
+    const Eigen::Vector3d sun_vec = sp - y.segment<3>(POSITION);
     sun = array(sun_vec);
     const double sun_norm = sun_vec.norm();
     if (sun_norm > 0.0) {
       sun_dir = array(sun_vec / sun_norm);
     }
     visible = std::get<0>(omni::environment::eclipse_state(
-                  y.segment<3>(7), sp, r.radius, omni::environment::kSunRadiusM)) > 0;
+                  y.segment<3>(POSITION), sp, r.radius, omni::environment::kSunRadiusM)) > 0;
   }
-  if (counts[1]) {
+  if (counts[MAGNETOMETER]) {
     field =
-        array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(7), jd)
-              : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(7), jd)
-                        : r.wmm->field_inertial_tesla(y.segment<3>(7), jd));
+        array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd)
+              : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd)
+                        : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
   }
-  if (counts[2]) {
+  if (counts[ACCELEROMETER]) {
     acceleration = array(derivative(y, jd, r).segment<3>(10));
     gravity = array(omni::environment::gravity_acceleration_inertial_m_s2(
-        y.segment<3>(7), jd, r.mu, r.radius, r.zonals));
+        y.segment<3>(POSITION), jd, r.mu, r.radius, r.zonals));
     if (r.third_body) {
       // Lunisolar attraction is gravitational: a free-falling accelerometer
       // does not sense it, so it joins the gravity that is subtracted.
       const double tdb = omni::time::utc_jd_to_tdb_jd(jd);
       const Eigen::Vector3d third = omni::dynamics::lunisolar(
-          y.segment<3>(7), 1000. * r.ephemeris->position(0, tdb),
+          y.segment<3>(POSITION), 1000. * r.ephemeris->position(0, tdb),
           1000. * r.ephemeris->position(2, tdb), 1.32712440018e20,
           4.902800076e12);
       gravity = {gravity[0] + third[0], gravity[1] + third[1],
@@ -157,9 +149,9 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
           s.random_tick = static_cast<std::uint64_t>(tick);
           auto store = [&](const auto &a, const auto &b) {
             auto &clean =
-                result[std::string(names[sensors[i].index()]) + "_clean"];
+                result[std::string(sensor_names[sensors[i].index()]) + "_clean"];
             auto &reading =
-                result[std::string(names[sensors[i].index()]) + "_reading"];
+                result[std::string(sensor_names[sensors[i].index()]) + "_reading"];
             for (std::size_t j = 0; j < a.size(); ++j) {
               clean(row, offsets[i] + j) = a[j];
               reading(row, offsets[i] + j) = b[j];
@@ -174,7 +166,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
           } else if constexpr (std::is_same_v<T, Accelerometer>) {
             store(s.noiseless_biasfree_measurement(acceleration, gravity, q),
                   s.noisy_biased_measurement(acceleration, gravity, q));
-          } else if constexpr (std::is_same_v<T, GNSS>) {
+          } else if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS>) {
             store(s.noiseless_biasfree_measurement(pos, vel),
                   s.noisy_biased_measurement(pos, vel));
           } else if constexpr (std::is_same_v<T, AutonomousStarTracker>) {
@@ -222,7 +214,7 @@ void SensorSampler::set_enabled(const std::vector<bool> &enabled) {
 SampleRows sample_sensors(const Vector &times, const Eigen::MatrixXd &states,
     double epoch, double interval, Runtime &r,
     std::vector<omni::hardware::Sensor> sensors, std::uint64_t seed) {
-  if (!std::isfinite(interval) || interval <= 0 || states.rows() != times.size() || states.cols() < 13)
+  if (!std::isfinite(interval) || interval <= 0 || states.rows() != times.size() || states.cols() < BASE_SIZE)
     throw std::invalid_argument("invalid sensor sample trajectory or interval");
   SensorSampler sampler(r, std::move(sensors), epoch, seed);
   auto result = sampler.allocate(times.size());

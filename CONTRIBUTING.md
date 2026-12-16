@@ -52,6 +52,20 @@ Helpful guides:
 - [Sphinx Documentation](https://nscheuer.github.io/Generalized_ADCS/contributing/documentation.html)
 - [Tests](https://nscheuer.github.io/Generalized_ADCS/contributing/index.html#tests)
 
+### Compiled sensor layouts and OBC codes
+
+Edit `tools/runtime_spec.json` when adding a sensor kind, OBC condition,
+FDIR monitor, or magnetic model code. Keep existing numeric IDs stable.
+The sensor order also selects the C++ variant alternative. The measurement
+width is the recorded width, so a star tracker has four components even
+though its small-angle noise has three.
+
+Run `python tools/generate_runtime_spec.py` and commit its outputs with the
+specification. Check them with `python tools/generate_runtime_spec.py --check`.
+The generator reads the WGS 84 equatorial radius from
+`GenADCS/backends/shared/earth_constants.py`. State offsets refer to the
+integrator state. They do not describe estimator covariance columns.
+
 ### External reference checks
 
 With the C++ and Rust extensions built, run the same required references as the

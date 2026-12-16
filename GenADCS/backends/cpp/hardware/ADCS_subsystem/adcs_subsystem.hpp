@@ -13,6 +13,7 @@
 #include "sensors/gnss.hpp"
 #include "sensors/gyroscope.hpp"
 #include "sensors/magnetometer.hpp"
+#include "sensor_layout.hpp"
 #include <cstdint>
 #include <memory>
 #include <variant>
@@ -29,10 +30,6 @@ namespace controllers {
 class Controller;
 }
 struct ADCSStateMachine;
-using Sensor = std::variant<sensors::Gyroscope, sensors::Magnetometer,
-                            sensors::Accelerometer, sensors::CoarseSunSensor,
-                            sensors::FineSunSensor, sensors::FineEarthSensor,
-                            sensors::GNSS, sensors::AutonomousStarTracker>;
 struct ADCSSubsystem {
   ADCSSubsystem() = default;
   ADCSSubsystem(
