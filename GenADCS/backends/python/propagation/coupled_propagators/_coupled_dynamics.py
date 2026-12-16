@@ -645,7 +645,7 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
 
 
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
-    satellite: Satellite, environment: Environment, dynamics: DynamicsConfig
+    satellite: Satellite, environment: Environment, dynamics: DynamicsConfig, *, is_model: bool = False
 ) -> _Runtime:
     from GenADCS.backends.python.dynamics import (
         BodyFixedForceModel,
@@ -778,13 +778,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for wheel in cast(list[object], wheels)
     ):
         raise TypeError("reaction wheels must be ReactionWheel instances")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
 
     validate_wheel_misalignment(wheels)
-    if any(wheel.bias != 0.0 or wheel.noise != 0.0 for wheel in wheels):
-        raise NotImplementedError(
-            "compiled wheel torque bias and noise are not yet supported"
-        )
+    validate_wheel_torque(wheels, is_model=is_model)
     wheel_axes = np.ascontiguousarray(
         np.array(
             [reaction_wheel_axis(wheel.orientation) for wheel in wheels], dtype=np.float64

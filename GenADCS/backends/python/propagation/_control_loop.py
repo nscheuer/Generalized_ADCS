@@ -85,7 +85,7 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
     """
     if model_satellite is None or model_satellite is satellite:
         return runtime, sensor_config
-    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS)
+    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS, is_model=True)
     model_runtime = runtime._replace(
         inertia=hardware.inertia,
         inverse_inertia=hardware.inverse_inertia,
