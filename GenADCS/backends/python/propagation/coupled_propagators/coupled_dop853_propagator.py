@@ -94,23 +94,29 @@ def _dop853_attempt(
     p: _Runtime,
     rtol: float,
     atol: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """One DOP853 trial, including the embedded 5/3 error estimate."""
+    stages: np.ndarray,
+    candidate: np.ndarray,
+) -> tuple[np.ndarray, float]:
+    """Write one trial into caller-owned scratch and return its derivative and error.
+
+    Each stage needs only its predecessors' derivatives. Reuse the candidate
+    vector for intermediate states, keeping the accepted state and derivative
+    unchanged on rejection.
+    """
     components = y.size
-    stages = np.empty((13, components), dtype=np.float64)
     stages[0, :] = f
     for stage in range(1, 12):
-        trial = y.copy()
+        candidate[:] = y
         for previous in range(stage):
             coefficient = h * A[stage, previous]
             if coefficient != 0.0:
                 for component in range(components):
-                    trial[component] += coefficient * stages[previous, component]
+                    candidate[component] += coefficient * stages[previous, component]
         stages[stage, :] = _derivative(
-            trial, epoch_jd + C[stage] * h / SECONDS_PER_DAY, p
+            candidate, epoch_jd + C[stage] * h / SECONDS_PER_DAY, p
         )
 
-    candidate = y.copy()
+    candidate[:] = y
     for stage in range(12):
         coefficient = h * B[stage]
         if coefficient != 0.0:
@@ -119,7 +125,9 @@ def _dop853_attempt(
     candidate[0:4] /= np.sqrt(np.dot(candidate[0:4], candidate[0:4]))
     if p.wheel_commands.size:
         _project_wheel_momentum(candidate, p)
-    stages[12, :] = _derivative(candidate, epoch_jd + h / SECONDS_PER_DAY, p)
+    # Keep the derivative's own array so reusing the slab cannot change f.
+    next_f = _derivative(candidate, epoch_jd + h / SECONDS_PER_DAY, p)
+    stages[12, :] = next_f
 
     norm5_squared = 0.0
     norm3_squared = 0.0
@@ -142,7 +150,7 @@ def _dop853_attempt(
             * norm5_squared
             / np.sqrt((norm5_squared + 0.01 * norm3_squared) * components)
         )
-    return candidate, stages[12, :].copy(), error_norm
+    return next_f, error_norm
 
 
 @njit(cache=True, nogil=True)
@@ -304,6 +312,11 @@ def _integrate_adaptive_chunk(
     )
     times[0] = t
     states[0, :] = y
+    # Keep y available for the initial wheel-limit event, but never reuse
+    # the caller's initial row as scratch. Alternate two private buffers.
+    candidate = np.empty_like(y)
+    spare = np.empty_like(y)
+    derivatives = np.empty((13, y.size), dtype=np.float64)
     count = 1
     accepted = 0
     # Form each stop from the integer plant step. Multiplying a rounded
@@ -330,6 +343,10 @@ def _integrate_adaptive_chunk(
     if hold_interval > 0.0:
         hold_tick = split_duration(t, hold_interval)[0]
         next_hold = (hold_tick + 1) * hold_interval
+    # Only the first real chunk starts without a draw. Later chunks inherit
+    # both the held values and f, including any updates at a tick. Rebuilding
+    # f here can round the Julian date differently from the preceding stage.
+    if hold_interval > 0.0 and t == 0.0 and max_accepted_steps > 0:
         refresh_body_disturbances(p, seed, hold_tick)
         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
 
@@ -359,7 +376,7 @@ def _integrate_adaptive_chunk(
         ):
             raise ValueError("DOP853 reached min_step before satisfying tolerances")
 
-        candidate, next_f, error = _dop853_attempt(
+        next_f, error = _dop853_attempt(
             y,
             f,
             initial_jd + t / SECONDS_PER_DAY,
@@ -367,6 +384,8 @@ def _integrate_adaptive_chunk(
             stages,
             rtol,
             atol,
+            derivatives,
+            candidate,
         )
         if not np.isfinite(error):
             raise ValueError("DOP853 produced a nonfinite error estimate")
@@ -387,6 +406,7 @@ def _integrate_adaptive_chunk(
             else:
                 t = t + step
             y = candidate
+            candidate, spare = spare, candidate
             f = next_f
             check_integration_state(y, p.radius)
             at_stop = sample_interval == 0.0 or hit_sample
