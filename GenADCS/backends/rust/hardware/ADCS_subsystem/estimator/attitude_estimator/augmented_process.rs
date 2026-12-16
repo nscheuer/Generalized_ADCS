@@ -2,12 +2,12 @@
 //! belong to one interval only. The persistent model keeps its input history.
 
 use super::augmented_attitude_mekf::{
-    build_inertia, identity_dyn, matmul_dyn, matmul_nt_dyn, sym_dyn, AugmentedMeta,
-    AugmentedRuntimeState,
+    build_inertia, clamp_inertia_augmented, identity_dyn, matmul_dyn, matmul_nt_dyn, sym_dyn,
+    AugmentedMeta, AugmentedRuntimeState,
 };
 use super::augmented_attitude_srukf::predicted_factor;
 use super::augmented_attitude_ukf::{
-    cholesky_psd_dyn, clamp_inertia_augmented, predicted_covariance, propagated_statistics,
+    cholesky_psd_dyn, predicted_covariance, propagated_statistics,
     sigma_points_from_factor_augmented,
 };
 use super::base::Mat6;
