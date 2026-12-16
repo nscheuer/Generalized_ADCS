@@ -106,7 +106,7 @@ private:
   Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
       omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
-  /// Dynamics model of the live plain filter, built from that estimator's own
+  /// Dynamics model of the live filter, built from that estimator's own
   /// options when it is loaded; empty keeps constant-rate prediction.
   std::optional<omni::hardware::estimator::ProcessModel> process_;
   struct ThrusterBoundary {
@@ -119,6 +119,9 @@ private:
   // next tick decides whether to replay these prediction intervals.
   bool tracks_thrusters_ = false;
   std::vector<ThrusterBoundary> thruster_boundaries_;
+  bool uses_wheel_impulse() const;
+  void predict_augmented_interval(
+      double dt, const omni::hardware::estimator::ProcessInputs &inputs);
   void predict_interval(double dt,
                         const omni::hardware::estimator::ProcessInputs &inputs);
   void ensure_process_environment(

@@ -478,7 +478,6 @@ pub(crate) fn propagate_sigma_points_augmented(
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     let count = q_pts.len();
-    let n_aug = aug_meta.n_aug;
     let mut q_prop = vec![[0.0; 4]; count];
     let mut w_prop = vec![[0.0; 3]; count];
     let mut aug_prop = aug_pts.to_vec();
@@ -509,7 +508,19 @@ pub(crate) fn propagate_sigma_points_augmented(
         }
     }
 
-    let q_mean = quaternion_mean_dyn(&q_prop, w_m);
+    Ok(propagated_statistics(&q_prop, &w_prop, &aug_prop, w_m, aug_meta))
+}
+
+pub(crate) fn propagated_statistics(
+    q_prop: &[[f64; 4]],
+    w_prop: &[[f64; 3]],
+    aug_prop: &[Vec<f64>],
+    w_m: &[f64],
+    aug_meta: &AugmentedMeta,
+) -> ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>) {
+    let count = q_prop.len();
+    let n_aug = aug_meta.n_aug;
+    let q_mean = quaternion_mean_dyn(q_prop, w_m);
     let mut w_mean = [0.0; 3];
     for k in 0..count {
         w_mean[0] += w_m[k] * w_prop[k][0];
@@ -526,8 +537,8 @@ pub(crate) fn propagate_sigma_points_augmented(
         clamp_inertia_augmented(&mut aug_mean, aug_meta);
     }
     let deviations =
-        state_deviations_augmented(&q_prop, &w_prop, &aug_prop, q_mean, w_mean, &aug_mean);
-    Ok((q_mean, w_mean, aug_mean, deviations))
+        state_deviations_augmented(q_prop, w_prop, aug_prop, q_mean, w_mean, &aug_mean);
+    (q_mean, w_mean, aug_mean, deviations)
 }
 
 pub(crate) fn build_process_noise_augmented(
@@ -601,10 +612,19 @@ pub fn predict_augmented_ukf(
         dt,
     )?;
     let noise = build_process_noise_augmented(acceleration_psd, aug_psd, dt);
-    let count = pts.w_c.len();
-    let mut p_pred = noise;
+    let p_pred = predicted_covariance(&deviations, &pts.w_c, noise, n_total);
+    Ok((q_mean, w_mean, aug_mean, p_pred))
+}
+
+pub(crate) fn predicted_covariance(
+    deviations: &[f64],
+    weights: &[f64],
+    mut p_pred: Vec<f64>,
+    n_total: usize,
+) -> Vec<f64> {
+    let count = weights.len();
     for k in 0..count {
-        let wc = pts.w_c[k];
+        let wc = weights[k];
         let row = &deviations[k * n_total..(k + 1) * n_total];
         for i in 0..n_total {
             let w_ri = wc * row[i];
@@ -613,7 +633,7 @@ pub fn predict_augmented_ukf(
             }
         }
     }
-    Ok((q_mean, w_mean, aug_mean, sym_dyn(&p_pred, n_total)))
+    sym_dyn(&p_pred, n_total)
 }
 
 pub(crate) struct UnscentedCorrection {

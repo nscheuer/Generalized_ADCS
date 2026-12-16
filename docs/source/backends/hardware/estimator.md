@@ -10,7 +10,7 @@ $$\dot{\mathbf{q}} = -\frac{1}{2} \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{
 
 The rate is a filter state and the gyroscope is a measurement of it, like any other sensor; there is no gyro-driven propagation.
 
-Between sensor samples the plain filters (`AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF`) propagate with one of two models, chosen by the `propagation` argument:
+Between sensor samples the plain and augmented filters (`AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and their augmented variants) propagate with one of two models, chosen by the `propagation` argument:
 
 - `"dynamics"` (default, as in v0.2.2) integrates Euler's equations with normalized RK4,
 
@@ -57,11 +57,30 @@ Handle the error or propagate it before unpacking the original value,
 for example `let (q, w) = propagate(q, w, &model, &inputs, dt)?;`.
 The filters already return a `Result` and keep their signatures.
 
-The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
+All three augmented filters accept the same `propagation`, `inertia`,
+`disturbance_torques` and `control_noise` settings in `simulate()`. Adding
+a sensor bias alone preserves the rigid-body prediction by default.
+Use `propagation="constant_rate"` to match the earlier bias-only model.
 
-For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$ relative to the body, the augmented filters use the full inertia with average reaction torque
+Estimating inertia, residual dipole or external torque requires `"dynamics"`.
+Each estimated inertia or residual dipole replaces the corresponding fixed
+value, including when `"residual_dipole"` is also listed. An external torque
+state represents the remaining body torque **after** the selected disturbances.
+The MEKF includes derivatives with respect to these parameters in its transition
+matrix. The UKF and SRUKF use each sigma point's own parameters. The random
+walks add their independent variances at the end of each prediction span.
+
+When estimating any of those three quantities, the filter uses the observed
+wheel impulse so a motor at a limit cannot masquerade as an unknown disturbance.
+For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$
+relative to the body, it uses full inertia with average reaction torque
 $-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
 This torque includes the effect of body acceleration on relative wheel speed. The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
+
+Saved configurations that predate these options restore bias-only filters
+with constant rate. For earlier physical-parameter estimates, replay warns
+that the updated dynamics and covariance can change the result. Low-level
+standalone helpers continue to accept caller-supplied torque and momentum.
 
 The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual describe the last accepted measurement at that update. Without an accepted measurement these fields remain NaN.
 

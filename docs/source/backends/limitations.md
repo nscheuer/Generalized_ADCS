@@ -50,6 +50,9 @@ wrap the whole control law in `CustomController` on Python.
 | Allocation | `L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator` |
 | Desaturation | `NoDesaturation`, `HoganSchaubManagement` |
 
+- **[Augmented attitude filters](hardware/estimator.md).** Constant-rate
+  propagation supports sensor biases only. Select dynamics to estimate
+  inertia, residual dipole or external torque.
 - **Goals and sensors.** Use the built-in types. A subclass can be
   rejected at setup or processed as its base type. For example, a
   `QuaternionGoal` subclass can use its stored quaternion and rate

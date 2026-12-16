@@ -27,6 +27,7 @@ from .attitude_sequential_ukf import (
     _record_measurement_diagnostics,
     _ukf_scale,
 )
+from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
@@ -94,6 +95,7 @@ def _predict_sqrt_augmented(
     alpha: float,
     beta: float,
     kappa: float,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
@@ -116,8 +118,14 @@ def _predict_sqrt_augmented(
         wheel_momentum,
         mag_field_i,
         dt,
+        dynamics,
     )
-    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    if dynamics is None:
+        noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    else:
+        _, noise = augmented_process.process_noise(
+            q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
+        )
 
     has_noise = dt > 0.0 and np.max(np.abs(noise)) > 0.0
     rows = (count - 1) + (n_total if has_noise else 0)
@@ -155,6 +163,7 @@ def predict_augmented_srukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
@@ -179,6 +188,7 @@ def predict_augmented_srukf(
         alpha,
         beta,
         kappa_n,
+        dynamics,
     )
     p_pred = s_pred @ s_pred.T
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
