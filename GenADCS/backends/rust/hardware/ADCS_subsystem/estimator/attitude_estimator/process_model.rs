@@ -1,14 +1,13 @@
 //! Estimator-side rigid-body process model for the plain attitude filters.
 //!
 //! The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate
-//! their mean with this model by default, as v0.2.2 did through
-//! `EstimatedSatellite.noiseless_rk4`: nominal inertia, the commanded wheel
+//! their mean by default using nominal inertia, the commanded wheel
 //! torques and magnetorquer dipoles held over the step, the simulated (true)
 //! wheel momentum as the augmented filters use (there is no wheel-speed
 //! sensor model yet), and the disturbance torques the estimator is configured with.
 //! Covariance uses the continuous left-error Jacobian, Van Loan discretization
-//! of the angular-acceleration PSD and the held actuator-noise term (v0.2.2
-//! `process_noise.py`; Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
+//! of the angular-acceleration PSD and the held actuator-noise term
+//! (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
 //! Van Loan 1978, doi:10.1109/TAC.1978.1101743).
 //!
 //! Environment layout (`ENVIRONMENT_SIZE`, inertial frame): `[0..3]`
@@ -21,6 +20,7 @@
 use super::base::{Mat3, Mat6};
 use math_native::matrix_exponential::{van_loan_discretize, zero_order_hold_noise};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use nalgebra::Matrix3;
 
 pub const ENVIRONMENT_SIZE: usize = 17;
 pub const DISTURBANCE_TORQUES: [&str; 5] =
@@ -38,15 +38,48 @@ const SOLAR_FLUX: f64 = 1361.0;
 const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 const ASTRONOMICAL_UNIT: f64 = 149_597_870_700.0;
 
-/// How the plain filters propagate their mean between sensor ticks.
-/// Smallest eigenvalue of a symmetric 3x3 matrix.
-fn min_eigenvalue3(a: Mat3) -> f64 {
-    super::base::min_eigenvalue(a.iter().map(|row| row.to_vec()).collect())
+fn positive_definite(j: Mat3) -> bool {
+    let matrix = Matrix3::from_fn(|i, k| j[i][k]);
+    if !matrix.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    // A singular pivot can round upward. Use the covariance roundoff scale.
+    let tol = 64.0 * 3.0 * f64::EPSILON;
+    matrix.cholesky().is_some_and(|factor| {
+        let l = factor.l();
+        (0..3).all(|i| l[(i, i)].powi(2) > tol * j[i][i])
+    })
 }
 
+/// Use the handoff relative Frobenius tolerance, then test the tensor we store.
+fn validated_inertia(mut j: Mat3) -> Result<Mat3, &'static str> {
+    const ERROR: &str = "inertia must be a finite symmetric positive definite 3x3 matrix";
+    let matrix = Matrix3::from_fn(|i, k| j[i][k]);
+    let scale = matrix.amax();
+    if !matrix.iter().all(|x| x.is_finite()) || scale == 0.0 {
+        return Err(ERROR);
+    }
+    let scaled = matrix / scale;
+    if (scaled - scaled.transpose()).norm() > 1e-8 * scaled.norm() {
+        return Err(ERROR);
+    }
+    for i in 0..3 {
+        for k in 0..i {
+            let mean = 0.5 * j[i][k] + 0.5 * j[k][i];
+            j[i][k] = mean;
+            j[k][i] = mean;
+        }
+    }
+    if !positive_definite(j) {
+        return Err(ERROR);
+    }
+    Ok(j)
+}
+
+/// How the plain filters propagate their mean between sensor ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Propagation {
-    /// Rigid-body dynamics of the estimator model (default, as v0.2.2).
+    /// Rigid-body dynamics of the estimator model (default).
     #[default]
     Dynamics,
     /// Constant body rate with white angular acceleration.
@@ -90,14 +123,7 @@ impl PropagationOptions {
         control_noise: Option<Vec<f64>>,
     ) -> Result<Self, &'static str> {
         let propagation = Propagation::parse(propagation)?;
-        if let Some(j) = inertia {
-            if j.iter().flatten().any(|x| !x.is_finite())
-                || (0..3).any(|a| (0..3).any(|b| !super::base::close(j[a][b], j[b][a])))
-                || min_eigenvalue3(j) <= 0.0
-            {
-                return Err("inertia must be a finite symmetric positive definite 3x3 matrix");
-            }
-        }
+        let inertia = inertia.map(validated_inertia).transpose()?;
         for (k, name) in disturbance_torques.iter().enumerate() {
             if !DISTURBANCE_TORQUES.contains(&name.as_str())
                 || disturbance_torques[..k].contains(name)
@@ -182,6 +208,7 @@ impl ProcessModel {
         if control_noise.len() != wheel_axes.len() + mtq_axes.len() {
             return Err("control_noise needs one entry per reaction wheel then per magnetorquer");
         }
+        let inertia = validated_inertia(inertia)?;
         let mut bus = inertia;
         for (axis, &j) in wheel_axes.iter().zip(&wheel_inertias) {
             for r in 0..3 {
@@ -190,7 +217,7 @@ impl ProcessModel {
                 }
             }
         }
-        if min_eigenvalue3(bus) <= 0.0 {
+        if !positive_definite(bus) {
             return Err("estimator inertia excluding wheel rotors must be positive definite");
         }
         Ok(Self {
@@ -241,7 +268,14 @@ fn interp(start: &[f64; ENVIRONMENT_SIZE], end: &[f64; ENVIRONMENT_SIZE], k: usi
 }
 
 /// Actuator plus modelled disturbance torque [N m] at `t0 + fraction dt`.
-pub fn body_torque(q: [f64; 4], model: &ProcessModel, inputs: &ProcessInputs, fraction: f64) -> [f64; 3] {
+///
+/// Gravity gradient requires a nonzero radius at the sampled fraction.
+pub fn body_torque(
+    q: [f64; 4],
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    fraction: f64,
+) -> Result<[f64; 3], &'static str> {
     let n_w = model.wheel_axes.len();
     let rot = dcm(q);
     let mut torque = [0.0; 3];
@@ -267,6 +301,9 @@ pub fn body_torque(q: [f64; 4], model: &ProcessModel, inputs: &ProcessInputs, fr
     if model.flags & GRAVITY_GRADIENT != 0 {
         let position = interp(&inputs.start, &inputs.end, 0, fraction);
         let r = norm3(position);
+        if r == 0.0 {
+            return Err("gravity gradient is undefined at the body's centre");
+        }
         if r > 0.0 {
             let radial = mul3v(rot, scale3(position, 1.0 / r));
             torque = add3(
@@ -322,7 +359,7 @@ pub fn body_torque(q: [f64; 4], model: &ProcessModel, inputs: &ProcessInputs, fr
     if model.flags & THRUSTER != 0 {
         torque = add3(torque, [inputs.end[14], inputs.end[15], inputs.end[16]]);
     }
-    torque
+    Ok(torque)
 }
 
 /// `(wdot, hdot)`: `wdot = J_bus^-1 (tau - w x (J w + sum a_i h_i))`,
@@ -334,12 +371,12 @@ pub fn rates(
     model: &ProcessModel,
     inputs: &ProcessInputs,
     fraction: f64,
-) -> ([f64; 3], Vec<f64>) {
+) -> Result<([f64; 3], Vec<f64>), &'static str> {
     let mut momentum = mul3v(model.inertia, w);
     for (axis, &hi) in model.wheel_axes.iter().zip(h) {
         momentum = add3(momentum, scale3(*axis, hi));
     }
-    let torque = body_torque(q, model, inputs, fraction);
+    let torque = body_torque(q, model, inputs, fraction)?;
     let wdot = mul3v(model.inverse_bus, sub3(torque, cross3(w, momentum)));
     let hdot = model
         .wheel_axes
@@ -347,10 +384,10 @@ pub fn rates(
         .enumerate()
         .map(|(i, axis)| -inputs.commands[i] - model.wheel_inertias[i] * dot3(*axis, wdot))
         .collect();
-    (wdot, hdot)
+    Ok((wdot, hdot))
 }
 
-/// Normalized component RK4 of `(q, w, h)` over `dt` (v0.2.2 `"rk4"`).
+/// Normalized component RK4 of `(q, w, h)` over `dt`.
 pub fn rk4_step(
     q: [f64; 4],
     w: [f64; 3],
@@ -358,7 +395,7 @@ pub fn rk4_step(
     model: &ProcessModel,
     inputs: &ProcessInputs,
     dt: f64,
-) -> ([f64; 4], [f64; 3], Vec<f64>) {
+) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
     rk4_span(q, w, h, model, inputs, dt, 0.0, 1.0)
 }
 
@@ -373,34 +410,34 @@ fn rk4_span(
     dt: f64,
     f0: f64,
     f1: f64,
-) -> ([f64; 4], [f64; 3], Vec<f64>) {
+) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
     let fm = 0.5 * (f0 + f1);
-    let stage = |q: [f64; 4], w: [f64; 3], h: &[f64], s: f64| {
-        let (wd, hd) = rates(q, w, h, model, inputs, s);
-        (quaternion_derivative(q, w), wd, hd)
+    let stage = |q: [f64; 4], w: [f64; 3], h: &[f64], s: f64| -> Result<_, &'static str> {
+        let (wd, hd) = rates(q, w, h, model, inputs, s)?;
+        Ok((quaternion_derivative(q, w), wd, hd))
     };
     let lin4 = |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
     let lin3 = |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
     let linv = |a: &[f64], b: &[f64], c: f64| -> Vec<f64> { a.iter().zip(b).map(|(x, y)| x + c * y).collect() };
-    let (k1q, k1w, k1h) = stage(q, w, h, f0);
+    let (k1q, k1w, k1h) = stage(q, w, h, f0)?;
     let (k2q, k2w, k2h) = stage(
         normalize(lin4(q, k1q, 0.5 * dt)),
         lin3(w, k1w, 0.5 * dt),
         &linv(h, &k1h, 0.5 * dt),
         fm,
-    );
+    )?;
     let (k3q, k3w, k3h) = stage(
         normalize(lin4(q, k2q, 0.5 * dt)),
         lin3(w, k2w, 0.5 * dt),
         &linv(h, &k2h, 0.5 * dt),
         fm,
-    );
+    )?;
     let (k4q, k4w, k4h) = stage(
         normalize(lin4(q, k3q, dt)),
         lin3(w, k3w, dt),
         &linv(h, &k3h, dt),
         f1,
-    );
+    )?;
     let c = dt / 6.0;
     let q_next = normalize(std::array::from_fn(|i| {
         q[i] + c * (k1q[i] + 2.0 * k2q[i] + 2.0 * k3q[i] + k4q[i])
@@ -409,7 +446,7 @@ fn rk4_span(
     let h_next = (0..h.len())
         .map(|i| h[i] + c * (k1h[i] + 2.0 * k2h[i] + 2.0 * k3h[i] + k4h[i]))
         .collect();
-    (q_next, w_next, h_next)
+    Ok((q_next, w_next, h_next))
 }
 
 /// RK4 substeps so that each turns the body by at most `MAX_SUBSTEP_ANGLE`.
@@ -429,7 +466,7 @@ pub fn propagate(
     model: &ProcessModel,
     inputs: &ProcessInputs,
     dt: f64,
-) -> ([f64; 4], [f64; 3]) {
+) -> Result<([f64; 4], [f64; 3]), &'static str> {
     propagate_steps(q, w, model, inputs, dt, substeps(w, dt))
 }
 
@@ -441,7 +478,7 @@ pub fn propagate_steps(
     inputs: &ProcessInputs,
     dt: f64,
     steps: usize,
-) -> ([f64; 4], [f64; 3]) {
+) -> Result<([f64; 4], [f64; 3]), &'static str> {
     let n = steps.max(1);
     let mut state = (q, w, inputs.momentum.clone());
     for k in 0..n {
@@ -454,9 +491,9 @@ pub fn propagate_steps(
             dt / n as f64,
             k as f64 / n as f64,
             (k + 1) as f64 / n as f64,
-        );
+        )?;
     }
-    (state.0, state.1)
+    Ok((state.0, state.1))
 }
 
 /// Continuous left-error Jacobians `F` (6x6) and `B` (6 x m, row-major) at
@@ -466,7 +503,7 @@ pub fn error_jacobians(
     w: [f64; 3],
     model: &ProcessModel,
     inputs: &ProcessInputs,
-) -> (Mat6, Vec<f64>) {
+) -> Result<(Mat6, Vec<f64>), &'static str> {
     let n_w = model.wheel_axes.len();
     let m = n_w + model.mtq_axes.len();
     let mut f = [[0.0; 6]; 6];
@@ -495,17 +532,20 @@ pub fn error_jacobians(
             f[i + 3][j + 3] = gyro[i][j];
         }
     }
-    for j in 0..3 {
-        let mut d = [0.0; 3];
-        d[j] = JACOBIAN_STEP;
-        let plus = body_torque(normalize(mul(rotation_to_q(d), q)), model, inputs, 0.0);
-        let minus = body_torque(normalize(mul(rotation_to_q(d.map(|x| -x)), q)), model, inputs, 0.0);
-        let column = mul3v(
-            model.inverse_bus,
-            std::array::from_fn(|i| (plus[i] - minus[i]) / (2.0 * JACOBIAN_STEP)),
-        );
-        for i in 0..3 {
-            f[i + 3][j] = column[i];
+    // With only body-fixed wheel torques, the attitude derivative is zero.
+    if model.flags != 0 || !model.mtq_axes.is_empty() {
+        for j in 0..3 {
+            let mut d = [0.0; 3];
+            d[j] = JACOBIAN_STEP;
+            let plus = body_torque(normalize(mul(rotation_to_q(d), q)), model, inputs, 0.0)?;
+            let minus = body_torque(normalize(mul(rotation_to_q(d.map(|x| -x)), q)), model, inputs, 0.0)?;
+            let column = mul3v(
+                model.inverse_bus,
+                std::array::from_fn(|i| (plus[i] - minus[i]) / (2.0 * JACOBIAN_STEP)),
+            );
+            for i in 0..3 {
+                f[i + 3][j] = column[i];
+            }
         }
     }
     let mut b = vec![0.0; 6 * m];
@@ -527,7 +567,7 @@ pub fn error_jacobians(
             }
         }
     }
-    (f, b)
+    Ok((f, b))
 }
 
 /// `(Phi, Qd)` for the 6-state left error: Van Loan of
@@ -540,7 +580,7 @@ pub fn discrete_noise(
     inputs: &ProcessInputs,
     dt: f64,
 ) -> Result<(Mat6, Mat6), &'static str> {
-    let (f, b) = error_jacobians(q, w, model, inputs);
+    let (f, b) = error_jacobians(q, w, model, inputs)?;
     let flat_f: Vec<f64> = f.iter().flatten().copied().collect();
     let mut qc = vec![0.0; 36];
     for i in 0..3 {

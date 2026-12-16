@@ -13,7 +13,7 @@ use crate::runtime::{
 };
 use crate::state_machine::{
     After, And, EstimatorValid, FDIRTriggered, GroundStationElevationAbove, HoldFor, MissionTimeAfter, Mode,
-    ModeBindings, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger,
+    ModeBindings, Not, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger,
     Transition, Trigger,
 };
 
@@ -69,6 +69,38 @@ fn test_validation_errors() {
     assert!(WheelSaturationMonitor::new(0.0, None, None).is_err());
     assert!(ACEMonitor::new(-0.5, None, None).is_err());
     assert!(CovarianceMonitor::new(f64::INFINITY, None, None).is_err());
+}
+
+#[test]
+fn test_condition_stack_limit() {
+    let prepare = |condition| {
+        let sm = StateMachine::new(
+            "start".into(),
+            vec![leaf("start"), leaf("done")],
+            vec![Transition::new("start".into(), "done".into(), condition, 0).unwrap()],
+            vec![],
+        )
+        .unwrap();
+        let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+        prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[], &[])
+    };
+    let low = Trigger::RateBelow(ThresholdTrigger::new(1.0, "RateBelow").unwrap());
+    // Alternate operators to avoid flattening. Not and HoldFor reuse After's slot.
+    let after = Trigger::After(After::new(1.0).unwrap());
+    let held = Trigger::HoldFor(HoldFor::new(after, 1.0).unwrap());
+    let mut nested = Trigger::Not(Not::new(held).unwrap());
+    for i in 1..32 {
+        let pair = vec![low.clone(), nested];
+        nested = if i % 2 == 1 {
+            Trigger::And(And::new(pair).unwrap())
+        } else {
+            Trigger::Or(Or::new(pair).unwrap())
+        };
+    }
+    assert!(prepare(nested.clone()).unwrap().enabled);
+    let overflow = Trigger::Or(Or::new(vec![low.clone(), nested]).unwrap());
+    assert!(prepare(overflow).unwrap_err().contains("32 simultaneous operands"));
+    assert!(prepare(Trigger::Or(Or::new(vec![low; 80]).unwrap())).unwrap().enabled);
 }
 
 #[test]

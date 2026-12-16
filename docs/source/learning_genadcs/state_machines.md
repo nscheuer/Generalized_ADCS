@@ -80,8 +80,8 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `Completion()` | the source mode's own `duration` has run out. The source mode needs a `duration`. |
 | `MissionTimeAfter(time_s)` | mission elapsed time reaches `time_s` seconds. |
 | `HoldFor(trigger, duration)` | a condition trigger stays continuously true for `duration` seconds. |
-| `InFOV(lat, lon, max_off_nadir_deg=45)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
-| `GroundStationElevationAbove(lat, lon, min_el_deg=5)` | a ground station climbs to at least `min_el_deg` elevation. `~(...)` fires when it sinks back below. |
+| `InFOV(lat, lon, alt=0, max_off_nadir_deg=45)` | a ground point comes into view. `alt` is in km above WGS84. `~InFOV(...)` fires when it leaves. |
+| `GroundStationElevationAbove(lat, lon, alt=0, min_el_deg=5)` | spacecraft elevation at the station reaches `min_el_deg`. `alt` is the station height in km above WGS84. `~(...)` fires when it sinks back below. |
 | `InEclipse()` | the spacecraft enters Earth's shadow (umbra or penumbra). `~InEclipse()` fires in full sunlight. |
 | `SunAngleBelow(boresight, max_deg)` | the angle between the body `boresight` and the Sun drops below `max_deg`. |
 | `SunAngleAbove(boresight, min_deg)` | the angle between the body `boresight` and the Sun climbs above `min_deg`. |
@@ -97,6 +97,18 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `EstimatorFailed()` | a previously usable attitude solution was lost or the estimator reported a numerical failure. |
 | `FDIRTriggered(monitor)` | never on its own. It chooses where FDIR sends the satellite when a monitor trips in the source mode. |
 | `And(...)` / `Or(...)` / `Not(...)` | combine condition triggers with a logical AND, OR, or NOT. |
+
+Covariance and angular-rate thresholds use strict comparisons. Equality
+does not trigger a transition or a fault. If a mode has no estimator or
+the covariance trace is unavailable (NaN), neither covariance condition
+fires and the covariance monitor stays quiet. If the trace overflows to
+positive infinity, it exceeds every finite limit. Only the transitions
+and monitors you configure can act on that reading.
+
+Both visibility triggers use geodetic latitude and longitude in degrees.
+For a station 3,571 metres above the WGS84 ellipsoid, pass `alt=3.571`.
+The orbital altitude thresholds `AltitudeAbove` and `AltitudeBelow` instead
+take `alt_m` in metres above the configured spherical radius.
 
 ### Switching to a backup estimator
 

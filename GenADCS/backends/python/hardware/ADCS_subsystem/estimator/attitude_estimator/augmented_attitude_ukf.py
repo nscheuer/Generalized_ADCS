@@ -603,8 +603,8 @@ def predict_augmented_ukf(
         kappa_n = 3.0 - p.shape[0]
     else:
         kappa_n = kappa
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         if not np.all(np.isfinite(p)):
             raise ValueError("UKF covariance must be finite")

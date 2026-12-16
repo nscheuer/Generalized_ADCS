@@ -10,6 +10,9 @@
 
 namespace omni::hardware::obc {
 
+void validate_estimator_policy(const std::string &estimator_failure,
+                               int hold_ticks, bool has_machine);
+
 /// On-Board Computer executing the state machine and FDIR every N steps.
 struct OBCSubsystem {
   /// Construct an OBCSubsystem with optional state machine, FDIR, cadence N, and timeline.

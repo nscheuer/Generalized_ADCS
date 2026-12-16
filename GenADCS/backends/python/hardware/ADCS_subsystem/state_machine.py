@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
-from typing import NamedTuple, cast
+from typing import NamedTuple
 
 import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
+from GenADCS.backends.shared.mission import adcs_timeline, freeze_mapping
 
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
@@ -129,11 +130,13 @@ class GoalTable:
             p[3] = float(goal.fmc_level)
             p[4] = math.radians(goal.max_off_nadir_deg)
             p[5] = goal.alt_km * 1000.0
+            p[6] = 1.0 if goal.constrain_roll else 0.0
             label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level:g})"
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
             p[3:6] = goal._boresight
+            p[6] = 1.0 if goal.constrain_roll else 0.0
             label = f"CoordinateGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f})"
         elif isinstance(goal, QuaternionGoal):
             kind = GOAL_QUATERNION
@@ -228,7 +231,7 @@ def enabled_bitmask(enabled: np.ndarray) -> int:
     return mask
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ADCSMode:
     """One ADCS operating mode (e.g. ``detumble``, ``nominal``, ``safe``)."""
 
@@ -237,10 +240,12 @@ class ADCSMode:
     controller: Controller | str = field(default_factory=NoController)
     estimator: object = field(default=None)
     reset_estimator: bool = False
-    sensors: dict[object, bool] = field(default_factory=dict)
-    actuators: dict[object, bool] = field(default_factory=dict)
+    sensors: Mapping[object, bool] = field(default_factory=dict)
+    actuators: Mapping[object, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "sensors", freeze_mapping(self.sensors))
+        object.__setattr__(self, "actuators", freeze_mapping(self.actuators))
         if not self.name:
             raise ValueError("ADCSMode name must be nonempty")
         if (
@@ -252,17 +257,17 @@ class ADCSMode:
             )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ADCSStateMachine:
     """Subsystem-level ADCS state machine (standalone or OBC-commanded)."""
 
     initial: str
-    modes: list[ADCSMode]
-    timeline: list[tuple[float, str | Goal]] = field(
-        default_factory=lambda: cast(list[tuple[float, str | Goal]], [])
-    )
+    modes: Sequence[ADCSMode]
+    timeline: Sequence[tuple[float, str | Goal]] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "modes", tuple(self.modes))
+        object.__setattr__(self, "timeline", adcs_timeline(self.timeline))
         if not self.modes:
             raise ValueError("ADCSStateMachine requires at least one ADCSMode")
         names = [m.name for m in self.modes]
@@ -505,6 +510,7 @@ def evaluate_goal(
             goal_params[goal_idx, :3],
             runtime.mu,
             goal_params[goal_idx, 3:6],
+            goal_params[goal_idx, 6] != 0.0,
         )
     if kind == GOAL_COORDINATE_FMC:
         return _coordinate_fmc_rate(
@@ -515,6 +521,7 @@ def evaluate_goal(
             goal_params[goal_idx, 3],
             goal_params[goal_idx, 4],
             goal_params[goal_idx, 5],
+            goal_params[goal_idx, 6] != 0.0,
         )
     if kind == GOAL_QUATERNION:
         return goal_params[goal_idx, :4].copy(), goal_params[goal_idx, 4:7].copy()

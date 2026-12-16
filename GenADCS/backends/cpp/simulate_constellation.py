@@ -8,8 +8,10 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.montecarlo import _noise_seed
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
@@ -18,6 +20,10 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
+from GenADCS.backends.shared.constellation import (
+    constellation_epoch,
+    normalize_native_inputs as _normalize_inputs,
+)
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     run_estimators,
@@ -29,49 +35,6 @@ from GenADCS.backends.shared.validation import (
 from .simulate import _as_cpp_adcs, _check_adcs_estimators, _prepare_model, simulate as _cpp_simulate
 
 __all__ = ["simulate_constellation"]
-
-_DIAGNOSTIC_FIELDS = (
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-    "estimated_sensor_biases", "estimated_inertia",
-    "estimated_residual_dipole", "estimated_external_torque",
-    "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain", "expected_reading_missing",
-    "obc_mode", "adcs_mode", "adcs_goal",
-    "goal_attitude", "goal_rate",
-    "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-    "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-    "thruster_enabled",
-)
-
-
-def _normalize_inputs(
-    satellites,
-    dynamics,
-    states: Sequence,
-) -> tuple[list, list, list]:
-    state_list = list(states)
-    if not state_list:
-        raise ValueError("states must be a nonempty sequence of State instances")
-    n_sats = len(state_list)
-
-    if isinstance(satellites, Sequence) and not isinstance(satellites, (str, bytes)):
-        sat_list = list(satellites)
-        if len(sat_list) != n_sats:
-            raise ValueError(f"expected {n_sats} satellites to match states, got {len(sat_list)}")
-    else:
-        sat_list = [satellites] * n_sats
-
-    if isinstance(dynamics, Sequence) and not isinstance(dynamics, (str, bytes)):
-        dyn_list = list(dynamics)
-        if len(dyn_list) != n_sats:
-            raise ValueError(f"expected {n_sats} dynamics configs to match states, got {len(dyn_list)}")
-    else:
-        dyn_list = [dynamics] * n_sats
-
-    return sat_list, dyn_list, state_list
 
 
 @records_configuration(constellation=True)
@@ -96,10 +59,7 @@ def simulate_constellation(
         raise ValueError(f"expected C backend, got {backend!r}")
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
-    epoch_jd = float(state_list[0].orbit.julian_date)
-    for idx, st in enumerate(state_list):
-        if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
-            raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
+    epoch_jd = constellation_epoch(state_list)
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
@@ -137,7 +97,7 @@ def simulate_constellation(
         requested_format = resultsformat
         for sat in sat_list:
             resultsformat = with_actuator_logs(resultsformat, sat, environment, "C")
-        diagnostic_fields = {name for name in _DIAGNOSTIC_FIELDS if getattr(resultsformat, name)}
+        diagnostic_fields = requested_diagnostics(resultsformat)
 
         initials, runtimes, adcss, seeds, obcs = [], [], [], [], []
         model_runtimes, model_adcss = [], []
@@ -157,7 +117,7 @@ def simulate_constellation(
                     sat.adcs, {id(est): model_sat.adcs for est in run_estimators(sat.adcs)}
                 )
             )
-            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
+            seeds.append(_noise_seed(base_seed, i))
             obcs.append(getattr(sat, "obc", None))
             model_rt, model_adcs = _prepare_model(sat, model_sat, environment)
             model_runtimes.append(model_rt)
@@ -219,7 +179,7 @@ def simulate_constellation(
     for i, (sat, dyn, st, model_sat) in enumerate(
         zip(sat_list, dyn_list, state_list, model_list)
     ):
-        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+        sat_seed = _noise_seed(base_seed, i)
         single = _cpp_simulate(
             sat, environment, dyn, st, solver, backend="C",
             resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,

@@ -1,4 +1,4 @@
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, Dyn, Matrix, Storage};
 
 pub const ALLOC_L2: i32 = 0;
 pub const ALLOC_LINFINITY: i32 = 1;
@@ -47,6 +47,11 @@ pub fn check_combined_sizes(
 }
 
 pub fn saturate_wheels(mut u_rw: Vec<f64>, max_torque: &[f64]) -> Vec<f64> {
+    saturate_in_place(&mut u_rw, max_torque);
+    u_rw
+}
+
+pub(super) fn saturate_in_place(u_rw: &mut [f64], max_torque: &[f64]) {
     for (u, &lim) in u_rw.iter_mut().zip(max_torque.iter()) {
         if *u > lim {
             *u = lim;
@@ -54,7 +59,6 @@ pub fn saturate_wheels(mut u_rw: Vec<f64>, max_torque: &[f64]) -> Vec<f64> {
             *u = -lim;
         }
     }
-    u_rw
 }
 
 pub fn apply_nullspace_desaturation(
@@ -96,7 +100,7 @@ pub fn apply_nullspace_desaturation(
 
 pub fn desaturate_nullspace(
     u_rw: Vec<f64>,
-    null_basis: &DMatrix<f64>,
+    null_basis: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     null_proj: &DMatrix<f64>,
     u_0: &[f64],
     max_torque: &[f64],

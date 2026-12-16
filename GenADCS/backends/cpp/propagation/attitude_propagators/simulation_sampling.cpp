@@ -388,6 +388,7 @@ void SimulationSampler::ensure_magnetic_model() {
   }
 }
 void SimulationSampler::allocate_estimator_fields() {
+  batched_diagnostics_.view.reset();
   // The active estimator writes its own widths; record() pads them to the
   // recorded widths with NaN.
   for (const auto &[name, width] : output_widths_)
@@ -831,12 +832,15 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
         readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
         ukf_->kappa, ukf_->fine_sensor_underweighting, no_reading_update,
         sun_lit, model, process_inputs);
-  else if (batched_ukf_)
-    est::AttitudeBatchedUKF::update_sample(
+  else if (batched_ukf_) {
+    auto &diagnostics = batched_diagnostics_.view;
+    if (!diagnostics)
+      diagnostics.emplace(scratch_);
+    diagnostics->update_sample(
         estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-        readings_, devices_, scratch_, 0, batched_ukf_->alpha,
-        batched_ukf_->beta, batched_ukf_->kappa, model, process_inputs);
-  else if (srukf_)
+        readings_, devices_, 0, batched_ukf_->alpha, batched_ukf_->beta,
+        batched_ukf_->kappa, model, process_inputs);
+  } else if (srukf_)
     est::AttitudeSequentialSRUKF::update_sample(
         estimate_, estimator_->acceleration_psd, time - previous_time_, state,
         readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,

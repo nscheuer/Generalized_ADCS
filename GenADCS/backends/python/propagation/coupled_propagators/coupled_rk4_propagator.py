@@ -1,8 +1,5 @@
 """Fixed-step RK4 integration of the prepared coupled dynamics."""
 
-from collections import namedtuple
-from operator import attrgetter
-
 import numpy as np
 from numba import njit
 
@@ -49,25 +46,18 @@ from GenADCS.backends.python.propagation._sensor_history import (
 )
 from GenADCS.backends.python.state import State
 
+# Keep the runtime types importable here for cached Numba signatures.
 from ._coupled_dynamics import (
     SECONDS_PER_DAY,
-)
-from ._coupled_dynamics import (
-    RuntimeParameters as _Runtime,
-)
-from ._coupled_dynamics import (
-    derivative as _derivative,
-)
-from ._coupled_dynamics import (
-    prepare_runtime as _prepare,
-)
-from ._coupled_dynamics import (
-    project_wheel_momentum as _project_wheel_momentum,
-)
-from ._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
+    RuntimeParameters as _Runtime,
+    _LocalStageRuntime as _LocalStageRuntime,
+    _StageRuntime as _StageRuntime,
+    _stage_runtime,
     check_integration_state,
-    environment_requirements,
+    derivative as _derivative,
+    prepare_runtime as _prepare,
+    project_wheel_momentum as _project_wheel_momentum,
     refresh_body_disturbances,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
@@ -75,67 +65,6 @@ from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     estimator_tick,
 )
 from ._state_layout import pack_state, unpack_state
-
-# Keep the _Runtime re-export so existing Numba disk caches can be unpickled.
-
-# Numba passes each member of a namedtuple by value, including the array
-# descriptors. Keep noise generation and controller limits out of the four
-# derivative calls. The held values and commands still share their arrays
-# with the full runtime, so each update is visible to the next stage.
-_STEP_ONLY = {
-    "disturbance_torque_nominal",
-    "disturbance_force_nominal",
-    "disturbance_factors",
-    "disturbance_arms",
-    "disturbance_is_force",
-    "disturbance_streams",
-    "mtq_max_dipole",
-    "requested_wheel",
-    "requested_dipole",
-    "wheel_max_torque",
-    "limit_commands",
-}
-_StageRuntime = namedtuple(
-    "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
-)
-_stage_values = attrgetter(*_StageRuntime._fields)
-
-
-# Only _environment_conditions reads these fields at a derivative stage.
-# Keep one more Numba signature for runs that never need those lookups.
-_ENVIRONMENT_TABLES = {
-    "sw_start_jd",
-    "sw_f107",
-    "sw_f107a",
-    "sw_ap",
-    "sw_pinned",
-    "sw_fallback",
-    "atmosphere_kind",
-    "atmosphere_altitude_km",
-    "atmosphere_log_density",
-    "ephemeris_segments",
-    "ephemeris_times",
-    "ephemeris_data",
-    "magnetic_kind",
-    "magnetic_times",
-    "magnetic_g",
-    "magnetic_h",
-    "magnetic_static_g",
-    "magnetic_static_h",
-    "magnetic_include_static",
-}
-_LocalStageRuntime = namedtuple(
-    "_LocalStageRuntime",
-    [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
-)
-_local_stage_values = attrgetter(*_LocalStageRuntime._fields)
-
-
-def _stage_runtime(runtime: _Runtime):
-    """Select once per integration. Sensors and control keep the full runtime."""
-    if any(environment_requirements(runtime)):
-        return _StageRuntime._make(_stage_values(runtime))
-    return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True)
@@ -203,8 +132,8 @@ def _integrate_chunk(
     cmd_dipole_log: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
-    history_every: int = 1,
-    stages=None,
+    history_every: int,
+    stages,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -213,12 +142,7 @@ def _integrate_chunk(
         if p.disturbance_factors.shape[0]:
             refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
-        # The constellation loop leaves ``stages`` out and steps on the full
-        # runtime, as it did when it called this one step at a time.
-        if stages is None:
-            y = _rk4_step(y, epoch_jd, step_dt, p)
-        else:
-            y = _rk4_step(y, epoch_jd, step_dt, stages)
+        y = _rk4_step(y, epoch_jd, step_dt, stages)
         check_integration_state(y, p.radius)
         goal_y = y
         completed = row + 1

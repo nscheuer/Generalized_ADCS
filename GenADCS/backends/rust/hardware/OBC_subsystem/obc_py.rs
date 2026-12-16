@@ -25,10 +25,7 @@ use super::state_machine::{
     Transition as NativeTransition, Trigger as NativeTrigger,
 };
 
-fn parse_mask(obj: Option<&PyAny>) -> PyResult<Option<HardwareMaskSpec>> {
-    let Some(val) = obj else {
-        return Ok(None);
-    };
+fn parse_mask(val: &PyAny) -> PyResult<Option<HardwareMaskSpec>> {
     if val.is_none() {
         return Ok(None);
     }
@@ -44,15 +41,17 @@ fn parse_goal_placeholder(goal: Option<Py<PyAny>>) -> Option<Arc<dyn Goal + Send
     goal.map(|_| Arc::new(NoGoal) as Arc<dyn Goal + Send + Sync>)
 }
 
-fn parse_timeline(py: Python<'_>, obj: Option<&PyAny>) -> PyResult<Vec<TimelineEntry>> {
-    let Some(val) = obj else {
-        return Ok(Vec::new());
-    };
-    if val.is_none() {
-        return Ok(Vec::new());
-    }
+// Keep one editable schedule on the Python object. The native constructor
+// checks the initial entries. Simulation preparation reads the getter again.
+fn parse_timeline(
+    py: Python<'_>,
+    value: Option<PyObject>,
+) -> PyResult<(PyObject, Vec<TimelineEntry>)> {
+    let timeline = py
+        .import("GenADCS.backends.shared.mission")?
+        .call_method1("command_timeline", (value,))?;
     let mut out = Vec::new();
-    for item in val.iter()? {
+    for item in timeline.iter()? {
         let tup = item?.downcast::<PyTuple>()?;
         if tup.len() != 2 && tup.len() != 3 {
             return Err(PyValueError::new_err(
@@ -66,10 +65,9 @@ fn parse_timeline(py: Python<'_>, obj: Option<&PyAny>) -> PyResult<Vec<TimelineE
         } else {
             None
         };
-        let _ = py;
         out.push((t, cmd, g));
     }
-    Ok(out)
+    Ok((timeline.into_py(py), out))
 }
 
 #[pyclass(name = "FDIRMonitor", subclass)]
@@ -190,8 +188,11 @@ impl PyACEMonitor {
     }
 
     #[getter]
-    fn modes(&self) -> Option<Vec<String>> {
-        self.inner.modes.clone()
+    fn modes<'py>(&self, py: Python<'py>) -> Option<&'py PyTuple> {
+        self.inner
+            .modes
+            .as_ref()
+            .map(|modes| PyTuple::new(py, modes))
     }
 }
 
@@ -269,8 +270,8 @@ impl PyFDIR {
     }
 
     #[getter]
-    fn monitors(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.monitors_py.iter().map(|m| m.clone_ref(py)).collect()
+    fn monitors<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.monitors_py)
     }
 
     #[getter]
@@ -367,8 +368,8 @@ impl PyTrigger {
 pub struct PyTelecommand {
     pub(crate) inner: NativeTelecommand,
     goal_py: Option<Py<PyAny>>,
-    sensors_py: Option<Py<PyAny>>,
-    actuators_py: Option<Py<PyAny>>,
+    sensors_py: PyObject,
+    actuators_py: PyObject,
 }
 
 #[pymethods]
@@ -382,8 +383,11 @@ impl PyTelecommand {
         sensors: Option<Py<PyAny>>,
         actuators: Option<Py<PyAny>>,
     ) -> PyResult<(Self, PyTrigger)> {
-        let s_mask = parse_mask(sensors.as_ref().map(|o| o.as_ref(py)))?;
-        let a_mask = parse_mask(actuators.as_ref().map(|o| o.as_ref(py)))?;
+        let mission = py.import("GenADCS.backends.shared.mission")?;
+        let sensors = mission.call_method1("freeze_mask", (sensors,))?;
+        let actuators = mission.call_method1("freeze_mask", (actuators,))?;
+        let s_mask = parse_mask(sensors)?;
+        let a_mask = parse_mask(actuators)?;
         let g_native = parse_goal_placeholder(goal.as_ref().map(|g| g.clone_ref(py)));
         let inner = NativeTelecommand::new(command, g_native, s_mask, a_mask)
             .map_err(PyValueError::new_err)?;
@@ -391,8 +395,8 @@ impl PyTelecommand {
             Self {
                 inner,
                 goal_py: goal,
-                sensors_py: sensors,
-                actuators_py: actuators,
+                sensors_py: sensors.into_py(py),
+                actuators_py: actuators.into_py(py),
             },
             PyTrigger,
         ))
@@ -413,21 +417,16 @@ impl PyTelecommand {
 
     #[getter]
     fn sensors(&self, py: Python<'_>) -> Py<PyAny> {
-        match &self.sensors_py {
-            Some(s) => s.clone_ref(py),
-            None => py.None(),
-        }
+        self.sensors_py.clone_ref(py)
     }
 
     #[getter]
     fn actuators(&self, py: Python<'_>) -> Py<PyAny> {
-        match &self.actuators_py {
-            Some(a) => a.clone_ref(py),
-            None => py.None(),
-        }
+        self.actuators_py.clone_ref(py)
     }
 }
 
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "InFOV", extends = PyTrigger)]
 pub struct PyInFOV {
     pub(crate) inner: NativeInFOV,
@@ -644,8 +643,8 @@ impl PyAnd {
     }
 
     #[getter]
-    fn triggers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.triggers_py.iter().map(|t| t.clone_ref(py)).collect()
+    fn triggers<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.triggers_py)
     }
 }
 
@@ -730,8 +729,8 @@ impl PyOr {
     }
 
     #[getter]
-    fn triggers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.triggers_py.iter().map(|t| t.clone_ref(py)).collect()
+    fn triggers<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.triggers_py)
     }
 }
 
@@ -903,6 +902,7 @@ impl PyMissionTimeAfter {
     }
 }
 
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyGroundStationElevationAbove {
@@ -978,8 +978,8 @@ impl PySunAngleBelow {
     }
 
     #[getter]
-    fn boresight(&self) -> [f64; 3] {
-        self.inner.boresight
+    fn boresight<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, self.inner.boresight)
     }
 
     #[getter]
@@ -1003,8 +1003,8 @@ impl PySunAngleAbove {
     }
 
     #[getter]
-    fn boresight(&self) -> [f64; 3] {
-        self.inner.boresight
+    fn boresight<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, self.inner.boresight)
     }
 
     #[getter]
@@ -1217,8 +1217,8 @@ impl PyEstimatorFailed {
 #[derive(Clone)]
 pub struct PyMode {
     pub(crate) inner: NativeMode,
-    submodes_py: Vec<PyMode>,
-    bindings_py: Option<Py<PyAny>>,
+    submodes_py: Vec<Py<PyMode>>,
+    bindings_py: PyObject,
 }
 
 #[pymethods]
@@ -1228,44 +1228,44 @@ impl PyMode {
     fn new(
         py: Python<'_>,
         name: String,
-        submodes: Vec<PyMode>,
+        submodes: Vec<Py<PyMode>>,
         initial_submode: Option<String>,
         duration: Option<f64>,
         auto_target: Option<String>,
         bindings: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let mission = py.import("GenADCS.backends.shared.mission")?;
+        let bindings = bindings.unwrap_or_else(|| PyDict::new(py).into_py(py));
+        let d = mission
+            .call_method1("freeze_mapping", (bindings,))?
+            .downcast::<PyDict>()?;
         let mut native_bindings = ModeBindings::default();
-        if let Some(ref b_obj) = bindings {
-            let b_ref = b_obj.as_ref(py);
-            if !b_ref.is_none() {
-                let d = b_ref.downcast::<PyDict>()?;
-                if let Some(adcs_val) = d.get_item("adcs")? {
-                    if let Ok(s) = adcs_val.extract::<String>() {
-                        native_bindings.adcs = Some(ADCSBinding::ModeName(s));
-                    } else if let Ok(tup) = adcs_val.downcast::<PyTuple>() {
-                        if tup.len() != 2 {
-                            return Err(PyValueError::new_err(
-                                "adcs tuple binding must be (mode_name, Goal)",
-                            ));
-                        }
-                        let m_name: String = tup.get_item(0)?.extract()?;
-                        native_bindings.adcs = Some(ADCSBinding::ModeAndGoal(
-                            m_name,
-                            Arc::new(NoGoal),
-                        ));
-                    } else if !adcs_val.is_none() {
-                        native_bindings.adcs = Some(ADCSBinding::GoalOnly(Arc::new(NoGoal)));
-                    }
+        if let Some(adcs_val) = d.get_item("adcs")? {
+            if let Ok(s) = adcs_val.extract::<String>() {
+                native_bindings.adcs = Some(ADCSBinding::ModeName(s));
+            } else if let Ok(tup) = adcs_val.downcast::<PyTuple>() {
+                if tup.len() != 2 {
+                    return Err(PyValueError::new_err(
+                        "adcs tuple binding must be (mode_name, Goal)",
+                    ));
                 }
-                if let Some(s_val) = d.get_item("sensors")? {
-                    native_bindings.sensors = parse_mask(Some(s_val))?;
-                }
-                if let Some(a_val) = d.get_item("actuators")? {
-                    native_bindings.actuators = parse_mask(Some(a_val))?;
-                }
+                let m_name: String = tup.get_item(0)?.extract()?;
+                native_bindings.adcs = Some(ADCSBinding::ModeAndGoal(
+                    m_name,
+                    Arc::new(NoGoal),
+                ));
+            } else if !adcs_val.is_none() {
+                native_bindings.adcs = Some(ADCSBinding::GoalOnly(Arc::new(NoGoal)));
             }
         }
-        let native_subs: Vec<NativeMode> = submodes.iter().map(|m| m.inner.clone()).collect();
+        if let Some(s_val) = d.get_item("sensors")? {
+            native_bindings.sensors = parse_mask(s_val)?;
+        }
+        if let Some(a_val) = d.get_item("actuators")? {
+            native_bindings.actuators = parse_mask(a_val)?;
+        }
+        let native_subs: Vec<NativeMode> =
+            submodes.iter().map(|m| m.borrow(py).inner.clone()).collect();
         let inner = NativeMode::new(
             name,
             native_subs,
@@ -1278,13 +1278,13 @@ impl PyMode {
         Ok(Self {
             inner,
             submodes_py: submodes,
-            bindings_py: bindings,
+            bindings_py: d.into_py(py),
         })
     }
 
     #[getter]
-    fn submodes(&self) -> Vec<PyMode> {
-        self.submodes_py.clone()
+    fn submodes<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.submodes_py)
     }
 
     #[getter]
@@ -1309,10 +1309,7 @@ impl PyMode {
 
     #[getter]
     fn bindings(&self, py: Python<'_>) -> Py<PyAny> {
-        match &self.bindings_py {
-            Some(b) => b.clone_ref(py),
-            None => PyDict::new(py).into_py(py),
-        }
+        self.bindings_py.clone_ref(py)
     }
 }
 
@@ -1368,7 +1365,7 @@ impl PyTransition {
 #[derive(Clone)]
 pub struct PyStateMachine {
     pub(crate) inner: NativeStateMachine,
-    modes_py: Vec<PyMode>,
+    modes_py: Vec<Py<PyMode>>,
     transitions_py: Vec<Py<PyAny>>,
     timeline_py: Py<PyAny>,
 }
@@ -1380,25 +1377,25 @@ impl PyStateMachine {
     fn new(
         py: Python<'_>,
         initial: String,
-        modes: Vec<PyMode>,
+        modes: Vec<Py<PyMode>>,
         transitions: Vec<Py<PyAny>>,
         timeline: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let native_modes: Vec<NativeMode> = modes.iter().map(|m| m.inner.clone()).collect();
+        let native_modes: Vec<NativeMode> =
+            modes.iter().map(|m| m.borrow(py).inner.clone()).collect();
         let mut native_trans = Vec::with_capacity(transitions.len());
         for t in &transitions {
             let tr = t.as_ref(py).extract::<PyRef<PyTransition>>()?;
             native_trans.push(tr.inner.clone());
         }
-        let tl_ref = timeline.as_ref().map(|o| o.as_ref(py));
-        let native_tl = parse_timeline(py, tl_ref)?;
+        let (timeline_py, native_tl) = parse_timeline(py, timeline)?;
         let inner = NativeStateMachine::new(initial, native_modes, native_trans, native_tl)
             .map_err(PyValueError::new_err)?;
         Ok(Self {
             inner,
             modes_py: modes,
             transitions_py: transitions,
-            timeline_py: timeline.unwrap_or_else(|| py.None()),
+            timeline_py,
         })
     }
 
@@ -1408,13 +1405,13 @@ impl PyStateMachine {
     }
 
     #[getter]
-    fn modes(&self) -> Vec<PyMode> {
-        self.modes_py.clone()
+    fn modes<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.modes_py)
     }
 
     #[getter]
-    fn transitions(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.transitions_py.iter().map(|t| t.clone_ref(py)).collect()
+    fn transitions<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.transitions_py)
     }
 
     #[getter]
@@ -1500,8 +1497,7 @@ impl PyOBCSubsystem {
             }
             _ => None,
         };
-        let tl_ref = timeline.as_ref().map(|o| o.as_ref(py));
-        let native_tl = parse_timeline(py, tl_ref)?;
+        let (timeline_py, native_tl) = parse_timeline(py, timeline)?;
         let mut inner = NativeOBCSubsystem::new(native_sm, native_fdir, n_val, native_tl)
             .map_err(PyValueError::new_err)?;
         inner.estimator_failure = super::obc_subsystem::EstimatorFailure::new(
@@ -1515,7 +1511,7 @@ impl PyOBCSubsystem {
             inner,
             sm_py: state_machine,
             fdir_py: fdir,
-            timeline_py: timeline.unwrap_or_else(|| py.None()),
+            timeline_py,
         })
     }
 

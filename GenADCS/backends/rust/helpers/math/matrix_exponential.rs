@@ -5,8 +5,7 @@
 //! Revisited", SIAM J. Matrix Anal. Appl. 26(4), 1179-1193,
 //! doi:10.1137/04061101X. The discretizations follow Van Loan (1978),
 //! "Computing Integrals Involving the Matrix Exponential", IEEE Trans.
-//! Automatic Control 23(3), 395-404, doi:10.1109/TAC.1978.1101743, with the
-//! block layout of v0.2.2 `process_noise.py`.
+//! Automatic Control 23(3), 395-404, doi:10.1109/TAC.1978.1101743.
 
 /// Pade(13) numerator coefficients `b_0..b_13` (Higham 2005).
 const PADE13: [f64; 14] = [
@@ -147,7 +146,7 @@ pub fn matrix_exponential(matrix: &[f64], n: usize) -> Result<Vec<f64>, &'static
 /// Discretize `xdot = F x + w`, `E[w w^T] = Qc delta`, over `dt` (Van Loan 1978).
 ///
 /// Returns `(Phi, Qd)` row-major, from `exp([[-F, Qc], [0, F^T]] dt)`:
-/// `Phi = E22^T`, `Qd = Phi E12`, as v0.2.2 `van_loan_discretize`.
+/// `Phi = E22^T`, `Qd = Phi E12`.
 pub fn van_loan_discretize(
     transfer: &[f64],
     continuous_psd: &[f64],
@@ -191,8 +190,7 @@ pub fn van_loan_discretize(
 /// Covariance `Gamma Qu Gamma^T` of an input error held over `dt`.
 ///
 /// `Gamma = int_0^dt exp(F s) B ds` is the top-right block of
-/// `exp([[F, B], [0, 0]] dt)` (Van Loan 1978), as v0.2.2
-/// `discretize_control_noise`. `input` is row-major `n x m`.
+/// `exp([[F, B], [0, 0]] dt)` (Van Loan 1978). `input` is row-major `n x m`.
 pub fn zero_order_hold_noise(
     transfer: &[f64],
     input: &[f64],

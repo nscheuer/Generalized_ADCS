@@ -3,6 +3,7 @@
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import call, patch
 
 import numpy as np
 import pytest
@@ -10,7 +11,10 @@ import pytest
 
 @pytest.fixture(params=("cpp", "rust"))
 def backend(request: pytest.FixtureRequest) -> SimpleNamespace:
-    name = request.param
+    return _backend(request.param)
+
+
+def _backend(name: str) -> SimpleNamespace:
     return SimpleNamespace(
         name=name,
         config=import_module(f"GenADCS.backends.{name}.config"),
@@ -97,3 +101,24 @@ def test_compiled_propagators_map_validation_errors_to_value_error(
         backend.propagation.CoupledRK4Propagator(0.5).integrate(
             state, sat, env, dyn, tf=-0.1
         )
+
+
+@pytest.mark.parametrize("name", ["CoupledRK4Propagator", "CoupledDOP853Propagator"])
+def test_cpp_progress_chunk_steps(name: str) -> None:
+    """The native bar reports complete chunks and the last partial chunk."""
+    backend = _backend("cpp")
+    inputs = _make_setup(backend)
+    propagator = getattr(backend.propagation, name)(0.25)
+    expected = propagator.integrate(*inputs, tf=1.25, record_every=1)
+    with patch("tqdm.tqdm") as bar:
+        actual = propagator.integrate(
+            *inputs, tf=1.25, progress=True, progress_chunk_steps=2, record_every=1
+        )
+    assert bar.return_value.update.call_args_list == [call(2), call(2), call(1)]
+    bar.return_value.close.assert_called_once_with()
+    for observed, reference in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(observed, reference)
+
+    for value in (0, -1, 1.5, True):
+        with pytest.raises(ValueError, match="progress_chunk_steps must be a positive integer"):
+            propagator.integrate(*inputs, tf=1.25, progress_chunk_steps=value)
