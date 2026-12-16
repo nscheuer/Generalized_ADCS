@@ -1028,7 +1028,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
                           double sun_y, double sun_z, bool est_valid) {
   bool stack[32] = {};
   int sp = 0;
-  const double rate_norm = std::sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6]);
+  const double body_rate = rate_norm(y[4], y[5], y[6]);
   double w_sq = 0.0;
   for (Eigen::Index j = 13; j < y.size(); ++j) {
     w_sq += y[j] * y[j];
@@ -1073,10 +1073,10 @@ static bool eval_cond_rpn(int op_start, int op_end,
       stack[sp - 1] = !stack[sp - 1];
       break;
     case COND_RATE_BELOW:
-      stack[sp++] = rate_norm < param;
+      stack[sp++] = body_rate < param;
       break;
     case COND_RATE_ABOVE:
-      stack[sp++] = rate_norm > param;
+      stack[sp++] = body_rate > param;
       break;
     case COND_ACE_BELOW:
       stack[sp++] = std::isfinite(ace_rad) && (ace_rad < param);
@@ -1090,11 +1090,12 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_WHEEL_BELOW:
       stack[sp++] = (y.size() > 13) && (wheel_norm < param);
       break;
+    // NaN means unavailable. A positive overflow exceeds every finite threshold.
     case COND_COV_ABOVE:
-      stack[sp++] = std::isfinite(cov_trace) && (cov_trace > param);
+      stack[sp++] = cov_trace > param;
       break;
     case COND_COV_BELOW:
-      stack[sp++] = std::isfinite(cov_trace) && (cov_trace < param);
+      stack[sp++] = 0.0 <= cov_trace && cov_trace < param;
       break;
     case COND_IN_ECLIPSE:
       stack[sp++] = in_eclipse;
@@ -1204,10 +1205,10 @@ static bool eval_cond_rpn(int op_start, int op_end,
       stack[sp++] = has_sat && (max_sat > param);
       break;
     case COND_RATE_ERR_BELOW:
-      stack[sp++] = std::isfinite(rate_err) && (rate_err < param);
+      stack[sp++] = 0.0 <= rate_err && rate_err < param;
       break;
     case COND_RATE_ERR_ABOVE:
-      stack[sp++] = std::isfinite(rate_err) && (rate_err > param);
+      stack[sp++] = rate_err > param;
       break;
     case COND_EST_VALID:
       stack[sp++] = est_valid;
@@ -1261,10 +1262,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
       const double limit = obc.fdir_monitor_thresholds[i];
       bool tripped = false;
       if (mkind == FDIR_ANGULAR_RATE) {
-        const double wx = y[4];
-        const double wy = y[5];
-        const double wz = y[6];
-        tripped = (wx * wx + wy * wy + wz * wz > limit * limit);
+        tripped = rate_norm(y[4], y[5], y[6]) > limit;
       } else if (mkind == FDIR_WHEEL_SAT) {
         if (y.size() > 13 && !obc.rw_max_momentum.empty()) {
           const std::size_t n_check = std::min(
@@ -1304,7 +1302,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           }
         }
       } else if (mkind == FDIR_COV) {
-        tripped = std::isfinite(cov_trace) && (cov_trace > limit);
+        tripped = cov_trace > limit;
       }
       if (tripped) {
           work[3] = 1.0;

@@ -1087,6 +1087,12 @@ def _restart_fired_timers(
 
 
 @njit(cache=True, nogil=True, inline="always")
+def _rate_norm(x: float, y: float, z: float) -> float:
+    """Avoid overflow and underflow from squaring the components before comparison."""
+    return math.hypot(math.hypot(x, y), z)
+
+
+@njit(cache=True, nogil=True, inline="always")
 def _eval_cond_rpn(
     op_start: int,
     op_end: int,
@@ -1106,7 +1112,7 @@ def _eval_cond_rpn(
 ) -> bool:
     stack = np.zeros(32, dtype=np.bool_)
     sp = 0
-    rate_norm = np.sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6])
+    rate_norm = _rate_norm(y[4], y[5], y[6])
     w_sq = 0.0
     for j in range(13, y.size):
         w_sq += y[j] * y[j]
@@ -1156,11 +1162,12 @@ def _eval_cond_rpn(
         elif kind == _COND_WHEEL_BELOW:
             stack[sp] = (y.size > 13) and (wheel_norm < param)
             sp += 1
+        # NaN means unavailable. A positive overflow exceeds every finite threshold.
         elif kind == _COND_COV_ABOVE:
-            stack[sp] = (not np.isnan(cov_trace)) and (cov_trace > param)
+            stack[sp] = cov_trace > param
             sp += 1
         elif kind == _COND_COV_BELOW:
-            stack[sp] = (not np.isnan(cov_trace)) and (cov_trace < param)
+            stack[sp] = cov_trace < param
             sp += 1
         elif kind == _COND_IN_ECLIPSE:
             stack[sp] = in_eclipse
@@ -1260,10 +1267,10 @@ def _eval_cond_rpn(
             stack[sp] = has_sat and (max_sat > param)
             sp += 1
         elif kind == _COND_RATE_ERR_BELOW:
-            stack[sp] = (not np.isnan(rate_err)) and (rate_err < param)
+            stack[sp] = rate_err < param
             sp += 1
         elif kind == _COND_RATE_ERR_ABOVE:
-            stack[sp] = (not np.isnan(rate_err)) and (rate_err > param)
+            stack[sp] = rate_err > param
             sp += 1
         elif kind == _COND_EST_VALID:
             stack[sp] = est_valid
@@ -1366,8 +1373,7 @@ def _step_obc_core(
             limit = obc.fdir_monitor_thresholds[i]
             tripped = False
             if mkind == _FDIR_ANGULAR_RATE:
-                wx, wy, wz = y[4], y[5], y[6]
-                tripped = wx * wx + wy * wy + wz * wz > limit * limit
+                tripped = _rate_norm(y[4], y[5], y[6]) > limit
             elif mkind == _FDIR_WHEEL_SAT:
                 if y.size > 13 and obc.rw_max_momentum.size > 0:
                     n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
@@ -1397,7 +1403,7 @@ def _step_obc_core(
                     else:
                         tripped = above
             elif mkind == _FDIR_COV:
-                tripped = (not np.isnan(cov_trace)) and (cov_trace > limit)
+                tripped = cov_trace > limit
             if tripped:
                     work[3] = 1.0
                     fdir_target = obc.fdir_monitor_targets[i]
