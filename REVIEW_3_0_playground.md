@@ -1,8 +1,10 @@
-# Review of `3_0/playground` — changes since Thursday 11 Dec (night)
+# Review of `3_0/playground` at the December 15 freeze
 
-Scope: `1502d0249..c209ad6dc` (193 commits, ~1,370 files, +153k/−8.5k lines), reviewed
-2026-12-15. Three independent sweeps (backend parity, code structure, performance) plus a
-full local rebuild of every backend.
+The source survey covered `1502d0249..c209ad6dc` (236 reachable commits and
+1,372 changed files). Its starting commit was on the SMAD branch on Wednesday,
+December 9. For a comparison with the end of Thursday, December 10, use
+`9490fb07..c209ad6dc` (228 reachable commits and 1,331 changed files).
+The test counts below describe the original review on December 15, 2026.
 
 ## 1. Build & test status (all green)
 
@@ -13,28 +15,27 @@ full local rebuild of every backend.
 | Python | `just --justfile build.python.just test` | **11,851 pass, 63 skipped** (2×2.5 min, `-n auto`) |
 | Differential | `pytest GenADCS/tests/differential` | pass (Python-as-reference parity across backends) |
 
-Benchmarks (i9-13900K, WSL2): Rust 2.18M, C++ 1.45M, Python 168k steps/s — every tool
-(Basilisk, Orekit included) re-measured ~2–3× faster than the archived table, so the
-committed numbers were simply stale; the working-tree regeneration is committed on
-`v100_benchmarks`.
+The [coupled benchmark](benchmarks/results/table.md) on the i9-13900K under
+WSL2 reached 2.18M steps/s in Rust, 1.45M in C++ and 168k in Python.
+Section 4 describes the limits of this comparison.
 
-## 2. Do the backends align? — Yes, with a short residual list
+## 2. Cross-backend coverage
 
-Every concept (force/torque models, estimators incl. UKF/SRUKF/MEKF/QUEST/REQUEST/TRIAD,
-sensors, actuators, propagators incl. SGP4/SDP4, OBC/FDIR, disturbances, state, noise,
-bias, config, HDF5) exists in all three backends with matching names, parameter names and
-defaults. Physical constants are pinned to one published value each and enforced by
-`tests/conformance/environment/test_physical_constants.py` across all three backends.
-Parity is enforced by ~500 differential tests (Python as reference) plus the 8,620-case
-conformance suite parameterized over `("python", "cpp", "rust")`.
+The differential and conformance suites exercise common simulation scenarios.
+Passing them leaves gaps in input validation, supported solver combinations
+and exceptional paths. Examples include wheel bias and noise (#608),
+constellation seeds (#609), fine-sensor field of view (#613), and OBC
+handling of an overflowing covariance trace (#659). The direct estimator
+dispatch in #606 also needs a compiled call with omitted diagnostics (#648).
 
-Genuine gaps (fixed on `v100_alignment`):
+Changes proposed in `v100_alignment` (#603)
 
 1. **`Satellite` constructor** — Python ordered `(geometry, adcs, obc, state_machine)`
    while C++/Rust ordered `(geometry, adcs, state_machine, obc)`, and Rust defaulted
    `state_machine` to `None` where Python/C++ default to a minimal `StateMachine()`
-   instance. Python now matches the C++/Rust order (all callers use keywords) and Rust
-   defaults to the same minimal instance.
+   instance. The new order matches the native wrappers. External callers
+   using the former third positional argument can silently lose the OBC.
+   See #647 for the reproduction and #654 for the compatibility change.
 2. **Stale C++ `mu`** — `process_model.hpp` still defaulted `mu = 3.986004418e14` (the
    TCG value); the canonical EGM2008/IERS TT value is `3.986004415e14`. Dead default
    (callers always pass the runtime mu), but it was the one literal left over from the
@@ -106,21 +107,20 @@ Debts (fixed or noted):
   stale `simulation_configuration.puml` draft; stale `Generalized_ADCS.egg-info/`
   (local-only, deleted).
 
-## 4. Performance — no regressions
+## 4. Performance and workload differences
 
-- The committed benchmark table was **never re-measured inside the range** — it was
-  stale, not regressed. The working-tree rerun shows every tool (including Basilisk and
-  Orekit, untouched code) ~2–3× faster: a machine change, not a code change. Backend
-  ordering (Rust > C++ > Python) is unchanged.
-- Accuracy shift (position error 2.08e-07 → 2.12e-07 m) is explained by the new
-  40-digit RK4+Richardson reference (the old float64 reference was itself 1.4e-7 m off)
-  and the EGM2008 TT-compatible GM/radius alignment — all tools moved together.
-  Attitude error is flat (+0.6%, noise level). Healthy.
-- Hot-path scan of the diff found no new per-step allocations, `Box<dyn>` dispatch,
-  string formatting, or bounds-check hot spots. The one new per-step finite-state check
-  is a **net win in Rust** (replaced four per-stage scans with one per step) and ≤ a few
-  % in C++/Python. DOP853 "hold" clamping only activates with noisy disturbances.
-- Rust workspace shipped with the **stock release profile** (no LTO, 16 codegen units).
+The refreshed table measures warm torque-free J2 propagation. CPU, tooling,
+constants and reference epochs can all affect comparisons with older tables.
+Changes in external tools also suggest a machine effect. That comparison
+alone cannot isolate a code change.
+
+A separate same-machine comparison of the Thursday and freeze revisions
+found a split RK4 slowdown (10.86 to 16.52 seconds over four million steps,
+#650). The plain MEKF now predicts rigid-body dynamics by default. Compare
+both revisions at the same prediction setting and estimator cadence before
+attributing a timing change to implementation overhead (#651, #664).
+
+- The Rust workspace originally used the default release profile.
   Thin LTO + `codegen-units = 1` measures **+1.7% average** (up to +6.9%, six of eight
   scenario points faster) → `v100_rust_release_profile`. Fat LTO measured slightly worse.
 - Python setup-time dedup (bus inertia etc.) shows no per-step cost; the Python backend
@@ -128,7 +128,7 @@ Debts (fixed or noted):
 
 ## 5. Fix branches — PRs #599–#607 (stacked, merge in this order)
 
-Each PR's base is the previous branch; merge top to bottom.
+Each PR targets the preceding branch. Include the follow-ups to #603 and #606 when integrating the stack.
 
 | # | Branch (PR) | Content | Verification |
 |---|---|---|---|
