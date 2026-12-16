@@ -4,6 +4,8 @@ Keep the cases additive. All use the same compiled loops, so multiplying the
 solver, estimator and pointing combinations adds little compilation coverage.
 """
 
+import inspect
+
 import numpy as np
 import pytest
 from numba import config
@@ -110,7 +112,13 @@ def test_compiled_solver(environment, kind):
             if kind == "rk4"
             else coupled_dop853_propagator._dop853_attempt
         )
-        assert step.signatures
+        # A loop loaded from Numba's cache leaves step.signatures empty, so also
+        # check the types the loop itself received.
+        names = list(inspect.signature(loop.py_func).parameters)
+        for signature in loop.signatures:
+            types = dict(zip(names, signature, strict=True))
+            assert types["p"].instance_class is _Runtime
+            assert types["stages"].instance_class is not _Runtime
         for signature in step.signatures:
             assert all(
                 getattr(arg, "instance_class", None) is not _Runtime for arg in signature
