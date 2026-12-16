@@ -43,6 +43,10 @@ wrap the whole control law in `CustomController` on Python.
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
   no bias.
+- **Noise classes.** All three backends export `Noise`. The C++ package
+  does not export `FlickerNoise`, `GaussMarkovNoise`, `GaussianWhiteNoise`,
+  `QuantizationNoise` or `UniformNoise`. For portable sensor configurations
+  use the sensor's covariance or variance argument.
 - **Magnetorquers.** Keep `noise` and `bias` at zero and `misalignment` at
   `(0, 0, 0)`. Nonzero values raise `NotImplementedError`.
 - **Forces and torques.** Pass built-in models in the `dynamics` argument of

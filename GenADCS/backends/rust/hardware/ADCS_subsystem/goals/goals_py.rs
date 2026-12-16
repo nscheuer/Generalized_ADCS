@@ -70,9 +70,12 @@ fn extract_vec<const N: usize>(
     let readonly = array
         .extract::<PyReadonlyArray1<f64>>()
         .map_err(|_| PyValueError::new_err(err_msg.to_string()))?;
-    let vec = readonly.to_vec()?;
-    vec.try_into()
-        .map_err(|_| PyValueError::new_err(err_msg.to_string()))
+    let view = readonly.as_array();
+    if view.len() != N {
+        return Err(PyValueError::new_err(err_msg.to_string()));
+    }
+    // Index the view in logical order, including reversed or strided columns.
+    Ok(std::array::from_fn(|i| view[i]))
 }
 
 fn extract_mat2x3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 2]> {

@@ -560,6 +560,15 @@ impl PyFDIRTriggered {
     }
 }
 
+// Accept a sequence (including triggers=...) and the existing Rust variadic form.
+fn trigger_items<'py>(first: &'py PyAny, rest: &'py PyTuple) -> PyResult<Vec<&'py PyAny>> {
+    if rest.is_empty() && !first.is_instance_of::<PyTrigger>() {
+        first.iter()?.collect()
+    } else {
+        Ok(std::iter::once(first).chain(rest.iter()).collect())
+    }
+}
+
 #[pyclass(name = "And", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyAnd {
@@ -600,26 +609,11 @@ impl PyAnd {
 #[pymethods]
 impl PyAnd {
     #[new]
-    #[pyo3(signature = (*triggers))]
-    fn new(py: Python<'_>, triggers: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+    #[pyo3(signature = (triggers, *rest))]
+    fn new(py: Python<'_>, triggers: &PyAny, rest: &PyTuple) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
-        let mut items: Vec<&PyAny> = Vec::new();
-        if triggers.len() == 1 {
-            let first = triggers.get_item(0)?;
-            if first.extract::<PyRef<PyTrigger>>().is_err() {
-                for sub in first.iter()? {
-                    items.push(sub?);
-                }
-            } else {
-                items.push(first);
-            }
-        } else {
-            for item in triggers.iter() {
-                items.push(item);
-            }
-        }
-        for item in items {
+        for item in trigger_items(triggers, rest)? {
             if let Ok(and_ref) = item.extract::<PyRef<PyAnd>>() {
                 flat_native.extend(and_ref.inner.triggers.clone());
                 for sub in &and_ref.triggers_py {
@@ -686,26 +680,11 @@ impl PyOr {
 #[pymethods]
 impl PyOr {
     #[new]
-    #[pyo3(signature = (*triggers))]
-    fn new(py: Python<'_>, triggers: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+    #[pyo3(signature = (triggers, *rest))]
+    fn new(py: Python<'_>, triggers: &PyAny, rest: &PyTuple) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
-        let mut items: Vec<&PyAny> = Vec::new();
-        if triggers.len() == 1 {
-            let first = triggers.get_item(0)?;
-            if first.extract::<PyRef<PyTrigger>>().is_err() {
-                for sub in first.iter()? {
-                    items.push(sub?);
-                }
-            } else {
-                items.push(first);
-            }
-        } else {
-            for item in triggers.iter() {
-                items.push(item);
-            }
-        }
-        for item in items {
+        for item in trigger_items(triggers, rest)? {
             if let Ok(or_ref) = item.extract::<PyRef<PyOr>>() {
                 flat_native.extend(or_ref.inner.triggers.clone());
                 for sub in &or_ref.triggers_py {
