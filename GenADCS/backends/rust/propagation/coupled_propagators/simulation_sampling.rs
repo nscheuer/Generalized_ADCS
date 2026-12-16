@@ -932,6 +932,7 @@ pub struct SimulationSampler {
     /// next estimator warm-starts from them.
     held_quaternion_and_rate: Option<([f64; 4], [f64; 3])>,
     pub recorded_rows: usize,
+    batched_workspace: Option<Box<super::attitude_batched_ukf::BatchedWorkspace>>,
     scratch_clean: [Vec<f64>; 8],
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
@@ -1004,6 +1005,7 @@ impl SimulationSampler {
             controller_model: None,
             estimate,
             process,
+            batched_workspace: None,
             thruster_intervals: Vec::new(),
             is_ekf,
             layout,
@@ -1496,7 +1498,7 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::BatchedUkf(batched_ukf) => {
-                    let values = super::attitude_batched_ukf::step_diagnostics_process(
+                    let values = super::attitude_batched_ukf::step_diagnostics_with_workspace(
                         batched_ukf,
                         dt,
                         &self.scratch_readings_flat,
@@ -1504,6 +1506,7 @@ impl SimulationSampler {
                         y,
                         self.nees,
                         process,
+                        self.batched_workspace.get_or_insert_with(Default::default),
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
