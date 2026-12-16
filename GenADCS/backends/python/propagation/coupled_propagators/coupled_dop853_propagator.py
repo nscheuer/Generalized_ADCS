@@ -480,6 +480,7 @@ def _integrate_adaptive_chunk(
                         ctrl_rt,
                         est_rt.thruster_changes,
                         live_trace(est_rt, live, est_work),
+                        est_work,
                     )
                 if on_ctrl:
                     assert sensor_config is not None and estimates is not None
@@ -850,7 +851,7 @@ class CoupledDOP853Propagator:
         dt_ctrl = self.dt * sensor_every if sensor_every else 0.0
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
-        est_work = new_estimator_work()
+        est_work = new_estimator_work(getattr(satellite, "obc", None))
         kind = 0
         # init_control_loop_state already stepped the OBC and ADCS at t = 0.
         # Sample and control in the selected mode without advancing either again.

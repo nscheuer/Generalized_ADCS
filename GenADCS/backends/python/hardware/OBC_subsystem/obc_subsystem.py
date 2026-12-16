@@ -22,7 +22,14 @@ class OBCSubsystem:
         default_factory=lambda: cast(list[tuple[float, str] | tuple[float, str, Any]], [])
     )
 
+    # With "hold", count ADCS updates from the first failed tick inclusive.
+    estimator_failure: str = "raise"
+    estimator_hold_ticks: int = 0
+
     def __post_init__(self) -> None:
+        from GenADCS.backends.shared.validation import validate_estimator_failure
+
+        validate_estimator_failure(self)
         if isinstance(self.N, bool) or self.N < 1:
             raise ValueError("N must be a positive integer")
         for entry in self.timeline:

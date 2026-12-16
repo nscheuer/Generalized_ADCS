@@ -44,6 +44,7 @@ from .state_machine import (
     Completion,
     CovarianceAbove,
     CovarianceBelow,
+    EstimatorFailed,
     EstimatorValid,
     FDIRTriggered,
     GroundStationElevationAbove,
@@ -100,8 +101,10 @@ _COND_WHEEL_SAT_ABOVE = 23
 _COND_RATE_ERR_BELOW = 24
 _COND_RATE_ERR_ABOVE = 25
 _COND_EST_VALID = 26
+_COND_EST_FAILED = 27
 
-_OBC_WORK_BASE = 6
+OBC_EST_FAILED = 6
+_OBC_WORK_BASE = 7
 _R_EARTH_M = 6378137.0
 
 # Earth rotation rate (rad/s) for conservative swath wake-up skipping.
@@ -635,8 +638,10 @@ def prepare_obc(
             flat_cond_op_kind.append(_COND_RATE_ERR_ABOVE)
             flat_cond_op_param.append(float(trig.threshold))
             flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, EstimatorValid):
-            flat_cond_op_kind.append(_COND_EST_VALID)
+        elif isinstance(trig, (EstimatorValid, EstimatorFailed)):
+            flat_cond_op_kind.append(
+                _COND_EST_FAILED if isinstance(trig, EstimatorFailed) else _COND_EST_VALID
+            )
             flat_cond_op_param.append(0.0)
             flat_cond_op_fov_idx.append(-1)
             if trig.negate:
@@ -983,7 +988,7 @@ def prepare_obc(
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     """Allocate mutable scalar state.
 
-    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
+    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t, est_failed,
     *hold_t, *after_t, *ace_t]``. ``after_t[i]`` is the start time of timed
     transition ``i`` (-1 while its source set is not occupied) and
     ``next_timed_t`` the earliest deadline among the ones that can fire in the
@@ -998,6 +1003,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     work[3] = 0.0
     work[4] = 0.0
     work[5] = 0.0
+    work[OBC_EST_FAILED] = 0.0
     for i in range(_OBC_WORK_BASE, work.size):
         work[i] = -1.0
     for i in range(runtime.n_after_timers):
@@ -1264,6 +1270,9 @@ def _eval_cond_rpn(
             sp += 1
         elif kind == _COND_RATE_ERR_ABOVE:
             stack[sp] = (not np.isnan(rate_err)) and (rate_err > param)
+            sp += 1
+        elif kind == _COND_EST_FAILED:
+            stack[sp] = work[OBC_EST_FAILED] != 0.0
             sp += 1
         elif kind == _COND_EST_VALID:
             stack[sp] = est_valid

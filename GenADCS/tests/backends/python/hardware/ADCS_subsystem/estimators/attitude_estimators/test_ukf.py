@@ -18,6 +18,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     predict as srukf_predict,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_sequential_ukf import (
+    _cholesky_psd,
     predict,
     step,
 )
@@ -544,3 +545,12 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     q_pred, _, p_pred = predict(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
     np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
     np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
+
+
+def test_unrepresentable_correlation_does_not_drop_the_off_diagonals():
+    # A deliberately broken internal covariance has finite entries, but
+    # P_01 / sqrt(P_00 P_11) exceeds the range of a double.
+    p = np.eye(6) * 1e-300
+    p[0, 1] = p[1, 0] = 1e100
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="correlation"):
+        _cholesky_psd(p)

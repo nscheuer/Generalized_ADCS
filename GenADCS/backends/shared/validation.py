@@ -86,6 +86,20 @@ def _obc_modes(mission: Any) -> list[Any]:
     return modes
 
 
+def validate_estimator_failure(obc: Any) -> None:
+    """Validate again at setup because a mission definition can be edited."""
+    policy = getattr(obc, "estimator_failure", "raise")
+    ticks = getattr(obc, "estimator_hold_ticks", 0)
+    if policy not in ("raise", "zero", "hold"):
+        raise ValueError("estimator_failure must be 'raise', 'zero' or 'hold'")
+    if isinstance(ticks, bool) or not isinstance(ticks, int) or not 0 <= ticks <= 2**31 - 1:
+        raise ValueError("estimator_hold_ticks must be a nonnegative 32-bit integer")
+    if (policy == "hold") != (ticks > 0):
+        raise ValueError("estimator_hold_ticks must be positive for 'hold' and zero otherwise")
+    if policy != "raise" and getattr(obc, "state_machine", None) is None:
+        raise ValueError("estimator recovery requires an OBC state machine")
+
+
 def _warn_ignored_obc_bindings(obc: Any) -> None:
     """Flag likely mistakes once per mission without rewriting application metadata."""
     mission = getattr(obc, "state_machine", None)
@@ -362,6 +376,7 @@ def validate_simulation_config(
 
     _validate_magnetorquers(adcs, backend)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
+    validate_estimator_failure(getattr(satellite, "obc", None))
 
     if backend == "Python":
         for ctrl in _iter_controllers_from_adcs(adcs):

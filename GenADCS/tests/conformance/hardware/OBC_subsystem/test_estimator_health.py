@@ -267,3 +267,59 @@ def test_revalidate_mutated_policy_at_setup(backend):
     obc.estimator_hold_ticks = 0
     with pytest.raises(ValueError, match="estimator_hold_ticks"):
         _run(backend, AttitudeQUEST(), obc)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("policy", ["raise", "zero", "hold"])
+def test_unrepresentable_covariance_without_controller(backend, policy):
+    # An exact constant-rate prediction adds dt**2 * P_ww = 1e310 to
+    # P_theta_theta. The finite prior is valid, the next prediction is not.
+    covariance = np.zeros((6, 6))
+    covariance[5, 5] = 1e306
+    rate = np.zeros(3)
+    adcs = ADCSSubsystem(estimator=AttitudeMEKF(
+        IDENTITY, rate, covariance, 0.0, propagation="constant_rate"
+    ))
+    machine = StateMachine(
+        initial="normal",
+        modes=[Mode("normal"), Mode("fault")],
+        transitions=[Transition("normal", "fault", EstimatorFailed())],
+    )
+    obc = OBCSubsystem(
+        state_machine=machine,
+        estimator_failure=policy,
+        estimator_hold_ticks=2 if policy == "hold" else 0,
+    )
+    satellite = Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3), []), adcs, obc=obc)
+    state = State(
+        AttitudeState(IDENTITY, rate),
+        OrbitalState.from_cartesian(
+            (0.0, 0.0, -7_000_000.0), (7500.0, 0.0, 0.0), 2_461_000.5
+        ),
+    )
+
+    def run():
+        return simulate(
+            satellite,
+            Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(CoupledRK4Propagator(dt=100.0), tf=300.0, progress=False),
+            backend=backend,
+            seed=3,
+            resultsformat=ResultsFormat(
+                N=1, obc_mode=True, estimated_attitude=True, estimated_covariance=True
+            ),
+        ).satellites["sat_000"]
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        if policy == "raise":
+            with pytest.raises(ValueError, match=r"(?i)MEKF.*estimator failure.*tick 1"):
+                run()
+            return
+        result = run()
+    # The OBC runs before the failing filter at t=100 s. It can act at 200 s.
+    np.testing.assert_array_equal(result.obc_mode[:, 0], [0, 0, 1, 1])
+    np.testing.assert_array_equal(result.estimated_attitude[0], IDENTITY)
+    assert np.isnan(result.estimated_attitude[1:]).all()
+    assert np.isnan(result.estimated_covariance[1:]).all()

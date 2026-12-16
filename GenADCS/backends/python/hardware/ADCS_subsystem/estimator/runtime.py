@@ -744,9 +744,21 @@ def build_estimator_table(
     return table, inherit
 
 
-def new_estimator_work() -> np.ndarray:
-    """Switch bookkeeping for :func:`switch_estimator`, before any load."""
-    return np.array([-1, -1, 0], dtype=np.int64)
+# The first three entries belong to switch_estimator. The failure latch is
+# independent of the current row, so a switch alone cannot erase a fault.
+HOLD_TICKS = 3  # -1 means stop on irrecoverable failure
+ACQUIRED = 4
+FAULT_AGE = 5  # zero when clear, one on the first failed ADCS update
+TERMINAL = 6  # do not retry a corrupt filter until a reset or replacement
+UNAVAILABLE = 7
+ZERO_COMMAND = -1
+HOLD_COMMAND = -2
+
+
+def new_estimator_work(obc=None) -> np.ndarray:
+    """Prepare switch bookkeeping, recovery policy and per-satellite health."""
+    hold = -1 if getattr(obc, "estimator_failure", "raise") == "raise" else obc.estimator_hold_ticks
+    return np.array([-1, -1, 0, hold, 0, 0, 0, 0], dtype=np.int64)
 
 
 @njit(cache=True, nogil=True)
@@ -786,8 +798,9 @@ def switch_estimator(
 ) -> int:
     """Make table row ``est_idx`` the live estimator and return its kind.
 
-    ``est_work`` is ``[loaded row (-1 none yet), mode of the last call, 1 once
-    an estimator has been loaded]`` (see :func:`new_estimator_work`).
+    The first three entries of ``est_work`` track the loaded row, previous
+    mode and whether a prior has ever been loaded. The remaining entries hold
+    the fault policy and health (see :func:`new_estimator_work`).
     Nothing happens while the row stays the same, unless ``mode`` changed
     and ``reset`` is set. On the first load or a reset the new row starts
     from its prior (quaternion, rate, covariance, augmented state).
@@ -811,11 +824,13 @@ def switch_estimator(
     est_work[1] = mode
     if est_idx == previous and not (mode_changed and reset):
         return est_rt.kinds[est_idx]
+    est_work[ACQUIRED] = 0
+    est_work[TERMINAL] = 0
     kind = est_rt.kinds[est_idx]
     if kind == EST_NONE:
         est_work[0] = est_idx
         return kind
-    keep = not reset and est_work[2] != 0
+    keep = not reset and est_work[2] != 0 and est_work[FAULT_AGE] == 0
     held = keep and (
         previous < 0
         or est_rt.kinds[previous] == EST_NONE
@@ -972,13 +987,14 @@ def update_estimator(
     memory: np.ndarray | None = None,
     model=None,
     inputs=None,
+    recover_invalid: bool = False,
 ) -> None:
     if kind == CUSTOM_ESTIMATOR:
         if custom is None or references is None or diagnostics is None:
             raise ValueError("CustomEstimator requires a prepared sensor update")
         step_custom_estimator(
             custom, time_s, dt, readings, sensor_config, references,
-            q, w, covariance, flags, diagnostics,
+            q, w, covariance, flags, diagnostics, recover_invalid,
         )
     elif kind == 1:
         if flags & 1020:

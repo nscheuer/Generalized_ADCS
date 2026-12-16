@@ -269,6 +269,7 @@ def _integrate_chunk(
                 ctrl_rt,
                 est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
+                est_work,
             )
         if on_sensor:
             tick = completed // sensor_every
@@ -550,7 +551,7 @@ class CoupledRK4Propagator:
         )
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
-        est_work = new_estimator_work()
+        est_work = new_estimator_work(getattr(satellite, "obc", None))
         init_kind = int(est_rt.kinds[est_inherit])
         init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
         init_n = int(est_rt.p_dims[est_inherit])
