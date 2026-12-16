@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS.backends.python.dynamics import ProjectedAreaDragForceModel
 from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.shared import montecarlo
@@ -393,3 +394,33 @@ def test_overlapping_ensembles_keep_their_inputs(
             )
             assert result.N == every
             np.testing.assert_array_equal(trajectory.times_s, times)
+
+
+@pytest.mark.parametrize("backend", ["C", "Rust"])
+def test_drag_runs_do_not_depend_on_the_worker_count(setup_mc: _Setup, backend: str) -> None:
+    """The NRLMSISE-00 working values must not be shared between threads."""
+    satellite, _, _, state, _ = setup_mc
+    # The panel faces +y, the direction of flight.
+    panel = g.SatellitePanel((0.0, 0.1, 0.0), (-np.pi / 2, 0.0, 0.0), (1.0, 1.0))
+    geometry = g.SatelliteGeometry(mass=10.0, inertia=np.eye(3), panels=[panel])
+    satellite = g.Satellite(geometry=geometry, adcs=satellite.adcs)
+    environment = g.Environment(planetary_body=g.Earth(), atmosphere=g.NRLMSISE00())
+    dynamics = g.DynamicsConfig(forces=[ProjectedAreaDragForceModel(geometry)], torques=[])
+    # Long enough for the runs to overlap, since the setup holds the GIL.
+    solver = g.CoupledSolver(g.CoupledRK4Propagator(dt=0.5), tf=2000.0, progress=False)
+
+    def positions(workers: int) -> list[np.ndarray]:
+        radius = iter([6.9e6, 7.0e6] * 8)
+        config = g.MCConfig(position=lambda rng: np.array([next(radius), 0.0, 0.0]))
+        res = g.simulate_mc(
+            satellite, environment, dynamics, state, solver, config,
+            n_runs=16, backend=backend, max_workers=workers,
+            resultsformat=g.ResultsFormat(N=100, satellite_position=True),
+        )
+        assert not res.failures
+        return [run.satellites["sat_000"].satellite_position for run in res]
+
+    expected = positions(1)
+    assert expected[0].shape == (41, 3)
+    for alone, together in zip(expected, positions(8), strict=True):
+        np.testing.assert_array_equal(together, alone)
