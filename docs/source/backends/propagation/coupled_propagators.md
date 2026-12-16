@@ -44,6 +44,13 @@ when $\mathrm{err}\leq 1$. This is a local test over the whole state.
 Individual components and the final trajectory can exceed their tolerance
 scales.
 
+Each coupled DOP853 integration allows up to 2,147,483,647 trial steps.
+Both accepted and rejected steps count. Recording a result, updating a
+controller or refreshing the progress bar leaves the remaining count
+unchanged. A further attempt raises `ValueError` with the message
+`DOP853 exceeded maximum trials`. Each new integration starts with the
+full allowance.
+
 A wheel reaching its momentum limit is an event. The solver shortens the
 step to approach the predicted crossing, moves the wheel onto its limit
 within tolerance, and transfers the momentum difference to the body.

@@ -77,6 +77,7 @@ from ._dop853_coefficients import E3, E5, A, B, C
 from ._state_layout import pack_state, unpack_state
 
 DEFAULT_SEED = 0
+MAX_DOP853_TRIALS = 2_147_483_647
 
 
 @njit(cache=True, nogil=True)
@@ -252,6 +253,7 @@ def _integrate_adaptive_chunk(
     orbit_rt: OrbitRuntime | None = None,
     history_every: int = 1,
     output_every: int = 1,
+    trials_left: int = MAX_DOP853_TRIALS,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -264,11 +266,14 @@ def _integrate_adaptive_chunk(
     np.ndarray,
     np.ndarray,
     int,
+    int,
 ]:
     """Store accepted states while all adaptive trial steps stay inside Numba.
 
     ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
     updated index is returned so a chunked run carries it to the next chunk.
+    The chunk size counts accepted steps. The run budget counts every attempt,
+    including rejected steps, and carries over across chunk boundaries.
     """
     capacity = min(max_accepted_steps + 1, 1024)
     capacity = max(capacity, 1)
@@ -327,6 +332,9 @@ def _integrate_adaptive_chunk(
         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
 
     while t < tf and accepted < max_accepted_steps:
+        if trials_left <= 0:
+            raise ValueError("DOP853 exceeded maximum trials")
+        trials_left -= 1
         remaining = tf - t
         step = min(h, max_step, remaining)
         if sample_interval > 0.0 and next_sample < tf:
@@ -642,6 +650,7 @@ def _integrate_adaptive_chunk(
         cmd_wheel_log[:count, :],
         cmd_dipole_log[:count, :],
         sample_idx,
+        trials_left,
     )
 
 
@@ -998,6 +1007,7 @@ class CoupledDOP853Propagator:
         sample_interval = 0.0 if record_every is None else record_every * self.dt
 
         t = 0.0
+        trials_left = MAX_DOP853_TRIALS
         h = min(self.dt, self.max_step)
         f = _derivative(y, state.orbit.julian_date, p)
         if progress:
@@ -1055,6 +1065,7 @@ class CoupledDOP853Propagator:
                     orbit_rt,
                     history_every,
                     output_every,
+                    trials_left,
                 )
                 bar.update(1)
         else:
@@ -1091,6 +1102,7 @@ class CoupledDOP853Propagator:
                     wheel_chunk,
                     dipole_chunk,
                     sample_idx,
+                    trials_left,
                 ) = _integrate_adaptive_chunk(
                     y,
                     f,
@@ -1142,6 +1154,7 @@ class CoupledDOP853Propagator:
                     orbit_rt,
                     history_every,
                     output_every,
+                    trials_left,
                 )
                 # Do not retain the backing capacity of sparse progress chunks.
                 if times.size > 1:

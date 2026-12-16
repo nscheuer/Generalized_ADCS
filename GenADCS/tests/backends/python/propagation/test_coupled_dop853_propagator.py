@@ -187,6 +187,47 @@ def test_coupled_dop853_chunks_carry_the_stop_index(monkeypatch) -> None:
     )
 
 
+@pytest.mark.parametrize("progress", [False, True], ids=["single", "chunked"])
+def test_dop853_trial_limit_counts_rejections_across_chunks(monkeypatch, progress) -> None:
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop853,
+    )
+
+    # Use the SciPy reference spin with both tolerances 100 times smaller.
+    # The first trial has error ~6.42. One rejection and two accepted steps
+    # require three trials, even with a progress update after each acceptance.
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.1])),
+        OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2451545.0),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    propagator = CoupledDOP853Propagator(12.0, rtol=1e-11, atol=1e-14)
+
+    def run(tf=12.0, record_every=None):
+        return propagator.integrate(
+            state,
+            satellite,
+            Environment(),
+            DynamicsConfig(),
+            tf=tf,
+            progress=progress,
+            progress_chunk_steps=1,
+            record_every=record_every,
+        )
+
+    monkeypatch.setattr(dop853, "MAX_DOP853_TRIALS", 2)
+    with pytest.raises(ValueError, match="^DOP853 exceeded maximum trials$"):
+        run()
+    monkeypatch.setattr(dop853, "MAX_DOP853_TRIALS", 3)
+    for _ in range(2):
+        times, _ = run()
+        assert len(times) == 3
+        assert times[-1] == 12.0
+    # The stop at 12 s uses the last trial. Recording it cannot reset the limit.
+    with pytest.raises(ValueError, match="^DOP853 exceeded maximum trials$"):
+        run(tf=24.0, record_every=1)
+
+
 def test_coupled_dop853_progress_compiles_the_kernel_once() -> None:
     # Numba compiles the kernel once per set of argument types, and an argument
     # left to its default has a type of its own. The warm-up, chunk and
