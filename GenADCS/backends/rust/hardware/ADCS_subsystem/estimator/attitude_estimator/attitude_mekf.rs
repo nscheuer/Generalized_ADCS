@@ -1,5 +1,8 @@
 //! Six-state multiplicative EKF prediction and measurement corrections.
 
+use std::cell::Cell;
+use std::fmt::Display;
+
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
@@ -23,6 +26,19 @@ pub struct SensorConfig {
     pub enabled: Vec<bool>,
     pub offsets: Vec<usize>,
     pub reference: Vec<[f64; 3]>,
+    /// Skipped updates of each sensor, counted by a simulation. Empty in a
+    /// direct filter call, which prints a warning instead.
+    pub skipped: Vec<Cell<f64>>,
+}
+
+impl SensorConfig {
+    /// Count or print a finite reading that a filter could not use.
+    pub(crate) fn report_skipped(&self, sensor: usize, update: impl Display, reason: &str) {
+        match self.skipped.get(sensor) {
+            Some(count) => count.set(count.get() + 1.0),
+            None => eprintln!("WARNING: {update} update skipped ({reason})"),
+        }
+    }
 }
 
 impl AttitudeMEKF {
@@ -245,7 +261,7 @@ pub fn step_process(
                     p = corr.covariance;
                 }
                 Ok(None) => {}
-                Err(msg) => eprintln!("WARNING: MEKF direction update skipped ({msg})"),
+                Err(msg) => config.report_skipped(i, "MEKF direction", msg),
             }
             continue;
         }
@@ -282,7 +298,7 @@ pub fn step_process(
                 w = wn;
                 p = pn;
             }
-            Err(msg) => eprintln!("WARNING: MEKF measurement update skipped ({msg})"),
+            Err(msg) => config.report_skipped(i, "MEKF measurement", msg),
         }
     }
     Ok((q, w, p))
@@ -460,7 +476,7 @@ pub fn step_diagnostics_process(
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
                 Err(msg) => {
-                    eprintln!("WARNING: MEKF direction update skipped ({msg})");
+                    config.report_skipped(i, "MEKF direction", msg);
                     continue;
                 }
             };
@@ -487,7 +503,6 @@ pub fn step_diagnostics_process(
                 }
                 out[55] = nis;
             } else {
-                eprintln!("WARNING: MEKF direction innovation covariance is singular; NIS set to NaN");
                 out[55] = f64::NAN;
             }
             for a in 0..6 {
@@ -524,13 +539,13 @@ pub fn step_diagnostics_process(
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
         let Some(inv) = inverse_submatrix(s, 3) else {
-            eprintln!("WARNING: MEKF measurement update skipped (innovation covariance is singular)");
+            config.report_skipped(i, "MEKF measurement", "innovation covariance is singular");
             continue;
         };
         let gain = matmul6x3(pht, inv);
         let delta = mul6x3v(gain, residual);
         let Ok((qn, wn, pn)) = correct(q, w, p, residual, h, r) else {
-            eprintln!("WARNING: MEKF measurement correction failed; skipping measurement update");
+            config.report_skipped(i, "MEKF measurement", "correction failed");
             continue;
         };
         out[43..46].copy_from_slice(&residual);
@@ -603,7 +618,6 @@ pub fn step_diagnostics_process(
         if pd_ok {
             out[56] = z.iter().map(|x| x * x).sum();
         } else {
-            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is not positive definite)");
             out[56] = f64::NAN;
         }
     }

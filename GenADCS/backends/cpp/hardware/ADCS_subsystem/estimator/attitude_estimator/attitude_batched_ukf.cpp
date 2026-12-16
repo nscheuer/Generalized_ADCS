@@ -458,8 +458,9 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       z_pts.row(k) = z_k.transpose();
     }
     if (!all_finite) {
-      std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                << " update skipped (predicted measurement is not finite)\n";
+      report_skipped(sensor,
+                     "batched UKF sensor " + std::to_string(sensor_index),
+                     "predicted measurement is not finite");
       continue;
     }
 
@@ -487,8 +488,9 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
     const auto solved = innovation_solve(p_zz, p_xz.transpose());
     if (!solved) {
-      std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                << " update skipped (innovation covariance is singular)\n";
+      report_skipped(sensor,
+                     "batched UKF sensor " + std::to_string(sensor_index),
+                     "innovation covariance is singular");
       continue;
     }
     const Eigen::Matrix<double, kDim, 2> gain = solved->transpose();
@@ -662,8 +664,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                                               m_total);
       }
       if (!appended) {
-        std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                  << " update skipped (predicted measurement is not finite)\n";
+        report_skipped(sensor,
+                       "batched UKF sensor " + std::to_string(sensor_index),
+                       "predicted measurement is not finite");
       }
     }
     if (m_total > block_start) {
@@ -703,8 +706,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         if (innovation_solve(sub, Eigen::MatrixXd::Zero(n, 1))) {
           rows = std::move(trial);
         } else {
-          std::cerr << "WARNING: batched UKF sensor " << block[0]
-                    << " update skipped (innovation covariance is singular)\n";
+          report_skipped(sensors[static_cast<std::size_t>(block[0])],
+                         "batched UKF sensor " + std::to_string(block[0]),
+                         "innovation covariance is singular");
         }
       }
       if (rows.empty()) {
@@ -769,7 +773,6 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       if (auto it = output->find("measurement_residual"); it != output->end()) {
         const auto p_inv_xz = innovation_solve(p_prior, p_xz);
         if (!p_inv_xz) {
-          std::cerr << "WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic\n";
           it->second.row(row).setConstant(nan);
         } else {
           const Eigen::VectorXd post_res =
@@ -952,10 +955,8 @@ void AttitudeBatchedUKF::update_sample(
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
     const auto solver = p.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0.0).any()) {
-      std::cerr << "WARNING: batched UKF NEES skipped (estimator covariance is singular)\n";
-    } else {
+    if (solver.info() == Eigen::Success &&
+        !(solver.vectorD().array() == 0.0).any()) {
       it->second(row, 0) = error.dot(solver.solve(error));
     }
   }

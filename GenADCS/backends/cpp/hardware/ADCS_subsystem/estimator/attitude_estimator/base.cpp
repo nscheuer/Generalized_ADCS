@@ -54,6 +54,7 @@ std::set<std::string> validate_record(std::set<std::string> record) {
       "measurement_residual",
       "kalman_gain",
       "expected_reading_missing",
+      "skipped_measurements",
       "estimated_sensor_biases",
       "estimated_inertia",
       "estimated_residual_dipole",

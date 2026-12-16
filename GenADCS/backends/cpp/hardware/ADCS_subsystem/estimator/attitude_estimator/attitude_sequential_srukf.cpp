@@ -836,8 +836,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: sequential SRUKF measurement update skipped ("
-                << e.what() << ")\n";
+      report_skipped(sensor, "sequential SRUKF measurement", e.what());
     }
   }
 
@@ -990,10 +989,8 @@ void AttitudeSequentialSRUKF::update_sample(
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
     const auto solver = p.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0.0).any()) {
-      std::cerr << "WARNING: sequential SRUKF NEES skipped (estimator covariance is singular)\n";
-    } else {
+    if (solver.info() == Eigen::Success &&
+        !(solver.vectorD().array() == 0.0).any()) {
       it->second(row, 0) = error.dot(solver.solve(error));
     }
   }

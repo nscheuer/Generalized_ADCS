@@ -57,6 +57,8 @@ public:
           nullptr,
       bool use_estimated_orbit = true,
       const EstimatorModels *models = nullptr);
+  SimulationSampler(const SimulationSampler &) = delete;
+  SimulationSampler(SimulationSampler &&) = default;
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
@@ -192,6 +194,12 @@ private:
   // although the estimate, after that tick's update, expected one; empty when
   // not recorded. The estimate itself is not changed.
   std::vector<double> expected_missing_;
+  // Updates each sensor lost since the start of the run because a filter could
+  // not use its reading. The filters count through est::Sensor::skipped, so
+  // this storage must stay in place; the sampler is therefore not copied.
+  std::vector<double> skipped_;
+  bool any_skipped() const;
+  void report_first_skip(double time) const;
   void count_missing_expected_readings(const Eigen::Vector3d &pos,
                                        const Eigen::Vector3d &sun);
   struct GNSSDevice {

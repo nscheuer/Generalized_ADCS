@@ -1,5 +1,7 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use std::cell::Cell;
+
 use super::augmented_process::AugmentedProcess;
 use super::process_model::{
     ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE, RESIDUAL_DIPOLE, SRP, THRUSTER,
@@ -948,6 +950,8 @@ pub struct SimulationSampler {
     /// order, gave no reading although the estimate, after that tick's
     /// update, expected one. The estimate itself is not changed.
     pub recorded_expected_missing: Vec<f64>,
+    /// Running count of skipped updates, one column per sensor.
+    pub recorded_skipped: Vec<f64>,
     pub expected_width: usize,
     /// Attitude and rate held through modes without an estimator, so the
     /// next estimator warm-starts from them.
@@ -988,8 +992,9 @@ impl SimulationSampler {
         nees: bool,
     ) -> Self {
         let is_ekf = matches!(estimate, Some(EstimateState::Ekf(_)));
-        let estimator_config = estimator_config(&specs);
+        let mut estimator_config = estimator_config(&specs);
         let plant_config = estimator_config.clone();
+        estimator_config.skipped = vec![Cell::new(0.0); specs.len()];
         let total_width: usize = specs.iter().map(|s| SENSOR_WIDTH[s.kind]).sum();
         let sun_needed = counts[2] + counts[3] + counts[4] > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
@@ -1040,6 +1045,7 @@ impl SimulationSampler {
             recorded_reading: std::array::from_fn(|_| Vec::new()),
             recorded_estimates: Vec::new(),
             recorded_expected_missing: Vec::new(),
+            recorded_skipped: Vec::new(),
             expected_width,
             held_quaternion_and_rate: None,
             recorded_rows: 0,
@@ -1415,6 +1421,7 @@ impl SimulationSampler {
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
         if self.health != Health::Blocked {
+            let skipped_before = self.first_skipped().is_some();
             let update = self.update_attitude(
                 y, time, r, requests, jd, field, sun, earth, visible,
             );
@@ -1422,6 +1429,16 @@ impl SimulationSampler {
                 self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
             } else {
                 update?;
+            }
+            if !skipped_before {
+                if let Some(sensor) = self.first_skipped() {
+                    // Once per run; the counts hold the rest.
+                    eprintln!(
+                        "WARNING: measurement update of sensor {sensor} skipped at t = {time} s \
+                         (singular innovation covariance or non-finite prediction). \
+                         Record skipped_measurements to count all of them."
+                    );
+                }
             }
         }
         self.thruster_intervals.clear();
@@ -1841,7 +1858,10 @@ impl SimulationSampler {
     /// The plant sensors keep sampling the truth. `None` is the plant.
     /// Call it with the estimator's model whenever the estimator changes.
     pub fn set_estimator_model(&mut self, model: Option<ModelSatellite>) {
-        self.estimator_config = self.sensor_config_of(model.as_ref());
+        let mut config = self.sensor_config_of(model.as_ref());
+        // The counts belong to the physical sensors, not to the estimator.
+        config.skipped = std::mem::take(&mut self.estimator_config.skipped);
+        self.estimator_config = config;
         self.estimator_model = model;
     }
 
@@ -1864,6 +1884,10 @@ impl SimulationSampler {
         if index < self.estimator_config.enabled.len() {
             self.estimator_config.enabled[index] = enabled;
         }
+    }
+
+    fn first_skipped(&self) -> Option<usize> {
+        self.estimator_config.skipped.iter().position(|count| count.get() > 0.0)
     }
 
     pub fn readings_flat(&self) -> &[f64] {
@@ -2037,6 +2061,12 @@ impl SimulationSampler {
                         f64::NAN,
                     );
                 }
+                if self.estimate.is_some() && self.health != Health::Blocked {
+                    self.recorded_skipped
+                        .extend(self.estimator_config.skipped.iter().map(Cell::get));
+                } else {
+                    self.record_no_skip_counts();
+                }
             }
         } else {
             for k in 0..8 {
@@ -2052,7 +2082,13 @@ impl SimulationSampler {
                     self.recorded_expected_missing.len() + self.expected_width,
                     f64::NAN,
                 );
+                self.record_no_skip_counts();
             }
         }
+    }
+
+    fn record_no_skip_counts(&mut self) {
+        self.recorded_skipped
+            .resize(self.recorded_skipped.len() + self.specs.len(), f64::NAN);
     }
 }

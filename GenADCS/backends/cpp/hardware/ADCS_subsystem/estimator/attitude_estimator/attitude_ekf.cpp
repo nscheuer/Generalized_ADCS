@@ -295,8 +295,7 @@ State AttitudeEKF::step(const State &state,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: EKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "EKF measurement", e.what());
     }
   }
   return current;
@@ -461,8 +460,7 @@ void AttitudeEKF::update_sample(State &current,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: EKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "EKF measurement", e.what());
     }
   }
   store("estimated_attitude", current.quaternion);
@@ -482,10 +480,8 @@ void AttitudeEKF::update_sample(State &current,
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     // Same rule as the Rust and Python NEES: any non-positive pivot.
     const Eigen::LDLT<Matrix6d> solver(error_covariance);
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() <= 0.0).any()) {
-      std::cerr << "WARNING: EKF NEES skipped (EKF tangent covariance is singular)\n";
-    } else {
+    if (solver.info() == Eigen::Success &&
+        !(solver.vectorD().array() <= 0.0).any()) {
       scalar("normalized_estimation_error_squared",
              error.dot(solver.solve(error)));
     }

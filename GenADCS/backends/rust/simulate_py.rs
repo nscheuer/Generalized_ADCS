@@ -451,14 +451,16 @@ pub fn simulate(
         if core.iter().any(|name| wants(name)) {
             let n_rows = if all_rows { time_values.len() } else { rows.len() };
             let mut n_fine = 0usize;
+            let mut n_sensors = 0usize;
             let sensors = adcs.getattr("sensors")?;
             for sensor in sensors.iter()? {
+                n_sensors += 1;
                 let name = sensor?.get_type().name()?;
                 if name == "FineSunSensor" || name == "FineEarthSensor" {
                     n_fine += 1;
                 }
             }
-            let widths: [(&str, usize); 12] = [
+            let widths: [(&str, usize); 13] = [
                 ("estimated_attitude", 4),
                 ("estimated_rate", 3),
                 ("estimated_covariance", 36),
@@ -471,6 +473,7 @@ pub fn simulate(
                 ("measurement_residual", 3),
                 ("kalman_gain", 18),
                 ("expected_reading_missing", n_fine),
+                ("skipped_measurements", n_sensors),
             ];
             for (name, width) in widths {
                 if wants(name) {

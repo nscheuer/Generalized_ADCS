@@ -285,6 +285,7 @@ impl ControlLoopContext {
             reference: sampler.estimator_config.reference.clone(),
             enabled: assumed.enabled,
             offsets: assumed.offsets,
+            ..AdcsSensorConfig::default()
         };
         Self {
             has_obc,

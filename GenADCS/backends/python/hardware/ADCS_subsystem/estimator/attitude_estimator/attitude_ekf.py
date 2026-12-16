@@ -167,8 +167,13 @@ def _state_error_jacobian(q):
 @njit(cache=True, nogil=True)
 def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
          flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None,
-         model=None, inputs=None):
-    """Predict, then apply valid sensor readings one at a time in sensor-list order."""
+         model=None, inputs=None, skipped=None):
+    """Predict, then apply valid sensor readings one at a time in sensor-list order.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
+    """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
     else:
@@ -178,7 +183,7 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
     for i in range(code.size):
         if enabled[i] and (code[i] == 1 or code[i] == 3 or code[i] == 4 or code[i] == 5):
             q, w, p = update_direction(
-                q, w, p, readings, sensor_config, references, True, i, flags, diagnostics
+                q, w, p, readings, sensor_config, references, True, i, flags, diagnostics, skipped
             )
             continue
         if not enabled[i] or (code[i] != 0 and code[i] != 2):
@@ -214,14 +219,20 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
         innovation = h @ p @ h.T + r
         solved, ok = innovation_solve(innovation, h @ p)
         if not ok:
-            print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
             continue
         gain = solved.T
         delta = gain @ residual
         try:
             q_next, w_next, p_next = correct(q, w, p, residual, h, r)
         except Exception:
-            print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
             continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain

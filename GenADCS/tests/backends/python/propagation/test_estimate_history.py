@@ -19,13 +19,13 @@ from GenADCS.backends.python.propagation.coupled_propagators._estimator_tick imp
 def test_estimate_history_allocates_only_when_an_estimator_can_run():
     config = prepare_sensors([], g.Environment())
     table = EstimatorTable()
-    _, empty = allocate_estimates(1001, table, config, False, 0)
+    _, empty = allocate_estimates(1001, table, config, 0, 0)
     assert empty.shape == (1001, 0)
     assert empty.nbytes == 0
 
     # The public integration layout reserves 96 columns before the orbit
     # block, even when the orbit estimator is the only one configured.
-    _, orbit = allocate_estimates(3, table, config, False, 42)
+    _, orbit = allocate_estimates(3, table, config, 0, 42)
     assert orbit.shape == (3, 138)
     assert np.isnan(orbit).all()
 
@@ -33,7 +33,7 @@ def test_estimate_history_allocates_only_when_an_estimator_can_run():
     table.register(
         AttitudeMEKF(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1e-6 * np.eye(6), 0.0)
     )
-    cov_start, attitude = allocate_estimates(3, table, config, False, 0)
+    cov_start, attitude = allocate_estimates(3, table, config, 0, 0)
     assert cov_start == 7
     assert attitude.shape == (3, 96)
     assert np.isnan(attitude).all()

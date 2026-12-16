@@ -363,7 +363,7 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     sensor reading is fused whenever it is finite (the sensor saw the
     target). Sigma points are not tested against the sensor's field of view.
     A sensor with a finite reading whose predicted measurement is not finite
-    is skipped with a printed warning.
+    is skipped, and counted in ``skipped_measurements`` by a simulation.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -703,7 +703,7 @@ def step_augmented_ukf(
     return _step_augmented_ukf(
         q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, alpha, beta, kappa, 0, None,
+        references, alpha, beta, kappa, 0, None, None,
     )
 
 
@@ -711,7 +711,7 @@ def step_augmented_ukf(
 def _step_augmented_ukf(
     q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
     nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, alpha, beta, kappa, flags, diagnostics,
+    references, alpha, beta, kappa, flags, diagnostics, skipped,
 ):
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
@@ -823,11 +823,14 @@ def _step_augmented_ukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: augmented UKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: augmented UKF sensor",
+                        i,
+                        "update skipped (predicted measurement is not finite)",
+                    )
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -842,7 +845,10 @@ def _step_augmented_ukf(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
         except Exception:
-            print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
             continue
         if diagnostics is not None and flags & 0x370:
             post = residual

@@ -652,7 +652,7 @@ def step_augmented(
     return _step_augmented(
         q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, 0, None,
+        references, 0, None, None,
     )
 
 
@@ -660,7 +660,7 @@ def step_augmented(
 def _step_augmented(
     q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
     nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, flags, diagnostics,
+    references, flags, diagnostics, skipped,
 ):
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     q, w, aug_state, p = predict_augmented(
@@ -756,7 +756,10 @@ def _step_augmented(
                 q, w, aug_state, p, r_update, h_update, noise
             )
         except Exception:
-            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
             continue
 
         if diagnostics is not None and flags & 0x370:
@@ -820,7 +823,10 @@ def _step_augmented(
                     if aug_state[idx_j + k] < 1e-5:
                         aug_state[idx_j + k] = 1e-5
         except Exception:
-            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
             continue
 
         if diagnostics is not None and flags & 0x370:

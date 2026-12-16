@@ -25,7 +25,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     prepare_orbit_runtime,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -544,7 +543,7 @@ class CoupledRK4Propagator:
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows, est_table, sensor_config,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            estimator_flags, orbit_record_width(orbit_rt),
         )
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.

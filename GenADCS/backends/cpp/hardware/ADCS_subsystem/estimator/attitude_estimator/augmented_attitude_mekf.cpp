@@ -731,8 +731,7 @@ AugmentedState step_impl(
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: augmented MEKF measurement update skipped ("
-                << e.what() << ")\n";
+      report_skipped(sensor, "augmented MEKF measurement", e.what());
     }
   }
 
@@ -796,8 +795,7 @@ AugmentedState step_impl(
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: augmented MEKF measurement update skipped ("
-                << e.what() << ")\n";
+      report_skipped(sensor, "augmented MEKF measurement", e.what());
     }
   }
 
@@ -922,12 +920,8 @@ void AugmentedAttitudeMEKF::update_sample(
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
     const auto solver = p6.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
-      std::cerr
-          << "WARNING: AugmentedMEKF NEES skipped (estimator covariance is "
-             "singular)\n";
-    } else {
+    if (solver.info() == Eigen::Success &&
+        !(solver.vectorD().array() == 0).any()) {
       scalar("normalized_estimation_error_squared",
              error.dot(solver.solve(error)));
     }

@@ -36,6 +36,7 @@ fn magnetometer_prediction_and_correction_work_for_mekf_and_ekf() {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![mag_ref],
+        ..SensorConfig::default()
     };
 
     let (w_pred, obs) = direction_prediction(&config, 0, q_true).unwrap();
@@ -83,6 +84,7 @@ fn coarse_sun_sensor_prediction_and_correction_use_noise_std() {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![sun_ref],
+        ..SensorConfig::default()
     };
 
     let (w_pred, obs) = direction_prediction(&config, 0, [1.0, 0.0, 0.0, 0.0]).unwrap();
@@ -120,6 +122,7 @@ fn fine_sun_and_earth_sensors_gate_fov_and_update_attitude() {
         enabled: vec![true, true],
         offsets: vec![0, 2],
         reference: vec![dir_ref, dir_ref],
+        ..SensorConfig::default()
     };
 
     let (w0, obs0) = direction_prediction(&config, 0, [1.0, 0.0, 0.0, 0.0]).unwrap();
@@ -179,6 +182,7 @@ fn coarse_sun_sensor_prediction_uses_sun_direction_not_metres() {
             enabled: vec![true],
             offsets: vec![0],
             reference: vec![[0.6 * au, 0.0, 0.8 * au]],
+            ..SensorConfig::default()
         };
         let (width, predicted) = direction_prediction(&config, 0, q).unwrap();
         assert_eq!(width, 1);

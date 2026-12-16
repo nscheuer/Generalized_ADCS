@@ -200,6 +200,13 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        A tick without an active estimator ends the streak. After
        re-enabling estimation, the first missed reading counts as one
        even if no output row was saved during the gap.
+   * - ``skipped_measurements``
+     - Running count, per sensor in ``satellite.adcs.sensors`` order, of
+       finite readings that the attitude filter could not use because the
+       innovation covariance was singular or the prediction was not finite.
+       The count includes ticks between saved rows and continues when the
+       estimator changes. NaN without a valid estimator update. One warning
+       is printed at the first skip, whether or not this field is recorded.
 
 Modes and commands
 ------------------

@@ -362,8 +362,11 @@ def simulate(
         cov_stop = cov_start + cov_width
         aug_meta = est_table.augmented_meta()
         is_augmented = aug_meta is not None
-        expected_stop = estimates.shape[1] - (
+        skipped_stop = estimates.shape[1] - (
             ORBIT_RECORD_WIDTH if orbit_estimator is not None else 0
+        )
+        expected_stop = skipped_stop - (
+            config[0].size if resultsformat.skipped_measurements else 0
         )
         slices_est = [
             ("estimated_attitude", 0, 4),
@@ -377,13 +380,14 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
-            # One column per fine Sun or Earth sensor, after everything else
-            # except the orbit estimate, which keeps the last 42 columns.
+            # One column per fine Sun or Earth sensor, then one per sensor.
+            # The orbit estimate keeps the last 42 columns.
             (
                 "expected_reading_missing",
                 expected_stop - expected_reading_width(config),
                 expected_stop,
             ),
+            ("skipped_measurements", expected_stop, skipped_stop),
         ]
         if is_augmented:
             n_bias = int(aug_meta[0])
@@ -441,6 +445,10 @@ def simulate(
                 sensor_rows["expected_reading_missing"] = np.full(
                     (len(times_s), expected_reading_width(config)), np.nan
                 )
+            if resultsformat.skipped_measurements:
+                sensor_rows["skipped_measurements"] = np.full(
+                    (len(times_s), config[0].size), np.nan
+                )
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:
@@ -495,6 +503,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
         "kalman_gain",
         "estimated_covariance",
         "expected_reading_missing",
+        "skipped_measurements",
     )
     estimator_flags = sum(
         1 << i
@@ -502,7 +511,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
         if getattr(resultsformat, name)
     )
     # Validate the full set before any member of a constellation gets its first tick.
-    if estimator_flags & 0x3F0 and any(
+    if estimator_flags & 0x13F0 and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")

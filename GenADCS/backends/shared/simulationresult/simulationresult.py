@@ -46,7 +46,7 @@ RESULT_FIELDS = (
     "goal_attitude", "goal_rate",
     "feedforward_torque", "feedforward_attitude", "feedforward_rate",
     "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-    "thruster_enabled",
+    "thruster_enabled", "skipped_measurements",
 )
 
 SENSOR_FIELDS = frozenset(name for name in RESULT_FIELDS if name.endswith(("_clean", "_reading")))
@@ -101,7 +101,7 @@ class SatelliteResult:
             if name not in RESULT_FIELDS:
                 raise ValueError(f"unknown result field: {name}")
             width = (None if name in SENSOR_FIELDS else 1 if name in ("atmospheric_density", "eclipse_state", "normalized_innovation_squared", "normalized_estimation_error_squared", "obc_mode", "adcs_mode", "adcs_goal")
-                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled", "estimated_sensor_biases", "expected_reading_missing")
+                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled", "estimated_sensor_biases", "expected_reading_missing", "skipped_measurements")
                      else 6 if name == "estimated_inertia"
                      else 36 if name == "estimated_orbit_covariance"
                      else 4 if name in ("satellite_attitude", "estimated_attitude", "goal_attitude", "feedforward_attitude")

@@ -806,8 +806,7 @@ inline AugmentedConfig build_augmented_config_impl(
 inline void store_augmented_sample_diagnostics(
     const AugmentedState &current, const AugmentedConfig &config,
     const Eigen::VectorXd &truth,
-    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    const char *label) {
+    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row) {
   auto store = [&](const std::string &name, const auto &value) {
     auto found = output.find(name);
     if (found == output.end()) {
@@ -861,11 +860,8 @@ inline void store_augmented_sample_diagnostics(
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
     const auto solver = p6.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
-      std::cerr << "WARNING: " << label
-                << " NEES skipped (estimator covariance is singular)\n";
-    } else {
+    if (solver.info() == Eigen::Success &&
+        !(solver.vectorD().array() == 0).any()) {
       scalar("normalized_estimation_error_squared",
              error.dot(solver.solve(error)));
     }

@@ -155,7 +155,7 @@ _ESTIMATE_FIELDS = frozenset({
     "estimated_attitude_covariance", "estimated_rate_covariance",
     "estimated_sensor_biases", "estimated_inertia",
     "estimated_residual_dipole", "estimated_external_torque",
-    "expected_reading_missing", *_ORBIT_ESTIMATE_FIELDS,
+    "expected_reading_missing", "skipped_measurements", *_ORBIT_ESTIMATE_FIELDS,
     "measurement_innovation", "measurement_innovation_covariance",
     "normalized_innovation_squared", "normalized_estimation_error_squared",
     "measurement_residual", "kalman_gain",
@@ -171,7 +171,7 @@ _CORE_ESTIMATE_FIELDS = frozenset({
 _NAN_WITHOUT_ESTIMATOR = _CORE_ESTIMATE_FIELDS | frozenset({
     "measurement_innovation", "measurement_innovation_covariance",
     "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain", "expected_reading_missing",
+    "measurement_residual", "kalman_gain", "expected_reading_missing", "skipped_measurements",
 })
 _SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
 _ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})

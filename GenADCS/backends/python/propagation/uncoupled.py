@@ -36,7 +36,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     sync_actuator_enable,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -848,7 +847,7 @@ def simulate_uncoupled(
     est_work = new_estimator_work(getattr(satellite, "obc", None))
     cov_start, estimates = allocate_estimates(
         sensor_rows, est_table, sensor_config,
-        bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+        estimator_flags, orbit_record_width(orbit_rt),
     )
     has_estimates = estimates.shape[1] > 0
     ctrl_work = init_controller_work(ctrl_rt)

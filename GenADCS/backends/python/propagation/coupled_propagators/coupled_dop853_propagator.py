@@ -36,7 +36,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     switch_estimator,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -793,7 +792,7 @@ class CoupledDOP853Propagator:
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows, est_table, sensor_config,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            estimator_flags, orbit_record_width(orbit_rt),
         )
         init_kind, init_q, init_n, init_p = inherited_estimator_init(
             est_rt, live, est_inherit

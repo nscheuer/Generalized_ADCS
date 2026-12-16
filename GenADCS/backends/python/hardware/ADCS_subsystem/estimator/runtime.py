@@ -518,6 +518,7 @@ class EstimatorLive(NamedTuple):
     psd: np.ndarray  # 3x3 angular acceleration PSD
     mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
     previous_wheel_momenta: np.ndarray  # shared across estimator switches
+    skipped: np.ndarray  # skipped measurement updates per sensor since the start
     custom: CustomEstimatorRuntime
 
 
@@ -813,6 +814,7 @@ class EstimatorTable:
             previous_wheel_momenta=np.zeros(
                 wheel_count if self.augmented_meta() is not None else 0
             ),
+            skipped=np.zeros(self.sensor_count),
             custom=prepare_custom_estimator(custom),
         )
 
@@ -1146,6 +1148,7 @@ def update_estimator(
     memory: np.ndarray | None = None,
     model=None,
     inputs=None,
+    skipped: np.ndarray | None = None,
 ) -> None:
     if kind == CUSTOM_ESTIMATOR:
         if custom is None or references is None or diagnostics is None:
@@ -1168,12 +1171,12 @@ def update_estimator(
                 flags,
                 truth_q,
                 truth_w,
-                diagnostics, references, model, inputs,
+                diagnostics, references, model, inputs, skipped,
             )
         else:
             q_new, w_new, p_new = mekf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                references=references, model=model, inputs=inputs,
+                references=references, model=model, inputs=inputs, skipped=skipped,
             )
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_EKF:
@@ -1181,12 +1184,12 @@ def update_estimator(
             _validate_diagnostics(truth_q, truth_w, diagnostics)
             q_new, w_new, p_new = ekf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                flags, truth_q, truth_w, diagnostics, references, model, inputs,
+                flags, truth_q, truth_w, diagnostics, references, model, inputs, skipped,
             )
         else:
             q_new, w_new, p_new = ekf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                references=references, model=model, inputs=inputs,
+                references=references, model=model, inputs=inputs, skipped=skipped,
             )
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_UKF:
@@ -1198,7 +1201,7 @@ def update_estimator(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
                 underweighting, no_reading, sun_lit,
-                model, inputs,
+                model, inputs, skipped,
             )
         else:
             q_new, w_new, p_new = ukf_step(
@@ -1206,7 +1209,7 @@ def update_estimator(
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
                 fine_sensor_underweighting=underweighting,
                 no_reading_update=no_reading, sun_lit=sun_lit,
-                model=model, inputs=inputs,
+                model=model, inputs=inputs, skipped=skipped,
             )
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_SRUKF:
@@ -1218,7 +1221,7 @@ def update_estimator(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
                 underweighting, no_reading, sun_lit,
-                model, inputs,
+                model, inputs, skipped,
             )
         else:
             q_new, w_new, p_new = srukf_step(
@@ -1226,7 +1229,7 @@ def update_estimator(
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
                 fine_sensor_underweighting=underweighting,
                 no_reading_update=no_reading, sun_lit=sun_lit,
-                model=model, inputs=inputs,
+                model=model, inputs=inputs, skipped=skipped,
             )
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_BATCHED_UKF:
@@ -1236,13 +1239,13 @@ def update_estimator(
             q_new, w_new, p_new = batched_ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                model, inputs,
+                model, inputs, skipped,
             )
         else:
             q_new, w_new, p_new = batched_ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
-                model=model, inputs=inputs,
+                model=model, inputs=inputs, skipped=skipped,
             )
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_QUEST or kind == EST_TRIAD:
@@ -1313,6 +1316,7 @@ def update_augmented_estimator(
     ukf_params: np.ndarray | None = None,
     flags: int = 0,
     diagnostics: np.ndarray | None = None,
+    skipped: np.ndarray | None = None,
 ) -> None:
     if estimator_kind == EST_AUGMENTED_UKF or estimator_kind == EST_AUGMENTED_SRUKF:
         alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
@@ -1342,6 +1346,7 @@ def update_augmented_estimator(
             kappa,
             flags,
             diagnostics,
+            skipped,
         )
     else:  # EST_AUGMENTED_MEKF
         q_new, w_new, aug_new, p_new = _step_augmented(
@@ -1362,6 +1367,7 @@ def update_augmented_estimator(
             references,
             flags,
             diagnostics,
+            skipped,
         )
     aug_state[:] = aug_new
     _store_step_result(q, w, covariance, q_new, w_new, p_new)

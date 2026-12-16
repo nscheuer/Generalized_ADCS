@@ -45,7 +45,6 @@ from .hardware.ADCS_subsystem.estimator.runtime import (
     switch_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     expected_reading_width,
     prepare_sensor_errors,
     prepare_sensors,
@@ -391,7 +390,7 @@ def simulate_constellation(
         )
         cov_start, estimates = allocate_estimates(
             s_rows, est_table, s_cfg,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            estimator_flags, orbit_record_width(orbit_rt),
         )
         cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].
@@ -620,7 +619,10 @@ def simulate_constellation(
             cov_stop = cov_start + cov_width
             aug_meta_i = est_table_i.augmented_meta()
             est_all = estimates_all[i]
-            expected_stop = est_all.shape[1] - orbit_record_width(orbit_rts[i])
+            skipped_stop = est_all.shape[1] - orbit_record_width(orbit_rts[i])
+            expected_stop = skipped_stop - (
+                sensor_configs[i][0].size if resultsformat.skipped_measurements else 0
+            )
             slices_est = [
                 ("estimated_attitude", 0, 4),
                 ("estimated_rate", 4, 7),
@@ -633,13 +635,14 @@ def simulate_constellation(
                 ("normalized_estimation_error_squared", 56, 57),
                 ("measurement_residual", 57, 60),
                 ("kalman_gain", 60, 78),
-                # One column per fine Sun or Earth sensor, after everything
-                # else except the orbit estimate, which keeps the last columns.
+                # One column per fine Sun or Earth sensor, then one per sensor.
+                # The orbit estimate keeps the last columns.
                 (
                     "expected_reading_missing",
                     expected_stop - expected_reading_width(sensor_configs[i]),
                     expected_stop,
                 ),
+                ("skipped_measurements", expected_stop, skipped_stop),
             ]
             if aug_meta_i is not None:
                 n_bias = int(aug_meta_i[0])
@@ -698,6 +701,10 @@ def simulate_constellation(
                 if getattr(resultsformat, "expected_reading_missing", False):
                     sensor_rows["expected_reading_missing"] = np.full(
                         (len(times_out), expected_reading_width(sensor_configs[i])), np.nan
+                    )
+                if resultsformat.skipped_measurements:
+                    sensor_rows["skipped_measurements"] = np.full(
+                        (len(times_out), sensor_configs[i][0].size), np.nan
                     )
 
         if getattr(resultsformat, "obc_mode", False):

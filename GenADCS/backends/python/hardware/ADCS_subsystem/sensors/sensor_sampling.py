@@ -97,6 +97,8 @@ WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
 EXPECTED_READING_MARGIN_SIGMA = 3.0
 # Bit of the estimator flags that requests ``expected_reading_missing``.
 EXPECTED_READING_FLAG = 2048
+# Bit of the estimator flags that requests ``skipped_measurements``.
+SKIPPED_MEASUREMENTS_FLAG = 4096
 
 SensorConfig = tuple[
     np.ndarray,

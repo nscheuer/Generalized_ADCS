@@ -128,6 +128,7 @@ class ResultsFormat:
     environmental_torque: bool = False
     AOCS_force: bool = False
     AOCS_torque: bool = False
+    skipped_measurements: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:
