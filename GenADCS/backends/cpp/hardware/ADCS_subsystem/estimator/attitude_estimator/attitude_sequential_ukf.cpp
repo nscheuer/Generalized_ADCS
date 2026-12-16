@@ -114,7 +114,7 @@ inline double chart_limited_alpha(double alpha, double kappa,
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Vector6 d = Vector6::Zero();
   bool has_positive = false;
@@ -133,6 +133,8 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
       for (int j = i + 1; j < 6; ++j) {
         if (d[j] > 0.0) {
           const double val = p_sym(i, j) / (d[i] * d[j]);
+          if (!std::isfinite(val))
+            throw EstimatorFailure("UKF correlation must be finite");
           c_mat(i, j) = val;
           c_mat(j, i) = val;
         }
@@ -149,7 +151,7 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
     }
   }
   if (es.info() != Eigen::Success) {
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF covariance eigensolver failed before repair");
   }
   const Vector6 vals = es.eigenvalues().cwiseMax(0.0);
   const Matrix6 rec =
@@ -158,7 +160,7 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Matrix6> llt(rec_sym);
   if (llt.info() != Eigen::Success) {
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF Cholesky failed after covariance repair");
   }
   l_c = llt.matrixL();
   return d.asDiagonal() * l_c;
@@ -263,7 +265,7 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   if (dt == 0.0) {
     validate_ukf_params(alpha, beta, kappa);
     if (!p.allFinite()) {
-      throw std::invalid_argument("UKF covariance must be finite");
+      throw EstimatorFailure("UKF covariance must be finite");
     }
     q.normalize();
     return;
@@ -742,6 +744,8 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         process_direction_sensor<2>(q, w, p, sensor, observed, q_pts, dx_pts, w_m,
                                     w_c, fine_sensor_underweighting, output, row);
       }
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: sequential UKF measurement update skipped ("
                 << e.what() << ")\n";

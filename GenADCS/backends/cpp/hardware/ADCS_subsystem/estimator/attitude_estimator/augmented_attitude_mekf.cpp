@@ -70,7 +70,7 @@ Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
 Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   const double n = q.norm();
   if (n == 0.0 || !std::isfinite(n)) {
-    throw std::invalid_argument("quaternion must have nonzero finite norm");
+    throw EstimatorFailure("quaternion must have nonzero finite norm");
   }
   return q / n;
 }
@@ -710,6 +710,8 @@ AugmentedState step_impl(
     try {
       st = correct_sensor(st, residual, h, r_cov, log,
                           projection ? &*projection : nullptr);
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented MEKF measurement update skipped ("
                 << e.what() << ")\n";
@@ -773,6 +775,8 @@ AugmentedState step_impl(
           }
         }
       }
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented MEKF measurement update skipped ("
                 << e.what() << ")\n";

@@ -396,6 +396,34 @@ void test_wheel_saturation_below_and_above() {
   CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
 }
 
+void test_estimator_failure_uses_a_separate_latch_and_timer() {
+  auto sm = std::make_shared<StateMachine>(
+      "track", std::vector<Mode>{Mode("track"), Mode("safe")},
+      std::vector<Transition>{
+          Transition("track", "safe", std::make_shared<HoldFor>(
+              std::make_shared<EstimatorFailed>(), 2.0)),
+          Transition("safe", "track", std::make_shared<EstimatorFailed>(true))});
+  expect_throws([&]() { OBCSubsystem(sm, nullptr, 1, {}, "hold", 0); });
+  expect_throws([&]() { OBCSubsystem(sm, nullptr, 1, {}, "zero", 2); });
+  expect_throws([]() { OBCSubsystem(nullptr, nullptr, 1, {}, "zero"); });
+
+  OBCSubsystem obc(sm, nullptr, 1, {}, "hold", 2);
+  const auto rt = prepare_obc(&obc);
+  auto work = init_obc_work(rt);
+  const auto mode = [&](double t) {
+    const auto step = step_obc(make_state(), t, kEpochJd, 1.0, rt, work);
+    return rt.mode_names.at(static_cast<std::size_t>(std::get<0>(step)));
+  };
+  CHECK(mode(0) == "track");
+  work[ESTIMATOR_FAILED_SLOT] = 1.0;
+  CHECK(mode(1) == "track");
+  CHECK(mode(2) == "track");
+  CHECK(mode(3) == "safe");
+  CHECK(mode(4) == "safe");
+  work[ESTIMATOR_FAILED_SLOT] = 0.0;
+  CHECK(mode(5) == "track");
+}
+
 void test_rate_error_and_estimator_valid() {
   auto sm = std::make_shared<StateMachine>(
       "slew",
@@ -629,6 +657,7 @@ int main() {
   test_sun_angle_below_and_above();
   test_altitude_below_and_above();
   test_wheel_saturation_below_and_above();
+  test_estimator_failure_uses_a_separate_latch_and_timer();
   test_rate_error_and_estimator_valid();
   test_new_fdir_monitors();
   test_ace_monitor_debounce_and_scope();

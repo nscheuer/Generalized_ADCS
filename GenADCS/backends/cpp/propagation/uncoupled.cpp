@@ -594,6 +594,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
                    : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
         m.orbit_estimator, m.use_estimated_orbit,
         m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr);
+    samplers.back().set_satellite_index(s);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);

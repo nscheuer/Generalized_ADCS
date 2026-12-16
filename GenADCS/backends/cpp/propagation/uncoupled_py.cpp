@@ -886,6 +886,10 @@ omni::propagation::ControlLoopContext build_control_context(
           return std::make_shared<hardware::obc::EstimatorValid>(
               obj.attr("negate").cast<bool>());
         }
+        if (tname == "EstimatorFailed") {
+          return std::make_shared<hardware::obc::EstimatorFailed>(
+              obj.attr("negate").cast<bool>());
+        }
         throw py::type_error("unsupported Trigger: " + tname);
       };
       std::shared_ptr<hardware::obc::Trigger> trig = extract_trigger(trig_obj);
@@ -939,7 +943,11 @@ omni::propagation::ControlLoopContext build_control_context(
     auto native_obc = std::make_shared<hardware::obc::OBCSubsystem>(
         std::move(native_obc_sm), std::move(native_fdir),
         obc_obj.attr("N").cast<int>(),
-        extract_obc_timeline(obc_obj.attr("timeline")));
+        extract_obc_timeline(obc_obj.attr("timeline")),
+        py::getattr(obc_obj, "estimator_failure", py::str("raise")).cast<std::string>(),
+        py::getattr(obc_obj, "estimator_hold_ticks", py::int_(0)).cast<int>());
+    ctx.recover_estimator = native_obc->estimator_failure != "raise";
+    ctx.estimator_hold_ticks = native_obc->estimator_hold_ticks;
 
     std::map<std::string, int> adcs_mode_to_id;
     for (std::size_t i = 0; i < ctx.adcs_sm_rt.mode_names.size(); ++i) {

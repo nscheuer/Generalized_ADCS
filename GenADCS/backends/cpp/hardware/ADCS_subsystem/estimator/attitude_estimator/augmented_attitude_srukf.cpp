@@ -542,7 +542,9 @@ AugmentedState step_impl(
     try {
       correct_srukf_augmented(q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r,
                               residual, aug_meta, log ? &measurement : nullptr);
-    } catch (const std::exception &e) {
+    } catch (const EstimatorFailure &) {
+      throw;
+    } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented SRUKF measurement update skipped (" << e.what()
                 << ")\n";
       continue;

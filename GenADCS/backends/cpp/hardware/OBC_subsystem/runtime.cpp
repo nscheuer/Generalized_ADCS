@@ -685,11 +685,15 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.cond_op_kind.push_back(COND_RATE_ERR_ABOVE);
       rt.cond_op_param.push_back(rea->threshold());
       rt.cond_op_fov_idx.push_back(-1);
-    } else if (const auto *ev = dynamic_cast<const EstimatorValid *>(trig)) {
-      rt.cond_op_kind.push_back(COND_EST_VALID);
+    } else if (dynamic_cast<const EstimatorValid *>(trig) ||
+               dynamic_cast<const EstimatorFailed *>(trig)) {
+      const auto *valid = dynamic_cast<const EstimatorValid *>(trig);
+      const bool negate = valid ? valid->negate()
+                                : static_cast<const EstimatorFailed *>(trig)->negate();
+      rt.cond_op_kind.push_back(valid ? COND_EST_VALID : COND_EST_FAILED);
       rt.cond_op_param.push_back(0.0);
       rt.cond_op_fov_idx.push_back(-1);
-      if (ev->negate()) {
+      if (negate) {
         rt.cond_op_kind.push_back(COND_NOT);
         rt.cond_op_param.push_back(0.0);
         rt.cond_op_fov_idx.push_back(-1);
@@ -1006,6 +1010,7 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   work[3] = 0.0;
   work[4] = 0.0;
   work[5] = 0.0;
+  work[ESTIMATOR_FAILED_SLOT] = 0.0;
   const auto ns = static_cast<std::size_t>(runtime.n_states);
   const auto init = static_cast<std::size_t>(runtime.initial_state);
   for (std::size_t i = 0; i < n_after; ++i) {
@@ -1209,8 +1214,11 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_RATE_ERR_ABOVE:
       stack[sp++] = std::isfinite(rate_err) && (rate_err > param);
       break;
+    case COND_EST_FAILED:
+      stack[sp++] = work[ESTIMATOR_FAILED_SLOT] != 0.0;
+      break;
     case COND_EST_VALID:
-      stack[sp++] = est_valid;
+      stack[sp++] = est_valid && work[ESTIMATOR_FAILED_SLOT] == 0.0;
       break;
     default:
       break;

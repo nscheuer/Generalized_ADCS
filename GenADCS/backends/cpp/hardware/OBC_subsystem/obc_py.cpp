@@ -372,6 +372,12 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def("__invert__", &obc::EstimatorValid::inverted)
       .def_property_readonly("negate", &obc::EstimatorValid::negate);
 
+  py::class_<obc::EstimatorFailed, obc::Trigger,
+             std::shared_ptr<obc::EstimatorFailed>>(module, "EstimatorFailed")
+      .def(py::init<bool>(), py::arg("negate") = false)
+      .def("__invert__", &obc::EstimatorFailed::inverted)
+      .def_property_readonly("negate", &obc::EstimatorFailed::negate);
+
   py::class_<obc::Mode>(module, "Mode")
       .def(py::init([](std::string name, std::vector<obc::Mode> submodes,
                        std::optional<std::string> initial_submode,
@@ -446,13 +452,28 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       module, "OBCSubsystem")
       .def(py::init([](std::shared_ptr<obc::StateMachine> state_machine,
                        std::shared_ptr<obc::FDIR> fdir, int N,
-                       const py::object &timeline) {
+                       const py::object &timeline, std::string estimator_failure,
+                       const py::object &ticks) {
+             int hold_ticks;
+             try {
+               if (!py::isinstance<py::int_>(ticks) || py::isinstance<py::bool_>(ticks))
+                 throw py::value_error("estimator_hold_ticks must be an integer");
+               hold_ticks = ticks.cast<int>();
+             } catch (const py::cast_error &) {
+               throw py::value_error(
+                   "estimator_hold_ticks must be a nonnegative 32-bit integer");
+             }
              return std::make_shared<obc::OBCSubsystem>(
                  std::move(state_machine), std::move(fdir), N,
-                 parse_timeline(timeline));
+                 parse_timeline(timeline), std::move(estimator_failure),
+                 hold_ticks);
            }),
            py::arg("state_machine") = nullptr, py::arg("fdir") = nullptr,
-           py::arg("N") = 1, py::arg("timeline") = py::none())
+           py::arg("N") = 1, py::arg("timeline") = py::none(),
+           py::kw_only(), py::arg("estimator_failure") = "raise",
+           py::arg("estimator_hold_ticks") = 0)
+      .def_readonly("estimator_failure", &obc::OBCSubsystem::estimator_failure)
+      .def_readonly("estimator_hold_ticks", &obc::OBCSubsystem::estimator_hold_ticks)
       .def_readwrite("state_machine", &obc::OBCSubsystem::state_machine)
       .def_readwrite("fdir", &obc::OBCSubsystem::fdir)
       .def_readwrite("N", &obc::OBCSubsystem::N)
