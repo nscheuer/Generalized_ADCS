@@ -729,10 +729,8 @@ def attitude_references(pos, jd, p, config):
     """
     code = config[0]
     sun = np.zeros(3)
-    sun_dir = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
-    specific = np.zeros(3)
     if np.any((code == 2) | (code == 3) | (code == 4)) and p.ephemeris_segments.size:
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
@@ -742,9 +740,6 @@ def attitude_references(pos, jd, p, config):
             p.ephemeris_data,
         )
         sun = sun_position - pos
-        sun_norm = np.sqrt(np.dot(sun, sun))
-        if sun_norm > 0.0:
-            sun_dir = sun / sun_norm
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
     if np.any(code == 1):
         if p.magnetic_kind == 1:
