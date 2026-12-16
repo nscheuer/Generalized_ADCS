@@ -198,6 +198,38 @@ def test_error_transition_matches_central_differences_of_the_rk4_step():
     np.testing.assert_allclose(phi, expected, rtol=0, atol=1e-6)
 
 
+def test_gravity_gradient_requires_a_nonzero_sampled_position():
+    inertia = np.diag([1.0, 2.0, 3.0])
+    inputs = _inputs(np.zeros(3))
+    start, end = inputs[2:]
+
+    def predict(model, rate=0.0):
+        return attitude_mekf.predict_dynamics(
+            np.array([1.0, 0.0, 0.0, 0.0]),
+            np.array([rate, 0.0, 0.0]),
+            1e-3 * np.eye(6),
+            np.zeros((3, 3)),
+            1.0,
+            model,
+            inputs,
+        )
+
+    start[0] = end[0] = 0.0
+    # With no gravity-gradient term, the position slots are unused.
+    assert np.isfinite(predict(_model(inertia))[2]).all()
+    model = _model(inertia, GRAVITY_GRADIENT)
+    for x0, x1 in [(0.0, 0.0), (7e6, 0.0), (7e6, -7e6)]:
+        start[0], end[0] = x0, x1
+        with pytest.raises(ValueError, match="gravity gradient is undefined at the body's centre"):
+            predict(model)
+    # A single RK4 step samples 0, 1/2 and 1, never the crossing at 1/4.
+    end[0] = -21e6
+    assert np.isfinite(predict(model)[2]).all()
+    # At 0.15 rad/s the prediction uses two substeps and now samples 1/4.
+    with pytest.raises(ValueError, match="gravity gradient is undefined at the body's centre"):
+        predict(model, rate=0.15)
+
+
 def test_zero_rate_spherical_dynamics_matches_the_constant_rate_predict():
     # With w = 0 and no torque both models have F = [[0, -I], [0, 0]].
     model, inputs = _model(np.eye(3)), _inputs(np.zeros(3))

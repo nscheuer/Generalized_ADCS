@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 using namespace omni::hardware::estimator;
 using V3 = Eigen::Vector3d;
 using V4 = Eigen::Vector4d;
@@ -205,6 +206,41 @@ void zero_rate_matches_constant_rate() {
   CHECK((a.covariance - b.covariance).cwiseAbs().maxCoeff() < 1e-17);
 }
 
+void gravity_gradient_requires_a_nonzero_sampled_position() {
+  ProcessModel m = model(V3(1, 2, 3).asDiagonal());
+  ProcessInputs u = inputs(V3::Zero());
+  State state{V4(1, 0, 0, 0), V3::Zero(), 1e-3 * Matrix6::Identity()};
+  const auto predict = [&] {
+    return AttitudeMEKF::predict_dynamics(state, Eigen::Matrix3d::Zero(), 1.0,
+                                         m, u);
+  };
+  u.start[0] = u.end[0] = 0.0;
+  // With no gravity-gradient term, the position slots are unused.
+  CHECK(predict().covariance.allFinite());
+  m.flags = kGravityGradient;
+  const auto expect_centre_error = [&] {
+    try {
+      predict();
+    } catch (const std::invalid_argument &error) {
+      CHECK(std::string(error.what()) ==
+            "gravity gradient is undefined at the body's centre");
+      return;
+    }
+    throw std::runtime_error("gravity gradient accepted a zero radius");
+  };
+  expect_centre_error();
+  u.start[0] = 7e6;
+  expect_centre_error();
+  u.end[0] = -7e6;
+  expect_centre_error();
+  // A single RK4 step samples 0, 1/2 and 1, never the crossing at 1/4.
+  u.end[0] = -21e6;
+  CHECK(predict().covariance.allFinite());
+  // At 0.15 rad/s the prediction uses two substeps and now samples 1/4.
+  state.rate[0] = 0.15;
+  expect_centre_error();
+}
+
 void every_filter_follows_constant_torque() {
   const double inertia = 0.4, w0n = 0.01, taun = 2e-4, dt = 2.0;
   const V3 axis(0.0, 0.6, 0.8);
@@ -372,6 +408,7 @@ int main() {
   wheel_exchange_conserves_momentum();
   transition_matches_central_differences();
   zero_rate_matches_constant_rate();
+  gravity_gradient_requires_a_nonzero_sampled_position();
   every_filter_follows_constant_torque();
   options_validate();
   magnetic_and_gravity_torques_match_hand_computation();

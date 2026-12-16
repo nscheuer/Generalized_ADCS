@@ -23,6 +23,19 @@ For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **n
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
+With `"gravity_gradient"` enabled, each evaluated position must have a
+nonzero radius. The estimator linearly interpolates position between ticks,
+so an RK4 stage can sample the centre even when both endpoints are valid.
+This raises `ValueError` in Python. Omit the term from `disturbance_torques`
+when no position is available.
+
+**Migration for direct Rust callers.** In the attitude estimator's
+`process_model` module, `body_torque`, `rates`, `rk4_step`, `propagate`,
+`propagate_steps` and `error_jacobians` now return `Result<T, &'static str>`.
+Handle the error or propagate it before unpacking the original value,
+for example `let (q, w) = propagate(q, w, &model, &inputs, dt)?;`.
+The filters already return a `Result` and keep their signatures.
+
 The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
 
 For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$ relative to the body, the augmented filters use the full inertia with average reaction torque

@@ -206,6 +206,10 @@ V3 body_torque(const V4 &q, const ProcessModel &model,
   if (model.flags & kGravityGradient) {
     const V3 position = interpolate(inputs.start, inputs.end, 0, fraction);
     const double r = position.norm();
+    if (r == 0.0) {
+      throw std::invalid_argument(
+          "gravity gradient is undefined at the body's centre");
+    }
     if (r > 0.0) {
       const V3 radial = rot * (position / r);
       torque += (3.0 * model.mu / (r * r * r)) *
