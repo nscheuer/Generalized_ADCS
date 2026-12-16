@@ -1,0 +1,269 @@
+"""Estimator acquisition, loss, recovery and command handling on three clocks."""
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeSolver,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    KeplerianOrbitalPropagator,
+    OrbitalSolver,
+    OrbitalState,
+    RK4AttitudePropagator,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    WheelMomentumState,
+    simulate,
+)
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    QuaternionPD,
+    ReactionWheel,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem import (
+    AttitudeMEKF,
+    AttitudeQUEST,
+    AttitudeTRIAD,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    FineEarthSensor,
+    Gyroscope,
+    Magnetometer,
+)
+from GenADCS.backends.python.hardware.OBC_subsystem import (
+    After,
+    EstimatorFailed,
+    EstimatorValid,
+    HoldFor,
+    Mode,
+    OBCSubsystem,
+    StateMachine,
+    Transition,
+)
+
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+
+
+def _obc(policy, backup=None):
+    # The two-vector estimator needs both the Earth direction and the field.
+    off = {"sensors": {"Magnetometer": False}}
+    on = {"sensors": {"Magnetometer": True}}
+    recovery = {"adcs": backup, **off} if backup else on
+    valid = EstimatorValid() & ~EstimatorFailed()
+    acquiring = ~EstimatorValid() & ~EstimatorFailed()
+    failed = EstimatorFailed() & ~EstimatorValid()
+    machine = StateMachine(
+        initial="waiting",
+        modes=[
+            Mode("waiting", bindings=off),
+            Mode("acquire", bindings=on),
+            Mode("loss", bindings=off),
+            Mode("recover", bindings=recovery),
+            Mode("done", bindings=recovery),
+        ],
+        transitions=[
+            Transition("waiting", "acquire", After(2.0) & acquiring),
+            Transition("acquire", "loss", valid),
+            Transition("loss", "recover", HoldFor(failed, 2.0)),
+            Transition("recover", "done", failed if backup == "truth" else valid),
+        ],
+    )
+    if policy == "raise":
+        return OBCSubsystem(N=4, state_machine=machine)
+    return OBCSubsystem(
+        N=4,
+        state_machine=machine,
+        estimator_failure=policy,
+        estimator_hold_ticks=2 if policy == "hold" else 0,
+    )
+
+
+def _solver(path):
+    if path == "split":
+        return Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=0.5)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt=0.5)),
+            tf=11.0,
+            progress=False,
+        )
+    if path == "dop853":
+        propagator = CoupledDOP853Propagator(dt=0.5, rtol=1e-11, atol=1e-13)
+    else:
+        propagator = CoupledRK4Propagator(dt=0.5)
+    return CoupledSolver(propagator, tf=11.0, progress=False)
+
+
+def _run(backend, estimator, obc, path="rk4"):
+    q = IDENTITY
+    zero = np.zeros(3)
+    goal = AngularRateGoal([0.0, 0.0, 0.2])
+    controller = AttitudeController(feedback=QuaternionPD(kp=0.01, kd=0.01))
+    adcs = ADCSSubsystem(
+        N=2,
+        reaction_wheels=[ReactionWheel(tuple(zero), (0.0, 0.0, 1.0), 0.001, 0.01, 0.5)],
+        sensors=[
+            FineEarthSensor(zero, q, q, 1e-14 * np.eye(2), np.zeros(2), np.deg2rad([60.0, 60.0])),
+            Magnetometer(zero, q, q, 1.0, 1e-22 * np.eye(3), zero),
+            Gyroscope(zero, q, q, 1.0, 1e-24 * np.eye(3), zero),
+        ],
+        state_machine=ADCSStateMachine(
+            initial="spin",
+            modes=[
+                ADCSMode("spin", goal=goal, controller=controller, estimator=estimator),
+                ADCSMode(
+                    "mekf",
+                    goal=goal,
+                    controller=controller,
+                    estimator=AttitudeMEKF(q, zero, 1e-5 * np.eye(6), 1e-9),
+                    reset_estimator=True,
+                ),
+                ADCSMode("truth", goal=goal, controller=controller),
+            ],
+        ),
+    )
+    satellite = Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3), []), adcs=adcs, obc=obc)
+    state = State(
+        AttitudeState(q, zero),
+        OrbitalState.from_cartesian(
+            position=(0.0, 0.0, -7_000_000.0),
+            velocity=(7500.0, 0.0, 0.0),
+            julian_date=2_461_000.5,
+        ),
+        WheelMomentumState(wheel_momentum=[0.0]),
+    )
+    result = simulate(
+        satellite,
+        Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        _solver(path),
+        backend=backend,
+        seed=3,
+        resultsformat=ResultsFormat(
+            N=1,
+            obc_mode=True,
+            adcs_mode=True,
+            commanded_wheel_torque=True,
+            satellite_wheel_momenta=True,
+            magnetometer_reading=True,
+        ),
+    )
+    return result.satellites["sat_000"]
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("path", ["rk4", "dop853", "split"])
+@pytest.mark.parametrize(
+    ("estimator", "policy", "backup"),
+    [
+        (AttitudeQUEST, "raise", None),
+        (AttitudeTRIAD, "zero", None),
+        (AttitudeQUEST, "hold", None),
+        (AttitudeQUEST, "zero", "mekf"),
+    ],
+)
+def test_estimator_health_and_wheel_commands(backend, path, estimator, policy, backup):
+    sat = _run(backend, estimator(), _obc(policy, backup), path)
+    t = np.arange(0.0, 11.5, 0.5)
+    np.testing.assert_array_equal(sat.times_s, t)
+
+    # OBC runs before the ADCS. First fix at 2 s reaches it at 4 s, then
+    # the loss at 4 s reaches it at 6 s. HoldFor expires at 8 s. A fresh
+    # fix or the backup filter at 8 s is visible to the OBC at 10 s.
+    expected = np.searchsorted([2.0, 4.0, 8.0, 10.0], t, side="right")
+    np.testing.assert_array_equal(sat.obc_mode[:, 0], expected)
+    np.testing.assert_array_equal(sat.adcs_mode[:, 0], (backup is not None) & (t >= 8.0))
+    enabled = ((t >= 2.0) & (t < 4.0)) | ((backup is None) & (t >= 8.0))
+    field = sat.magnetometer_reading.reshape(len(t), -1)
+    np.testing.assert_array_equal(np.isfinite(field[::2]).all(axis=1), enabled[::2])
+
+    # One second of wheel torque at t=2 changes the rate about the
+    # common principal axis by torque / (total inertia - wheel inertia).
+    torque = sat.commanded_wheel_torque[:, 0]
+    first = 0.01 * 0.2
+    second = 0.01 * (0.2 - first / (0.1 - 0.001))
+    cutoff = 6.0 if policy == "hold" else 4.0
+    np.testing.assert_array_equal(torque[t < 2.0], 0.0)
+    np.testing.assert_allclose(torque[(t >= 2.0) & (t < 3.0)], first, atol=1e-11, rtol=0)
+    np.testing.assert_allclose(torque[(t >= 3.0) & (t < cutoff)], second, atol=1e-11, rtol=0)
+    np.testing.assert_array_equal(torque[(t >= cutoff) & (t < 8.0)], 0.0)
+    assert torque[t == 8.0].item() > 1e-4
+    # The wheel records relative momentum. With no external torque, the
+    # total angular momentum J*rate + h stays zero through the coast.
+    rate = (first + (cutoff - 3.0) * second) / (0.1 - 0.001)
+    expected_h = -0.1 * rate
+    coast = (t >= cutoff) & (t <= 8.0)
+    np.testing.assert_allclose(sat.satellite_wheel_momenta[coast, 0], expected_h, atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_no_estimator_is_valid_for_truth_feedback(backend):
+    machine = StateMachine(
+        initial="start",
+        modes=[Mode("start"), Mode("run")],
+        transitions=[Transition("start", "run", EstimatorValid() & ~EstimatorFailed())],
+    )
+    sat = _run(backend, None, OBCSubsystem(N=4, state_machine=machine))
+    np.testing.assert_array_equal(sat.obc_mode[:, 0], 1)
+    np.testing.assert_allclose(sat.commanded_wheel_torque[0, 0], 0.002, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_switching_estimator_off_does_not_clear_a_fault(backend):
+    sat = _run(backend, AttitudeQUEST(), _obc("zero", "truth"))
+    t = sat.times_s
+    # Enter estimator-free mode at 8 s. The OBC must still see a fault
+    # at 10 s, and the controller must never fall back to truth.
+    np.testing.assert_array_equal(sat.adcs_mode[t >= 8.0, 0], 2)
+    np.testing.assert_array_equal(sat.obc_mode[t >= 10.0, 0], 4)
+    np.testing.assert_array_equal(sat.commanded_wheel_torque[t >= 4.0, 0], 0.0)
+
+
+@pytest.mark.parametrize(
+    ("policy", "ticks", "message"),
+    [
+        ("ignore", 0, "estimator_failure"),
+        ("raise", 1, "estimator_hold_ticks"),
+        ("zero", 1, "estimator_hold_ticks"),
+        ("hold", 0, "estimator_hold_ticks"),
+        ("hold", -1, "estimator_hold_ticks"),
+        ("hold", True, "estimator_hold_ticks"),
+        ("hold", 1.5, "estimator_hold_ticks"),
+        ("hold", 2**31, "estimator_hold_ticks"),
+    ],
+)
+def test_invalid_recovery_settings(policy, ticks, message):
+    machine = StateMachine(initial="run", modes=[Mode("run")], transitions=[])
+    with pytest.raises(ValueError, match=message):
+        OBCSubsystem(state_machine=machine, estimator_failure=policy, estimator_hold_ticks=ticks)
+
+
+@pytest.mark.parametrize(("policy", "ticks"), [("zero", 0), ("hold", 2)])
+def test_recovery_requires_state_machine(policy, ticks):
+    with pytest.raises(ValueError, match="state machine"):
+        OBCSubsystem(estimator_failure=policy, estimator_hold_ticks=ticks)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.filterwarnings(
+    "ignore:simulate.*did not record its satellite configuration.*estimator_hold_ticks"
+)
+def test_revalidate_mutated_policy_at_setup(backend):
+    obc = _obc("hold")
+    obc.estimator_hold_ticks = 0
+    with pytest.raises(ValueError, match="estimator_hold_ticks"):
+        _run(backend, AttitudeQUEST(), obc)
