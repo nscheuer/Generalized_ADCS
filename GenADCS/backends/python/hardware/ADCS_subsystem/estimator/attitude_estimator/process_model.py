@@ -1,14 +1,13 @@
 """Estimator-side rigid-body process model for the plain attitude filters.
 
 The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate their
-mean with this model by default, as v0.2.2 did through
-``EstimatedSatellite.noiseless_rk4``: the nominal inertia, the commanded
+mean by default using nominal inertia, the commanded
 wheel torques and magnetorquer dipoles held over the step, the simulated
 (true) wheel momentum as the augmented filters use (there is no wheel-speed
 sensor model yet), and the disturbance torques the estimator is configured with.
 Covariance uses the continuous error-state Jacobian, Van Loan discretization
 of the angular-acceleration PSD, and the zero-order-hold actuator-noise term
-(v0.2.2 ``process_noise.py``; Markley and Crassidis 2014,
+(Markley and Crassidis 2014,
 doi:10.1007/978-1-4939-0802-8; Van Loan 1978, doi:10.1109/TAC.1978.1101743).
 
 Everything here is a Numba kernel on plain arrays. ``model`` is the tuple
@@ -134,7 +133,7 @@ def process_model(
 
     ``mode`` is 1 for dynamics propagation and 0 for constant rate. The
     angular-acceleration solve uses the inertia without the wheel rotors'
-    spin-axis terms, as the truth dynamics and v0.2.2 do.
+    spin-axis terms, matching the truth dynamics.
     """
     inertia = _validated_inertia(inertia)
     wheel_axes = _owned(wheel_axes, dtype=np.float64).reshape((-1, 3))
@@ -309,7 +308,7 @@ def _rk4_span(q, w, h, model, inputs, dt: float, f0: float, f1: float):
 
 @njit(cache=True, nogil=True)
 def rk4_step(q: np.ndarray, w: np.ndarray, h: np.ndarray, model, inputs, dt: float):
-    """Normalized component RK4 of ``(q, w, h)`` over ``dt`` (v0.2.2 ``"rk4"``)."""
+    """Normalized component RK4 of ``(q, w, h)`` over ``dt``."""
     return _rk4_span(q, w, h, model, inputs, dt, 0.0, 1.0)
 
 
@@ -391,8 +390,8 @@ def discrete_noise(q: np.ndarray, w: np.ndarray, acceleration_psd: np.ndarray, m
     """Return ``(Phi, Qd)`` for the 6-state left error over ``dt``.
 
     ``Qc = blkdiag(0, acceleration_psd)`` is discretized with Van Loan, then the
-    held actuator-noise term ``Gamma Q_u Gamma^T`` is added (v0.2.2
-    ``discretize_process_noise`` with ``include_control_noise=True``).
+    held actuator-noise term ``Gamma Q_u Gamma^T`` is added when actuator
+    variances are supplied.
     """
     f, b = error_jacobians(q, w, model, inputs)
     qc = np.zeros((6, 6))

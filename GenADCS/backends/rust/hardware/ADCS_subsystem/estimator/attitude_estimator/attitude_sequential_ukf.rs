@@ -181,9 +181,8 @@ fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_CO
 
 /// Returns the alpha that keeps every sigma point below the chart limit.
 ///
-/// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
-/// `UKF._weights` did), so the weights for the returned alpha still reproduce
-/// `factor * factor^T` exactly.
+/// Shrinks the whole sigma set instead of clipping single points so the weights
+/// for the returned alpha reproduce `factor * factor^T` exactly.
 pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 {
     let largest = (0..COVARIANCE_SIZE)
         .map(|i| {
