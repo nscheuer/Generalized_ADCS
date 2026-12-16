@@ -1378,15 +1378,11 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
-        // Advance the clock in disabled modes and during recovery too,
-        // so the next estimate predicts over just one sensor interval.
-        let previous_time = self.previous_time;
-        self.previous_time = time;
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
         if self.health != Health::Blocked {
             let update = self.update_attitude(
-                y, time, r, requests, previous_time, jd, field, sun, earth, visible,
+                y, time, r, requests, jd, field, sun, earth, visible,
             );
             if let Some(est) = self.estimate.as_ref() {
                 self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
@@ -1396,6 +1392,7 @@ impl SimulationSampler {
         }
         self.thruster_intervals.clear();
         if self.health == Health::Blocked {
+            self.previous_time = time;
             self.scratch_estimate.fill(f64::NAN);
             // A restarted filter must see just the next wheel impulse,
             // including when the failed update stopped between samples.
@@ -1421,7 +1418,6 @@ impl SimulationSampler {
         time: f64,
         r: &Runtime,
         requests: (&[f64], &[f64]),
-        previous_time: f64,
         jd: f64,
         field: [f64; 3],
         sun: [f64; 3],
@@ -1430,7 +1426,10 @@ impl SimulationSampler {
     ) -> Result<(), String> {
         let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta()).copied();
         debug_assert!(augmented.is_none() || self.layout.aug_meta.is_some());
-        let mut start = previous_time;
+        // A mode without an estimator still advances the clock, so the next
+        // estimator predicts over one sensor interval, as in Python.
+        let mut start = self.previous_time;
+        self.previous_time = time;
         // Sample even in other modes so a switch uses just the last interval.
         let (mut applied_torque, wheel_momentum) =
             if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
