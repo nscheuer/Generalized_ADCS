@@ -14,6 +14,7 @@ from GenADCS.backends.python.environment.ephemeris import (
     eclipse_state,
     ephemeris_position,
 )
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
@@ -104,12 +105,9 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
 
 def model_bus_inertia(model_runtime) -> np.ndarray:
     """Inertia without the wheel rotors' spin-axis inertia."""
-    bus_inertia = model_runtime.inertia.copy()
-    for w_i in range(model_runtime.wheel_axes.shape[0]):
-        bus_inertia -= model_runtime.wheel_inertias[w_i] * np.outer(
-            model_runtime.wheel_axes[w_i], model_runtime.wheel_axes[w_i]
-        )
-    return bus_inertia
+    return bus_inertia_excluding_rotors(
+        model_runtime.inertia, model_runtime.wheel_axes, model_runtime.wheel_inertias
+    )
 
 
 def prepare_control_loop(
