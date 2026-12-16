@@ -4,6 +4,7 @@ import gc
 import weakref
 from typing import Any
 
+import numpy as np
 import pytest
 
 
@@ -45,10 +46,11 @@ def test_subsystem_defaults_and_list_ownership_quirks(
 def test_device_and_subsystem_keep_references_and_release_on_replacement(
     subsystem_backend: Any,
 ) -> None:
-    class Retained:
+    # Keep a weak reference while supplying a valid vector to each binding.
+    class Retained(list[int]):
         pass
 
-    position = Retained()
+    position = Retained([0, 0, 1])
     position_ref = weakref.ref(position)
     wheel = subsystem_backend.ReactionWheel(position, position, 0.1, 0.2, 1.0)
     del position
@@ -117,3 +119,64 @@ def test_wheel_limit_setters_reject_what_the_constructor_rejects(
         assert getattr(wheel, field) == value
         setattr(wheel, field, 2.0 * value)
         assert getattr(wheel, field) == 2.0 * value
+
+
+@pytest.mark.parametrize("subsystem_backend_name", ("rust",), indirect=True)
+@pytest.mark.parametrize("field", ("position", "orientation", "misalignment"))
+def test_rust_wheel_vector_validation_is_atomic(subsystem_backend: Any, field: str) -> None:
+    values = {
+        "position": (1, 0, 0),
+        "orientation": (0, 0, 2),
+        "misalignment": (0, 0, 0),
+        "rotational_inertia": 0.02,
+        "max_torque": 0.1,
+        "max_momentum": 2.0,
+    }
+    wheel = subsystem_backend.ReactionWheel(**values)
+    valid = np.array([0.25, -0.75, 2.0])
+    setattr(wheel, field, valid)
+    assert getattr(wheel, field) is valid
+    invalid: list[Any] = [
+        object(), ["bad", 0, 1], [], [1, 2], [1, 2, 3, 4], [[1, 2, 3]], np.ones((3, 1)),
+        [1j, 0, 0], np.array([np.complex128(1j), 1, 2], dtype=object),
+        np.array([1, 2, 3], dtype="datetime64[D]"),
+        [10**400, 1, 2], [1, 2, np.nan], [np.inf, 1, 2], [1, -np.inf, 2],
+    ]
+    if field == "orientation":
+        invalid.append([0, 0, 0])
+    if field != "misalignment":
+        invalid.append(None)
+    for bad in invalid:
+        with pytest.raises(ValueError, match=field):
+            subsystem_backend.ReactionWheel(**{**values, field: bad})
+        with pytest.raises(ValueError, match=field):
+            setattr(wheel, field, bad)
+        assert getattr(wheel, field) is valid
+    np.testing.assert_array_equal(valid, [0.25, -0.75, 2.0])
+
+
+@pytest.mark.parametrize("subsystem_backend_name", ("rust",), indirect=True)
+def test_rust_wheel_default_misalignment_is_constructor_only(subsystem_backend: Any) -> None:
+    wheel = subsystem_backend.ReactionWheel(
+        (0, 0, 0), (0, 1, 0), 0.02, 0.1, 2.0, misalignment=None
+    )
+    assert wheel.misalignment == (0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="misalignment"):
+        wheel.misalignment = None
+    assert wheel.misalignment == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("subsystem_backend_name", ("rust",), indirect=True)
+def test_rust_wheel_propagates_conversion_errors(subsystem_backend: Any) -> None:
+    class BrokenVector:
+        def __array__(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("failed to load wheel position")
+
+    wheel = make_wheel(subsystem_backend)
+    before = wheel.position
+    with pytest.raises(ValueError, match="position") as error:
+        wheel.position = [0, "invalid", 0]
+    assert isinstance(error.value.__cause__, ValueError)
+    with pytest.raises(RuntimeError, match="failed to load wheel position"):
+        wheel.position = BrokenVector()
+    assert wheel.position is before
