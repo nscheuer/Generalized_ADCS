@@ -16,6 +16,7 @@ from GenADCS.backends.python.hardware import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.state import WheelMomentumState
 
 Q = np.array([1.0, 0.0, 0.0, 0.0])
 RATE = np.array([0.01, 0.02, 0.03])
@@ -32,7 +33,7 @@ def _controlled() -> g.ADCSSubsystem:
         sensors=[Gyroscope(np.zeros(3), Q, Q, 10.0, 1e-8 * np.eye(3), np.zeros(3))],
         estimator=AttitudeMEKF(Q, RATE, np.eye(6) * 1e-4, 1e-9),
         state_machine=ADCSStateMachine(
-            [ADCSMode("stop", goal=AngularRateGoal(np.zeros(3)), controller=controller)]
+            "stop", [ADCSMode("stop", goal=AngularRateGoal(np.zeros(3)), controller=controller)]
         ),
     )
 
@@ -44,6 +45,7 @@ def test_controllers_and_modes_do_not_run(
     state = g.State(
         g.AttitudeState(Q, RATE),
         g.OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7546.0, 0.0], 2_461_000.5),
+        WheelMomentumState(wheel_momentum=np.zeros(3)),
     )
     runs = []
     for adcs in (_controlled(), g.ADCSSubsystem(reaction_wheels=_wheels())):
