@@ -3,6 +3,7 @@
 use super::bias_model;
 use super::kernels::{self, Mat2, Mat3, Vec2, Vec3};
 use bias_native::bias::Bias;
+use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FineEarthSensor {
@@ -217,10 +218,6 @@ fn next_noise() -> Vec2 {
     let z = philox_native::philox::standard_normals(0, tick, 0, 2);
     [z[0], z[1]]
 }
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
 fn fine_attitude_jacobian(
     earth: Vec3,
     attitude: [f64; 4],
@@ -316,9 +313,6 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 fn transpose(a: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn mul3v(a: Mat3, v: Vec3) -> Vec3 {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 fn matmul(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))

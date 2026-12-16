@@ -30,7 +30,6 @@ from .attitude_sequential_ukf import (
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
-    _direction_measurement,
 )
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
