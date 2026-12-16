@@ -339,6 +339,28 @@ def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
     )
 
 
+def _validate_initial_estimates(adcs: Any) -> None:
+    """Recheck mutable filter inputs at the public simulation boundary."""
+    for estimator in run_estimators(adcs):
+        quaternion = getattr(estimator, "quaternion", None)
+        if quaternion is None:
+            continue
+        q = np.asarray(quaternion, dtype=np.float64)
+        norm = np.linalg.norm(q)
+        if q.shape != (4,) or not np.isfinite(norm) or norm == 0.0:
+            raise ValueError(
+                f"{type(estimator).__name__} initial quaternion must be a finite nonzero Hamilton 4-vector"
+            )
+
+
+def _validate_thrusters(adcs: Any) -> None:
+    for index, thruster in enumerate(getattr(adcs, "thrusters", ()) or ()):
+        if getattr(thruster, "noise", 0.0) != 0.0:
+            raise NotImplementedError(
+                f"Thruster[{index}] has nonzero noise, which is not supported. Set noise=0.0."
+            )
+
+
 def validate_simulation_config(
     satellite: Any,
     backend: str,
@@ -361,6 +383,8 @@ def validate_simulation_config(
         return
 
     _validate_magnetorquers(adcs, backend)
+    _validate_initial_estimates(adcs)
+    _validate_thrusters(adcs)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
 
     if backend == "Python":
@@ -485,6 +509,7 @@ def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python"
                     f"the satellite's is named {name!r}"
                 )
     _validate_magnetorquers(model_adcs, backend)
+    _validate_thrusters(model_adcs)
 
 
 def normalize_model_satellites(model_satellites: Any, satellites: list[Any]) -> list[Any]:
