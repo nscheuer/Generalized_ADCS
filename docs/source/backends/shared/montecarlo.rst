@@ -11,6 +11,12 @@ any failures.
 Overview
 --------
 
+The import determines the default backend. Importing ``simulate_mc`` from
+``GenADCS``, ``GenADCS.backends.python`` or ``GenADCS.backends.shared.montecarlo``
+selects ``"Python"``. Importing it from ``GenADCS.backends.cpp`` selects ``"C"``
+and from ``GenADCS.backends.rust`` selects ``"Rust"``. Pass ``backend=`` to
+override any of these defaults for a single call.
+
 Each Monte Carlo run materializes its own ``(satellite, dynamics, state,
 solver)`` tuple from the configuration before the native integrator is invoked,
 so every backend sees identical inputs and the ensemble stays reproducible for
@@ -49,6 +55,13 @@ have one entry per state. The entire run shares one time grid. For each of
 all satellites. For example, ``[MCConfig(dt=0.25), MCConfig(tf=1.0)]``
 runs both satellites for one second at quarter-second intervals.
 
+For ``S`` satellites, run ``r`` now reserves ``S`` noise seeds starting at slot
+``r * S`` (counting from zero). This prevents reuse of sensor noise across
+runs and changes the noise after the first run for multi-satellite ensembles.
+Parameter draws, single-satellite runs and standalone constellations are
+unchanged. To replay a constellation run, pass ``result.seeds[run_key]`` as
+the ``seed`` to ``simulate_constellation`` with that run's sampled inputs.
+
 A complete ``orbit`` supplies its own epoch. To draw ``julian_date`` separately,
 use Cartesian or Keplerian inputs or retain the initial orbit's coordinates.
 
@@ -80,6 +93,35 @@ Example
     for run_key, run in result.runs.items():
         attitude = run.satellites["sat_000"].satellite_attitude
     print(result.failures)  # None when every run succeeded
+
+Replay saved trials
+-------------------
+
+Saving an ensemble records the inputs that each successful trial actually
+used. Replay uses those inputs and seeds directly. It never executes the
+original sampling functions. For bitwise comparison, use the same backend,
+GenADCS version and machine.
+
+.. code-block:: python
+
+    result.save("trials.h5")
+    saved = g.MonteCarloResult.load("trials.h5")
+    trial = saved.runs["run_000"]
+    if trial.rerunnable:
+        repeated_trial = trial.rerun()
+    if saved.rerunnable:
+        repeated_ensemble = saved.rerun()
+
+A complete replay runs members in order. If any trial failed or lacks its
+inputs, replay the available members individually. Older ensemble files
+without inputs still load for analysis.
+
+The two file layouts have independent versions. Single runs use schema 5
+with satellites at the root. Ensembles use schema 6 with
+``kind="monte_carlo"`` and one group per trial. Within a trial, the optional
+``configuration`` group sits alongside the satellites. Identical input
+blocks can share storage through HDF5 hard links. Editing a linked block
+in place changes every link to it.
 
 API
 ---

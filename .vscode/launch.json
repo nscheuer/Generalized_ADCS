@@ -7,8 +7,7 @@
             "request": "launch",
             // IMPORTANT: Point to the Python interpreter in your venv
             "program": "${workspaceFolder}/venv/bin/python", 
-            // IMPORTANT: Point to the Python script running your test
-            "args": ["${workspaceFolder}/papers/3MTQ+1RW/debug_altro_bc2_3+1.py"], 
+            "args": ["-m", "GenADCS.examples.benchmarks.compare_native_backends", "--backends", "cpp", "--steps", "32"],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}",
             "environment": [],

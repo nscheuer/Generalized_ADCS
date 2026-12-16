@@ -12,6 +12,7 @@ RK4's own truncation error.
 
 import numpy as np
 import pytest
+from scipy.integrate import solve_ivp
 
 from GenADCS import (
     AttitudeSolver,
@@ -30,12 +31,12 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.dynamics import StaticGravityGradientModel
+from GenADCS.tests.conformance._oracles import import_oracle
 from GenADCS.tests.conformance.propagation.sgp4_reference import GCRF_CASES
 
-sgp4_api = pytest.importorskip("sgp4.api")
-skyfield_api = pytest.importorskip("skyfield.api")
-skyfield_sgp4lib = pytest.importorskip("skyfield.sgp4lib")
-solve_ivp = pytest.importorskip("scipy.integrate").solve_ivp
+sgp4_api = import_oracle("sgp4.api")
+skyfield_api = import_oracle("skyfield.api")
+skyfield_sgp4lib = import_oracle("skyfield.sgp4lib")
 
 LINE1, LINE2, EPOCH, _, _ = GCRF_CASES[4]  # 28057, near-circular LEO
 DT, TF = 60.0, 3000.0

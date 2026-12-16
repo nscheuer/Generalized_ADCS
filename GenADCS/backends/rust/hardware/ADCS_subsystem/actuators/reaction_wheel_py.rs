@@ -1,3 +1,11 @@
+/// A reaction wheel with flat, three-component position, orientation and
+/// misalignment vectors. Components must be finite, and the orientation
+/// must have a nonzero finite norm. The constructor defaults misalignment
+/// to zero when omitted or set to None.
+///
+/// Assign a new vector to update both the Python reference and the native
+/// values. An invalid assignment leaves both unchanged. Editing a retained
+/// list or array in place bypasses the setter.
 #[pyclass(name = "ReactionWheel")]
 pub struct ReactionWheel {
     position: PyObject,
@@ -34,12 +42,12 @@ impl ReactionWheel {
     ) -> PyResult<Self> {
         let misalignment = misalignment.unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py));
         let native = ReactionWheelData::new(
-            python_vector(py, &position).unwrap_or_else(|_| vec![0.0; 3]),
-            python_vector(py, &orientation).unwrap_or_else(|_| vec![0.0; 3]),
+            wheel_vector(py, &position, WheelVector::Position)?,
+            wheel_vector(py, &orientation, WheelVector::Orientation)?,
             rotational_inertia,
             max_torque,
             max_momentum,
-            python_vector(py, &misalignment).unwrap_or_else(|_| vec![0.0; 3]),
+            wheel_vector(py, &misalignment, WheelVector::Misalignment)?,
             noise,
             bias,
             enabled,
@@ -67,7 +75,9 @@ impl ReactionWheel {
 
     #[setter]
     fn set_position(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        if let Ok(v) = python_vector(py, &value) { self.native.position = v; }
+        let vector = wheel_vector(py, &value, WheelVector::Position)?;
+        WheelVector::Position.validate(&vector).map_err(PyValueError::new_err)?;
+        self.native.position = vector;
         self.position = value;
         Ok(())
     }
@@ -79,7 +89,9 @@ impl ReactionWheel {
 
     #[setter]
     fn set_orientation(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        if let Ok(v) = python_vector(py, &value) { self.native.orientation = v; }
+        let vector = wheel_vector(py, &value, WheelVector::Orientation)?;
+        WheelVector::Orientation.validate(&vector).map_err(PyValueError::new_err)?;
+        self.native.orientation = vector;
         self.orientation = value;
         Ok(())
     }
@@ -133,7 +145,9 @@ impl ReactionWheel {
 
     #[setter]
     fn set_misalignment(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        if let Ok(v) = python_vector(py, &value) { self.native.misalignment = v; }
+        let vector = wheel_vector(py, &value, WheelVector::Misalignment)?;
+        WheelVector::Misalignment.validate(&vector).map_err(PyValueError::new_err)?;
+        self.native.misalignment = vector;
         self.misalignment = value;
         Ok(())
     }
@@ -186,6 +200,46 @@ fn validate_wheel_scalar(value: f64) -> PyResult<()> {
             "reaction wheel values must be finite",
         ))
     }
+}
+
+/// Convert a flat, real wheel vector without flattening matrices or dropping
+/// imaginary components. Keep conversion failures as the cause of a field error.
+fn wheel_vector(py: Python<'_>, value: &PyObject, field: WheelVector) -> PyResult<Vec<f64>> {
+    use pyo3::exceptions::{PyOverflowError, PyTypeError};
+
+    let numpy = py.import("numpy")?;
+    let conversion_error = |cause: PyErr| {
+        if cause.is_instance_of::<PyValueError>(py)
+            || cause.is_instance_of::<PyTypeError>(py)
+            || cause.is_instance_of::<PyOverflowError>(py)
+        {
+            let error = PyValueError::new_err(field.error());
+            error.set_cause(py, Some(cause));
+            error
+        } else {
+            cause
+        }
+    };
+    let array = numpy.call_method1("asarray", (value,)).map_err(conversion_error)?;
+    let kind = array.getattr("dtype")?.getattr("kind")?.extract::<char>()?;
+    if array.getattr("shape")?.extract::<Vec<usize>>()? != [3]
+        || matches!(kind, 'c' | 'M' | 'm' | 'V')
+    {
+        return Err(PyValueError::new_err(field.error()));
+    }
+    // Object arrays can hide complex scalars from NumPy's dtype check.
+    if kind == 'O' {
+        for item in array.iter()? {
+            if numpy.call_method1("iscomplexobj", (item?,))?.is_true()? {
+                return Err(PyValueError::new_err(field.error()));
+            }
+        }
+    }
+    array
+        .call_method1("astype", ("float64",))
+        .map_err(conversion_error)?
+        .call_method0("tolist")?
+        .extract()
 }
 
 fn python_vector(py: Python<'_>, value: &PyObject) -> PyResult<Vec<f64>> {

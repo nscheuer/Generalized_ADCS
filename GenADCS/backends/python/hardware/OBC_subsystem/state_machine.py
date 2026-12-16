@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
+from GenADCS.backends.shared.mission import Command, command_timeline, freeze_mapping, freeze_mask
 from GenADCS.backends.shared.obc_puml import export_state_machine_puml, state_machine_to_puml
 
 
@@ -57,6 +59,7 @@ class And(Trigger):
     triggers: tuple[Trigger, ...]
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "triggers", tuple(self.triggers))
         if len(self.triggers) < 2:
             raise ValueError("And requires at least 2 triggers")
         for tr in self.triggers:
@@ -70,6 +73,7 @@ class Or(Trigger):
     triggers: tuple[Trigger, ...]
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "triggers", tuple(self.triggers))
         if len(self.triggers) < 2:
             raise ValueError("Or requires at least 2 triggers")
         for tr in self.triggers:
@@ -101,11 +105,16 @@ class Telecommand(Trigger):
     def __post_init__(self) -> None:
         if not self.command:
             raise ValueError("telecommand name must be nonempty")
+        object.__setattr__(self, "sensors", freeze_mask(self.sensors))
+        object.__setattr__(self, "actuators", freeze_mask(self.actuators))
 
 
 @dataclass(frozen=True, slots=True)
 class InFOV(Trigger):
-    """Transition when a geodetic coordinate enters (or leaves) the orbital/nadir swath cone."""
+    """Test a ground point against the off-nadir cone.
+
+    Latitude and longitude are in degrees. ``alt`` is height above the WGS84 ellipsoid in km.
+    """
 
     lat: float
     lon: float
@@ -294,7 +303,10 @@ class MissionTimeAfter(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class GroundStationElevationAbove(Trigger):
-    """Transition when spacecraft elevation from a ground station >= ``min_el_deg``."""
+    """Test whether spacecraft elevation reaches min_el_deg.
+
+    Latitude and longitude are in degrees. ``alt`` is height above the WGS84 ellipsoid in km.
+    """
 
     lat: float
     lon: float
@@ -343,6 +355,7 @@ class SunAngleBelow(Trigger):
     max_deg: float
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "boresight", tuple(self.boresight))
         _validate_unit_boresight(self.boresight, "SunAngleBelow")
         _validate_angle_deg(self.max_deg, "SunAngleBelow")
 
@@ -355,6 +368,7 @@ class SunAngleAbove(Trigger):
     min_deg: float
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "boresight", tuple(self.boresight))
         _validate_unit_boresight(self.boresight, "SunAngleAbove")
         _validate_angle_deg(self.min_deg, "SunAngleAbove")
 
@@ -429,7 +443,7 @@ class EstimatorValid(Trigger):
         return EstimatorValid(negate=not self.negate)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Mode:
     """Operating mode (optionally containing nested submodes).
 
@@ -439,13 +453,15 @@ class Mode:
     """
 
     name: str
-    submodes: list[Mode] = field(default_factory=lambda: cast(list[Mode], []))
+    submodes: Sequence[Mode] = ()
     initial_submode: str | None = None
     duration: float | None = None
     auto_target: str | None = None
-    bindings: dict[str, object] = field(default_factory=dict)
+    bindings: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "submodes", tuple(self.submodes))
+        object.__setattr__(self, "bindings", freeze_mapping(self.bindings))
         if not self.name or "." in self.name or "*" in self.name:
             raise ValueError(f"invalid mode name: {self.name!r}")
         if self.duration is not None and (
@@ -457,7 +473,7 @@ class Mode:
             if len(set(names)) != len(names):
                 raise ValueError(f"duplicate submode names in {self.name!r}")
             if self.initial_submode is None:
-                self.initial_submode = self.submodes[0].name
+                object.__setattr__(self, "initial_submode", self.submodes[0].name)
             elif self.initial_submode not in names:
                 raise ValueError(
                     f"initial_submode {self.initial_submode!r} not in {self.name!r}"
@@ -482,20 +498,18 @@ class Transition:
             raise TypeError(f"invalid trigger: {type(self.trigger).__name__}")
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class StateMachine:
-    """Mission-level OBC state machine with modes, submodes, and transitions."""
+    """Fixed OBC rules with a telecommand timeline editable before each run."""
 
     initial: str
-    modes: list[Mode]
-    transitions: list[Transition] = field(
-        default_factory=lambda: cast(list[Transition], [])
-    )
-    timeline: list[tuple[float, str] | tuple[float, str, Any]] = field(
-        default_factory=lambda: cast(list[tuple[float, str] | tuple[float, str, Any]], [])
-    )
+    modes: Sequence[Mode]
+    transitions: Sequence[Transition] = ()
+    timeline: list[Command] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "modes", tuple(self.modes))
+        object.__setattr__(self, "transitions", tuple(self.transitions))
         if not self.modes:
             raise ValueError("StateMachine requires at least one Mode")
         names = [mode.name for mode in self.modes]
@@ -503,14 +517,7 @@ class StateMachine:
             raise ValueError("duplicate top-level mode names")
         if not self.initial:
             raise ValueError("initial mode must be nonempty")
-        for entry in self.timeline:
-            if len(entry) not in (2, 3):
-                raise ValueError("timeline entries must be (time, command) or (time, command, goal)")
-            t, cmd = entry[0], entry[1]
-            if not math.isfinite(t) or t < 0.0:
-                raise ValueError("timeline times must be finite and nonnegative")
-            if not cmd:
-                raise ValueError("timeline telecommand names must be nonempty")
+        object.__setattr__(self, "timeline", command_timeline(self.timeline))
 
     def to_puml(self, title: str | None = None) -> str:
         """Render this state machine as a PlantUML (.puml) state diagram."""
