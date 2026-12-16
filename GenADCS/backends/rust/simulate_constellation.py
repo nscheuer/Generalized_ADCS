@@ -113,5 +113,5 @@ def simulate_constellation(
     """
     return simulate_native_constellation(
         satellites, environment, dynamics, states, solver, backend, resultsformat, seed,
-        model_satellites, expected="Rust", label="Rust", integrate_rk4=_integrate_rk4, simulate=simulate,
+        model_satellites, expected="Rust", integrate_rk4=_integrate_rk4, simulate=simulate,
     )

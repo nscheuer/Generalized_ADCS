@@ -11,12 +11,11 @@ import math
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
 
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.montecarlo import _noise_seed
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
@@ -26,8 +25,6 @@ from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_s
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
 )
 
@@ -215,7 +212,7 @@ def simulate_constellation(
     allowed) is the hardware each spacecraft's controller and estimator
     assume, as ``model_satellite`` in :func:`simulate`.
     """
-    backend = normalize_backend(backend)
+    backend, seed = run_options(backend, seed)
     native_kwargs = (
         {} if model_satellites is None else {"model_satellites": model_satellites}
     )
@@ -267,8 +264,11 @@ def simulate_constellation(
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat, dyn in zip(sat_list, dyn_list, strict=True):
-        validate_simulation_config(sat, "Python", configured_solver, dyn)
+    entries_by_satellite = []
+    for sat, dyn, model in zip(sat_list, dyn_list, model_list, strict=True):
+        entries_by_satellite.append(prepare_run(
+            sat, environment, dyn, configured_solver, resultsformat, backend, model, fleet=True,
+        ))
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
 
@@ -284,11 +284,7 @@ def simulate_constellation(
     for sat in sat_list:
         resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    # The format is shared, so only the environment and model checks apply.
-    for sat, dyn in zip(sat_list, dyn_list):
-        check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
-    base_seed = int(validate_seed(seed))
+    base_seed = seed
     dt = float(solver.propagator.dt)
     tf = float(solver.tf)
     if not np.isfinite(tf) or tf < 0.0:
@@ -332,9 +328,6 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
-    entries_by_satellite = [
-        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
-    ]
     # Check the entire fleet before sampling or controlling its first member.
     for sat, dyn, st in zip(sat_list, dyn_list, state_list):
         rt = _prepare(sat, environment, dyn)

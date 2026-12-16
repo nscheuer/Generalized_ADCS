@@ -10,7 +10,7 @@ doi:10.1145/2063384.2063405.
 """
 
 import math
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 from numba import njit
@@ -85,13 +85,9 @@ def validate_seed(seed: object) -> np.uint64:
     :return: Validated 64-bit unsigned integer seed.
     :rtype: np.uint64
     """
-    if (
-        isinstance(seed, (bool, np.bool_))
-        or not isinstance(seed, (int, np.integer))
-        or not 0 <= int(cast(Any, seed)) < 2**64
-    ):
-        raise ValueError("seed must be an integer in [0, 2**64)")
-    return np.uint64(int(cast(Any, seed)))
+    from GenADCS.backends.shared.preparation import checked_seed
+
+    return np.uint64(checked_seed(seed))
 
 
 def next_draw(owner: Any, count: int) -> np.ndarray:
