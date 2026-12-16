@@ -10,7 +10,7 @@ For releases with native wheels, use a CPython 3.12 virtual environment.
 The wheel includes all three backends. The initial targets are Linux x86-64
 (glibc 2.28+), Windows x86-64 and Apple Silicon on macOS 14+. To require a
 prebuilt wheel, add ``--only-binary=GenADCS``. If pip selects the source
-archive it needs a C++17 compiler, Rust with Cargo and CPython 3.10–3.12.
+archive it needs a C++17 compiler, Rust 1.89+ with Cargo and CPython 3.10–3.12.
 
 Editable checkout
 -----------------

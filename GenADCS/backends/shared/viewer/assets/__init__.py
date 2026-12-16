@@ -1,7 +1,7 @@
 """Visualization asset pipeline: raw public datasets -> viewer-ready cube maps and tables.
 
 From the repository root, install Pillow with
-``python -m pip install ".[viewer]"``. For usage, run
+``python -m pip install -e ".[viewer]"``. For usage, run
 ``python -m GenADCS.backends.shared.viewer.assets --help``.
 """
 

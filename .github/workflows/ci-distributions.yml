@@ -103,7 +103,7 @@ jobs:
           python -m venv smoke
           if [ -x smoke/bin/python ]; then py=smoke/bin/python; else py=smoke/Scripts/python.exe; fi
           "$py" -m pip install --no-index --no-deps --only-binary=:all: --find-links=wheelhouse GenADCS
-          "$py" -m pip install GenADCS
+          "$py" -m pip install wheelhouse/*.whl
           "$py" -m pip check
           "$py" -I distribution_smoke.py
       - uses: actions/upload-artifact@v4
