@@ -578,33 +578,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        // Cholesky solve for e^T P^-1 e, without forming an inverse.
-        let mut l = [[0.; 6]; 6];
-        let mut z = [0.; 6];
-        let mut pd_ok = true;
-        for a in 0..6 {
-            for b in 0..=a {
-                let v = p[a][b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-                if a == b {
-                    if v <= 0. || !v.is_finite() {
-                        pd_ok = false;
-                        break;
-                    }
-                    l[a][b] = v.sqrt();
-                } else {
-                    l[a][b] = v / l[b][b];
-                }
-            }
-            if !pd_ok {
-                break;
-            }
-            z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-        }
-        if pd_ok {
-            out[56] = z.iter().map(|x| x * x).sum();
-        } else {
-            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is not positive definite)");
-            out[56] = f64::NAN;
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.quaternion = q;

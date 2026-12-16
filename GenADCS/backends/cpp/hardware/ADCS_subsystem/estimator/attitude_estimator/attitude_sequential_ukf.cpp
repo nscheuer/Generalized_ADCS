@@ -892,13 +892,11 @@ void AttitudeSequentialUKF::update_sample(
     Vector6 error;
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
-    const auto solver = p.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0.0).any()) {
+    const double score = attitude_nees(p, error);
+    if (std::isnan(score)) {
       std::cerr << "WARNING: sequential UKF NEES skipped (estimator covariance is singular)\n";
-    } else {
-      it->second(row, 0) = error.dot(solver.solve(error));
     }
+    it->second(row, 0) = score;
   }
 }
 

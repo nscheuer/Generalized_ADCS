@@ -361,14 +361,11 @@ void AttitudeMEKF::update_sample(State &current,
     error.head<3>() =
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
-    const auto solver = current.covariance.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
+    const double score = attitude_nees(current.covariance, error);
+    if (std::isnan(score)) {
       std::cerr << "WARNING: MEKF NEES skipped (estimator covariance is singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
     }
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 } // namespace omni::hardware::estimator
