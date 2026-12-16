@@ -276,3 +276,16 @@ def test_compiled_live_and_ordinary_obc_share_the_solver(environment):
     regular = g.simulate(*args, resultsformat=fields)
     np.testing.assert_array_equal(live.satellites["sat_000"].obc_mode[:, 0], [0, 1, 1])
     np.testing.assert_array_equal(regular.satellites["sat_000"].obc_mode, 0)
+
+    # A threaded fleet must keep the recipient on the session's thread.
+    # With JIT disabled the serial loop would hide a misplaced handoff.
+    state, solver = args[3:]
+    with g.SimulationSession.for_constellation(
+        satellite, environment, args[2], [state, state], solver,
+        recipient="sat_001", resultsformat=fields,
+    ) as session:
+        session.advance_to(DT)
+        session.send_command("GO")
+        fleet = session.finish()
+    np.testing.assert_array_equal(fleet.satellites["sat_000"].obc_mode, 0)
+    np.testing.assert_array_equal(fleet.satellites["sat_001"].obc_mode[:, 0], [0, 1, 1])

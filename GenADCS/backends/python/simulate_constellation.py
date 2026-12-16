@@ -558,11 +558,14 @@ def simulate_constellation(
         for i in range(n_sats)
     ]
 
-    # Different custom laws may share a callback or the thread's random
-    # stream. Check the prepared tables so selectable modes count too.
+    # Custom laws may share a callback or the thread's random stream.
+    # A live OBC needs the same thread that owns its command session.
+    # Check the prepared tables so selectable modes count too.
     custom = {
         i for i in range(n_sats)
-        if len(ctrl_rts[i].custom.kernels) or len(lives[i].custom.kernels)
+        if len(ctrl_rts[i].custom.kernels)
+        or len(lives[i].custom.kernels)
+        or obc_runtimes[i].session_times.size
     }
     if len(custom) > 1:
         # An interval (start, end] this long contains at most one distinct
