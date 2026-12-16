@@ -2,6 +2,8 @@
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
+from importlib import import_module
+from inspect import isclass, signature
 from multiprocessing import get_context
 from threading import Event
 
@@ -9,6 +11,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.shared import montecarlo
 
@@ -112,6 +115,54 @@ def test_sampler_with_defaults_gets_one_draw_per_run(setup_mc: _Setup, backend: 
     for index, value in enumerate(calls):
         assert 12.0 <= value <= 12.1
         assert res.parameters[f"run_{index:03d}"]["mass"] == value
+
+
+@pytest.mark.parametrize("module", ["python", "cpp", "rust"])
+def test_geometry_models_declare_monte_carlo_dependencies(module: str) -> None:
+    dynamics = import_module(f"GenADCS.backends.{module}.dynamics")
+    for name in dynamics.__all__:
+        model = getattr(dynamics, name)
+        if isclass(model) and "geometry" in signature(model).parameters:
+            assert montecarlo._GEOMETRY_MODEL_FIELDS.get(name), name
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_sentman_uses_drawn_center_of_mass_and_original_parameters(
+    setup_mc: _Setup, backend: str,
+) -> None:
+    _, _, _, state, solver = setup_mc
+    panel = g.SatellitePanel((0.5, 0.0, 0.0), (-np.pi / 2, 0.0, 0.0), (1.0, 1.0))
+    geometry = g.SatelliteGeometry(mass=10.0, inertia=np.eye(3), panels=[panel])
+    gas = (1200.0, 250.0, 0.8, 24.0)
+    dynamics = g.DynamicsConfig(
+        forces=[SentmanDragForceModel(geometry, *gas)],
+        torques=[SentmanDragTorqueModel(geometry, *gas)],
+    )
+
+    def check_draw(_rng, satellite, drawn, initial):
+        for model in drawn.forces + drawn.torques:
+            assert (
+                model.gas_temperature, model.wall_temperature,
+                model.accommodation, model.molecular_mass_amu,
+            ) == gas
+        return satellite, drawn, initial
+
+    config = g.MCConfig(center_of_mass=lambda rng: rng.normal(0.0, 0.01, 3), custom=check_draw)
+    res = g.simulate_mc(
+        g.Satellite(geometry), g.Environment(atmosphere=g.NRLMSISE00()), dynamics, state,
+        solver, config, n_runs=2, seed=7, backend=backend, max_workers=1,
+        resultsformat=g.ResultsFormat(aerodynamic_force=True, aerodynamic_torque=True),
+    )
+    assert not res.failures, res.failures
+    assert len(res) == 2
+    for index, run in enumerate(res):
+        # At the initial identity attitude the inertial force is also the body force.
+        sat = run.satellites["sat_000"]
+        center = res.parameters[f"run_{index:03d}"]["center_of_mass"]
+        arm = np.subtract(panel.position, center)
+        expected = np.cross(arm, sat.aerodynamic_force[0])
+        assert np.linalg.norm(expected) > 0
+        np.testing.assert_allclose(sat.aerodynamic_torque[0], expected, rtol=1e-12, atol=1e-20)
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
