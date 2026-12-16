@@ -15,7 +15,7 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
-    cholesky6, fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
+    fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
     normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
     sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
     wrap_angle, SIGMA_COUNT,
@@ -640,22 +640,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky6(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: batched UKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: batched UKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.base.quaternion = q;

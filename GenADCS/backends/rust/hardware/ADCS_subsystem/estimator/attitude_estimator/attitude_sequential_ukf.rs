@@ -1338,22 +1338,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky6(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential UKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: sequential UKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.base.quaternion = q;

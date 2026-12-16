@@ -115,3 +115,34 @@ pub(crate) fn sqrt_factor_singular(s_z: &[f64], m: usize) -> bool {
     }
     false
 }
+
+/// Six-state NEES. Test relative pivots as for innovations, then whiten once.
+pub(crate) fn attitude_nees(p: &[[f64; 6]; 6], error: &[f64; 6]) -> f64 {
+    let mut lower = [[0.0; 6]; 6];
+    let mut z = [0.0; 6];
+    let mut score = 0.0;
+    for i in 0..6 {
+        if !p[i][i].is_finite() || p[i][i] <= 0.0 {
+            return f64::NAN;
+        }
+        let mut value = error[i];
+        for j in 0..=i {
+            let mut pivot = if i == j { p[i][i] } else { 0.5 * p[i][j] + 0.5 * p[j][i] };
+            for k in 0..j {
+                pivot -= lower[i][k] * lower[j][k];
+            }
+            if i == j {
+                if !(pivot / p[i][i] > INNOVATION_PIVOT_TOLERANCE) {
+                    return f64::NAN;
+                }
+                lower[i][i] = pivot.sqrt();
+            } else {
+                lower[i][j] = pivot / lower[j][j];
+                value -= lower[i][j] * z[j];
+            }
+        }
+        z[i] = value / lower[i][i];
+        score += z[i] * z[i];
+    }
+    score
+}

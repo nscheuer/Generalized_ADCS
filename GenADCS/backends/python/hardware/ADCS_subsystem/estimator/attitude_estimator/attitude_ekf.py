@@ -13,7 +13,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -248,8 +248,5 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             error[3:] = truth_w - w
             jacobian = _state_error_jacobian(q)
             covariance6 = jacobian @ p @ jacobian.T
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(covariance6, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(covariance6, error)
     return q, w, p
