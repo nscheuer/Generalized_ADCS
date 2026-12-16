@@ -6,7 +6,7 @@ numeric arrays and the compiled kernels supplied by a concrete estimator.
 
 import numpy as np
 
-from .process_model import DISTURBANCE_TORQUES, PROPAGATION_MODES
+from .process_model import DISTURBANCE_TORQUES, PROPAGATION_MODES, _validated_inertia
 
 
 def _validate_psd(value: np.ndarray, name: str) -> None:
@@ -125,18 +125,7 @@ class AttitudeEstimator:
         if propagation not in PROPAGATION_MODES:
             raise ValueError(f"propagation must be one of {PROPAGATION_MODES}")
         self.propagation = propagation
-        if inertia is None:
-            self.inertia = None
-        else:
-            j = np.asarray(inertia, dtype=np.float64)
-            if (
-                j.shape != (3, 3)
-                or not np.all(np.isfinite(j))
-                or not np.allclose(j, j.T)
-                or np.linalg.eigvalsh(j).min() <= 0.0
-            ):
-                raise ValueError("inertia must be a finite symmetric positive definite 3x3 matrix")
-            self.inertia = np.ascontiguousarray(0.5 * (j + j.T))
+        self.inertia = None if inertia is None else _validated_inertia(inertia)
         names = tuple(disturbance_torques)
         if any(name not in DISTURBANCE_TORQUES for name in names) or len(set(names)) != len(names):
             raise ValueError(

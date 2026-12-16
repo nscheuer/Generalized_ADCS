@@ -47,6 +47,18 @@ def _model(inertia, flags=THRUSTER):
     )
 
 
+def test_process_inertia_is_symmetric_before_validation_and_use():
+    j = 10.0 * np.eye(3)
+    j[0, 1] = 1e-7
+    expected = 10.0 * np.eye(3)
+    expected[0, 1] = expected[1, 0] = 5e-8
+    np.testing.assert_array_equal(_model(j)[1], expected)
+    # The lower triangle alone would give a positive definite matrix.
+    j[0, 1], j[1, 0] = 10.0 + 2e-8, 10.0 - 1e-8
+    with pytest.raises(ValueError, match="inertia"):
+        _model(j)
+
+
 def _inputs(torque):
     env = np.zeros(ENVIRONMENT_SIZE)
     env[0] = 7.0e6

@@ -245,6 +245,19 @@ void options_validate() {
     }
     return false;
   };
+  Eigen::Matrix3d j = 10.0 * Eigen::Matrix3d::Identity();
+  j(0, 1) = 1e-7;
+  Eigen::Matrix3d expected = j;
+  expected(0, 1) = expected(1, 0) = 5e-8;
+  CHECK(PropagationOptions::make("dynamics", j).inertia.value() == expected);
+  CHECK(model(j).inertia == expected);
+  j(0, 1) = 0.200001;
+  j(1, 0) = 0.2;
+  CHECK(throws([&] { PropagationOptions::make("dynamics", j); }));
+  // The lower triangle alone would give a positive definite matrix.
+  j(0, 1) = 10.0 + 2e-8;
+  j(1, 0) = 10.0 - 1e-8;
+  CHECK(throws([&] { PropagationOptions::make("dynamics", j); }));
   CHECK(throws([] { PropagationOptions::make("rk4"); }));
   CHECK(throws([] {
     PropagationOptions::make("dynamics", Eigen::Matrix3d(V3(1, -1, 1).asDiagonal()));

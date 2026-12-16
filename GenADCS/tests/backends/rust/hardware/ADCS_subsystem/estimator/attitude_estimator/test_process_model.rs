@@ -385,6 +385,25 @@ fn constant_rate_option_is_bit_identical_to_the_previous_step() {
 }
 
 #[test]
+fn process_inertia_is_symmetric_before_validation_and_use() {
+    let options = |j| PropagationOptions::new("dynamics", Some(j), vec![], None);
+    let mut j = diag3(10.0, 10.0, 10.0);
+    j[0][1] = 1e-7;
+    let mut expected = j;
+    expected[0][1] = 5e-8;
+    expected[1][0] = 5e-8;
+    assert_eq!(options(j).unwrap().inertia, Some(expected));
+    assert_eq!(model(j).inertia, expected);
+    j[0][1] = 0.200001;
+    j[1][0] = 0.2;
+    assert!(options(j).is_err());
+    // The lower triangle alone would give a positive definite matrix.
+    j[0][1] = 10.0 + 2e-8;
+    j[1][0] = 10.0 - 1e-8;
+    assert!(options(j).is_err());
+}
+
+#[test]
 fn propagation_options_validate_names_and_values() {
     let options = PropagationOptions::new(
         "dynamics",
