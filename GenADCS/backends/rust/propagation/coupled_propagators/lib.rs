@@ -13,8 +13,7 @@ include!("_dop853_coefficients.rs");
 include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
-#[path = "../../dynamics/drag_model/sentman.rs"]
-pub mod sentman_kernel;
+pub use dynamics_native::drag_model::sentman as sentman_kernel;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;
