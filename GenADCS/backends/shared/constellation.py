@@ -44,9 +44,10 @@ def run_members(run: Callable[[int], Any], members: int, backend: str, progress:
     if threads == 1:
         return [run(i) for i in range(members)]
     from .montecarlo import _set_native_interrupt
+    from .simulationresult.configuration.run import share_recording
 
     results = []
-    with ThreadPoolExecutor(threads) as pool:
+    with ThreadPoolExecutor(threads, initializer=share_recording()) as pool:
         futures = [pool.submit(run, i) for i in range(members)]
         try:
             for i, future in enumerate(futures):

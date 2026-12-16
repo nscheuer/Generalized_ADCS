@@ -214,3 +214,23 @@ def test_monte_carlo_workers_do_not_start_member_threads(monkeypatch):
     montecarlo._exec_mc_worker(())
     assert seen == [1]
     assert constellation.member_threads(8) == 4
+
+
+def test_member_threads_take_no_further_configuration_snapshots(monkeypatch):
+    from GenADCS.backends.shared.simulationresult.configuration import records_configuration, run
+
+    snapshots = []
+    monkeypatch.setattr(run, "_snapshot", lambda *args: (snapshots.append(args), (None, None))[1])
+
+    @records_configuration()
+    def member(index):
+        return index, threading.get_ident()
+
+    @records_configuration(constellation=True)
+    def fleet():
+        return constellation.run_members(member, 4, "C", progress=False)
+
+    results = fleet()
+    assert [index for index, _ in results] == [0, 1, 2, 3]
+    assert threading.get_ident() not in {thread for _, thread in results}
+    assert len(snapshots) == 1
