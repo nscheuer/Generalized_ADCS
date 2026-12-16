@@ -33,6 +33,7 @@ The wheel momentum limit can still prevent further spin-up.
 When requests already fit the plant limits, a backend may reuse their
 storage. In the low-level Python and Rust plant runtimes, the existing
 `wheel_commands` and `dipole_commands` arrays hold the applied values.
+In the Rust control loop, fields with those same names store the requests.
 In the C++ runtime the request accessors refer to those legacy array
 names and the dynamics read the bounded arrays when present.
 
