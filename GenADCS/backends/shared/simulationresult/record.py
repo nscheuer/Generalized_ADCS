@@ -7,8 +7,19 @@ from typing import Any
 
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
+from .field_specs import (
+    CORE_ESTIMATES,
+    ESTIMATE_FIELDS,
+    FIELD_SPECS,
+    MODE_AND_CONTROL_FIELDS,
+    NAN_WITHOUT_ESTIMATOR,
+    RESULT_FIELDS,
+    SENSOR_FIELDS,
+    fields_from,
+    packed_columns,
+)
 from .satellite_configuration import from_satellite
-from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
+from .simulationresult import SatelliteResult, SimulationResult
 
 ZONAL_FORCE_FIELDS = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
 # Parts of each aggregate, in the order they are summed. Two-body central
@@ -151,30 +162,12 @@ _DRAG_FORCE_MODELS = ("ProjectedAreaDragForceModel", "SentmanDragForceModel")
 _DRAG_TORQUE_MODELS = ("ProjectedAreaDragTorqueModel", "SentmanDragTorqueModel")
 
 
-_ORBIT_ESTIMATE_FIELDS = ("estimated_position", "estimated_velocity", "estimated_orbit_covariance")
-_ESTIMATE_FIELDS = frozenset({
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-    "estimated_sensor_biases", "estimated_inertia",
-    "estimated_residual_dipole", "estimated_external_torque",
-    "expected_reading_missing", *_ORBIT_ESTIMATE_FIELDS,
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain",
-})
+_ORBIT_ESTIMATE_FIELDS = fields_from("orbit")
+_STATE_COLUMNS = packed_columns("state")
 _AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
                      "estimated_inertia": "estimate_inertia=True",
                      "estimated_residual_dipole": "estimate_residual_dipole=True",
                      "estimated_external_torque": "estimate_external_torque=True"}
-_CORE_ESTIMATE_FIELDS = frozenset({
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-})
-_NAN_WITHOUT_ESTIMATOR = _CORE_ESTIMATE_FIELDS | frozenset({
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain", "expected_reading_missing",
-})
 _SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
 _ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})
 
@@ -248,15 +241,15 @@ def check_requested_fields(
         for source in (*estimators, *orbit_estimators):
             requested |= set(getattr(source, "record", None) or ())
         for name in RESULT_FIELDS:
-            if name not in requested or name not in _ESTIMATE_FIELDS:
+            if name not in requested or name not in ESTIMATE_FIELDS:
                 continue
             pool = orbit_estimators if name in _ORBIT_ESTIMATE_FIELDS else estimators
             if not pool:
                 # With no estimator anywhere, a requested core estimate field
                 # records NaN at the standard widths on every backend, and so do
                 # the other attitude-filter diagnostics requested with it.
-                if (name in _NAN_WITHOUT_ESTIMATOR and not estimators and not orbit_estimators
-                        and requested & _CORE_ESTIMATE_FIELDS):
+                if (name in NAN_WITHOUT_ESTIMATOR and not estimators and not orbit_estimators
+                        and requested & CORE_ESTIMATES):
                     continue
                 raise _estimator_error(name)
             if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
@@ -294,6 +287,34 @@ def check_single_models(dynamics: Any) -> None:
         for name in single:
             if names.count(name) > 1:
                 raise ValueError(f"dynamics.{label} may contain at most one {name}")
+
+
+def _missing_estimates(
+    requested: set[str], samples: dict[str, Any], satellite: Any, rows: int,
+) -> dict[str, np.ndarray]:
+    """Use six-state NaN rows only for an unfiltered satellite with a core request.
+
+    Never hide missing output from a configured filter, including a filter
+    selected by a mode. The packed logs already include its inactive ticks.
+    """
+    if not requested & CORE_ESTIMATES:
+        return {}
+    if _estimators_of(satellite, "estimator") or _estimators_of(satellite, "orbit_estimator"):
+        return {}
+    missing = {}
+    for name in (requested & NAN_WITHOUT_ESTIMATOR).difference(samples):
+        spec = FIELD_SPECS[name]
+        if spec.width == "covariance":
+            width = 6 * 6
+        elif spec.width == "fine sensors":
+            width = sum(
+                type(sensor).__name__ in ("FineSunSensor", "FineEarthSensor")
+                for sensor in satellite.adcs.sensors
+            )
+        else:
+            width = spec.fixed_width()
+        missing[name] = np.full((rows, width), np.nan)
+    return missing
 
 
 def record_samples(
@@ -336,19 +357,18 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-    estimate_fields = _ESTIMATE_FIELDS
-    for name in requested & estimate_fields:
-        if sensor_samples is None or name not in sensor_samples:
-            raise _estimator_error(name)
-        fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-    requested -= estimate_fields
-    for name in (
-        "obc_mode", "adcs_mode", "adcs_goal",
-        "goal_attitude", "goal_rate",
-        "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-        "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-        "thruster_enabled",
-    ):
+    estimates = requested & ESTIMATE_FIELDS
+    if estimates:
+        samples = sensor_samples or {}
+        if not estimates <= samples.keys():
+            fields.update(_missing_estimates(estimates, samples, satellite, len(times)))
+        for name in estimates:
+            if name in samples:
+                fields[name] = np.asarray(samples[name], dtype=np.float64)
+            elif name not in fields:
+                raise _estimator_error(name)
+        requested -= estimates
+    for name in MODE_AND_CONTROL_FIELDS:
         if name in requested:
             if sensor_samples is None or name not in sensor_samples:
                 if name == "thruster_enabled" and not _has_state_machine(satellite):
@@ -358,13 +378,10 @@ def record_samples(
                 raise ValueError(f"{name} was requested but not recorded by the backend")
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
             requested.remove(name)
-    slices = {"satellite_attitude": (0, 4), "satellite_rate": (4, 7),
-              "satellite_position": (7, 10), "satellite_velocity": (10, 13),
-              "satellite_wheel_momenta": (13, vectors.shape[1])}
-    for name, (start, stop) in slices.items():
+    for name, columns in _STATE_COLUMNS.items():
         if name in requested:
-            fields[name] = vectors[:, start:stop].copy()
-    diagnostics = requested - slices.keys()
+            fields[name] = vectors[:, columns].copy()
+    diagnostics = requested - _STATE_COLUMNS.keys()
     if diagnostics:
         from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
         from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
