@@ -494,17 +494,20 @@ pub fn error_jacobians(
             f[i + 3][j + 3] = gyro[i][j];
         }
     }
-    for j in 0..3 {
-        let mut d = [0.0; 3];
-        d[j] = JACOBIAN_STEP;
-        let plus = body_torque(normalize(mul(rotation_to_q(d), q)), model, inputs, 0.0);
-        let minus = body_torque(normalize(mul(rotation_to_q(d.map(|x| -x)), q)), model, inputs, 0.0);
-        let column = mul3v(
-            model.inverse_bus,
-            std::array::from_fn(|i| (plus[i] - minus[i]) / (2.0 * JACOBIAN_STEP)),
-        );
-        for i in 0..3 {
-            f[i + 3][j] = column[i];
+    // With only body-fixed wheel torques, the attitude derivative is zero.
+    if model.flags != 0 || !model.mtq_axes.is_empty() {
+        for j in 0..3 {
+            let mut d = [0.0; 3];
+            d[j] = JACOBIAN_STEP;
+            let plus = body_torque(normalize(mul(rotation_to_q(d), q)), model, inputs, 0.0);
+            let minus = body_torque(normalize(mul(rotation_to_q(d.map(|x| -x)), q)), model, inputs, 0.0);
+            let column = mul3v(
+                model.inverse_bus,
+                std::array::from_fn(|i| (plus[i] - minus[i]) / (2.0 * JACOBIAN_STEP)),
+            );
+            for i in 0..3 {
+                f[i + 3][j] = column[i];
+            }
         }
     }
     let mut b = vec![0.0; 6 * m];
