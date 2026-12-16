@@ -18,6 +18,10 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
+from GenADCS.backends.shared.constellation import (
+    constellation_epoch,
+    normalize_native_inputs as _normalize_inputs,
+)
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     run_estimators,
@@ -47,33 +51,6 @@ _DIAGNOSTIC_FIELDS = (
 )
 
 
-def _normalize_inputs(
-    satellites,
-    dynamics,
-    states: Sequence,
-) -> tuple[list, list, list]:
-    state_list = list(states)
-    if not state_list:
-        raise ValueError("states must be a nonempty sequence of State instances")
-    n_sats = len(state_list)
-
-    if isinstance(satellites, Sequence) and not isinstance(satellites, (str, bytes)):
-        sat_list = list(satellites)
-        if len(sat_list) != n_sats:
-            raise ValueError(f"expected {n_sats} satellites to match states, got {len(sat_list)}")
-    else:
-        sat_list = [satellites] * n_sats
-
-    if isinstance(dynamics, Sequence) and not isinstance(dynamics, (str, bytes)):
-        dyn_list = list(dynamics)
-        if len(dyn_list) != n_sats:
-            raise ValueError(f"expected {n_sats} dynamics configs to match states, got {len(dyn_list)}")
-    else:
-        dyn_list = [dynamics] * n_sats
-
-    return sat_list, dyn_list, state_list
-
-
 @records_configuration(constellation=True)
 def simulate_constellation(
     satellites,
@@ -96,10 +73,7 @@ def simulate_constellation(
         raise ValueError(f"expected C backend, got {backend!r}")
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
-    epoch_jd = float(state_list[0].orbit.julian_date)
-    for idx, st in enumerate(state_list):
-        if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
-            raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
+    epoch_jd = constellation_epoch(state_list)
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
