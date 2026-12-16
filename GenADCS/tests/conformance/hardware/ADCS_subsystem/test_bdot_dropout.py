@@ -32,7 +32,8 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-def test_bdot_restarts_after_magnetometer_dropout(backend: str) -> None:
+@pytest.mark.parametrize("legacy_order", [False, True])
+def test_bdot_restarts_after_magnetometer_dropout(backend: str, legacy_order: bool) -> None:
     """No ADCS mode change, just an OBC mask that suppresses two readings."""
     dt, gain = 0.5, 1e4
     identity = np.array([1.0, 0.0, 0.0, 0.0])
@@ -58,6 +59,11 @@ def test_bdot_restarts_after_magnetometer_dropout(backend: str) -> None:
         ),
         obc=OBCSubsystem(state_machine=machine, timeline=[(2 * dt, "OFF"), (4 * dt, "ON")]),
     )
+    if legacy_order:
+        obc = satellite.obc
+        with pytest.warns(DeprecationWarning, match="obc="):
+            satellite = Satellite(satellite.geometry, satellite.adcs, obc)
+        assert satellite.obc is obc
     state = State(
         attitude=AttitudeState(orientation=identity, rates=(0.06, -0.05, 0.04)),
         orbit=OrbitalState.from_cartesian(
@@ -84,3 +90,22 @@ def test_bdot_restarts_after_magnetometer_dropout(backend: str) -> None:
     assert np.max(np.abs(expected)) < 1.0
     np.testing.assert_allclose(m[[1, 5]], expected, rtol=1e-9, atol=1e-12)
     np.testing.assert_array_equal(m[[0, 2, 3, 4]], np.zeros((4, 3)))
+
+
+def test_satellite_obc_and_spacecraft_state_machine_positional_order() -> None:
+    from GenADCS.backends.python.hardware.state_machine import StateMachine as SpacecraftMachine
+
+    geometry = SatelliteGeometry(mass=6.0, inertia=np.eye(3), panels=[])
+    adcs = ADCSSubsystem()
+    machine = SpacecraftMachine("science")
+    obc = OBCSubsystem()
+    current = Satellite(geometry, adcs, machine, obc)
+    assert current.state_machine is machine and current.obc is obc
+    with pytest.warns(DeprecationWarning, match="obc="):
+        previous = Satellite(geometry, adcs, obc, machine)
+    assert previous.state_machine is machine and previous.obc is obc
+    with pytest.warns(DeprecationWarning, match="obc="):
+        without_obc = Satellite(geometry, adcs, None, machine)
+    assert without_obc.state_machine is machine and without_obc.obc is None
+    with pytest.raises(TypeError, match="obc="):
+        Satellite(geometry, adcs, obc, obc)

@@ -9,6 +9,9 @@ from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorLive,
     EstimatorRuntime,
@@ -859,9 +862,7 @@ def simulate_uncoupled(
         getattr(satellite.adcs, "use_estimated_orbit", True),
         satellite.adcs.sensors,
     )
-    wheel_torque_limits = np.asarray(
-        [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-    )
+    wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
     bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia
     (
         ctrl_rt,

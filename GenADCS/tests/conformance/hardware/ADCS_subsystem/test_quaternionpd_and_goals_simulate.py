@@ -139,7 +139,7 @@ def _case(name: str) -> tuple[Any, Any, np.ndarray, tuple, tuple]:
             (0.0, 0.0, 0.0),
         )
     return (
-        CoordinateGoal(TARGET_LAT_DEG, TARGET_LON_DEG, TARGET_ALT_KM),
+        CoordinateGoal(TARGET_LAT_DEG, TARGET_LON_DEG, TARGET_ALT_KM, constrain_roll=True),
         QuaternionPD(kp=KP, kd=KD),
         IDENTITY,
         (0.0, 0.0, 0.0),

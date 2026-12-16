@@ -498,6 +498,9 @@ def decode_object(entry: dict, ctx: _Context):
     unknown = sorted(set(config) - known)
     if unknown:
         raise CodecError(f"unknown {name} fields {unknown}")
+    # Coordinate goals always fixed roll before they had the option.
+    if name in {"CoordinateGoal", "CoordinateFMCGoal"} and "constrain_roll" not in config:
+        config = {**config, "constrain_roll": True}
     if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
         raise CodecError(f"{name} must be marked for reattachment")
     # The first version 1 files predate dynamics propagation. Their plain
@@ -788,8 +791,7 @@ def decode_satellite(block: dict, backend: str | None = None, partial: bool = Fa
             setattr(adcs, slot, decode_value(block[key], ctx))
     obc = None if block.get("obc") is None else decode_value(block["obc"], ctx)
     state_machine = None if block.get("state_machine") is None else decode_value(block["state_machine"], ctx)
-    # By keyword: Python's Satellite takes (geometry, adcs, obc, state_machine),
-    # C++ and Rust take (geometry, adcs, state_machine, obc).
+    # By keyword: every backend takes (geometry, adcs, state_machine, obc).
     return hardware.Satellite(geometry=geometry, adcs=adcs, obc=obc, state_machine=state_machine)
 
 
