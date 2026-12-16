@@ -8,6 +8,7 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.montecarlo import _noise_seed
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
@@ -157,7 +158,7 @@ def simulate_constellation(
                     sat.adcs, {id(est): model_sat.adcs for est in run_estimators(sat.adcs)}
                 )
             )
-            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
+            seeds.append(_noise_seed(base_seed, i))
             obcs.append(getattr(sat, "obc", None))
             model_rt, model_adcs = _prepare_model(sat, model_sat, environment)
             model_runtimes.append(model_rt)
@@ -219,7 +220,7 @@ def simulate_constellation(
     for i, (sat, dyn, st, model_sat) in enumerate(
         zip(sat_list, dyn_list, state_list, model_list)
     ):
-        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+        sat_seed = _noise_seed(base_seed, i)
         single = _cpp_simulate(
             sat, environment, dyn, st, solver, backend="C",
             resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,

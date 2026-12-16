@@ -73,6 +73,72 @@ def test_constellation_timing_is_shared_per_field(setup_mc: _Setup, backend: str
         np.testing.assert_array_equal(trajectory.times_s, [0, 0.25, 0.5, 0.75, 1])
 
 
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_constellation_noise_is_distinct_and_replayable(setup_mc: _Setup, backend: str) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    gyro = Gyroscope(np.zeros(3), q, q, 1.0, 1e-6 * np.eye(3), np.zeros(3))
+    sat = g.Satellite(geometry=sat.geometry, adcs=g.ADCSSubsystem(N=1, sensors=[gyro]))
+    base = 2**64 - 1
+    states = [state] * 3
+    fmt = g.ResultsFormat(gyroscope_reading=True)
+
+    def ensemble(workers: int) -> g.MonteCarloResult:
+        return g.simulate_mc(
+            sat, env, dyn, states, solver, n_runs=2, seed=np.uint64(base),
+            resultsformat=fmt, backend=backend, max_workers=workers,
+        )
+
+    serial = ensemble(1)
+    assert not serial.failures
+    # Identical stationary gyros measure only noise. Previously, (0, 1)
+    # and (1, 0) shared a stream, as did (0, 2) and (1, 1).
+    readings = np.stack([
+        member.fields["gyroscope_reading"]
+        for run in serial for member in run.satellites.values()
+    ])
+    assert np.isfinite(readings).all()
+    assert len(np.unique(readings, axis=0)) == 6
+
+    parallel = ensemble(2)
+    assert not parallel.failures
+    assert serial.seeds is not None
+    assert serial.seeds == parallel.seeds == {
+        "run_000": base,
+        "run_001": (base + 3 * 0x9E3779B97F4A7C15) % 2**64,
+    }
+    for key, run in serial.runs.items():
+        assert run.to_inputs()["seed"] == serial.seeds[key]
+        for other in (parallel[key], run.rerun()):
+            for name, member in run.satellites.items():
+                np.testing.assert_array_equal(
+                    other.satellites[name].fields["gyroscope_reading"],
+                    member.fields["gyroscope_reading"],
+                )
+
+
+def test_constellation_stride_only_affects_noise_seeds(setup_mc: _Setup) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    config = g.MCConfig(mass=lambda rng: rng.uniform(9.0, 11.0))
+    single = g.simulate_mc(sat, env, dyn, state, solver, config, n_runs=2, seed=7, max_workers=1)
+    pair = g.simulate_mc(sat, env, dyn, [state] * 2, solver, config, n_runs=2, seed=7, max_workers=1)
+    assert not single.failures and not pair.failures
+    assert single.seeds == {"run_000": 7, "run_001": 7 + 0x9E3779B97F4A7C15}
+    assert single.parameters is not None and pair.parameters is not None
+    for r in range(2):
+        key = f"run_{r:03d}"
+        rng = np.random.default_rng(np.random.SeedSequence([7, r]))
+        assert pair.parameters[key]["sat_000"] == single.parameters[key] == {"mass": rng.uniform(9.0, 11.0)}
+        assert pair.parameters[key]["sat_001"] == {"mass": rng.uniform(9.0, 11.0)}
+
+
+def test_rejects_noise_seed_exhaustion_before_sampling(setup_mc: _Setup) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    config = g.MCConfig(mass=lambda rng: pytest.fail("unexpected parameter draw"))
+    with pytest.raises(ValueError, match="noise seeds"):
+        g.simulate_mc(sat, env, dyn, [state] * 2, solver, config, n_runs=2**63 + 1)
+
+
 def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
     # Fork can mask a missing initializer by inheriting the parent's inputs.
     monkeypatch.setattr(
