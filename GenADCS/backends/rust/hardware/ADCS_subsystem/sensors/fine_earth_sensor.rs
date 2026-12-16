@@ -7,9 +7,12 @@ use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
 use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
 
+pub type FineEarthSensor = FineDirectionSensor<{ super::noise_stream::FINE_EARTH_SENSOR }>;
+
+/// Sun and Earth heads share one angular model, each with its own Philox stream.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FineEarthSensor {
-    noise_stream: NoiseStream,
+pub struct FineDirectionSensor<const STREAM: u32> {
+    pub(super) noise_stream: NoiseStream,
     pub position: Vec3,
     pub orientation: [f64; 4],
     pub misalignment: [f64; 4],
@@ -21,8 +24,8 @@ pub struct FineEarthSensor {
     pub enabled: bool,
     pub estimate_bias: bool,
 }
-impl FineEarthSensor {
-    /// Restart this standalone sensor's measurement draws at tick zero.
+impl<const STREAM: u32> FineDirectionSensor<STREAM> {
+    /// Select the device seed and restart only the measurement counter.
     /// Use distinct seeds for independent streams. Simulation draws are unaffected.
     pub fn reset_noise_seed(&mut self, seed: u64) {
         self.noise_stream.reset(seed);
@@ -43,7 +46,7 @@ impl FineEarthSensor {
             }
         }
         Ok(Self {
-            noise_stream: NoiseStream::default(),
+            noise_stream: NoiseStream::new(STREAM),
             position,
             orientation: normalize(orientation),
             misalignment: normalize(misalignment),
@@ -66,18 +69,19 @@ impl FineEarthSensor {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = self.bias;
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias;
         Ok(())
