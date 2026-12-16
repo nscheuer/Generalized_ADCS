@@ -961,7 +961,7 @@ pub fn step_augmented(
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, None,
+        nominal_inertia, applied_torque, wheel_momentum, None, dt, readings, sensor_config, None,
     )
 }
 
@@ -979,6 +979,7 @@ fn step_impl(
     nominal_inertia: Mat3,
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
+    inertial_field: Option<[f64; 3]>,
     dt: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
@@ -989,6 +990,7 @@ fn step_impl(
         .iter()
         .position(|&c| c == 1)
         .and_then(|idx| sensor_config.reference.get(idx).copied())
+        .or(inertial_field)
         .or_else(|| sensor_config.reference.first().copied())
         .unwrap_or([f64::NAN; 3]);
 
@@ -1275,15 +1277,6 @@ pub fn step_diagnostics(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<Vec<f64>, &'static str> {
-    let mut cfg = sensor_config.clone();
-    // If no magnetometer is present but residual dipole is estimated, pass mag_field_i via reference
-    if !cfg.code.contains(&1) && state.aug_meta.estimate_residual_dipole {
-        if cfg.reference.is_empty() {
-            cfg.reference.push(mag_field_i);
-        } else {
-            cfg.reference[0] = mag_field_i;
-        }
-    }
     let n_aug = state.aug_state.len();
     let n_total = state.n_total;
     let cov_len = n_total * n_total;
@@ -1301,9 +1294,12 @@ pub fn step_diagnostics(
         state.nominal_inertia,
         applied_torque,
         wheel_momentum,
+        // A sensor's own reference stays untouched: without a magnetometer
+        // the first row belongs to the Sun, Earth or star sensor.
+        Some(mag_field_i),
         dt,
         readings,
-        &cfg,
+        sensor_config,
         Some(&mut out),
     )?;
     state.quaternion = qn;

@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     WMM,
     ADCSSubsystem,
     AttitudeState,
@@ -24,6 +26,9 @@ from GenADCS import (
     simulate_constellation,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import FineSunSensor, Gyroscope
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import quaternion_to_dcm
+from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
@@ -123,3 +128,44 @@ def test_augmented_filter_predicts_commanded_dipole_without_magnetometer(
     expected = dt * np.linalg.solve(inertia, np.cross(dipole, field))
     np.testing.assert_allclose(result.satellite_rate[-1], expected, rtol=0, atol=2e-12)
     np.testing.assert_allclose(result.estimated_rate[-1], expected, rtol=0, atol=2e-12)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+def test_dipole_state_leaves_the_sun_reference_alone_without_magnetometer(backend: str) -> None:
+    """The field for the dipole torque must not replace the first sensor's reference."""
+    identity, zero = np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)
+    start = np.array([np.cos(0.05), np.sin(0.05), 0.0, 0.0])
+    position = np.array([-6878137.0, 0.0, 0.0])
+    environment = Environment(ephemeris=DE421(), magnetic_field=IGRF14())
+    half = np.sqrt(0.5)
+    # Sensor +Z on body +X, which sees the Sun on this side of the orbit.
+    sun_sensor = FineSunSensor(
+        zero, np.array([half, 0.0, half, 0.0]), identity,
+        1e-6 * np.eye(2), np.zeros(2), np.array([1.5, 1.5]),
+    )
+    gyroscope = Gyroscope(zero, identity, identity, 10.0, 1e-8 * np.eye(3), zero)
+    estimator = AugmentedAttitudeMEKF(
+        start, zero, 1e-2 * np.eye(9), 1e-12, estimate_residual_dipole=True
+    )
+    result = simulate(
+        Satellite(
+            SatelliteGeometry(10.0, 0.1 * np.eye(3)),
+            ADCSSubsystem(sensors=[sun_sensor, gyroscope], estimator=estimator),
+        ),
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        State(
+            AttitudeState(identity, zero),
+            OrbitalState.from_cartesian(position, (0.0, -5383.0, 5383.0), 2461000.5),
+        ),
+        CoupledSolver(CoupledRK4Propagator(0.1), tf=5.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(estimated_attitude=True),
+    ).satellites["sat_000"]
+    estimate = np.asarray(result.estimated_attitude[-1])
+    # The Sun direction is observed, the angle about it is not. The body starts
+    # 0.1 rad away and lies on the inertial axes, so compare in that frame.
+    sun = np.asarray(environment.ephemeris.position_eci("sun", utc_jd_to_tdb_jd(2461000.5)))
+    sun = sun / np.linalg.norm(sun)
+    error = np.arccos(np.clip(sun @ quaternion_to_dcm(estimate) @ sun, -1.0, 1.0))
+    assert error < 0.01
