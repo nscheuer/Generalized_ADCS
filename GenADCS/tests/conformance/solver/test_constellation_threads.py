@@ -234,3 +234,23 @@ def test_member_threads_take_no_further_configuration_snapshots(monkeypatch):
     assert [index for index, _ in results] == [0, 1, 2, 3]
     assert threading.get_ident() not in {thread for _, thread in results}
     assert len(snapshots) == 1
+
+
+def test_an_interrupt_stops_native_members_without_waiting_for_one_to_finish(monkeypatch):
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("interrupts reach the main thread only")
+    stop = threading.Event()
+    monkeypatch.setattr(
+        montecarlo, "_set_native_interrupt", lambda _backend, on: stop.set() if on else None
+    )
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    timer = threading.Timer(0.2, _thread.interrupt_main)
+    start = time.perf_counter()
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            constellation.run_members(lambda _: stop.wait(20.0), 4, "C", progress=False)
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGINT, previous)
+    assert time.perf_counter() - start < 5.0
