@@ -15,6 +15,24 @@ pub fn check_l2_sizes(
     check_nullspace_sizes(a_pinv.nrows(), null_proj, u_0, max_torque)
 }
 
+fn control_torque(a_pinv: &DMatrix<f64>, tau_c: [f64; 3], i: usize) -> f64 {
+    a_pinv[(i, 0)] * tau_c[0] + a_pinv[(i, 1)] * tau_c[1] + a_pinv[(i, 2)] * tau_c[2]
+}
+
+/// With no desaturation request the null-space correction is zero.
+pub(crate) fn allocate_l2_control(
+    tau_c: [f64; 3],
+    a_pinv: &DMatrix<f64>,
+    max_torque: &[f64],
+    commands: &mut [f64],
+) {
+    assert_eq!(a_pinv.nrows(), commands.len());
+    for (i, command) in commands.iter_mut().enumerate() {
+        *command = control_torque(a_pinv, tau_c, i) + 0.0;
+    }
+    super::allocator::saturate_in_place(commands, max_torque);
+}
+
 pub fn allocate_l2(
     tau_c: [f64; 3],
     a_pinv: &DMatrix<f64>,
@@ -26,8 +44,7 @@ pub fn allocate_l2(
     let mut u_ctrl = vec![0.0; n_w];
     let mut u_null = vec![0.0; n_w];
     for i in 0..n_w {
-        u_ctrl[i] =
-            a_pinv[(i, 0)] * tau_c[0] + a_pinv[(i, 1)] * tau_c[1] + a_pinv[(i, 2)] * tau_c[2];
+        u_ctrl[i] = control_torque(a_pinv, tau_c, i);
         let mut null_val = 0.0;
         for j in 0..u_0.len() {
             null_val += null_proj[(i, j)] * u_0[j];

@@ -11,6 +11,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
+from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
@@ -103,14 +104,12 @@ _PROCESS_ESTIMATORS = (
 )
 
 
-def _propagation_kwargs(estimator, adcs):
-    """Filter propagation options; ``control_noise=None`` means each
-    actuator's ``noise``, resolved here because the native runtime has no
-    actuator noise."""
+def _propagation_kwargs(estimator, model_adcs):
+    """Use explicit control noise, a separate model's defaults, or native zeros."""
     noise = estimator.control_noise
-    if noise is None and adcs is not None:
-        noise = [float(w.noise) for w in getattr(adcs, "reaction_wheels", ())] + [
-            float(m.noise) for m in getattr(adcs, "magnetorquers", ())
+    if noise is None and model_adcs is not None:
+        noise = [float(w.noise) for w in getattr(model_adcs, "reaction_wheels", ())] + [
+            float(m.noise) for m in getattr(model_adcs, "magnetorquers", ())
         ]
     return dict(
         propagation=estimator.propagation,
@@ -245,7 +244,7 @@ def _as_cpp_adcs(adcs, estimator_adcs=None, native_estimators=None):
     def convert_estimator(source):
         key = id(source)
         if key not in converted:
-            owner = (estimator_adcs or {}).get(key, adcs)
+            owner = (estimator_adcs or {}).get(key)
             converted[key] = _to_cpp_estimator(source, est_mod, owner)
             if native_estimators is not None and source is not None:
                 native_estimators[key] = converted[key]
@@ -322,7 +321,9 @@ def _prepare_model(satellite, model_satellite, environment):
         return None, None
     from .propagation.coupled_propagators._coupled_dynamics import _prepare
 
-    hardware = _prepare(model_satellite, environment, SimpleNamespace(forces=(), torques=()))
+    hardware = _prepare(
+        model_satellite, environment, SimpleNamespace(forces=(), torques=()), is_model=True
+    )
     adcs = model_satellite.adcs
     # Only the devices are read: the model's own flight software is ignored.
     devices = SimpleNamespace(
@@ -439,23 +440,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     separate = is_solver and getattr(solver, "coupled", None) is None
     propagator = None
     sensor_rows = None
-    diagnostic_fields = {
-        name for name in (
-            "estimated_attitude", "estimated_rate", "estimated_covariance",
-            "estimated_attitude_covariance", "estimated_rate_covariance",
-            "estimated_sensor_biases", "estimated_inertia",
-            "estimated_residual_dipole", "estimated_external_torque",
-            "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-            "measurement_innovation", "measurement_innovation_covariance",
-            "normalized_innovation_squared", "normalized_estimation_error_squared",
-            "measurement_residual", "kalman_gain", "expected_reading_missing",
-            "obc_mode", "adcs_mode", "adcs_goal",
-            "goal_attitude", "goal_rate",
-            "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-            "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-            "thruster_enabled",
-        ) if getattr(resultsformat, name)
-    }
+    diagnostic_fields = requested_diagnostics(resultsformat)
     if separate:
         if getattr(solver, "orbital", None) is None or getattr(solver, "attitude", None) is None:
             raise TypeError("separate Solver requires orbital and attitude solvers")

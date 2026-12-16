@@ -495,7 +495,7 @@ pub fn step_controller(
 
     if kind == CTRL_ATTITUDE {
         let p = &ctrl_rt.params[ctrl_idx];
-        let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim).into_owned();
+        let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim);
         return attitude_step(
             q,
             omega,

@@ -105,14 +105,14 @@ impl<'a> AugmentedProcess<'a> {
         let (q, w) = (s.quaternion, s.rate);
         let n = s.n_total;
         let b = self.meta.n_bias;
-        let (f6, _) = error_jacobians(q, w, &self.model, &self.inputs);
+        let (f6, _) = error_jacobians(q, w, &self.model, &self.inputs)?;
         let mut f = vec![0.; n * n];
         for i in 0..6 {
             f[i * n..i * n + 6].copy_from_slice(&f6[i]);
         }
         let mut acceleration = |state: &[f64]| -> Result<[f64; 3], &'static str> {
             self.set_parameters(state)?;
-            Ok(rates(q, w, &self.inputs.momentum, &self.model, &self.inputs, 0.).0)
+            Ok(rates(q, w, &self.inputs.momentum, &self.model, &self.inputs, 0.)?.0)
         };
         let mut perturbed = s.aug_state.clone();
         for j in b..s.aug_state.len() {
@@ -144,7 +144,7 @@ impl<'a> AugmentedProcess<'a> {
         dt: f64,
     ) -> Result<(), &'static str> {
         let (phi6, mut noise) = self.noise(s, dt)?;
-        let (q, w) = propagate(s.quaternion, s.rate, &self.model, &self.inputs, dt);
+        let (q, w) = propagate(s.quaternion, s.rate, &self.model, &self.inputs, dt)?;
         let n = s.n_total;
         let mut phi = identity_dyn(n);
         for i in 0..6 {
@@ -190,7 +190,7 @@ impl<'a> AugmentedProcess<'a> {
             clamp_inertia_augmented(&mut pts.aug_pts[k], &self.meta);
             self.set_parameters(&pts.aug_pts[k])?;
             (pts.q_pts[k], pts.w_pts[k]) =
-                propagate(pts.q_pts[k], pts.w_pts[k], &self.model, &self.inputs, dt);
+                propagate(pts.q_pts[k], pts.w_pts[k], &self.model, &self.inputs, dt)?;
         }
         let (q, w, state, deviations) =
             propagated_statistics(&pts.q_pts, &pts.w_pts, &pts.aug_pts, &pts.w_m, &self.meta);

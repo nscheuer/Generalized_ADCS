@@ -65,6 +65,13 @@ Eigen::Matrix<double, 2, 3> to_mat2x3(const py::handle &value,
   return mat;
 }
 
+bool to_constrain_roll(const py::handle &value) {
+  if (!PyBool_Check(value.ptr())) {
+    throw py::type_error("constrain_roll must be a bool");
+  }
+  return value.ptr() == Py_True;
+}
+
 goals::GoalRuntime to_runtime(const py::handle &runtime) {
   goals::GoalRuntime rt;
   if (!runtime.is_none()) {
@@ -353,9 +360,18 @@ void bind_goals(py::module_ &module) {
 
   py::class_<goals::CoordinateGoal, goals::Goal,
              std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")
-      .def(py::init<double, double, double, std::optional<Eigen::Vector3d>>(),
+      .def(py::init([](double lat, double lon, double alt,
+                       std::optional<Eigen::Vector3d> boresight,
+                       py::object constrain_roll) {
+             return goals::CoordinateGoal(lat, lon, alt, boresight,
+                                          to_constrain_roll(constrain_roll));
+           }),
            py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
-           py::arg("boresight") = std::nullopt)
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") =
+               goals::CoordinateGoal::kDefaultConstrainRoll)
+      .def_property_readonly("constrain_roll",
+                             &goals::CoordinateGoal::constrain_roll)
       .def_property_readonly("_boresight",
                              [](const goals::CoordinateGoal &self) {
                                return to_numpy(self.boresight());
@@ -372,7 +388,8 @@ void bind_goals(py::module_ &module) {
              std::shared_ptr<goals::CoordinateFMCGoal>>(module,
                                                         "CoordinateFMCGoal")
       .def(py::init([](double lat, double lon, double alt,
-                       py::object fmc_level, py::object max_off_nadir_deg) {
+                       py::object fmc_level, py::object max_off_nadir_deg,
+                       py::object constrain_roll) {
              const auto number = [](const py::handle &value) {
                if (PyBool_Check(value.ptr()) ||
                    py::isinstance(value, py::module_::import("numpy").attr("bool_"))) {
@@ -385,10 +402,13 @@ void bind_goals(py::module_ &module) {
                return result;
              };
              return goals::CoordinateFMCGoal(
-                 lat, lon, alt, number(fmc_level), number(max_off_nadir_deg));
+                 lat, lon, alt, number(fmc_level), number(max_off_nadir_deg),
+                 to_constrain_roll(constrain_roll));
            }),
            py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
-           py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0)
+           py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0,
+           py::arg("constrain_roll") =
+               goals::CoordinateFMCGoal::kDefaultConstrainRoll)
       .def_property_readonly("fmc_level",
                              &goals::CoordinateFMCGoal::fmc_level)
       .def_property_readonly("max_off_nadir_deg",

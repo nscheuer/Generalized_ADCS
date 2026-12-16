@@ -29,7 +29,7 @@ public:
       const ProcessModel *model = nullptr, const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
-  /// Propagate with the rigid-body process model (v0.2.2 behaviour): central
+  /// Propagate with the rigid-body process model using central
   /// difference of the RK4 step and the lifted Van Loan noise.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,

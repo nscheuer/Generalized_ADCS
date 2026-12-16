@@ -48,6 +48,17 @@ fn close(a: f64, b: f64) {
 }
 
 #[test]
+fn fine_sensor_half_angles_must_be_positive_and_at_most_a_quarter_turn() {
+    let make_sensor =
+        |fov| FineEarthSensor::new([0.; 3], id(), id(), [[1., 0.], [0., 1.]], [0.; 2], fov);
+    assert!(make_sensor([0.1, std::f64::consts::FRAC_PI_2]).is_ok());
+    for invalid in [0., -0.1, 1.6, f64::NAN, f64::INFINITY] {
+        assert!(make_sensor([invalid, 0.1]).is_err());
+        assert!(make_sensor([0.1, invalid]).is_err());
+    }
+}
+
+#[test]
 fn angles_are_measured_in_mounted_sensor_frame() {
     let o = q([0., 1., 0.], 0.2);
     let m = q([1., 0., 0.], -0.1);
