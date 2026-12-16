@@ -181,6 +181,23 @@ def validate_wheel_misalignment(wheels: list[Any]) -> None:
             )
 
 
+def validate_wheel_torque(wheels: Collection[Any], *, is_model: bool = False) -> None:
+    """Only a separate estimator model can supply wheel command uncertainty."""
+    for idx, wheel in enumerate(wheels):
+        if float(getattr(wheel, "bias", 0.0)) != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].bias is not implemented for simulated wheel torque."
+            )
+        noise = float(getattr(wheel, "noise", 0.0))
+        if is_model:
+            if not np.isfinite(noise) or noise < 0.0:
+                raise ValueError(f"ReactionWheel[{idx}].noise must be finite and nonnegative")
+        elif noise != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].noise is not implemented for simulated wheel torque."
+            )
+
+
 def _validate_magnetorquers(adcs: Any, backend: str) -> None:
     """Reject magnetorquer noise, bias, or misalignment (unsupported on all backends)."""
     for idx, mtq in enumerate(getattr(adcs, "magnetorquers", ()) or ()):
@@ -360,6 +377,7 @@ def validate_simulation_config(
     if adcs is None:
         return
 
+    validate_wheel_torque(getattr(adcs, "reaction_wheels", ()) or ())
     _validate_magnetorquers(adcs, backend)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
 
@@ -484,6 +502,7 @@ def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python"
                     f"model_satellite {group}[{index}] is named {model_name!r}; "
                     f"the satellite's is named {name!r}"
                 )
+    validate_wheel_torque(getattr(model_adcs, "reaction_wheels", ()) or (), is_model=True)
     _validate_magnetorquers(model_adcs, backend)
 
 

@@ -2,6 +2,7 @@
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
+from importlib import import_module
 from multiprocessing import get_context
 from threading import Event
 
@@ -29,6 +30,54 @@ def setup_mc() -> _Setup:
     )
     solver = g.CoupledSolver(g.CoupledRK4Propagator(dt=0.5), tf=5.0, progress=True)
     return satellite, g.Environment(planetary_body=g.Earth()), g.DynamicsConfig(), state, solver
+
+
+@pytest.mark.parametrize(
+    "package, override, expected",
+    [
+        ("GenADCS", None, "Python"),
+        ("GenADCS.backends.python", None, "Python"),
+        ("GenADCS.backends.shared.montecarlo", None, "Python"),
+        ("GenADCS.backends.cpp", None, "C"),
+        ("GenADCS.backends.rust", None, "Rust"),
+        ("GenADCS.backends.cpp", "Python", "Python"),
+        ("GenADCS.backends.rust", "cpp", "C"),
+        ("GenADCS.backends.cpp", "rust", "Rust"),
+    ],
+)
+@pytest.mark.parametrize("fleet", [False, True])
+def test_package_backend_dispatch(setup_mc, package, override, expected, fleet, monkeypatch):
+    # Check the function that actually integrates the run, as well as its recorded backend.
+    runner = import_module(package).simulate_mc
+    target = {"Python": "python", "C": "cpp", "Rust": "rust"}[expected]
+    entry = "simulate_constellation" if fleet else "simulate"
+    module = import_module(f"GenADCS.backends.{target}.{entry}")
+    simulate = getattr(module, entry)
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["backend"])
+        return simulate(*args, **kwargs)
+
+    monkeypatch.setattr(module, entry, record)
+    sat, env, dyn, state, solver = setup_mc
+    options = {} if override is None else {"backend": override}
+    # Exercise the native thread pool. The Python spy stays in the parent process.
+    n_runs = 1 if expected == "Python" else 2
+    result = runner(
+        sat, env, dyn, [state, state] if fleet else state, solver,
+        n_runs=n_runs, max_workers=2, **options,
+    )
+    assert not result.failures
+    assert calls == [expected] * n_runs
+    assert all(run.configuration["backend"] == expected for run in result)
+
+
+@pytest.mark.parametrize("package", ["cpp", "rust"])
+def test_native_mc_rejects_unknown_override(setup_mc, package):
+    runner = import_module(f"GenADCS.backends.{package}").simulate_mc
+    with pytest.raises(ValueError, match="unknown backend"):
+        runner(*setup_mc, n_runs=1, backend="unknown")
 
 
 @pytest.mark.parametrize("short", ["satellite", "dynamics"])

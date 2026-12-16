@@ -99,7 +99,7 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
             )
 
 
-def _prepare(satellite, environment, dynamics):
+def _prepare(satellite, environment, dynamics, *, is_model=False):
     from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
@@ -112,10 +112,11 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("geometry requires positive finite mass and finite 3x3 inertia")
     if not np.allclose(inertia, inertia.T) or np.linalg.eigvalsh(inertia).min() <= 0:
         raise ValueError("geometry.inertia must be symmetric positive definite")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
 
     wheels = satellite.adcs.reaction_wheels
     validate_wheel_misalignment(wheels)
+    validate_wheel_torque(wheels, is_model=is_model)
     wheel_axes = np.ascontiguousarray(
         np.array([reaction_wheel_axis(w.orientation) for w in wheels], dtype=np.float64).reshape((-1, 3))
     )

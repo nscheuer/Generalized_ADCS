@@ -11,6 +11,12 @@ any failures.
 Overview
 --------
 
+The import determines the default backend. Importing ``simulate_mc`` from
+``GenADCS``, ``GenADCS.backends.python`` or ``GenADCS.backends.shared.montecarlo``
+selects ``"Python"``. Importing it from ``GenADCS.backends.cpp`` selects ``"C"``
+and from ``GenADCS.backends.rust`` selects ``"Rust"``. Pass ``backend=`` to
+override any of these defaults for a single call.
+
 Each Monte Carlo run materializes its own ``(satellite, dynamics, state,
 solver)`` tuple from the configuration before the native integrator is invoked,
 so every backend sees identical inputs and the ensemble stays reproducible for

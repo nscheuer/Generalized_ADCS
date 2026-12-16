@@ -43,6 +43,13 @@ wrap the whole control law in `CustomController` on Python.
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
   no bias.
+- **Reaction wheels.** Keep `bias` and `noise` at zero on the simulated
+  satellite. Nonzero values raise `NotImplementedError` during setup.
+  To model command uncertainty in a dynamics-based attitude filter, set
+  its `control_noise` or set wheel `noise` on a separate
+  [model satellite](hardware/satellite.md). Explicit `control_noise` takes
+  precedence. These settings affect filter covariance only. Wheel `bias`
+  must also be zero on the model.
 - **Magnetorquers.** Keep `noise` and `bias` at zero and `misalignment` at
   `(0, 0, 0)`. Nonzero values raise `NotImplementedError`.
 - **Forces and torques.** Pass built-in models in the `dynamics` argument of

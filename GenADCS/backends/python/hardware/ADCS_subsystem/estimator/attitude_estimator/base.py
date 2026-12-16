@@ -59,9 +59,9 @@ class AttitudeEstimator:
         nominal parameters. Default none, as v0.2.2.
     :param control_noise: One-sigma command noise per actuator, wheels first
         [N m] then magnetorquers [A m^2], entered as a held input error.
-        ``None`` uses each actuator's ``noise``. The simulated truth does
-        not inject actuator noise yet, so a nonzero ``noise`` only widens
-        the estimator's process noise.
+        ``None`` uses each actuator's ``noise`` from the estimator model.
+        A separate model satellite can specify wheel noise for the filter.
+        The simulated satellite requires zero wheel noise and bias.
     """
 
     DIAGNOSTIC_FIELDS = frozenset(
