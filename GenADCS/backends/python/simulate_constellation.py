@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from dataclasses import replace
 import math
 
@@ -21,7 +23,7 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.constellation import constellation_epoch
+from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     resolve_estimator_models,
@@ -121,15 +123,35 @@ def _integrate_custom_chunk(groups, route, stride, start, count):
                 index += 1  # noqa: SIM113 - Numba must unroll the heterogeneous tuple directly.
 
 
-def _integrate_constellation_chunk(members, start: int, count: int) -> None:
+def _integrate_constellation_chunk(members, start: int, count: int, pool=None, own=None) -> None:
     """Advance each member by ``count`` integration steps from ``start``.
 
     Numba specialises the compiled kernel for individual member types,
     avoiding a separate signature for every fleet size and member mix.
+    With a thread ``pool`` the members run side by side, except that member
+    ``own`` stays on the calling thread. The first failure in member order
+    is raised, as without threads.
     """
-    for head, tail in members:
-        y = head[0]
-        y[:] = _integrate_chunk(*head, start, count, *tail)
+
+    def run(i: int) -> None:
+        head, tail = members[i]
+        head[0][:] = _integrate_chunk(*head, start, count, *tail)
+
+    if pool is None:
+        for i in range(len(members)):
+            run(i)
+        return
+    jobs = {i: pool.submit(run, i) for i in range(len(members)) if i != own}
+    failures = {}
+    if own is not None:
+        try:
+            run(own)
+        except Exception as exc:
+            failures[own] = exc
+    wait(jobs.values())
+    failures.update((i, job.exception()) for i, job in jobs.items() if job.exception())
+    if failures:
+        raise failures[min(failures)]
 
 
 def _normalize_inputs(
@@ -180,6 +202,10 @@ def simulate_constellation(
     Custom controllers and estimators, including compiled kernels, run in
     time order with simultaneous ticks in satellite order. For independent
     random streams, keep generator state in each member's custom state.
+
+    Other members run on one thread each, up to the number of processors, and
+    the results do not depend on that number. Members run one after another
+    inside Monte Carlo workers, and in Python when Numba compilation is off.
 
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
@@ -571,29 +597,38 @@ def simulate_constellation(
     else:
         stride, groups, route, independent = 0, (), None, members
 
+    # A single custom member stays on this thread, whose random stream its
+    # compiled law may use. Without Numba the threads would only take turns.
+    own = next(iter(custom)) if len(custom) == 1 else None
+    threads = 1 if config.DISABLE_JIT else member_threads(len(independent))
+
     def advance(start: int, count: int) -> None:
-        if independent:
+        if threads > 1:
+            _integrate_constellation_chunk(independent, start, count, pool, own)
+        elif independent:
             _integrate_constellation_chunk(independent, start, count)
         if groups:
             _integrate_custom_chunk(groups, route, stride, start, count)
 
-    if solver.progress and step_count:
-        from tqdm import tqdm
+    pool = ThreadPoolExecutor(threads) if threads > 1 else nullcontext()
+    with pool:
+        if solver.progress and step_count:
+            from tqdm import tqdm
 
-        chunk = max(1, int(solver.progress_chunk_steps))
-        with tqdm(total=1, desc="Compiling Numba constellation kernels", unit="stage") as bar:
-            advance(0, 0)
-            bar.update(1)
-        with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
-            for start in range(0, step_count, chunk):
-                count = min(chunk, step_count - start)
+            chunk = max(1, int(solver.progress_chunk_steps))
+            with tqdm(total=1, desc="Compiling Numba constellation kernels", unit="stage") as bar:
+                advance(0, 0)
+                bar.update(1)
+            with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
+                for start in range(0, step_count, chunk):
+                    count = min(chunk, step_count - start)
+                    advance(start, count)
+                    bar.update(count)
+        else:
+            # Return from Numba periodically so Python can deliver pending Ctrl-C.
+            for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
+                count = min(SIGNAL_CHUNK_STEPS, step_count - start)
                 advance(start, count)
-                bar.update(count)
-    else:
-        # Return from Numba periodically so Python can deliver pending Ctrl-C.
-        for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
-            count = min(SIGNAL_CHUNK_STEPS, step_count - start)
-            advance(start, count)
 
     sat_results: dict[str, SatelliteResult] = {}
     on_grid = recorded_rows(elapsed, dt, resultsformat.N)

@@ -102,12 +102,13 @@ struct ConstellationMember {
       nullptr;
   bool use_estimated_orbit = true;
 };
-/// Run a coupled RK4 constellation simulation, stepping all satellites together at each step.
+/// Run a coupled RK4 constellation. Members are independent and run on up to
+/// @p threads threads; the results do not depend on that number.
 std::vector<SeparateSimulation> simulate_constellation_coupled(
     std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
     int record_every, std::set<std::string> fields,
     bool progress = false, std::size_t chunk_steps = 500,
-    const SignalCheck &check_signal = {});
+    const SignalCheck &check_signal = {}, std::size_t threads = 1);
 /// Indices of the rows that end a whole step k = round(t / dt) with k a multiple of every.
 std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
                                         int every);

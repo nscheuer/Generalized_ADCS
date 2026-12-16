@@ -13,6 +13,7 @@ include!("_dop853_coefficients.rs");
 include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
+mod member_threads;
 #[path = "../../dynamics/drag_model/sentman.rs"]
 pub mod sentman_kernel;
 
@@ -113,6 +114,9 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_obc_without_state_machine.rs"]
 mod test_obc_without_state_machine;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_member_threads.rs"]
+mod test_member_threads;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;

@@ -1,0 +1,216 @@
+"""A fleet gives the same results and errors on one thread and on many.
+
+The Python backend uses threads only with Numba compilation on.
+"""
+
+import _thread
+import math
+import os
+import signal
+import threading
+import time
+
+import numpy as np
+import pytest
+
+import GenADCS as g
+from GenADCS.backends.python.dynamics import ProjectedAreaDragForceModel
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    QuaternionPD,
+    ReactionWheel,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.shared import constellation, montecarlo
+from GenADCS.backends.shared.constellation import member_threads, one_member_thread
+
+BACKENDS = ("Python", "C", "Rust")
+# The Python fleet supports the coupled RK4 integrator only.
+CASES = [
+    (backend, kind)
+    for backend in BACKENDS
+    for kind in ("rk4", "dop853", "split")
+    if backend != "Python" or kind == "rk4"
+]
+JD = 2_461_000.5
+MU = g.Earth().gravitational_parameter
+
+
+@pytest.fixture(autouse=True)
+def four_processors(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: range(4), raising=False)
+
+
+def _satellite(adcs: bool = True) -> g.Satellite:
+    # The panel faces +y, the direction of flight.
+    panel = g.SatellitePanel((0.0, 0.1, 0.0), (-np.pi / 2, 0.0, 0.0), (1.0, 1.0))
+    geometry = g.SatelliteGeometry(mass=4.0, inertia=np.diag([0.08, 0.09, 0.1]), panels=[panel])
+    if not adcs:
+        return g.Satellite(geometry)
+    q, w = np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.03])
+    mode = ADCSMode(
+        "track",
+        goal=AngularRateGoal(np.zeros(3)),
+        controller=AttitudeController(feedback=QuaternionPD(kp=0.1, kd=0.025)),
+    )
+    subsystem = g.ADCSSubsystem(
+        N=2,
+        reaction_wheels=[ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.001, 0.004, 0.01)],
+        sensors=[Gyroscope(np.zeros(3), q, q, 10.0, 4e-6 * np.eye(3), np.zeros(3))],
+        estimator=AttitudeMEKF(q, w, np.eye(6) * 1e-5, 0.0),
+        state_machine=ADCSStateMachine(initial="track", modes=[mode]),
+    )
+    return g.Satellite(geometry, adcs=subsystem)
+
+
+def _state(radius: float, rate: float = 0.03, wheels: int = 1) -> g.State:
+    return g.State(
+        g.AttitudeState((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, rate)),
+        g.OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, math.sqrt(MU / radius), 0.0], JD
+        ),
+        g.WheelMomentumState(wheel_momentum=np.zeros(wheels)),
+    )
+
+
+def _solver(kind: str, dt: float, tf: float, progress: bool = False):
+    if kind == "split":
+        return g.Solver(
+            orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(dt)),
+            attitude=g.AttitudeSolver(g.RK4AttitudePropagator(dt)),
+            tf=tf,
+            progress=progress,
+        )
+    propagator = g.CoupledRK4Propagator(dt) if kind == "rk4" else g.CoupledDOP853Propagator(dt=dt)
+    return g.CoupledSolver(propagator, tf=tf, progress=progress)
+
+
+@pytest.mark.parametrize("progress", [False, True])
+@pytest.mark.parametrize(("backend", "kind"), CASES)
+def test_results_do_not_depend_on_the_thread_count(backend, kind, progress):
+    satellite = _satellite()
+    environment = g.Environment(planetary_body=g.Earth(), atmosphere=g.NRLMSISE00())
+    forces = [] if kind == "split" else [ProjectedAreaDragForceModel(satellite.geometry)]
+    states = [_state(6.8e6 + 2e4 * i, 0.01 * (i + 1)) for i in range(6)]
+
+    def run():
+        return g.simulate_constellation(
+            satellite,  # one object, shared by all members
+            environment,
+            g.DynamicsConfig(forces=forces, torques=[]),
+            states,
+            _solver(kind, 0.5, 300.0, progress),
+            backend=backend,
+            seed=17,
+            resultsformat=g.ResultsFormat(
+                N=20,
+                satellite_position=True,
+                satellite_rate=True,
+                satellite_wheel_momenta=True,
+                aerodynamic_force=True,
+                gyroscope_reading=True,
+                estimated_rate=True,
+                commanded_wheel_torque=True,
+            ),
+        )
+
+    with one_member_thread():
+        alone = run()
+    together = run()
+    assert list(together.satellites) == list(alone.satellites) == [f"sat_{i:03d}" for i in range(6)]
+    for name, expected in alone.satellites.items():
+        actual = together.satellites[name]
+        assert expected.satellite_position.shape == (31, 3)
+        np.testing.assert_array_equal(actual.times_s, expected.times_s)
+        assert actual.fields.keys() == expected.fields.keys()
+        for field, values in expected.fields.items():
+            if isinstance(values, np.ndarray):
+                np.testing.assert_array_equal(actual.fields[field], values, err_msg=field)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_reported_failure_does_not_depend_on_the_thread_count(backend):
+    # Two members fail in different ways: one falls into the Earth after
+    # minutes, the other overflows in the first step.
+    falling = g.State(
+        g.AttitudeState((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        g.OrbitalState.from_cartesian([6.478e6, 0.0, 0.0], [0.0, 0.0, 0.0], JD),
+        g.WheelMomentumState(wheel_momentum=np.zeros(0)),
+    )
+    states = [_state(7e6, wheels=0), falling, _state(7e6, 1e150, 0), _state(7.1e6, wheels=0)]
+
+    def message():
+        with pytest.raises(ValueError) as error:
+            g.simulate_constellation(
+                _satellite(adcs=False),
+                g.Environment(planetary_body=g.Earth()),
+                g.DynamicsConfig(forces=[], torques=[]),
+                states,
+                _solver("rk4", 1.0, 1000.0),
+                backend=backend,
+            )
+        return str(error.value)
+
+    with one_member_thread():
+        expected = message()
+    assert {message() for _ in range(5)} == {expected}
+
+
+@pytest.mark.parametrize(("backend", "kind"), [c for c in CASES if c[1] != "dop853"])
+def test_ctrl_c_stops_all_members(backend, kind):
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("signal handlers can only be set from the main thread")
+
+    def run(dt, tf, every):
+        return g.simulate_constellation(
+            _satellite(adcs=False),
+            g.Environment(planetary_body=g.Earth()),
+            g.DynamicsConfig(forces=[], torques=[]),
+            [_state(7e6 + i, wheels=0) for i in range(6)],
+            _solver(kind, dt, tf),
+            backend=backend,
+            resultsformat=g.ResultsFormat(N=every),
+        )
+
+    run(1.0, 5.0, 1)  # compile first
+    armed = [True]
+
+    def raise_interrupt(signum, frame):
+        if armed[0]:
+            raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGINT, raise_interrupt)
+    timer = threading.Timer(1.0, _thread.interrupt_main)
+    timer.daemon = True
+    try:
+        started = time.monotonic()
+        timer.start()
+        with pytest.raises(KeyboardInterrupt):
+            run(0.05, 1.0e6, 10**7)
+        armed[0] = False
+        assert time.monotonic() - started < 8.0
+    finally:
+        armed[0] = False
+        timer.cancel()
+        timer.join()
+        signal.signal(signal.SIGINT, previous)
+    run(1.0, 5.0, 1)  # the next run is not affected
+
+
+def test_thread_count_follows_members_and_processors():
+    assert [member_threads(n) for n in (1, 3, 4, 48)] == [1, 3, 4, 4]
+    with one_member_thread():
+        assert member_threads(48) == 1
+    assert member_threads(48) == 4
+
+
+def test_monte_carlo_workers_do_not_start_member_threads(monkeypatch):
+    seen = []
+    monkeypatch.setattr(montecarlo, "_exec_mc_case", lambda *_: seen.append(member_threads(8)))
+    montecarlo._exec_mc_worker(())
+    assert seen == [1]
+    assert constellation.member_threads(8) == 4
