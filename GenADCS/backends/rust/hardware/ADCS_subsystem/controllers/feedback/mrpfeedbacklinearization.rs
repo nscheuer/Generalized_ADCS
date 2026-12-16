@@ -1,18 +1,7 @@
 use math_native::quaternion_to_mrp_native;
 
 use super::feedback::{to_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
+use math_native::{cross3, dot3};
 
 fn mat3_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     [

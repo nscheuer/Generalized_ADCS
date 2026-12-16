@@ -1,8 +1,8 @@
 #include "attitude_sequential_srukf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
-#include "reset_jacobian.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -24,6 +24,11 @@ constexpr double kPi = 3.14159265358979323846;
 const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 using SigmaWeights = Eigen::Matrix<double, kSigmaCount, 1>;
 using SigmaRates = Eigen::Matrix<double, kSigmaCount, 3>;
 using SigmaDeviations = Eigen::Matrix<double, kSigmaCount, kDim>;
@@ -42,43 +47,6 @@ void validate_ukf_params(double alpha, double beta, double kappa) {
   if (alpha * alpha * (kDim + kappa) <= 0.0) {
     throw std::invalid_argument("alpha and kappa must give a positive UKF scale");
   }
-}
-
-inline Q quat(const Eigen::Vector4d &v) {
-  return Q(v[0], v[1], v[2], v[3]);
-}
-
-inline Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle == 0.0) {
-    return Q(1.0, 0.0, 0.0, 0.0);
-  }
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  const double half = 0.5 * angle;
-  const double scale = std::sin(half) / angle;
-  return Q(std::cos(half), v.x() * scale, v.y() * scale, v.z() * scale);
-}
-
-inline Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n == 0.0) {
-    return Eigen::Vector3d::Zero();
-  }
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return (2.0 * std::atan2(n, q.w()) / n) * q.vec();
 }
 
 inline double wrap_angle(double value) {
@@ -487,7 +455,7 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   }
 
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
   const Matrix6 s_next =
       qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
 
@@ -701,7 +669,7 @@ void correct_non_detection(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
       cholupdate<kDim>(s_mat, std::sqrt(std::abs(terms.spread)) * p_xz,
                        terms.spread > 0.0 ? 1.0 : -1.0);
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
   s_mat = qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
   q = (expmap(delta.head<3>()) * q).normalized();
   w += delta.tail<3>();
