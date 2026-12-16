@@ -120,6 +120,48 @@ def test_uncoupled_is_single_threaded_chunked() -> None:
     assert "Event(" not in src
 
 
+def test_split_prepares_one_stage_view_for_all_chunks(monkeypatch) -> None:
+    env, state, sat, dyn, rf = _make_setup()
+    select = uncoupled_mod._stage_runtime
+    stages = []
+
+    def select_once(runtime):
+        stage = select(runtime)
+        assert not hasattr(stage, "magnetic_g")
+        assert not hasattr(stage, "disturbance_factors")
+        assert stage.wheel_commands is runtime.wheel_commands
+        assert stage.disturbance_torque_b is runtime.disturbance_torque_b
+        stages.append(stage)
+        return stage
+
+    monkeypatch.setattr(uncoupled_mod, "_stage_runtime", select_once)
+    solver = Solver(
+        orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+        attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+        tf=1.0,
+        progress=True,
+        progress_chunk_steps=1,
+    )
+    simulate(sat, env, dyn, state, solver, resultsformat=rf, seed=42)
+    assert len(stages) == 1
+
+
+def test_split_attitude_step_rejects_missing_stage_tables(monkeypatch) -> None:
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False)
+    select = uncoupled_mod._stage_runtime
+
+    def missing_field(runtime):
+        # A magnetorquer needs the field even while its command is zero.
+        return select(runtime)._replace(mtq_axes=np.eye(3), dipole_commands=np.zeros(3))
+
+    monkeypatch.setattr(uncoupled_mod, "_stage_runtime", missing_field)
+    with pytest.raises(ValueError, match="missing required environment tables"):
+        uncoupled_mod.simulate_uncoupled(
+            state, sat, env, dyn, dt=0.25, tf=0.25, record_every=1,
+            sensor_every=0, seed=0, estimator_flags=0,
+        )
+
+
 @pytest.mark.parametrize("chunk_steps", [1, 3, 7, 500])
 def test_uncoupled_progress_matches_non_progress_exact(chunk_steps: int) -> None:
     env, state, sat, dyn, rf = _make_setup(with_adcs=True)
