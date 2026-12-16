@@ -73,6 +73,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer impo
     magnetorquer_axis,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
     reaction_wheel_axis,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
@@ -82,6 +83,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
@@ -729,9 +731,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     wheel_inertias = np.ascontiguousarray(
         np.array([wheel.rotational_inertia for wheel in wheels], dtype=np.float64)
     )
-    wheel_torque_limits = np.asarray(
-        [wheel.max_torque for wheel in wheels], dtype=np.float64
-    )
+    wheel_torque_limits = max_torque_limits(wheels)
     wheel_max_momentum = np.asarray(
         [wheel.max_momentum for wheel in wheels], dtype=np.float64
     )
@@ -747,11 +747,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError("wheel axes, inertias and limits must be finite and valid")
     # Before the first control update all motor torques are zero.
     commands = np.zeros(len(wheels), dtype=np.float64)
-    bus_inertia = inertia.copy()
-    for wheel in range(len(wheels)):
-        bus_inertia -= wheel_inertias[wheel] * np.outer(
-            wheel_axes[wheel], wheel_axes[wheel]
-        )
+    bus_inertia = bus_inertia_excluding_rotors(inertia, wheel_axes, wheel_inertias)
     if np.linalg.eigvalsh(bus_inertia).min() <= 0:
         raise ValueError("inertia excluding wheel rotors must be positive definite")
     body = environment.planetary_body

@@ -1,6 +1,7 @@
 //! Validated initial state shared by attitude estimators.
 
 use super::process_model::PropagationOptions;
+use math_native::qnorm as norm4;
 
 pub type Mat6 = [[f64; 6]; 6];
 pub type Mat3 = [[f64; 3]; 3];
@@ -86,9 +87,6 @@ impl AttitudeEstimator {
     }
 }
 
-fn norm4(q: [f64; 4]) -> f64 {
-    q.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
 pub(crate) fn symmetric3(a: Mat3) -> bool {
     (0..3).all(|i| (0..3).all(|j| close(a[i][j], a[j][i])))
 }
