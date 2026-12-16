@@ -208,6 +208,23 @@ def test_zero_rate_spherical_dynamics_matches_the_constant_rate_predict():
     np.testing.assert_allclose(a[2], b[2], rtol=0, atol=1e-17)
 
 
+@pytest.mark.parametrize(
+    "predict, size",
+    [
+        (attitude_mekf.predict_dynamics, 6),
+        (attitude_ekf.predict_dynamics, 7),
+        (attitude_sequential_ukf.predict_dynamics, 6),
+        (attitude_sequential_srukf.predict_dynamics, 6),
+    ],
+)
+def test_dynamics_predictors_reject_invalid_steps(predict, size):
+    model, inputs = _model(np.eye(3)), _inputs(np.zeros(3))
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    for dt in (np.nan, np.inf, -np.inf, -0.1):
+        with pytest.raises(ValueError, match="dt"):
+            predict(q, np.zeros(3), np.eye(size), np.zeros((3, 3)), dt, model, inputs)
+
+
 def test_every_plain_filter_mean_follows_the_constant_torque_closed_form():
     inertia, w0n, taun, dt = 0.4, 0.01, 2e-4, 2.0
     axis = np.array([0.0, 0.6, 0.8])

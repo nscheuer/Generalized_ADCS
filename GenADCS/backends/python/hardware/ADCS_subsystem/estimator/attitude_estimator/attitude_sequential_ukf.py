@@ -311,8 +311,8 @@ def predict(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate sigma points and add continuous white angular-acceleration noise."""
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         # No elapsed time. Avoid inventing spread by recombining sigma points.
         _ukf_weights(alpha, beta, kappa)
@@ -358,8 +358,8 @@ def predict_dynamics(
     The additive noise is the Van Loan ``Qd`` of the error-state Jacobian at
     the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)

@@ -96,8 +96,8 @@ def _predict_sqrt_augmented(
     beta: float,
     kappa: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()

@@ -569,8 +569,8 @@ pub fn predict_augmented(
     mag_field_i: [f64; 3],
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let n_aug = aug_state.len();
     if dt == 0.0 {

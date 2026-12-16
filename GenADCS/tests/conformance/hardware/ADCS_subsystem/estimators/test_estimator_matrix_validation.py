@@ -42,3 +42,47 @@ def test_estimator_checks_scaled_matrices(adcs_api, estimator, size, quantity):
         indefinite[-3:, -3:] = scale * (1.75 * np.eye(3) - 0.75)
         with pytest.raises(ValueError, match=quantity):
             construct(indefinite)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AttitudeMEKF",
+        "AttitudeSequentialUKF",
+        "AttitudeBatchedUKF",
+        "AttitudeSequentialSRUKF",
+        "AttitudeEKF",
+    ],
+)
+def test_import_validates_destination_covariance(adcs_api, name):
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    ekf = name == "AttitudeEKF"
+    target = getattr(adcs_api, name)(q, np.zeros(3), np.eye(7 if ekf else 6), 0.0)
+
+    def estimate(covariance):
+        return adcs_api.AttitudeEstimate(
+            q, (("attitude", 3), ("rate", 3)), np.zeros(6), covariance
+        )
+
+    # These pass the exchange format's absolute eigenvalue tolerance.
+    negative = np.diag([-5e-13, 1.0, 1.0, 1.0, 1.0, 1.0])
+    indefinite = np.eye(6) * 1e-16
+    indefinite[0, 1] = indefinite[1, 0] = 5e-16
+    for matrix in (negative, indefinite):
+        source = estimate(matrix)
+        with pytest.raises(ValueError, match="covariance"):
+            target.import_estimate(source)
+
+    if not ekf:  # The EKF explicitly symmetrizes the lifted covariance.
+        asymmetric = 1e6 * np.eye(6)
+        asymmetric[0, 1] = 1e-4
+        source = estimate(asymmetric)
+        with pytest.raises(ValueError, match="covariance"):
+            target.import_estimate(source)
+
+    # Accept a singular, rank-one prior without introducing any jitter.
+    v = np.array([0.0, 1e-8, 1.0, 0.0, 0.5, -0.25])
+    updated, _ = target.import_estimate(estimate(np.outer(v, v)))
+    if ekf:
+        v = np.r_[0.0, 0.5 * v[:3], v[3:]]
+    np.testing.assert_array_equal(updated.covariance, np.outer(v, v))
