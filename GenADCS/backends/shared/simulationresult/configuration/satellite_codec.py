@@ -788,8 +788,7 @@ def decode_satellite(block: dict, backend: str | None = None, partial: bool = Fa
             setattr(adcs, slot, decode_value(block[key], ctx))
     obc = None if block.get("obc") is None else decode_value(block["obc"], ctx)
     state_machine = None if block.get("state_machine") is None else decode_value(block["state_machine"], ctx)
-    # By keyword: Python's Satellite takes (geometry, adcs, obc, state_machine),
-    # C++ and Rust take (geometry, adcs, state_machine, obc).
+    # By keyword: every backend takes (geometry, adcs, state_machine, obc).
     return hardware.Satellite(geometry=geometry, adcs=adcs, obc=obc, state_machine=state_machine)
 
 

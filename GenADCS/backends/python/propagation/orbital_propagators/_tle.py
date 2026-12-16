@@ -12,10 +12,12 @@ import warnings
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
+
 from ._sgp4_kernel import TWOPI, sgp4_gcrf_tsince, sgp4_init
 
 #: TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
-EARTH_MU = 3.986004415e14
+EARTH_MU = EARTH_MU_M3_S2
 #: SGP4 reference density 2.461e-5 kg/m^2/km, expressed per Earth radius.
 SGP4_RHO0 = 0.15696615
 _XPDOTP = 1440.0 / TWOPI
