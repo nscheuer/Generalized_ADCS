@@ -19,6 +19,27 @@ Between sensor samples the plain filters (`AttitudeEKF`, `AttitudeMEKF`, `Attitu
   where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the simulated satellite's nominal parameters. The covariance uses the left-error Jacobian $\mathbf{F}$ at the prior mean, discretized with Van Loan's method from $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$, $\boldsymbol{\Gamma} = \int_0^{\Delta t} e^{\mathbf{F}s}\mathbf{B}\,ds$, with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`).
 - `"constant_rate"` assumes a constant body rate with white angular acceleration of spectral density `acceleration_psd`, so the nominal state propagates as $\hat{\mathbf{q}}_{k+1} = \operatorname{Exp}(-\hat{\boldsymbol{\omega}}\,\Delta t) \otimes \hat{\mathbf{q}}_k$.
 
+By default the estimator inherits the simulated satellite's inertia. For
+each satellite, simulation preparation checks that the two triangles of
+`geometry.inertia` agree within `numpy.allclose` tolerance and averages
+each mirrored pair. Both the plant and a filter inheriting its inertia use
+that symmetric tensor. The input geometry stays unchanged.
+
+To study model error, supply a separate `model_satellite` or select a
+satellite for one filter with `estimator_models`. Its inertia is prepared
+independently. For example, the simulated satellite can have
+$J_{xx}=0.10$ kg m² while the filter assumes $0.12$ kg m². An explicit
+`inertia=` on the filter takes priority over its satellite.
+
+For an explicit `inertia=`, the plain filters accept a finite $3\times3$ inertia tensor in kg m² when
+$\|J-J^T\|_F \le 10^{-8}\|J\|_F$. They average the two triangles and require
+the resulting tensor to be positive definite. To reject singular matrices
+despite roundoff, each squared Cholesky diagonal must exceed
+$192\epsilon$ times the corresponding inertia diagonal, where $\epsilon$
+is double-precision machine epsilon. The stored `inertia` and the
+dynamics use that same symmetric tensor. The bus inertia after subtracting
+the wheel rotors' spin-axis terms must also be positive definite.
+
 For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **next** interval. For example, a thruster enabled at 1 s and disabled at 2 s contributes one second of torque to a prediction from 0 to 4 s. The filter predicts up to each change with the previous torque. Only the 4 s reading updates the estimate. The OBC sees the last sampled estimate between ticks.
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
