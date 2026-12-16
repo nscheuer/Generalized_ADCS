@@ -64,11 +64,6 @@ wrap the whole control law in `CustomController` on Python.
   UKF use their own process models. The plain-filter options `propagation`,
   `disturbance_torques` and `control_noise` do not configure them
   ([#616](https://github.com/nscheuer/Generalized_ADCS/issues/616)).
-- **Rust batched UKF.** An update accepts at most 256 scalar rows in the
-  stacked measurement. A three-axis gyro contributes three rows. Fine Sun and
-  Earth updates run separately. Exceeding the limit raises an error. The
-  innovation covariance buffer alone allocates 512 KiB per batched update
-  ([#640](https://github.com/nscheuer/Generalized_ADCS/issues/640)).
 - **Rust standalone attitude propagation.** Pass `RK4AttitudePropagator`
   to the split solver. Its Rust wrapper has no standalone `step()` method.
   The Python and C++ wrappers expose that method

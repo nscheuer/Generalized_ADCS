@@ -1,3 +1,5 @@
+// Julian dates in the named time scale (UTC, TAI, TT, TDB, UT1).
+// See docs/source/CONVENTIONS.md.
 const SECS: f64 = 86400.0;
 const LEAPS: [(f64, f64); 28] = [
     (2441317.5, 10.),

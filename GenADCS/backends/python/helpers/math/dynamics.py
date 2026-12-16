@@ -1,3 +1,7 @@
+"""Rotational dynamics in body axes: rad/s, N·m, kg·m² and N·m·s.
+See docs/source/CONVENTIONS.md.
+"""
+
 import warnings
 
 import numpy as np

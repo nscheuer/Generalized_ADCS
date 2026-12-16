@@ -1,4 +1,4 @@
-"""Rust-backed ADCS Omni components."""
+"""Rust-backed GenADCS components."""
 
 __all__ = [
     "MCConfig",

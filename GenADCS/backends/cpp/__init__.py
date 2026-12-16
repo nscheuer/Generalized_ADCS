@@ -1,4 +1,4 @@
-"""C++ implementations of ADCS Omni components."""
+"""C++ implementations of GenADCS components."""
 from GenADCS.backends.shared.montecarlo import MCConfig, MonteCarloConfig, simulate_mc
 from .simulate import MonteCarloResult, ResultsFormat, SimulationResult, simulate
 from .simulate_constellation import simulate_constellation

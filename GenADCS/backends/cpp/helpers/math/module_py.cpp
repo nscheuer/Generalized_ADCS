@@ -16,7 +16,7 @@ void bind_rotations_mrp_modified_rodrigues_parameters(py::module_ &module);
 void bind_rotations_rodrigues_rodrigues_parameters(py::module_ &module);
 void bind_time_conversions(py::module_ &module);
 PYBIND11_MODULE(_helpers, module) {
-  module.doc() = "Eigen-backed C++ ADCS Omni mathematical helpers";
+  module.doc() = "Eigen-backed C++ GenADCS mathematical helpers";
   bind_rotations__parameter_base(module);
   bind_vector(module);
   bind_derivatives(module);
