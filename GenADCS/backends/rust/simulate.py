@@ -29,7 +29,9 @@ def _prepare_model(satellite, model_satellite, environment):
         return None, None
     from .propagation.coupled_propagators._coupled_dynamics import _prepare
 
-    hardware = _prepare(model_satellite, environment, SimpleNamespace(forces=(), torques=()))
+    hardware = _prepare(
+        model_satellite, environment, SimpleNamespace(forces=(), torques=()), is_model=True
+    )
     return hardware, model_satellite.adcs
 
 

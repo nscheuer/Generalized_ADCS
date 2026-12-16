@@ -24,7 +24,7 @@ use super::augmented_attitude_mekf::{
 };
 use super::augmented_attitude_srukf::{AugmentedAttitudeSRUKF, AugmentedSrukfRuntimeState};
 use super::augmented_attitude_ukf::{AugmentedAttitudeUKF, AugmentedUkfRuntimeState};
-use super::base::{min_eigenvalue, AttitudeEstimator, Mat6};
+use super::base::{is_psd, min_eigenvalue, AttitudeEstimator, Mat6};
 
 /// Block kinds. Codes 6 and above are reserved for future blocks (wheel
 /// momentum, orbit).
@@ -456,6 +456,16 @@ fn flat6(p: &Mat6) -> Vec<f64> {
     p.iter().flatten().copied().collect()
 }
 
+// Plain imports update the estimator in place. Apply the constructor's
+// correlation-scaled check to the final covariance before changing any state.
+fn checked_plain_covariance<const N: usize>(cov: &[f64]) -> Result<[[f64; N]; N], String> {
+    let matrix = std::array::from_fn(|i| std::array::from_fn(|j| cov[i * N + j]));
+    if !is_psd(&matrix) {
+        return Err("covariance must be finite, symmetric and positive semidefinite".to_owned());
+    }
+    Ok(matrix)
+}
+
 impl EstimateHandoff for AttitudeEstimator {
     fn export_estimate(&self) -> AttitudeEstimate {
         export_tangent(
@@ -473,9 +483,10 @@ impl EstimateHandoff for AttitudeEstimator {
         let mut mean = plain_mean(self.rate);
         let mut cov = flat6(&self.covariance);
         let report = import_tangent(&mut mean, &mut cov, &plain_layout(), estimate)?;
+        let covariance = checked_plain_covariance(&cov)?;
         self.quaternion = estimate.quaternion.map(|x| x / norm(estimate.quaternion));
         self.rate = [mean[3], mean[4], mean[5]];
-        self.covariance = std::array::from_fn(|i| std::array::from_fn(|j| cov[i * 6 + j]));
+        self.covariance = covariance;
         Ok(report)
     }
 }
@@ -504,10 +515,11 @@ impl EstimateHandoff for AttitudeEKF {
         let mut cov = sandwich(&error_jacobian(self.quaternion), &p);
         let mut mean = plain_mean(self.rate);
         let report = import_tangent(&mut mean, &mut cov, &plain_layout(), estimate)?;
-        self.quaternion = estimate.quaternion.map(|x| x / norm(estimate.quaternion));
+        let quaternion = estimate.quaternion.map(|x| x / norm(estimate.quaternion));
+        let lifted = sandwich(&lift_jacobian(quaternion), &cov);
+        let p7: Mat7 = checked_plain_covariance(&lifted)?;
+        self.quaternion = quaternion;
         self.rate = [mean[3], mean[4], mean[5]];
-        let lifted = sandwich(&lift_jacobian(self.quaternion), &cov);
-        let p7: Mat7 = std::array::from_fn(|i| std::array::from_fn(|j| lifted[i * 7 + j]));
         self.covariance = p7;
         Ok(report)
     }

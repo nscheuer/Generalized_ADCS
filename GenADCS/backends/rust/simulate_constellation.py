@@ -10,23 +10,12 @@ from GenADCS.backends.shared.constellation import member_threads
 from GenADCS.backends.shared.native_constellation import Members, simulate_native_constellation
 from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
+from GenADCS.backends.shared.simulationresult.field_specs import rust_control_flags
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
 from .simulate import _prepare_model, simulate
 
 __all__ = ["simulate_constellation"]
-
-_CONTROL_LOG_FLAGS = {
-    "goal_attitude": 1,
-    "goal_rate": 2,
-    "feedforward_torque": 4,
-    "feedforward_attitude": 8,
-    "feedforward_rate": 16,
-    "reference_torque": 32,
-    "commanded_wheel_torque": 64,
-    "commanded_magnetic_dipole": 128,
-    "thruster_enabled": 512,
-}
 
 
 def _sensor_every(sat) -> int:
@@ -80,9 +69,7 @@ def _integrate_rk4(members: Members, environment, epoch_jd, solver, resultsforma
         progress_chunk_steps=int(solver.progress_chunk_steps),
         adcss=adcss,
         obcs=[getattr(sat, "obc", None) for sat in members.satellites],
-        ctrl_log_flags=sum(
-            flag for name, flag in _CONTROL_LOG_FLAGS.items() if getattr(resultsformat, name)
-        ),
+        ctrl_log_flags=rust_control_flags(resultsformat),
         mu=float(environment.planetary_body.gravitational_parameter),
         **(
             dict(model_runtimes=model_runtimes, model_adcss=model_adcss)

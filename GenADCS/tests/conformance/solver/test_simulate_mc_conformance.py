@@ -2,6 +2,7 @@
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
+from importlib import import_module
 from multiprocessing import get_context
 from threading import Event
 
@@ -30,6 +31,54 @@ def setup_mc() -> _Setup:
     )
     solver = g.CoupledSolver(g.CoupledRK4Propagator(dt=0.5), tf=5.0, progress=True)
     return satellite, g.Environment(planetary_body=g.Earth()), g.DynamicsConfig(), state, solver
+
+
+@pytest.mark.parametrize(
+    "package, override, expected",
+    [
+        ("GenADCS", None, "Python"),
+        ("GenADCS.backends.python", None, "Python"),
+        ("GenADCS.backends.shared.montecarlo", None, "Python"),
+        ("GenADCS.backends.cpp", None, "C"),
+        ("GenADCS.backends.rust", None, "Rust"),
+        ("GenADCS.backends.cpp", "Python", "Python"),
+        ("GenADCS.backends.rust", "cpp", "C"),
+        ("GenADCS.backends.cpp", "rust", "Rust"),
+    ],
+)
+@pytest.mark.parametrize("fleet", [False, True])
+def test_package_backend_dispatch(setup_mc, package, override, expected, fleet, monkeypatch):
+    # Check the function that actually integrates the run, as well as its recorded backend.
+    runner = import_module(package).simulate_mc
+    target = {"Python": "python", "C": "cpp", "Rust": "rust"}[expected]
+    entry = "simulate_constellation" if fleet else "simulate"
+    module = import_module(f"GenADCS.backends.{target}.{entry}")
+    simulate = getattr(module, entry)
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["backend"])
+        return simulate(*args, **kwargs)
+
+    monkeypatch.setattr(module, entry, record)
+    sat, env, dyn, state, solver = setup_mc
+    options = {} if override is None else {"backend": override}
+    # Exercise the native thread pool. The Python spy stays in the parent process.
+    n_runs = 1 if expected == "Python" else 2
+    result = runner(
+        sat, env, dyn, [state, state] if fleet else state, solver,
+        n_runs=n_runs, max_workers=2, **options,
+    )
+    assert not result.failures
+    assert calls == [expected] * n_runs
+    assert all(run.configuration["backend"] == expected for run in result)
+
+
+@pytest.mark.parametrize("package", ["cpp", "rust"])
+def test_native_mc_rejects_unknown_override(setup_mc, package):
+    runner = import_module(f"GenADCS.backends.{package}").simulate_mc
+    with pytest.raises(ValueError, match="unknown backend"):
+        runner(*setup_mc, n_runs=1, backend="unknown")
 
 
 @pytest.mark.parametrize("short", ["satellite", "dynamics"])
@@ -147,18 +196,29 @@ def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch
         partial(ProcessPoolExecutor, mp_context=get_context("spawn")),
     )
     sat, env, dyn, state, solver = setup_mc
+    # Exercise the frozen bindings and the editable command schedule across
+    # the process boundary, including the first command handled by the worker.
+    from GenADCS.backends.python.hardware import Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition
+
+    mission = OBCStateMachine(
+        "idle", [Mode("idle", bindings={"payload": {"camera": False}}), Mode("active")],
+        [Transition("idle", "active", Telecommand("START"))],
+    )
+    sat.obc = OBCSubsystem(state_machine=mission)
+    sat.obc.timeline.append((0.5, "START"))
     # The first run warms up in the parent. Of the two worker runs, only
     # the last gets a momentum for a wheel that the satellite does not have.
     momenta = iter([np.empty(0), np.empty(0), np.array([0.01])])
     res = g.simulate_mc(
         sat, env, dyn, state, solver, g.MCConfig(tf=1.0, h=lambda rng: next(momenta)),
-        n_runs=3, backend="Python", max_workers=2,
+        n_runs=3, backend="Python", max_workers=2, resultsformat=g.ResultsFormat(obc_mode=True),
     )
     assert res.failures is not None
     assert [(f["index"], f["error"]) for f in res.failures] == [(2, "ValueError")]
     assert "wheel momenta" in res.failures[0]["message"]
     assert len(res) == 2
     np.testing.assert_array_equal(res[1].satellites["sat_000"].times_s, [0, 0.5, 1])
+    np.testing.assert_array_equal(res[1].satellites["sat_000"].obc_mode[:, 0], [0, 1, 1])
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
