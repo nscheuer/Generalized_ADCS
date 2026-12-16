@@ -1,5 +1,6 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
+from dataclasses import replace
 from typing import NamedTuple, cast
 
 import numpy as np
@@ -173,6 +174,15 @@ class _Runtime(NamedTuple):
     disturbance_torque_b: np.ndarray
     disturbance_force_b: np.ndarray
     body_fixed_force: bool
+
+
+def dynamics_only(satellite: Satellite) -> Satellite:
+    """The same bodies and actuators without sensors, estimators, controllers or modes."""
+    adcs = replace(
+        satellite.adcs, sensors=[], estimator=None, state_machine=None, controller=None,
+        orbit_estimator=None,
+    )
+    return replace(satellite, adcs=adcs, obc=None)
 
 
 @njit(cache=True, nogil=True)

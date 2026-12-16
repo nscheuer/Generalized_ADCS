@@ -67,6 +67,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
     check_integration_state,
+    dynamics_only,
     environment_requirements,
     refresh_body_disturbances,
 )
@@ -449,6 +450,30 @@ class CoupledRK4Propagator:
         progress: bool = False,
         progress_chunk_steps: int = 500,
         record_every: int = 1,
+        seed: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Integrate dynamics only. Use simulate() for sensor and controller updates.
+
+        Returns elapsed seconds and numeric states. The columns are quaternion
+        (0:4), body rates (4:7), inertial position (7:10), inertial velocity
+        (10:13) and wheel momenta (13:).
+        """
+        times, states = self._run(
+            state, dynamics_only(satellite), environment, dynamics, tf, progress=progress,
+            progress_chunk_steps=progress_chunk_steps, record_every=record_every, seed=seed,
+        )
+        return times, states
+
+    def _run(
+        self,
+        state: State,
+        satellite: Satellite,
+        environment: Environment,
+        dynamics: DynamicsConfig,
+        tf: float,
+        progress: bool = False,
+        progress_chunk_steps: int = 500,
+        record_every: int = 1,
         sensor_every: int = 0,
         seed: int = 0,
         estimator_flags: int = 0,
@@ -457,11 +482,10 @@ class CoupledRK4Propagator:
         estimator_models=None,
         output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
-        """Return elapsed seconds and numeric states for the complete interval.
+        """Run the whole simulation loop behind ``simulate()``.
 
-        Numeric state columns are quaternion (0:4), body rates (4:7),
-        inertial position (7:10), inertial velocity (10:13), and wheel momenta
-        (13:). ``model_satellite`` is the hardware the controllers assume and
+        Returns times and states, then the recorded sensor, estimator, mode and
+        control rows. ``model_satellite`` is the hardware the controllers assume and
         ``estimator_models`` one ``(estimator, model satellite or None)``
         pair per estimator (``None``: everything assumes ``satellite``).
         """

@@ -111,7 +111,7 @@ def test_coupled_dop853_stops_and_sensor_ticks_stay_on_the_dt_grid(progress) -> 
     satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(sensors=[gyro]))
     dt, tf = 0.1, 1200.0
 
-    times, states, clean, _ = CoupledDOP853Propagator(dt).integrate(
+    times, states, clean, _ = CoupledDOP853Propagator(dt)._run(
         state,
         satellite,
         environment,

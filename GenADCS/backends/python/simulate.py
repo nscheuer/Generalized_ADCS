@@ -311,7 +311,7 @@ def simulate(
             **model_kwargs,
         )
     else:
-        integration = solver.propagator.integrate(
+        integration = solver.propagator._run(
             state,
             satellite,
             environment,

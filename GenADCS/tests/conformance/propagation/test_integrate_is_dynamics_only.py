@@ -1,0 +1,62 @@
+"""``integrate()`` of the coupled propagators runs the dynamics and nothing else."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import GenADCS as g
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    QuaternionPD,
+    ReactionWheel,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+
+Q = np.array([1.0, 0.0, 0.0, 0.0])
+RATE = np.array([0.01, 0.02, 0.03])
+
+
+def _wheels() -> list[ReactionWheel]:
+    return [ReactionWheel((0, 0, 0), axis, 1e-4, 0.01, 1.0) for axis in np.eye(3)]
+
+
+def _controlled() -> g.ADCSSubsystem:
+    controller = AttitudeController(feedback=QuaternionPD(kp=0.1, kd=0.5))
+    return g.ADCSSubsystem(
+        reaction_wheels=_wheels(),
+        sensors=[Gyroscope(np.zeros(3), Q, Q, 10.0, 1e-8 * np.eye(3), np.zeros(3))],
+        estimator=AttitudeMEKF(Q, RATE, np.eye(6) * 1e-4, 1e-9),
+        state_machine=ADCSStateMachine(
+            [ADCSMode("stop", goal=AngularRateGoal(np.zeros(3)), controller=controller)]
+        ),
+    )
+
+
+@pytest.mark.parametrize("method", ("CoupledRK4Propagator", "CoupledDOP853Propagator"))
+def test_controllers_and_modes_do_not_run(
+    propagation_backend: SimpleNamespace, method: str
+) -> None:
+    state = g.State(
+        g.AttitudeState(Q, RATE),
+        g.OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7546.0, 0.0], 2_461_000.5),
+    )
+    runs = []
+    for adcs in (_controlled(), g.ADCSSubsystem(reaction_wheels=_wheels())):
+        satellite = g.Satellite(g.SatelliteGeometry(4.0, np.diag([0.08, 0.09, 0.1])), adcs=adcs)
+        propagator = getattr(propagation_backend.propagation, method)(0.5)
+        runs.append(
+            propagator.integrate(
+                state, satellite, g.Environment(), g.DynamicsConfig(), tf=5.0, record_every=1
+            )
+        )
+    for run in runs:
+        assert len(run) == 2
+    np.testing.assert_array_equal(runs[0][0], runs[1][0])
+    np.testing.assert_array_equal(runs[0][1], runs[1][1])
+    # The body rotates freely: the controller would have slowed it down.
+    assert np.linalg.norm(runs[0][1][-1, 4:7]) > 0.9 * np.linalg.norm(RATE)
