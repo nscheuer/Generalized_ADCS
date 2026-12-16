@@ -17,6 +17,9 @@ or look up field units and coordinate frames, see :doc:`shared/simulationresult`
 Run a simulation
 ----------------
 
+Follow the :doc:`source map for all three backends </start_here>` from
+configuration through propagation and control to the result.
+
 See :doc:`limitations` for custom Python callbacks, supported controller
 stages and restrictions on force models and solvers.
 

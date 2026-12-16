@@ -77,3 +77,23 @@ wrap the whole control law in `CustomController` on Python.
   using two-body Keplerian propagation or SGP4. To apply only the torque of
   a thruster with nonzero thrust, set `Solver(ignore_thruster_force=True)`.
   The simulator warns that the orbit omits the thruster force.
+
+## Hardware and estimator constraints
+
+- **Wheel mounting, all backends.** Set `ReactionWheel.orientation` to the
+  actual spin axis in body coordinates. Leave `misalignment=(0, 0, 0)`.
+  Simulation setup rejects a nonzero offset with `NotImplementedError`
+  ([#638](https://github.com/nscheuer/Generalized_ADCS/issues/638)).
+- **Augmented filters, all backends.** The augmented MEKF, UKF and square-root
+  UKF use their own process models. The plain-filter options `propagation`,
+  `disturbance_torques` and `control_noise` do not configure them
+  ([#616](https://github.com/nscheuer/Generalized_ADCS/issues/616)).
+- **Rust batched UKF.** An update accepts at most 256 scalar rows in the
+  stacked measurement. A three-axis gyro contributes three rows. Fine Sun and
+  Earth updates run separately. Exceeding the limit raises an error. The
+  innovation covariance buffer alone allocates 512 KiB per batched update
+  ([#640](https://github.com/nscheuer/Generalized_ADCS/issues/640)).
+- **Rust standalone attitude propagation.** Pass `RK4AttitudePropagator`
+  to the split solver. Its Rust wrapper has no standalone `step()` method.
+  The Python and C++ wrappers expose that method
+  ([#638](https://github.com/nscheuer/Generalized_ADCS/issues/638)).

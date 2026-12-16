@@ -68,6 +68,7 @@ State AttitudeMEKF::predict(const State &state, const Eigen::Matrix3d &a,
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
+  // A fixed GCRF vector moves opposite the body rate in body coordinates.
   const Eigen::Vector3d rotation = -state.rate * dt;
   const Q increment = expmap(rotation);
   Matrix6 phi = Matrix6::Identity(), noise = Matrix6::Zero();
