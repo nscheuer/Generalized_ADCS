@@ -23,7 +23,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -82,7 +82,7 @@ def predict_dynamics(
     model,
     inputs,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+    """Propagate with the rigid-body process model.
 
     The mean follows normalized RK4 of the estimator dynamics; ``Phi`` and
     ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,
@@ -341,8 +341,5 @@ def step_with_diagnostics(
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        try:
-            diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-        except Exception:
-            diagnostics[13] = np.nan
+        diagnostics[13] = attitude_nees(p, error)
     return q, w, p

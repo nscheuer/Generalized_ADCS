@@ -12,6 +12,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 using namespace omni::propagation;
@@ -153,6 +154,47 @@ void each_estimator_keeps_its_own_model() {
         "switching back must restore the first estimator's model");
 }
 
+// A copied run owns different output matrices. Switching back to a batched
+// filter also replaces the per-estimator matrices in the original run.
+void batched_diagnostics_follow_the_active_sampler() {
+  auto r = runtime();
+  const Eigen::Vector4d q = Eigen::Vector4d(0.9, 0.1, -0.3, 0.2).normalized();
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
+  state.head<4>() = q;
+  state[7] = 7e6;
+  state[11] = 7.5e3;
+  const auto psd = 1e-8 * Eigen::Matrix3d::Identity();
+  const est::Matrix6 p = 1e-3 * est::Matrix6::Identity();
+  const est::AttitudeBatchedUKF ukf(q, Eigen::Vector3d::Zero(), p, psd);
+  const est::AttitudeMEKF mekf(q, Eigen::Vector3d::Zero(), p, psd);
+  SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &ukf,
+                            2461000.5, 7,
+                            {"estimated_attitude", "measurement_innovation"},
+                            {&mekf});
+  sampler.allocate(3);
+  sampler.sample(state, 0.0, 0);
+  auto copy = sampler;
+  auto check_row = [](SimulationSampler &run, int row) {
+    run.record(row);
+    check(run.output.at("estimated_attitude").row(row).transpose() ==
+              run.estimate().quaternion,
+          "the active sampler must record its own estimate");
+    check(run.output.at("measurement_innovation").row(row).allFinite(),
+          "the active sampler must record its own tracker innovation");
+  };
+  copy.sample(state, 1.0, 1);
+  check_row(copy, 1);
+  auto moved = std::move(copy);
+  moved.sample(state, 2.0, 2);
+  check_row(moved, 2);
+  check_row(sampler, 0);
+  sampler.switch_estimator(&mekf, true);
+  sampler.sample(state, 1.0, 1);
+  sampler.switch_estimator(&ukf, true);
+  sampler.sample(state, 2.0, 2);
+  check_row(sampler, 2);
+}
+
 void estimator_uses_model_misalignment() {
   const double tilt = 1e-3;
   const std::array<double, 4> mis{std::cos(tilt / 2.0), 0.0, 0.0,
@@ -228,6 +270,7 @@ void bus_inertia_removes_rotor_spin_inertia() {
 int main() {
   estimator_uses_model_misalignment();
   each_estimator_keeps_its_own_model();
+  batched_diagnostics_follow_the_active_sampler();
   model_must_list_the_same_devices();
   bus_inertia_removes_rotor_spin_inertia();
   std::cout << "simulation sampling model tests passed\n";

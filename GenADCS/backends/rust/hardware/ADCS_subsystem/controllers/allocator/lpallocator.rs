@@ -1,4 +1,4 @@
-use nalgebra::DMatrix;
+use nalgebra::{Dyn, Matrix, Storage};
 
 use super::allocator::{Allocator, ALLOC_LP};
 
@@ -245,8 +245,8 @@ fn min_effort(m_norm: &[[f64; 3]], b: [f64; 3]) -> Option<Vec<f64>> {
 /// Returns `(u_rw, u_mtq)` and returns zeros if infeasible or `tau_ref == 0`.
 pub fn allocate_lp(
     tau_ref: [f64; 3],
-    a_rw: &DMatrix<f64>,
-    a_mtq: &DMatrix<f64>,
+    a_rw: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
+    a_mtq: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     b_body: [f64; 3],
     rw_max_torque: &[f64],
     mtq_max_dipole: &[f64],

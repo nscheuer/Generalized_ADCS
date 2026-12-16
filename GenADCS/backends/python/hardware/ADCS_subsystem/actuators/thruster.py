@@ -102,11 +102,11 @@ class Thruster:
     :type orientation: tuple[float, float, float]
     :param thrust: Nominal thrust magnitude [N] (non-negative).
     :type thrust: float
-    :param isp: Specific impulse [s] (positive).
+    :param isp: Positive specific impulse [s], stored as metadata. Propagation uses constant mass.
     :type isp: float
     :param misalignment: Small-angle Euler misalignment ``(rx, ry, rz)`` [rad].
     :type misalignment: tuple[float, float, float]
-    :param noise: 1-sigma thrust noise [N] (non-negative).
+    :param noise: Reserved thrust noise [N]. Simulation requires zero.
     :type noise: float
     :param bias: Constant thrust bias [N].
     :type bias: float

@@ -179,11 +179,12 @@ pub(super) fn advance_biases(
         if s.bias_drift.iter().chain(&s.bias_std).all(|x| *x == 0.0) {
             continue;
         }
-        let draw = philox_native::philox::standard_normals(
+        let mut draw = [0.0; 6];
+        philox_native::philox::standard_normals_into(
             seed,
             tick,
             bias_native::bias::BIAS_STREAM + index as u32,
-            6,
+            &mut draw,
         );
         let advanced = bias_native::bias::advance_bias(
             &s.bias,
@@ -230,8 +231,7 @@ pub(super) fn scaled_bias(
             l,
             f64::INFINITY,
             false,
-            false,
-            None,
+            k::MeasurementNoise::Off,
         )),
         1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
             if kind == 1 { field } else { specific },
@@ -242,8 +242,7 @@ pub(super) fn scaled_bias(
             l,
             f64::INFINITY,
             false,
-            false,
-            None,
+            k::MeasurementNoise::Off,
         )),
         3 => {
             ideal[0] = k::scalar_sun_measurement_with_earthshine(
@@ -257,8 +256,7 @@ pub(super) fn scaled_bias(
                 s.std,
                 f64::INFINITY,
                 false,
-                false,
-                None,
+                k::MeasurementNoise::Off,
                 earthshine(s, q, sun, pos),
             )
         }
@@ -270,8 +268,7 @@ pub(super) fn scaled_bias(
             [0.0; 2],
             [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
             false,
-            false,
-            None,
+            k::MeasurementNoise::Off,
         )),
         6 => {
             ideal[..3].copy_from_slice(&pos);
@@ -636,23 +633,8 @@ fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
         truth[5] - row[5],
         truth[6] - row[6],
     ];
-    let mut l = [[0.; 6]; 6];
-    let mut z = [0.; 6];
-    for a in 0..6 {
-        for b in 0..=a {
-            let v = row[7 + 6 * a + b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-            if a == b {
-                if v <= 0. || !v.is_finite() {
-                    return f64::NAN;
-                }
-                l[a][b] = v.sqrt();
-            } else {
-                l[a][b] = v / l[b][b];
-            }
-        }
-        z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-    }
-    z.iter().map(|x| x * x).sum()
+    let p = std::array::from_fn(|i| std::array::from_fn(|j| row[7 + 6 * i + j]));
+    super::innovation::attitude_nees(&p, &error)
 }
 
 /// Project the relative wheel momenta and their loss per second through
@@ -688,18 +670,32 @@ pub struct OrbitSampler {
     pub use_estimated: bool,
     previous_time: f64,
     scratch: Vec<f64>,
+    measurements: Vec<OrbitMeasurement>,
     pub recorded: Vec<f64>,
 }
 
 impl OrbitSampler {
-    pub fn new(estimator: OrbitEstimator, use_estimated: bool) -> Self {
+    fn new(estimator: OrbitEstimator, use_estimated: bool, specs: &[SensorSpec]) -> Self {
         let estimate = estimator.prepare();
+        // The plant's GNSS order and Cholesky factors are fixed throughout
+        // a run. Only readings and enable flags change between samples.
+        let measurements = specs
+            .iter()
+            .filter(|s| s.kind == 6)
+            .map(|s| {
+                let noise: Mat6 = std::array::from_fn(|i| {
+                    std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
+                });
+                OrbitMeasurement { value: [f64::NAN; 6], noise }
+            })
+            .collect();
         Self {
             estimator,
             estimate,
             use_estimated,
             previous_time: 0.0,
             scratch: vec![f64::NAN; ORBIT_RECORD_WIDTH],
+            measurements,
             recorded: Vec::new(),
         }
     }
@@ -932,10 +928,12 @@ pub struct SimulationSampler {
     /// next estimator warm-starts from them.
     held_quaternion_and_rate: Option<([f64; 4], [f64; 3])>,
     pub recorded_rows: usize,
+    batched_workspace: Option<Box<super::attitude_batched_ukf::BatchedWorkspace>>,
     scratch_clean: [Vec<f64>; 8],
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
+    sensor_chol3: Vec<[[f64; 3]; 3]>,
     expected_missing: Vec<f64>,
     pub orbit: Option<OrbitSampler>,
 }
@@ -988,8 +986,14 @@ impl SimulationSampler {
         } else {
             0
         };
+        // Vector and star-tracker kernels take the leading 3x3 block by value.
+        let sensor_chol3 = specs
+            .iter()
+            .map(|s| std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j])))
+            .collect();
         Self {
             specs,
+            sensor_chol3,
             counts,
             estimator_config,
             plant_config,
@@ -997,6 +1001,7 @@ impl SimulationSampler {
             controller_model: None,
             estimate,
             process,
+            batched_workspace: None,
             thruster_intervals: Vec::new(),
             is_ekf,
             layout,
@@ -1031,19 +1036,18 @@ impl SimulationSampler {
         if self.counts[6] == 0 {
             return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
         }
-        self.orbit = Some(OrbitSampler::new(estimator, use_estimated));
+        self.orbit = Some(OrbitSampler::new(estimator, use_estimated, &self.specs));
         Ok(())
     }
 
     /// `y` with [7..13] replaced by the orbit the goal should use.
-    pub fn goal_state(&self, y: &[f64]) -> Vec<f64> {
-        let mut out = y.to_vec();
+    pub fn goal_state_into(&self, y: &[f64], out: &mut Vec<f64>) {
+        y.clone_into(out);
         if let Some(orbit) = self.orbit.as_ref() {
             let (r, v) = orbit.reference(super::vec3(&y[7..]), super::vec3(&y[10..]));
             out[7..10].copy_from_slice(&r);
             out[10..13].copy_from_slice(&v);
         }
-        out
     }
 
     /// Whether an orbit estimate currently replaces the true orbit.
@@ -1057,21 +1061,16 @@ impl SimulationSampler {
         let Some(orbit) = self.orbit.as_mut() else {
             return Ok(());
         };
-        let measurements: Vec<OrbitMeasurement> = self
-            .specs
-            .iter()
-            .filter(|s| s.kind == 6)
-            .map(|s| {
-                let noise: Mat6 = std::array::from_fn(|i| {
-                    std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
-                });
-                let mut value = [f64::NAN; 6];
-                if s.enabled {
-                    value.copy_from_slice(&self.scratch_reading[6][s.offset..s.offset + 6]);
-                }
-                OrbitMeasurement { value, noise }
-            })
-            .collect();
+        let gnss = self.specs.iter().filter(|s| s.kind == 6);
+        for (sensor, measurement) in gnss.zip(&mut orbit.measurements) {
+            if sensor.enabled {
+                measurement.value.copy_from_slice(
+                    &self.scratch_reading[6][sensor.offset..sensor.offset + 6],
+                );
+            } else {
+                measurement.value.fill(f64::NAN);
+            }
+        }
         let dt = if orbit.estimate.predicted { time - orbit.previous_time } else { 0.0 };
         orbit_update(
             orbit.estimator.kind,
@@ -1080,7 +1079,7 @@ impl SimulationSampler {
             orbit.estimator.gravity_degree,
             orbit.estimator.ecef_axes(),
             dt,
-            &measurements,
+            &orbit.measurements,
             jd,
         )
         .map_err(str::to_owned)?;
@@ -1254,14 +1253,15 @@ impl SimulationSampler {
                     continue;
                 }
             }
-            let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);
-            let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
+            let mut draw = [0.0; 6];
+            philox_native::philox::standard_normals_into(self.seed, tick, index as u32, &mut draw);
+            let l = self.sensor_chol3[index];
             // Scale-factor error acts on the unsaturated ideal value h, so
             // the reading is (1 + f) h + b.
             let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
             let b = [bias[0], bias[1], bias[2]];
-            let z = Some([draw[0], draw[1], draw[2]]);
             for noisy in [false, true] {
+                let z = k::MeasurementNoise::when(noisy, [draw[0], draw[1], draw[2]]);
                 let dest = if noisy {
                     &mut self.scratch_reading[kind]
                 } else {
@@ -1270,7 +1270,7 @@ impl SimulationSampler {
                 match kind {
                     0 => {
                         let v = k::rate_measurement(
-                            w, ori, mis, b, l, s.saturation, noisy, noisy, z,
+                            w, ori, mis, b, l, s.saturation, noisy, z,
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
@@ -1284,13 +1284,12 @@ impl SimulationSampler {
                             l,
                             s.saturation,
                             noisy,
-                            noisy,
                             z,
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
                     2 => {
-                        let v = k::star_tracker_measurement(q, ori, mis, l, noisy, z);
+                        let v = k::star_tracker_measurement(q, ori, mis, l, z);
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
                     3 => {
@@ -1305,8 +1304,7 @@ impl SimulationSampler {
                             s.std,
                             s.saturation,
                             noisy,
-                            noisy,
-                            Some(draw[0]),
+                            k::MeasurementNoise::when(noisy, draw[0]),
                             earthshine(s, q, sun, pos),
                         );
                         dest[s.offset] = v;
@@ -1320,8 +1318,7 @@ impl SimulationSampler {
                             [bias[0], bias[1]],
                             [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                             noisy,
-                            noisy,
-                            Some([draw[0], draw[1]]),
+                            k::MeasurementNoise::when(noisy, [draw[0], draw[1]]),
                         );
                         dest[s.offset..s.offset + 2].copy_from_slice(&v);
                     }
@@ -1494,7 +1491,7 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::BatchedUkf(batched_ukf) => {
-                    let values = super::attitude_batched_ukf::step_diagnostics_process(
+                    let values = super::attitude_batched_ukf::step_diagnostics_with_workspace(
                         batched_ukf,
                         dt,
                         &self.scratch_readings_flat,
@@ -1502,6 +1499,7 @@ impl SimulationSampler {
                         y,
                         self.nees,
                         process,
+                        self.batched_workspace.get_or_insert_with(Default::default),
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);

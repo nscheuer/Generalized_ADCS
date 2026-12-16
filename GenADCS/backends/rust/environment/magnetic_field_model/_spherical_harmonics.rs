@@ -262,6 +262,25 @@ pub fn evaluate(
     if g.len() < (nmax + 1) * (nmax + 1) || h.len() < (nmax + 1) * (nmax + 1) {
         return Err("coefficient arrays are too small".to_owned());
     }
+    // WMM2025 has fixed degree. Keep its eight scratch rows on the stack
+    // and leave higher degrees (including CHAOS-8) dynamically sized.
+    const DEGREE: usize = super::wmm::DEGREE;
+    if nmax == DEGREE {
+        evaluate_with_rows(position, jd, g, h, DEGREE, [[0.; DEGREE + 2]; 8])
+    } else {
+        let rows = std::array::from_fn(|_| vec![0.; nmax + 2]);
+        evaluate_with_rows(position, jd, g, h, nmax, rows)
+    }
+}
+
+fn evaluate_with_rows(
+    position: [f64; 3],
+    jd: f64,
+    g: &[f64],
+    h: &[f64],
+    nmax: usize,
+    mut rows: [impl std::ops::IndexMut<usize, Output = f64>; 8],
+) -> Result<[f64; 3], String> {
     let tt = if jd >= 2441317.5 { tt_jd(jd)? } else { jd };
     let rot = gcrf_ecef(jd, tt);
     let p = [
@@ -285,14 +304,9 @@ pub fn evaluate(
     let (st, ct) = (theta.sin(), theta.cos());
     let (sp, cp) = (phi.sin(), phi.cos());
     let side = nmax + 1;
-    let mut p1 = vec![0.; nmax + 2];
-    let mut p2 = p1.clone();
-    let mut pc = p1.clone();
-    let mut d1 = p1.clone();
-    let mut d2 = p1.clone();
-    let mut dc = p1.clone();
-    let mut cm = vec![0.; nmax + 1];
-    let mut sm = cm.clone();
+    // Rotate row references between degrees instead of copying polynomials
+    // and their derivatives. The extra column holds the n + 1 sentinel.
+    let [mut p1, mut p2, mut pc, mut d1, mut d2, mut dc, cm, sm] = rows.each_mut();
     cm[0] = 1.;
     for m in 1..=nmax {
         cm[m] = cm[m - 1] * cp - sm[m - 1] * sp;

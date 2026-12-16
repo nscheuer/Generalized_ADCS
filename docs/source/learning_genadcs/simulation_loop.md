@@ -1,7 +1,7 @@
 # Detailed Generalized ADCS loop
 
-Inside `simulate()`, every backend runs the same multi-rate operational loop.
-The physics is integrated one step at a time, the ADCS sensors, estimator, and
+Inside `simulate()`, the backends share the following tick order.
+The physics is integrated one step at a time, the attitude determination and control system (ADCS) sensors, estimator, and
 controller run on a slower flight-computer clock, and `SimulationResult` records
 outputs on a third clock that you choose.
 
@@ -28,23 +28,26 @@ The returned rows start at zero and include `tf` only if it lands on a
 recording tick. See the {doc}`result field reference </backends/shared/simulationresult>`
 for array shapes, units, frames and missing samples.
 
-## Setup before step 0
+## Setup and tick order
 
-The shared control-loop helpers live in
+See the [source map for all three backends](../start_here.md) and the
+[frame conventions and glossary](../CONVENTIONS.md).
+
+The Python helpers for the on-board computer (OBC) and ADCS live in
 `GenADCS/backends/python/propagation/_control_loop.py` and are called by both
 the coupled propagators (`coupled_rk4_propagator.py`,
 `coupled_dop853_propagator.py`) and the split path (`uncoupled.py`):
 
 | Function | When | What it does |
 |---|---|---|
-| `prepare_control_loop` | once | Builds the `GoalTable` and `ControllerTable`, compiles the ADCS and OBC state-machine runtimes, and records base wheel/MTQ limits. |
+| `prepare_control_loop` | once | Builds the `GoalTable` and `ControllerTable`, compiles the ADCS and OBC state-machine runtimes, and records base wheel and magnetorquer limits. |
 | `init_control_loop_state` | once | Allocates `obc_work`, `adcs_work`, and `ctrl_work`, steps both state machines at `t = 0`, applies initial hardware masks, and syncs actuator enables. |
-| `step_control_and_sm` | on SM / ADCS ticks | Steps the OBC state machine every `obc.N` steps and the ADCS state machine every `adcs.N` steps, applies hardware masks, and runs the active controller. |
+| `step_obc_and_sm` | on OBC or ADCS ticks | Steps each state machine due at this time and applies hardware masks before sampling. |
+| `step_ctrl` | on ADCS ticks | Runs the active controller after the estimator update. |
 | `record_control_row` | on record ticks | Writes `sm_trace`, goal/feedforward/reference torque logs, commanded wheel/dipole logs and thruster enable flags into the output buffers. |
 
-Before entering the main time loop, the propagator also samples sensors, runs
-the estimator, steps the state machines and controller, and records row `0` at
-`t = 0`.
+At `t = 0`, initialization selects the modes and hardware masks. The first
+sample, estimate and command precede row zero and the first integration step.
 
 ## Step-by-step walkthrough
 
@@ -55,7 +58,7 @@ the estimator, steps the state machines and controller, and records row `0` at
      velocity, and reaction-wheel momenta together in one state vector.
    - **Split path** (`uncoupled.py`): steps attitude (`RK4AttitudePropagator`
      or `ReferenceAttitudePropagator`) alongside an independent
-     `KeplerianOrbitalPropagator`.
+     `KeplerianOrbitalPropagator` or `SGP4OrbitalPropagator`.
    Actuator commands (`wheel_commands`, `dipole_commands`) and thruster on/off
    masks are held constant across the integration step, as on a real flight
    computer.
@@ -63,25 +66,24 @@ the estimator, steps the state machines and controller, and records row `0` at
    optional `EphemerisModel`, `JGravityModel`, `AtmosphericModel`, and
    `MagneticFieldModel` (such as IGRF-14 or CHAOS-8) used by both the dynamics
    and sensor/estimator reference models.
-3. **Sensors (every `sensor_every` / `adcs.N` steps)** — `sample_sensors()`
-   evaluates each enabled sensor against the true state and reference fields,
-   applying orientation, misalignment, bias, noise, and field-of-view /
-   occlusion checks.
-4. **Estimator (every `sensor_every` / `adcs.N` steps)** — If an estimator is
-   configured (`AttitudeMEKF`, `AttitudeEKF`, `AttitudeSequentialUKF`,
-   `AttitudeSequentialSRUKF`, `AttitudeBatchedUKF`, or augmented filters
-   `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`, `AugmentedAttitudeSRUKF`),
-   `update_estimator()` or `update_augmented_estimator()` updates `estimate_q`,
-   `estimate_w`, covariance `estimate_p`, and any augmented states.
-5. **State Machines (`obc.N` and `adcs.N` steps)** —
-   - Every `obc.N` steps, `_step_obc_core()` checks FDIR monitors first, then
+3. **State Machines (`obc.N` and `adcs.N` steps)** —
+   - The OBC sees the previous estimate.
+     Every `obc.N` steps, `_step_obc_core()` checks fault detection, isolation and recovery (FDIR) monitors first, then
      telecommands, `Completion`/`After` timers, and `InFOV` triggers, emitting
      pending ADCS mode/goal commands and OBC/telecommand hardware masks.
    - Every `adcs.N` steps, `step_adcs_sm()` applies any pending OBC command and
      the ADCS timeline, updating the active ADCS mode, pointing goal, and
      mode hardware masks (`apply_hw_mask` + `sync_actuator_enable`).
-6. **Subsystems & Controller (every `adcs.N` steps)** — `step_controller()`
-   evaluates the active pointing goal (`evaluate_goal`) and computes feedback,
+4. **Sensors (every `sensor_every` / `adcs.N` steps)** — `sample_sensors()`
+   evaluates each enabled sensor against the true state and reference fields,
+   applying orientation, misalignment, bias, noise, and field-of-view /
+   occlusion checks.
+5. **Estimation (ADCS tick)** — `orbit_tick()` updates the orbit estimate
+   when configured. `estimator_tick()` selects the active mode's estimator,
+   handles carry-over or reset, and updates the attitude and rate. A change
+   of mode therefore affects this tick's estimate and command.
+6. **Controller (ADCS tick)** — `step_ctrl()` calls `step_controller()`, which
+   runs the active control law. A modular attitude controller computes feedback,
    feedforward, and wheel desaturation terms, allocating torque across enabled
    reaction wheels (via pseudo-inverse / null-space projection) and
    magnetorquers into `wheel_commands` and `dipole_commands`.

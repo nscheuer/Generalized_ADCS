@@ -13,7 +13,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -75,7 +75,7 @@ def predict(q, w, p, acceleration_psd, dt):
 
 @njit(cache=True, nogil=True)
 def predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs):
-    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+    """Propagate with the rigid-body process model.
 
     The transition is the central difference of the RK4 step in the full
     seven-state, as in the constant-rate :func:`predict`. The process noise is
@@ -248,8 +248,5 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             error[3:] = truth_w - w
             jacobian = _state_error_jacobian(q)
             covariance6 = jacobian @ p @ jacobian.T
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(covariance6, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(covariance6, error)
     return q, w, p

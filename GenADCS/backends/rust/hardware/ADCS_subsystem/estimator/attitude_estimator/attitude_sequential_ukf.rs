@@ -181,9 +181,8 @@ fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_CO
 
 /// Returns the alpha that keeps every sigma point below the chart limit.
 ///
-/// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
-/// `UKF._weights` did), so the weights for the returned alpha still reproduce
-/// `factor * factor^T` exactly.
+/// Shrinks the whole sigma set instead of clipping single points so the weights
+/// for the returned alpha reproduce `factor * factor^T` exactly.
 pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 {
     let largest = (0..COVARIANCE_SIZE)
         .map(|i| {
@@ -548,7 +547,7 @@ pub fn predict_dynamics(
     let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
     let mut w_mean = [0.0; 3];
     for k in 0..SIGMA_COUNT {
-        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt)?;
         q_prop[k] = qk;
         w_prop[k] = wk;
         for i in 0..3 {
@@ -642,10 +641,14 @@ pub(crate) fn correct_unscented(
     }
 
     // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
-    let a_zz: Vec<f64> = (0..width * width)
-        .map(|k| p_zz[k / width][k % width])
-        .collect();
-    let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
+    let mut a_zz = [0.0; 9];
+    let mut gain_t = [0.0; 18];
+    for i in 0..width {
+        a_zz[i * width..(i + 1) * width].copy_from_slice(&p_zz[i][..width]);
+        for j in 0..6 {
+            gain_t[i * 6 + j] = p_xz[j][i];
+        }
+    }
     innovation_solve(&a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
@@ -1338,22 +1341,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky6(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential UKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: sequential UKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.base.quaternion = q;

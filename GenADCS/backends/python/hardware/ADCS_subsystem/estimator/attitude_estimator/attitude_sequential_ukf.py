@@ -21,7 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -179,7 +179,7 @@ def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> floa
 
     Shrinks the spread of the whole sigma set instead of clipping single
     points, so the weights from ``_ukf_weights`` still reproduce
-    ``factor @ factor.T`` exactly (as v0.2.2 ``UKF._weights`` did).
+    ``factor @ factor.T`` exactly.
     """
     dimension = factor.shape[1]
     largest = 0.0
@@ -229,6 +229,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
                 l_c[i, j] *= d[i]
         return l_c
     except Exception:
+        # TODO(#662) Agree on a recovery policy before dropping correlations.
         print("WARNING: Cholesky decomposition failed; using diagonal fallback")
         return np.diag(d)
 
@@ -807,9 +808,6 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(p, error)
 
     return q, w, p

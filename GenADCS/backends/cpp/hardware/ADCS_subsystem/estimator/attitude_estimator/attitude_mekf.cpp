@@ -68,6 +68,7 @@ State AttitudeMEKF::predict(const State &state, const Eigen::Matrix3d &a,
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
+  // A fixed GCRF vector moves opposite the body rate in body coordinates.
   const Eigen::Vector3d rotation = -state.rate * dt;
   const Q increment = expmap(rotation);
   Matrix6 phi = Matrix6::Identity(), noise = Matrix6::Zero();
@@ -361,14 +362,11 @@ void AttitudeMEKF::update_sample(State &current,
     error.head<3>() =
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
-    const auto solver = current.covariance.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
+    const double score = attitude_nees(current.covariance, error);
+    if (std::isnan(score)) {
       std::cerr << "WARNING: MEKF NEES skipped (estimator covariance is singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
     }
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 } // namespace omni::hardware::estimator

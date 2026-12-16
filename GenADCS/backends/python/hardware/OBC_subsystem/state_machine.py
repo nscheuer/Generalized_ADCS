@@ -111,7 +111,10 @@ class Telecommand(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class InFOV(Trigger):
-    """Transition when a geodetic coordinate enters (or leaves) the orbital/nadir swath cone."""
+    """Test a ground point against the off-nadir cone.
+
+    Latitude and longitude are in degrees. ``alt`` is height above the WGS84 ellipsoid in km.
+    """
 
     lat: float
     lon: float
@@ -300,7 +303,10 @@ class MissionTimeAfter(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class GroundStationElevationAbove(Trigger):
-    """Transition when spacecraft elevation from a ground station >= ``min_el_deg``."""
+    """Test whether spacecraft elevation reaches min_el_deg.
+
+    Latitude and longitude are in degrees. ``alt`` is height above the WGS84 ellipsoid in km.
+    """
 
     lat: float
     lon: float

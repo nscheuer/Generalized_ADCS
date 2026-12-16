@@ -1,3 +1,31 @@
+#[derive(Clone, Copy)]
+enum WheelVector {
+    Position,
+    Orientation,
+    Misalignment,
+}
+
+impl WheelVector {
+    fn error(self) -> &'static str {
+        match self {
+            Self::Position => "reaction wheel position must contain 3 finite values",
+            Self::Orientation => "reaction wheel orientation must be a nonzero finite vector",
+            Self::Misalignment => "reaction wheel misalignment must contain 3 finite values",
+        }
+    }
+
+    fn validate(self, values: &[f64]) -> Result<(), &'static str> {
+        let xyz: [f64; 3] = values.try_into().map_err(|_| self.error())?;
+        if matches!(self, Self::Orientation) {
+            // Check the axis without changing the caller's original magnitude.
+            reaction_wheel_axis(xyz)?;
+        } else if !xyz.iter().all(|v| v.is_finite()) {
+            return Err(self.error());
+        }
+        Ok(())
+    }
+}
+
 /// Rust-native reaction wheel configuration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReactionWheelData {
@@ -28,13 +56,10 @@ impl ReactionWheelData {
         validate_wheel_limit(rotational_inertia, "rotational_inertia must be finite and positive")?;
         validate_wheel_limit(max_torque, "max_torque must be finite and positive")?;
         validate_wheel_limit(max_momentum, "max_momentum must be finite and positive")?;
-        if position
-            .iter()
-            .chain(orientation.iter())
-            .chain(misalignment.iter())
-            .chain([rotational_inertia, max_torque, max_momentum, noise, bias].iter())
-            .any(|value| !value.is_finite())
-        {
+        WheelVector::Position.validate(&position)?;
+        WheelVector::Orientation.validate(&orientation)?;
+        WheelVector::Misalignment.validate(&misalignment)?;
+        if !noise.is_finite() || !bias.is_finite() {
             return Err("reaction wheel values must be finite");
         }
         if noise < 0.0 {
@@ -70,7 +95,7 @@ pub fn reaction_wheel_axis(orientation: [f64; 3]) -> Result<[f64; 3], &'static s
         + orientation[2] * orientation[2])
         .sqrt();
     if !norm.is_finite() || norm <= 0.0 {
-        return Err("reaction wheel orientation must be a nonzero finite vector");
+        return Err(WheelVector::Orientation.error());
     }
     Ok([orientation[0] / norm, orientation[1] / norm, orientation[2] / norm])
 }
