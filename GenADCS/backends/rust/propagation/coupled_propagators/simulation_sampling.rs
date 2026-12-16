@@ -579,11 +579,27 @@ fn seed_augmented_cov(cov: &[f64], aug_state: &[f64], row: &mut [f64]) {
 }
 
 impl EstimateState {
-    /// Trace of the live covariance (NaN when an entry is not finite).
+    /// Sum the live diagonal in state order, without copying the filter for a handoff.
     pub fn covariance_trace(&self) -> f64 {
-        let c = self.to_carry();
-        let n = (c.covariance.len() as f64).sqrt().round() as usize;
-        (0..n).map(|i| c.covariance[i * n + i]).sum()
+        fn fixed<const N: usize>(cov: &[[f64; N]; N]) -> f64 {
+            (0..N).map(|i| cov[i][i]).sum()
+        }
+        fn augmented(state: &super::augmented_attitude_mekf::AugmentedRuntimeState) -> f64 {
+            let n = state.n_total;
+            (0..n).map(|i| state.covariance[i * n + i]).sum()
+        }
+        match self {
+            Self::Mekf(b) | Self::Triad(b) => fixed(&b.covariance),
+            Self::Quest(q) => fixed(&q.base.covariance),
+            Self::Request(r) => fixed(&r.base.covariance),
+            Self::Ukf(u) => fixed(&u.base.covariance),
+            Self::BatchedUkf(u) => fixed(&u.base.covariance),
+            Self::Srukf(u) => fixed(&u.base.covariance),
+            Self::Ekf(e) => fixed(&e.covariance),
+            Self::AugmentedMekf(a) => augmented(a),
+            Self::AugmentedUkf(a) => augmented(&a.base),
+            Self::AugmentedSrukf(a) => augmented(&a.base),
+        }
     }
 
     /// Width of the row this estimator's step writes.
