@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) const DEGREE: usize = 12;
+const SIDE: usize = DEGREE + 1;
+const COEFFICIENTS: usize = SIDE * SIDE;
+
 /// Native WMM2025 magnetic field model.
 pub struct Wmm2025 {
     epoch: f64,
@@ -40,9 +44,8 @@ impl Wmm2025 {
         let epoch: f64 = header[0]
             .parse()
             .map_err(|_| "invalid WMM-2025 epoch".to_owned())?;
-        let side = 13;
-        let mut values = vec![vec![0.0; side * side]; 4];
-        let mut seen = vec![false; side * side];
+        let mut values = vec![vec![0.0; COEFFICIENTS]; 4];
+        let mut seen = vec![false; COEFFICIENTS];
         let mut count = 0;
         for line in lines {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -58,13 +61,13 @@ impl Wmm2025 {
             let m: usize = parts[1]
                 .parse()
                 .map_err(|_| "invalid WMM coefficient row".to_owned())?;
-            if !(1..=12).contains(&n) || m > n || seen[n * side + m] {
+            if !(1..=DEGREE).contains(&n) || m > n || seen[n * SIDE + m] {
                 return Err("invalid WMM coefficient row".to_owned());
             }
-            seen[n * side + m] = true;
+            seen[n * SIDE + m] = true;
             count += 1;
             for (k, column) in values.iter_mut().enumerate() {
-                column[n * side + m] = parts[2 + k]
+                column[n * SIDE + m] = parts[2 + k]
                     .parse()
                     .map_err(|_| "invalid WMM coefficient row".to_owned())?;
             }
@@ -72,11 +75,11 @@ impl Wmm2025 {
         if epoch != 2025.0 || count != 90 {
             return Err("incomplete WMM-2025 coefficient file".to_owned());
         }
-        let scale = schmidt_table(12);
+        let scale = schmidt_table(DEGREE);
         for column in values.iter_mut() {
-            for n in 0..side {
+            for n in 0..SIDE {
                 for m in 0..=n {
-                    column[n * side + m] *= scale[n][m];
+                    column[n * SIDE + m] *= scale[n][m];
                 }
             }
         }
@@ -106,8 +109,9 @@ impl Wmm2025 {
         if !(0.0..5.0).contains(&dt) {
             return Err("WMM2025 is valid from 2025-01-01 through 2029-12-31".to_owned());
         }
-        let g: Vec<f64> = self.g.iter().zip(&self.g_dot).map(|(a, b)| a + dt * b).collect();
-        let h: Vec<f64> = self.h.iter().zip(&self.h_dot).map(|(a, b)| a + dt * b).collect();
-        evaluate(position_inertial_m, epoch_jd, &g, &h, 12).map_err(|error| error.to_string())
+        // Secular variation must use the epoch of this integration stage.
+        let g: [f64; COEFFICIENTS] = std::array::from_fn(|i| self.g[i] + dt * self.g_dot[i]);
+        let h: [f64; COEFFICIENTS] = std::array::from_fn(|i| self.h[i] + dt * self.h_dot[i]);
+        evaluate(position_inertial_m, epoch_jd, &g, &h, DEGREE)
     }
 }

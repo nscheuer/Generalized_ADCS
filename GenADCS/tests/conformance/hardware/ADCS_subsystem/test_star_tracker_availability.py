@@ -24,6 +24,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
 )
 from GenADCS.backends.shared.backend_names import BACKENDS
 from GenADCS.backends.shared.viewer import VizLog, results_to_vizlog
+from GenADCS.tests.conformance._oracles import import_oracle
 
 JD = 2460335.25  # 2024-01-25 18:00 UTC, full Moon at 17:54 UTC
 TT_MINUS_UTC = 69.184  # 37 leap seconds + 32.184 s (TDB - TT < 2 ms)
@@ -41,7 +42,7 @@ SPIN = 0.01  # rad/s about body +X
 
 def _moon_geocentric_m(jd_utc):
     """Geocentric Moon [m] at UTC Julian date(s), straight from the DE421 kernel."""
-    spk = pytest.importorskip("jplephem.spk")
+    spk = import_oracle("jplephem.spk")
     path = Path(GenADCS.__file__).parent / "kernels/environment/ephemeris/de421/de421.bsp"
     kernel = spk.SPK.open(str(path))
     try:

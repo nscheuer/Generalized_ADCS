@@ -1,6 +1,6 @@
-# ADCS Omni Rust extensions
+# GenADCS Rust extensions
 
-This package contains Rust implementations of selected ADCS Omni components,
+This package contains Rust implementations of selected GenADCS components,
 exposed to Python through PyO3. Python modules import compiled extension
 libraries (for example, `state._state` and `solver._solver`); the `.rs` source
 files cannot be imported directly.
