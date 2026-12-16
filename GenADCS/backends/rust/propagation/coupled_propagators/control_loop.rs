@@ -204,6 +204,7 @@ pub struct ControlLoopContext {
     plant_mtq_max: Vec<f64>,
     scratch_sm: [i64; 3],
     scratch_ctrl: [f64; 20],
+    scratch_goal: Vec<f64>,
     active_obc_mode: i64,
     active_adcs_mode: i64,
     active_adcs_goal: i64,
@@ -330,6 +331,11 @@ impl ControlLoopContext {
             plant_mtq_max: Vec::new(),
             scratch_sm: [-1, -1, -1],
             scratch_ctrl: [f64::NAN; 20],
+            scratch_goal: if sampler.orbit.is_some() {
+                Vec::with_capacity(13 + n_wheels)
+            } else {
+                Vec::new()
+            },
             active_obc_mode: -1,
             active_adcs_mode: -1,
             active_adcs_goal: -1,
@@ -725,11 +731,11 @@ impl ControlLoopContext {
         let (q_log, w_log) = self.log_goal(y, jd)?;
         let (q_goal, w_goal) =
             if sampler.uses_estimated_orbit() && self.has_adcs_sm && self.active_adcs_goal > 0 {
-                let goal_y = sampler.goal_state(y);
+                sampler.goal_state_into(y, &mut self.scratch_goal);
                 evaluate_goal(
                     self.active_adcs_goal as usize,
                     &self.adcs_sm_rt,
-                    &goal_y,
+                    &self.scratch_goal,
                     jd,
                     self.mu,
                 )?

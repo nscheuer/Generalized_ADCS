@@ -1,4 +1,4 @@
-use nalgebra::DMatrix;
+use nalgebra::{Dyn, Matrix, Storage};
 
 use super::allocator::{Allocator, ALLOC_QP};
 
@@ -100,8 +100,8 @@ fn dot4(x: [f64; 4], y: [f64; 4]) -> f64 {
 /// Returns `(u_rw, u_mtq)`.
 pub fn allocate_qp(
     tau_ref: [f64; 3],
-    a_rw: &DMatrix<f64>,
-    a_mtq: &DMatrix<f64>,
+    a_rw: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
+    a_mtq: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     b_body: [f64; 3],
     rw_max_torque: &[f64],
     mtq_max_dipole: &[f64],
