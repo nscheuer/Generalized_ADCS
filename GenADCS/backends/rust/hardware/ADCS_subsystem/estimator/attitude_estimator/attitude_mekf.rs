@@ -38,8 +38,8 @@ pub fn predict(
     acceleration_psd: Mat3,
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let rotation = w.map(|x| -x * dt);
     let increment = rotation_to_q(rotation);
@@ -84,8 +84,8 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
     let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
