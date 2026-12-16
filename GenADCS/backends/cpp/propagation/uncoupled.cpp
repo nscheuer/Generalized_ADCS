@@ -627,6 +627,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
 
   const auto started = std::chrono::steady_clock::now();
   std::size_t reported = 0;
+  std::vector<RK4Workspace> workspaces(n_sats);
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double elapsed = static_cast<double>(step) * dt;
     const double h = (step == full_steps) ? remainder : dt;
@@ -642,7 +643,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     for (std::size_t s = 0; s < n_sats; ++s) {
       auto &m = members[s];
       refresh_body_disturbances(m.runtime, step);
-      states[s] = rk4_step(states[s], jd_step, h, m.runtime);
+      rk4_step(states[s], jd_step, h, m.runtime, workspaces[s]);
       check_integration_state(states[s], m.runtime.radius, next_time);
 
       long long tick = 0;

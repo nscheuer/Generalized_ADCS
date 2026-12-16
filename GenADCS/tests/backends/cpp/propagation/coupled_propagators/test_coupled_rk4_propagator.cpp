@@ -109,6 +109,33 @@ int main() {
     throw std::runtime_error("saturated wheel created angular momentum");
   }
 
+  // Reused storage gives the same bits as fresh storage, also with a wheel held
+  // at its limit, and keeps its buffers.
+  {
+    RK4Workspace workspace;
+    Vector reused = rw_state, fresh = rw_state;
+    rk4_step(reused, 2460000.5, 0.5, rw_rt, workspace);
+    const double *const state_data = reused.data();
+    const double *const buffers[] = {workspace.k1.data(), workspace.k2.data(),
+                                     workspace.k3.data(), workspace.k4.data(),
+                                     workspace.trial.data()};
+    fresh = rk4_step(fresh, 2460000.5, 0.5, rw_rt);
+    for (int step = 0; step < 20; ++step) {
+      rw_rt.wheel_commands[0] = step < 10 ? -0.1 : 0.1;
+      rk4_step(reused, 2460000.5, 0.5, rw_rt, workspace);
+      fresh = rk4_step(fresh, 2460000.5, 0.5, rw_rt);
+      if ((reused.array() != fresh.array()).any()) {
+        throw std::runtime_error("reused RK4 storage changed the step");
+      }
+    }
+    if (reused.data() != state_data || workspace.k1.data() != buffers[0] ||
+        workspace.k2.data() != buffers[1] || workspace.k3.data() != buffers[2] ||
+        workspace.k4.data() != buffers[3] ||
+        workspace.trial.data() != buffers[4]) {
+      throw std::runtime_error("RK4 step reallocated its storage");
+    }
+  }
+
   // Reverse command desaturates the wheel while conserving angular momentum.
   rw_rt.wheel_commands[0] = 0.1;
   const Vector dy_desat = derivative(rw_state, 2460000.5, rw_rt);
