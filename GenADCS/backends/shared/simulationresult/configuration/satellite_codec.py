@@ -344,7 +344,7 @@ def decode_value(value, ctx: _Context):
                 or not isinstance(value.get("name"), str) or not _is_attitude_estimator(value["name"])):
             raise CodecError(f"invalid estimator id {index!r}")
         if index in ctx.decoded_estimators:
-            # decode_object reads the same entry for construction and attribute restoration.
+            # Only the same in-memory entry can reuse this ID.
             first, estimator = ctx.decoded_estimators[index]
             if value is not first:
                 raise CodecError(f"duplicate estimator id {index}")
@@ -455,6 +455,25 @@ def encode_object(obj, ctx: _Context) -> dict:
     return entry
 
 
+def _constructor_value(value):
+    """Protect saved arrays and containers from in-place constructor changes.
+
+    Stop at hardware objects so devices and estimators keep their identity
+    and nested conditions need no second traversal.
+    """
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    if isinstance(value, list):
+        return [_constructor_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_constructor_value(item) for item in value)
+    if isinstance(value, dict):
+        return {key: _constructor_value(item) for key, item in value.items()}
+    if isinstance(value, set):
+        return value.copy()
+    return value
+
+
 def _set(obj, attribute: str, value) -> None:
     try:
         object.__setattr__(obj, attribute, value)
@@ -511,11 +530,13 @@ def decode_object(entry: dict, ctx: _Context):
     if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
         config = {**config, "fine_sensor_underweighting": False}
     inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
-    kwargs = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
-              for key, _ in fields if key in config}
-    if not ctx.keep_backends:
+    saved = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
+             for key, _ in fields if key in config}
+    if ctx.keep_backends:
+        kwargs = {key: _constructor_value(value) for key, value in saved.items()}
+    else:
         # Another backend may write ``None`` where this one wants its default.
-        kwargs = {key: value for key, value in kwargs.items() if value is not None}
+        kwargs = {key: value for key, value in saved.items() if value is not None}
     if name in _CALLBACKS:
         kwargs["kernel"] = cls._detached_kernel
     try:
@@ -531,7 +552,7 @@ def decode_object(entry: dict, ctx: _Context):
     if ctx.keep_backends:
         for key, attribute in fields:
             if isinstance(attribute, str) and key in config and key not in _NAME_SETS:
-                _set(obj, attribute, decode_value(config[key], inner))
+                _set(obj, attribute, saved[key])
     for key, attribute in extra:
         if key in config and (ctx.keep_backends or config[key] is not None):
             _set(obj, attribute, decode_value(config[key], inner))
