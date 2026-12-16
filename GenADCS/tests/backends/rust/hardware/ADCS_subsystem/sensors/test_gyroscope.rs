@@ -1,4 +1,3 @@
-use crate::sensors::kernels;
 use crate::sensors::Gyroscope;
 fn sensor(limit: f64, orientation: [f64; 4], misalignment: [f64; 4], bias: [f64; 3]) -> Gyroscope {
     Gyroscope::new(
@@ -69,9 +68,19 @@ fn measurement_applies_orientation_and_misalignment() {
     ];
     let s = sensor(100., qz, qx, [0.; 3]);
     let w = [0.1, -0.2, 0.3];
-    let expected = kernels::rotate_body_to_sensor(w, s.sensor.orientation, s.sensor.misalignment);
+    // Quarter turns about Z then X take (x, y, z) to (-y, -z, x).
+    let expected = [-w[1], -w[2], w[0]];
     let actual = s.noiseless_biasfree_measurement(w);
+    let mounting = [[0., -1., 0.], [0., 0., -1.], [1., 0., 0.]];
+    let rate_jac = s.jacobian_angular_velocity();
     for i in 0..3 {
         assert!((actual[i] - expected[i]).abs() < 1e-12);
+        for j in 0..3 {
+            assert!((rate_jac[i][j] - mounting[i][j]).abs() < 1e-12);
+        }
     }
+    assert_eq!(
+        s.jacobian_bias(),
+        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+    );
 }

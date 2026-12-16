@@ -93,8 +93,9 @@ impl Gyroscope {
             draw,
         )
     }
+    /// Derivative of the ideal, unsaturated sensor rate with respect to body rate.
     pub fn jacobian_angular_velocity(&self) -> k::Mat3 {
-        identity3()
+        k::mounting(self.sensor.orientation, self.sensor.misalignment)
     }
     pub fn jacobian_bias(&self) -> k::Mat3 {
         identity3()

@@ -4,6 +4,14 @@ ADCS sensors model noisy, biased, and misaligned measurements. For a vector sens
 
 $$\tilde{\mathbf{y}} = \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \boldsymbol{\Sigma}).$$
 
+`Gyroscope.jacobian_angular_velocity()` returns the body-to-sensor rotation
+$\mathbf{R}_{\mathcal S \leftarrow \mathcal B}$, including misalignment.
+It describes the ideal rate before scale-factor error and saturation.
+The additive bias is already in sensor axes, so `jacobian_bias()` is the identity.
+
+`FineSunSensor` and `FineEarthSensor` take two `fov_half_angles` in radians,
+one for each sensor plane (XZ and YZ). Each must satisfy $0 < \theta \le \pi/2$.
+
 `GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
 attitude estimators do not use them.
 
