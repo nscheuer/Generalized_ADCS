@@ -1,8 +1,22 @@
 # Installing Generalized ADCS 0.3.0
 
-Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The Rust backend builds on Python 3.10 to 3.12 only: its `pyo3` 0.20 bindings refuse newer interpreters. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
+## One installation for all three backends
 
-## Python backend
+Once a release with matching wheels is published, use a CPython 3.12 virtual environment and run
+
+```bash
+python -m pip install GenADCS
+```
+
+The wheel contains the Python, C++ and Rust backends and the model data. The initial build targets Linux x86-64 (glibc 2.28+), Windows x86-64 and macOS 14+ on Apple Silicon. No native compiler is required when pip finds a matching wheel. To require a wheel and avoid a local build, add `--only-binary=GenADCS`. Development builds can be installed directly from the **Test source and wheel distributions** workflow by downloading the matching artifact, extracting the zip and passing its `.whl` path to `python -m pip install`.
+
+If pip selects the source distribution, or when you run `python -m pip install .`, it compiles both native backends. Use CPython 3.10–3.12, a C++17 compiler and a recent stable Rust toolchain with Cargo. On Windows run in an x64 Visual Studio developer shell. Build isolation installs CMake, Ninja and pybind11. Cargo fetches locked dependencies and CMake downloads checksum-pinned Eigen 3.4.0. For an existing Eigen source tree, set `GENADCS_EIGEN_SOURCE_DIR` to its root including the COPYING files. Rust's PyO3 0.20 bindings do not support Python 3.13+.
+
+To reproduce the release build locally, run `python -m pip install build` and `python -m build` at the checkout root. This builds a wheel from the newly generated source archive in `dist/`. CI repairs native dependencies, installs the wheel in a fresh environment, imports each extension and checks model data and a simulation on all three backends. The bundled native dependency notices live in `GenADCS/backends/native_licenses`. Eigen source is available from [the upstream release](https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz).
+
+## Editable checkout for Python development
+
+`pip install -e .` needs Python 3.10 or newer and skips native compilation. CI uses Python 3.12.
 
 ```bash
 git clone https://github.com/nscheuer/Generalized_ADCS.git
@@ -22,7 +36,7 @@ python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .
 ```
 
-## C++ and Rust backends (optional)
+## Building native backends in an editable checkout
 
 Both build with [`just`](https://github.com/casey/just) recipes from the same activated environment. CMake and pybind11 come from `requirements.txt`.
 
@@ -35,7 +49,7 @@ The C++ Python extensions locate the default ephemeris, magnetic coefficients an
 
 ## Choosing a backend
 
-Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. The C++ and Rust backends must be built first (see above).
+Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. In an editable checkout, build the corresponding native backend before selecting it.
 
 ## Tests
 
