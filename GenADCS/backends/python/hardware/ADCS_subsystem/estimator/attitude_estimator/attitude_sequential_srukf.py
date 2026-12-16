@@ -38,7 +38,7 @@ from .direction_updates import (
 )
 from .direction_updates import ungated_latent_measurement as latent_measurement
 from .direction_updates import ungated_measurement as direction_measurement
-from .innovation import innovation_solve, sqrt_factor_singular
+from .innovation import attitude_nees, innovation_solve, sqrt_factor_singular
 from .process_model import discrete_noise, propagate
 
 
@@ -665,9 +665,6 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(p_out, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(p_out, error)
 
     return q, w, p_out

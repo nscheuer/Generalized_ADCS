@@ -31,6 +31,15 @@ This torque includes the effect of body acceleration on relative wheel speed. Th
 
 The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual describe the last accepted measurement at that update. Without an accepted measurement these fields remain NaN.
 
+For the Kalman filters, NEES is the squared length of the whitened six-component
+attitude and rate error. The EKF first projects its quaternion covariance into
+the three attitude error coordinates. A singular covariance in the six physical
+coordinates makes the score unavailable (NaN). As in the innovation solve, each
+Cholesky pivot before taking its square root must exceed $10^{-12}$ times the
+corresponding original variance. This relative test allows very small, well
+conditioned variances. Recording NEES leaves the filter state and covariance
+unchanged.
+
 The process model belongs to the estimator, not to the run: every estimator, including each ADCS mode's, carries its own propagation mode, inertia, disturbance torques and control noise, and its covariance prediction uses that model. When the state machine switches to another estimator, the new estimator's model takes over and starts without remembered inputs, so its first prediction uses the current inputs at both ends of the step.
 
 - `AttitudeEKF` estimates the quaternion directly, with a 7×7 covariance over `[q, ω]`.

@@ -620,23 +620,8 @@ fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
         truth[5] - row[5],
         truth[6] - row[6],
     ];
-    let mut l = [[0.; 6]; 6];
-    let mut z = [0.; 6];
-    for a in 0..6 {
-        for b in 0..=a {
-            let v = row[7 + 6 * a + b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-            if a == b {
-                if v <= 0. || !v.is_finite() {
-                    return f64::NAN;
-                }
-                l[a][b] = v.sqrt();
-            } else {
-                l[a][b] = v / l[b][b];
-            }
-        }
-        z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-    }
-    z.iter().map(|x| x * x).sum()
+    let p = std::array::from_fn(|i| std::array::from_fn(|j| row[7 + 6 * i + j]));
+    super::innovation::attitude_nees(&p, &error)
 }
 
 /// Project the relative wheel momenta and their loss per second through

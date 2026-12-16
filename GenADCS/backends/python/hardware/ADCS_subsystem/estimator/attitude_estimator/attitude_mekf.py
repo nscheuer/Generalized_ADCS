@@ -23,7 +23,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -341,8 +341,5 @@ def step_with_diagnostics(
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        try:
-            diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-        except Exception:
-            diagnostics[13] = np.nan
+        diagnostics[13] = attitude_nees(p, error)
     return q, w, p
