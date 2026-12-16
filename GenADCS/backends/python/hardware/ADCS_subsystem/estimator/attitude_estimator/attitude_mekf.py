@@ -82,7 +82,7 @@ def predict_dynamics(
     model,
     inputs,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+    """Propagate with the rigid-body process model.
 
     The mean follows normalized RK4 of the estimator dynamics; ``Phi`` and
     ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,

@@ -1,7 +1,7 @@
 #include "process_model.hpp"
 #include "../../../../helpers/math/vector.hpp"
 #include "../../../../helpers/math/matrix_exponential.hpp"
-#include <Eigen/Eigenvalues>
+#include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -20,6 +20,42 @@ const std::vector<std::string> kDisturbanceNames = {
 constexpr double kJacobianStep = 1e-6;
 constexpr double kSolarPressure = 1361.0 / 299792458.0;
 constexpr double kAstronomicalUnit = 149597870700.0;
+
+bool positive_definite(const Eigen::Matrix3d &j) {
+  if (!j.allFinite()) {
+    return false;
+  }
+  // A singular pivot can round upward. Use the covariance roundoff scale.
+  constexpr double tol = 64 * 3 * std::numeric_limits<double>::epsilon();
+  const Eigen::LLT<Eigen::Matrix3d> factor(j);
+  return factor.info() == Eigen::Success &&
+         (factor.matrixLLT().diagonal().array().square() >
+          tol * j.diagonal().array()).all();
+}
+
+// Use the handoff relative Frobenius tolerance, then test the tensor we store.
+Eigen::Matrix3d validated_inertia(Eigen::Matrix3d j) {
+  constexpr const char *error =
+      "inertia must be a finite symmetric positive definite 3x3 matrix";
+  const double scale = j.cwiseAbs().maxCoeff();
+  if (!j.allFinite() || scale == 0.0) {
+    throw std::invalid_argument(error);
+  }
+  const Eigen::Matrix3d scaled = j / scale;
+  if ((scaled - scaled.transpose()).norm() > 1e-8 * scaled.norm()) {
+    throw std::invalid_argument(error);
+  }
+  for (int i = 0; i < 3; ++i) {
+    for (int k = 0; k < i; ++k) {
+      const double mean = 0.5 * j(i, k) + 0.5 * j(k, i);
+      j(i, k) = j(k, i) = mean;
+    }
+  }
+  if (!positive_definite(j)) {
+    throw std::invalid_argument(error);
+  }
+  return j;
+}
 
 /// Body-from-inertial rotation of a scalar-first quaternion.
 Eigen::Matrix3d rotation(const V4 &q) {
@@ -69,14 +105,7 @@ PropagationOptions::make(const std::string &propagation,
         "propagation must be 'dynamics' or 'constant_rate'");
   }
   if (inertia) {
-    const Eigen::Matrix3d &j = *inertia;
-    if (!j.allFinite() || !j.isApprox(j.transpose(), 1e-8) ||
-        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(j)
-                .eigenvalues()
-                .minCoeff() <= 0.0) {
-      throw std::invalid_argument(
-          "inertia must be a finite symmetric positive definite 3x3 matrix");
-    }
+    inertia = validated_inertia(*inertia);
   }
   for (std::size_t k = 0; k < disturbance_torques.size(); ++k) {
     const auto &name = disturbance_torques[k];
@@ -126,7 +155,8 @@ ProcessModel::ProcessModel(unsigned flags_, const Eigen::Matrix3d &inertia_,
                            Eigen::VectorXd drag_coefficients_,
                            Eigen::MatrixXd optical_coefficients_,
                            Eigen::Vector3d dipole_, double mu_)
-    : flags(flags_), inertia(inertia_), wheel_axes(std::move(wheel_axes_)),
+    : flags(flags_), inertia(validated_inertia(inertia_)),
+      wheel_axes(std::move(wheel_axes_)),
       wheel_inertias(std::move(wheel_inertias_)),
       mtq_axes(std::move(mtq_axes_)), normals(std::move(normals_)),
       arms(std::move(arms_)), areas(std::move(areas_)),
@@ -148,9 +178,7 @@ ProcessModel::ProcessModel(unsigned flags_, const Eigen::Matrix3d &inertia_,
     const V3 axis = wheel_axes.row(i).transpose();
     bus -= wheel_inertias[i] * axis * axis.transpose();
   }
-  if (Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(bus)
-          .eigenvalues()
-          .minCoeff() <= 0.0) {
+  if (!positive_definite(bus)) {
     throw std::invalid_argument(
         "estimator inertia excluding wheel rotors must be positive definite");
   }
@@ -204,6 +232,10 @@ V3 body_torque(const V4 &q, const ProcessModel &model,
   if (model.flags & kGravityGradient) {
     const V3 position = interpolate(inputs.start, inputs.end, 0, fraction);
     const double r = position.norm();
+    if (r == 0.0) {
+      throw std::invalid_argument(
+          "gravity gradient is undefined at the body's centre");
+    }
     if (r > 0.0) {
       const V3 radial = rot * (position / r);
       torque += (3.0 * model.mu / (r * r * r)) *

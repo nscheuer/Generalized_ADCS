@@ -58,6 +58,7 @@ dependencies = [
  "adcs-omni-rust-obc-subsystem",
  "adcs-omni-rust-random",
  "adcs-omni-rust-star-catalogue",
+ "nalgebra",
  "numpy",
  "pyo3",
 ]

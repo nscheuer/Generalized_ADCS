@@ -1,7 +1,9 @@
 //! Rust-native two-axis fine Earth sensor.
 
 use super::bias_model;
+use super::kernels::MeasurementNoise;
 use super::kernels::{self, Mat2, Mat3, Vec2, Vec3};
+use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
 use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
 use math_native::{
@@ -10,6 +12,7 @@ use math_native::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FineEarthSensor {
+    noise_stream: NoiseStream,
     pub position: Vec3,
     pub orientation: [f64; 4],
     pub misalignment: [f64; 4],
@@ -22,6 +25,12 @@ pub struct FineEarthSensor {
     pub estimate_bias: bool,
 }
 impl FineEarthSensor {
+    /// Restart this standalone sensor's measurement draws at tick zero.
+    /// Use distinct seeds for independent streams. Simulation draws are unaffected.
+    pub fn reset_noise_seed(&mut self, seed: u64) {
+        self.noise_stream.reset(seed);
+    }
+
     pub fn new(
         position: Vec3,
         orientation: [f64; 4],
@@ -37,6 +46,7 @@ impl FineEarthSensor {
             }
         }
         Ok(Self {
+            noise_stream: NoiseStream::default(),
             position,
             orientation: normalize(orientation),
             misalignment: normalize(misalignment),
@@ -76,24 +86,33 @@ impl FineEarthSensor {
         Ok(())
     }
     pub fn noiseless_biasfree_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, false, false, None)
+        self.measure(earth, attitude, false, MeasurementNoise::Off)
     }
     pub fn noiseless_biased_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, true, false, None)
+        self.measure(earth, attitude, true, MeasurementNoise::Off)
     }
     pub fn noisy_biasfree_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, false, true, Some(next_noise()))
+        self.measure(
+            earth,
+            attitude,
+            false,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     pub fn noisy_biased_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, true, true, Some(next_noise()))
+        self.measure(
+            earth,
+            attitude,
+            true,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     fn measure(
         &self,
         earth: Vec3,
         attitude: [f64; 4],
         bias: bool,
-        noise: bool,
-        draw: Option<Vec2>,
+        noise: MeasurementNoise<Vec2>,
     ) -> Vec2 {
         let applied = if bias {
             bias_model::effective(&self.bias_model, self.bias, || {
@@ -105,8 +124,7 @@ impl FineEarthSensor {
                     self.bias,
                     self.noise_cholesky,
                     false,
-                    false,
-                    None,
+                    MeasurementNoise::Off,
                 )
             })
         } else {
@@ -121,7 +139,6 @@ impl FineEarthSensor {
             self.noise_cholesky,
             bias,
             noise,
-            draw,
         )
     }
     pub fn jacobian_bias(&self) -> Mat2 {
@@ -219,13 +236,7 @@ fn cholesky(a: Mat2) -> Result<Mat2, &'static str> {
     }
     Ok(l)
 }
-fn next_noise() -> Vec2 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static TICK: AtomicU64 = AtomicU64::new(0);
-    let tick = TICK.fetch_add(1, Ordering::Relaxed);
-    let z = philox_native::philox::standard_normals(0, tick, 0, 2);
-    [z[0], z[1]]
-}
+
 fn fine_attitude_jacobian(
     earth: Vec3,
     attitude: [f64; 4],

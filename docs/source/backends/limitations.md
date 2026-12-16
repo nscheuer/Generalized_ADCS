@@ -27,7 +27,7 @@ controller or estimator, then pass the rebuilt arguments to `simulate()`.
 | One satellite, coupled RK4 or DOP853 | Custom controller and subsystem estimator | Built-in laws only |
 | One satellite, Keplerian orbit and RK4 attitude | Custom controller and subsystem estimator | Built-in laws only |
 | Constellation, coupled RK4 | Keep callback memory per satellite. Use one subsystem estimator per satellite. | Built-in laws only |
-| Constellation, DOP853 or split | Unavailable | Built-in laws only |
+| Constellation, DOP853 or split | Run one member at a time. Use one subsystem estimator per satellite. | Built-in laws only |
 | Split attitude with `AdaptiveRK45AttitudePropagator` | Unimplemented | Unavailable |
 
 For a controller that uses attitude feedback, set an estimator explicitly.
@@ -60,11 +60,27 @@ wrap the whole control law in `CustomController` on Python.
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
   no bias.
+- **Reaction wheels.** Keep `bias` and `noise` at zero on the simulated
+  satellite. Nonzero values raise `NotImplementedError` during setup.
+  To model command uncertainty in a dynamics-based attitude filter, set
+  its `control_noise` or set wheel `noise` on a separate
+  [model satellite](hardware/satellite.md). Explicit `control_noise` takes
+  precedence. These settings affect filter covariance only. Wheel `bias`
+  must also be zero on the model.
 - **Magnetorquers.** Keep `noise` and `bias` at zero and `misalignment` at
   `(0, 0, 0)`. Nonzero values raise `NotImplementedError`.
 - **Forces and torques.** Pass built-in models in the `dynamics` argument of
   `simulate()`. Subclasses raise `TypeError` during dynamics preparation.
   If `Solver.dynamics` also lists models, the lists must match.
+- **Thrusters.** Set `noise=0.0` on both the simulated and model satellite.
+  Nonzero noise raises `NotImplementedError` at setup. Positive specific
+  impulse (`isp`, seconds) is stored for reference. Mass stays constant
+  and the simulation does not track propellant consumption.
+- **Standalone noise.** Use `Noise(covariance=...)` for direct Gaussian
+  samples in Python. The flicker, Gauss–Markov, quantization, uniform and
+  white-noise parameter objects do not implement standalone sampling.
+  Disturbance models that accept `GaussianWhiteNoise` still use its
+  standard deviation.
 - **Orbit propagation.** Use a [coupled solver](solver/index.md) to integrate
   orbital forces or thrust. A split solver advances the orbit separately
   using two-body Keplerian propagation or SGP4. To apply only the torque of

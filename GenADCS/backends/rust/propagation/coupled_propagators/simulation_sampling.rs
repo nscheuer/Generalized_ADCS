@@ -231,8 +231,7 @@ pub(super) fn scaled_bias(
             l,
             f64::INFINITY,
             false,
-            false,
-            None,
+            k::MeasurementNoise::Off,
         )),
         1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
             if kind == 1 { field } else { specific },
@@ -243,8 +242,7 @@ pub(super) fn scaled_bias(
             l,
             f64::INFINITY,
             false,
-            false,
-            None,
+            k::MeasurementNoise::Off,
         )),
         3 => {
             ideal[0] = k::scalar_sun_measurement_with_earthshine(
@@ -258,8 +256,7 @@ pub(super) fn scaled_bias(
                 s.std,
                 f64::INFINITY,
                 false,
-                false,
-                None,
+                k::MeasurementNoise::Off,
                 earthshine(s, q, sun, pos),
             )
         }
@@ -271,8 +268,7 @@ pub(super) fn scaled_bias(
             [0.0; 2],
             [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
             false,
-            false,
-            None,
+            k::MeasurementNoise::Off,
         )),
         6 => {
             ideal[..3].copy_from_slice(&pos);
@@ -1265,8 +1261,8 @@ impl SimulationSampler {
             // the reading is (1 + f) h + b.
             let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
             let b = [bias[0], bias[1], bias[2]];
-            let z = Some([draw[0], draw[1], draw[2]]);
             for noisy in [false, true] {
+                let z = k::MeasurementNoise::when(noisy, [draw[0], draw[1], draw[2]]);
                 let dest = if noisy {
                     &mut self.scratch_reading[kind]
                 } else {
@@ -1275,7 +1271,7 @@ impl SimulationSampler {
                 match kind {
                     0 => {
                         let v = k::rate_measurement(
-                            w, ori, mis, b, l, s.saturation, noisy, noisy, z,
+                            w, ori, mis, b, l, s.saturation, noisy, z,
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
@@ -1289,13 +1285,12 @@ impl SimulationSampler {
                             l,
                             s.saturation,
                             noisy,
-                            noisy,
                             z,
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
                     2 => {
-                        let v = k::star_tracker_measurement(q, ori, mis, l, noisy, z);
+                        let v = k::star_tracker_measurement(q, ori, mis, l, z);
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
                     3 => {
@@ -1310,8 +1305,7 @@ impl SimulationSampler {
                             s.std,
                             s.saturation,
                             noisy,
-                            noisy,
-                            Some(draw[0]),
+                            k::MeasurementNoise::when(noisy, draw[0]),
                             earthshine(s, q, sun, pos),
                         );
                         dest[s.offset] = v;
@@ -1325,8 +1319,7 @@ impl SimulationSampler {
                             [bias[0], bias[1]],
                             [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                             noisy,
-                            noisy,
-                            Some([draw[0], draw[1]]),
+                            k::MeasurementNoise::when(noisy, [draw[0], draw[1]]),
                         );
                         dest[s.offset..s.offset + 2].copy_from_slice(&v);
                     }
