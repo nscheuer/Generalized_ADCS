@@ -1,4 +1,9 @@
-"""Rust-backed attitude estimator types, EKF, MEKF, and UKF kernels."""
+"""Rust-backed attitude estimator types, EKF, MEKF, and UKF kernels.
+
+The estimator classes are the public interface. The single-step functions
+(``predict``, ``correct``, ``step``, ``ukf_step`` and the like) are internal:
+their arguments differ between backends and can change without notice.
+"""
 
 from ..._subsystem import (
     AttitudeBatchedUKF,
