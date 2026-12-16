@@ -98,7 +98,7 @@ pub fn predict(
     predict_general(q, w, p, |x| transition(x, dt), q6)
 }
 
-/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+/// Propagate with the rigid-body process model.
 ///
 /// The transition is the central difference of the RK4 step in the full
 /// seven-state, as in [`predict`]; the noise is the Van Loan error-state `Qd`

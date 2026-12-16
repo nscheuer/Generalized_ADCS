@@ -44,7 +44,7 @@ class AttitudeEstimator:
     The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) use the
     propagation options; the augmented filters keep their own model.
 
-    :param propagation: ``"dynamics"`` (default, as v0.2.2) propagates the
+    :param propagation: ``"dynamics"`` (default) propagates the
         mean with the rigid-body dynamics of the estimator model: nominal
         inertia, the commanded wheel torques and magnetorquer dipoles held
         over the step, the simulated (true) wheel momentum as the augmented
@@ -56,7 +56,7 @@ class AttitudeEstimator:
     :param disturbance_torques: Disturbance torques the estimator models, any
         of ``"gravity_gradient"``, ``"residual_dipole"``, ``"drag"``,
         ``"srp"`` and ``"thruster"``. Evaluated with the simulated satellite's
-        nominal parameters. Default none, as v0.2.2.
+        nominal parameters. Default none.
     :param control_noise: One-sigma command noise per actuator, wheels first
         [N m] then magnetorquers [A m^2], entered as a held input error.
         ``None`` uses each actuator's ``noise``. The simulated truth does

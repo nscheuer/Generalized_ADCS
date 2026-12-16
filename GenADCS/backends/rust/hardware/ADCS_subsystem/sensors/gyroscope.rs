@@ -107,6 +107,7 @@ fn identity3() -> k::Mat3 {
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
 }
 fn draw3() -> [f64; 3] {
+    // TODO(#616) Scope the standalone draw counter to its sensor.
     static TICK: AtomicU64 = AtomicU64::new(0);
     let z = philox_native::philox::standard_normals(0, TICK.fetch_add(1, Ordering::Relaxed), 0, 3);
     [z[0], z[1], z[2]]

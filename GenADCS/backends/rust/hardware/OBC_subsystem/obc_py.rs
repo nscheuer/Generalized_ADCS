@@ -425,6 +425,7 @@ impl PyTelecommand {
     }
 }
 
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "InFOV", extends = PyTrigger)]
 pub struct PyInFOV {
     pub(crate) inner: NativeInFOV,
@@ -900,6 +901,7 @@ impl PyMissionTimeAfter {
     }
 }
 
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyGroundStationElevationAbove {

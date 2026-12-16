@@ -212,6 +212,7 @@ fn cholesky(a: Mat2) -> Result<Mat2, &'static str> {
 }
 fn next_noise() -> Vec2 {
     use std::sync::atomic::{AtomicU64, Ordering};
+    // TODO(#616) Scope the standalone draw counter to its sensor.
     static TICK: AtomicU64 = AtomicU64::new(0);
     let tick = TICK.fetch_add(1, Ordering::Relaxed);
     let z = philox_native::philox::standard_normals(0, tick, 0, 2);
