@@ -899,16 +899,13 @@ void AugmentedAttitudeMEKF::update_sample(
                              quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
-    const auto solver = p6.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
+    const double score = attitude_nees(p6, error);
+    if (std::isnan(score)) {
       std::cerr
           << "WARNING: AugmentedMEKF NEES skipped (estimator covariance is "
              "singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
     }
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 

@@ -5,6 +5,7 @@ from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_distu
 from GenADCS.backends.shared.validation import (
     is_builtin_dynamics_model,
     is_builtin_environment_model,
+    symmetric_geometry_inertia,
 )
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
@@ -101,23 +102,22 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
             )
 
 
-def _prepare(satellite, environment, dynamics):
+def _prepare(satellite, environment, dynamics, *, is_model=False):
     from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     geometry=satellite.geometry
     mass=float(geometry.mass)
-    inertia=np.ascontiguousarray(geometry.inertia,dtype=np.float64)
-    if not np.isfinite(mass) or mass<=0 or inertia.shape!=(3,3) or not np.all(np.isfinite(inertia)):
-        raise ValueError("geometry requires positive finite mass and finite 3x3 inertia")
-    if not np.allclose(inertia,inertia.T) or np.linalg.eigvalsh(inertia).min()<=0:
-        raise ValueError("geometry.inertia must be symmetric positive definite")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+    if not np.isfinite(mass) or mass<=0:
+        raise ValueError("geometry.mass must be finite and positive")
+    inertia=symmetric_geometry_inertia(geometry.inertia)
+    if np.linalg.eigvalsh(inertia).min()<=0:
+        raise ValueError("geometry.inertia must be positive definite")
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
 
     wheels = satellite.adcs.reaction_wheels
     validate_wheel_misalignment(wheels)
-    if any(wheel.bias or wheel.noise for wheel in wheels):
-        raise NotImplementedError("compiled wheel torque bias and noise are not yet supported")
+    validate_wheel_torque(wheels, is_model=is_model)
     wheel_axes=np.ascontiguousarray(np.array([reaction_wheel_axis(wheel.orientation) for wheel in wheels],dtype=np.float64).reshape((-1,3)))
     wheel_inertias=np.ascontiguousarray(np.array([wheel.rotational_inertia for wheel in wheels],dtype=np.float64))
     wheel_torque_limits=np.asarray([wheel.max_torque for wheel in wheels],dtype=np.float64)

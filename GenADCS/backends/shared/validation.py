@@ -167,6 +167,26 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
+def symmetric_geometry_inertia(value: object) -> np.ndarray:
+    """Prepare one satellite's tensor without changing its input geometry.
+
+    Keep the geometry's elementwise symmetry tolerance. The flight model
+    and the simulated satellite each go through this check independently.
+    """
+    inertia = np.ascontiguousarray(value, dtype=np.float64)
+    if inertia.shape != (3, 3) or not np.isfinite(inertia).all():
+        raise ValueError("geometry.inertia must be a finite 3x3 matrix")
+    if not np.array_equal(inertia, inertia.T):
+        if not np.allclose(inertia, inertia.T):
+            raise ValueError("geometry.inertia must be symmetric")
+        # Average only unequal pairs, leaving the caller's matrix untouched.
+        inertia = inertia.copy()
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            if inertia[i, j] != inertia[j, i]:
+                inertia[i, j] = inertia[j, i] = 0.5 * inertia[i, j] + 0.5 * inertia[j, i]
+    return inertia
+
+
 def validate_wheel_misalignment(wheels: Collection[Any]) -> None:
     """Reject ignored wheel offsets when preparing a simulation or standalone step."""
     for idx, wheel in enumerate(wheels):
@@ -178,6 +198,23 @@ def validate_wheel_misalignment(wheels: Collection[Any]) -> None:
                 f"ReactionWheel[{idx}].misalignment is not implemented. "
                 "Set orientation to the actual spin axis in body coordinates "
                 "and leave misalignment at (0, 0, 0)."
+            )
+
+
+def validate_wheel_torque(wheels: Collection[Any], *, is_model: bool = False) -> None:
+    """Only a separate estimator model can supply wheel command uncertainty."""
+    for idx, wheel in enumerate(wheels):
+        if float(getattr(wheel, "bias", 0.0)) != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].bias is not implemented for simulated wheel torque."
+            )
+        noise = float(getattr(wheel, "noise", 0.0))
+        if is_model:
+            if not np.isfinite(noise) or noise < 0.0:
+                raise ValueError(f"ReactionWheel[{idx}].noise must be finite and nonnegative")
+        elif noise != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].noise is not implemented for simulated wheel torque."
             )
 
 
@@ -339,6 +376,28 @@ def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
     )
 
 
+def _validate_initial_estimates(adcs: Any) -> None:
+    """Recheck mutable filter inputs at the public simulation boundary."""
+    for estimator in run_estimators(adcs):
+        quaternion = getattr(estimator, "quaternion", None)
+        if quaternion is None:
+            continue
+        q = np.asarray(quaternion, dtype=np.float64)
+        norm = np.linalg.norm(q)
+        if q.shape != (4,) or not np.isfinite(norm) or norm == 0.0:
+            raise ValueError(
+                f"{type(estimator).__name__} initial quaternion must be a finite nonzero Hamilton 4-vector"
+            )
+
+
+def _validate_thrusters(adcs: Any) -> None:
+    for index, thruster in enumerate(getattr(adcs, "thrusters", ()) or ()):
+        if getattr(thruster, "noise", 0.0) != 0.0:
+            raise NotImplementedError(
+                f"Thruster[{index}] has nonzero noise, which is not supported. Set noise=0.0."
+            )
+
+
 def validate_simulation_config(
     satellite: Any,
     backend: str,
@@ -360,7 +419,10 @@ def validate_simulation_config(
     if adcs is None:
         return
 
+    validate_wheel_torque(getattr(adcs, "reaction_wheels", ()) or ())
     _validate_magnetorquers(adcs, backend)
+    _validate_initial_estimates(adcs)
+    _validate_thrusters(adcs)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
 
     if backend == "Python":
@@ -484,7 +546,9 @@ def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python"
                     f"model_satellite {group}[{index}] is named {model_name!r}; "
                     f"the satellite's is named {name!r}"
                 )
+    validate_wheel_torque(getattr(model_adcs, "reaction_wheels", ()) or (), is_model=True)
     _validate_magnetorquers(model_adcs, backend)
+    _validate_thrusters(model_adcs)
 
 
 def normalize_model_satellites(model_satellites: Any, satellites: list[Any]) -> list[Any]:

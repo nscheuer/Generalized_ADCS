@@ -223,8 +223,9 @@ PYBIND11_MODULE(_obc_subsystem, module) {
             .attr("freeze_mask")(self.actuators());
       });
 
-  py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(module,
-                                                                    "InFOV")
+  py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(
+      module, "InFOV",
+      "Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool,
                     std::shared_ptr<goals::Goal>>(),
            py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
@@ -337,7 +338,8 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<obc::GroundStationElevationAbove, obc::Trigger,
              std::shared_ptr<obc::GroundStationElevationAbove>>(
-      module, "GroundStationElevationAbove")
+      module, "GroundStationElevationAbove",
+      "Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool>(), py::arg("lat"),
            py::arg("lon"), py::arg("alt") = 0.0, py::arg("min_el_deg") = 5.0,
            py::arg("negate") = false)

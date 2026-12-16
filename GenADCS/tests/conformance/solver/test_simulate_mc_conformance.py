@@ -2,6 +2,7 @@
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import partial
+from importlib import import_module
 from multiprocessing import get_context
 from threading import Event
 
@@ -29,6 +30,54 @@ def setup_mc() -> _Setup:
     )
     solver = g.CoupledSolver(g.CoupledRK4Propagator(dt=0.5), tf=5.0, progress=True)
     return satellite, g.Environment(planetary_body=g.Earth()), g.DynamicsConfig(), state, solver
+
+
+@pytest.mark.parametrize(
+    "package, override, expected",
+    [
+        ("GenADCS", None, "Python"),
+        ("GenADCS.backends.python", None, "Python"),
+        ("GenADCS.backends.shared.montecarlo", None, "Python"),
+        ("GenADCS.backends.cpp", None, "C"),
+        ("GenADCS.backends.rust", None, "Rust"),
+        ("GenADCS.backends.cpp", "Python", "Python"),
+        ("GenADCS.backends.rust", "cpp", "C"),
+        ("GenADCS.backends.cpp", "rust", "Rust"),
+    ],
+)
+@pytest.mark.parametrize("fleet", [False, True])
+def test_package_backend_dispatch(setup_mc, package, override, expected, fleet, monkeypatch):
+    # Check the function that actually integrates the run, as well as its recorded backend.
+    runner = import_module(package).simulate_mc
+    target = {"Python": "python", "C": "cpp", "Rust": "rust"}[expected]
+    entry = "simulate_constellation" if fleet else "simulate"
+    module = import_module(f"GenADCS.backends.{target}.{entry}")
+    simulate = getattr(module, entry)
+    calls = []
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["backend"])
+        return simulate(*args, **kwargs)
+
+    monkeypatch.setattr(module, entry, record)
+    sat, env, dyn, state, solver = setup_mc
+    options = {} if override is None else {"backend": override}
+    # Exercise the native thread pool. The Python spy stays in the parent process.
+    n_runs = 1 if expected == "Python" else 2
+    result = runner(
+        sat, env, dyn, [state, state] if fleet else state, solver,
+        n_runs=n_runs, max_workers=2, **options,
+    )
+    assert not result.failures
+    assert calls == [expected] * n_runs
+    assert all(run.configuration["backend"] == expected for run in result)
+
+
+@pytest.mark.parametrize("package", ["cpp", "rust"])
+def test_native_mc_rejects_unknown_override(setup_mc, package):
+    runner = import_module(f"GenADCS.backends.{package}").simulate_mc
+    with pytest.raises(ValueError, match="unknown backend"):
+        runner(*setup_mc, n_runs=1, backend="unknown")
 
 
 @pytest.mark.parametrize("short", ["satellite", "dynamics"])
@@ -71,6 +120,72 @@ def test_constellation_timing_is_shared_per_field(setup_mc: _Setup, backend: str
     assert len(res[0].satellites) == 3
     for trajectory in res[0].satellites.values():
         np.testing.assert_array_equal(trajectory.times_s, [0, 0.25, 0.5, 0.75, 1])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_constellation_noise_is_distinct_and_replayable(setup_mc: _Setup, backend: str) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    gyro = Gyroscope(np.zeros(3), q, q, 1.0, 1e-6 * np.eye(3), np.zeros(3))
+    sat = g.Satellite(geometry=sat.geometry, adcs=g.ADCSSubsystem(N=1, sensors=[gyro]))
+    base = 2**64 - 1
+    states = [state] * 3
+    fmt = g.ResultsFormat(gyroscope_reading=True)
+
+    def ensemble(workers: int) -> g.MonteCarloResult:
+        return g.simulate_mc(
+            sat, env, dyn, states, solver, n_runs=2, seed=np.uint64(base),
+            resultsformat=fmt, backend=backend, max_workers=workers,
+        )
+
+    serial = ensemble(1)
+    assert not serial.failures
+    # Identical stationary gyros measure only noise. Previously, (0, 1)
+    # and (1, 0) shared a stream, as did (0, 2) and (1, 1).
+    readings = np.stack([
+        member.fields["gyroscope_reading"]
+        for run in serial for member in run.satellites.values()
+    ])
+    assert np.isfinite(readings).all()
+    assert len(np.unique(readings, axis=0)) == 6
+
+    parallel = ensemble(2)
+    assert not parallel.failures
+    assert serial.seeds is not None
+    assert serial.seeds == parallel.seeds == {
+        "run_000": base,
+        "run_001": (base + 3 * 0x9E3779B97F4A7C15) % 2**64,
+    }
+    for key, run in serial.runs.items():
+        assert run.to_inputs()["seed"] == serial.seeds[key]
+        for other in (parallel[key], run.rerun()):
+            for name, member in run.satellites.items():
+                np.testing.assert_array_equal(
+                    other.satellites[name].fields["gyroscope_reading"],
+                    member.fields["gyroscope_reading"],
+                )
+
+
+def test_constellation_stride_only_affects_noise_seeds(setup_mc: _Setup) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    config = g.MCConfig(mass=lambda rng: rng.uniform(9.0, 11.0))
+    single = g.simulate_mc(sat, env, dyn, state, solver, config, n_runs=2, seed=7, max_workers=1)
+    pair = g.simulate_mc(sat, env, dyn, [state] * 2, solver, config, n_runs=2, seed=7, max_workers=1)
+    assert not single.failures and not pair.failures
+    assert single.seeds == {"run_000": 7, "run_001": 7 + 0x9E3779B97F4A7C15}
+    assert single.parameters is not None and pair.parameters is not None
+    for r in range(2):
+        key = f"run_{r:03d}"
+        rng = np.random.default_rng(np.random.SeedSequence([7, r]))
+        assert pair.parameters[key]["sat_000"] == single.parameters[key] == {"mass": rng.uniform(9.0, 11.0)}
+        assert pair.parameters[key]["sat_001"] == {"mass": rng.uniform(9.0, 11.0)}
+
+
+def test_rejects_noise_seed_exhaustion_before_sampling(setup_mc: _Setup) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    config = g.MCConfig(mass=lambda rng: pytest.fail("unexpected parameter draw"))
+    with pytest.raises(ValueError, match="noise seeds"):
+        g.simulate_mc(sat, env, dyn, [state] * 2, solver, config, n_runs=2**63 + 1)
 
 
 def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:

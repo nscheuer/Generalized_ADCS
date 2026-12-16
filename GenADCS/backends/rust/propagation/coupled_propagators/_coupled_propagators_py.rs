@@ -12,7 +12,7 @@ use super::sensor_sampling::{
 };
 use super::{
     check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
-    integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
+    integrate_rk4_observed, project_wheel_momentum, rk4_vec, tick_index, IntegrationError, Runtime,
 };
 
 /// Cooperative Ctrl-C flag checked by native integration loops.
@@ -410,7 +410,7 @@ pub(super) fn simulate_constellation_coupled(
     let mut ephemerides = ephemeris_native::EphemerisCache::default();
 
     for i in 0..n_sats {
-        let y = numbers(py, ys[i])?;
+        let mut y = numbers(py, ys[i])?;
         // One model per member: its controllers and its estimator assume it.
         let member_models: Option<&PyAny> = match (
             model_runtime_list[i].filter(|m| !m.is_none()),
@@ -447,6 +447,9 @@ pub(super) fn simulate_constellation_coupled(
             return Err(PyValueError::new_err(format!(
                 "coupled state must contain {expected} values"
             )));
+        }
+        if !runtime.wheel_commands.is_empty() {
+            project_wheel_momentum(&mut y, &runtime).map_err(PyValueError::new_err)?;
         }
         check_integration_state(&y, runtime.radius, 0.0).map_err(PyValueError::new_err)?;
         let sensor_interval = dt * sensor_everys[i] as f64;

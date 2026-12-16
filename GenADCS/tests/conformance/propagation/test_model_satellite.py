@@ -548,6 +548,11 @@ def test_augmented_filter_takes_model_inertia_unless_given(backend: str) -> None
     from_model = run(None, model)
     np.testing.assert_array_equal(from_model, run(model_inertia, None))
     assert not np.array_equal(from_model, own)
+    # Average each mirrored pair within the model, independently of truth.
+    rounded = model_inertia.copy()
+    rounded[0, 1] += 1e-8
+    assumed = _satellite(rounded, sensors=sensors, control=False)
+    np.testing.assert_array_equal(run(None, assumed), run((rounded + rounded.T) / 2, None))
     # An explicit inertia is kept even when a model is given.
     np.testing.assert_array_equal(run(INERTIA.copy(), model), run(INERTIA.copy(), None))
 

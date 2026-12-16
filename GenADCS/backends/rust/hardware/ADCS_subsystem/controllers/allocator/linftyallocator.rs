@@ -1,4 +1,4 @@
-use nalgebra::{DMatrix, DVector};
+use nalgebra::{DMatrix, DVector, Dyn, Matrix, Storage};
 
 use super::allocator::{
     apply_nullspace_desaturation, check_nullspace_sizes, saturate_wheels, Allocator,
@@ -69,7 +69,7 @@ pub fn check_linfinity_sizes(
 pub fn allocate_linfinity(
     tau_c: [f64; 3],
     a_pinv: &DMatrix<f64>,
-    null_basis: &DMatrix<f64>,
+    null_basis: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     null_proj: &DMatrix<f64>,
     u_0: &[f64],
     max_torque: &[f64],
@@ -118,6 +118,7 @@ pub fn allocate_linfinity(
         let mut u = u_base.clone();
         let mut best_u = u_base.clone();
         let mut best_max = best_u.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        let mut g = vec![0.0; r];
         for it in 0..40 {
             let mut k_max = 0;
             let mut u_max = u[0].abs();
@@ -133,7 +134,6 @@ pub fn allocate_linfinity(
                 best_u.copy_from_slice(&u);
             }
             let sgn = if u[k_max] >= 0.0 { 1.0 } else { -1.0 };
-            let mut g = vec![0.0; r];
             let mut g_sq = 0.0;
             for c in 0..r {
                 g[c] = sgn * null_basis[(k_max, c)];

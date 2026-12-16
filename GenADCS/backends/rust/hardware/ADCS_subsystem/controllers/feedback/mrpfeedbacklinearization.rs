@@ -92,6 +92,7 @@ pub fn mrp_feedback_linearized_step(
     kd: &Mat3,
 ) -> [f64; 3] {
     let mrp = quaternion_to_mrp_native(q).unwrap_or([0.0; 3]);
+    // Negate both body-from-GCRF MRPs for the law sigma_dot = B(sigma) omega / 4.
     let sigma = [-mrp[0], -mrp[1], -mrp[2]];
 
     let mrp_d = quaternion_to_mrp_native(q_d).unwrap_or([0.0; 3]);
