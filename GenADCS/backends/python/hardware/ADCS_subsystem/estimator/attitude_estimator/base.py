@@ -41,8 +41,8 @@ class AttitudeEstimator:
     row and column. Validation scales positive variances to one so changing
     units does not hide a negative eigenvalue in a low-variance coordinate.
 
-    The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) use the
-    propagation options; the augmented filters keep their own model.
+    The plain and augmented filters share these propagation options
+    in simulation. Estimating inertia, dipole or torque requires dynamics.
 
     :param propagation: ``"dynamics"`` (default, as v0.2.2) propagates the
         mean with the rigid-body dynamics of the estimator model: nominal

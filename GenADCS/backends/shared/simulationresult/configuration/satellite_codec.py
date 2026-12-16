@@ -44,6 +44,7 @@ import dataclasses
 import importlib
 import inspect
 import struct
+import warnings
 from functools import lru_cache
 from typing import Any
 
@@ -506,6 +507,21 @@ def decode_object(entry: dict, ctx: _Context):
                  "AttitudeSequentialSRUKF", "AttitudeBatchedUKF"}
             and not {"propagation", "inertia", "disturbance_torques", "control_noise"}.intersection(config)):
         config = {**config, "propagation": "constant_rate"}
+    # Earlier augmented filters had no selectable process model.
+    if name in {"AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"} and (
+        "propagation" not in config
+    ):
+        physical = any(config.get(flag, False) for flag in (
+            "estimate_inertia", "estimate_residual_dipole", "estimate_external_torque"
+        ))
+        if physical:
+            warnings.warn(
+                "This run predates augmented prediction options. Replaying with the updated "
+                "dynamics model can change the estimate and covariance.",
+                UserWarning, stacklevel=2,
+            )
+        else:
+            config = {**config, "propagation": "constant_rate"}
     # Fine-sensor underweighting became the default later. A block without
     # the option was written when it was off.
     if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:

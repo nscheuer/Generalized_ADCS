@@ -1,6 +1,6 @@
-"""Estimator-side rigid-body process model for the plain attitude filters.
+"""Estimator-side rigid-body process model for the attitude filters.
 
-The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate their
+The plain and augmented filters propagate their
 mean with this model by default, as v0.2.2 did through
 ``EstimatedSatellite.noiseless_rk4``: the nominal inertia, the commanded
 wheel torques and magnetorquer dipoles held over the step, the simulated
