@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -51,6 +51,10 @@ def run_members(run: Callable[[int], Any], members: int, backend: str, progress:
         futures = [pool.submit(run, i) for i in range(members)]
         try:
             for i, future in enumerate(futures):
+                # A wait without a limit ignores interrupts on Windows and from
+                # _thread.interrupt_main() until the member is finished.
+                while not future.done():
+                    wait((future,), timeout=0.05)
                 results.append(future.result())
                 if progress:
                     print(f"\rConstellation ({backend}): {i + 1}/{members} satellites", end="", flush=True)
