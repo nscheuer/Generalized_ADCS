@@ -45,8 +45,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/poster-dark.svg">
-    <img src="assets/poster-light.svg" width="880" alt="Generalized ADCS 3.0, a Python-compatible ADCS mission simulator. Simulation steps per second for attitude plus orbit, slowest to fastest: Generalized ADCS 2.x 769, 3.0 Python 49,882 (65 times 2.x), Basilisk 68,546, 3.0 C++ 638,387 (830 times 2.x), 3.0 Rust 1,195,970 (1,555 times 2.x).">
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/speed-dark.svg">
+    <img src="benchmarks/results/speed-light.svg" width="880" alt="Warm simulation steps per second for coupled propagation and orbit alone. The table below gives the values for each tool.">
   </picture>
 </p>
 
@@ -64,14 +64,16 @@
 
 <!-- benchmarks:end -->
 
-**Reading the errors.** The archived run used a nominal comparison time. A 29 ns
-offset in the 2.x orbit accounts for about 0.22 mm of travel. The roughly
-0.2 µm differences among the other tools are near the precision of that
-reference. These numbers cannot rank the integrators by accuracy.
+**Reading the table.** The [recorded run](benchmarks/results/results.json)
+used an Intel Core i9-13900K on WSL2. It measures one orbit after warm-up,
+with recording at each step. For an even number of timing samples, the
+runner uses the slower of the two middle elapsed times. These rates describe
+the workloads on this machine. To compare revisions, run both on the same
+machine with matching inputs.
 
-The [current benchmark scripts](benchmarks) compare each tool at its actual
-final epoch and use the updated gravity constants. Regenerate all rows
-together when comparing versions.
+The [reference calculation](benchmarks) compares each tool at the epoch of
+its own final state. The GenADCS 2.x position error in this run is about
+0.25 µm. The archived 0.22 mm figure used a different comparison epoch.
 
 ## What you can do with Generalized ADCS
 

@@ -21,6 +21,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     predict as ekf_predict,
     step as ekf_step,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_MEKF,
+    update_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
     CoarseSunSensor,
@@ -92,6 +96,19 @@ def test_prediction_noise_and_compiled_sensor_step() -> None:
     assert np.linalg.norm(w) < 0.01
     np.testing.assert_allclose(np.linalg.norm(q), 1.0, atol=1e-14)
     assert np.linalg.eigvalsh(p).min() >= -1e-12
+
+
+def test_compiled_dispatch_without_diagnostic_arrays() -> None:
+    """A runtime flag must allow prediction with the optional arrays omitted."""
+    q = IDENTITY.copy()
+    w = np.array([0.0, 0.0, 0.2])
+    config = prepare_sensors([], Environment())
+    args = (EST_MEKF, q, w, np.eye(6), np.zeros((3, 3)), 1.0, np.empty(0), config)
+
+    update_estimator(*args, flags=0)
+    np.testing.assert_allclose(q, [np.cos(0.1), 0.0, 0.0, -np.sin(0.1)], atol=1e-14)
+    with pytest.raises(ValueError, match="diagnostic updates require truth state and storage"):
+        update_estimator(*args, flags=4)
 
 
 def test_seven_state_ekf_prediction_and_compiled_sensor_step() -> None:

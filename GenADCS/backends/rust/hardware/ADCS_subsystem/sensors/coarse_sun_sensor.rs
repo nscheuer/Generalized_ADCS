@@ -13,6 +13,7 @@
 use super::bias_model;
 use super::kernels::{self, Mat3, Vec3};
 use bias_native::bias::Bias;
+use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoarseSunSensor {
@@ -407,10 +408,6 @@ enum Parameter {
     Mrp(Vec3),
     Angle(Vec3),
 }
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
 fn next_noise() -> f64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TICK: AtomicU64 = AtomicU64::new(0);
@@ -526,9 +523,6 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 fn transpose(a: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn mul3v(a: Mat3, v: Vec3) -> Vec3 {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 fn matmul(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))

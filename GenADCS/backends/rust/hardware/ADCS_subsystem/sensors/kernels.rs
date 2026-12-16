@@ -1,5 +1,7 @@
 //! Rust implementations of the shared sensor measurement and estimation kernels.
 
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+
 pub type Vec3 = [f64; 3];
 pub type Mat3 = [[f64; 3]; 3];
 pub type Vec2 = [f64; 2];
@@ -586,18 +588,6 @@ pub fn dcm(q: [f64; 4]) -> Mat3 {
         ],
     ]
 }
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
 fn conj(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
@@ -619,9 +609,6 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
-}
-fn mul3v(a: Mat3, v: Vec3) -> Vec3 {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 fn transpose(a: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
