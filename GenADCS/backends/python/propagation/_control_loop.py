@@ -16,13 +16,7 @@ from GenADCS.backends.python.environment.ephemeris import (
 )
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
-    CTRL_ATTITUDE,
-    CTRL_CUSTOM,
-    CTRL_LOVERA,
-    CTRL_MAGSPIN,
-    CTRL_WISNIEWSKI,
-)
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import CTRL_MAGSPIN
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
     ControllerTable,
@@ -43,6 +37,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_QUATERNION,
     GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
@@ -599,6 +594,22 @@ def apply_plant_limits(runtime):
 
 
 @njit(cache=True, nogil=True)
+def controller_goal(kind, goal, machine, state, epoch_jd, runtime):
+    """Evaluate the active goal on every control tick, independent of recording."""
+    if (
+        kind == CTRL_MAGSPIN
+        and 0 <= goal < machine.goal_kinds.size
+        and machine.goal_kinds[goal] == GOAL_QUATERNION
+    ):
+        raise ValueError(
+            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+        )
+    return evaluate_goal(
+        goal, machine.goal_kinds, machine.goal_params, state, epoch_jd, runtime
+    )
+
+
+@njit(cache=True, nogil=True)
 def step_ctrl(
     y: np.ndarray,
     elapsed_s: float,
@@ -643,35 +654,10 @@ def step_ctrl(
         if ctrl_idx != prev_ctrl_idx:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
-        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
-            if (
-                ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
-                and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
-            ):
-                raise ValueError(
-                    "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
-                )
-            if goal_y is None:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    y,
-                    cur_jd,
-                    runtime,
-                )
-            else:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    goal_y,
-                    cur_jd,
-                    runtime,
-                )
-        else:
-            q_g = np.full(4, np.nan, dtype=np.float64)
-            w_g = np.full(3, np.nan, dtype=np.float64)
+        q_g, w_g = controller_goal(
+            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
+            y if goal_y is None else goal_y, cur_jd, runtime,
+        )
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
         last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
