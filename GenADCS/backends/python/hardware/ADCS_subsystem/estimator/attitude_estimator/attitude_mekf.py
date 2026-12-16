@@ -174,7 +174,8 @@ def step(
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
     Readings are applied one sensor at a time in sensor-list order.
-    References contain inertial magnetic, Sun and Earth vectors (three rows).
+    References have four rows: the inertial magnetic, Sun and Earth vectors, then
+    the illumination in the first column (see ``attitude_references``).
     Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
     estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped. Without a

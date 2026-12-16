@@ -14,8 +14,8 @@ C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         python3 -m venv .venv
-         source .venv/bin/activate
+         python3 -m venv venv
+         source venv/bin/activate
          python -m pip install --upgrade pip
          python -m pip install -e .
 
@@ -28,8 +28,8 @@ C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         py -3 -m venv .venv
-         .\.venv\Scripts\Activate.ps1
+         py -3 -m venv venv
+         .\venv\Scripts\Activate.ps1
          python -m pip install --upgrade pip
          python -m pip install -e .
 
@@ -42,8 +42,8 @@ C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         python3 -m venv .venv
-         source .venv/bin/activate
+         python3 -m venv venv
+         source venv/bin/activate
          python -m pip install --upgrade pip
          python -m pip install -e .
 
