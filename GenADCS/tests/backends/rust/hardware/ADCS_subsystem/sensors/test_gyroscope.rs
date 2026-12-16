@@ -102,10 +102,10 @@ fn standalone_noise_streams_follow_their_own_seed_and_tick() {
 
 #[test]
 fn explicit_gyro_draw_is_applied_once() {
-    use kernels::MeasurementNoise::{Draw, Off};
+    use crate::sensors::kernels::{rate_measurement, MeasurementNoise::{Draw, Off}};
     let q = [1., 0., 0., 0.];
     let chol = [[1., 0., 0.], [1., 2., 0.], [1., 2., 3.]];
-    let read = |noise| kernels::rate_measurement([1.; 3], q, q, [0.; 3], chol, 10., false, noise);
+    let read = |noise| rate_measurement([1.; 3], q, q, [0.; 3], chol, 10., false, noise);
     assert_eq!(read(Off), [1.; 3]);
     assert_eq!(read(Draw([1., 1., 1.])), [2., 4., 7.]);
 }
