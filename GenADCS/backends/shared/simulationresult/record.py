@@ -476,7 +476,7 @@ def record_samples(
             jd = epoch_jd + time / 86400.0
             values = {}
             if body_models and (needed_forces | needed_torques) & {"disturbance_torque", "body_fixed_force", "body_fixed_torque"}:
-                from GenADCS.backends.python.dynamics._body_disturbances import DISTURBANCE_STREAM
+                from GenADCS.backends.shared._body_disturbances import DISTURBANCE_STREAM
                 from GenADCS.backends.python.dynamics.body_fixed_force_model import body_fixed_force
                 from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
                 tick = int(round(time / dt)) if dt else 0
