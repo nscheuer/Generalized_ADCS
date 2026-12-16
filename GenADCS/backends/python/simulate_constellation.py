@@ -68,6 +68,7 @@ from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
     _integrate_chunk,
+    _stage_runtime,
     estimator_tick,
     _prepare,
     _project_wheel_momentum,
@@ -549,6 +550,7 @@ def simulate_constellation(
                 sensor_errorss[i],
                 orbit_rts[i],
                 int(history_everys[i]),
+                _stage_runtime(runtimes[i]),
             ),
         )
         for i in range(n_sats)

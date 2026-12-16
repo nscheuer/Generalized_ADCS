@@ -499,6 +499,9 @@ def decode_object(entry: dict, ctx: _Context):
     unknown = sorted(set(config) - known)
     if unknown:
         raise CodecError(f"unknown {name} fields {unknown}")
+    # Coordinate goals always fixed roll before they had the option.
+    if name in {"CoordinateGoal", "CoordinateFMCGoal"} and "constrain_roll" not in config:
+        config = {**config, "constrain_roll": True}
     if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
         raise CodecError(f"{name} must be marked for reattachment")
     # The first version 1 files predate dynamics propagation. Their plain
