@@ -186,6 +186,8 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
             correct_star_tracker(current, value.head<4>(), vec(mount), noise)
                 .state;
       }
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: MEKF measurement update skipped (" << e.what()
                 << ")\n";
@@ -350,6 +352,8 @@ void AttitudeMEKF::update_sample(State &current,
                               correction.innovation));
       }
       current = correction.state;
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: MEKF measurement update skipped (" << e.what()
                 << ")\n";

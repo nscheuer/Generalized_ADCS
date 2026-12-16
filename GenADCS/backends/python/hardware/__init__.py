@@ -51,6 +51,7 @@ from .OBC_subsystem import (
     CovarianceAbove as CovarianceAbove,
     CovarianceBelow as CovarianceBelow,
     CovarianceMonitor as CovarianceMonitor,
+    EstimatorFailed as EstimatorFailed,
     EstimatorValid as EstimatorValid,
     FDIRMonitor as FDIRMonitor,
     FDIRTriggered as FDIRTriggered,

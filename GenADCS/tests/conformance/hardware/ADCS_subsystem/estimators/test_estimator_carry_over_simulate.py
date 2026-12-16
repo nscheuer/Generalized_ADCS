@@ -433,6 +433,20 @@ def test_quest_without_a_solution_leaves_the_mekf_prior(backend: str, solver: st
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_nearly_exact_sun_readings_keep_mekf_covariance_positive_semidefinite(backend):
+    # The QUEST reset at t=4 would otherwise hide a negative variance at t=3.
+    prior = _spd(6, 3, 1e-4)
+    modes = [ADCSMode(name="fine", estimator=AttitudeMEKF(Q0, np.zeros(3), prior, NO_NOISE))]
+    fields = _run([_magnetometer(), *_cube(1e-30)], modes, [], _state(Q0), 3.0, backend)
+    covariance = _covariances(fields)
+    assert len(covariance) == 4
+    assert np.all(np.isfinite(covariance))
+    for sample in covariance:
+        scale = np.linalg.norm(sample, ord=2)
+        assert np.linalg.eigvalsh(sample)[0] >= -128 * np.finfo(float).eps * scale
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_mekf_to_quest_keeps_the_quest_covariance_layout(backend: str) -> None:
     # Into QUEST only the attitude and rate carry: QUEST writes its own
     # attitude block every tick and has no rate covariance.

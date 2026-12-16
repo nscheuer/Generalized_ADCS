@@ -305,6 +305,16 @@ private:
   bool negate_;
 };
 
+class EstimatorFailed final : public Trigger {
+public:
+  explicit EstimatorFailed(bool negate = false) : negate_(negate) {}
+  bool negate() const { return negate_; }
+  EstimatorFailed inverted() const { return EstimatorFailed(!negate_); }
+
+private:
+  bool negate_;
+};
+
 struct ModeBindings {
   std::optional<ADCSBinding> adcs;
   std::optional<HardwareMaskSpec> sensors;

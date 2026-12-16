@@ -23,7 +23,8 @@ inline constexpr int FDIR_ACE = 3;
 inline constexpr int FDIR_COV = 4;
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
 inline constexpr double R_EARTH_M = 6378137.0;
-inline constexpr std::size_t OBC_WORK_BASE = 6;
+inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 6;
+inline constexpr std::size_t OBC_WORK_BASE = 7;
 
 inline constexpr int COND_AND = 1;
 inline constexpr int COND_OR = 2;
@@ -51,6 +52,7 @@ inline constexpr int COND_WHEEL_SAT_ABOVE = 23;
 inline constexpr int COND_RATE_ERR_BELOW = 24;
 inline constexpr int COND_RATE_ERR_ABOVE = 25;
 inline constexpr int COND_EST_VALID = 26;
+inline constexpr int COND_EST_FAILED = 27;
 
 class GoalTable {
 public:

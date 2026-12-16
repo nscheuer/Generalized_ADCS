@@ -23,7 +23,7 @@ propagator's base step `dt`:
 | Clock | Configured by | Runs every | What runs |
 |---|---|---|---|
 | Integrator step | `propagator.dt` | 1 step (`dt`) | State integration (orbit, attitude, wheel momentum) |
-| ADCS tick | `ADCSSubsystem(N=...)` | `N_adcs` steps (`N_sensor = N_est = N_sm = N_ctrl`) | Sensor sampling, estimator update, ADCS SM, controller |
+| ADCS tick | `ADCSSubsystem(N=...)` | `N_adcs` steps (`N_sensor = N_est = N_sm = N_ctrl`) | ADCS mode and masks, sensor sampling, estimator update, controller |
 | OBC tick | `OBCSubsystem(N=...)` | `N_obc` steps | FDIR monitors, OBC state machine, telecommand timeline |
 | Recording | `ResultsFormat(N=...)` | `N_save` steps | Saves a state and telemetry row to `SimulationResult` |
 
@@ -47,10 +47,10 @@ the OBC has a state machine.
 1. **ADCS state machine (`ADCSStateMachine`)**: define a list of `ADCSMode`
    entries, each with a `name`, a `Goal` (`NoGoal`, `SunGoal`, `NadirGoal`,
    `CoordinateGoal`, `BFieldGoal`, ...), a `Controller` (`BDot`, `AttitudeController`, ...),
-   an optional per-mode `estimator` (for example a cheap `AttitudeQUEST` in
-   safe mode and an `AttitudeMEKF` in nominal; a mode change switches the
-   estimator on that tick and carries the estimate and its covariance over),
-   and optional hardware masks (`sensors={...}`, `actuators={...}`). For a
+   an optional per-mode `estimator` and hardware masks (`sensors={...}`,
+   `actuators={...}`). A switch normally carries the available estimate and
+   compatible covariance blocks to the new estimator. After a failure or on
+   entry with `reset_estimator=True`, it starts from its own prior. For a
    spacecraft without an OBC, pass a standalone `timeline=[(t, "mode_name"), ...]`.
 2. **OBC state machine (`OBCStateMachine`)**: define mission `Mode`s (including
    nested `submodes`, `duration`, `auto_target`, and `bindings={"adcs": ...,
@@ -93,7 +93,8 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `WheelSaturationBelow(fraction)` / `WheelSaturationAbove(fraction)` | the most saturated wheel's momentum fraction drops below / climbs above the fraction. |
 | `CovarianceBelow(threshold)` / `CovarianceAbove(threshold)` | the estimator covariance trace(P) drops below / climbs above the threshold. |
 | `RateErrorBelow(threshold)` / `RateErrorAbove(threshold)` | the rate tracking error drops below / climbs above the threshold (rad/s). |
-| `EstimatorValid()` | the active attitude estimator produces a valid quaternion. `~(...)` fires when it goes invalid. |
+| `EstimatorValid()` | the attitude solution is usable, or the mode intentionally runs without an estimator and has no outstanding fault. |
+| `EstimatorFailed()` | a previously usable attitude solution was lost or the estimator reported a numerical failure. |
 | `FDIRTriggered(monitor)` | never on its own. It chooses where FDIR sends the satellite when a monitor trips in the source mode. |
 | `And(...)` / `Or(...)` / `Not(...)` | combine condition triggers with a logical AND, OR, or NOT. |
 
@@ -108,6 +109,46 @@ Both visibility triggers use geodetic latitude and longitude in degrees.
 For a station 3,571 metres above the WGS84 ellipsoid, pass `alt=3.571`.
 The orbital altitude thresholds `AltitudeAbove` and `AltitudeBelow` instead
 take `alt_m` in metres above the configured spherical radius.
+
+### Switching to a backup estimator
+
+If your fallback uses `~EstimatorValid()`, it can fire while QUEST, TRIAD
+or REQUEST is still acquiring its first solution. At that point both health
+conditions are false. Use `EstimatorFailed()` to allow time for acquisition.
+After a loss, a later sample can restore the solution before a switch.
+
+Suppose the ADCS modes `track` and `backup` select different estimators.
+This OBC switches to the backup after observing a fault for two seconds.
+The controller may reuse its last command for up to two ADCS ticks.
+
+```python
+from GenADCS.backends.python.hardware import (
+    EstimatorFailed, HoldFor, Mode, OBCStateMachine, OBCSubsystem, Transition,
+)
+
+mission = OBCStateMachine(
+    initial="nominal",
+    modes=[
+        Mode("nominal", bindings={"adcs": "track"}),
+        Mode("fallback", bindings={"adcs": "backup"}),
+    ],
+    transitions=[
+        Transition("nominal", "fallback", HoldFor(EstimatorFailed(), 2.0)),
+    ],
+)
+obc = OBCSubsystem(
+    state_machine=mission, N=4, estimator_failure="hold", estimator_hold_ticks=2,
+)
+```
+
+With a 0.5 s step and `ADCSSubsystem(N=2)`, the ADCS runs every second and
+the OBC every two seconds. If the estimator loses its solution at 4 s, the
+OBC has already run on that tick. The controller holds at 4 and 5 s and
+requests zero at 6 s if the fault persists. The OBC first sees the fault
+at 6 s, starts `HoldFor` then and switches at 8 s if the fault is still
+present. A successful backup update at 8 s reaches the OBC at 10 s.
+See the {doc}`OBC reference </backends/hardware/obc_subsystem>` for the
+default error policy and command limits.
 
 ### Which pointing goal wins?
 
@@ -187,10 +228,11 @@ and timers, including `HoldFor` and the duration of an `ACEMonitor`.
 
 ## What happens on each step
 
-The order is fixed. On an `obc.N` tick, FDIR comes first and, if it trips,
-nothing else happens in the OBC that step. On an `adcs.N` tick, any pending OBC
-command is applied, then the ADCS timeline, then hardware masks and the active
-controller.
+When both clocks tick, the OBC runs first and sees the previous ADCS
+update. FDIR runs first within the OBC and a trip ends OBC processing for
+that tick. The ADCS applies any pending OBC command, then its own timeline
+and hardware masks. It samples sensors and updates the estimator before
+running the controller.
 
 ```{image} /_static/diagrams/state_machine_step-light.svg
 :class: only-light

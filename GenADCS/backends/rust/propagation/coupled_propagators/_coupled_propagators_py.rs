@@ -503,7 +503,7 @@ pub(super) fn simulate_constellation_coupled(
                 let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                 samplers[s]
                     .sample_with_requests(&state_vecs[s], 0.0, 0, &rt_vec[s], requests)
-                    .map_err(IntegrationError::Native)?;
+                    .map_err(|msg| IntegrationError::Native(format!("satellite {s}: {msg}")))?;
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
                         .map_err(IntegrationError::Native)?;
@@ -548,7 +548,7 @@ pub(super) fn simulate_constellation_coupled(
                     let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                     samplers[s]
                         .sample_with_requests(&state_vecs[s], t, tick, &rt_vec[s], requests)
-                        .map_err(IntegrationError::Native)?;
+                        .map_err(|msg| IntegrationError::Native(format!("satellite {s}: {msg}")))?;
                     if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                         ctx.step_control(t, &state_vecs[s], &samplers[s], &mut rt_vec[s])
                             .map_err(IntegrationError::Native)?;

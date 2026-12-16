@@ -12,13 +12,13 @@ pub use fdir::{
     ACEMonitor, AngularRateMonitor, CovarianceMonitor, FDIRMonitor, FdirMonitorSpec,
     WheelSaturationMonitor, FDIR,
 };
-pub use obc_subsystem::OBCSubsystem;
+pub use obc_subsystem::{EstimatorFailure, OBCSubsystem};
 pub use runtime::{
     init_obc_work, prepare_obc, prepare_obc_with_rw_limits, step_obc, step_obc_core, GoalTable,
     OBCRuntime,
 };
 pub use state_machine::{
-    ADCSBinding, After, Completion, EstimatorValid, FDIRTriggered, GroundStationElevationAbove,
+    ADCSBinding, After, Completion, EstimatorFailed, EstimatorValid, FDIRTriggered, GroundStationElevationAbove,
     HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter, Mode, ModeBindings,
     StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger, TimelineEntry,
     Transition, Trigger,

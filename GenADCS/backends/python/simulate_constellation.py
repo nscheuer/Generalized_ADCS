@@ -427,7 +427,7 @@ def simulate_constellation(
         )
         cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].
-        est_work = new_estimator_work()
+        est_work = new_estimator_work(getattr(sat, "obc", None))
         est_works.append(est_work)
         est_tables.append(est_table)
 

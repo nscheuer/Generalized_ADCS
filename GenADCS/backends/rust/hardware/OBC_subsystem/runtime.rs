@@ -19,7 +19,8 @@ pub const FDIR_ACE: i64 = 3;
 pub const FDIR_COV: i64 = 4;
 pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
 pub const R_EARTH_M: f64 = 6378137.0;
-pub const OBC_WORK_BASE: usize = 6;
+pub const ESTIMATOR_FAILED_SLOT: usize = 6;
+pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
 
 pub const COND_AND: i64 = 1;
 pub const COND_OR: i64 = 2;
@@ -47,6 +48,7 @@ pub const COND_WHEEL_SAT_ABOVE: i64 = 23;
 pub const COND_RATE_ERR_BELOW: i64 = 24;
 pub const COND_RATE_ERR_ABOVE: i64 = 25;
 pub const COND_EST_VALID: i64 = 26;
+pub const COND_EST_FAILED: i64 = 27;
 
 const CONDITION_STACK_SIZE: usize = 32;
 
@@ -845,6 +847,17 @@ pub fn prepare_obc_with_rw_limits(
                 }
                 Ok(())
             }
+            Trigger::EstimatorFailed(ev) => {
+                c.op_kind.push(COND_EST_FAILED);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(-1);
+                if ev.negate {
+                    c.op_kind.push(COND_NOT);
+                    c.op_param.push(0.0);
+                    c.op_fov_idx.push(-1);
+                }
+                Ok(())
+            }
             _ => Err("unsupported condition trigger".into()),
         }
     }
@@ -1301,7 +1314,7 @@ pub fn prepare_obc_with_rw_limits(
 }
 
 /// Mutable scalar state: `[state, tc_idx, next_timed_t, fdir_latched,
-/// next_fov_t, enter_t, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
+/// next_fov_t, enter_t, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
 /// time of timed transition `i` (-1 while its source set is not occupied);
 /// `next_timed_t` is the earliest deadline among the ones that can fire in the
 /// current state.
@@ -1315,6 +1328,7 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     work[3] = 0.0;
     work[4] = 0.0;
     work[5] = 0.0;
+    work[ESTIMATOR_FAILED_SLOT] = 0.0;
     for i in 0..runtime.n_after_timers {
         if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
             work[after_base + i] = 0.0;
@@ -1674,6 +1688,10 @@ fn eval_cond_rpn(
             }
             COND_RATE_ERR_ABOVE => {
                 stack[sp] = rate_err > param;
+                sp += 1;
+            }
+            COND_EST_FAILED => {
+                stack[sp] = work[ESTIMATOR_FAILED_SLOT] != 0.0;
                 sp += 1;
             }
             COND_EST_VALID => {

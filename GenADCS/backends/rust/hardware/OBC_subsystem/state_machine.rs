@@ -43,6 +43,7 @@ pub enum Trigger {
     RateErrorBelow(ThresholdTrigger),
     RateErrorAbove(ThresholdTrigger),
     EstimatorValid(EstimatorValid),
+    EstimatorFailed(EstimatorFailed),
 }
 
 impl Trigger {
@@ -386,6 +387,24 @@ pub struct EstimatorValid {
 }
 
 impl EstimatorValid {
+    pub fn new(negate: bool) -> Self {
+        Self { negate }
+    }
+
+    pub fn inverted(&self) -> Self {
+        Self {
+            negate: !self.negate,
+        }
+    }
+}
+
+/// True after loss or a numerical failure until a solution is validated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EstimatorFailed {
+    pub negate: bool,
+}
+
+impl EstimatorFailed {
     pub fn new(negate: bool) -> Self {
         Self { negate }
     }

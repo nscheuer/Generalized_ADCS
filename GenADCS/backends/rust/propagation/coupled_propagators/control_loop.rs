@@ -1,4 +1,7 @@
-use adcs_subsystem::controllers::controller::CTRL_MAGSPIN;
+use adcs_subsystem::controllers::controller::{CTRL_BCROSS, CTRL_BDOT, CTRL_MAGSPIN, CTRL_NONE};
+use obc_subsystem::obc_subsystem::EstimatorFailure;
+use obc_subsystem::runtime::{ESTIMATOR_FAILED_SLOT, OBC_WORK_BASE};
+use super::estimator_health::Health;
 use adcs_subsystem::controllers::runtime::{
     init_controller_work, step_controller, sync_actuator_enable, ControllerRuntime,
 };
@@ -28,11 +31,12 @@ fn compute_obc_cond_inputs(
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
 ) -> Result<(f64, f64, bool, f64, [f64; 3], bool), String> {
+    let est_valid = sampler.health == Health::Valid;
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;
     if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && has_adcs_sm && goal_idx > 0 {
         let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu)?;
-        if obc_rt.has_ace_cond && gq[0].is_finite() {
+        if obc_rt.has_ace_cond && gq[0].is_finite() && est_valid {
             let mut cq = [y[0], y[1], y[2], y[3]];
             if sampler.has_estimator() {
                 let est = sampler.estimate_slice();
@@ -76,12 +80,6 @@ fn compute_obc_cond_inputs(
             }
         }
     }
-    let est_valid = if sampler.has_estimator() {
-        let est = sampler.estimate_slice();
-        est.len() >= 4 && est[0].is_finite()
-    } else {
-        true
-    };
     Ok((ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid))
 }
 
@@ -211,6 +209,7 @@ pub struct ControlLoopContext {
     pending_cmd_mode: i64,
     pending_cmd_goal: i64,
     prev_ctrl_idx: i64,
+    failed_ticks: usize,
     prev_est_mode: i64,
     /// The estimators the run may switch to, at their priors: slot 0 is the
     /// subsystem estimator, the others the ADCS modes' (one slot per object).
@@ -263,7 +262,7 @@ impl ControlLoopContext {
         let obc_work = if has_obc {
             init_obc_work(&obc_rt)
         } else {
-            vec![0.0; 6]
+            vec![0.0; OBC_WORK_BASE]
         };
         let adcs_sm_work = if has_adcs_sm {
             init_adcs_work(&adcs_sm_rt)
@@ -342,6 +341,7 @@ impl ControlLoopContext {
             pending_cmd_mode: -1,
             pending_cmd_goal: -1,
             prev_ctrl_idx: -1,
+            failed_ticks: 0,
             prev_est_mode: -1,
             estimator_slots: std::iter::once(sampler.estimate.clone())
                 .chain(mode_estimators)
@@ -505,6 +505,7 @@ impl ControlLoopContext {
                     runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
                     runtime.radius,
                 )?;
+                self.obc_work[ESTIMATOR_FAILED_SLOT] = f64::from(sampler.health.failed());
                 let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
                     y,
                     0.0,
@@ -586,6 +587,7 @@ impl ControlLoopContext {
                     runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
                     runtime.radius,
                 )?;
+                self.obc_work[ESTIMATOR_FAILED_SLOT] = f64::from(sampler.health.failed());
                 let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
                     y,
                     t,
@@ -754,7 +756,8 @@ impl ControlLoopContext {
                 self.default_ctrl_idx
             };
 
-            if ctrl_idx as i64 != self.prev_ctrl_idx {
+            let changed = ctrl_idx as i64 != self.prev_ctrl_idx;
+            if changed {
                 self.ctrl_work = [0.0; 4];
                 self.prev_ctrl_idx = ctrl_idx as i64;
             }
@@ -773,6 +776,28 @@ impl ControlLoopContext {
                     "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
                         .to_string(),
                 );
+            }
+
+            // Count ADCS ticks, including the loss itself. A change of
+            // controller invalidates the last command, even during a hold.
+            self.failed_ticks = if sampler.health.failed() {
+                self.failed_ticks.saturating_add(1)
+            } else {
+                0
+            };
+            let needs_estimate = !matches!(
+                self.ctrl_rt.kinds.get(ctrl_idx).copied(),
+                Some(CTRL_NONE | CTRL_BDOT | CTRL_BCROSS)
+            );
+            if needs_estimate && sampler.health != Health::Valid {
+                let hold = !changed && sampler.health.failed()
+                    && matches!(sampler.estimator_failure, EstimatorFailure::Hold(n) if self.failed_ticks <= n);
+                if !hold {
+                    self.wheel_commands.fill(0.0);
+                    self.dipole_commands.fill(0.0);
+                }
+                self.apply_plant_limits(runtime);
+                return Ok(());
             }
 
             let (q_est, w_est) = controller_attitude(

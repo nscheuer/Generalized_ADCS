@@ -88,12 +88,16 @@ struct BoundOBCSubsystem {
   std::shared_ptr<obc::FDIR> fdir;
   int N;
   py::object timeline;
+  std::string estimator_failure;
+  int estimator_hold_ticks;
 
   BoundOBCSubsystem(std::shared_ptr<BoundStateMachine> machine,
                     std::shared_ptr<obc::FDIR> monitors, int cadence,
-                    const py::object &entries)
+                    const py::object &entries, std::string failure, int hold_ticks)
       : state_machine(std::move(machine)), fdir(std::move(monitors)),
-        N(cadence), timeline(command_timeline(entries)) {
+        N(cadence), timeline(command_timeline(entries)),
+        estimator_failure(std::move(failure)), estimator_hold_ticks(hold_ticks) {
+    obc::validate_estimator_policy(estimator_failure, hold_ticks, state_machine != nullptr);
     if (N < 1) {
       throw std::invalid_argument("N must be a positive integer");
     }
@@ -408,6 +412,12 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def("__invert__", &obc::EstimatorValid::inverted)
       .def_property_readonly("negate", &obc::EstimatorValid::negate);
 
+  py::class_<obc::EstimatorFailed, obc::Trigger,
+             std::shared_ptr<obc::EstimatorFailed>>(module, "EstimatorFailed")
+      .def(py::init<bool>(), py::arg("negate") = false)
+      .def("__invert__", &obc::EstimatorFailed::inverted)
+      .def_property_readonly("negate", &obc::EstimatorFailed::negate);
+
   py::class_<obc::Mode>(module, "Mode")
       .def(py::init([](std::string name, std::vector<obc::Mode> submodes,
                        std::optional<std::string> initial_submode,
@@ -484,10 +494,30 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<BoundOBCSubsystem, std::shared_ptr<BoundOBCSubsystem>>(
       module, "OBCSubsystem")
-      .def(py::init<std::shared_ptr<BoundStateMachine>, std::shared_ptr<obc::FDIR>,
-                    int, const py::object &>(),
+      .def(py::init([](std::shared_ptr<BoundStateMachine> state_machine,
+                       std::shared_ptr<obc::FDIR> fdir, int N,
+                       const py::object &timeline, std::string estimator_failure,
+                       const py::object &ticks) {
+             int hold_ticks;
+             try {
+               if (!py::isinstance<py::int_>(ticks) || py::isinstance<py::bool_>(ticks))
+                 throw py::value_error("estimator_hold_ticks must be an integer");
+               hold_ticks = ticks.cast<int>();
+             } catch (const py::cast_error &) {
+               throw py::value_error(
+                   "estimator_hold_ticks must be a nonnegative 32-bit integer");
+             }
+             return std::make_shared<BoundOBCSubsystem>(
+                 std::move(state_machine), std::move(fdir), N,
+                 timeline, std::move(estimator_failure),
+                 hold_ticks);
+           }),
            py::arg("state_machine") = nullptr, py::arg("fdir") = nullptr,
-           py::arg("N") = 1, py::arg("timeline") = py::none())
+           py::arg("N") = 1, py::arg("timeline") = py::none(),
+           py::kw_only(), py::arg("estimator_failure") = "raise",
+           py::arg("estimator_hold_ticks") = 0)
+      .def_readonly("estimator_failure", &BoundOBCSubsystem::estimator_failure)
+      .def_readonly("estimator_hold_ticks", &BoundOBCSubsystem::estimator_hold_ticks)
       .def_readonly("state_machine", &BoundOBCSubsystem::state_machine)
       .def_readonly("fdir", &BoundOBCSubsystem::fdir)
       .def_readonly("N", &BoundOBCSubsystem::N)

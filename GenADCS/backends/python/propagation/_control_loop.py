@@ -17,7 +17,9 @@ from GenADCS.backends.python.environment.ephemeris import (
 from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import CTRL_MAGSPIN
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
+    CTRL_ATTITUDE, CTRL_CUSTOM, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_WISNIEWSKI,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
     ControllerTable,
@@ -28,6 +30,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     validate_desaturation_targets,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_QUEST,
+    EST_TRIAD,
+    EST_REQUEST,
+    FAULT_AGE,
+    HOLD_COMMAND,
+    UNAVAILABLE,
     build_estimator_table,
     end_thruster_interval,
     snapshot_thrusters,
@@ -53,6 +61,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
+    OBC_EST_FAILED,
     _rate_norm,
     _step_obc_core,
     init_obc_work,
@@ -356,7 +365,14 @@ def compute_obc_cond_inputs(
         if obc_runtime.has_eclipse_cond:
             _, in_u, in_p = eclipse_state(y[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
-    est_valid = True if not estimator_kind else (not np.isnan(estimate_q[0]))
+    est_valid = not estimator_kind or (
+        np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)
+    )
+    if estimate_p.size and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
+        # At initialization a determination has a placeholder, not a fix.
+        est_valid = False
+        ace_rad = np.nan
+        cov_trace = np.nan
     return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
 
 
@@ -497,6 +513,7 @@ def step_obc_and_sm(
     ctrl_rt: ControllerRuntime,
     thruster_changes: np.ndarray,
     cov_trace: float = -1.0,
+    est_work=None,
 ):
     """Step the OBC clock, the ADCS state machine, and the hardware masks.
 
@@ -521,6 +538,12 @@ def step_obc_and_sm(
             estimate_q,
             np.empty((0, 0)),
         )
+        if est_work is not None:
+            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            if est_work[UNAVAILABLE]:
+                est_valid = False
+                ace_rad = np.nan
+                cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
             y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
             ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
@@ -649,9 +672,19 @@ def step_ctrl(
             if adcs_sm_runtime.enabled
             else default_ctrl_idx
         )
-        if ctrl_idx != prev_ctrl_idx:
+        changed = ctrl_idx != prev_ctrl_idx
+        if changed:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
+        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
+            if estimator_kind < 0:
+                # Keep applying plant limits and masks during a bounded hold.
+                if changed or estimator_kind != HOLD_COMMAND:
+                    runtime.requested_wheel[:] = 0.0
+                    runtime.requested_dipole[:] = 0.0
+                apply_plant_limits(runtime)
+                return (prev_ctrl_idx, np.full(3, np.nan), np.full(4, np.nan),
+                        np.full(3, np.nan), np.full(3, np.nan))
         q_g, w_g = controller_goal(
             ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
             y if goal_y is None else goal_y, cur_jd, runtime,
