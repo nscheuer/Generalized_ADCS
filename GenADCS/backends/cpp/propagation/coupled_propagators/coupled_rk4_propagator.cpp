@@ -1,14 +1,24 @@
 #include "coupled_rk4_propagator.hpp"
 namespace omni::propagation {
 Vector rk4_step(const Vector &y, double jd, double dt, const Runtime &p) {
-  constexpr double day = 86400.;
-  Vector k1 = derivative(y, jd, p),
-         k2 = derivative(y + dt * 0.5 * k1, jd + dt * 0.5 / day, p),
-         k3 = derivative(y + dt * 0.5 * k2, jd + dt * 0.5 / day, p),
-         k4 = derivative(y + dt * k3, jd + dt / day, p);
-  Vector out = y + (dt / 6.) * (k1 + 2 * k2 + 2 * k3 + k4);
-  out.segment<4>(0).normalize();
-  project(out, p);
+  Vector out = y;
+  RK4Workspace w;
+  rk4_step(out, jd, dt, p, w);
   return out;
+}
+void rk4_step(Vector &y, double jd, double dt, const Runtime &p,
+              RK4Workspace &w) {
+  constexpr double day = 86400.;
+  derivative(y, jd, p, w.k1);
+  w.trial = y + dt * 0.5 * w.k1;
+  derivative(w.trial, jd + dt * 0.5 / day, p, w.k2);
+  w.trial = y + dt * 0.5 * w.k2;
+  derivative(w.trial, jd + dt * 0.5 / day, p, w.k3);
+  w.trial = y + dt * w.k3;
+  derivative(w.trial, jd + dt / day, p, w.k4);
+  w.trial = y + (dt / 6.) * (w.k1 + 2 * w.k2 + 2 * w.k3 + w.k4);
+  w.trial.segment<4>(0).normalize();
+  project(w.trial, p);
+  y = w.trial;
 }
 } // namespace omni::propagation
