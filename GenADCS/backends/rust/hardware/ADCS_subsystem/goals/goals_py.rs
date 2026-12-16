@@ -661,12 +661,12 @@ pub struct PyCoordinateGoal {
 #[pymethods]
 impl PyCoordinateGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, boresight=None))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, boresight=None))]
     fn new(
         py: Python<'_>,
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         boresight: Option<&PyAny>,
     ) -> PyResult<(Self, PyGoal)> {
         let b = match boresight {
@@ -677,7 +677,7 @@ impl PyCoordinateGoal {
             )?),
             None => None,
         };
-        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt))
+        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt_km))
             .and_then(|g| g.with_boresight(b))
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
@@ -748,16 +748,16 @@ fn fmc_number(value: &PyAny) -> PyResult<f64> {
 #[pymethods]
 impl PyCoordinateFMCGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=1.0, max_off_nadir_deg=45.0))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, fmc_level=1.0, max_off_nadir_deg=45.0))]
     fn new(
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         #[pyo3(from_py_with = "fmc_number")] fmc_level: f64,
         #[pyo3(from_py_with = "fmc_number")] max_off_nadir_deg: f64,
     ) -> PyResult<(Self, PyGoal)> {
         let inner = NativeCoordinateFMCGoal::new(
-            lat, lon, Some(alt), Some(fmc_level), Some(max_off_nadir_deg),
+            lat, lon, Some(alt_km), Some(fmc_level), Some(max_off_nadir_deg),
         )
         .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))

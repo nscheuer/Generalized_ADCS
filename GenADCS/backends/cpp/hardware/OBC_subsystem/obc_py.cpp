@@ -199,16 +199,16 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(
       module, "InFOV",
-      "Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.")
+      "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool,
                     std::shared_ptr<goals::Goal>>(),
-           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
            py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
            py::arg("goal") = nullptr)
       .def("__invert__", &obc::InFOV::inverted)
       .def_property_readonly("lat", &obc::InFOV::lat)
       .def_property_readonly("lon", &obc::InFOV::lon)
-      .def_property_readonly("alt", &obc::InFOV::alt)
+      .def_property_readonly("alt_km", &obc::InFOV::alt_km)
       .def_property_readonly("max_off_nadir_deg",
                              &obc::InFOV::max_off_nadir_deg)
       .def_property_readonly("negate", &obc::InFOV::negate)
@@ -309,14 +309,14 @@ PYBIND11_MODULE(_obc_subsystem, module) {
   py::class_<obc::GroundStationElevationAbove, obc::Trigger,
              std::shared_ptr<obc::GroundStationElevationAbove>>(
       module, "GroundStationElevationAbove",
-      "Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.")
+      "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool>(), py::arg("lat"),
-           py::arg("lon"), py::arg("alt") = 0.0, py::arg("min_el_deg") = 5.0,
+           py::arg("lon"), py::arg("alt_km") = 0.0, py::arg("min_el_deg") = 5.0,
            py::arg("negate") = false)
       .def("__invert__", &obc::GroundStationElevationAbove::inverted)
       .def_property_readonly("lat", &obc::GroundStationElevationAbove::lat)
       .def_property_readonly("lon", &obc::GroundStationElevationAbove::lon)
-      .def_property_readonly("alt", &obc::GroundStationElevationAbove::alt)
+      .def_property_readonly("alt_km", &obc::GroundStationElevationAbove::alt_km)
       .def_property_readonly("min_el_deg",
                              &obc::GroundStationElevationAbove::min_el_deg)
       .def_property_readonly("negate",

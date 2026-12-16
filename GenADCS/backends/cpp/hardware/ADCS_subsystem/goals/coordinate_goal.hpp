@@ -15,7 +15,7 @@ public:
   /// @param boresight Body axis pointed at the coordinate (normalized;
   /// default +Z). The +Z pointing frame is rotated by the minimal rotation
   /// taking +Z to this axis, as in the orbit-relative goals.
-  CoordinateGoal(double lat, double lon, double alt = 0.0,
+  CoordinateGoal(double lat, double lon, double alt_km = 0.0,
                  std::optional<Vector3> boresight = std::nullopt);
 
   GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,

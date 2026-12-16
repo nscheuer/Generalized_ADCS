@@ -354,7 +354,7 @@ void bind_goals(py::module_ &module) {
   py::class_<goals::CoordinateGoal, goals::Goal,
              std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")
       .def(py::init<double, double, double, std::optional<Eigen::Vector3d>>(),
-           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
            py::arg("boresight") = std::nullopt)
       .def_property_readonly("_boresight",
                              [](const goals::CoordinateGoal &self) {
@@ -371,7 +371,7 @@ void bind_goals(py::module_ &module) {
   py::class_<goals::CoordinateFMCGoal, goals::CoordinateGoal,
              std::shared_ptr<goals::CoordinateFMCGoal>>(module,
                                                         "CoordinateFMCGoal")
-      .def(py::init([](double lat, double lon, double alt,
+      .def(py::init([](double lat, double lon, double alt_km,
                        py::object fmc_level, py::object max_off_nadir_deg) {
              const auto number = [](const py::handle &value) {
                if (PyBool_Check(value.ptr()) ||
@@ -385,9 +385,9 @@ void bind_goals(py::module_ &module) {
                return result;
              };
              return goals::CoordinateFMCGoal(
-                 lat, lon, alt, number(fmc_level), number(max_off_nadir_deg));
+                 lat, lon, alt_km, number(fmc_level), number(max_off_nadir_deg));
            }),
-           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
            py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0)
       .def_property_readonly("fmc_level",
                              &goals::CoordinateFMCGoal::fmc_level)

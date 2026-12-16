@@ -210,11 +210,11 @@ impl CoordinateFMCGoal {
     pub fn new(
         lat: f64,
         lon: f64,
-        alt: Option<f64>,
+        alt_km: Option<f64>,
         fmc_level: Option<f64>,
         max_off_nadir_deg: Option<f64>,
     ) -> Result<Self, String> {
-        let coordinate = CoordinateGoal::new(lat, lon, alt)?;
+        let coordinate = CoordinateGoal::new(lat, lon, alt_km)?;
         let fmc_level = fmc_level.unwrap_or(1.0);
         if !fmc_level.is_finite() || fmc_level < 1.0 {
             return Err("fmc_level must be a finite number of at least 1".into());

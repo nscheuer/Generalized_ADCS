@@ -409,7 +409,7 @@ class CoordinateGoal(Goal):
         WGS84 geodetic latitude in degrees.
     lon : float
         WGS84 longitude in degrees.
-    alt : float
+    alt_km : float
         Altitude above the WGS84 ellipsoid in kilometers, matching the
         upstream ``Coordinate_Goal`` constructor.
     boresight : array_like, optional
@@ -421,21 +421,21 @@ class CoordinateGoal(Goal):
     kernel = staticmethod(_coordinate_reference)
 
     def __init__(
-        self, lat: float, lon: float, alt: float = 0.0, boresight=None
+        self, lat: float, lon: float, alt_km: float = 0.0, boresight=None
     ) -> None:
-        lat, lon, alt = float(lat), float(lon), float(alt)
-        if not all(map(math.isfinite, (lat, lon, alt))):
+        lat, lon, alt_km = float(lat), float(lon), float(alt_km)
+        if not all(map(math.isfinite, (lat, lon, alt_km))):
             raise ValueError("latitude, longitude, and altitude must be finite")
         if not -90.0 <= lat <= 90.0:
             raise ValueError("latitude must be between -90 and 90 degrees")
         if not -180.0 <= lon <= 180.0:
             raise ValueError("longitude must be between -180 and 180 degrees")
-        if alt < -6378.137:
+        if alt_km < -6378.137:
             raise ValueError("altitude is below the WGS84 ellipsoid center")
         self.lat_deg = lat
         self.lon_deg = lon
-        self.alt_km = alt
-        self.target_ecef_m = self._geodetic_to_ecef(lat, lon, alt)
+        self.alt_km = alt_km
+        self.target_ecef_m = self._geodetic_to_ecef(lat, lon, alt_km)
         if boresight is None:
             self._boresight = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         else:

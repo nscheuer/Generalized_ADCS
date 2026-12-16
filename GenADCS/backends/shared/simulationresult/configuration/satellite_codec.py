@@ -113,7 +113,8 @@ for _name in (
 ):
     _OVERRIDES[_name] = {"rename": {"boresight": "_boresight"}}
 
-_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg", "alt": "alt_km"}
+_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg"}
+_ALT_KM = frozenset({"CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"})
 _OVERRIDES["CoordinateGoal"] = {"rename": {**_COORDINATE, "boresight": "_boresight"}}
 _OVERRIDES["CoordinateFMCGoal"] = {"rename": dict(_COORDINATE)}
 _OVERRIDES["TwoVectorGoal"] = {
@@ -493,6 +494,9 @@ def decode_object(entry: dict, ctx: _Context):
         # Arrays plus the label of the bundled catalogue they were changed from.
         catalogue_source = source
         config = {key: value for key, value in config.items() if key != "source"}
+    # The altitude argument was called ``alt`` before its unit joined the name.
+    if name in _ALT_KM and "alt" in config:
+        config = {("alt_km" if key == "alt" else key): value for key, value in config.items()}
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)

@@ -34,8 +34,8 @@ class CoordinateFMCGoal(CoordinateGoal):
     :type lat: float
     :param lon: Longitude in degrees.
     :type lon: float
-    :param alt: Geodetic altitude in kilometres.
-    :type alt: float
+    :param alt_km: Geodetic altitude in kilometres.
+    :type alt_km: float
     :param fmc_level: Ground-track time reduction factor :math:`n`, at least 1.
     :type fmc_level: float
     :param max_off_nadir_deg: Angle limit in degrees, strictly between 0 and 90.
@@ -49,11 +49,11 @@ class CoordinateFMCGoal(CoordinateGoal):
         self,
         lat: float,
         lon: float,
-        alt: float = 0.0,
+        alt_km: float = 0.0,
         fmc_level: float = 1.0,
         max_off_nadir_deg: float = 45.0,
     ) -> None:
-        super().__init__(lat, lon, alt)
+        super().__init__(lat, lon, alt_km)
         if isinstance(fmc_level, bool) or not isinstance(
             fmc_level, (int, float, np.integer, np.floating)
         ):

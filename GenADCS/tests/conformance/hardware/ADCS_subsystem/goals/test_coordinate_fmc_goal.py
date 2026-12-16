@@ -88,7 +88,7 @@ def test_constructor_arguments(goals_api) -> None:
     assert (goal.lat_deg, goal.lon_deg, goal.alt_km) == (10.0, 20.0, 0.3)
     assert goal.fmc_level == 20.0
     goal = goals_api.CoordinateFMCGoal(
-        lat=10.0, lon=20.0, alt=0.0, fmc_level=2.5, max_off_nadir_deg=30.0
+        lat=10.0, lon=20.0, alt_km=0.0, fmc_level=2.5, max_off_nadir_deg=30.0
     )
     assert goal.fmc_level == 2.5
     assert goal.max_off_nadir_deg == 30.0

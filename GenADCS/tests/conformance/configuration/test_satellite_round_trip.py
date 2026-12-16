@@ -336,6 +336,20 @@ def test_options_added_after_a_file_was_written_take_their_defaults(api) -> None
     assert "AttitudeSequentialUKF" in SEQUENTIAL
 
 
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_altitude_saved_as_alt_loads_as_alt_km(api, name) -> None:
+    """``alt_km`` was called ``alt`` in earlier files."""
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    original = getattr(goals if name.startswith("Coordinate") else api.hardware, name)(42.36, -71.09, alt_km=3.571)
+    context = satellite_codec._Context(api.backend)
+    entry = satellite_codec.encode_value(original, context)
+    older = {**entry, "config": {("alt" if key == "alt_km" else key): value for key, value in entry["config"].items()}}
+    assert "alt" in older["config"]
+    rebuilt = satellite_codec.decode_value(older, context)
+    assert rebuilt.alt_km == 3.571
+    assert tree.canonical(satellite_codec.encode_value(rebuilt, context)) == tree.canonical(entry)
+
+
 class _Payload:
     ran = False
 

@@ -425,7 +425,7 @@ impl PyTelecommand {
     }
 }
 
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "InFOV", extends = PyTrigger)]
 pub struct PyInFOV {
     pub(crate) inner: NativeInFOV,
@@ -435,18 +435,18 @@ pub struct PyInFOV {
 #[pymethods]
 impl PyInFOV {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, max_off_nadir_deg=45.0, negate=false, goal=None))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, max_off_nadir_deg=45.0, negate=false, goal=None))]
     fn new(
         py: Python<'_>,
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         max_off_nadir_deg: f64,
         negate: bool,
         goal: Option<Py<PyAny>>,
     ) -> PyResult<(Self, PyTrigger)> {
         let g_native = parse_goal_placeholder(goal.as_ref().map(|g| g.clone_ref(py)));
-        let inner = NativeInFOV::new(lat, lon, alt, max_off_nadir_deg, negate, g_native)
+        let inner = NativeInFOV::new(lat, lon, alt_km, max_off_nadir_deg, negate, g_native)
             .map_err(PyValueError::new_err)?;
         Ok((
             Self {
@@ -481,8 +481,8 @@ impl PyInFOV {
     }
 
     #[getter]
-    fn alt(&self) -> f64 {
-        self.inner.alt
+    fn alt_km(&self) -> f64 {
+        self.inner.alt_km
     }
 
     #[getter]
@@ -901,7 +901,7 @@ impl PyMissionTimeAfter {
     }
 }
 
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyGroundStationElevationAbove {
@@ -911,15 +911,15 @@ pub struct PyGroundStationElevationAbove {
 #[pymethods]
 impl PyGroundStationElevationAbove {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, min_el_deg=5.0, negate=false))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, min_el_deg=5.0, negate=false))]
     fn new(
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         min_el_deg: f64,
         negate: bool,
     ) -> PyResult<(Self, PyTrigger)> {
-        let inner = NativeGroundStationElevationAbove::new(lat, lon, alt, min_el_deg, negate)
+        let inner = NativeGroundStationElevationAbove::new(lat, lon, alt_km, min_el_deg, negate)
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyTrigger))
     }
@@ -947,8 +947,8 @@ impl PyGroundStationElevationAbove {
     }
 
     #[getter]
-    fn alt(&self) -> f64 {
-        self.inner.alt
+    fn alt_km(&self) -> f64 {
+        self.inner.alt_km
     }
 
     #[getter]

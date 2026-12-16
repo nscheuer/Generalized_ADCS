@@ -16,7 +16,7 @@ namespace omni::hardware::goals {
 /// returns nadir pointing.
 class CoordinateFMCGoal final : public CoordinateGoal {
 public:
-  CoordinateFMCGoal(double lat, double lon, double alt = 0.0,
+  CoordinateFMCGoal(double lat, double lon, double alt_km = 0.0,
                     double fmc_level = 1.0, double max_off_nadir_deg = 45.0);
 
   GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,

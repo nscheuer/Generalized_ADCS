@@ -78,10 +78,10 @@ Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg,
       (prime_vertical * (1.0 - eccentricity_sq) + altitude_m) * sin_lat);
 }
 
-CoordinateGoal::CoordinateGoal(double lat, double lon, double alt,
+CoordinateGoal::CoordinateGoal(double lat, double lon, double alt_km,
                                std::optional<Vector3> boresight)
-    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt), boresight_(0.0, 0.0, 1.0) {
-  if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt)) {
+    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt_km), boresight_(0.0, 0.0, 1.0) {
+  if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt_km)) {
     throw std::invalid_argument(
         "latitude, longitude, and altitude must be finite");
   }
@@ -92,11 +92,11 @@ CoordinateGoal::CoordinateGoal(double lat, double lon, double alt,
     throw std::invalid_argument(
         "longitude must be between -180 and 180 degrees");
   }
-  if (alt < -6378.137) {
+  if (alt_km < -6378.137) {
     throw std::invalid_argument(
         "altitude is below the WGS84 ellipsoid center");
   }
-  target_ecef_m_ = geodetic_to_ecef(lat, lon, alt);
+  target_ecef_m_ = geodetic_to_ecef(lat, lon, alt_km);
   if (boresight.has_value()) {
     if (!boresight->allFinite()) {
       throw std::invalid_argument("boresight must be finite");

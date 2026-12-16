@@ -728,7 +728,7 @@ pub fn prepare_obc_with_rw_limits(
                 Ok(())
             }
             Trigger::InFOV(fv) => {
-                let coord = CoordinateGoal::new(fv.lat, fv.lon, Some(fv.alt))?;
+                let coord = CoordinateGoal::new(fv.lat, fv.lon, Some(fv.alt_km))?;
                 let fidx = c.fov_ecef.len() as i64;
                 c.fov_ecef.push(coord.target_ecef_m);
                 c.fov_cos.push(fv.max_off_nadir_deg.to_radians().cos());
@@ -739,7 +739,7 @@ pub fn prepare_obc_with_rw_limits(
                 Ok(())
             }
             Trigger::GroundStationElevationAbove(gs) => {
-                let coord = CoordinateGoal::new(gs.lat, gs.lon, Some(gs.alt))?;
+                let coord = CoordinateGoal::new(gs.lat, gs.lon, Some(gs.alt_km))?;
                 let gs_idx = c.fov_ecef.len() as i64;
                 c.fov_ecef.push(coord.target_ecef_m);
                 c.fov_cos.push(gs.min_el_deg.to_radians().sin());
@@ -883,7 +883,7 @@ pub fn prepare_obc_with_rw_limits(
                 }
             }
             Trigger::InFOV(fov) => {
-                let coord = CoordinateGoal::new(fov.lat, fov.lon, Some(fov.alt))?;
+                let coord = CoordinateGoal::new(fov.lat, fov.lon, Some(fov.alt_km))?;
                 let cos_limit = fov.max_off_nadir_deg.to_radians().cos();
                 let g_idx = if let Some(ref g) = fov.goal {
                     gt.register_named(Some(g.clone()), "Goal") as i64

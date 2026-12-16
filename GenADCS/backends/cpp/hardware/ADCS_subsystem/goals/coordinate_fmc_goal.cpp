@@ -178,10 +178,10 @@ LineOfSight fmc_line_of_sight(const Vector3 &position, const Vector3 &velocity,
 
 } // namespace
 
-CoordinateFMCGoal::CoordinateFMCGoal(double lat, double lon, double alt,
+CoordinateFMCGoal::CoordinateFMCGoal(double lat, double lon, double alt_km,
                                      double fmc_level,
                                      double max_off_nadir_deg)
-    : CoordinateGoal(lat, lon, alt), fmc_level_(fmc_level),
+    : CoordinateGoal(lat, lon, alt_km), fmc_level_(fmc_level),
       max_off_nadir_deg_(max_off_nadir_deg) {
   if (!std::isfinite(fmc_level) || fmc_level < 1.0) {
     throw std::invalid_argument(

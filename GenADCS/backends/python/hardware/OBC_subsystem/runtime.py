@@ -579,7 +579,7 @@ def prepare_obc(
             flat_cond_op_param.append(float(trig.time_s))
             flat_cond_op_fov_idx.append(-1)
         elif isinstance(trig, InFOV):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
             fov_idx = len(flat_cond_fov_ecef)
             flat_cond_fov_ecef.append(coord.target_ecef_m)
             flat_cond_fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
@@ -588,7 +588,7 @@ def prepare_obc(
             flat_cond_op_param.append(0.0)
             flat_cond_op_fov_idx.append(fov_idx)
         elif isinstance(trig, GroundStationElevationAbove):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
             gs_idx = len(flat_cond_fov_ecef)
             flat_cond_fov_ecef.append(coord.target_ecef_m)
             flat_cond_fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
@@ -671,7 +671,7 @@ def prepare_obc(
                     )
                 )
         elif isinstance(tr.trigger, InFOV):
-            coord = CoordinateGoal(tr.trigger.lat, tr.trigger.lon, tr.trigger.alt)
+            coord = CoordinateGoal(tr.trigger.lat, tr.trigger.lon, tr.trigger.alt_km)
             cos_limit = math.cos(math.radians(tr.trigger.max_off_nadir_deg))
             if tr.trigger.goal is not None:
                 g_idx = goal_table.register(tr.trigger.goal)
