@@ -1,5 +1,7 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use super::estimator_health::Health;
+use obc_subsystem::obc_subsystem::EstimatorFailure;
 use super::process_model::{
     ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE, RESIDUAL_DIPOLE, SRP, THRUSTER,
 };
@@ -885,6 +887,8 @@ pub struct SimulationSampler {
     /// What the controllers assume, when it differs from the plant.
     pub controller_model: Option<ModelSatellite>,
     pub estimate: Option<EstimateState>,
+    pub(super) estimator_failure: EstimatorFailure,
+    pub(super) health: Health,
     /// Dynamics model of the live plain filter, set with the estimator by
     /// [`SimulationSampler::switch_estimator`]; `None` keeps constant-rate
     /// prediction.
@@ -979,6 +983,12 @@ impl SimulationSampler {
             plant_config,
             estimator_model: None,
             controller_model: None,
+            health: if estimate.as_ref().is_some_and(EstimateState::is_determination) {
+                Health::Acquiring
+            } else {
+                Health::Valid
+            },
+            estimator_failure: EstimatorFailure::Raise,
             estimate,
             process,
             thruster_intervals: Vec::new(),
@@ -1370,10 +1380,10 @@ impl SimulationSampler {
 
         // A mode without an estimator still advances the clock, so the next
         // estimator predicts over one sensor interval, as in Python.
-        let mut start = self.previous_time;
+        let start = self.previous_time;
         self.previous_time = time;
         // Sample even in other modes so a switch uses just the last interval.
-        let (mut applied_torque, wheel_momentum) =
+        let (applied_torque, wheel_momentum) =
             if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
                 let axes = self
                     .estimator_model
@@ -1391,6 +1401,45 @@ impl SimulationSampler {
             } else {
                 ([0.0; 3], [0.0; 3])
             };
+        // Continue sampling during recovery, but never update a corrupted
+        // filter. A mode switch or reset installs a fresh prior.
+        if self.estimate.is_some() && self.health != Health::Blocked {
+            let update = self.update_attitude(
+                y, time, r, requests, start, jd, field, sun, earth, visible,
+                applied_torque, wheel_momentum,
+            );
+            if let Some(est) = self.estimate.as_ref() {
+                self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
+            }
+        }
+        self.thruster_intervals.clear();
+        if self.health == Health::Blocked {
+            self.scratch_estimate.fill(f64::NAN);
+        }
+        if self.health == Health::Valid && self.estimate.is_some() && self.expected_width > 0 {
+            self.update_expected_missing(sun, earth, visible);
+        } else {
+            self.expected_missing.fill(0.0);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_attitude(
+        &mut self,
+        y: &[f64],
+        time: f64,
+        r: &Runtime,
+        requests: (&[f64], &[f64]),
+        mut start: f64,
+        jd: f64,
+        field: [f64; 3],
+        sun: [f64; 3],
+        earth: [f64; 3],
+        visible: bool,
+        mut applied_torque: [f64; 3],
+        wheel_momentum: [f64; 3],
+    ) -> Result<(), String> {
         // Replay after mode selection, so intermediate OBC monitors saw
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
@@ -1417,7 +1466,6 @@ impl SimulationSampler {
             }
             _ => None,
         };
-        self.thruster_intervals.clear();
         let dt = time - start;
         let process = self.process.as_ref().zip(inputs.as_ref());
         if let Some(est) = self.estimate.as_mut() {
@@ -1649,45 +1697,46 @@ impl SimulationSampler {
                 }
             }
         }
-        if self.expected_width > 0 && self.estimate.is_some() {
-            // The step above leaves the updated quaternion and its 3x3
-            // rotation-error covariance in the estimate row.
-            let e = &self.scratch_estimate;
-            let q_est = [e[0], e[1], e[2], e[3]];
-            let start = if self.is_ekf { 91 } else { 78 };
-            let covariance: k::Mat3 =
-                std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
-            let mut column = 0;
-            for (i, s) in self.specs.iter().enumerate() {
-                if s.kind != 4 && s.kind != 5 {
-                    continue;
-                }
-                // The estimate expects a reading through the estimator's
-                // own model of the sensor.
-                let expected = k::fine_direction_expected(
-                    if s.kind == 4 { sun } else { earth },
-                    q_est,
-                    self.estimator_config.orientation[i],
-                    self.estimator_config.misalignment[i],
-                    self.estimator_config.fov[i],
-                    covariance,
-                    EXPECTED_READING_MARGIN_SIGMA,
-                    s.enabled,
-                    s.kind == 5 || visible,
-                );
-                let off = self.estimator_config.offsets[i];
-                let arrived = self.scratch_readings_flat[off..off + 2]
-                    .iter()
-                    .all(|x| x.is_finite());
-                self.expected_missing[column] = if expected && !arrived {
-                    self.expected_missing[column] + 1.0
-                } else {
-                    0.0
-                };
-                column += 1;
-            }
-        }
         Ok(())
+    }
+
+    fn update_expected_missing(&mut self, sun: [f64; 3], earth: [f64; 3], visible: bool) {
+        // The step above leaves the updated quaternion and its 3x3
+        // rotation-error covariance in the estimate row.
+        let e = &self.scratch_estimate;
+        let q_est = [e[0], e[1], e[2], e[3]];
+        let start = if self.is_ekf { 91 } else { 78 };
+        let covariance: k::Mat3 =
+            std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
+        let mut column = 0;
+        for (i, s) in self.specs.iter().enumerate() {
+            if s.kind != 4 && s.kind != 5 {
+                continue;
+            }
+            // The estimate expects a reading through the estimator's
+            // own model of the sensor.
+            let expected = k::fine_direction_expected(
+                if s.kind == 4 { sun } else { earth },
+                q_est,
+                self.estimator_config.orientation[i],
+                self.estimator_config.misalignment[i],
+                self.estimator_config.fov[i],
+                covariance,
+                EXPECTED_READING_MARGIN_SIGMA,
+                s.enabled,
+                s.kind == 5 || visible,
+            );
+            let off = self.estimator_config.offsets[i];
+            let arrived = self.scratch_readings_flat[off..off + 2]
+                .iter()
+                .all(|x| x.is_finite());
+            self.expected_missing[column] = if expected && !arrived {
+                self.expected_missing[column] + 1.0
+            } else {
+                0.0
+            };
+            column += 1;
+        }
     }
 
     /// Check that `model` lists the plant's sensors and the actuators of `r`.
@@ -1816,20 +1865,20 @@ impl SimulationSampler {
         // slot's model remembers no inputs.
         self.process = process;
         let Some(mut next_est) = next else {
-            if let Some(ref prev) = self.estimate {
+            if self.health != Health::Valid {
+                self.held_quaternion_and_rate = None;
+            } else if let Some(ref prev) = self.estimate {
                 let c = prev.to_carry();
                 self.held_quaternion_and_rate = Some((c.quaternion, c.rate));
             }
             self.estimate = None;
+            self.health = self.health.switched(false);
             self.is_ekf = false;
             return Ok(());
         };
         self.validate_estimator(&next_est)?;
-        if !reset {
-            let to_determination = matches!(
-                next_est,
-                EstimateState::Quest(_) | EstimateState::Triad(_) | EstimateState::Request(_)
-            );
+        if !reset && self.health == Health::Valid {
+            let to_determination = next_est.is_determination();
             match self.estimate.as_ref() {
                 Some(prev) if !to_determination => {
                     let mut source = prev.to_carry();
@@ -1868,6 +1917,7 @@ impl SimulationSampler {
         }
         self.is_ekf = matches!(next_est, EstimateState::Ekf(_));
         self.scratch_estimate = vec![f64::NAN; next_est.natural_width()];
+        self.health = self.health.switched(true);
         self.estimate = Some(next_est);
         Ok(())
     }
@@ -1886,7 +1936,7 @@ impl SimulationSampler {
         let Some(ref est) = self.estimate else {
             return f64::NAN;
         };
-        if self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
+        if self.health != Health::Valid || self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
             return f64::NAN;
         }
         est.covariance_trace()

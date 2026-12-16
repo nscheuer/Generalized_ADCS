@@ -78,6 +78,7 @@ mod handoff;
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
 mod sensor_sampling;
+mod estimator_health;
 mod simulation_sampling;
 mod control_loop;
 mod control_loop_py;
@@ -119,6 +120,10 @@ mod test_keplerian_orbital_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_sgp4_orbital_propagator.rs"]
 mod test_sgp4_orbital_propagator;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_estimator_health.rs"]
+mod test_estimator_health;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
 mod test_control_loop_hold;
 #[cfg(test)]

@@ -302,3 +302,35 @@ fn commands_and_logs_are_held_between_adcs_ticks() {
     // Each tick computes a new command, so the held value is not a constant.
     assert_ne!(&ctx.cmd_rw_log[12..15], &ctx.cmd_rw_log[24..27]);
 }
+
+#[test]
+fn hold_expires_after_two_failed_adcs_ticks_and_is_never_used_while_acquiring() {
+    use crate::estimator_health::Health;
+    use obc_subsystem::{runtime::ESTIMATOR_FAILED_SLOT, EstimatorFailure};
+    let mut runtime = wheel_runtime();
+    let mut sampler = SimulationSampler::new(Vec::new(), [0; 8], None, EPOCH_JD, 0, false);
+    sampler.estimator_failure = EstimatorFailure::Hold(2);
+    let mut ctx = context(&runtime, &sampler);
+    let mut last_good = Vec::new();
+    for k in 0..=6 {
+        let t = k as f64;
+        let y = state_at(k * ADCS_EVERY);
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true).unwrap();
+        // The OBC reads the status of the preceding ADCS sample.
+        assert_eq!(ctx.obc_work[ESTIMATOR_FAILED_SLOT] != 0.0, (3..=5).contains(&k));
+        sampler.health = match k {
+            2..=4 => Health::Lost,
+            6 => Health::Acquiring,
+            _ => Health::Valid,
+        };
+        ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
+        match k {
+            1 | 5 => {
+                last_good = runtime.wheel_commands.clone();
+                assert!(last_good.iter().any(|v| *v != 0.0));
+            }
+            2 | 3 => assert_eq!(runtime.wheel_commands, last_good),
+            _ => assert_eq!(runtime.wheel_commands, [0.0; 3]),
+        }
+    }
+}

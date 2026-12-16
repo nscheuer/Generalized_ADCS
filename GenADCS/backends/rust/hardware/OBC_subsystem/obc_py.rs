@@ -4,7 +4,7 @@ use std::sync::Arc;
 use adcs_subsystem::goals::{Goal, NoGoal};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyLong, PyTuple};
 
 use super::fdir::{
     ACEMonitor as NativeACEMonitor, AngularRateMonitor as NativeAngularRateMonitor,
@@ -14,7 +14,8 @@ use super::fdir::{
 use super::obc_subsystem::OBCSubsystem as NativeOBCSubsystem;
 use super::state_machine::{
     ADCSBinding, After as NativeAfter, And as NativeAnd, Completion as NativeCompletion,
-    EstimatorValid as NativeEstimatorValid, FDIRTriggered as NativeFDIRTriggered,
+    EstimatorFailed as NativeEstimatorFailed, EstimatorValid as NativeEstimatorValid,
+    FDIRTriggered as NativeFDIRTriggered,
     GroundStationElevationAbove as NativeGroundStationElevationAbove, HardwareMaskSpec,
     HoldFor as NativeHoldFor, InEclipse as NativeInEclipse, InFOV as NativeInFOV,
     MissionTimeAfter as NativeMissionTimeAfter, Mode as NativeMode, ModeBindings,
@@ -338,6 +339,8 @@ fn extract_trigger(t_ref: &PyAny) -> PyResult<NativeTrigger> {
         Ok(NativeTrigger::RateErrorBelow(tr.inner))
     } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateErrorAbove>>() {
         Ok(NativeTrigger::RateErrorAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyEstimatorFailed>>() {
+        Ok(NativeTrigger::EstimatorFailed(tr.inner))
     } else if let Ok(tr) = t_ref.extract::<PyRef<PyEstimatorValid>>() {
         Ok(NativeTrigger::EstimatorValid(tr.inner))
     } else {
@@ -1173,6 +1176,43 @@ impl PyEstimatorValid {
     }
 }
 
+#[pyclass(name = "EstimatorFailed", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyEstimatorFailed {
+    pub(crate) inner: NativeEstimatorFailed,
+}
+
+#[pymethods]
+impl PyEstimatorFailed {
+    #[new]
+    #[pyo3(signature = (negate=false))]
+    fn new(negate: bool) -> (Self, PyTrigger) {
+        (
+            Self {
+                inner: NativeEstimatorFailed::new(negate),
+            },
+            PyTrigger,
+        )
+    }
+
+    fn __invert__(&self, py: Python<'_>) -> PyResult<Py<PyEstimatorFailed>> {
+        Py::new(
+            py,
+            (
+                Self {
+                    inner: self.inner.inverted(),
+                },
+                PyTrigger,
+            ),
+        )
+    }
+
+    #[getter]
+    fn negate(&self) -> bool {
+        self.inner.negate
+    }
+}
+
 #[pyclass(name = "Mode")]
 #[derive(Clone)]
 pub struct PyMode {
@@ -1414,10 +1454,19 @@ pub struct PyOBCSubsystem {
     timeline_py: Py<PyAny>,
 }
 
+fn hold_ticks(value: &PyAny) -> PyResult<usize> {
+    const ERROR: &str = "estimator_hold_ticks must be a nonnegative 32-bit integer";
+    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyLong>() {
+        return Err(PyValueError::new_err(ERROR));
+    }
+    value.extract::<usize>().map_err(|_| PyValueError::new_err(ERROR))
+}
+
 #[pymethods]
 impl PyOBCSubsystem {
     #[new]
-    #[pyo3(signature = (state_machine=None, fdir=None, N=None, timeline=None))]
+    #[pyo3(signature = (state_machine=None, fdir=None, N=None, timeline=None, *,
+                        estimator_failure="raise", estimator_hold_ticks=0))]
     #[allow(non_snake_case)]
     fn new(
         py: Python<'_>,
@@ -1425,6 +1474,8 @@ impl PyOBCSubsystem {
         fdir: Option<Py<PyAny>>,
         N: Option<&PyAny>,
         timeline: Option<Py<PyAny>>,
+        estimator_failure: &str,
+        #[pyo3(from_py_with = "hold_ticks")] estimator_hold_ticks: usize,
     ) -> PyResult<Self> {
         let n_val: usize = match N {
             None => 1,
@@ -1451,14 +1502,39 @@ impl PyOBCSubsystem {
         };
         let tl_ref = timeline.as_ref().map(|o| o.as_ref(py));
         let native_tl = parse_timeline(py, tl_ref)?;
-        let inner = NativeOBCSubsystem::new(native_sm, native_fdir, n_val, native_tl)
+        let mut inner = NativeOBCSubsystem::new(native_sm, native_fdir, n_val, native_tl)
             .map_err(PyValueError::new_err)?;
+        inner.estimator_failure = super::obc_subsystem::EstimatorFailure::new(
+            estimator_failure,
+            estimator_hold_ticks,
+        ).map_err(PyValueError::new_err)?;
+        if estimator_failure != "raise" && inner.state_machine.is_none() {
+            return Err(PyValueError::new_err("estimator recovery requires an OBC state machine"));
+        }
         Ok(Self {
             inner,
             sm_py: state_machine,
             fdir_py: fdir,
             timeline_py: timeline.unwrap_or_else(|| py.None()),
         })
+    }
+
+    #[getter]
+    fn estimator_failure(&self) -> &'static str {
+        use super::obc_subsystem::EstimatorFailure;
+        match self.inner.estimator_failure {
+            EstimatorFailure::Raise => "raise",
+            EstimatorFailure::Zero => "zero",
+            EstimatorFailure::Hold(_) => "hold",
+        }
+    }
+
+    #[getter]
+    fn estimator_hold_ticks(&self) -> usize {
+        match self.inner.estimator_failure {
+            super::obc_subsystem::EstimatorFailure::Hold(n) => n,
+            _ => 0,
+        }
     }
 
     #[getter]
@@ -1558,6 +1634,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyWheelSaturationAbove>()?;
     module.add_class::<PyRateErrorBelow>()?;
     module.add_class::<PyRateErrorAbove>()?;
+    module.add_class::<PyEstimatorFailed>()?;
     module.add_class::<PyEstimatorValid>()?;
     module.add_class::<PyMode>()?;
     module.add_class::<PyTransition>()?;
