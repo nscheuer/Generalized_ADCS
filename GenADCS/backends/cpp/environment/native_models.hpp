@@ -70,8 +70,9 @@ public:
 class IGRF14 final : public MagneticFieldModel {
 public:
   IGRF14();
-  Eigen::Vector3d field_inertial_tesla(const Eigen::Vector3d &,
-                                       double) const override;
+  Eigen::Vector3d
+  field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                       double epoch_jd) const override;
 
 private:
   std::vector<double> times_;
@@ -81,8 +82,9 @@ class CHAOS8 final : public MagneticFieldModel {
 public:
   explicit CHAOS8(bool include_static = true);
   bool include_static() const { return include_static_; }
-  Eigen::Vector3d field_inertial_tesla(const Eigen::Vector3d &,
-                                       double) const override;
+  Eigen::Vector3d
+  field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                       double epoch_jd) const override;
 
 private:
   bool include_static_;
@@ -93,8 +95,9 @@ private:
 class WMM final : public MagneticFieldModel {
 public:
   WMM();
-  Eigen::Vector3d field_inertial_tesla(const Eigen::Vector3d &,
-                                       double) const override;
+  Eigen::Vector3d
+  field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                       double epoch_jd) const override;
 
 private:
   double epoch_ = 0.0;
