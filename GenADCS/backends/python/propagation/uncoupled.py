@@ -80,6 +80,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     SECONDS_PER_DAY,
     SIGNAL_CHUNK_STEPS,
     RuntimeParameters,
+    _stage_runtime,
     check_integration_state,
     prepare_runtime,
     project_wheel_momentum,
@@ -376,6 +377,7 @@ def _simulate_uncoupled_loop(
     full_steps: int,
     remainder: float,
     runtime: RuntimeParameters,
+    stages,
     output: np.ndarray,
     start: int,
     count: int,
@@ -453,7 +455,7 @@ def _simulate_uncoupled_loop(
                 y,
                 epoch_jd,
                 step_dt,
-                runtime,
+                stages,
                 mid_position,
                 mid_velocity,
                 position,
@@ -889,6 +891,7 @@ def simulate_uncoupled(
         model_satellite,
         estimator_models,
     )
+    stages = _stage_runtime(runtime)
     live = est_table.allocate_live(runtime.wheel_commands.size)
     est_work = new_estimator_work()
     cov_start, estimates = allocate_estimates(
@@ -975,6 +978,7 @@ def simulate_uncoupled(
             full_steps,
             remainder,
             runtime,
+            stages,
             output,
             start,
             count,

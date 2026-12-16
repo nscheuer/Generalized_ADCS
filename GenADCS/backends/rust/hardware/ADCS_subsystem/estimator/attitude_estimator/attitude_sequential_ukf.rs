@@ -472,8 +472,8 @@ pub fn predict(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
@@ -537,8 +537,8 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa);

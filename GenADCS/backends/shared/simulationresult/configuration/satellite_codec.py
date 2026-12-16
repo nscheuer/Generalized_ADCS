@@ -461,8 +461,11 @@ def _set(obj, attribute: str, value) -> None:
     except (AttributeError, TypeError):
         try:
             setattr(obj, attribute, value)
-        except (AttributeError, TypeError):
-            pass
+        except (AttributeError, TypeError) as exc:
+            # A native constructor can already have populated a read-only value.
+            name = f"{type(obj).__name__}.{attribute}"
+            if not hasattr(obj, attribute) or _difference(value, getattr(obj, attribute), name) is not None:
+                raise CodecError(f"cannot restore {name} to its saved value") from exc
 
 
 def decode_object(entry: dict, ctx: _Context):
@@ -541,6 +544,9 @@ def decode_object(entry: dict, ctx: _Context):
             if isinstance(attribute, str) and key in config and key not in _NAME_SETS:
                 _set(obj, attribute, decode_value(config[key], inner))
     for key, attribute in extra:
+        # Only C++ sensors have a per-device seed. Other backends use the run seed.
+        if key == "seed" and not ctx.keep_backends and not hasattr(obj, attribute):
+            continue
         if key in config and (ctx.keep_backends or config[key] is not None):
             _set(obj, attribute, decode_value(config[key], inner))
     if catalogue_source is not None:
@@ -607,6 +613,15 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
         except (NotStoredError, CodecError, TypeError, ValueError, AttributeError) as exc:
             unsaved.append(f"{label} ({exc})")
             return None
+
+    # Geometry is also needed by the viewer. Keep its built-in fields for
+    # partial loads, but never promise to reconstruct an unknown subtype.
+    if unsaved is not None:
+        if _builtin_backend(satellite.geometry) is None:
+            unsaved.append(f"geometry ({type(satellite.geometry).__name__})")
+        for i, panel in enumerate(satellite.geometry.panels):
+            if _builtin_backend(panel) is None:
+                unsaved.append(f"geometry.panels[{i}] ({type(panel).__name__})")
 
     block = {
         "version": SATELLITE_VERSION,
@@ -703,7 +718,11 @@ def encode_satellite(satellite, backend: str | None = None, check: bool = True) 
             rebuilt = decode_satellite(block, objects)
         except CodecError as exc:
             raise NotStoredError(f"the satellite cannot be rebuilt from its saved form: {exc}") from None
-        difference = _difference(satellite, rebuilt, "satellite") or _shared_difference(satellite, rebuilt)
+        difference = (
+            _difference(satellite, rebuilt, "satellite")
+            or _difference(satellite.geometry, rebuilt.geometry, "satellite.geometry")
+            or _shared_difference(satellite, rebuilt)
+        )
         if difference is not None:
             raise NotStoredError(f"{difference} does not come back equal after saving")
         again = _encode_parts(rebuilt, objects)

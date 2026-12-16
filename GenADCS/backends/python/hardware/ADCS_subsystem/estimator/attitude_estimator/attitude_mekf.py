@@ -55,8 +55,8 @@ def predict(
     q: np.ndarray, w: np.ndarray, p: np.ndarray, acceleration_psd: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate the nominal state and its left/body attitude error."""
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     rotation = -w * dt
     increment = rotation_vector_to_quaternion(rotation)
     q_next = normalize_quaternion(multiply(increment, q))
@@ -88,8 +88,8 @@ def predict_dynamics(
     ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,
     plus the held actuator-noise term.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     phi, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     q_next, w_next = propagate(q, w, model, inputs, dt)
     result = phi @ p @ phi.T + noise

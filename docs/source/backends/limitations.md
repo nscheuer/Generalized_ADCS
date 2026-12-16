@@ -19,6 +19,23 @@ it. Assigning a custom estimator directly to a mode raises `NotImplementedError`
 Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
 controller or estimator, then pass the rebuilt arguments to `simulate()`.
 
+(solver-backend-support)=
+### Choosing an execution path
+
+| Solver and configuration | Python | C++ and Rust |
+|---|---|---|
+| One satellite, coupled RK4 or DOP853 | Custom controller and subsystem estimator | Built-in laws only |
+| One satellite, Keplerian orbit and RK4 attitude | Custom controller and subsystem estimator | Built-in laws only |
+| Constellation, coupled RK4 | Keep callback memory per satellite. Use one subsystem estimator per satellite. | Built-in laws only |
+| Constellation, DOP853 or split | Unavailable | Built-in laws only |
+| Split attitude with `AdaptiveRK45AttitudePropagator` | Unimplemented | Unavailable |
+
+For a controller that uses attitude feedback, set an estimator explicitly.
+When there is no estimator the controller can receive simulated truth. Check
+the first active command, held command, reset after a mode change and actuator
+limits against independently calculated values. Test replay with the law
+reattached, including any initial state it needs.
+
 ## Built-in models on all three backends
 
 The four stages of an [attitude controller](hardware/controllers/index.md)

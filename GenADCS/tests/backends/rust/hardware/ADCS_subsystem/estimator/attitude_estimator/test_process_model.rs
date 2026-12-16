@@ -318,6 +318,26 @@ fn zero_rate_spherical_dynamics_matches_the_constant_rate_predict() {
 }
 
 #[test]
+fn dynamics_predictors_reject_invalid_steps() {
+    let m = model(diag3(1.0, 1.0, 1.0));
+    let u = inputs([0.0; 3]);
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let w = [0.0; 3];
+    let p = eye6(1e-6);
+    let psd = [[0.0; 3]; 3];
+    for dt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1] {
+        assert!(attitude_mekf::predict_dynamics(q, w, p, psd, dt, &m, &u).is_err());
+        assert!(attitude_ekf::predict_dynamics(q, w, [[0.0; 7]; 7], psd, dt, &m, &u).is_err());
+        for predict in [
+            attitude_sequential_ukf::predict_dynamics,
+            attitude_sequential_srukf::predict_dynamics,
+        ] {
+            assert!(predict(q, w, p, psd, dt, 1.0, 2.0, 0.0, &m, &u).is_err());
+        }
+    }
+}
+
+#[test]
 fn every_plain_filter_mean_follows_the_constant_torque_closed_form() {
     let inertia = 0.4;
     let axis = [0.0, 0.6, 0.8];
