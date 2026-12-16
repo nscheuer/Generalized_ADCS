@@ -40,6 +40,20 @@ Rust backends.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
 
+## Noise draws for direct kernel calls
+
+Sensor classes and `simulate()` manage their own draws. When calling the
+Rust measurement kernels through Python, pass `noise_draw` whenever
+`with_noise=True`. The draw contains independent standard normal samples.
+Use a scalar for a coarse Sun sensor, two components for a fine Sun or
+Earth sensor, three for a gyroscope, accelerometer, magnetometer or star
+tracker, and six for GNSS. The rotation-noise quaternion helper always
+requires a three-component draw. A missing required draw raises `ValueError`.
+
+Supply draws explicitly in native Rust and Python kernels too. Omitting a
+draw can repeat a fixed sample there. The C++ vector and rate kernels
+skip the noise term when given a null draw pointer.
+
 ## Earthshine on coarse Sun sensors
 
 A photodiode cannot tell direct sunlight from sunlight reflected off the

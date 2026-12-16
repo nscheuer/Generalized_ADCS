@@ -1,3 +1,4 @@
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
@@ -51,6 +52,17 @@ fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
         .call_method1("asarray", (value,))?
         .into())
 }
+// Direct callers of the bindings supply their own standard-normal draws.
+// The sensor classes and simulation samplers manage their draws separately.
+fn check_noise_draw(with_noise: bool, draw: Option<&PyAny>, sensor: &str) -> PyResult<()> {
+    if with_noise && draw.is_none() {
+        return Err(PyValueError::new_err(format!(
+            "{sensor} requires noise_draw when noise is enabled"
+        )));
+    }
+    Ok(())
+}
+
 fn vec3opt(py: Python<'_>, x: Option<&PyAny>) -> PyResult<Option<[f64; 3]>> {
     x.map(|v| arr(py, v)).transpose()
 }
@@ -70,6 +82,7 @@ fn vector_measurement(
     with_noise: bool,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<PyObject> {
+    check_noise_draw(with_noise, noise_draw, "Magnetometer/Accelerometer")?;
     out(
         py,
         k::vector_measurement(
@@ -101,6 +114,7 @@ fn rate_measurement(
     with_noise: bool,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<PyObject> {
+    check_noise_draw(with_noise, noise_draw, "Gyroscope")?;
     out(
         py,
         k::rate_measurement(
@@ -160,6 +174,7 @@ fn scalar_sun_measurement(
     with_noise: bool,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<f64> {
+    check_noise_draw(with_noise, noise_draw, "CoarseSunSensor")?;
     Ok(k::scalar_sun_measurement(
         arr(py, sun_inertial)?,
         arr(py, attitude)?,
@@ -190,6 +205,7 @@ fn fine_direction_measurement(
     with_noise: bool,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<PyObject> {
+    check_noise_draw(with_noise, noise_draw, "FineSunSensor/FineEarthSensor")?;
     out(
         py,
         k::fine_direction_measurement(
@@ -218,6 +234,21 @@ fn gnss_measurement(
     with_noise: bool,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<PyObject> {
+    check_noise_draw(with_noise, noise_draw, "GNSS")?;
+    let draw: Option<Vec<f64>> = noise_draw.map(|x| x.extract()).transpose()?;
+    let chol = rows(py, noise_cholesky)?;
+    if with_noise {
+        if draw.as_ref().is_some_and(|z| z.len() != 6) {
+            return Err(PyValueError::new_err(
+                "GNSS noise_draw must have six components",
+            ));
+        }
+        if chol.len() != 6 || chol.iter().any(|r| r.len() != 6) {
+            return Err(PyValueError::new_err(
+                "GNSS noise_cholesky must be a 6x6 matrix",
+            ));
+        }
+    }
     out(
         py,
         k::gnss_measurement(
@@ -227,10 +258,10 @@ fn gnss_measurement(
                 .call_method1("asarray", (bias, "float64"))?
                 .call_method0("ravel")?
                 .extract()?,
-            rows(py, noise_cholesky)?,
+            chol,
             with_bias,
             with_noise,
-            noise_draw.map(|x| x.extract()).transpose()?,
+            draw,
         ),
     )
 }
@@ -246,6 +277,7 @@ fn star_tracker_measurement(
     with_noise: bool,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<PyObject> {
+    check_noise_draw(with_noise, noise_draw, "AutonomousStarTracker")?;
     out(
         py,
         k::star_tracker_measurement(
@@ -266,6 +298,7 @@ fn small_rotation_noise_quaternion_from_cholesky(
     noise_cholesky: &PyAny,
     noise_draw: Option<&PyAny>,
 ) -> PyResult<PyObject> {
+    check_noise_draw(true, noise_draw, "AutonomousStarTracker rotation noise")?;
     out(
         py,
         k::small_rotation_noise_quaternion_from_cholesky(
