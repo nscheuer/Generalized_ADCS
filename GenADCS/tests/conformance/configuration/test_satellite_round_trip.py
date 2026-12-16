@@ -136,7 +136,8 @@ def test_every_sensor_kind_keeps_its_fields(api, tmp_path) -> None:
     sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(sensors=sensors))
     rebuilt = stored(sat, tmp_path).adcs.sensors
     assert [type(x).__name__ for x in rebuilt] == [type(x).__name__ for x in sensors]
-    assert differences(sensors, rebuilt, "sensors") == []
+    assert isinstance(rebuilt, tuple)
+    assert differences(tuple(sensors), rebuilt, "sensors") == []
     assert rebuilt[0].saturation_value == np.inf and rebuilt[1].enabled is False
     assert rebuilt[3].estimate_bias and rebuilt[3].bias == 0.03
 

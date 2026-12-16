@@ -1095,7 +1095,7 @@ pub fn prepare_obc_with_rw_limits(
 
     let mut combined = sm.timeline.clone();
     combined.extend(obc.timeline.iter().cloned());
-    combined.sort_by(|a, b| a.0.total_cmp(&b.0));
+    combined.sort_by(|a, b| time_grid::compare_times(a.0, b.0));
     let mut tc_times = Vec::with_capacity(combined.len() + 1);
     let mut tc_codes = Vec::with_capacity(combined.len() + 1);
     let mut tc_goals = Vec::with_capacity(combined.len() + 1);

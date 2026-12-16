@@ -80,18 +80,29 @@ def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch
         partial(ProcessPoolExecutor, mp_context=get_context("spawn")),
     )
     sat, env, dyn, state, solver = setup_mc
+    # Exercise the frozen bindings and the editable command schedule across
+    # the process boundary, including the first command handled by the worker.
+    from GenADCS.backends.python.hardware import Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition
+
+    mission = OBCStateMachine(
+        "idle", [Mode("idle", bindings={"payload": {"camera": False}}), Mode("active")],
+        [Transition("idle", "active", Telecommand("START"))],
+    )
+    sat.obc = OBCSubsystem(state_machine=mission)
+    sat.obc.timeline.append((0.5, "START"))
     # The first run warms up in the parent. Of the two worker runs, only
     # the last gets a momentum for a wheel that the satellite does not have.
     momenta = iter([np.empty(0), np.empty(0), np.array([0.01])])
     res = g.simulate_mc(
         sat, env, dyn, state, solver, g.MCConfig(tf=1.0, h=lambda rng: next(momenta)),
-        n_runs=3, backend="Python", max_workers=2,
+        n_runs=3, backend="Python", max_workers=2, resultsformat=g.ResultsFormat(obc_mode=True),
     )
     assert res.failures is not None
     assert [(f["index"], f["error"]) for f in res.failures] == [(2, "ValueError")]
     assert "wheel momenta" in res.failures[0]["message"]
     assert len(res) == 2
     np.testing.assert_array_equal(res[1].satellites["sat_000"].times_s, [0, 0.5, 1])
+    np.testing.assert_array_equal(res[1].satellites["sat_000"].obc_mode[:, 0], [0, 1, 1])
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])

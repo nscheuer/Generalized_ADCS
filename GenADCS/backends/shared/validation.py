@@ -167,7 +167,7 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
-def validate_wheel_misalignment(wheels: list[Any]) -> None:
+def validate_wheel_misalignment(wheels: Collection[Any]) -> None:
     """Reject ignored wheel offsets when preparing a simulation or standalone step."""
     for idx, wheel in enumerate(wheels):
         offset = np.asarray(wheel.misalignment, dtype=np.float64)

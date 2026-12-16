@@ -19,7 +19,7 @@ stored as they are. Other values are tagged: ``{"tuple": [...]}``,
 "value": ...}`` for a NumPy scalar, ``{"type": <class name>}`` and
 ``{"device": [<list>, <index>]}`` for a mode table that names a sensor or
 actuator by the object itself. The same object listed twice (one gyro
-appended twice to ``adcs.sensors``) is one object again after rebuilding: its
+listed twice in ``adcs.sensors``) is one object again after rebuilding: its
 second place holds ``{"device": [<list>, <first index>]}``. When several modes share an attitude estimator,
 the first occurrence has an ``estimator_id`` and later ones use
 ``{"estimator_ref": <id>}``. Equal settings alone do not imply shared filter
@@ -531,7 +531,12 @@ def decode_object(entry: dict, ctx: _Context):
     # written by another backend only feed the constructor (its containers,
     # such as a ``None`` timeline, need not suit this one); the attributes
     # that are not constructor arguments (``enabled``, ...) are set either way.
-    if ctx.keep_backends:
+    # Mission constructors own their validated schedules and immutable
+    # snapshots. Restoring raw lists or dicts over them would bypass both.
+    mission_types = {"OBCSubsystem", "StateMachine", "Mode", "Transition", "Telecommand",
+                     "ADCSStateMachine", "ADCSMode", "FDIR", "ACEMonitor", "And", "Or",
+                     "SunAngleAbove", "SunAngleBelow"}
+    if ctx.keep_backends and name not in mission_types:
         for key, attribute in fields:
             if isinstance(attribute, str) and key in config and key not in _NAME_SETS:
                 _set(obj, attribute, decode_value(config[key], inner))
