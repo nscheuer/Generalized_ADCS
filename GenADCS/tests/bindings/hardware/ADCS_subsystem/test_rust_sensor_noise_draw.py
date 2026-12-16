@@ -1,0 +1,74 @@
+"""Noise draws on the low-level Rust sensor bindings."""
+
+from importlib import import_module
+from typing import Any
+
+import numpy as np
+import pytest
+
+Q = np.array([1.0, 0.0, 0.0, 0.0])
+Z = np.zeros(3)
+SUN = np.array([0.0, 0.0, 1.0])
+DRAW = np.array([0.5, -1.0, 0.25])
+DQ = np.r_[1.0, DRAW / 2]
+DQ /= np.linalg.norm(DQ)
+
+
+@pytest.fixture(scope="module")
+def kernels() -> Any:
+    return import_module("GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem")
+
+
+@pytest.mark.parametrize(
+    "name,sensor,args,draw,clean,noisy",
+    [
+        (
+            "vector_measurement", "Magnetometer/Accelerometer",
+            (Z, Q, Q, Q, Z, np.eye(3), 10.0, False), DRAW, Z, DRAW,
+        ),
+        (
+            "rate_measurement", "Gyroscope",
+            (Z, Q, Q, Z, np.eye(3), 10.0, False), DRAW, Z, DRAW,
+        ),
+        (
+            "scalar_sun_measurement", "CoarseSunSensor",
+            (SUN, Q, Q, Q, SUN, 2.0, 0.0, 0.25, 10.0, False), 0.5, 2.0, 2.125,
+        ),
+        (
+            "fine_direction_measurement", "FineSunSensor/FineEarthSensor",
+            (SUN, Q, Q, Q, Z[:2], np.eye(2), False), DRAW[:2], Z[:2], DRAW[:2],
+        ),
+        (
+            "gnss_measurement", "GNSS",
+            (Z, Z, np.zeros(6), np.eye(6), False), np.arange(6.0), np.zeros(6), np.arange(6.0),
+        ),
+        (
+            "star_tracker_measurement", "AutonomousStarTracker",
+            (Q, Q, Q, np.eye(3)), DRAW, Q, DQ,
+        ),
+    ],
+)
+def test_noise_draw_required_only_for_noisy_measurements(
+    kernels: Any, name: str, sensor: str, args: tuple, draw: Any, clean: Any, noisy: Any
+) -> None:
+    measure = getattr(kernels, name)
+    for kwargs in ({}, {"noise_draw": None}):
+        with pytest.raises(ValueError, match=f"{sensor} requires noise_draw"):
+            measure(*args, with_noise=True, **kwargs)
+    np.testing.assert_allclose(measure(*args, False), clean)
+    np.testing.assert_allclose(measure(*args, False, draw), clean)
+    np.testing.assert_allclose(measure(*args, True, draw), noisy)
+
+
+def test_rotation_noise_always_requires_a_draw(kernels: Any) -> None:
+    rotation = kernels.small_rotation_noise_quaternion_from_cholesky
+    with pytest.raises(ValueError, match="AutonomousStarTracker.*noise_draw"):
+        rotation(np.eye(3))
+    np.testing.assert_allclose(rotation(np.eye(3), DRAW), DQ)
+
+
+def test_gnss_checks_widths_before_indexing_the_draw(kernels: Any) -> None:
+    with pytest.raises(ValueError, match="GNSS noise_draw"):
+        kernels.gnss_measurement(Z, Z, np.zeros(6), np.eye(6), False, True, DRAW)
+    with pytest.raises(ValueError, match="GNSS noise_cholesky"):
+        kernels.gnss_measurement(Z, Z, np.zeros(6), np.eye(3), False, True, np.zeros(6))
