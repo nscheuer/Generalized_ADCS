@@ -27,7 +27,7 @@ controller or estimator, then pass the rebuilt arguments to `simulate()`.
 | One satellite, coupled RK4 or DOP853 | Custom controller and subsystem estimator | Built-in laws only |
 | One satellite, Keplerian orbit and RK4 attitude | Custom controller and subsystem estimator | Built-in laws only |
 | Constellation, coupled RK4 | Keep callback memory per satellite. Use one subsystem estimator per satellite. | Built-in laws only |
-| Constellation, DOP853 or split | Unavailable | Built-in laws only |
+| Constellation, DOP853 or split | Run one member at a time. Use one subsystem estimator per satellite. | Built-in laws only |
 | Split attitude with `AdaptiveRK45AttitudePropagator` | Unimplemented | Unavailable |
 
 For a controller that uses attitude feedback, set an estimator explicitly.
