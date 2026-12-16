@@ -211,3 +211,20 @@ def test_solver_dynamics_must_match_every_member(backend):
             satellite, Environment(), [dynamics, DynamicsConfig()], states, solver,
             backend=backend,
         )
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_constellation_requires_matching_members_and_epoch(backend):
+    satellite, states = _scenario(1)
+    environment = Environment()
+    dynamics = DynamicsConfig()
+    solver = CoupledSolver(CoupledRK4Propagator(0.25), tf=1.0, progress=False)
+    with pytest.raises(ValueError, match="expected 2 satellites to match states"):
+        simulate_constellation([satellite], environment, dynamics, states, solver, backend=backend)
+    with pytest.raises(ValueError, match="expected 2 dynamics configs to match states"):
+        simulate_constellation(satellite, environment, [dynamics], states, solver, backend=backend)
+    states[1].orbit = OrbitalState.from_cartesian(
+        [7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451546.0
+    )
+    with pytest.raises(ValueError, match="same julian_date .*sat 1 differs"):
+        simulate_constellation(satellite, environment, dynamics, states, solver, backend=backend)

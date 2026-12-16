@@ -21,6 +21,7 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
+from GenADCS.backends.shared.constellation import constellation_epoch
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     resolve_estimator_models,
@@ -236,10 +237,7 @@ def simulate_constellation(
     n_sats = len(sat_list)
     model_list = normalize_model_satellites(model_satellites, sat_list)
 
-    epoch_jd = float(state_list[0].orbit.julian_date)
-    for idx, st in enumerate(state_list):
-        if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
-            raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
+    epoch_jd = constellation_epoch(state_list)
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 

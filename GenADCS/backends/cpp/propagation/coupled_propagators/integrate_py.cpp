@@ -26,17 +26,28 @@ py::tuple output(const Trajectory &result) {
 struct ProgressBar {
   py::object bar = py::none();
   std::size_t pending = 0;
-  ProgressBar(bool enabled, std::size_t total, const char *description) {
+  std::size_t remaining;
+  std::size_t chunk_steps;
+  ProgressBar(bool enabled, std::size_t total, py::handle chunk)
+      : remaining(total) {
+    if (!py::isinstance<py::int_>(chunk) || py::isinstance<py::bool_>(chunk) ||
+        py::cast<py::ssize_t>(chunk) < 1) {
+      throw py::value_error("progress_chunk_steps must be a positive integer");
+    }
+    chunk_steps = py::cast<std::size_t>(chunk);
     if (enabled) {
       bar = py::module_::import("tqdm").attr("tqdm")(
-          py::arg("total") = total, py::arg("desc") = description,
+          py::arg("total") = total, py::arg("desc") = "Running C++ (native)",
           py::arg("unit") = "step");
     }
   }
   Progress callback() {
     return [this](std::size_t n) {
+      // Adaptive steps may cross several dt intervals. Report the actual
+      // count and flush the last partial chunk without changing step sizes.
       pending += n;
-      if (pending >= 500 || n == 0) {
+      remaining -= n;
+      if (pending >= chunk_steps || remaining == 0) {
         if (PyErr_CheckSignals() != 0) {
           throw py::error_already_set();
         }
@@ -113,24 +124,22 @@ void bind_integrate(py::module_ &m) {
   m.def(
       "integrate_rk4",
       [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, bool progress,
-         std::size_t every) {
+         std::size_t every, py::handle chunk_steps) {
         auto r = runtime_from_python(p);
-        ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0,
-                        "Running C++ (native)");
+        ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0, chunk_steps);
         return output(integrate_rk4(y, jd, dt, tf, r, bar.callback(), every,
                                     {}, check_interrupted));
       },
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
       py::arg("runtime"), py::arg("progress") = false,
-      py::arg("record_every") = 1);
+      py::arg("record_every") = 1, py::arg("progress_chunk_steps") = 500);
   m.def(
       "integrate_dop853",
       [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, double rtol,
          Vector atol, double max_step, double min_step, bool progress,
-         std::size_t every) {
+         std::size_t every, py::handle chunk_steps) {
         auto r = runtime_from_python(p);
-        ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0,
-                        "Running C++ (native)");
+        ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0, chunk_steps);
         return output(integrate_dop853(y, jd, dt, tf, r, rtol, atol, max_step,
                                        min_step, bar.callback(), every, {},
                                        check_interrupted));
@@ -138,5 +147,5 @@ void bind_integrate(py::module_ &m) {
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
       py::arg("runtime"), py::arg("rtol"), py::arg("atol"), py::arg("max_step"),
       py::arg("min_step"), py::arg("progress") = false,
-      py::arg("record_every") = 0);
+      py::arg("record_every") = 0, py::arg("progress_chunk_steps") = 500);
 }
