@@ -41,6 +41,7 @@ pub fn predict(
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
+    // A fixed GCRF vector moves opposite the body rate in body coordinates.
     let rotation = w.map(|x| -x * dt);
     let increment = rotation_to_q(rotation);
     let q_next = normalize(mul(increment, q));
