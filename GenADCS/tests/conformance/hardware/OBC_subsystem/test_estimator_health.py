@@ -35,8 +35,10 @@ from GenADCS.backends.python.hardware import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeMEKF,
+    AttitudeSequentialUKF,
     AttitudeQUEST,
     AttitudeTRIAD,
+    AugmentedAttitudeUKF,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
@@ -271,15 +273,31 @@ def test_revalidate_mutated_policy_at_setup(backend):
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize("policy", ["raise", "zero", "hold"])
-def test_unrepresentable_covariance_without_controller(backend, policy):
-    # An exact constant-rate prediction adds dt**2 * P_ww = 1e310 to
-    # P_theta_theta. The finite prior is valid, the next prediction is not.
-    covariance = np.zeros((6, 6))
-    covariance[5, 5] = 1e306
+@pytest.mark.parametrize("kind", ["MEKF", "UKF", "augmented UKF"])
+def test_unrepresentable_covariance_without_controller(backend, policy, kind):
     rate = np.zeros(3)
-    adcs = ADCSSubsystem(estimator=AttitudeMEKF(
-        IDENTITY, rate, covariance, 0.0, propagation="constant_rate"
-    ))
+    if kind == "MEKF":
+        # dt**2 * P_ww = 1e310 makes the predicted attitude variance overflow.
+        covariance = np.zeros((6, 6))
+        covariance[5, 5] = 1e306
+        adcs = ADCSSubsystem(estimator=AttitudeMEKF(
+            IDENTITY, rate, covariance, 0.0, propagation="constant_rate"
+        ))
+    else:
+        # A finite PSD overflows on multiplication by dt**3 / 3. With a
+        # gyro, the UKF must refactor that prediction before returning.
+        augmented = kind == "augmented UKF"
+        gyro = Gyroscope(
+            rate, IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), rate, estimate_bias=augmented
+        )
+        filter_type = AugmentedAttitudeUKF if augmented else AttitudeSequentialUKF
+        adcs = ADCSSubsystem(
+            sensors=[gyro],
+            estimator=filter_type(
+                IDENTITY, rate, np.eye(9 if augmented else 6) * 1e-3, 1e306,
+                propagation="constant_rate",
+            ),
+        )
     machine = StateMachine(
         initial="normal",
         modes=[Mode("normal"), Mode("fault")],
@@ -314,12 +332,12 @@ def test_unrepresentable_covariance_without_controller(backend, policy):
 
     with np.errstate(over="ignore", invalid="ignore"):
         if policy == "raise":
-            with pytest.raises(ValueError, match=r"(?i)MEKF.*estimator failure.*tick 1"):
+            with pytest.raises(ValueError, match=rf"(?i){kind.split()[-1]}.*estimator failure.*tick 1"):
                 run()
             return
         result = run()
     # The OBC runs before the failing filter at t=100 s. It can act at 200 s.
     np.testing.assert_array_equal(result.obc_mode[:, 0], [0, 0, 1, 1])
-    np.testing.assert_array_equal(result.estimated_attitude[0], IDENTITY)
+    np.testing.assert_allclose(result.estimated_attitude[0], IDENTITY, rtol=0, atol=1e-14)
     assert np.isnan(result.estimated_attitude[1:]).all()
     assert np.isnan(result.estimated_covariance[1:]).all()

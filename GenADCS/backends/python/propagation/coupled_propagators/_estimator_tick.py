@@ -8,6 +8,10 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CUSTOM_ESTIMATOR,
+    step_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_MEKF,
     EST_AUGMENTED_SRUKF,
@@ -187,40 +191,47 @@ def estimator_tick(
     # same sensor kinds, offsets and enable flags as the truth configuration.
     sensor_config = est_rt.sensor_models[est_idx]
     covariance = live_covariance(est_rt, live, est_idx)
+    # Numba only supports catching Exception. Limit the boundary to the
+    # built-in numerical kernels, after collecting references, preparing the
+    # environment and validating the filter. Never intercept a user callback.
     if augmented:
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
         refs = attitude_references(orbit_pos, jd, p, sensor_config)
         aug_psd = est_rt.aug_psds[est_idx, :aug_len]
-        dt, _ = prediction_interval(
+        dt, _, ok = prediction_interval(
             changes, kind, live.q, live.w, covariance, live.psd,
             est_rt.ukf_params[est_idx], est_rt.models[est_idx], y, index * dt, jd, dt, p,
             (aug_state, aug_psd, aug_meta, live.previous_wheel_momenta),
         )
-        unused = np.zeros(3)  # Dynamics have already consumed the actuator inputs.
-        update_augmented_estimator(
-            live.q,
-            live.w,
-            aug_state,
-            covariance,
-            live.psd,
-            aug_psd,
-            aug_meta,
-            est_rt.bias_maps[est_idx],
-            est_rt.nom_inertias[est_idx],
-            unused,
-            unused,
-            dt,
-            reading_row,
-            sensor_config,
-            references=refs,
-            estimator_kind=kind,
-            ukf_params=est_rt.ukf_params[est_idx],
-            flags=estimator_flags,
-            diagnostics=estimates[row, 43:78],
-        )
-        if estimator_flags & 128:
+        if ok:
+            unused = np.zeros(3)  # Dynamics have already consumed the actuator inputs.
+            try:
+                update_augmented_estimator(
+                    live.q,
+                    live.w,
+                    aug_state,
+                    covariance,
+                    live.psd,
+                    aug_psd,
+                    aug_meta,
+                    est_rt.bias_maps[est_idx],
+                    est_rt.nom_inertias[est_idx],
+                    unused,
+                    unused,
+                    dt,
+                    reading_row,
+                    sensor_config,
+                    references=refs,
+                    estimator_kind=kind,
+                    ukf_params=est_rt.ukf_params[est_idx],
+                    flags=estimator_flags,
+                    diagnostics=estimates[row, 43:78],
+                )
+            except Exception:
+                ok = False
+        if ok and estimator_flags & 128:
             estimates[row, 56] = _augmented_nees(live.q, live.w, covariance, y)
         if estimator_flags & 4:
             estimates[row, 78:87] = covariance[:3, :3].ravel()
@@ -233,36 +244,29 @@ def estimator_tick(
         # The row's own process model: its propagation mode, inertia,
         # disturbance torques and control noise.
         model = est_rt.models[est_idx]
-        dt, inputs = prediction_interval(
+        dt, inputs, ok = prediction_interval(
             changes, kind, live.q, live.w, covariance, live.psd,
             est_rt.ukf_params[est_idx], model, y, index * dt, jd, dt, p,
         )
-        update_estimator(
-            kind,
-            live.q,
-            live.w,
-            covariance,
-            live.psd,
-            dt,
-            reading_row,
-            sensor_config,
-            estimator_flags,
-            y[:4],
-            y[4:7],
-            estimates[row, 43:],
-            references=attitude_references(orbit_pos, jd, p, sensor_config),
-            custom=live.custom,
-            recover_invalid=est_work[HOLD_TICKS] >= 0,
-            # Sensor samples lie on a uniform grid, including DOP853 stops.
-            time_s=index * dt,
-            ukf_params=est_rt.ukf_params[est_idx],
-            weights=est_rt.weights[est_idx],
-            memory=live.mem,
-            model=model,
-            inputs=inputs,
-        )
+        refs = attitude_references(orbit_pos, jd, p, sensor_config)
+        if kind == CUSTOM_ESTIMATOR:
+            step_custom_estimator(
+                live.custom, index * dt, dt, reading_row, sensor_config, refs,
+                live.q, live.w, covariance, estimator_flags, estimates[row, 43:],
+                est_work[HOLD_TICKS] >= 0,
+            )
+        elif ok:
+            try:
+                update_estimator(
+                    kind, live.q, live.w, covariance, live.psd, dt, reading_row,
+                    sensor_config, estimator_flags, y[:4], y[4:7], estimates[row, 43:],
+                    refs, est_rt.ukf_params[est_idx], None, index * dt,
+                    est_rt.weights[est_idx], live.mem, model, inputs,
+                )
+            except Exception:
+                ok = False
     determination = kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
-    status = _solution_status(
+    status = -1 if not ok else _solution_status(
         live.q, live.w, covariance, live.aug[:est_rt.aug_lens[est_idx]], determination
     )
     if status < 0:
@@ -271,9 +275,10 @@ def estimator_tick(
                      "augmented MEKF", "augmented UKF", "augmented SRUKF",
                      "QUEST", "TRIAD", "REQUEST")
             name = names[kind] if 0 <= kind < len(names) else "custom"
+            problem = ("numerical prediction or measurement update failed" if not ok
+                       else "invalid quaternion, rate, augmented state or covariance")
             raise ValueError(
-                "Python " + name + " estimator failure at tick " + str(index)
-                + ": invalid quaternion, rate, augmented state or covariance"
+                "Python " + name + " estimator failure at tick " + str(index) + ": " + problem
             )
         estimates[row, :estimates.shape[1] - orbit_width] = np.nan
         if live.previous_wheel_momenta.size:

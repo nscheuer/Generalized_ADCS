@@ -379,39 +379,17 @@ def _predict_augmented_span(kind, q, w, cov, psd, params, model, inputs, dt, y, 
 
 
 @njit(cache=True, nogil=True)
-def prediction_interval(
-    history, kind, q, w, cov, psd, params, model, y, now, jd, dt, runtime, augmented=None
-):
-    """Predict across changes. Only the last span gets a measurement.
+def _predict_span(kind, q, w, cov, psd, params, model, inputs, span, y, augmented):
+    """Return numerical success for an already prepared subinterval.
 
-    A plain filter combines its final prediction with the measurement.
-    For augmented dynamics, consume every span here and return dt=0 for
-    the subsequent measurement. This keeps the OBC on its original clock.
+    Numba only supports catching Exception. Keep all configuration, environment
+    lookup and actuator preparation outside this numerical failure boundary.
     """
-    count = 0
-    if history.size and (model[0][1] & THRUSTER):
-        count = int(history[0, 0])
-    if not count and (augmented is None or model[0][0] == 0):
-        return dt, estimator_inputs(model, y, jd, runtime)
-    start = now - dt
-    c = 4 + runtime.requested_wheel.size + runtime.requested_dipole.size
-    for i in range(1, count + 1):
-        row = history[i]
-        end = row[0]
-        inputs = estimator_inputs(model, row[c:], jd - (now - end) / 86400.0, runtime)
-        inputs[0][:] = row[4:c]
-        inputs[3][14:17] = row[1:4]
-        # A coincident mask change belongs to the next sensor interval.
-        last = time_reached(end, now)
-        span = (now if last else end) - start
+    try:
         if augmented is not None:
             _predict_augmented_span(
-                kind, q, w, cov, psd, params, model, inputs, span, row[c:], augmented
+                kind, q, w, cov, psd, params, model, inputs, span, y, augmented
             )
-            if last:
-                return 0.0, inputs
-        elif last:
-            return span, inputs
         else:
             if kind == EST_MEKF:
                 q1, w1, p1 = predict_mekf(q, w, cov, psd, span, model, inputs)
@@ -428,15 +406,54 @@ def prediction_interval(
             q[:] = q1
             w[:] = w1
             cov[:, :] = p1
+    except Exception:
+        return False
+    return True
+
+
+@njit(cache=True, nogil=True)
+def prediction_interval(
+    history, kind, q, w, cov, psd, params, model, y, now, jd, dt, runtime, augmented=None
+):
+    """Predict across changes. Only the last span gets a measurement.
+
+    A plain filter combines its final prediction with the measurement.
+    For augmented dynamics, consume every span here and return dt=0 for
+    the subsequent measurement. The last return value indicates success.
+    A failed intermediate prediction must never reach the measurement update.
+    """
+    count = 0
+    if history.size and (model[0][1] & THRUSTER):
+        count = int(history[0, 0])
+    if not count and (augmented is None or model[0][0] == 0):
+        return dt, estimator_inputs(model, y, jd, runtime), True
+    start = now - dt
+    c = 4 + runtime.requested_wheel.size + runtime.requested_dipole.size
+    for i in range(1, count + 1):
+        row = history[i]
+        end = row[0]
+        inputs = estimator_inputs(model, row[c:], jd - (now - end) / 86400.0, runtime)
+        inputs[0][:] = row[4:c]
+        inputs[3][14:17] = row[1:4]
+        # A coincident mask change belongs to the next sensor interval.
+        last = time_reached(end, now)
+        span = (now if last else end) - start
+        if last and augmented is None:
+            return span, inputs, True
+        ok = _predict_span(
+            kind, q, w, cov, psd, params, model, inputs, span, row[c:], augmented
+        )
+        if not ok or last:
+            return 0.0, inputs, ok
         start = end
     inputs = estimator_inputs(model, y, jd, runtime)
     span = dt if count == 0 else now - start
     if augmented is not None:
-        _predict_augmented_span(
+        ok = _predict_span(
             kind, q, w, cov, psd, params, model, inputs, span, y, augmented
         )
-        return 0.0, inputs
-    return span, inputs
+        return 0.0, inputs, ok
+    return span, inputs, True
 
 
 class EstimatorRuntime(NamedTuple):
@@ -1071,14 +1088,13 @@ def update_estimator(
     memory: np.ndarray | None = None,
     model=None,
     inputs=None,
-    recover_invalid: bool = False,
 ) -> None:
     if kind == CUSTOM_ESTIMATOR:
         if custom is None or references is None or diagnostics is None:
             raise ValueError("CustomEstimator requires a prepared sensor update")
         step_custom_estimator(
             custom, time_s, dt, readings, sensor_config, references,
-            q, w, covariance, flags, diagnostics, recover_invalid,
+            q, w, covariance, flags, diagnostics,
         )
     elif kind == 1:
         if flags & 1020:

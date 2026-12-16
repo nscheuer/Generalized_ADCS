@@ -465,3 +465,21 @@ def test_augmented_legacy_prediction_settings(api, physical):
     else:
         legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
         assert legacy.propagation == "constant_rate"
+
+
+def test_estimator_failure_policy_survives_hdf5(api, tmp_path):
+    hw = api.hardware
+    machine = hw.OBCStateMachine(
+        initial="normal",
+        modes=[hw.Mode("normal"), hw.Mode("safe")],
+        transitions=[hw.Transition("normal", "safe", hw.EstimatorFailed())],
+    )
+    obc = hw.OBCSubsystem(
+        state_machine=machine, estimator_failure="hold", estimator_hold_ticks=2
+    )
+    satellite = hw.Satellite(geometry=rich_satellite(api).geometry, obc=obc)
+    restored = stored(satellite, tmp_path).obc
+    assert restored.estimator_failure == "hold"
+    assert restored.estimator_hold_ticks == 2
+    condition = restored.state_machine.transitions[0].trigger
+    assert isinstance(condition, hw.EstimatorFailed)
