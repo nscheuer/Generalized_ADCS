@@ -52,12 +52,78 @@ def test_dop853_embedded_error_and_endpoint_derivative() -> None:
     runtime = _prepare(
         Satellite(SatelliteGeometry(10.0, np.eye(3))), Environment(), DynamicsConfig()
     )._replace(mu=mu)
-    candidate, next_f, error = _dop853_attempt(
-        y, rhs(0.0, y), 2451545.0, h, runtime, rtol, atol
+    candidate = np.full_like(y, np.nan)
+    stages = np.full((13, y.size), np.nan)
+    # Reject a long trial, then retry with the same scratch. The derivative
+    # returned by the trial must remain valid when the next trial reuses the slab.
+    f = rhs(0.0, y)
+    start, slope = y.copy(), f.copy()
+    rejected_f, rejected_error = _dop853_attempt(
+        y, f, 2451545.0, 2 * h, runtime, rtol, atol, stages, candidate
     )
+    assert rejected_error > 1.0
+    np.testing.assert_array_equal(y, start)
+    np.testing.assert_array_equal(f, slope)
+    assert not np.shares_memory(rejected_f, stages)
+    assert not np.shares_memory(rejected_f, candidate)
+    rejected_slope = rejected_f.copy()
+    next_f, error = _dop853_attempt(
+        y, f, 2451545.0, h, runtime, rtol, atol, stages, candidate
+    )
+    np.testing.assert_array_equal(rejected_f, rejected_slope)
+    np.testing.assert_array_equal(stages[0], slope)
+    np.testing.assert_array_equal(stages[12], next_f)
     np.testing.assert_allclose(candidate, projected, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(next_f, rhs(h, projected), rtol=1e-12, atol=1e-12)
     assert error == pytest.approx(expected, abs=1e-8)
+
+
+def test_dop853_retries_keep_the_initial_row_and_accepted_history() -> None:
+    """The first 24 s trial is rejected. Later swaps must preserve saved states."""
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.1]),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    times, states = CoupledDOP853Propagator(24.0, rtol=1e-11, atol=1e-14).integrate(
+        state, satellite, Environment(), DynamicsConfig(), tf=60.0
+    )
+    assert times[1] < 24.0
+    assert times.size >= 4 and times[-1] == 60.0
+    np.testing.assert_array_equal(states[0, :4], [1.0, 0.0, 0.0, 0.0])
+    np.testing.assert_allclose(states[:, 0], np.cos(0.05 * times), atol=1e-9, rtol=0.0)
+    np.testing.assert_allclose(states[:, 3], -np.sin(0.05 * times), atol=1e-9, rtol=0.0)
+
+
+def test_dop853_initial_wheel_event_precedes_scratch_swaps(monkeypatch) -> None:
+    """An outward-driven wheel starts within the saturation tolerance."""
+    from GenADCS import ReactionWheel, WheelMomentumState
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop,
+    )
+
+    prepare = dop._prepare
+
+    def with_command(*args):
+        runtime = prepare(*args)
+        runtime.wheel_commands[:] = -0.1
+        return runtime
+
+    monkeypatch.setattr(dop, "_prepare", with_command)
+    wheel = ReactionWheel((0, 0, 0), (0, 0, 1), 1e-3, 1.0, 1.0)
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(reaction_wheels=[wheel]))
+    h0 = 1.0 - 1e-10
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+        WheelMomentumState(wheel_momentum=[h0]),
+    )
+    _, states = CoupledDOP853Propagator(0.1).integrate(
+        state, satellite, Environment(), DynamicsConfig(), tf=0.5, record_every=1
+    )
+    # Snapping to the limit transfers the difference to the body at t=0.
+    np.testing.assert_array_equal(states[:, 13], 1.0)
+    np.testing.assert_array_equal(states[:, 6], h0 - 1.0)
 
 
 def test_coupled_dop853_step_and_integrate_short_horizon() -> None:
