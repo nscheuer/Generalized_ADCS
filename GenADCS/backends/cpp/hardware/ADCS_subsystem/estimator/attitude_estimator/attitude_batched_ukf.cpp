@@ -900,7 +900,7 @@ void AttitudeBatchedUKF::update_sample(
       beta, kappa, model, inputs);
 }
 
-detail::BatchedUKFDiagnostics::BatchedUKFDiagnostics(Rows &output) {
+detail::UKFDiagnostics::UKFDiagnostics(Rows &output) {
   auto find = [&](const char *name) -> Field * {
     const auto it = output.find(name);
     return it == output.end() ? nullptr : &*it;

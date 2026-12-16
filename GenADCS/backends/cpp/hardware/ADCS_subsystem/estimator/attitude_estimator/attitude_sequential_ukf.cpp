@@ -1,4 +1,5 @@
 #include "attitude_sequential_ukf.hpp"
+#include "ukf_diagnostics.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
@@ -400,18 +401,17 @@ void correct_unscented(Q &q, Eigen::Vector3d &w, Matrix6 &p,
 
 template <int M>
 void record_measurement_diagnostics(
-    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
+    const detail::UKFDiagnostics &output, Eigen::Index row,
     const Eigen::Matrix<double, M, 1> &residual,
     const Eigen::Matrix<double, M, M> &innovation,
     const Eigen::Matrix<double, M, 1> &post_residual,
     const Eigen::Matrix<double, kDim, M> &gain) {
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  if (auto it = output.find("measurement_innovation"); it != output.end()) {
+  if (auto *it = output.innovation) {
     it->second.row(row).setConstant(nan);
     it->second.row(row).head<M>() = residual.transpose();
   }
-  if (auto it = output.find("measurement_innovation_covariance");
-      it != output.end()) {
+  if (auto *it = output.innovation_covariance) {
     Eigen::Matrix3d block = Eigen::Matrix3d::Constant(nan);
     block.topLeftCorner<M, M>() = innovation;
     Eigen::Index idx = 0;
@@ -421,15 +421,14 @@ void record_measurement_diagnostics(
       }
     }
   }
-  if (auto it = output.find("normalized_innovation_squared");
-      it != output.end()) {
+  if (auto *it = output.nis) {
     it->second(row, 0) = innovation_nis(innovation, residual);
   }
-  if (auto it = output.find("measurement_residual"); it != output.end()) {
+  if (auto *it = output.residual) {
     it->second.row(row).setConstant(nan);
     it->second.row(row).head<M>() = post_residual.transpose();
   }
-  if (auto it = output.find("kalman_gain"); it != output.end()) {
+  if (auto *it = output.gain) {
     Eigen::Matrix<double, kDim, 3> block =
         Eigen::Matrix<double, kDim, 3>::Constant(nan);
     block.leftCols<M>() = gain;
@@ -514,7 +513,7 @@ void process_direction_sensor(
     const Eigen::Matrix<double, M, 1> &observed, const SigmaQuats &q_pts,
     const SigmaDeviations &dx_pts, const SigmaWeights &w_m,
     const SigmaWeights &w_c, bool fine_sensor_underweighting,
-    std::map<std::string, Eigen::MatrixXd> *output, Eigen::Index row) {
+    const detail::UKFDiagnostics *output, Eigen::Index row) {
   const Q mount_q =
       (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
   const Eigen::Matrix3d mount_rot = mount_q.toRotationMatrix();
@@ -631,7 +630,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                const std::vector<Sensor> &sensors, double alpha, double beta,
                double kappa, bool fine_sensor_underweighting,
                bool no_reading_update, bool sun_lit,
-               std::map<std::string, Eigen::MatrixXd> *output,
+               const detail::UKFDiagnostics *output,
                Eigen::Index row, const ProcessModel *model = nullptr,
                const ProcessInputs *inputs = nullptr) {
   predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa, model,
@@ -841,6 +840,20 @@ void AttitudeSequentialUKF::update_sample(
     double alpha, double beta, double kappa, bool fine_sensor_underweighting,
     bool no_reading_update, bool sun_lit, const ProcessModel *model,
     const ProcessInputs *inputs) {
+  update_sample(current, acceleration_psd, dt, truth, readings, sensors,
+                detail::UKFDiagnostics(output), row, alpha, beta, kappa,
+                fine_sensor_underweighting, no_reading_update, sun_lit, model,
+                inputs);
+}
+
+void AttitudeSequentialUKF::update_sample(
+    State &current, const Eigen::Matrix3d &acceleration_psd, double dt,
+    const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
+    const std::vector<Sensor> &sensors,
+    const detail::UKFDiagnostics &output, Eigen::Index row,
+    double alpha, double beta, double kappa, bool fine_sensor_underweighting,
+    bool no_reading_update, bool sun_lit, const ProcessModel *model,
+    const ProcessInputs *inputs) {
   if (current.covariance.rows() != COVARIANCE_SIZE ||
       current.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -856,13 +869,13 @@ void AttitudeSequentialUKF::update_sample(
   current.rate = w;
   current.covariance = p;
 
-  if (auto it = output.find("estimated_attitude"); it != output.end()) {
+  if (auto *it = output.attitude) {
     it->second.row(row) = current.quaternion.transpose();
   }
-  if (auto it = output.find("estimated_rate"); it != output.end()) {
+  if (auto *it = output.rate) {
     it->second.row(row) = current.rate.transpose();
   }
-  if (auto it = output.find("estimated_covariance"); it != output.end()) {
+  if (auto *it = output.covariance) {
     Eigen::Index idx = 0;
     for (int i = 0; i < kDim; ++i) {
       for (int j = 0; j < kDim; ++j) {
@@ -870,8 +883,7 @@ void AttitudeSequentialUKF::update_sample(
       }
     }
   }
-  if (auto it = output.find("estimated_attitude_covariance");
-      it != output.end()) {
+  if (auto *it = output.attitude_covariance) {
     Eigen::Index idx = 0;
     for (int i = 0; i < 3; ++i) {
       for (int j = 0; j < 3; ++j) {
@@ -879,7 +891,7 @@ void AttitudeSequentialUKF::update_sample(
       }
     }
   }
-  if (auto it = output.find("estimated_rate_covariance"); it != output.end()) {
+  if (auto *it = output.rate_covariance) {
     Eigen::Index idx = 0;
     for (int i = 3; i < kDim; ++i) {
       for (int j = 3; j < kDim; ++j) {
@@ -887,8 +899,7 @@ void AttitudeSequentialUKF::update_sample(
       }
     }
   }
-  if (auto it = output.find("normalized_estimation_error_squared");
-      it != output.end()) {
+  if (auto *it = output.nees) {
     Vector6 error;
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
@@ -914,6 +925,7 @@ std::map<std::string, Eigen::MatrixXd> AttitudeSequentialUKF::sample(
         "invalid estimator sample trajectory or interval");
   }
   auto output = allocate_samples(times.size(), fields);
+  const detail::UKFDiagnostics diagnostics(output);
   State current = estimator.prepare();
   double previous = 0.0;
   for (Eigen::Index row = 0; row < times.size(); ++row) {
@@ -927,8 +939,9 @@ std::map<std::string, Eigen::MatrixXd> AttitudeSequentialUKF::sample(
     }
     update_sample(current, estimator.acceleration_psd, time - previous,
                   truth.row(row).transpose(), readings.row(row).transpose(),
-                  sensors, output, row, estimator.alpha, estimator.beta,
-                  estimator.kappa, estimator.fine_sensor_underweighting);
+                  sensors, diagnostics, row, estimator.alpha, estimator.beta,
+                  estimator.kappa, estimator.fine_sensor_underweighting, false,
+                  false);
     previous = time;
   }
   return output;
