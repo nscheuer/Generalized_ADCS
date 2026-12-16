@@ -1,11 +1,11 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
-use super::estimator_health::Health;
-use obc_subsystem::obc_subsystem::EstimatorFailure;
 use super::process_model::{
     ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE, RESIDUAL_DIPOLE, SRP, THRUSTER,
 };
+use super::estimator_health::Health;
 use super::{sensor_kernels as k, Runtime};
+use obc_subsystem::EstimatorFailure;
 use adcs_subsystem::estimator::orbit_estimator::base::{
     orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
 };
@@ -887,12 +887,12 @@ pub struct SimulationSampler {
     /// What the controllers assume, when it differs from the plant.
     pub controller_model: Option<ModelSatellite>,
     pub estimate: Option<EstimateState>,
-    pub(super) estimator_failure: EstimatorFailure,
-    pub(super) health: Health,
     /// Dynamics model of the live plain filter, set with the estimator by
     /// [`SimulationSampler::switch_estimator`]; `None` keeps constant-rate
     /// prediction.
     pub process: Option<ProcessModel>,
+    pub(super) estimator_failure: EstimatorFailure,
+    pub(super) health: Health,
     thruster_intervals: Vec<ThrusterInterval>,
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
@@ -1378,12 +1378,61 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
-        // A mode without an estimator still advances the clock, so the next
-        // estimator predicts over one sensor interval, as in Python.
-        let start = self.previous_time;
+        // Advance the clock in disabled modes and during recovery too,
+        // so the next estimate predicts over just one sensor interval.
+        let previous_time = self.previous_time;
         self.previous_time = time;
+        // Continue sampling during recovery, but never update a corrupted
+        // filter. A mode switch or reset installs a fresh prior.
+        if self.health != Health::Blocked {
+            let update = self.update_attitude(
+                y, time, r, requests, previous_time, jd, field, sun, earth, visible,
+            );
+            if let Some(est) = self.estimate.as_ref() {
+                self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
+            } else {
+                update?;
+            }
+        }
+        self.thruster_intervals.clear();
+        if self.health == Health::Blocked {
+            self.scratch_estimate.fill(f64::NAN);
+            // A restarted filter must see just the next wheel impulse,
+            // including when the failed update stopped between samples.
+            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+                let momenta = y.get(13..13 + r.wheel_axes.len())
+                    .ok_or("missing wheel momenta in estimator state")?;
+                self.previous_wheel_momenta.clear();
+                self.previous_wheel_momenta.extend_from_slice(momenta);
+            }
+        }
+        if self.health == Health::Valid && self.estimate.is_some() && self.expected_width > 0 {
+            self.update_expected_missing(sun, earth, visible);
+        } else {
+            self.expected_missing.fill(0.0);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_attitude(
+        &mut self,
+        y: &[f64],
+        time: f64,
+        r: &Runtime,
+        requests: (&[f64], &[f64]),
+        previous_time: f64,
+        jd: f64,
+        field: [f64; 3],
+        sun: [f64; 3],
+        earth: [f64; 3],
+        visible: bool,
+    ) -> Result<(), String> {
+        let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta()).copied();
+        debug_assert!(augmented.is_none() || self.layout.aug_meta.is_some());
+        let mut start = previous_time;
         // Sample even in other modes so a switch uses just the last interval.
-        let (applied_torque, wheel_momentum) =
+        let (mut applied_torque, wheel_momentum) =
             if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
                 let axes = self
                     .estimator_model
@@ -1401,45 +1450,6 @@ impl SimulationSampler {
             } else {
                 ([0.0; 3], [0.0; 3])
             };
-        // Continue sampling during recovery, but never update a corrupted
-        // filter. A mode switch or reset installs a fresh prior.
-        if self.estimate.is_some() && self.health != Health::Blocked {
-            let update = self.update_attitude(
-                y, time, r, requests, start, jd, field, sun, earth, visible,
-                applied_torque, wheel_momentum,
-            );
-            if let Some(est) = self.estimate.as_ref() {
-                self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
-            }
-        }
-        self.thruster_intervals.clear();
-        if self.health == Health::Blocked {
-            self.scratch_estimate.fill(f64::NAN);
-        }
-        if self.health == Health::Valid && self.estimate.is_some() && self.expected_width > 0 {
-            self.update_expected_missing(sun, earth, visible);
-        } else {
-            self.expected_missing.fill(0.0);
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn update_attitude(
-        &mut self,
-        y: &[f64],
-        time: f64,
-        r: &Runtime,
-        requests: (&[f64], &[f64]),
-        mut start: f64,
-        jd: f64,
-        field: [f64; 3],
-        sun: [f64; 3],
-        earth: [f64; 3],
-        visible: bool,
-        mut applied_torque: [f64; 3],
-        wheel_momentum: [f64; 3],
-    ) -> Result<(), String> {
         // Replay after mode selection, so intermediate OBC monitors saw
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {

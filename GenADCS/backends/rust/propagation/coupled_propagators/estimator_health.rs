@@ -55,6 +55,7 @@ impl Health {
                         | "EKF quaternion correction is invalid"
                         | "innovation covariance is singular"
                         | "inertia matrix is singular"
+                        | "singular estimated inertia during prediction"
                 ) =>
             {
                 msg.as_str()
