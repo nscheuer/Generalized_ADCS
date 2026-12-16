@@ -138,3 +138,26 @@ fn sequential_ukf_rejects_unrecoverable_covariance() {
     let failure = sigma_points(e.quaternion, e.rate, p, 1.0, 2.0, 0.0).unwrap_err();
     assert_eq!(failure, "covariance matrix is not positive definite");
 }
+
+#[test]
+fn acquiring_determination_carries_its_held_mean_without_its_covariance() {
+    let mut pending = prior();
+    pending.rate = [0.02, -0.03, 0.01];
+    pending.covariance = [[f64::NAN; 6]; 6];
+    let mut sampler = SimulationSampler::new(
+        vec![],
+        [0; 8],
+        Some(EstimateState::Triad(pending.clone())),
+        2461000.5,
+        0,
+        false,
+    );
+    assert_eq!(sampler.health, Health::Acquiring);
+    sampler
+        .switch_estimator(Some(EstimateState::Mekf(prior())), None, false)
+        .unwrap();
+    let est = sampler.estimate.as_ref().unwrap();
+    assert_eq!(est.rate(), pending.rate);
+    assert_eq!(est.covariance_trace(), 0.0);
+    assert_eq!(sampler.health, Health::Valid);
+}

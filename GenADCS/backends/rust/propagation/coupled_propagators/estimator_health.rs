@@ -19,11 +19,11 @@ impl Health {
         matches!(self, Self::Lost | Self::Blocked)
     }
 
-    pub fn switched(self, enabled: bool) -> Self {
+    pub fn switched(self, determination: bool) -> Self {
         if self.failed() {
             // Preserve the failure indication until a new solution is checked.
             Self::Lost
-        } else if enabled {
+        } else if determination {
             Self::Acquiring
         } else {
             Self::Valid

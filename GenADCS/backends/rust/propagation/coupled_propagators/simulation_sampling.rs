@@ -1874,7 +1874,7 @@ impl SimulationSampler {
         // slot's model remembers no inputs.
         self.process = process;
         let Some(mut next_est) = next else {
-            if self.health != Health::Valid {
+            if self.health.failed() {
                 self.held_quaternion_and_rate = None;
             } else if let Some(ref prev) = self.estimate {
                 let c = prev.to_carry();
@@ -1886,7 +1886,9 @@ impl SimulationSampler {
             return Ok(());
         };
         self.validate_estimator(&next_est)?;
-        if !reset && self.health == Health::Valid {
+        // Acquiring determinations still carry their held mean. Only an
+        // actual loss or a corrupted state invalidates the handoff.
+        if !reset && !self.health.failed() {
             let to_determination = next_est.is_determination();
             match self.estimate.as_ref() {
                 Some(prev) if !to_determination => {
@@ -1926,7 +1928,7 @@ impl SimulationSampler {
         }
         self.is_ekf = matches!(next_est, EstimateState::Ekf(_));
         self.scratch_estimate = vec![f64::NAN; next_est.natural_width()];
-        self.health = self.health.switched(true);
+        self.health = self.health.switched(next_est.is_determination());
         self.estimate = Some(next_est);
         Ok(())
     }
