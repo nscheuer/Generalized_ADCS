@@ -69,6 +69,30 @@ def _make_state(
     return y
 
 
+def test_nested_conditions_keep_parent_and_leaf_clocks_distinct() -> None:
+    from GenADCS.backends.python.hardware.OBC_subsystem import runtime
+
+    parent_condition = And((After(2.0), HoldFor(RateBelow(0.05), 3.0)))
+    machine = OBCStateMachine(
+        initial="n",
+        modes=[Mode("n", submodes=[Mode("x"), Mode("y")]), Mode("safe")],
+        transitions=[
+            Transition("n.*", "safe", parent_condition),
+            Transition("n.x", "safe", HoldFor(After(4.0), 5.0)),
+        ],
+    )
+    rt = prepare_obc(OBCSubsystem(state_machine=machine))
+    np.testing.assert_array_equal(rt.cond_op_kind, [
+        runtime._COND_AFTER, runtime._COND_RATE_BELOW, runtime._COND_HOLD_FOR, runtime._COND_AND,
+        runtime._COND_AFTER, runtime._COND_HOLD_FOR,
+    ])
+    np.testing.assert_array_equal(rt.cond_op_param, [2.0, 0.05, 3.0, 0.0, 4.0, 5.0])
+    np.testing.assert_array_equal(rt.cond_op_fov_idx, [0, -1, 0, -1, 1, 1])
+    expected_sources = [[True, True, False], [True, False, False]]
+    np.testing.assert_array_equal(rt.hold_src_mask, expected_sources)
+    np.testing.assert_array_equal(rt.after_src_mask, expected_sources)
+
+
 def test_validation_errors() -> None:
     with pytest.raises(TypeError):
         HoldFor(Telecommand("GO"), 1.0)  # type: ignore[arg-type]
