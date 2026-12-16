@@ -89,7 +89,11 @@ void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
   r.disturbance_force_b = force;
 }
 Vector derivative(const Vector &y, double jd, const Runtime &r) {
-
+  Vector dy;
+  derivative(y, jd, r, dy);
+  return dy;
+}
+void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy) {
   Q q = y.segment<4>(0);
   q.normalize();
   const V omega = y.segment<3>(4), pos = y.segment<3>(7),
@@ -213,7 +217,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   V omegadot =
       (wheel_input.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
       (torque - omega.cross(h));
-  Vector dy = Vector::Zero(y.size());
+  dy.setZero(y.size());
   dy[0] = 0.5 * q.tail<3>().dot(omega);
   dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
   dy[2] = -0.5 * (q[0] * omega[1] + omega[2] * q[1] - omega[0] * q[3]);
@@ -233,16 +237,18 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
       dy[13 + i] = -wheel_input[i] -
                    r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
     }
-    return dy;
+    return;
   }
   const Eigen::Index n_wheels = wheel_input.size();
-  std::vector<bool> active(static_cast<std::size_t>(n_wheels), true);
+  // Until the rates are known, the wheel slots of dy mark the wheels that are
+  // still free (1) or held at their limit (0).
+  dy.segment(13, n_wheels).setOnes();
   V eff_torque = torque;
   const V gyro = omega.cross(h);
   while (true) {
     bool changed = false;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (!active[static_cast<std::size_t>(i)]) {
+      if (dy[13 + i] == 0.0) {
         continue;
       }
       const double rate =
@@ -250,7 +256,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
           r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
       if ((y[13 + i] >= r.wheel_max_momentum[i] && rate > 0.0) ||
           (y[13 + i] <= -r.wheel_max_momentum[i] && rate < 0.0)) {
-        active[static_cast<std::size_t>(i)] = false;
+        dy[13 + i] = 0.0;
         eff_torque -= r.wheel_axes.row(i).transpose() * wheel_input[i];
         changed = true;
       }
@@ -260,7 +266,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
     M eff_inertia = r.inertia;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (active[static_cast<std::size_t>(i)]) {
+      if (dy[13 + i] != 0.0) {
         const V axis = r.wheel_axes.row(i).transpose();
         eff_inertia -= r.wheel_inertias[i] * (axis * axis.transpose());
       }
@@ -269,11 +275,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   }
   dy.segment<3>(4) = omegadot;
   for (Eigen::Index i = 0; i < n_wheels; ++i) {
-    dy[13 + i] = active[static_cast<std::size_t>(i)]
+    dy[13 + i] = dy[13 + i] != 0.0
                      ? (-wheel_input[i] -
                         r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
                      : 0.0;
   }
-  return dy;
 }
 } // namespace omni::propagation
