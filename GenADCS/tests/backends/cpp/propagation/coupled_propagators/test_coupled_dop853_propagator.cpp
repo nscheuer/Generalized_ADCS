@@ -2,6 +2,7 @@
 #include "propagation/coupled_propagators/coupled_dop853_propagator.hpp"
 #include "propagation/coupled_propagators/integrate.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -82,6 +83,29 @@ int main() {
       !slope.allFinite() || std::abs(slope[3] + 0.05 * trial[0]) > 1e-12 ||
       std::abs(slope[7] - trial[10]) > 1e-12)
     throw std::runtime_error("DOP853 error norm or endpoint derivative mismatch");
+
+  // Storage used for the 0.5 s trial gives the same bits as fresh storage for
+  // the 12 s trial, and keeps its buffers.
+  {
+    DOP853Workspace workspace;
+    dop853_attempt(state, deriv, 2451545.0, 0.5, runtime, 1e-9, atol,
+                   workspace);
+    std::array<const double *, 13> stages;
+    for (std::size_t i = 0; i < 13; ++i) stages[i] = workspace.k[i].data();
+    const double *const trial_data = workspace.trial.data();
+    const double *const next_data = workspace.next.data();
+    const double reused = dop853_attempt(state, deriv, 2451545.0, 12.0, runtime,
+                                         1e-9, atol, workspace);
+    if (reused != error || (workspace.next.array() != trial.array()).any() ||
+        (workspace.k[12].array() != slope.array()).any())
+      throw std::runtime_error("reused DOP853 storage changed the trial");
+    for (std::size_t i = 0; i < 13; ++i)
+      if (workspace.k[i].data() != stages[i])
+        throw std::runtime_error("DOP853 trial reallocated a stage");
+    if (workspace.trial.data() != trial_data ||
+        workspace.next.data() != next_data)
+      throw std::runtime_error("DOP853 trial reallocated its storage");
+  }
 
   const auto trajectory = integrate_dop853(
       state, 2451545.0, 0.5, 1.0, runtime, 1e-9, atol, 10.0, 1e-6, {}, 500);
