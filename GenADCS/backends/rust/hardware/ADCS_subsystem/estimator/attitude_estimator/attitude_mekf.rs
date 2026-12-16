@@ -89,7 +89,7 @@ pub fn predict_dynamics(
         return Err("dt must be finite and nonnegative");
     }
     let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
-    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
+    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt)?;
     let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
     Ok((q_next, w_next, sym6(result)))
 }
