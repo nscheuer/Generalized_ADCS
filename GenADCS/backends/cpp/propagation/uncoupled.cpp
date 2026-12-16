@@ -575,7 +575,10 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       throw std::invalid_argument("invalid sensor_every for constellation member");
   }
 
-  const auto [full_steps, remainder] = split_duration(tf, dt);
+  // Named one by one: C++17 lambdas cannot capture structured bindings.
+  const auto split = split_duration(tf, dt);
+  const std::size_t full_steps = split.first;
+  const double remainder = split.second;
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const Eigen::Index alloc_rows =
       static_cast<Eigen::Index>(full_steps / record_every) + 2;
