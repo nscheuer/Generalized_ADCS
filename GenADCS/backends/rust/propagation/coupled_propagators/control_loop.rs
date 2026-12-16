@@ -7,7 +7,9 @@ use adcs_subsystem::state_machine::{
     apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
     GOAL_QUATERNION,
 };
-use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
+use obc_subsystem::runtime::{
+    init_obc_work, merge_adcs_command, rate_norm, step_obc_core, OBCRuntime,
+};
 
 use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
@@ -52,7 +54,7 @@ fn compute_obc_cond_inputs(
             let dw0 = y[4] - gw[0];
             let dw1 = y[5] - gw[1];
             let dw2 = y[6] - gw[2];
-            rate_err = (dw0 * dw0 + dw1 * dw1 + dw2 * dw2).sqrt();
+            rate_err = rate_norm(dw0, dw1, dw2);
         }
     }
     let cov_trace = sampler.covariance_trace();

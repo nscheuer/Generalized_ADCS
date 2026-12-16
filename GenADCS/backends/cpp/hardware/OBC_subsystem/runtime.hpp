@@ -6,6 +6,7 @@
 
 #include <Eigen/Core>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -176,6 +177,11 @@ OBCRuntime prepare_obc(
     const std::vector<double> &rw_max_momentum = {});
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime);
+
+// Avoid overflow and underflow from squaring the components before comparison.
+inline double rate_norm(double x, double y, double z) {
+  return std::hypot(std::hypot(x, y), z);
+}
 
 // Merge commands both within an OBC tick and between ADCS ticks.
 // A mode replaces the whole command. A goal alone keeps the queued mode.

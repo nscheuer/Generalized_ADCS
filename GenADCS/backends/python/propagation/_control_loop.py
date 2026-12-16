@@ -58,6 +58,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
+    _rate_norm,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
@@ -333,11 +334,11 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and not np.isnan(w_g_ref[0]):
+        if obc_runtime.has_rate_err_cond and np.isfinite(w_g_ref[0]):
             dw0 = y[4] - w_g_ref[0]
             dw1 = y[5] - w_g_ref[1]
             dw2 = y[6] - w_g_ref[2]
-            rate_err = math.sqrt(dw0 * dw0 + dw1 * dw1 + dw2 * dw2)
+            rate_err = _rate_norm(dw0, dw1, dw2)
     cov_trace = np.trace(estimate_p) if estimator_kind else np.nan
     in_eclipse = False
     sun_x = np.nan
