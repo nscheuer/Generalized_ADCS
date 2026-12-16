@@ -94,6 +94,46 @@ def test_adcs_schedule_is_part_of_the_fixed_definition(api):
         machine.modes[0].reset_estimator = True
 
 
+def _scenario(api, adcs, obc):
+    satellite = api.hardware.Satellite(geometry(api), adcs, obc=obc)
+    state = api.state.State(
+        api.state.AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        api.state.OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2461041.5),
+    )
+    solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.25), tf=4.0, progress=False)
+    return satellite, state, solver
+
+
+@pytest.mark.parametrize("when", [0.0, 1.1])
+def test_equal_times_keep_mission_then_subsystem_order(api, when):
+    """Signed zeros are the same instant. Both schedules must preserve ties."""
+    h = api.hardware
+    mission = h.OBCStateMachine(
+        "idle", [h.Mode("idle"), h.Mode("armed"), h.Mode("track")],
+        [h.Transition("idle", "armed", h.Telecommand("ARM")),
+         h.Transition("armed", "track", h.Telecommand("GO"))],
+    )
+    obc = h.OBCSubsystem(mission)
+    same_time = -0.0 if when == 0.0 else when
+    # Deliberately add the subsystem command first. GO needs ARM to have fired.
+    obc.timeline.append((same_time, "GO"))
+    mission.timeline.append((when, "ARM"))
+    adcs = h.ADCSSubsystem(state_machine=h.ADCSStateMachine(
+        "idle", [h.ADCSMode("idle"), h.ADCSMode("a"), h.ADCSMode("b")],
+        timeline=[(when, "a"), (same_time, "b")],
+    ))
+    satellite, state, solver = _scenario(api, adcs, obc)
+    result = api.simulate(
+        satellite, api.env.Environment(), api.config.DynamicsConfig(forces=[], torques=[]),
+        state, solver, backend=api.backend,
+        resultsformat=api.ResultsFormat(N=1, obc_mode=True, adcs_mode=True),
+    )
+    sat = result.satellites["sat_000"]
+    expected = np.where(np.arange(17) * 0.25 >= when, 2, 0)
+    np.testing.assert_array_equal(sat.obc_mode[:, 0], expected)
+    np.testing.assert_array_equal(sat.adcs_mode[:, 0], expected)
+
+
 @pytest.mark.parametrize("owner", ["machine", "obc"])
 def test_edit_commands_between_runs(api, owner, tmp_path):
     """An OBC tick each second sends a mode to the next 0.75 s ADCS tick."""
@@ -106,12 +146,7 @@ def test_edit_commands_between_runs(api, owner, tmp_path):
         [h.Transition("a", "b", h.Telecommand("GO"))],
     )
     obc = h.OBCSubsystem(machine, N=4)
-    satellite = h.Satellite(geometry(api), adcs, obc=obc)
-    state = api.state.State(
-        api.state.AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
-        api.state.OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2461041.5),
-    )
-    solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.25), tf=4.0, progress=False)
+    satellite, state, solver = _scenario(api, adcs, obc)
     schedule = (machine if owner == "machine" else obc).timeline
     schedule.append((1.1, "GO"))
     with pytest.raises(ValueError):
