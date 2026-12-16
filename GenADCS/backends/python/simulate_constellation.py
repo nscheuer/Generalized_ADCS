@@ -32,6 +32,7 @@ from GenADCS.backends.shared.validation import (
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .propagation import CoupledDOP853Propagator
 from .propagation._sensor_history import history_rows, history_stride
 from .propagation._control_loop import (
     init_control_loop_state,
@@ -83,6 +84,7 @@ from .simulate import (
     _record_orbit_estimates,
     _record_sensors,
     recorded_rows,
+    simulate,
     thruster_enabled_rows,
 )
 from .solver import CoupledSolver, Solver
@@ -171,15 +173,17 @@ def simulate_constellation(
     seed: int | np.integer = 0,
     model_satellites: Satellite | Sequence[Satellite | None] | None = None,
 ) -> SimulationResult:
-    """Simulate a constellation of satellites synchronously.
+    """Simulate a constellation of satellites with a shared epoch and recording grid.
 
     ``satellites`` and ``dynamics`` may each be a single instance (broadcast to
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
-    ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
+    ``"Python"``, ``"C"`` (also ``"cpp"``), or ``"Rust"`` (also ``"rust"``).
 
-    Custom controllers and estimators, including compiled kernels, run in
-    time order with simultaneous ticks in satellite order. For independent
-    random streams, keep generator state in each member's custom state.
+    Coupled RK4 advances members together. Python custom controllers and
+    estimators run in time order, with simultaneous ticks in satellite order.
+    DOP853 and split solvers run one complete simulation per member in input
+    order. Keep custom state and random streams independent across members.
+    Python constellations support one subsystem attitude estimator per member.
 
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
@@ -226,25 +230,41 @@ def simulate_constellation(
             **native_kwargs,
         )
     configured_solver = solver
-    if isinstance(solver, Solver):
-        if solver.coupled is None:
-            raise TypeError("simulate_constellation requires a CoupledSolver with CoupledRK4Propagator")
+    if isinstance(solver, Solver) and solver.coupled is not None:
         solver = solver.coupled
-    if not isinstance(solver, CoupledSolver) or not isinstance(solver.propagator, CoupledRK4Propagator):
-        raise TypeError("simulate_constellation currently supports CoupledSolver(CoupledRK4Propagator(...))")
+    if isinstance(solver, Solver):
+        if solver.orbital is None or solver.attitude is None:
+            raise TypeError("split simulation requires orbital and attitude solvers")
+        dt = solver.orbital.dt
+        synchronous = False
+    elif isinstance(solver, CoupledSolver) and isinstance(
+        solver.propagator, (CoupledRK4Propagator, CoupledDOP853Propagator)
+    ):
+        dt = solver.dt
+        synchronous = isinstance(solver.propagator, CoupledRK4Propagator)
+    else:
+        raise TypeError("simulate_constellation requires coupled RK4, DOP853 or a split Solver")
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
     n_sats = len(sat_list)
     model_list = normalize_model_satellites(model_satellites, sat_list)
 
     epoch_jd = constellation_epoch(state_list)
-    warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
-    warn_if_j_gravity_unused(environment, dyn_list, solver)
+    if synchronous:
+        warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+        warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     for sat, dyn in zip(sat_list, dyn_list, strict=True):
         validate_simulation_config(sat, "Python", configured_solver, dyn)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
+        if sat.adcs.state_machine is not None and any(
+            m.estimator is not None for m in sat.adcs.state_machine.modes
+        ):
+            raise NotImplementedError(
+                "per-mode estimator switching is not supported in constellation "
+                "simulations; give each satellite one subsystem estimator"
+            )
 
     if resultsformat is None:
         resultsformat = ResultsFormat()
@@ -255,25 +275,94 @@ def simulate_constellation(
             )
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
-    for sat in sat_list:
-        resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
+    if synchronous:
+        for sat in sat_list:
+            resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    # The format is shared, so only the environment and model checks apply.
-    for sat, dyn in zip(sat_list, dyn_list):
-        check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
+    # A per-member run applies the single-satellite hardware checks too.
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        check_requested_fields(resultsformat, sat, environment, dyn, hardware=not synchronous)
     base_seed = int(validate_seed(seed))
-    dt = float(solver.propagator.dt)
-    tf = float(solver.tf)
-    if not np.isfinite(tf) or tf < 0.0:
+    if solver.tf is None or not np.isfinite(solver.tf) or solver.tf < 0.0:
         raise ValueError("tf must be finite and nonnegative seconds")
-
-    full_steps, remainder = split_duration(tf, dt)
-    step_count = full_steps + int(remainder > 0.0)
+    tf = float(solver.tf)
 
     record_every = resultsformat.N
     if isinstance(record_every, bool) or record_every < 1:
         raise ValueError("resultsformat.N must be a positive integer")
+
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
+    seeds = np.empty(n_sats, dtype=np.uint64)
+    prepared = []
+    entries_by_satellite = [
+        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
+    ]
+    # Check the entire fleet before sampling or controlling its first member.
+    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list, strict=True)):
+        rt = _prepare(sat, environment, dyn)
+        y = pack_state(st, rt.wheel_commands.size)
+        if rt.wheel_commands.size:
+            _project_wheel_momentum(y, rt)
+        check_integration_state(y, rt.radius)
+        model_sat = None if model_list[i] is sat else model_list[i]
+        entry_models = entries_by_satellite[i]
+
+        s_every = (
+            sat.adcs.N
+            if sat.adcs.sensors
+            or sat.adcs.estimator is not None
+            or sat.adcs.controller is not None
+            or sat.adcs.state_machine is not None
+            else 0
+        )
+        s_cfg = prepare_sensors(sat.adcs.sensors if s_every else [], environment)
+        s_err = prepare_sensor_errors(
+            sat.adcs.sensors if s_every else [], dt * s_every, environment
+        )
+
+        sat_seed = validate_seed(_noise_seed(base_seed, i))
+        seeds[i] = sat_seed
+
+        wheel_torque_limits = max_torque_limits(sat.adcs.reaction_wheels)
+        bus_inertia = model_bus_inertia(rt)
+
+        control = prepare_control_loop(
+            sat,
+            rt,
+            wheel_torque_limits,
+            bus_inertia,
+            s_cfg,
+            environment,
+            model_sat,
+            entry_models if model_sat is not None else None,
+        )
+        orbit_rt = prepare_orbit_runtime(
+            getattr(sat.adcs, "orbit_estimator", None),
+            getattr(sat.adcs, "use_estimated_orbit", True),
+            sat.adcs.sensors,
+        )
+        if synchronous:
+            prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))
+
+    if not synchronous:
+        # Single simulations own their workspaces. Complete fleet validation
+        # above before any estimator or controller receives its first tick.
+        satellites_out = {}
+        for i, (sat, dyn, st, model) in enumerate(
+            zip(sat_list, dyn_list, state_list, model_list, strict=True)
+        ):
+            single = simulate(
+                sat, environment, dyn, st, configured_solver,
+                resultsformat=with_orbit_record(requested_format, sat),
+                seed=seeds[i], model_satellite=model,
+            )
+            satellites_out[f"sat_{i:03d}"] = single.satellites["sat_000"]
+        return SimulationResult(
+            epoch_jd=epoch_jd, N=record_every, backend="Python", satellites=satellites_out
+        )
+
+    full_steps, remainder = split_duration(tf, dt)
+    step_count = full_steps + int(remainder > 0.0)
 
     sampled_steps = np.arange(0, step_count + 1, record_every, dtype=np.int64)
     terminal_extra = sampled_steps[-1] != step_count
@@ -283,14 +372,11 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
-
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
     history_everys = np.ones(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
-    seeds = np.zeros(n_sats, dtype=np.uint64)
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
     lives, estimates_all, est_tables = [], [], []
     cov_starts = np.zeros(n_sats, dtype=np.int64)
@@ -306,49 +392,16 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
-    entries_by_satellite = [
-        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
-    ]
-    # Check the entire fleet before sampling or controlling its first member.
-    for sat, dyn, st in zip(sat_list, dyn_list, state_list):
-        rt = _prepare(sat, environment, dyn)
-        y = pack_state(st, rt.wheel_commands.size)
-        if rt.wheel_commands.size:
-            _project_wheel_momentum(y, rt)
-        check_integration_state(y, rt.radius)
-        ys.append(y)
-        runtimes.append(rt)
-
-    for i, (sat, y, rt) in enumerate(zip(sat_list, ys, runtimes)):
-        model_sat = None if model_list[i] is sat else model_list[i]
-        entry_models = entries_by_satellite[i]
+    for i, (y, s_every, s_cfg, s_err, control, orbit_rt) in enumerate(prepared):
+        sensor_everys[i] = s_every
+        sat_seed = seeds[i]
         out = np.empty((len(elapsed), y.size), dtype=np.float64)
         out[0, :] = y
-
-        s_every = (
-            sat.adcs.N
-            if sat.adcs.sensors
-            or sat.adcs.estimator is not None
-            or sat.adcs.controller is not None
-            or sat.adcs.state_machine is not None
-            else 0
-        )
-        sensor_everys[i] = s_every
-        s_cfg = prepare_sensors(sat.adcs.sensors if s_every else [], environment)
-        s_err = prepare_sensor_errors(
-            sat.adcs.sensors if s_every else [], dt * s_every, environment
-        )
         width = max(1, int(np.sum(s_cfg[-2])))
         history_everys[i] = history_stride(s_every, record_every)
         s_rows = history_rows(full_steps, s_every, history_everys[i])
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        sat_seed = validate_seed(_noise_seed(base_seed, i))
-        seeds[i] = sat_seed
-
-        wheel_torque_limits = max_torque_limits(sat.adcs.reaction_wheels)
-        bus_inertia = model_bus_inertia(rt)
-
         (
             ctrl_rt,
             adcs_sm_rt,
@@ -364,31 +417,10 @@ def simulate_constellation(
             est_inherit,
             est_table,
             rt,
-        ) = prepare_control_loop(
-            sat,
-            rt,
-            wheel_torque_limits,
-            bus_inertia,
-            s_cfg,
-            environment,
-            model_sat,
-            entry_models if model_sat is not None else None,
-        )
-        if sat.adcs.state_machine is not None and any(
-            m.estimator is not None for m in sat.adcs.state_machine.modes
-        ):
-            raise NotImplementedError(
-                "per-mode estimator switching is not supported in constellation "
-                "simulations; give each satellite one subsystem estimator"
-            )
+        ) = control
         est_rts.append(est_rt)
         est_inherits[i] = est_inherit
         live = est_table.allocate_live(rt.wheel_commands.size)
-        orbit_rt = prepare_orbit_runtime(
-            getattr(sat.adcs, "orbit_estimator", None),
-            getattr(sat.adcs, "use_estimated_orbit", True),
-            sat.adcs.sensors,
-        )
         cov_start, estimates = allocate_estimates(
             s_rows, est_table, s_cfg,
             bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
@@ -499,7 +531,8 @@ def simulate_constellation(
                 last_ff_t, last_ff_q, last_ff_w, last_ref_t,
             )
 
-        runtimes[i] = rt
+        ys.append(y)
+        runtimes.append(rt)
         outputs.append(out)
         sensor_configs.append(s_cfg)
         cleans.append(clean)
