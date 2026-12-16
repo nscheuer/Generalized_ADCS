@@ -250,3 +250,29 @@ def test_compiled_goal(environment, goal):
         np.testing.assert_allclose(
             np.linalg.norm(out.goal_attitude, axis=1), 1.0, rtol=0, atol=1e-10
         )
+
+
+def test_compiled_live_and_ordinary_obc_share_the_solver(environment):
+    """Exercise both paths in one interpreter, including the compiled handoff."""
+    from GenADCS.backends.python.hardware import (
+        Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition,
+    )
+
+    obc = OBCSubsystem(OBCStateMachine(
+        "idle", [Mode("idle"), Mode("track")],
+        [Transition("idle", "track", Telecommand("GO"))],
+    ))
+    satellite = g.Satellite(g.SatelliteGeometry(10.0, np.eye(3)), obc=obc)
+    orbit = g.OrbitalState.from_cartesian(R, V, 2461000.5)
+    args = (
+        satellite, environment, g.DynamicsConfig(), g.State(g.AttitudeState(Q, W), orbit),
+        g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False),
+    )
+    fields = g.ResultsFormat(obc_mode=True)
+    with g.SimulationSession(*args, resultsformat=fields) as session:
+        session.advance_to(DT)
+        session.send_command("GO")
+        live = session.finish()
+    regular = g.simulate(*args, resultsformat=fields)
+    np.testing.assert_array_equal(live.satellites["sat_000"].obc_mode[:, 0], [0, 1, 1])
+    np.testing.assert_array_equal(regular.satellites["sat_000"].obc_mode, 0)

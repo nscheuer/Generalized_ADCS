@@ -7,7 +7,9 @@ import math
 from typing import NamedTuple, cast
 
 import numpy as np
-from numba import njit
+from numba import njit, objmode
+
+from GenADCS.backends.shared.session import _active_session
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal, Goal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
@@ -202,6 +204,9 @@ class OBCRuntime(NamedTuple):
     has_rate_err_cond: bool
     # Human-readable state names (Python-side metadata):
     mode_names: tuple[str, ...]
+    # [next pause, next live arrival] in an interactive session. An empty
+    # array keeps the same Numba signature for ordinary and interactive runs.
+    session_times: np.ndarray
 
 
 def _resolve_target(name: str, modes_by_name: dict[str, Mode], leaf_ids: dict[str, int]) -> int:
@@ -317,6 +322,7 @@ def _disabled_runtime() -> OBCRuntime:
         has_sun_cond=False,
         has_rate_err_cond=False,
         mode_names=(),
+        session_times=empty_f,
     )
 
 
@@ -976,6 +982,7 @@ def prepare_obc(
         has_sun_cond=has_sun_cond,
         has_rate_err_cond=has_rate_err_cond,
         mode_names=tuple(leaf_names),
+        session_times=np.empty(0, dtype=np.float64),
     )
 
 
@@ -1328,6 +1335,25 @@ def _merge_adcs_command(
     return pending_mode, goal if goal >= 0 else pending_goal
 
 
+@njit(cache=True)
+def _pause_session(y, elapsed_s, state, times):
+    with objmode():
+        _active_session()._python_pause(elapsed_s, y, state, times)
+
+
+@njit(cache=True)
+def _next_arrival(times):
+    with objmode(code="int64", sequence="int64"):
+        code, sequence = _active_session()._python_pop(times)
+    return code, sequence
+
+
+@njit(cache=True)
+def _report_arrival(sequence, elapsed_s, matched):
+    with objmode():
+        _active_session()._handled(sequence, elapsed_s, matched)
+
+
 @njit(cache=True, nogil=True)
 def _step_obc_core(
     y: np.ndarray,
@@ -1357,6 +1383,10 @@ def _step_obc_core(
     cmd_goal = -1
     entered_state = -1
     fired_tc_idx = -1
+
+    live = obc.session_times
+    if live.size and time_reached(elapsed_s, live[0]):
+        _pause_session(y, elapsed_s, state, live)
 
     # 1. Fast FDIR check.
     if obc.fdir_enabled and work[3] == 0.0:
@@ -1416,14 +1446,24 @@ def _step_obc_core(
 
     # 2. Telecommand & auto-completion wake-up check.
     tc_idx = int(work[1])
-    next_tc_t = obc.tc_times[tc_idx]
+    live_time = live[1] if live.size else np.inf
+    next_tc_t = min(obc.tc_times[tc_idx], live_time)
     auto_t = work[2]
     if time_reached(elapsed_s, next_tc_t) or time_reached(elapsed_s, auto_t):
-        while time_reached(elapsed_s, obc.tc_times[tc_idx]):
-            cmd = obc.tc_codes[tc_idx]
-            tl_goal = obc.tc_goals[tc_idx]
-            tc_idx += 1
-            work[1] = float(tc_idx)
+        while time_reached(elapsed_s, min(obc.tc_times[tc_idx], live_time)):
+            # The preloaded timelines win exact ties. Both sources use the
+            # same transition, goal override and fault handling below.
+            sequence = -1
+            matched = False
+            if live.size and live_time < obc.tc_times[tc_idx]:
+                cmd, sequence = _next_arrival(live)
+                live_time = live[1]
+                tl_goal = -1
+            else:
+                cmd = obc.tc_codes[tc_idx]
+                tl_goal = obc.tc_goals[tc_idx]
+                tc_idx += 1
+                work[1] = float(tc_idx)
             start = obc.tc_trans_start[state]
             end = obc.tc_trans_end[state]
             for k in range(start, end):
@@ -1436,8 +1476,12 @@ def _step_obc_core(
                     state, cm, cg = _enter_state(target, elapsed_s, obc, work, override)
                     entered_state = state
                     fired_tc_idx = k
+                    matched = True
                     cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                     break
+
+            if live.size and sequence >= 0:
+                _report_arrival(sequence, elapsed_s, matched)
 
         # Timed transitions (After, Completion, Mode.duration), one clock each.
         # Among the ones that are due the highest priority fires; ties go to the

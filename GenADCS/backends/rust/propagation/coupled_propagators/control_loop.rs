@@ -7,7 +7,7 @@ use adcs_subsystem::state_machine::{
     apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
     GOAL_QUATERNION,
 };
-use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
+use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_with_matches, OBCRuntime};
 
 use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
@@ -155,10 +155,60 @@ pub(crate) fn controller_attitude(y: &[f64], estimate: Option<&[f64]>) -> ([f64;
 }
 
 
+/// The next pause and the commands submitted at this one. Each command
+/// carries its simulation time, the precompiled command code and a sequence ID.
+pub(super) type SessionUpdate = (f64, Vec<(f64, i64, i64)>);
+
+/// Only the host binding crosses into Python, at requested OBC boundaries
+/// and when a submitted command is consumed.
+pub(super) trait CommandSession: Send {
+    fn pause(&self, t: f64, y: &[f64], mode: usize) -> Result<SessionUpdate, String>;
+    fn handled(&self, sequence: i64, t: f64, matched: bool) -> Result<(), String>;
+}
+
+struct LiveCommands {
+    host: Box<dyn CommandSession>,
+    next_pause: f64,
+    sequences: Vec<i64>,
+    matched: Vec<bool>,
+}
+
+impl LiveCommands {
+    fn pause_if_due(
+        &mut self,
+        t: f64,
+        y: &[f64],
+        work: &[f64],
+        obc: &mut OBCRuntime,
+    ) -> Result<(), String> {
+        if !super::time_reached(t, self.next_pause) {
+            return Ok(());
+        }
+        let (next, arrivals) = self.host.pause(t, y, work[0] as usize)?;
+        self.next_pause = next;
+        let first = work[1] as usize;
+        for (time, code, sequence) in arrivals {
+            // Equal times follow all prior submissions and both fixed schedules.
+            // Keep the consumed prefix intact and the infinity sentinel last.
+            if !time.is_finite() || time < 0.0 || code < 0 || sequence < 0 {
+                return Err("invalid live telecommand".into());
+            }
+            let idx = first + obc.tc_times[first..].partition_point(|&at| at <= time);
+            obc.tc_times.insert(idx, time);
+            obc.tc_codes.insert(idx, code);
+            obc.tc_goals.insert(idx, -1);
+            self.sequences.insert(idx, sequence);
+            self.matched.insert(idx, false);
+        }
+        Ok(())
+    }
+}
+
 pub struct ControlLoopContext {
     pub has_obc: bool,
     pub obc_rt: OBCRuntime,
     pub obc_work: Vec<f64>,
+    live: Option<LiveCommands>,
     pub ephemeris: Option<ephemeris_native::NativeEphemeris>,
 
     pub has_adcs_sm: bool,
@@ -291,6 +341,7 @@ impl ControlLoopContext {
             has_obc,
             obc_rt,
             obc_work,
+            live: None,
             ephemeris: None,
             has_adcs_sm,
             adcs_sm_rt,
@@ -422,6 +473,58 @@ impl ControlLoopContext {
         }
     }
 
+    pub(super) fn attach_session(&mut self, host: Box<dyn CommandSession>) {
+        let len = self.obc_rt.tc_times.len();
+        self.live = Some(LiveCommands {
+            host,
+            next_pause: 0.0,
+            sequences: vec![-1; len],
+            matched: vec![false; len],
+        });
+    }
+
+    fn step_obc(
+        &mut self,
+        t: f64,
+        y: &[f64],
+        dt: f64,
+        goal: i64,
+        sampler: &SimulationSampler,
+        runtime: &Runtime,
+    ) -> Result<(usize, i64, i64, i64, i64), String> {
+        let jd = self.epoch_jd + t / 86400.0;
+        let first = self.obc_work[1] as usize;
+        if let Some(live) = &mut self.live {
+            live.pause_if_due(t, y, &self.obc_work, &mut self.obc_rt)?;
+        }
+        let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
+            &self.obc_rt,
+            self.has_adcs_sm,
+            &self.adcs_sm_rt,
+            goal,
+            self.mu,
+            y,
+            jd,
+            sampler,
+            runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
+            runtime.radius,
+        )?;
+        let step = step_obc_with_matches(
+            y, t, jd, dt, &self.obc_rt, &mut self.obc_work, ace_rad, cov_trace,
+            in_eclipse, rate_err, sun_pos, est_valid,
+            self.live.as_mut().map(|live| live.matched.as_mut_slice()),
+        );
+        if let Some(live) = &self.live {
+            for idx in first..self.obc_work[1] as usize {
+                let sequence = live.sequences[idx];
+                if sequence >= 0 {
+                    live.host.handled(sequence, t, live.matched[idx])?;
+                }
+            }
+        }
+        Ok(step)
+    }
+
     pub fn step_state_machines(
         &mut self,
         t: f64,
@@ -431,7 +534,6 @@ impl ControlLoopContext {
         on_obc: bool,
         on_adcs: bool,
     ) -> Result<(), String> {
-        let jd = self.epoch_jd + t / 86400.0;
         let mut hw_dirty = false;
 
         if !self.initialized {
@@ -485,32 +587,8 @@ impl ControlLoopContext {
                 } else {
                     self.active_adcs_goal
                 };
-                let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
-                    &self.obc_rt,
-                    self.has_adcs_sm,
-                    &self.adcs_sm_rt,
-                    init_goal,
-                    self.mu,
-                    y,
-                    self.epoch_jd,
-                    sampler,
-                    runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
-                    runtime.radius,
-                )?;
-                let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
-                    y,
-                    0.0,
-                    self.epoch_jd,
-                    self.dt_obc,
-                    &self.obc_rt,
-                    &mut self.obc_work,
-                    ace_rad,
-                    cov_trace,
-                    in_eclipse,
-                    rate_err,
-                    sun_pos,
-                    est_valid,
-                );
+                let (st, cm, cg, entered_state, fired_tc_idx) =
+                    self.step_obc(0.0, y, self.dt_obc, init_goal, sampler, runtime)?;
                 self.active_obc_mode = st as i64;
                 if entered_state >= 0 {
                     apply_obc_state_masks(
@@ -566,32 +644,8 @@ impl ControlLoopContext {
                     self.dt_obc
                 };
                 self.last_obc_time = t;
-                let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
-                    &self.obc_rt,
-                    self.has_adcs_sm,
-                    &self.adcs_sm_rt,
-                    self.active_adcs_goal,
-                    self.mu,
-                    y,
-                    jd,
-                    sampler,
-                    runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
-                    runtime.radius,
-                )?;
-                let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
-                    y,
-                    t,
-                    jd,
-                    dt_step,
-                    &self.obc_rt,
-                    &mut self.obc_work,
-                    ace_rad,
-                    cov_trace,
-                    in_eclipse,
-                    rate_err,
-                    sun_pos,
-                    est_valid,
-                );
+                let (st, cm, cg, entered_state, fired_tc_idx) =
+                    self.step_obc(t, y, dt_step, self.active_adcs_goal, sampler, runtime)?;
                 self.active_obc_mode = st as i64;
                 if entered_state >= 0 {
                     apply_obc_state_masks(

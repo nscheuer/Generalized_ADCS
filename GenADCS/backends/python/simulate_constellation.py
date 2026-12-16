@@ -374,6 +374,7 @@ def simulate_constellation(
             environment,
             model_sat,
             entry_models if model_sat is not None else None,
+            member=i,
         )
         if sat.adcs.state_machine is not None and any(
             m.estimator is not None for m in sat.adcs.state_machine.modes
