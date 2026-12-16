@@ -36,8 +36,9 @@ dop853_attempt(const Vector &y, const Vector &f, double jd, double h,
       e5 += E5[i] * k[i][j];
       e3 += E3[i] * k[i][j];
     }
-    n5 += std::pow(e5 / scale, 2);
-    n3 += std::pow(e3 / scale, 2);
+    const double scaled5 = e5 / scale, scaled3 = e3 / scale;
+    n5 += scaled5 * scaled5;
+    n3 += scaled3 * scaled3;
   }
   double error =
       (n5 == 0 && n3 == 0)
