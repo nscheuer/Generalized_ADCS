@@ -10,8 +10,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
 from GenADCS.backends.python.hardware.OBC_subsystem.state_machine import (
+    After,
+    HoldFor,
     InFOV,
     Mode,
+    Not,
     StateMachine,
     Telecommand,
     Transition,
@@ -44,6 +47,10 @@ def _satellite(route: str, goal: Goal) -> Satellite:
         )
     elif route == "fov":
         mission.transitions.append(Transition("*", "safe", InFOV(0.0, 0.0, goal=goal)))
+    elif route == "nested":
+        inner = HoldFor(Not(InFOV(0.0, 0.0, goal=goal)), 1.0)
+        trigger = After(1.0) & (inner | After(2.0))
+        mission.transitions.append(Transition("*", "safe", trigger))
     elif route == "mission":
         mission.timeline.append((1.0, "go", goal))
     elif route == "obc":
@@ -60,7 +67,7 @@ def _satellite(route: str, goal: Goal) -> Satellite:
 @pytest.mark.parametrize("backend", ["C", "Rust"])
 @pytest.mark.parametrize(
     "route",
-    ["adcs", "inherited", "overridden", "pair", "telecommand", "fov", "mission", "obc"],
+    ["adcs", "inherited", "overridden", "pair", "telecommand", "fov", "nested", "mission", "obc"],
 )
 def test_unregistered_goal_is_caught_before_native_conversion(
     backend: str, route: str
@@ -71,7 +78,7 @@ def test_unregistered_goal_is_caught_before_native_conversion(
 
 
 @pytest.mark.parametrize("backend", ["C", "Rust"])
-@pytest.mark.parametrize("route", ["adcs", "inherited"])
+@pytest.mark.parametrize("route", ["adcs", "inherited", "nested"])
 def test_same_name_does_not_register_a_different_goal(backend: str, route: str) -> None:
     # Python sees a zenith goal. Native name-based conversion would point at nadir.
     impostor = type("NadirGoal", (ZenithGoal,), {"__module__": NadirGoal.__module__})
