@@ -72,3 +72,44 @@ def test_gnss_checks_widths_before_indexing_the_draw(kernels: Any) -> None:
         kernels.gnss_measurement(Z, Z, np.zeros(6), np.eye(6), False, True, DRAW)
     with pytest.raises(ValueError, match="GNSS noise_cholesky"):
         kernels.gnss_measurement(Z, Z, np.zeros(6), np.eye(3), False, True, np.zeros(6))
+
+
+_VECTOR = (Z, Q, Q, 100.0, np.eye(3) * 0.01, Z)
+_FINE = (Z, Q, Q, np.eye(2) * 0.01, Z[:2], np.ones(2))
+
+
+@pytest.mark.parametrize(
+    "name,init,read",
+    [
+        ("Gyroscope", _VECTOR, (Z,)),
+        ("Magnetometer", _VECTOR, (Z, Q)),
+        ("Accelerometer", _VECTOR, (Z, Z, Q)),
+        ("AutonomousStarTracker", _VECTOR, (Q,)),
+        ("FineEarthSensor", _FINE, (SUN, Q)),
+        ("FineSunSensor", _FINE, (SUN, Q)),
+        ("CoarseSunSensor", (Z, Q, Q, SUN, 5.0, 10.0, 0.01, 0.0, 1.0), (SUN, Q)),
+        ("GNSS", (np.eye(6), np.zeros(6)), (Z, Z)),
+    ],
+)
+def test_standalone_rust_draws_are_per_object(
+    kernels: Any, name: str, init: tuple, read: tuple
+) -> None:
+    build = getattr(kernels, name)
+    first = build(*init)
+    second = build(*init)
+
+    # Both start with seed zero. Interleaved calls must not consume each other's draws.
+    x0 = first.noisy_biasfree_measurement(*read)
+    first.noiseless_biasfree_measurement(*read)
+    x1 = first.noisy_biased_measurement(*read)
+    assert not np.array_equal(x0, x1)
+    np.testing.assert_array_equal(second.noisy_biasfree_measurement(*read), x0)
+    np.testing.assert_array_equal(second.noisy_biasfree_measurement(*read), x1)
+
+    second.reset_noise_seed(37)
+    distinct = second.noisy_biasfree_measurement(*read)
+    assert not np.array_equal(distinct, x0)
+    second.reset_noise_seed(37)
+    np.testing.assert_array_equal(second.noisy_biasfree_measurement(*read), distinct)
+    first.reset_noise_seed(0)
+    np.testing.assert_array_equal(first.noisy_biasfree_measurement(*read), x0)

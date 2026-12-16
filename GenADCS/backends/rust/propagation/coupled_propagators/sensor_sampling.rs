@@ -1250,8 +1250,8 @@ pub fn sample_sensors(
                     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
                     let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
                     let b = [bias[0], bias[1], bias[2]];
-                    let z = Some([draw[0], draw[1], draw[2]]);
                     for noisy in [false, true] {
+                        let z = k::MeasurementNoise::when(noisy, [draw[0], draw[1], draw[2]]);
                         let value: Vec<f64> = match kind {
                             0 => k::rate_measurement(
                                 w,
@@ -1260,7 +1260,6 @@ pub fn sample_sensors(
                                 b,
                                 l,
                                 s.saturation,
-                                noisy,
                                 noisy,
                                 z,
                             )
@@ -1274,11 +1273,10 @@ pub fn sample_sensors(
                                 l,
                                 s.saturation,
                                 noisy,
-                                noisy,
                                 z,
                             )
                             .to_vec(),
-                            2 => k::star_tracker_measurement(q, ori, mis, l, noisy, z).to_vec(),
+                            2 => k::star_tracker_measurement(q, ori, mis, l, z).to_vec(),
                             3 => vec![k::scalar_sun_measurement_with_earthshine(
                                 sun_dir,
                                 q,
@@ -1290,8 +1288,7 @@ pub fn sample_sensors(
                                 s.std,
                                 s.saturation,
                                 noisy,
-                                noisy,
-                                Some(draw[0]),
+                                k::MeasurementNoise::when(noisy, draw[0]),
                                 earthshine(s, q, sun, pos),
                             )],
                             4 | 5 => k::fine_direction_measurement(
@@ -1302,8 +1299,7 @@ pub fn sample_sensors(
                                 [bias[0], bias[1]],
                                 [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                                 noisy,
-                                noisy,
-                                Some([draw[0], draw[1]]),
+                                k::MeasurementNoise::when(noisy, [draw[0], draw[1]]),
                             )
                             .to_vec(),
                             _ => (0..6)
