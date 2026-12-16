@@ -87,7 +87,7 @@ from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
 from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
-from GenADCS.backends.python.helpers.random.philox import standard_normals
+from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
@@ -170,6 +170,7 @@ class _Runtime(NamedTuple):
     disturbance_torque_nominal: np.ndarray
     disturbance_force_nominal: np.ndarray
     disturbance_factors: np.ndarray
+    disturbance_profiles: np.ndarray
     disturbance_arms: np.ndarray
     disturbance_is_force: np.ndarray
     disturbance_streams: np.ndarray
@@ -191,8 +192,9 @@ def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     torque = p.disturbance_torque_nominal.copy()
     force = p.disturbance_force_nominal.copy()
     for k in range(p.disturbance_factors.shape[0]):
-        draw = p.disturbance_factors[k] @ standard_normals(
-            seed, tick, p.disturbance_streams[k], 3
+        profile = p.disturbance_profiles[k] if p.disturbance_profiles.shape[0] else None
+        draw = disturbance_draw(
+            p.disturbance_factors[k], seed, tick, p.disturbance_streams[k], profile
         )
         if p.disturbance_is_force[k]:
             force += draw
@@ -226,6 +228,7 @@ _STEP_ONLY = {
     "disturbance_torque_nominal",
     "disturbance_force_nominal",
     "disturbance_factors",
+    "disturbance_profiles",
     "disturbance_arms",
     "disturbance_is_force",
     "disturbance_streams",
@@ -1097,6 +1100,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         disturbances["disturbance_torque_nominal"],
         disturbances["disturbance_force_nominal"],
         disturbances["disturbance_factors"],
+        disturbances["disturbance_profiles"],
         disturbances["disturbance_arms"],
         disturbances["disturbance_is_force"],
         disturbances["disturbance_streams"],
