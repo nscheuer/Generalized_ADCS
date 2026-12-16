@@ -294,7 +294,7 @@ SimulationSampler::SimulationSampler(
     for (const auto &[name, width] : output_widths_)
       scratch_[name] = Eigen::MatrixXd::Constant(
           1, width, std::numeric_limits<double>::quiet_NaN());
-    // Every plain filter the run may use needs its disturbance-torque models
+    // Every filter the run may use needs its disturbance-torque models
     // (ephemeris, magnetic field): fail here, not at a later switch.
     for (const auto *e : all)
       ensure_process_environment(e);
@@ -312,20 +312,21 @@ SimulationSampler::SimulationSampler(
     switch_estimator(estimator, true);
 }
 namespace {
-/// The plain filters (EKF, MEKF and the UKF family) predict with a dynamics
-/// model; the augmented filters and the determinations keep their own.
-bool is_plain_filter(const est::AttitudeEstimator *e) {
+bool has_process_options(const est::AttitudeEstimator *e) {
   return e != nullptr &&
          (dynamic_cast<const est::AttitudeMEKF *>(e) ||
           dynamic_cast<const est::AttitudeEKF *>(e) ||
           dynamic_cast<const est::AttitudeSequentialUKF *>(e) ||
           dynamic_cast<const est::AttitudeBatchedUKF *>(e) ||
-          dynamic_cast<const est::AttitudeSequentialSRUKF *>(e));
+          dynamic_cast<const est::AttitudeSequentialSRUKF *>(e) ||
+          dynamic_cast<const est::AugmentedAttitudeMEKF *>(e) ||
+          dynamic_cast<const est::AugmentedAttitudeUKF *>(e) ||
+          dynamic_cast<const est::AugmentedAttitudeSRUKF *>(e));
 }
 } // namespace
 void SimulationSampler::ensure_process_environment(
     const est::AttitudeEstimator *candidate) {
-  if (!is_plain_filter(candidate) ||
+  if (!has_process_options(candidate) ||
       candidate->options.propagation != est::Propagation::dynamics)
     return;
   const unsigned flags = candidate->options.flags();
@@ -349,7 +350,7 @@ void SimulationSampler::load_process_model(
   // no inputs, so the first prediction after a load uses the current inputs
   // at both ends of the step.
   process_.reset();
-  if (!is_plain_filter(candidate) ||
+  if (!has_process_options(candidate) ||
       candidate->options.propagation != est::Propagation::dynamics)
     return;
   ensure_process_environment(candidate);
@@ -359,10 +360,13 @@ void SimulationSampler::load_process_model(
   // The estimator's own model satellite supplies the inertia and the
   // actuator geometry; without one they are the plant's.
   const ModelSatellite *hardware = model_of(candidate);
+  auto rotors = hardware ? hardware->wheel_inertias : runtime_.wheel_inertias;
+  if (uses_wheel_impulse())
+    rotors.setZero();
   process_.emplace(
       options.flags(), options.inertia.value_or(inertia_of(candidate)),
       hardware ? hardware->wheel_axes : runtime_.wheel_axes,
-      hardware ? hardware->wheel_inertias : runtime_.wheel_inertias,
+      std::move(rotors),
       hardware ? hardware->mtq_axes : runtime_.mtq_axes,
       options.control_noise.value_or(Eigen::VectorXd::Zero(n_actuators)),
       runtime_.normals, runtime_.arms, runtime_.areas,
@@ -486,7 +490,7 @@ Vector held_commands(const Runtime &runtime) {
   return commands;
 }
 
-/// Environment of the plain filters' process model at one tick, in the
+/// Environment of the filters' process model at one tick, in the
 /// layout documented in process_model.hpp.
 est::ProcessEnvironment estimator_environment(const Runtime &runtime,
                                        const Vector &state, double jd,
@@ -540,10 +544,46 @@ void SimulationSampler::remember_thruster_switch(
     thruster_boundaries_.push_back({time, state, held_commands(runtime_), prior});
 }
 
+bool SimulationSampler::uses_wheel_impulse() const {
+  const auto &layout = aug_config_.aug_meta;
+  return (aug_mekf_ || aug_ukf_ || aug_srukf_) &&
+         (layout[1] || layout[3] || layout[5]);
+}
+
+void SimulationSampler::predict_augmented_interval(
+    double dt, const est::ProcessInputs &inputs) {
+  // Prediction is separate so a thruster change can split the interval
+  // without applying the end-of-tick measurements twice.
+  if (dt == 0.0)
+    return;
+  auto &s = aug_estimate_;
+  const auto &cfg = aug_config_;
+  const auto &psd = estimator_->acceleration_psd;
+  est::AugmentedProcess process(*process_, inputs, cfg.aug_meta);
+  const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+  if (aug_mekf_) {
+    s = est::AugmentedAttitudeMEKF::predict_augmented(
+        s.quaternion, s.rate, s.aug_state, s.covariance, psd, cfg.aug_psd,
+        cfg.aug_meta, cfg.nominal_inertia, zero, zero, zero, dt, &process);
+  } else if (aug_ukf_) {
+    s = est::AugmentedAttitudeUKF::predict_augmented_ukf(
+        s.quaternion, s.rate, s.aug_state, s.covariance, psd, cfg.aug_psd,
+        cfg.aug_meta, cfg.nominal_inertia, zero, zero, zero, dt,
+        aug_ukf_->alpha, aug_ukf_->beta, aug_ukf_->kappa, &process);
+  } else {
+    s = est::AugmentedAttitudeSRUKF::predict_augmented_srukf(
+        s.quaternion, s.rate, s.aug_state, s.covariance, psd, cfg.aug_psd,
+        cfg.aug_meta, cfg.nominal_inertia, zero, zero, zero, dt,
+        aug_srukf_->alpha, aug_srukf_->beta, aug_srukf_->kappa, &process);
+  }
+}
+
 void SimulationSampler::predict_interval(double dt,
                                          const est::ProcessInputs &inputs) {
   const auto &psd = estimator_->acceleration_psd;
-  if (ekf_)
+  if (aug_mekf_ || aug_ukf_ || aug_srukf_)
+    predict_augmented_interval(dt, inputs);
+  else if (ekf_)
     estimate_ = est::AttitudeEKF::predict_dynamics(
         estimate_, psd, dt, *process_, inputs);
   else if (ukf_)
@@ -596,7 +636,7 @@ void SimulationSampler::sample(const Vector &state, double time,
   // Keep the last relative momentum per wheel, even in modes without an
   // augmented filter. After a switch both samples use the new model's axes.
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
-  if (!augmented && previous_wheel_momenta_.size() > 0)
+  if (!uses_wheel_impulse() && previous_wheel_momenta_.size() > 0)
     previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
   if (!estimator_) {
     // A mode without an estimator still advances the clock, so the next
@@ -641,21 +681,36 @@ void SimulationSampler::sample(const Vector &state, double time,
   std::optional<est::ProcessInputs> inputs;
   if (process_) {
     const bool use_thrusters = (process_->flags & est::kThruster) != 0;
-    const auto advance = [&](const Vector &y, double end_jd, Vector commands,
+    const auto advance = [&](const Vector &y, double end_time, Vector commands,
                              const Eigen::Vector3d &torque) {
       const auto n_w = runtime_.wheel_commands.size();
       Vector momentum = Vector::Zero(n_w);
       for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
         momentum[i] = y[13 + i];
-      auto env = estimator_environment(runtime_, y, end_jd, process_->flags);
+      auto env = estimator_environment(runtime_, y, epoch_ + end_time / 86400.0,
+                                       process_->flags);
       env.segment<3>(14) = torque;
-      return process_->advance(env, std::move(commands), std::move(momentum));
+      if (!uses_wheel_impulse() || n_w == 0)
+        return process_->advance(env, std::move(commands), std::move(momentum));
+
+      // Relative wheel impulse already includes rotor acceleration and any
+      // saturation. Project it through the assumed axes once. The actuator
+      // axes still enter the held-input covariance through the Jacobian.
+      if (end_time > previous_time_)
+        env.segment<3>(14) += process_->wheel_axes.transpose() *
+                               (previous_wheel_momenta_ - momentum) /
+                               (end_time - previous_time_);
+      commands.head(n_w).setZero();
+      previous_wheel_momenta_ = momentum;
+      auto part = process_->advance(env, std::move(commands), std::move(momentum));
+      part.momentum = previous_wheel_momenta_;
+      return part;
     };
     // Predict only at changes inside this interval. The regular update below
     // handles the final segment and the only measurement at this tick.
     if (use_thrusters) {
       for (auto &boundary : thruster_boundaries_) {
-        auto part = advance(boundary.state, epoch_ + boundary.time / 86400.0,
+        auto part = advance(boundary.state, boundary.time,
                             std::move(boundary.commands), boundary.torque);
         if (boundary.time == time) {
           inputs.emplace(std::move(part));
@@ -669,7 +724,7 @@ void SimulationSampler::sample(const Vector &state, double time,
       Eigen::Vector3d torque = Eigen::Vector3d::Zero();
       if (use_thrusters)
         torque = thruster_torque(runtime_, runtime_.thruster_enabled);
-      inputs.emplace(advance(state, jd, held_commands(runtime_), torque));
+      inputs.emplace(advance(state, time, held_commands(runtime_), torque));
     }
   }
   thruster_boundaries_.clear();
@@ -677,37 +732,12 @@ void SimulationSampler::sample(const Vector &state, double time,
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;
   try {
     if (augmented) {
-      // With full inertia, the wheel contribution is -delta h / dt. This
-      // includes the part of the interval before a wheel saturates.
-      const ModelSatellite *hardware = model_of(estimator_);
-      const Eigen::MatrixXd &wheel_axes =
-          hardware ? hardware->wheel_axes : runtime_.wheel_axes;
-      const Eigen::MatrixXd &mtq_axes =
-          hardware ? hardware->mtq_axes : runtime_.mtq_axes;
-      Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
-      Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
-      const double dt = time - previous_time_;
-      for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i) {
-        const Eigen::Vector3d axis = wheel_axes.row(i).transpose();
-        const double h = state[13 + i];
-        if (dt > 0.0)
-          applied_torque += axis * ((previous_wheel_momenta_[i] - h) / dt);
-        wheel_momentum += axis * h;
-        previous_wheel_momenta_[i] = h;
-      }
-      if (runtime_.dipole_commands.size() > 0 && field.allFinite()) {
-        Eigen::Vector3d mtq_dipole = Eigen::Vector3d::Zero();
-        for (Eigen::Index m_i = 0; m_i < runtime_.dipole_commands.size();
-             ++m_i) {
-          mtq_dipole +=
-              mtq_axes.row(m_i).transpose() * runtime_.dipole_commands[m_i];
-        }
-        const Eigen::Quaterniond q_est(
-            estimate_.quaternion[0], estimate_.quaternion[1],
-            estimate_.quaternion[2], estimate_.quaternion[3]);
-        applied_torque +=
-            mtq_dipole.cross(q_est.normalized().toRotationMatrix() * field);
-      }
+      if (inputs)
+        predict_augmented_interval(time - previous_time_, *inputs);
+      // In constant-rate mode update_sample also handles the prediction.
+      const double dt = inputs ? 0.0 : time - previous_time_;
+      const Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
+      const Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
       if (aug_mekf_) {
         est::AugmentedAttitudeMEKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
@@ -792,6 +822,8 @@ void SimulationSampler::sample(const Vector &state, double time,
                                        devices_, scratch_, 0, model,
                                        process_inputs);
   } catch (const std::invalid_argument &e) {
+    if (augmented)
+      throw;
     std::cerr << "WARNING: estimator update skipped (" << e.what() << ")\n";
   }
   if (!expected_missing_.empty())
@@ -918,7 +950,6 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       !dynamic_cast<const est::AttitudeMEKF *>(estimator_)) {
     throw std::invalid_argument("unsupported native attitude estimator");
   }
-  load_process_model(estimator_);
   load_devices(estimator_);
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const est::State prior = estimator_->prepare();
@@ -931,8 +962,13 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
         : aug_ukf_ ? aug_ukf_->build_augmented_config(devices_, inertia)
                    : aug_srukf_->build_augmented_config(devices_, inertia);
     target.aug_state = aug_config_.aug_state;
-    if (aug_config_.aug_meta[3] == 1)
+  }
+  load_process_model(estimator_);
+  if (augmented && process_) {
+    if (aug_config_.aug_meta[3] == 1) {
       ensure_magnetic_model();
+      process_->flags |= est::kResidualDipole;
+    }
   }
   if (!first_load && !reset) {
     if (source_none || quest_ || triad_ || request_) {
