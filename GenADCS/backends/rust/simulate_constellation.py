@@ -10,6 +10,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.field_specs import rust_control_flags
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
@@ -121,21 +122,7 @@ def simulate_constellation(
         requested_format = resultsformat
         for sat in sat_list:
             resultsformat = with_actuator_logs(resultsformat, sat, environment, "Rust")
-        ctrl_log_flags = 0
-        for attr, bit in (
-            ("goal_attitude", 1),
-            ("goal_rate", 2),
-            ("feedforward_torque", 4),
-            ("feedforward_attitude", 8),
-            ("feedforward_rate", 16),
-            ("reference_torque", 32),
-            ("commanded_wheel_torque", 64),
-            ("commanded_magnetic_dipole", 128),
-            ("mode_transitions", 256),
-            ("thruster_enabled", 512),
-        ):
-            if getattr(resultsformat, attr, False):
-                ctrl_log_flags |= bit
+        ctrl_log_flags = rust_control_flags(resultsformat)
 
         mu = float(environment.planetary_body.gravitational_parameter)
         nees = bool(getattr(resultsformat, "normalized_estimation_error_squared", False))

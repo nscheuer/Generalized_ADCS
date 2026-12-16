@@ -11,6 +11,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
+from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
@@ -436,23 +437,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     separate = is_solver and getattr(solver, "coupled", None) is None
     propagator = None
     sensor_rows = None
-    diagnostic_fields = {
-        name for name in (
-            "estimated_attitude", "estimated_rate", "estimated_covariance",
-            "estimated_attitude_covariance", "estimated_rate_covariance",
-            "estimated_sensor_biases", "estimated_inertia",
-            "estimated_residual_dipole", "estimated_external_torque",
-            "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-            "measurement_innovation", "measurement_innovation_covariance",
-            "normalized_innovation_squared", "normalized_estimation_error_squared",
-            "measurement_residual", "kalman_gain", "expected_reading_missing",
-            "obc_mode", "adcs_mode", "adcs_goal",
-            "goal_attitude", "goal_rate",
-            "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-            "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-            "thruster_enabled",
-        ) if getattr(resultsformat, name)
-    }
+    diagnostic_fields = requested_diagnostics(resultsformat)
     if separate:
         if getattr(solver, "orbital", None) is None or getattr(solver, "attitude", None) is None:
             raise TypeError("separate Solver requires orbital and attitude solvers")

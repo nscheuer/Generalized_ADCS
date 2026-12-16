@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-import math
 from pathlib import Path
 import json
 import re
@@ -13,43 +12,8 @@ from typing import Any
 import numpy as np
 
 from .configuration.tree import read_tree, write_tree
+from .field_specs import FIELD_SPECS, RESULT_FIELDS, SENSOR_FIELDS as SENSOR_FIELDS
 from .satellite_configuration import to_satellite as rebuild_satellite
-
-RESULT_FIELDS = (
-    "satellite_attitude", "satellite_rate", "satellite_wheel_momenta",
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-    "estimated_sensor_biases", "estimated_inertia",
-    "estimated_residual_dipole", "estimated_external_torque",
-    "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain", "expected_reading_missing",
-    "satellite_position", "satellite_velocity", "relative_sun_vector",
-    "relative_earth_vector", "atmospheric_density", "relative_atmospheric_velocity",
-    "magnetic_field", "eclipse_state", "gravity_force", "aerodynamic_force",
-    "solar_radiation_force", "J2_force", "J3_force", "J4_force",
-    "J5_force", "J6_force", "lunisolar_force",
-    "gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
-    "magnetic_torque", "disturbance_torque", "body_fixed_force",
-    "body_fixed_torque", "thruster_force", "thruster_torque",
-    "magnetorquer_torque", "reaction_wheel_torque",
-    "environmental_force", "environmental_torque", "AOCS_force", "AOCS_torque",
-    "total_force", "total_torque",
-    "gyroscope_clean", "gyroscope_reading", "magnetometer_clean", "magnetometer_reading",
-    "autonomous_star_tracker_clean", "autonomous_star_tracker_reading",
-    "coarse_sun_sensor_clean", "coarse_sun_sensor_reading",
-    "fine_sun_sensor_clean", "fine_sun_sensor_reading",
-    "fine_earth_sensor_clean", "fine_earth_sensor_reading",
-    "gnss_clean", "gnss_reading", "accelerometer_clean", "accelerometer_reading",
-    "obc_mode", "adcs_mode", "adcs_goal",
-    "goal_attitude", "goal_rate",
-    "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-    "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-    "thruster_enabled",
-)
-
-SENSOR_FIELDS = frozenset(name for name in RESULT_FIELDS if name.endswith(("_clean", "_reading")))
 
 
 @dataclass(slots=True)
@@ -100,21 +64,13 @@ class SatelliteResult:
         for name, value in self.fields.items():
             if name not in RESULT_FIELDS:
                 raise ValueError(f"unknown result field: {name}")
-            width = (None if name in SENSOR_FIELDS else 1 if name in ("atmospheric_density", "eclipse_state", "normalized_innovation_squared", "normalized_estimation_error_squared", "obc_mode", "adcs_mode", "adcs_goal")
-                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled", "estimated_sensor_biases", "expected_reading_missing")
-                     else 6 if name == "estimated_inertia"
-                     else 36 if name == "estimated_orbit_covariance"
-                     else 4 if name in ("satellite_attitude", "estimated_attitude", "goal_attitude", "feedforward_attitude")
-                     else None if name == "estimated_covariance" else 18 if name == "kalman_gain"
-                     else 9 if name in ("estimated_attitude_covariance", "estimated_rate_covariance", "measurement_innovation_covariance") else 3)
+            spec = FIELD_SPECS[name]
             array = np.asarray(value, dtype=np.float64)
-            if name == "estimated_covariance":
-                cov_side = math.isqrt(array.shape[1]) if array.ndim == 2 else 0
-                valid_width = array.ndim == 2 and cov_side * cov_side == array.shape[1] and array.shape[1] >= 36
-            else:
-                valid_width = width is None or (array.shape[1] in width if isinstance(width, tuple) else array.shape[1] == width)
-            if array.ndim != 2 or array.shape[0] != len(self.times_s) or not valid_width:
-                raise ValueError(f"{name} must have one row per sample and {width or 'a fixed number of'} columns")
+            if array.ndim != 2 or array.shape[0] != len(self.times_s) or not spec.accepts_width(array.shape[1]):
+                if spec.width == "covariance":
+                    raise ValueError(f"{name} must have one row per sample and n² columns for n >= 6")
+                width = spec.width if isinstance(spec.width, int) else "a fixed number of"
+                raise ValueError(f"{name} must have one row per sample and {width} columns")
             self.fields[name] = array
 
 
@@ -149,9 +105,16 @@ def _write_satellites(group: Any, satellites: dict[str, SatelliteResult]) -> Non
     for key, satellite in satellites.items():
         sat_group = group.create_group(key)
         write_tree(sat_group.create_group(CONFIGURATION_GROUP), satellite.satellite_config)
-        sat_group.create_dataset("times_s", data=satellite.times_s)
+        time = sat_group.create_dataset("times_s", data=satellite.times_s)
+        time.attrs["unit"] = "s"
+        time.attrs["frame"] = "none"
         for name, value in satellite.fields.items():
-            sat_group.create_dataset(name, data=value)
+            dataset = sat_group.create_dataset(name, data=value)
+            spec = FIELD_SPECS[name]
+            dataset.attrs["unit"] = spec.unit
+            dataset.attrs["frame"] = spec.frame
+            if spec.quaternion_order is not None:
+                dataset.attrs["quaternion_order"] = spec.quaternion_order
 
 
 def _read_satellites(group: Any) -> dict[str, SatelliteResult]:

@@ -10,6 +10,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
@@ -29,22 +30,6 @@ from GenADCS.backends.shared.validation import (
 from .simulate import _as_cpp_adcs, _check_adcs_estimators, _prepare_model, simulate as _cpp_simulate
 
 __all__ = ["simulate_constellation"]
-
-_DIAGNOSTIC_FIELDS = (
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-    "estimated_sensor_biases", "estimated_inertia",
-    "estimated_residual_dipole", "estimated_external_torque",
-    "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain", "expected_reading_missing",
-    "obc_mode", "adcs_mode", "adcs_goal",
-    "goal_attitude", "goal_rate",
-    "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-    "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-    "thruster_enabled",
-)
 
 
 def _normalize_inputs(
@@ -137,7 +122,7 @@ def simulate_constellation(
         requested_format = resultsformat
         for sat in sat_list:
             resultsformat = with_actuator_logs(resultsformat, sat, environment, "C")
-        diagnostic_fields = {name for name in _DIAGNOSTIC_FIELDS if getattr(resultsformat, name)}
+        diagnostic_fields = requested_diagnostics(resultsformat)
 
         initials, runtimes, adcss, seeds, obcs = [], [], [], [], []
         model_runtimes, model_adcss = [], []
