@@ -641,10 +641,14 @@ pub(crate) fn correct_unscented(
     }
 
     // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
-    let a_zz: Vec<f64> = (0..width * width)
-        .map(|k| p_zz[k / width][k % width])
-        .collect();
-    let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
+    let mut a_zz = [0.0; 9];
+    let mut gain_t = [0.0; 18];
+    for i in 0..width {
+        a_zz[i * width..(i + 1) * width].copy_from_slice(&p_zz[i][..width]);
+        for j in 0..6 {
+            gain_t[i * 6 + j] = p_xz[j][i];
+        }
+    }
     innovation_solve(&a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
