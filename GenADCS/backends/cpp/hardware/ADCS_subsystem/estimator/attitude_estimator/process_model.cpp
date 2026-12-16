@@ -346,17 +346,20 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
   }
   f.bottomRightCorner<3, 3>() =
       model.inverse_bus * (skew(momentum) - skew(w) * model.inertia);
-  for (int j = 0; j < 3; ++j) {
-    V3 d = V3::Zero();
-    d[j] = kJacobianStep;
-    const V3 plus = body_torque(
-        normalized(multiply(rotation_vector_to_quaternion(d), q)), model,
-        inputs, 0.0);
-    const V3 minus = body_torque(
-        normalized(multiply(rotation_vector_to_quaternion(-d), q)), model,
-        inputs, 0.0);
-    f.block<3, 1>(3, j) =
-        model.inverse_bus * ((plus - minus) / (2.0 * kJacobianStep));
+  // With only body-fixed wheel torques, the attitude derivative is zero.
+  if (model.flags != 0 || n_m > 0) {
+    for (int j = 0; j < 3; ++j) {
+      V3 d = V3::Zero();
+      d[j] = kJacobianStep;
+      const V3 plus = body_torque(
+          normalized(multiply(rotation_vector_to_quaternion(d), q)), model,
+          inputs, 0.0);
+      const V3 minus = body_torque(
+          normalized(multiply(rotation_vector_to_quaternion(-d), q)), model,
+          inputs, 0.0);
+      f.block<3, 1>(3, j) =
+          model.inverse_bus * ((plus - minus) / (2.0 * kJacobianStep));
+    }
   }
   Eigen::MatrixXd b = Eigen::MatrixXd::Zero(6, n_w + n_m);
   for (Eigen::Index i = 0; i < n_w; ++i) {

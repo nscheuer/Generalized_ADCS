@@ -333,12 +333,14 @@ def error_jacobians(q: np.ndarray, w: np.ndarray, model, inputs):
     for i in range(n_w):
         momentum += wheel_axes[i] * h[i]
     f[3:, 3:] = inverse_bus @ (skew(momentum) - skew(w) @ inertia)
-    for j in range(3):
-        d = np.zeros(3)
-        d[j] = _JACOBIAN_STEP
-        plus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(d), q)), model, inputs, 0.0)
-        minus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(-d), q)), model, inputs, 0.0)
-        f[3:, j] = inverse_bus @ ((plus - minus) / (2.0 * _JACOBIAN_STEP))
+    # With only body-fixed wheel torques, the attitude derivative is zero.
+    if model[0][1] != 0 or n_m > 0:
+        for j in range(3):
+            d = np.zeros(3)
+            d[j] = _JACOBIAN_STEP
+            plus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(d), q)), model, inputs, 0.0)
+            minus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(-d), q)), model, inputs, 0.0)
+            f[3:, j] = inverse_bus @ ((plus - minus) / (2.0 * _JACOBIAN_STEP))
     b = np.zeros((6, n_w + n_m))
     for i in range(n_w):
         b[3:, i] = inverse_bus @ wheel_axes[i]
