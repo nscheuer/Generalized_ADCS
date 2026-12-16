@@ -5,6 +5,8 @@ from dataclasses import replace
 import numpy as np
 from typing import Any
 
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+
 from .satellite_configuration import from_satellite
 from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
 
@@ -464,7 +466,7 @@ def record_samples(
             # Keep commanded fields intact when the controller overestimates actuator authority.
             limits = np.asarray([device.max_torque for device in wheels])
             wheel_log = np.clip(wheel_log, -limits, limits)
-            inertia = np.asarray(satellite.geometry.inertia, dtype=np.float64)
+            inertia = symmetric_geometry_inertia(satellite.geometry.inertia)
         else:
             wheels = []
         body_models = [m for m in dynamics.forces if type(m).__name__ == "BodyFixedForceModel"]

@@ -167,6 +167,26 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
+def symmetric_geometry_inertia(value: object) -> np.ndarray:
+    """Prepare one satellite's tensor without changing its input geometry.
+
+    Keep the geometry's elementwise symmetry tolerance. The flight model
+    and the simulated satellite each go through this check independently.
+    """
+    inertia = np.ascontiguousarray(value, dtype=np.float64)
+    if inertia.shape != (3, 3) or not np.isfinite(inertia).all():
+        raise ValueError("geometry.inertia must be a finite 3x3 matrix")
+    if not np.array_equal(inertia, inertia.T):
+        if not np.allclose(inertia, inertia.T):
+            raise ValueError("geometry.inertia must be symmetric")
+        # Average only unequal pairs, leaving the caller's matrix untouched.
+        inertia = inertia.copy()
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            if inertia[i, j] != inertia[j, i]:
+                inertia[i, j] = inertia[j, i] = 0.5 * inertia[i, j] + 0.5 * inertia[j, i]
+    return inertia
+
+
 def validate_wheel_misalignment(wheels: list[Any]) -> None:
     """Reject ignored wheel offsets when preparing a simulation or standalone step."""
     for idx, wheel in enumerate(wheels):

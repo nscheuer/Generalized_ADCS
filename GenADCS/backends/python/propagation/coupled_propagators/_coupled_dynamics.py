@@ -87,6 +87,7 @@ from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
 # Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
@@ -697,18 +698,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
 
     geometry = satellite.geometry
     mass = float(geometry.mass)
-    inertia = np.ascontiguousarray(geometry.inertia, dtype=np.float64)
-    if (
-        not np.isfinite(mass)
-        or mass <= 0
-        or inertia.shape != (3, 3)
-        or not np.all(np.isfinite(inertia))
-    ):
-        raise ValueError(
-            "geometry requires positive finite mass and finite 3x3 inertia"
-        )
-    if not np.allclose(inertia, inertia.T) or np.linalg.eigvalsh(inertia).min() <= 0:
-        raise ValueError("geometry.inertia must be symmetric positive definite")
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("geometry.mass must be finite and positive")
+    inertia = symmetric_geometry_inertia(geometry.inertia)
+    if np.linalg.eigvalsh(inertia).min() <= 0:
+        raise ValueError("geometry.inertia must be positive definite")
     # ADCS wheel axes, rotor inertias, momentum and torque sign conventions.
     wheels = satellite.adcs.reaction_wheels
     if any(
