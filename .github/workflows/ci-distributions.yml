@@ -83,6 +83,15 @@ jobs:
         if: runner.os == 'Windows'
       - uses: dtolnay/rust-toolchain@stable
         if: runner.os != 'Linux'
+      # Git Bash also supplies a Unix link.exe. Give Cargo the actual
+      # Visual Studio linker even when Git comes first on PATH.
+      - name: Select the x64 MSVC linker for Cargo
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $linker = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/link.exe'
+          if (!(Test-Path -LiteralPath $linker)) { throw "Missing MSVC linker at $linker" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$linker" >> $env:GITHUB_ENV
       - name: Build and repair the platform wheel
         shell: bash
         env:
