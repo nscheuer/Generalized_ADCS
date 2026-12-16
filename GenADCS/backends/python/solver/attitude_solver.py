@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 
 from GenADCS.backends.python.propagation import (
-    AdaptiveRK45AttitudePropagator,
     RK4AttitudePropagator,
     ReferenceAttitudePropagator,
 )
@@ -12,10 +11,10 @@ class AttitudeSolver:
     r"""Wrapper around an attitude propagator for split-mode simulation.
 
     :param propagator: Attitude propagator instance.
-    :type propagator: RK4AttitudePropagator | AdaptiveRK45AttitudePropagator | ReferenceAttitudePropagator
+    :type propagator: RK4AttitudePropagator | ReferenceAttitudePropagator
 
     """
-    propagator: RK4AttitudePropagator | AdaptiveRK45AttitudePropagator | ReferenceAttitudePropagator
+    propagator: RK4AttitudePropagator | ReferenceAttitudePropagator
 
     @property
     def dt(self) -> float:
