@@ -13,6 +13,9 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
+)
 from GenADCS.backends.python.helpers.math.time._time_grid import (
     GRID_RTOL,
     split_duration,
@@ -20,12 +23,14 @@ from GenADCS.backends.python.helpers.math.time._time_grid import (
 )
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
+    model_bus_inertia,
     prepare_control_loop,
     record_control_row,
     step_ctrl,
     step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -749,14 +754,8 @@ class CoupledDOP853Propagator:
         sensor_rows = history_rows(split_duration(tf, self.dt)[0], sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-        )
-        bus_inertia = p.inertia.copy()
-        for w_i in range(p.wheel_axes.shape[0]):
-            bus_inertia -= p.wheel_inertias[w_i] * np.outer(
-                p.wheel_axes[w_i], p.wheel_axes[w_i]
-            )
+        wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
+        bus_inertia = model_bus_inertia(p)
         (
             ctrl_rt,
             adcs_sm_runtime,
@@ -796,13 +795,8 @@ class CoupledDOP853Propagator:
             sensor_rows, est_table, sensor_config,
             bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        init_kind = int(est_rt.kinds[est_inherit])
-        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
-        init_n = int(est_rt.p_dims[est_inherit])
-        init_p = (
-            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
-            if init_kind and init_n > 0
-            else np.empty((0, 0))
+        init_kind, init_q, init_n, init_p = inherited_estimator_init(
+            est_rt, live, est_inherit
         )
         (
             obc_work,

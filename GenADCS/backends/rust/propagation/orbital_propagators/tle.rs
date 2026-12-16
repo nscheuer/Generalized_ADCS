@@ -431,6 +431,9 @@ pub fn average_bstar(areas: &[f64], drag_coefficients: &[f64], mass: f64) -> Res
 }
 
 /// Fixed-point fit of SGP4 mean elements to a GCRF state (0.2.2 `_fit_tle`).
+/// The Python binding calls [`fit_tle_from_epoch`] directly, so this
+/// convenience wrapper exists for the in-crate tests only.
+#[cfg(test)]
 pub fn fit_tle(
     position: [f64; 3],
     velocity: [f64; 3],

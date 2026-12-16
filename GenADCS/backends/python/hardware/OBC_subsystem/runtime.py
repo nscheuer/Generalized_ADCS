@@ -13,7 +13,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
-    apply_hw_mask,
     compile_actuator_masks,
     compile_sensor_mask,
     compile_thruster_mask,

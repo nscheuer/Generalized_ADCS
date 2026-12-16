@@ -33,11 +33,14 @@ from .hardware import Satellite
 from .propagation._sensor_history import history_rows, history_stride
 from .propagation._control_loop import (
     init_control_loop_state,
+    model_bus_inertia,
     prepare_control_loop,
     record_control_row,
     step_ctrl,
 )
+from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
 from .hardware.ADCS_subsystem.estimator.runtime import (
+    inherited_estimator_init,
     new_estimator_work,
     switch_estimator,
 )
@@ -343,12 +346,8 @@ def simulate_constellation(
         sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
         seeds[i] = sat_seed
 
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in sat.adcs.reaction_wheels], dtype=np.float64
-        )
-        bus_inertia = rt.inertia.copy()
-        for w_i in range(rt.wheel_axes.shape[0]):
-            bus_inertia -= rt.wheel_inertias[w_i] * np.outer(rt.wheel_axes[w_i], rt.wheel_axes[w_i])
+        wheel_torque_limits = max_torque_limits(sat.adcs.reaction_wheels)
+        bus_inertia = model_bus_inertia(rt)
 
         (
             ctrl_rt,
@@ -400,13 +399,8 @@ def simulate_constellation(
         est_works.append(est_work)
         est_tables.append(est_table)
 
-        init_kind = int(est_rt.kinds[est_inherit])
-        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
-        init_n = int(est_rt.p_dims[est_inherit])
-        init_p = (
-            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
-            if init_kind and init_n > 0
-            else np.empty((0, 0))
+        init_kind, init_q, init_n, init_p = inherited_estimator_init(
+            est_rt, live, est_inherit
         )
 
         (

@@ -20,6 +20,7 @@
 
 use super::base::{Mat3, Mat6};
 use math_native::matrix_exponential::{van_loan_discretize, zero_order_hold_noise};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 
 pub const ENVIRONMENT_SIZE: usize = 17;
 pub const DISTURBANCE_TORQUES: [&str; 5] =
@@ -581,18 +582,6 @@ fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
     let s = (0.5 * angle).sin() / angle;
     [(0.5 * angle).cos(), v[0] * s, v[1] * s, v[2] * s]
 }
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    q.map(|x| x / n)
-}
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
 /// Body-from-inertial rotation of the scalar-first quaternion `q`.
 fn dcm(q: [f64; 4]) -> Mat3 {
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
@@ -604,9 +593,6 @@ fn dcm(q: [f64; 4]) -> Mat3 {
 }
 fn skew(v: [f64; 3]) -> Mat3 {
     [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
 }
 fn matmul3(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
