@@ -583,12 +583,14 @@ def step_obc_and_sm(
 def apply_plant_limits(runtime):
     """Limit the held physical inputs without changing the flight software's requests."""
     if runtime.limit_commands:
-        for i in range(runtime.wheel_commands.size):
+        applied_wheel = runtime.wheel_commands
+        applied_dipole = runtime.dipole_commands
+        for i in range(applied_wheel.size):
             limit = runtime.wheel_max_torque[i]
-            runtime.wheel_commands[i] = min(max(runtime.requested_wheel[i], -limit), limit)
-        for i in range(runtime.dipole_commands.size):
+            applied_wheel[i] = min(max(runtime.requested_wheel[i], -limit), limit)
+        for i in range(applied_dipole.size):
             limit = runtime.mtq_max_dipole[i]
-            runtime.dipole_commands[i] = min(max(runtime.requested_dipole[i], -limit), limit)
+            applied_dipole[i] = min(max(runtime.requested_dipole[i], -limit), limit)
 
 
 @njit(cache=True, nogil=True)

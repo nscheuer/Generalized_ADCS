@@ -28,8 +28,12 @@ pub fn multiply_native(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     qmul(a, b)
 }
 
-pub fn relative_quaternion_native(r: [f64; 4], t: [f64; 4]) -> Result<[f64; 4], &'static str> {
-    let q = qnormalize_native(qmul(t, qinv_native(r)?))?;
+/// Unit Hamilton quaternion `target * inverse(reference)` with nonnegative scalar part.
+pub fn relative_quaternion_native(
+    reference: [f64; 4],
+    target: [f64; 4],
+) -> Result<[f64; 4], &'static str> {
+    let q = qnormalize_native(qmul(target, qinv_native(reference)?))?;
     Ok(if q[0] < 0.0 { q.map(|value| -value) } else { q })
 }
 

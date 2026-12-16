@@ -175,9 +175,9 @@ SimulationSampler::SimulationSampler(
     if (model.sensors.size() != sensors.size())
       throw std::invalid_argument(
           "model satellite must list the same sensors as the satellite");
-    if (model.wheel_axes.rows() != runtime.wheel_commands.size() ||
-        model.wheel_inertias.size() != runtime.wheel_commands.size() ||
-        model.mtq_axes.rows() != runtime.dipole_commands.size())
+    if (model.wheel_axes.rows() != runtime.requested_wheel().size() ||
+        model.wheel_inertias.size() != runtime.requested_wheel().size() ||
+        model.mtq_axes.rows() != runtime.requested_dipole().size())
       throw std::invalid_argument(
           "model satellite must list the same actuators as the satellite");
     std::vector<est::Sensor> modeled;
@@ -266,7 +266,7 @@ SimulationSampler::SimulationSampler(
   }
   any_augmented_ = shared.has_value();
   if (any_augmented_)
-    previous_wheel_momenta_.setZero(runtime_.wheel_commands.size());
+    previous_wheel_momenta_.setZero(runtime_.requested_wheel().size());
   if (!all.empty() || !est_fields_.empty()) {
     // Widths: those of a six-state filter, then the widest covariance and
     // the shared augmented blocks.
@@ -481,9 +481,9 @@ Eigen::Vector3d thruster_torque(const Runtime &runtime,
 }
 
 Vector held_commands(const Runtime &runtime) {
-  Vector commands(runtime.wheel_commands.size() + runtime.dipole_commands.size());
-  commands.head(runtime.wheel_commands.size()) = runtime.wheel_commands;
-  commands.tail(runtime.dipole_commands.size()) = runtime.dipole_commands;
+  Vector commands(runtime.requested_wheel().size() + runtime.requested_dipole().size());
+  commands.head(runtime.requested_wheel().size()) = runtime.requested_wheel();
+  commands.tail(runtime.requested_dipole().size()) = runtime.requested_dipole();
   return commands;
 }
 
@@ -644,7 +644,7 @@ void SimulationSampler::sample(const Vector &state, double time,
     const bool use_thrusters = (process_->flags & est::kThruster) != 0;
     const auto advance = [&](const Vector &y, double end_jd, Vector commands,
                              const Eigen::Vector3d &torque) {
-      const auto n_w = runtime_.wheel_commands.size();
+      const auto n_w = runtime_.requested_wheel().size();
       Vector momentum = Vector::Zero(n_w);
       for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
         momentum[i] = y[13 + i];

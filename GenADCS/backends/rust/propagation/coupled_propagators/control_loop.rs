@@ -192,8 +192,8 @@ pub struct ControlLoopContext {
     pub n_thrusters: usize,
     pub recorded_rows: usize,
 
-    wheel_commands: Vec<f64>,
-    dipole_commands: Vec<f64>,
+    requested_wheel: Vec<f64>,
+    requested_dipole: Vec<f64>,
     sensor_enabled: Vec<bool>,
     rw_enabled: Vec<bool>,
     mtq_enabled: Vec<bool>,
@@ -319,8 +319,8 @@ impl ControlLoopContext {
             thruster_log: Vec::new(),
             n_thrusters: thruster_enabled.len(),
             recorded_rows: 0,
-            wheel_commands: vec![0.0; n_wheels],
-            dipole_commands: vec![0.0; n_mtqs],
+            requested_wheel: vec![0.0; n_wheels],
+            requested_dipole: vec![0.0; n_mtqs],
             sensor_enabled,
             rw_enabled,
             mtq_enabled,
@@ -382,7 +382,7 @@ impl ControlLoopContext {
 
     pub(super) fn requested_commands(&self) -> Option<(&[f64], &[f64])> {
         if self.has_ctrl {
-            Some((&self.wheel_commands, &self.dipole_commands))
+            Some((&self.requested_wheel, &self.requested_dipole))
         } else {
             None
         }
@@ -399,8 +399,10 @@ impl ControlLoopContext {
                 }
             }
         }
-        deliver(&self.wheel_commands, &self.plant_wheel_max, &mut runtime.wheel_commands);
-        deliver(&self.dipole_commands, &self.plant_mtq_max, &mut runtime.dipole_commands);
+        let applied_wheel = &mut runtime.wheel_commands;
+        let applied_dipole = &mut runtime.dipole_commands;
+        deliver(&self.requested_wheel, &self.plant_wheel_max, applied_wheel);
+        deliver(&self.requested_dipole, &self.plant_mtq_max, applied_dipole);
     }
 
     fn sync_hardware(
@@ -423,8 +425,8 @@ impl ControlLoopContext {
                 &self.base_wheel_max,
                 &self.base_mtq_max,
                 &mut self.ctrl_rt,
-                &mut self.wheel_commands,
-                &mut self.dipole_commands,
+                &mut self.requested_wheel,
+                &mut self.requested_dipole,
             );
             self.apply_plant_limits(runtime);
         }
@@ -793,8 +795,8 @@ impl ControlLoopContext {
                 &self.sensor_config,
                 &self.ctrl_rt,
                 &mut self.ctrl_work,
-                &mut self.wheel_commands,
-                &mut self.dipole_commands,
+                &mut self.requested_wheel,
+                &mut self.requested_dipole,
             );
 
             if (self.ctrl_log_flags & 4) != 0 {
@@ -854,10 +856,10 @@ impl ControlLoopContext {
             self.ctrl_log.extend_from_slice(&self.scratch_ctrl);
         }
         if (self.ctrl_log_flags & 64) != 0 {
-            self.cmd_rw_log.extend_from_slice(&self.wheel_commands);
+            self.cmd_rw_log.extend_from_slice(&self.requested_wheel);
         }
         if (self.ctrl_log_flags & 128) != 0 {
-            self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
+            self.cmd_mtq_log.extend_from_slice(&self.requested_dipole);
         }
         if (self.ctrl_log_flags & 512) != 0 {
             self.thruster_log

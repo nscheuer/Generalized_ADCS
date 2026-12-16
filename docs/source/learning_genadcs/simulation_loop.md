@@ -59,7 +59,7 @@ sample, estimate and command precede row zero and the first integration step.
    - **Split path** (`uncoupled.py`): steps attitude (`RK4AttitudePropagator`
      or `ReferenceAttitudePropagator`) alongside an independent
      `KeplerianOrbitalPropagator` or `SGP4OrbitalPropagator`.
-   Actuator commands (`wheel_commands`, `dipole_commands`) and thruster on/off
+   Applied wheel torques and magnetic dipoles, plus thruster on/off
    masks are held constant across the integration step, as on a real flight
    computer.
 2. **Environment** — `Environment` supplies the central `PlanetaryBody`,
@@ -86,7 +86,8 @@ sample, estimate and command precede row zero and the first integration step.
    runs the active control law. A modular attitude controller computes feedback,
    feedforward, and wheel desaturation terms, allocating torque across enabled
    reaction wheels (via pseudo-inverse / null-space projection) and
-   magnetorquers into `wheel_commands` and `dipole_commands`.
+   magnetorquers. The controller requests are logged before the simulated
+   hardware enforces its own limits. See the [command conventions](../CONVENTIONS.md#requested-and-applied-actuator-commands).
 7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks,
    the propagator writes the state row and calls
    `record_control_row()`. When integration finishes, `simulate()` packages the
