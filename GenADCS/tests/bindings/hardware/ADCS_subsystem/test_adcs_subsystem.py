@@ -15,31 +15,16 @@ def make_magnetorquer(api: Any) -> Any:
     return api.Magnetorquer((0, 1, 0), (1, 0, 0), 0.25)
 
 
-def test_subsystem_defaults_and_list_ownership_quirks(
-    subsystem_backend: Any, subsystem_backend_name: str
-) -> None:
-    first, second = subsystem_backend.ADCSSubsystem(), subsystem_backend.ADCSSubsystem()
-    assert first.reaction_wheels == first.magnetorquers == []
-    first.reaction_wheels = [make_wheel(subsystem_backend)]
-    assert second.reaction_wheels == []
-
+def test_subsystem_retains_devices_independently_of_input_lists(subsystem_backend: Any) -> None:
     wheel, torquer = make_wheel(subsystem_backend), make_magnetorquer(subsystem_backend)
     wheels, torquers = [wheel], [torquer]
     system = subsystem_backend.ADCSSubsystem(wheels, torquers)
-    assert system.reaction_wheels[0] is wheel and system.magnetorquers[0] is torquer
-    if subsystem_backend_name == "cpp":
-        assert system.reaction_wheels is wheels
-        wheels.append(make_wheel(subsystem_backend))
-        assert len(system.reaction_wheels) == 2
-    else:
-        assert system.reaction_wheels is not wheels
-        wheels.append(make_wheel(subsystem_backend))
-        assert len(system.reaction_wheels) == 1
-        exposed = system.reaction_wheels
-        exposed.clear()
-        assert len(system.reaction_wheels) == 1
-        system.reaction_wheels = exposed
-        assert system.reaction_wheels == []
+    wheels.clear()
+    torquers.clear()
+    assert system.reaction_wheels[0] is wheel
+    assert system.magnetorquers[0] is torquer
+    system.reaction_wheels = []
+    assert system.reaction_wheels == ()
 
 
 def test_device_and_subsystem_keep_references_and_release_on_replacement(
@@ -82,28 +67,26 @@ def test_mode_estimator_survives_state_machine_copies(subsystem_backend: Any) ->
 
 
 @pytest.mark.parametrize("subsystem_backend_name", ("cpp",), indirect=True)
-def test_mode_estimator_replacement_and_release(subsystem_backend: Any) -> None:
+def test_mode_estimator_is_read_only_and_released_with_last_copy(subsystem_backend: Any) -> None:
     api = subsystem_backend
-    first, second = api.AttitudeQUEST(), api.AttitudeTRIAD()
-    first_ref, second_ref = weakref.ref(first), weakref.ref(second)
-    mode = api.ADCSMode("safe", estimator=first)
-    mode.estimator = second
+    estimator = api.AttitudeQUEST()
+    ref = weakref.ref(estimator)
+    mode = api.ADCSMode("safe", estimator=estimator)
+    with pytest.raises(AttributeError):
+        mode.estimator = api.AttitudeTRIAD()
     with pytest.raises(TypeError, match="AttitudeEstimator"):
-        mode.estimator = object()
+        api.ADCSMode("safe", estimator=object())
     machine = api.ADCSStateMachine(initial="safe", modes=[mode])
-    del first, second, mode
-    gc.collect()
-    assert first_ref() is None
-    assert second_ref() is not None
     copy = machine.modes[0]
-    del machine
+    del estimator, mode, machine
     gc.collect()
-    assert second_ref() is not None
-    assert copy.estimator is second_ref()
-    copy.estimator = None
+    assert ref() is not None
+    assert copy.estimator is ref()
+    with pytest.raises(AttributeError):
+        copy.estimator = None
+    del copy
     gc.collect()
-    assert copy.estimator is None
-    assert second_ref() is None
+    assert ref() is None
 
 
 @pytest.mark.parametrize("bad", (0.0, -1.0, float("nan"), float("inf")))
