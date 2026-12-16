@@ -956,12 +956,12 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     return row[:3].copy()
 
 
-@njit(cache=True, nogil=True)
-def _validate_diagnostics(flags: int, truth_q, truth_w, diagnostics) -> None:
+# Inline inside the diagnostics branch so Numba can discard the filter's
+# diagnostic call when a caller omits the optional arrays.
+@njit(inline="always")
+def _validate_diagnostics(truth_q, truth_w, diagnostics) -> None:
     """Raise when a diagnostic update lacks the truth state or storage."""
-    if (flags & DIAGNOSTICS_MASK) != 0 and (
-        truth_q is None or truth_w is None or diagnostics is None
-    ):
+    if truth_q is None or truth_w is None or diagnostics is None:
         raise ValueError("diagnostic updates require truth state and storage")
 
 
@@ -1039,8 +1039,8 @@ def update_estimator(
             q, w, covariance, flags, diagnostics,
         )
     elif kind == EST_MEKF:
-        _validate_diagnostics(flags, truth_q, truth_w, diagnostics)
         if flags & DIAGNOSTICS_MASK:
+            _validate_diagnostics(truth_q, truth_w, diagnostics)
             q_new, w_new, p_new = step_with_diagnostics(
                 q,
                 w,
@@ -1061,8 +1061,8 @@ def update_estimator(
             )
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_EKF:
-        _validate_diagnostics(flags, truth_q, truth_w, diagnostics)
         if flags & DIAGNOSTICS_MASK:
+            _validate_diagnostics(truth_q, truth_w, diagnostics)
             q_new, w_new, p_new = ekf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, model, inputs,
@@ -1076,8 +1076,8 @@ def update_estimator(
     elif kind == EST_UKF:
         alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
         underweighting, no_reading, sun_lit = _fine_sensor_options(ukf_params, references)
-        _validate_diagnostics(flags, truth_q, truth_w, diagnostics)
         if flags & DIAGNOSTICS_MASK:
+            _validate_diagnostics(truth_q, truth_w, diagnostics)
             q_new, w_new, p_new = ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
@@ -1096,8 +1096,8 @@ def update_estimator(
     elif kind == EST_SRUKF:
         alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
         underweighting, no_reading, sun_lit = _fine_sensor_options(ukf_params, references)
-        _validate_diagnostics(flags, truth_q, truth_w, diagnostics)
         if flags & DIAGNOSTICS_MASK:
+            _validate_diagnostics(truth_q, truth_w, diagnostics)
             q_new, w_new, p_new = srukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
@@ -1115,8 +1115,8 @@ def update_estimator(
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
     elif kind == EST_BATCHED_UKF:
         alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        _validate_diagnostics(flags, truth_q, truth_w, diagnostics)
         if flags & DIAGNOSTICS_MASK:
+            _validate_diagnostics(truth_q, truth_w, diagnostics)
             q_new, w_new, p_new = batched_ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
