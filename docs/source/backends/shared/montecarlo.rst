@@ -49,6 +49,13 @@ have one entry per state. The entire run shares one time grid. For each of
 all satellites. For example, ``[MCConfig(dt=0.25), MCConfig(tf=1.0)]``
 runs both satellites for one second at quarter-second intervals.
 
+For ``S`` satellites, run ``r`` now reserves ``S`` noise seeds starting at slot
+``r * S`` (counting from zero). This prevents reuse of sensor noise across
+runs and changes the noise after the first run for multi-satellite ensembles.
+Parameter draws, single-satellite runs and standalone constellations are
+unchanged. To replay a constellation run, pass ``result.seeds[run_key]`` as
+the ``seed`` to ``simulate_constellation`` with that run's sampled inputs.
+
 A complete ``orbit`` supplies its own epoch. To draw ``julian_date`` separately,
 use Cartesian or Keplerian inputs or retain the initial orbit's coordinates.
 

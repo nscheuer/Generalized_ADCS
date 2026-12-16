@@ -10,6 +10,7 @@ import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.montecarlo import _noise_seed
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
@@ -340,7 +341,7 @@ def simulate_constellation(
         s_rows = history_rows(full_steps, s_every, history_everys[i])
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
+        sat_seed = validate_seed(_noise_seed(base_seed, i))
         seeds[i] = sat_seed
 
         wheel_torque_limits = np.asarray(
