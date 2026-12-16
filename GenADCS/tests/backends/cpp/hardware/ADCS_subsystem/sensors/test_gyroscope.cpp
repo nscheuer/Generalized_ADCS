@@ -34,6 +34,17 @@ void mounting_bias_and_saturation() {
   CHECK(std::abs(result[1] + .3) < 1e-12);
   CHECK(std::abs(result[2] - .1) < 1e-12);
 
+  // Quarter turns about Z then X take (x, y, z) to (-y, -z, x).
+  const Gyroscope::M expected{{{{0, -1, 0}}, {{0, 0, -1}}, {{1, 0, 0}}}};
+  const auto rate_jac = rotated.jacobian_angular_velocity();
+  const auto bias_jac = rotated.jacobian_bias();
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      CHECK(std::abs(rate_jac[i][j] - expected[i][j]) < 1e-12);
+      CHECK(bias_jac[i][j] == (i == j ? 1. : 0.));
+    }
+  }
+
   auto biased =
       make_sensor(100, {{{{1e-8, 0, 0}}, {{0, 1e-8, 0}}, {{0, 0, 1e-8}}}},
                   {{.01, -.02, .03}});
