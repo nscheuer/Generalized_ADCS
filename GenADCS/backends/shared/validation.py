@@ -143,8 +143,22 @@ def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
             add(binding[1])
         elif not isinstance(binding, str):
             add(binding)
-    for transition in getattr(mission, "transitions", ()) or ():
-        add(getattr(getattr(transition, "trigger", None), "goal", None))
+    # Native conversion also visits InFOV inside boolean and timed conditions,
+    # even though only a top-level InFOV issues a goal command.
+    transitions = getattr(mission, "transitions", ()) or ()
+    triggers = [getattr(tr, "trigger", None) for tr in transitions]
+    # Keep native wrappers alive so a later child cannot reuse a visited id.
+    seen_triggers: dict[int, Any] = {}
+    while triggers:
+        trigger = triggers.pop()
+        if trigger is None or id(trigger) in seen_triggers:
+            continue
+        seen_triggers[id(trigger)] = trigger
+        add(getattr(trigger, "goal", None))
+        triggers.extend(getattr(trigger, "triggers", ()))  # And, Or
+        child = getattr(trigger, "trigger", None)  # Not, HoldFor
+        if child is not None:
+            triggers.append(child)
     for owner in (mission, obc):
         for entry in getattr(owner, "timeline", ()) or ():
             if len(entry) == 3:
@@ -309,8 +323,21 @@ def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
 
 
 def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal is supported on C/Rust."""
+    """Allow only exported goal types without importing optional native modules."""
     gname = _type_name(goal)
+    # Native conversion uses the class name, which a different goal can share.
+    if gname in _NATIVE_GOALS and not any(
+        getattr(sys.modules.get(module), gname, None) is type(goal)
+        for module in (
+            "GenADCS.backends.python.hardware.ADCS_subsystem.goals",
+            "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
+            "GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem",
+        )
+    ):
+        raise NotImplementedError(
+            f"Goal {gname!r} on the {backend} backend requires the built-in "
+            f"{gname} class. A custom class with the same name cannot be converted."
+        )
     if gname not in _NATIVE_GOALS:
         raise NotImplementedError(
             f"Goal {gname!r} is not supported on the {backend} backend "

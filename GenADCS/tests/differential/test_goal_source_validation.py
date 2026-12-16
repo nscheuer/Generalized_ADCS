@@ -5,15 +5,18 @@ import warnings
 import numpy as np
 import pytest
 
-from GenADCS import ADCSSubsystem, NadirGoal, Satellite, SatelliteGeometry
+from GenADCS import ADCSSubsystem, Goal, NadirGoal, Satellite, SatelliteGeometry, ZenithGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
     ADCSStateMachine,
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
 from GenADCS.backends.python.hardware.OBC_subsystem.state_machine import (
+    After,
+    HoldFor,
     InFOV,
     Mode,
+    Not,
     StateMachine,
     Telecommand,
     Transition,
@@ -26,7 +29,7 @@ class UnregisteredGoal(NadirGoal):
 
 
 def _satellite(
-    route: str, goal: NadirGoal, *, child_metadata=None, parent_metadata=None
+    route: str, goal: Goal, *, child_metadata=None, parent_metadata=None
 ) -> Satellite:
     child_bindings = dict(child_metadata or {})
     parent_bindings = dict(parent_metadata or {})
@@ -45,6 +48,10 @@ def _satellite(
         transitions.append(Transition("*", "safe", Telecommand("go", goal=goal)))
     elif route == "fov":
         transitions.append(Transition("*", "safe", InFOV(0.0, 0.0, goal=goal)))
+    elif route == "nested":
+        inner = HoldFor(Not(InFOV(0.0, 0.0, goal=goal)), 1.0)
+        trigger = After(1.0) & (inner | After(2.0))
+        transitions.append(Transition("*", "safe", trigger))
     elif route not in ("mission", "obc"):
         raise AssertionError(route)
     leaf = Mode("leaf", bindings=child_bindings)
@@ -66,7 +73,7 @@ def _satellite(
 @pytest.mark.parametrize("backend", ["C", "Rust"])
 @pytest.mark.parametrize(
     "route",
-    ["adcs", "inherited", "overridden", "pair", "telecommand", "fov", "mission", "obc"],
+    ["adcs", "inherited", "overridden", "pair", "telecommand", "fov", "nested", "mission", "obc"],
 )
 def test_unregistered_goal_is_caught_before_native_conversion(
     backend: str, route: str
@@ -74,6 +81,18 @@ def test_unregistered_goal_is_caught_before_native_conversion(
     validate_simulation_config(_satellite(route, NadirGoal()), backend)
     with pytest.raises(NotImplementedError, match="UnregisteredGoal"):
         validate_simulation_config(_satellite(route, UnregisteredGoal()), backend)
+
+
+@pytest.mark.parametrize("backend", ["C", "Rust"])
+@pytest.mark.parametrize("route", ["adcs", "inherited", "nested"])
+def test_same_name_does_not_register_a_different_goal(backend: str, route: str) -> None:
+    # Python sees a zenith goal. Native name-based conversion would point at nadir.
+    impostor = type("NadirGoal", (ZenithGoal,), {"__module__": NadirGoal.__module__})
+    validate_simulation_config(_satellite(route, ZenithGoal()), backend)
+    sat = _satellite(route, impostor())
+    validate_simulation_config(sat, "Python")
+    with pytest.raises(NotImplementedError, match="NadirGoal.*built-in"):
+        validate_simulation_config(sat, backend)
 
 
 @pytest.mark.parametrize("backend", ["C", "Rust"])
