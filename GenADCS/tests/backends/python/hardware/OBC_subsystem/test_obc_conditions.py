@@ -12,6 +12,7 @@ from GenADCS.backends.python.hardware import (
     After,
     AltitudeAbove,
     AltitudeBelow,
+    And,
     CovarianceMonitor,
     EstimatorValid,
     FDIR,
@@ -20,8 +21,10 @@ from GenADCS.backends.python.hardware import (
     HoldFor,
     MissionTimeAfter,
     Mode,
+    Not,
     OBCStateMachine,
     OBCSubsystem,
+    Or,
     RateBelow,
     RateErrorAbove,
     RateErrorBelow,
@@ -36,11 +39,13 @@ from GenADCS.backends.python.hardware import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
+    OBCRuntime,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
     step_obc,
 )
+from GenADCS.backends.python.hardware.OBC_subsystem.state_machine import Trigger
 from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
 
 _EPOCH_JD = 2_461_000.5
@@ -91,6 +96,26 @@ def test_validation_errors() -> None:
         ACEMonitor(-0.5)
     with pytest.raises(ValueError):
         CovarianceMonitor(math.inf)
+
+
+def test_condition_stack_limit() -> None:
+    def prepare(condition: Trigger) -> OBCRuntime:
+        sm = OBCStateMachine(
+            initial="start",
+            modes=[Mode("start"), Mode("done")],
+            transitions=[Transition("start", "done", condition)],
+        )
+        return prepare_obc(OBCSubsystem(state_machine=sm))
+
+    low = RateBelow(1.0)
+    # Alternate operators to avoid flattening. Not and HoldFor reuse After's slot.
+    nested: Trigger = Not(HoldFor(After(1.0), 1.0))
+    for i in range(1, 32):
+        nested = And((low, nested)) if i % 2 else Or((low, nested))
+    assert prepare(nested).enabled
+    with pytest.raises(ValueError, match="32 simultaneous operands"):
+        prepare(Or((low, nested)))
+    assert prepare(Or((low,) * 80)).enabled
 
 
 def test_hold_for_resets_on_dip_and_fires_after_duration() -> None:
