@@ -73,6 +73,33 @@ void test_validation_errors() {
   });
 }
 
+void test_condition_stack_limit() {
+  using Conditions = std::vector<std::shared_ptr<Trigger>>;
+  const auto prepare = [](const std::shared_ptr<Trigger> &condition) {
+    auto sm = std::make_shared<StateMachine>(
+        "start", std::vector<Mode>{Mode("start"), Mode("done")},
+        std::vector<Transition>{Transition("start", "done", condition)});
+    OBCSubsystem obc(sm);
+    return prepare_obc(&obc);
+  };
+  const auto low = std::make_shared<RateBelow>(1.0);
+  // Alternate operators to avoid flattening. Not and HoldFor reuse After's slot.
+  std::shared_ptr<Trigger> nested = std::make_shared<Not>(
+      std::make_shared<HoldFor>(std::make_shared<After>(1.0), 1.0));
+  for (int i = 1; i < 32; ++i) {
+    if (i % 2 == 1) {
+      nested = std::make_shared<And>(Conditions{low, nested});
+    } else {
+      nested = std::make_shared<Or>(Conditions{low, nested});
+    }
+  }
+  CHECK(prepare(nested).enabled);
+  expect_throws([&]() {
+    prepare(std::make_shared<Or>(Conditions{low, nested}));
+  });
+  CHECK(prepare(std::make_shared<Or>(Conditions(80, low))).enabled);
+}
+
 void test_hold_for_resets_on_dip_and_fires_after_duration() {
   auto sm = std::make_shared<StateMachine>(
       "detumble", std::vector<Mode>{Mode("detumble"), Mode("nominal")},
@@ -619,6 +646,7 @@ void test_ace_monitor_debounce_and_scope() {
 
 int main() {
   test_validation_errors();
+  test_condition_stack_limit();
   test_hold_for_resets_on_dip_and_fires_after_duration();
   test_hold_for_starts_timer_at_entry_tick();
   test_hold_for_survives_submode_switch();

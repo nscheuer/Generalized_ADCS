@@ -6,6 +6,7 @@ from numba import njit
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 
 @njit(cache=True, nogil=True)
@@ -40,11 +41,7 @@ class StaticGravityGradientModel:
     r"""Central-field gravity-gradient torque model for a fixed inertia tensor."""
 
     def __init__(self, geometry: SatelliteGeometry) -> None:
-        self.inertia_b = np.ascontiguousarray(geometry.inertia, dtype=np.float64)
-        if self.inertia_b.shape != (3, 3) or not np.all(np.isfinite(self.inertia_b)):
-            raise ValueError("geometry.inertia must be a finite 3x3 matrix")
-        if not np.allclose(self.inertia_b, self.inertia_b.T):
-            raise ValueError("geometry.inertia must be symmetric")
+        self.inertia_b = symmetric_geometry_inertia(geometry.inertia)
 
     def evaluate(
         self,

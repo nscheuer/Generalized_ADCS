@@ -1,3 +1,5 @@
+// Scalar-first Hamilton quaternions. Attitude maps GCRF to body.
+// See docs/source/CONVENTIONS.md for composition and frame direction.
 pub fn normalize_quaternion_native(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
     qnormalize_native(q)
 }

@@ -53,7 +53,7 @@ public:
                             const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
-  /// Propagate with the rigid-body process model (v0.2.2 behaviour): RK4 mean,
+  /// Propagate with the rigid-body process model using an RK4 mean,
   /// Van Loan Phi and Qd at the prior mean plus the held actuator noise.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,
