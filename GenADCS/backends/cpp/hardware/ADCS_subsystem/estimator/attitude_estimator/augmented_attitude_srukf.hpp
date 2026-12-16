@@ -31,7 +31,10 @@ public:
       std::optional<Eigen::Matrix3d> inertia = std::nullopt,
       double alpha = 1.0, double beta = 2.0,
       std::optional<double> kappa = std::nullopt,
-      std::set<std::string> record = {});
+      std::set<std::string> record = {},
+      const std::string &propagation = "dynamics",
+      std::vector<std::string> disturbance_torques = {},
+      std::optional<Eigen::VectorXd> control_noise = std::nullopt);
 
   AugmentedConfig build_augmented_config(
       const std::vector<Sensor> &sensors = {},
@@ -46,7 +49,8 @@ public:
       const Eigen::Vector3d &applied_torque,
       const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
       double dt, double alpha = 1.0, double beta = 2.0,
-      std::optional<double> kappa = std::nullopt);
+      std::optional<double> kappa = std::nullopt,
+      AugmentedProcess *process = nullptr);
 
   static AugmentedState step_augmented_srukf(
       const Eigen::Vector4d &q, const Eigen::Vector3d &w,

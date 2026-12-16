@@ -401,7 +401,7 @@ inline void propagate_sigma_points_augmented(
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt, Q &q_mean, Eigen::Vector3d &w_mean, Eigen::VectorXd &aug_mean,
-    Eigen::MatrixXd &deviations) {
+    Eigen::MatrixXd &deviations, AugmentedProcess *process) {
   const Eigen::Index count = static_cast<Eigen::Index>(q_pts.size());
   const Eigen::Index n_aug = aug_pts.cols();
   std::vector<Q> q_prop(static_cast<std::size_t>(count));
@@ -420,7 +420,12 @@ inline void propagate_sigma_points_augmented(
       }
     }
     const Eigen::Vector3d w_k = w_pts.row(k).transpose();
-    if (!dynamic_mode) {
+    if (process) {
+      const auto [q_next, w_next] = process->predict(
+          vec(q_pts[k]), w_k, aug_prop.row(k).transpose(), dt);
+      q_prop[k] = quat(q_next);
+      w_prop.row(k) = w_next.transpose();
+    } else if (!dynamic_mode) {
       const Q increment = expmap(-w_k * dt);
       q_prop[static_cast<std::size_t>(k)] =
           (increment * q_pts[static_cast<std::size_t>(k)]).normalized();

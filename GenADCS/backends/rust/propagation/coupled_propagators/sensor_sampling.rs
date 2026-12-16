@@ -70,7 +70,7 @@ fn extract_augmented_runtime_state(
     })
 }
 
-/// Read the plain filters' propagation options from an estimator object.
+/// Read the propagation options from an estimator object.
 fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<PropagationOptions> {
     let propagation: String = e.getattr("propagation")?.extract()?;
     let inertia_value = e.getattr("inertia")?;
@@ -103,13 +103,14 @@ fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<Propagatio
     PropagationOptions::new(&propagation, inertia, names, noise).map_err(PyValueError::new_err)
 }
 
-/// Build the plain filter's process model from the runtime, the options and
+/// Build the filter's process model from the runtime, the options and
 /// the actuators' noise. With the estimator's own `model` satellite the
 /// inertia and the actuator geometry are the model's (`adcs` is then the
 /// model's ADCS, whose actuators give the default control noise).
 fn build_process_model(
     r: &Runtime,
     options: &PropagationOptions,
+    wheel_impulse: bool,
     adcs: Option<&PyAny>,
     model: Option<&ModelSatellite>,
 ) -> PyResult<ProcessModel> {
@@ -130,7 +131,7 @@ fn build_process_model(
             noise
         }
     };
-    let (inertia, wheel_axes, wheel_inertias, mtq_axes) = match model {
+    let (inertia, wheel_axes, mut wheel_inertias, mtq_axes) = match model {
         Some(m) => (
             m.inertia,
             m.wheel_axes.clone(),
@@ -144,6 +145,10 @@ fn build_process_model(
             r.mtq_axes.clone(),
         ),
     };
+    // The measured momentum change already includes rotor acceleration.
+    if wheel_impulse {
+        wheel_inertias.fill(0.0);
+    }
     ProcessModel::new(
         options.flags(),
         options.inertia.unwrap_or(inertia),
@@ -162,15 +167,24 @@ fn build_process_model(
     .map_err(PyValueError::new_err)
 }
 
-/// The propagation options of a plain filter (EKF, MEKF and the UKF family);
-/// `None` for the augmented filters and the determinations, which keep their
-/// own model.
-fn plain_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<PropagationOptions>> {
-    Ok(match e.get_type().name()? {
+/// Return a filter's options and whether to use measured wheel impulse.
+fn filter_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<(PropagationOptions, bool)>> {
+    match e.get_type().name()? {
         "AttitudeMEKF" | "AttitudeEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF"
-        | "AttitudeSequentialSRUKF" => Some(extract_propagation_options(py, e)?),
-        _ => None,
-    })
+        | "AttitudeSequentialSRUKF" => Ok(Some((extract_propagation_options(py, e)?, false))),
+        "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF" => {
+            let mut options = extract_propagation_options(py, e)?;
+            let dipole = e.getattr("estimate_residual_dipole")?.is_true()?;
+            let impulse = dipole
+                || e.getattr("estimate_inertia")?.is_true()?
+                || e.getattr("estimate_external_torque")?.is_true()?;
+            if dipole && options.flags() & RESIDUAL_DIPOLE == 0 {
+                options.disturbance_torques.push("residual_dipole".into());
+            }
+            Ok(Some((options, impulse)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The dynamics process model of one estimator object: its own propagation
@@ -183,9 +197,9 @@ pub(super) fn process_model_for(
     adcs: Option<&PyAny>,
     model: Option<&ModelSatellite>,
 ) -> PyResult<Option<ProcessModel>> {
-    match plain_options(py, e)? {
-        Some(options) if options.propagation == Propagation::Dynamics => {
-            Ok(Some(build_process_model(r, &options, adcs, model)?))
+    match filter_options(py, e)? {
+        Some((options, impulse)) if options.propagation == Propagation::Dynamics => {
+            Ok(Some(build_process_model(r, &options, impulse, adcs, model)?))
         }
         _ => Ok(None),
     }
@@ -785,11 +799,11 @@ pub(super) fn build_sampler_and_runtime(
         .as_ref()
         .and_then(|e| e.aug_meta())
         .is_some_and(|m| m.estimate_residual_dipole);
-    // Every plain filter the run may use (the subsystem's and each mode's)
+    // Every filter the run may use (the subsystem's and each mode's)
     // needs its disturbance-torque models loaded now; the subsystem
     // estimator's own model starts the run.
     for e in run_estimators(estimator, adcs)? {
-        if let Some(options) = plain_options(py, e)? {
+        if let Some((options, _)) = filter_options(py, e)? {
             if options.propagation == Propagation::Dynamics {
                 load_process_environment(&mut r, runtime_py, environment, &options)?;
             }
