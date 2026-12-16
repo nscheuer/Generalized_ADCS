@@ -66,7 +66,7 @@ inline double wrap_angle(double value) {
 inline Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   const double n = q.norm();
   if (n == 0.0 || !std::isfinite(n)) {
-    throw std::invalid_argument("quaternion must have nonzero finite norm");
+    throw EstimatorFailure("quaternion must have nonzero finite norm");
   }
   return q / n;
 }
@@ -503,19 +503,20 @@ inline int sensor_bias_width(int code) {
   }
 }
 
-/// Validate quaternion, rate, augmented state, and covariance dimensions.
+/// A numerical failure can surface between two sensor updates. Preserve
+/// the recovery policy for a nonfinite state, but reject a malformed layout.
 inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
                                              const Eigen::Vector3d &w,
                                              const Eigen::VectorXd &aug_state,
                                              const Eigen::MatrixXd &p) {
   if (!q.allFinite() || q.norm() == 0.0) {
-    throw std::invalid_argument("quaternion must be finite and nonzero");
+    throw EstimatorFailure("quaternion must be finite and nonzero");
   }
   if (!w.allFinite()) {
-    throw std::invalid_argument("rate must be finite");
+    throw EstimatorFailure("rate must be finite");
   }
   if (!aug_state.allFinite()) {
-    throw std::invalid_argument("aug_state must be finite");
+    throw EstimatorFailure("aug_state must be finite");
   }
   if (p.rows() != p.cols() || p.rows() < 6) {
     throw std::invalid_argument(
@@ -530,7 +531,7 @@ inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
         std::to_string(expected_dim) + ")");
   }
   if (!p.allFinite()) {
-    throw std::invalid_argument("covariance p must be finite");
+    throw EstimatorFailure("covariance p must be finite");
   }
 }
 

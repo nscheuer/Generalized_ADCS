@@ -197,6 +197,9 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
      - Consecutive missed ADCS ticks for each fine Sun or Earth sensor
        when the estimate predicts a reading. Resets to zero on receipt
        or when the sensor is no longer expected to see the target.
+       A tick without an active estimator ends the streak. After
+       re-enabling estimation, the first missed reading counts as one
+       even if no output row was saved during the gap.
 
 Modes and commands
 ------------------

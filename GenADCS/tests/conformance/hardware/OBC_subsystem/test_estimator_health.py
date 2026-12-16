@@ -10,6 +10,7 @@ from GenADCS import (
     CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
+    DE421,
     DynamicsConfig,
     Earth,
     Environment,
@@ -38,10 +39,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeSequentialUKF,
     AttitudeQUEST,
     AttitudeTRIAD,
+    AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    AutonomousStarTracker,
     FineEarthSensor,
     Gyroscope,
     Magnetometer,
@@ -341,3 +344,71 @@ def test_unrepresentable_covariance_without_controller(backend, policy, kind):
     np.testing.assert_allclose(result.estimated_attitude[0], IDENTITY, rtol=0, atol=1e-14)
     assert np.isnan(result.estimated_attitude[1:]).all()
     assert np.isnan(result.estimated_covariance[1:]).all()
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("filter_type", [AugmentedAttitudeUKF, AugmentedAttitudeSRUKF])
+@pytest.mark.parametrize("policy", ["raise", "zero"])
+def test_augmented_failure_between_two_measurements(backend, filter_type, policy):
+    # A finite but deliberately extreme prior forces a numerical failure
+    # inside the attitude update. The input layout and sensor data are valid.
+    zero = np.zeros(3)
+    inertia = 0.1 * np.eye(3)
+    estimator = filter_type(
+        IDENTITY, zero, 1e154 * np.eye(12), 1e-9,
+        estimate_inertia=True, initial_inertia=inertia,
+    )
+    adcs = ADCSSubsystem(
+        sensors=[
+            Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), zero),
+            AutonomousStarTracker(zero, IDENTITY, IDENTITY, 10.0, 1e-6 * np.eye(3), zero),
+        ],
+        state_machine=ADCSStateMachine(
+            initial="primary",
+            modes=[
+                ADCSMode("primary", estimator=estimator),
+                ADCSMode(
+                    "backup",
+                    estimator=AttitudeMEKF(IDENTITY, zero, 1e-5 * np.eye(6), 1e-9),
+                    reset_estimator=True,
+                ),
+            ],
+        ),
+    )
+    machine = StateMachine(
+        initial="normal",
+        modes=[Mode("normal"), Mode("fault", bindings={"adcs": "backup"})],
+        transitions=[Transition("normal", "fault", EstimatorFailed())],
+    )
+    obc = OBCSubsystem(state_machine=machine, estimator_failure=policy)
+    state = State(
+        AttitudeState(IDENTITY, zero),
+        OrbitalState.from_cartesian((0.0, 0.0, -7e6), (7500.0, 0.0, 0.0), 2_461_000.5),
+    )
+
+    def run():
+        return simulate(
+            Satellite(SatelliteGeometry(4.0, inertia, []), adcs, obc=obc),
+            Environment(planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14()),
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=5.0, progress=False),
+            backend=backend,
+            seed=3,
+            resultsformat=ResultsFormat(N=1, obc_mode=True, adcs_mode=True, estimated_rate=True),
+        ).satellites["sat_000"]
+
+    with np.errstate(all="ignore"):
+        if policy == "raise":
+            with pytest.raises(ValueError, match="estimator failure"):
+                run()
+            return
+        result = run()
+    # The next OBC tick can select a fresh backup. No invalid state may
+    # be carried into the backup even if numerical limits vary by platform.
+    fault = np.flatnonzero(result.obc_mode[:, 0] == 1)
+    assert fault.size and fault[0] > 0
+    first = fault[0]
+    assert np.isnan(result.estimated_rate[first - 1]).all()
+    np.testing.assert_array_equal(result.adcs_mode[first:, 0], 1)
+    assert np.isfinite(result.estimated_rate[first:]).all()
