@@ -8,7 +8,11 @@ from numba import njit
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -32,6 +36,7 @@ from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
+    model_bus_inertia,
     prepare_control_loop,
     record_control_row,
     step_ctrl,
@@ -503,14 +508,8 @@ class CoupledRK4Propagator:
         sensor_rows = history_rows(full_steps, sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-        )
-        bus_inertia = runtime.inertia.copy()
-        for w_i in range(runtime.wheel_axes.shape[0]):
-            bus_inertia -= runtime.wheel_inertias[w_i] * np.outer(
-                runtime.wheel_axes[w_i], runtime.wheel_axes[w_i]
-            )
+        wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
+        bus_inertia = model_bus_inertia(runtime)
         (
             ctrl_rt,
             adcs_sm_runtime,
@@ -549,13 +548,8 @@ class CoupledRK4Propagator:
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work()
-        init_kind = int(est_rt.kinds[est_inherit])
-        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
-        init_n = int(est_rt.p_dims[est_inherit])
-        init_p = (
-            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
-            if init_kind and init_n > 0
-            else np.empty((0, 0))
+        init_kind, init_q, init_n, init_p = inherited_estimator_init(
+            est_rt, live, est_inherit
         )
         (
             obc_work,
@@ -648,7 +642,6 @@ class CoupledRK4Propagator:
                 sensor_config,
                 estimates[0],
             )
-            goal_y = goal_state(y, orbit)
             kind = estimator_tick(
                 est_idx,
                 active_adcs_mode,

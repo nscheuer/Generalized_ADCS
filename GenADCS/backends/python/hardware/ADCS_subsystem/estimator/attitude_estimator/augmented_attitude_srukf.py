@@ -31,7 +31,6 @@ from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
-    _direction_measurement,
 )
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,

@@ -121,6 +121,7 @@ mod test_keplerian_orbital_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_sgp4_orbital_propagator.rs"]
 mod test_sgp4_orbital_propagator;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
 mod test_control_loop_hold;
 #[cfg(test)]
@@ -168,7 +169,9 @@ mod test_control_loop;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_estimate.rs"]
 mod test_control_loop_estimate;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_orbit_sampling.rs"]
 mod test_orbit_sampling;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
 mod test_body_disturbances;
