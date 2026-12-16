@@ -30,7 +30,7 @@ Development setup
 
 Follow the :doc:`installation guide <../installation/index>` to set up a
 source checkout. Build the C++ and Rust backends as well if your change touches
-them.
+them. See :doc:`dependencies` for locked installs and version checks.
 
 Tests
 -----
@@ -78,3 +78,4 @@ bugs to `Issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__.
 
    documentation
    adding_a_goal
+   dependencies
