@@ -24,6 +24,7 @@ import pytest
 
 from GenADCS.backends.python.helpers.math.frames.conversions import gcrf_to_ecef_matrix
 from GenADCS.backends.python.helpers.math.time import utc_jd_to_tt_jd
+from GenADCS.tests.conformance._oracles import import_oracle
 
 KERNELS = (
     Path(__file__).resolve().parents[4]
@@ -86,7 +87,7 @@ def test_chaos8_static_field_matches_chaosmagpy_reference(
 
 @pytest.mark.parametrize("include_static", (False, True), ids=("core", "core+static"))
 def test_chaos8_matches_live_chaosmagpy(magnetic_api: Any, include_static: bool) -> None:
-    chaosmagpy = pytest.importorskip("chaosmagpy")
+    chaosmagpy = import_oracle("chaosmagpy")
     core = chaosmagpy.load_CHAOS_shcfile(str(KERNELS / "CHAOS-8.7_core.shc"), leap_year=False)
     static = chaosmagpy.load_CHAOS_shcfile(str(KERNELS / "CHAOS-8.7_static.shc"))
     model = magnetic_api.CHAOS8(include_static)

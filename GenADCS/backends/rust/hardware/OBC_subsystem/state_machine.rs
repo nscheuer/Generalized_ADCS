@@ -82,6 +82,7 @@ impl Telecommand {
 }
 
 #[derive(Clone)]
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 pub struct InFOV {
     pub lat: f64,
     pub lon: f64,
@@ -288,6 +289,7 @@ impl MissionTimeAfter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 pub struct GroundStationElevationAbove {
     pub lat: f64,
     pub lon: f64,

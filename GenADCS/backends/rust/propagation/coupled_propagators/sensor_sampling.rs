@@ -1149,6 +1149,8 @@ pub fn sample_sensors(
                 })
                 .collect();
             let mut bias_time: Option<f64> = None;
+            let mut batched_workspace = super::attitude_batched_ukf::BatchedWorkspace::default();
+            let mut readings = if estimate.is_some() { vec![f64::NAN; total] } else { Vec::new() };
             for (row, (&time, y)) in times.iter().zip(&states).enumerate() {
                 let tick = (time / interval).round();
                 if (time - tick * interval).abs() > super::GRID_RTOL * time.abs() {
@@ -1250,8 +1252,8 @@ pub fn sample_sensors(
                     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
                     let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
                     let b = [bias[0], bias[1], bias[2]];
-                    let z = Some([draw[0], draw[1], draw[2]]);
                     for noisy in [false, true] {
+                        let z = k::MeasurementNoise::when(noisy, [draw[0], draw[1], draw[2]]);
                         let value: Vec<f64> = match kind {
                             0 => k::rate_measurement(
                                 w,
@@ -1260,7 +1262,6 @@ pub fn sample_sensors(
                                 b,
                                 l,
                                 s.saturation,
-                                noisy,
                                 noisy,
                                 z,
                             )
@@ -1274,11 +1275,10 @@ pub fn sample_sensors(
                                 l,
                                 s.saturation,
                                 noisy,
-                                noisy,
                                 z,
                             )
                             .to_vec(),
-                            2 => k::star_tracker_measurement(q, ori, mis, l, noisy, z).to_vec(),
+                            2 => k::star_tracker_measurement(q, ori, mis, l, z).to_vec(),
                             3 => vec![k::scalar_sun_measurement_with_earthshine(
                                 sun_dir,
                                 q,
@@ -1290,8 +1290,7 @@ pub fn sample_sensors(
                                 s.std,
                                 s.saturation,
                                 noisy,
-                                noisy,
-                                Some(draw[0]),
+                                k::MeasurementNoise::when(noisy, draw[0]),
                                 earthshine(s, q, sun, pos),
                             )],
                             4 | 5 => k::fine_direction_measurement(
@@ -1302,8 +1301,7 @@ pub fn sample_sensors(
                                 [bias[0], bias[1]],
                                 [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                                 noisy,
-                                noisy,
-                                Some([draw[0], draw[1]]),
+                                k::MeasurementNoise::when(noisy, [draw[0], draw[1]]),
                             )
                             .to_vec(),
                             _ => (0..6)
@@ -1329,7 +1327,7 @@ pub fn sample_sensors(
                     }
                 }
                 if let Some(e) = estimate.as_mut() {
-                    let mut readings = vec![f64::NAN; total];
+                    readings.fill(f64::NAN);
                     for (i, s) in config.iter().enumerate() {
                         estimator_config.reference[i] = match s.kind {
                             1 => field,
@@ -1389,13 +1387,15 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::BatchedUkf(batched_ukf) => {
-                            let values = super::attitude_batched_ukf::step_diagnostics(
+                            let values = super::attitude_batched_ukf::step_diagnostics_with_workspace(
                                 batched_ukf,
                                 dt,
                                 &readings,
                                 &estimator_config,
                                 y,
                                 nees,
+                                None,
+                                &mut batched_workspace,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {

@@ -2,6 +2,7 @@
 
 #include "augmented_attitude_mekf.hpp"
 #include "direction_correction.hpp"
+#include "innovation.hpp"
 #include "reset_jacobian.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -854,15 +855,12 @@ inline void store_augmented_sample_diagnostics(
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
-    const auto solver = p6.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
+    const double score = attitude_nees(p6, error);
+    if (std::isnan(score)) {
       std::cerr << "WARNING: " << label
                 << " NEES skipped (estimator covariance is singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
     }
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 

@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
-from typing import NamedTuple, cast
+from typing import NamedTuple
 
 import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
+from GenADCS.backends.shared.mission import adcs_timeline, freeze_mapping
 
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
@@ -230,7 +231,7 @@ def enabled_bitmask(enabled: np.ndarray) -> int:
     return mask
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ADCSMode:
     """One ADCS operating mode (e.g. ``detumble``, ``nominal``, ``safe``)."""
 
@@ -239,10 +240,12 @@ class ADCSMode:
     controller: Controller | str = field(default_factory=NoController)
     estimator: object = field(default=None)
     reset_estimator: bool = False
-    sensors: dict[object, bool] = field(default_factory=dict)
-    actuators: dict[object, bool] = field(default_factory=dict)
+    sensors: Mapping[object, bool] = field(default_factory=dict)
+    actuators: Mapping[object, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "sensors", freeze_mapping(self.sensors))
+        object.__setattr__(self, "actuators", freeze_mapping(self.actuators))
         if not self.name:
             raise ValueError("ADCSMode name must be nonempty")
         if (
@@ -254,17 +257,17 @@ class ADCSMode:
             )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ADCSStateMachine:
     """Subsystem-level ADCS state machine (standalone or OBC-commanded)."""
 
     initial: str
-    modes: list[ADCSMode]
-    timeline: list[tuple[float, str | Goal]] = field(
-        default_factory=lambda: cast(list[tuple[float, str | Goal]], [])
-    )
+    modes: Sequence[ADCSMode]
+    timeline: Sequence[tuple[float, str | Goal]] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "modes", tuple(self.modes))
+        object.__setattr__(self, "timeline", adcs_timeline(self.timeline))
         if not self.modes:
             raise ValueError("ADCSStateMachine requires at least one ADCSMode")
         names = [m.name for m in self.modes]

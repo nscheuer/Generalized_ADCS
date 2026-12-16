@@ -233,8 +233,8 @@ fn predict_sqrt_augmented(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
