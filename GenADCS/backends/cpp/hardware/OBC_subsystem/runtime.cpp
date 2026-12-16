@@ -20,6 +20,27 @@ using omni::propagation::time_reached;
 
 namespace {
 
+constexpr int kConditionStackSize = 32;
+
+// Count live operands in evaluation order. A flat And or Or reduces each
+// pair immediately, whereas right-nested expressions retain earlier values.
+void check_condition_stack(const std::vector<int> &ops, int start, int end) {
+  int depth = 0;
+  for (int i = start; i < end; ++i) {
+    const int kind = ops[static_cast<std::size_t>(i)];
+    if (kind == COND_AND || kind == COND_OR) {
+      --depth;
+    } else if (kind != COND_NOT && kind != COND_HOLD_FOR) {
+      ++depth;
+      if (depth > kConditionStackSize) {
+        throw std::invalid_argument(
+            "OBC condition exceeds the limit of " +
+            std::to_string(kConditionStackSize) + " simultaneous operands");
+      }
+    }
+  }
+}
+
 int resolve_target(const std::string &name,
                    const std::map<std::string, const Mode *> &modes_by_name,
                    const std::map<std::string, int> &leaf_ids) {
@@ -792,6 +813,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       cond_sources = sources;
       compile_cond(tr.trigger.get());
       const int op_end = static_cast<int>(rt.cond_op_kind.size());
+      check_condition_stack(rt.cond_op_kind, op_start, op_end);
       for (int h = hold_start; h < rt.n_hold_timers; ++h) {
         hold_sources.push_back(sources);
       }
@@ -1026,7 +1048,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
                           double ace_rad, double cov_trace,
                           bool in_eclipse, double rate_err, double sun_x,
                           double sun_y, double sun_z, bool est_valid) {
-  bool stack[32] = {};
+  bool stack[kConditionStackSize] = {};
   int sp = 0;
   const double rate_norm = std::sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6]);
   double w_sq = 0.0;
