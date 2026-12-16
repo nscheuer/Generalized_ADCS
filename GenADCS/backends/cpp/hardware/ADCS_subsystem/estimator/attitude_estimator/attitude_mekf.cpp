@@ -18,6 +18,11 @@ AttitudeMEKF::AttitudeMEKF(Eigen::Vector4d q, Eigen::Vector3d w,
   if (covariance.rows() != 6) {
     throw std::invalid_argument("MEKF covariance must be 6x6");
   }
+  for (const auto &name : this->record) {
+    if (name == "estimated_sensor_biases" || name == "estimated_inertia" ||
+        name == "estimated_residual_dipole" || name == "estimated_external_torque")
+      throw std::invalid_argument("unknown estimator diagnostic field: " + name);
+  }
 }
 
 namespace {

@@ -68,6 +68,7 @@ class AttitudeEstimator:
         (
             "estimated_attitude",
             "estimated_rate",
+            "estimated_covariance",
             "estimated_attitude_covariance",
             "estimated_rate_covariance",
             "measurement_innovation",

@@ -32,6 +32,20 @@ from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 
+# kg m^2. Keep estimated diagonal moments away from zero in the rate
+# dynamics. The floor alone cannot ensure a positive definite tensor.
+_INERTIA_FLOOR = 1e-5
+
+
+@njit(cache=True, nogil=True)
+def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
+    if aug_meta[1] == 1:
+        idx_j = aug_meta[2]
+        for k in range(3):
+            if aug_state[idx_j + k] < _INERTIA_FLOOR:
+                aug_state[idx_j + k] = _INERTIA_FLOOR
+
+
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
     arr = np.asarray(value, dtype=np.float64)
     if arr.shape == (6,):
@@ -824,11 +838,7 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, residual, h, noise
             )
-            if aug_meta[1] == 1:
-                idx_j = aug_meta[2]
-                for k in range(3):
-                    if aug_state[idx_j + k] < 1e-5:
-                        aug_state[idx_j + k] = 1e-5
+            _clamp_inertia_augmented(aug_state, aug_meta)
         except Exception:
             print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
             continue

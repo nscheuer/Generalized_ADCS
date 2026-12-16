@@ -15,8 +15,10 @@ use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
 
+/// Radians. Limit the sigma quaternion vector norm to 0.95 to avoid
+/// the half-turn branch cut in rotation-vector coordinates.
 #[inline]
-fn chart_limit_angle() -> f64 {
+pub(crate) fn chart_limit_angle() -> f64 {
     2.0 * 0.95_f64.asin()
 }
 

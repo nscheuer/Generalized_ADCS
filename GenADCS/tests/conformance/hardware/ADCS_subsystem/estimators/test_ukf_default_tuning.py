@@ -105,18 +105,23 @@ def reference_update(
     p: np.ndarray,
     gyro: np.ndarray | None,
     mag: np.ndarray,
+    *, alpha: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Gyroscope update (if a reading is given), then magnetometer update.
 
     ``x`` is ``[rate]`` (n = 6) or ``[rate, gyroscope bias, magnetometer bias]``
     (n = 12); the error state is ``[rotation vector, x]`` with
-    ``q_true = Exp(d) q``. Sigma points ``+-sqrt(3) L_i`` from ``P = L L^T``,
-    the weights of ``default_weights``, ``K = P_xz P_zz^-1`` and the reset
+    ``q_true = Exp(d) q``. Sigma points ``+-alpha sqrt(3) L_i`` from ``P = L L^T``,
+    the scaled unscented weights for kappa = 3 - n, ``K = P_xz P_zz^-1`` and the reset
     ``J_l(d)`` of the attitude block after each sensor.
     """
     n = p.shape[0]
     biased = n == 12
-    gamma, w_m, w_c = default_weights(n)
+    gamma = alpha * np.sqrt(3.0)
+    w_m = np.full(2 * n + 1, 0.5 / gamma**2)
+    w_m[0] = 1.0 - n / gamma**2
+    w_c = w_m.copy()
+    w_c[0] += 3.0 - alpha**2
     for kind, reading in (("gyro", gyro), ("mag", mag)):
         if reading is None:
             continue
@@ -512,3 +517,70 @@ def test_twelve_state_tracking_with_turning_reference(
     assert np.linalg.norm(rate - TRUE_RATE) < 5e-4
     assert np.linalg.norm(biases[:3] - TRUE_GYRO_BIAS) < 5e-4
     assert np.linalg.norm(biases[3:] - TRUE_MAG_BIAS) < 0.01
+
+
+@pytest.mark.parametrize("filter_name", ("ukf", "srukf", "batched_ukf", "augmented_ukf", "augmented_srukf"))
+@pytest.mark.parametrize("spread", (0.99, 1.01))
+def test_magnetometer_update_across_chart_limit(adcs_api: Any, filter_name: str, spread: float) -> None:
+    """Check a nonlinear measurement against explicit NumPy points just inside and outside the cap."""
+    n = 12 if filter_name.startswith("augmented") else 6
+    variances = PRIOR_VARIANCES[:n].copy()
+    # For kappa = 3 - n the unscaled attitude radius is sqrt(3) * sigma.
+    variances[0] = (spread * 2.0 * np.arcsin(0.95)) ** 2 / 3.0
+    prior = np.diag(variances)
+    if n == 12:
+        step = _twelve_state_step(adcs_api, filter_name)
+        readings = np.concatenate((np.full(3, np.nan), MAG_READING))
+        q, w, extra, p = step(PRIOR_Q, PRIOR_RATE, np.zeros(6), prior.copy(), 0.0, readings)
+        x = np.concatenate((w, extra))
+    else:
+        plain_step = _six_state_step(adcs_api, filter_name)
+        q, x, p = plain_step(PRIOR_Q, PRIOR_RATE, prior.copy(), 0.0, MAG_READING, kappa=-3.0)
+    q_ref, x_ref, p_ref = reference_update(
+        PRIOR_Q, np.r_[PRIOR_RATE, np.zeros(n - 6)], prior, None, MAG_READING,
+        alpha=min(1.0, 1.0 / spread),
+    )
+    assert _rotation_angle(q, q_ref) < 1e-9
+    np.testing.assert_allclose(x, x_ref, atol=1e-12)
+    np.testing.assert_allclose(p, p_ref, atol=1e-10)
+
+
+@pytest.mark.parametrize("kind", ("ukf", "srukf"))
+def test_inertia_floor_on_prediction_points(adcs_api: Any, kind: str) -> None:
+    """Only the negative Jxx sigma point passes the floor. Its weight is 1/6."""
+    module = import_module(f"{adcs_api.__name__}.estimator.attitude_estimator")
+    predict = getattr(module, f"predict_augmented_{kind}")
+    state = np.array([2e-5, 3e-5, 3e-5, 0.0, 0.0, 0.0])
+    prior = np.eye(12) * 1e-16
+    prior[6, 6] = prior[7, 7] = 1e-10
+    _, _, inertia, _ = predict(
+        IDENTITY, np.zeros(3), state.copy(), prior, PSD, np.zeros(6),
+        np.array([0, 1, 0, 0, 6, 0, 6, 6]), np.eye(3),
+        np.zeros(3), np.zeros(3), np.full(3, np.nan), 0.01,
+    )
+    expected = state.copy()
+    expected[0] += (1e-5 - (state[0] - np.sqrt(3.0) * 1e-5)) / 6.0
+    np.testing.assert_allclose(inertia, expected, rtol=0, atol=1e-17)
+
+
+@pytest.mark.parametrize("kind", ("mekf", "ukf", "srukf"))
+def test_inertia_floor_after_gyro_correction(adcs_api: Any, kind: str) -> None:
+    """Cross-covariance moves Jxx below the floor and Jyy above it."""
+    module = import_module(f"{adcs_api.__name__}.estimator.attitude_estimator")
+    step = getattr(module, "step_augmented" if kind == "mekf" else f"step_augmented_{kind}")
+    _, sensors, _ = _sensors(adcs_api, with_gyro=True, estimate_bias=False)
+    state = np.array([2e-5, 2e-5, 2e-5, 0.0, 0.0, 0.0])
+    prior = np.diag([1e-4] * 6 + [1e-11] * 6)
+    prior[3, 6] = prior[6, 3] = 1e-8
+    prior[4, 7] = prior[7, 4] = 1e-8
+    readings = np.array([-0.15, 0.05, 0.0, np.nan, np.nan, np.nan])
+    kwargs = {"references": REFERENCES} if _backend_name(adcs_api) == "python" else {}
+    _, _, inertia, _ = step(
+        IDENTITY, np.zeros(3), state.copy(), prior, PSD, np.zeros(6),
+        np.array([0, 1, 0, 0, 6, 0, 6, 6]), np.full((2, 2), -1), np.eye(3),
+        np.zeros(3), np.zeros(3), 0.0, readings, sensors, **kwargs,
+    )
+    expected = state.copy()
+    expected[0] = 1e-5
+    expected[1] += 1e-8 * readings[1] / (1e-4 + GYRO_SIGMA**2)
+    np.testing.assert_allclose(inertia, expected, rtol=0, atol=1e-17)

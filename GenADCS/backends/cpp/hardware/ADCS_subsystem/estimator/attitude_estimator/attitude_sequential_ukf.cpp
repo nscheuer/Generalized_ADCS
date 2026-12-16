@@ -1,4 +1,5 @@
 #include "attitude_sequential_ukf.hpp"
+#include "filter_limits.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
@@ -20,7 +21,6 @@ namespace {
 constexpr int kDim = AttitudeSequentialUKF::COVARIANCE_SIZE;
 constexpr int kSigmaCount = 2 * kDim + 1;
 constexpr double kPi = 3.14159265358979323846;
-const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
 using SigmaWeights = Eigen::Matrix<double, kSigmaCount, 1>;
@@ -104,8 +104,8 @@ inline double chart_limited_alpha(double alpha, double kappa,
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
   const double root = std::sqrt(kDim + kappa);
   const double spread = alpha * root * largest;
-  if (std::isfinite(spread) && spread > kChartLimitAngle) {
-    return kChartLimitAngle / (root * largest);
+  if (std::isfinite(spread) && spread > detail::kChartLimitRad) {
+    return detail::kChartLimitRad / (root * largest);
   }
   return alpha;
 }

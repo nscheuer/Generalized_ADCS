@@ -3,12 +3,12 @@
 use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, rotation_to_q,
-    so3_left_jacobian, sym_dyn,
+    clamp_inertia_augmented, identity_dyn, matmul_nt_dyn, mul, normalize,
+    record_augmented_measurement, rotation_to_q, so3_left_jacobian, sym_dyn,
     AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
-    build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
+    build_process_noise_augmented, cholesky_psd_dyn,
     compute_measurement_sigma_points, propagate_sigma_points_augmented,
     sigma_points_from_factor_augmented, state_deviations_augmented, validate_ukf_params_dyn,
     UnscentedCorrection,

@@ -30,12 +30,12 @@ from .attitude_sequential_ukf import (
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
+    _clamp_inertia_augmented,
 )
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _augmented_post_residual,
     _build_process_noise_augmented,
-    _clamp_inertia_augmented,
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,

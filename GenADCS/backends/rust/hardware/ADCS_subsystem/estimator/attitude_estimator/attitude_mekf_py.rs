@@ -256,7 +256,10 @@ impl PyAttitudeMEKF {
             matrix(py, acceleration_psd, "acceleration_psd")?
         };
         let record = match record {
-            Some(value) => value.extract::<Vec<String>>()?,
+            Some(value) => value
+                .iter()?
+                .map(|name| name?.extract::<String>())
+                .collect::<PyResult<Vec<_>>>()?,
             None => Vec::new(),
         };
         let base = AttitudeEstimator::new(q, w, p, a, record)

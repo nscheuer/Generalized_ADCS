@@ -9,6 +9,21 @@ use super::direction_correction::{direction_prediction, direction_prediction_ung
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
 
+// kg m^2. Keep estimated diagonal moments away from zero in the rate
+// dynamics. The floor alone cannot ensure a positive definite tensor.
+const INERTIA_FLOOR: f64 = 1e-5;
+
+#[inline]
+pub(crate) fn clamp_inertia_augmented(state: &mut [f64], meta: &AugmentedMeta) {
+    if meta.estimate_inertia {
+        for moment in &mut state[meta.idx_inertia..meta.idx_inertia + 3] {
+            if *moment < INERTIA_FLOOR {
+                *moment = INERTIA_FLOOR;
+            }
+        }
+    }
+}
+
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
     "estimated_inertia",
@@ -1248,14 +1263,7 @@ fn step_impl(
                 corr.record(out, &residual, &h);
             }
             let (qn, wn, mut an, pn) = corr.next;
-            if aug_meta.estimate_inertia {
-                let idx_j = aug_meta.idx_inertia;
-                for k in 0..3 {
-                    if an[idx_j + k] < 1e-5 {
-                        an[idx_j + k] = 1e-5;
-                    }
-                }
-            }
+            clamp_inertia_augmented(&mut an, aug_meta);
             q = qn;
             w = wn;
             aug_state = an;

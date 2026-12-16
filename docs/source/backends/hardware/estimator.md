@@ -186,6 +186,10 @@ covariance. Together they reproduce $P$, including correlations with
 the other states. Shortening only individual rotations while keeping the
 original weights would shrink the prior before any observation.
 
+The limit is in radians. The vector part of the error quaternion has norm
+$\sin(\theta/2)$ on the principal branch. Keeping that norm at or below 0.95
+leaves a margin before the half-turn where the rotation vector changes branch.
+
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one update. The innovation covariance has $m$ rows and $m$ columns for $m$ accepted measurement components. When it is singular, sensor order can affect which blocks are kept. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
 - The **square-root** UKF is sequential, but propagates and updates the Cholesky factor directly (QR decompositions and rank-1 updates), which keeps the covariance positive definite in poorly conditioned cases.
@@ -413,6 +417,31 @@ Without a solution, REQUEST holds the attitude and records a NaN attitude covari
 Estimators selected per state machine mode switch on the sensor tick on which the mode changes, in all three backends: the state machines step first, then the new estimator is loaded, updated with that tick's readings, and handed to the controller. It starts from its own prior, and the live estimate is carried into it through the named blocks below (see *Handing an estimate between estimators*): blocks both estimators have carry their means and covariance, with cross terms; blocks only the new one has (a sensor bias, say) start at its prior; the rest are dropped; the 7×7 EKF covariance converts at the mean. A block whose covariance is not finite, as the attitude block on a QUEST or TRIAD tick without a solution, keeps the new estimator's prior covariance; its mean still carries. QUEST and TRIAD have no rate covariance, so the rate block also keeps the new estimator's prior when leaving them (the rate itself carries). Entering QUEST or TRIAD carries the attitude and rate only: they write their own attitude covariance each tick. `ADCSMode(..., reset_estimator=True)` takes the new estimator's prior instead, also when the mode keeps the same estimator. A mode without an estimator (when the subsystem has none) records NaN estimates and holds the attitude and rate; the next estimator starts from them with its own prior covariance. Plain and augmented estimators, and the EKF, can share one state machine; augmented estimators in one run must share one augmented layout (the same estimated blocks and sensor biases). The recorded `estimated_covariance` is as wide as the largest covariance of the run: a smaller one fills its first $n^2$ entries (row-major) and leaves NaN after them, and the augmented fields are NaN while a plain filter runs.
 
 References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control* 4(1):70–77, 1981; G. Wahba, "A Least Squares Estimate of Satellite Attitude," *SIAM Review* 7(3):409, 1965; H. D. Black, "A Passive System for Determining the Attitude of a Satellite," *AIAA Journal* 2(7):1350–1351, 1964. I. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential Attitude Determination," *Journal of Guidance, Control, and Dynamics* 19(5):1034–1038, 1996.
+
+## Estimated inertia and recording
+
+When estimating inertia, the augmented UKF and SRUKF put a floor of
+$10^{-5}\,\mathrm{kg\,m^2}$ on the three diagonal moments of each propagated
+sigma point, the predicted mean and the corrected state. The augmented MEKF
+uses the same floor after gyro and tracker corrections. This numerical
+safeguard keeps diagonal moments away from zero in the rate equations.
+It leaves products of inertia unchanged, so it cannot guarantee a positive
+definite tensor. The floor applies only to the estimate. It leaves the
+simulated satellite's inertia unchanged.
+
+For a plain `AttitudeMEKF`, request the full error covariance with
+`record=("estimated_covariance",)` on the estimator or
+`ResultsFormat(estimated_covariance=True)` on the simulation. The subsystem
+estimator's constructor selection and the result flags are combined.
+Each recorded row holds 36 entries in row-major order, including the
+attitude–rate cross terms. The separately selectable
+`estimated_attitude_covariance` and `estimated_rate_covariance` each hold
+nine entries. In a run with several estimators the mode-switching rules
+above determine the full width and padding.
+
+The standalone C++ `AttitudeMEKF::sample` call takes its selection from
+its explicit `fields` argument alone. Use `simulate()` for the common
+recording interface across Python, C++ and Rust.
 
 ## API Reference
 
