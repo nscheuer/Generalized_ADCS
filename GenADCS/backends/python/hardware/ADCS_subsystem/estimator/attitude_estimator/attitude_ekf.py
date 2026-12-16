@@ -33,8 +33,8 @@ def _propagate(q, w, dt):
 
 @njit(cache=True, nogil=True)
 def predict(q, w, p, acceleration_psd, dt):
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     x = np.empty(7)
     x[:4], x[4:] = q, w
     xp = np.empty(7)
@@ -82,8 +82,8 @@ def predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs):
     the Van Loan error-state ``Qd`` plus the held actuator-noise term, lifted
     to the quaternion tangent space.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     x = np.empty(7)
     x[:4], x[4:] = q, w
     # Fixed substep count so the central differences see one smooth map.
