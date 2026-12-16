@@ -59,19 +59,17 @@ fn compute_obc_cond_inputs(
     let mut in_eclipse = false;
     let mut sun_pos = [f64::NAN; 3];
     if obc_rt.has_eclipse_cond || obc_rt.has_sun_cond {
-        if let Some(eph) = eph_opt {
-            if let Ok(tdb) = magnetic_native::native_tdb_jd(jd) {
-                if let Ok(sp_km) = eph.position_km(0, tdb) {
-                    let sp = super::scale3(sp_km, 1000.0);
-                    sun_pos = sp;
-                    if obc_rt.has_eclipse_cond {
-                        let pos = [y[7], y[8], y[9]];
-                        let (_sf, in_u, in_p) =
-                            ephemeris_native::native_eclipse(pos, sp, radius, ephemeris_native::SUN_RADIUS_M);
-                        in_eclipse = in_u || in_p;
-                    }
-                }
-            }
+        let eph = eph_opt.ok_or_else(|| format!("missing OBC ephemeris at UTC JD {jd}"))?;
+        let sp_km = magnetic_native::native_tdb_jd(jd)
+            .and_then(|tdb| eph.position_km(0, tdb))
+            .map_err(|err| format!("OBC Sun position unavailable at UTC JD {jd}: {err}"))?;
+        sun_pos = super::scale3(sp_km, 1000.0);
+        if obc_rt.has_eclipse_cond {
+            let pos = [y[7], y[8], y[9]];
+            let (_, in_umbra, in_penumbra) = ephemeris_native::native_eclipse(
+                pos, sun_pos, radius, ephemeris_native::SUN_RADIUS_M,
+            );
+            in_eclipse = in_umbra || in_penumbra;
         }
     }
     let est_valid = if sampler.has_estimator() {
