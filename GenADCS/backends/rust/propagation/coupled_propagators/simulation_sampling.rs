@@ -179,11 +179,12 @@ pub(super) fn advance_biases(
         if s.bias_drift.iter().chain(&s.bias_std).all(|x| *x == 0.0) {
             continue;
         }
-        let draw = philox_native::philox::standard_normals(
+        let mut draw = [0.0; 6];
+        philox_native::philox::standard_normals_into(
             seed,
             tick,
             bias_native::bias::BIAS_STREAM + index as u32,
-            6,
+            &mut draw,
         );
         let advanced = bias_native::bias::advance_bias(
             &s.bias,
@@ -672,18 +673,32 @@ pub struct OrbitSampler {
     pub use_estimated: bool,
     previous_time: f64,
     scratch: Vec<f64>,
+    measurements: Vec<OrbitMeasurement>,
     pub recorded: Vec<f64>,
 }
 
 impl OrbitSampler {
-    pub fn new(estimator: OrbitEstimator, use_estimated: bool) -> Self {
+    fn new(estimator: OrbitEstimator, use_estimated: bool, specs: &[SensorSpec]) -> Self {
         let estimate = estimator.prepare();
+        // The plant's GNSS order and Cholesky factors are fixed throughout
+        // a run. Only readings and enable flags change between samples.
+        let measurements = specs
+            .iter()
+            .filter(|s| s.kind == 6)
+            .map(|s| {
+                let noise: Mat6 = std::array::from_fn(|i| {
+                    std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
+                });
+                OrbitMeasurement { value: [f64::NAN; 6], noise }
+            })
+            .collect();
         Self {
             estimator,
             estimate,
             use_estimated,
             previous_time: 0.0,
             scratch: vec![f64::NAN; ORBIT_RECORD_WIDTH],
+            measurements,
             recorded: Vec::new(),
         }
     }
@@ -920,6 +935,7 @@ pub struct SimulationSampler {
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
+    sensor_chol3: Vec<[[f64; 3]; 3]>,
     expected_missing: Vec<f64>,
     pub orbit: Option<OrbitSampler>,
 }
@@ -972,8 +988,14 @@ impl SimulationSampler {
         } else {
             0
         };
+        // Vector and star-tracker kernels take the leading 3x3 block by value.
+        let sensor_chol3 = specs
+            .iter()
+            .map(|s| std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j])))
+            .collect();
         Self {
             specs,
+            sensor_chol3,
             counts,
             estimator_config,
             plant_config,
@@ -1015,19 +1037,18 @@ impl SimulationSampler {
         if self.counts[6] == 0 {
             return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
         }
-        self.orbit = Some(OrbitSampler::new(estimator, use_estimated));
+        self.orbit = Some(OrbitSampler::new(estimator, use_estimated, &self.specs));
         Ok(())
     }
 
     /// `y` with [7..13] replaced by the orbit the goal should use.
-    pub fn goal_state(&self, y: &[f64]) -> Vec<f64> {
-        let mut out = y.to_vec();
+    pub fn goal_state_into(&self, y: &[f64], out: &mut Vec<f64>) {
+        y.clone_into(out);
         if let Some(orbit) = self.orbit.as_ref() {
             let (r, v) = orbit.reference(super::vec3(&y[7..]), super::vec3(&y[10..]));
             out[7..10].copy_from_slice(&r);
             out[10..13].copy_from_slice(&v);
         }
-        out
     }
 
     /// Whether an orbit estimate currently replaces the true orbit.
@@ -1041,21 +1062,16 @@ impl SimulationSampler {
         let Some(orbit) = self.orbit.as_mut() else {
             return Ok(());
         };
-        let measurements: Vec<OrbitMeasurement> = self
-            .specs
-            .iter()
-            .filter(|s| s.kind == 6)
-            .map(|s| {
-                let noise: Mat6 = std::array::from_fn(|i| {
-                    std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
-                });
-                let mut value = [f64::NAN; 6];
-                if s.enabled {
-                    value.copy_from_slice(&self.scratch_reading[6][s.offset..s.offset + 6]);
-                }
-                OrbitMeasurement { value, noise }
-            })
-            .collect();
+        let gnss = self.specs.iter().filter(|s| s.kind == 6);
+        for (sensor, measurement) in gnss.zip(&mut orbit.measurements) {
+            if sensor.enabled {
+                measurement.value.copy_from_slice(
+                    &self.scratch_reading[6][sensor.offset..sensor.offset + 6],
+                );
+            } else {
+                measurement.value.fill(f64::NAN);
+            }
+        }
         let dt = if orbit.estimate.predicted { time - orbit.previous_time } else { 0.0 };
         orbit_update(
             orbit.estimator.kind,
@@ -1064,7 +1080,7 @@ impl SimulationSampler {
             orbit.estimator.gravity_degree,
             orbit.estimator.ecef_axes(),
             dt,
-            &measurements,
+            &orbit.measurements,
             jd,
         )
         .map_err(str::to_owned)?;
@@ -1238,8 +1254,9 @@ impl SimulationSampler {
                     continue;
                 }
             }
-            let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);
-            let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
+            let mut draw = [0.0; 6];
+            philox_native::philox::standard_normals_into(self.seed, tick, index as u32, &mut draw);
+            let l = self.sensor_chol3[index];
             // Scale-factor error acts on the unsaturated ideal value h, so
             // the reading is (1 + f) h + b.
             let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
