@@ -1,6 +1,6 @@
 use math_native::quaternion_to_mrp_native;
 
-use super::feedback::{to_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
+use super::feedback::{finite_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
 use math_native::{cross3, dot3};
 
 fn controller_mrp(q: [f64; 4]) -> [f64; 3] {
@@ -185,8 +185,8 @@ pub struct MRPFeedbackLinearized {
 
 impl MRPFeedbackLinearized {
     pub fn new(kp: impl Into<GainInput>, kd: impl Into<GainInput>) -> Result<Self, String> {
-        let kp_mat = to_gain_matrix(kp.into(), "kp", true)?;
-        let kd_mat = to_gain_matrix(kd.into(), "kd", false)?;
+        let kp_mat = finite_gain_matrix(kp.into(), "kp")?;
+        let kd_mat = finite_gain_matrix(kd.into(), "kd")?;
         Ok(Self {
             kp: kp_mat,
             kd: kd_mat,

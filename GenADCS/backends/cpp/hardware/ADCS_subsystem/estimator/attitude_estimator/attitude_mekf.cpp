@@ -151,8 +151,7 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: MEKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "MEKF measurement", e.what());
     }
   }
   return current;
@@ -317,8 +316,7 @@ void AttitudeMEKF::update_sample(State &current,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: MEKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "MEKF measurement", e.what());
     }
   }
   store("estimated_attitude", current.quaternion);
@@ -334,9 +332,6 @@ void AttitudeMEKF::update_sample(State &current,
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const double score = attitude_nees(current.covariance, error);
-    if (std::isnan(score)) {
-      std::cerr << "WARNING: MEKF NEES skipped (estimator covariance is singular)\n";
-    }
     scalar("normalized_estimation_error_squared", score);
   }
 }

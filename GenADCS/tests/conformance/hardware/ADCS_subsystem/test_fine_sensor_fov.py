@@ -33,5 +33,5 @@ def test_invalid_half_angle_on_either_axis(
 ) -> None:
     angles = np.full(2, 0.1 * np.pi)
     angles[axis] = angle
-    with pytest.raises(ValueError, match="^FOV half-angles must be positive and <= pi/2$"):
+    with pytest.raises(ValueError, match="^fov_half_angles must be positive and <= pi/2$"):
         _sensor(adcs_api, kind, angles)

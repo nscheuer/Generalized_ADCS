@@ -26,8 +26,7 @@ FineSunSensor::FineSunSensor(V p, Q q, Q m, M2 covariance, V2 b, V2 fov,
   const double half_pi = std::acos(-1.0) / 2.0;
   for (double angle : fov_half_angles) {
     if (!(angle > 0.0) || angle > half_pi) {
-      throw std::invalid_argument(
-          "FOV half-angles must be positive and <= pi/2");
+      throw std::invalid_argument("fov_half_angles must be positive and <= pi/2");
     }
   }
   bias_model = sensor_bias::constant(bias);

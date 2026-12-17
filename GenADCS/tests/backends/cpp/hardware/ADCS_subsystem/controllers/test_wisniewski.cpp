@@ -5,6 +5,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -23,7 +24,7 @@ Eigen::Vector4d quat_mul(const Eigen::Vector4d &a, const Eigen::Vector4d &b) {
 int main() {
   bool threw_kp = false;
   try {
-    Wisniewski bad(0.0, 1.0);
+    Wisniewski bad(std::numeric_limits<double>::quiet_NaN(), 1.0);
   } catch (const std::invalid_argument &) {
     threw_kp = true;
   }

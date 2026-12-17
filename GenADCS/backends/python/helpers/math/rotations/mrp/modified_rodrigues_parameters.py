@@ -1,3 +1,7 @@
+"""For a unit Hamilton quaternion [w, v] with w >= 0, the MRP is v / (1 + w).
+See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 
 from .._parameter_base import RotationParameter

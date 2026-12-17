@@ -27,11 +27,20 @@ impl Sensor {
         noise: &[Vec<f64>],
         bias: &[f64],
     ) -> Result<Self, &'static str> {
-        if position.len() != 3 || orientation.len() != 4 || misalignment.len() != 4 {
-            return Err("position must have 3 components and quaternions 4");
+        if position.len() != 3 {
+            return Err("position must have 3 components");
         }
-        if noise.len() != 3 || noise.iter().any(|row| row.len() != 3) || bias.len() != 3 {
-            return Err("noise must be a 3x3 covariance and bias a 3-vector");
+        if orientation.len() != 4 {
+            return Err("orientation must have 4 components");
+        }
+        if misalignment.len() != 4 {
+            return Err("misalignment must have 4 components");
+        }
+        if noise.len() != 3 || noise.iter().any(|row| row.len() != 3) {
+            return Err("noise must be a 3x3 covariance");
+        }
+        if bias.len() != 3 {
+            return Err("bias must have 3 components");
         }
         if saturation_value.is_nan() || saturation_value <= 0.0 {
             return Err("saturation_value must be positive");

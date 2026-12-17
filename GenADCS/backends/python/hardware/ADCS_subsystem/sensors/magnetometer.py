@@ -19,7 +19,12 @@ def _saturate(value: np.ndarray, limit: float) -> np.ndarray:
 
 
 class Magnetometer:
-    """Body-to-sensor mounting with componentwise saturation and Gaussian noise."""
+    """Body-to-sensor mounting with componentwise saturation and Gaussian noise.
+
+    ``noise`` is the 3 x 3 covariance of one reading in T². ``bias`` is three
+    values or a bias model, and ``saturation_value`` is the largest reading per
+    axis, both in tesla and in sensor axes.
+    """
 
     _measurement_stream = StandaloneStream.MAGNETOMETER
     seed = 0

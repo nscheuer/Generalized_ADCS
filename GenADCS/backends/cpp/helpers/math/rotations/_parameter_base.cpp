@@ -1,3 +1,6 @@
+// Rodrigues and modified Rodrigues parameters are dimensionless.
+// See docs/source/CONVENTIONS.md.
+
 #include "_parameter_base.hpp"
 #include "dcm/dcm.hpp"
 #include "quaternion/algebra.hpp"

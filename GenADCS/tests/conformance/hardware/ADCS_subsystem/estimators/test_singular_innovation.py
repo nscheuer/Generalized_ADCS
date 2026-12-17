@@ -81,7 +81,7 @@ ALL_FILTERS = (
     AugmentedAttitudeSRUKF,
 )
 MAGNETIC_FILTERS = (AttitudeMEKF, AttitudeEKF, AugmentedAttitudeMEKF)
-SINGULAR_WARNING = "update skipped (innovation covariance is singular)"
+SKIP_WARNING = "WARNING: measurement update of sensor"
 
 
 def _estimator(cls: Any, p_att: float, p_rate: float) -> Any:
@@ -129,6 +129,7 @@ def _simulate(
             estimated_sensor_biases=estimate_bias,
             estimated_covariance=estimate_bias,
             normalized_innovation_squared=diagnostics,
+            skipped_measurements=True,
         ),
         seed=7,
     )
@@ -173,31 +174,31 @@ def test_singular_innovation_is_skipped_with_one_warning(
 ) -> None:
     # Zero rate covariance, so S is the gyro noise, whose scaled Cholesky
     # pivot is 2e-14. Every backend skips the update (the rate estimate stays
-    # at its input, zero) and says so with the same words.
+    # at its input, zero), counts all three and warns once.
     truth_w = np.array([0.01, -0.02, 0.03])
     fields = _run(cls, backend, [_singular_gyro()], IDENTITY, truth_w, 1e-4, 0.0, tf=2.0)
     np.testing.assert_array_equal(fields["estimated_rate"], 0.0)
+    np.testing.assert_array_equal(fields["skipped_measurements"], [[1.0], [2.0], [3.0]])
     captured = capfd.readouterr()
-    assert SINGULAR_WARNING in captured.out + captured.err
+    text = captured.out + captured.err
+    assert text.count("WARNING") == text.count(SKIP_WARNING) == 1, text
 
 
 @pytest.mark.parametrize("cls", [AttitudeSequentialSRUKF, AugmentedAttitudeSRUKF])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
 def test_srukf_fallback_preserves_relative_singularity_rule(
-    backend: str, cls: Any, capfd: Any,
+    backend: str,
+    cls: Any,
 ) -> None:
     # Both measurements have a Cholesky diagonal below 1e-15, forcing
     # refactorization. Test the unmodified covariance before any repair.
     w = np.array([1e-12, -2e-12, 3e-12])
-    capfd.readouterr()
-    _run(cls, backend, [_singular_gyro(1e-20)], IDENTITY, w, 1e-4, 0.0, tf=0.0)
-    captured = capfd.readouterr()
-    assert (captured.out + captured.err).count(SINGULAR_WARNING) == 1
+    fields = _run(cls, backend, [_singular_gyro(1e-20)], IDENTITY, w, 1e-4, 0.0, tf=0.0)
+    np.testing.assert_array_equal(fields["skipped_measurements"], [[1.0]])
 
     # A smaller but well-conditioned innovation must still give gain 1/2.
     fields = _run(cls, backend, [_gyro(1e-32)], IDENTITY, w, 1e-4, 1e-32, tf=0.0)
-    captured = capfd.readouterr()
-    assert SINGULAR_WARNING not in captured.out + captured.err
+    np.testing.assert_array_equal(fields["skipped_measurements"], [[0.0]])
     np.testing.assert_allclose(
         fields["estimated_rate"][0], 0.5 * fields["gyroscope_reading"][0], rtol=1e-6, atol=0,
     )
@@ -394,7 +395,7 @@ def test_precise_magnetometer_keeps_field_error_and_removes_the_rest(
 
 
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
-def test_batched_ukf_drops_only_the_singular_sensor(backend: str, capfd: Any) -> None:
+def test_batched_ukf_drops_only_the_singular_sensor(backend: str) -> None:
     # Sensor 0: a magnetometer with ordinary noise. Sensor 1: a gyro whose
     # block is singular (correlated noise, zero rate covariance). The batched
     # update keeps the magnetometer, so it equals a run without the gyro.
@@ -408,8 +409,6 @@ def test_batched_ukf_drops_only_the_singular_sensor(backend: str, capfd: Any) ->
     assert _left_error(both["estimated_attitude"][0], IDENTITY) @ np.ones(3) != 0.0
     for q_both, q_alone in zip(both["estimated_attitude"], alone["estimated_attitude"]):
         assert np.linalg.norm(_left_error(q_both, q_alone)) < 1e-12
-    captured = capfd.readouterr()
-    warnings = captured.out + captured.err
-    assert "batched UKF sensor 1 " + SINGULAR_WARNING in warnings
-    assert "batched UKF sensor 0 " + SINGULAR_WARNING not in warnings
-    assert warnings.count(SINGULAR_WARNING) == len(both["estimated_attitude"])
+    np.testing.assert_array_equal(
+        both["skipped_measurements"], [[0.0, 1.0], [0.0, 2.0], [0.0, 3.0], [0.0, 4.0]]
+    )

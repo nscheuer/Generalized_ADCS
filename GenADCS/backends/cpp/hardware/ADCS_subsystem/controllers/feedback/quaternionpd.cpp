@@ -57,39 +57,30 @@ Eigen::Vector3d quaternion_pd_step(
 }
 
 QuaternionPD::QuaternionPD(double kp, double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(double kp, const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(double kp, const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(const Eigen::Vector3d &kp, double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(const Eigen::Vector3d &kp, const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(const Eigen::Matrix3d &kp, double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(const Eigen::Matrix3d &kp, const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 QuaternionPD::QuaternionPD(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 } // namespace omni::hardware::controllers

@@ -30,44 +30,30 @@ impl From<Mat3> for GainInput {
     }
 }
 
-pub fn to_gain_matrix(value: GainInput, name: &str, require_spd: bool) -> Result<Mat3, String> {
+pub(crate) fn finite_gain_matrix(value: GainInput, name: &str) -> Result<Mat3, String> {
     let mat = match value {
         GainInput::Scalar(s) => [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]],
         GainInput::Vector(v) => [[v[0], 0.0, 0.0], [0.0, v[1], 0.0], [0.0, 0.0, v[2]]],
         GainInput::Matrix(m) => m,
     };
 
-    let mut scale = 0.0_f64;
-    for row in &mat {
-        for &val in row {
-            if !val.is_finite() {
-                return Err(format!("{name} must be finite"));
-            }
-            scale = scale.max(val.abs());
-        }
+    if !mat.iter().flatten().all(|v| v.is_finite()) {
+        return Err(format!("{name} must be finite"));
     }
+    Ok(mat)
+}
 
-    for i in 0..3 {
-        for j in (i + 1)..3 {
-            let diff = (mat[i][j] - mat[j][i]).abs();
-            let tol = 1e-8 + 1e-5 * mat[j][i].abs();
-            if diff > tol {
-                return Err(format!("{name} must be symmetric"));
-            }
-        }
+/// Explicit symmetric positive definite (true) or semidefinite (false) check.
+pub fn to_gain_matrix(value: GainInput, name: &str, require_spd: bool) -> Result<Mat3, String> {
+    let mat = finite_gain_matrix(value, name)?;
+    let scale = mat.iter().flatten().map(|v| v.abs()).fold(0.0, f64::max);
+
+    // Normalize only for the explicit definiteness check, leaving the input intact.
+    let scaled = Matrix3::from_fn(|i, j| mat[i][j] / if scale > 0.0 { scale } else { 1.0 });
+    if (scaled - scaled.transpose()).norm() > 1e-8 * scaled.norm() {
+        return Err(format!("{name} must be symmetric"));
     }
-
-    let sym = Matrix3::new(
-        mat[0][0],
-        0.5 * (mat[0][1] + mat[1][0]),
-        0.5 * (mat[0][2] + mat[2][0]),
-        0.5 * (mat[0][1] + mat[1][0]),
-        mat[1][1],
-        0.5 * (mat[1][2] + mat[2][1]),
-        0.5 * (mat[0][2] + mat[2][0]),
-        0.5 * (mat[1][2] + mat[2][1]),
-        mat[2][2],
-    );
+    let sym = 0.5 * (scaled + scaled.transpose());
     let eig = SymmetricEigen::new(sym);
     let min_eig = eig
         .eigenvalues
@@ -78,7 +64,7 @@ pub fn to_gain_matrix(value: GainInput, name: &str, require_spd: bool) -> Result
         return Err(format!("{name} must be positive definite"));
     }
     // Allow roundoff in a damping null direction, relative to the gain scale.
-    if !require_spd && min_eig < -1e-12 * scale {
+    if !require_spd && min_eig < -1e-12 {
         return Err(format!("{name} must be positive semidefinite"));
     }
     Ok(mat)
