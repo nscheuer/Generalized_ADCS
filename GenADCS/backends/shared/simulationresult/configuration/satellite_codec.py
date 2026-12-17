@@ -411,6 +411,18 @@ def _PythonStarCatalogue():
     return StarCatalogue
 
 
+def goal_summary(goal: object) -> dict[str, Any] | None:
+    """Describe a registered built-in goal without invoking custom serializers."""
+    backend = _builtin_backend(goal)
+    if backend is None:
+        return None
+    try:
+        entry = encode_object(goal, _Context(backend))
+    except (NotStoredError, CodecError):
+        return None
+    return {"name": entry["name"], "backend": backend, "config": entry["config"]}
+
+
 def encode_object(obj, ctx: _Context) -> dict:
     """Return the entry of one hardware object."""
     backend = _builtin_backend(obj)
