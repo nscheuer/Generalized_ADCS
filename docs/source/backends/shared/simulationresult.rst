@@ -267,7 +267,7 @@ API reference
 Augmented attitude filter diagnostics
 -------------------------------------
 
-For an augmented MEKF, UKF or SRUKF, request the following fields with
+For an augmented MEKF, UKF or square-root UKF (SRUKF), request the following fields with
 ``ResultsFormat``. Each recorded estimator tick reports its last successful
 sensor correction. The MEKF processes direction sensors first, then gyros
 and trackers. The unscented filters follow sensor order. A skipped reading

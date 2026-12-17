@@ -16,348 +16,316 @@ pub fn recorded_rows(
     Ok(rows.into_pyarray(py).into_py(py))
 }
 
-#[pyfunction]
-#[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0,model_runtime=None,model_adcs=None,estimator_models=None))]
-#[allow(clippy::too_many_arguments)]
-pub fn simulate(
+/// The prepared model hardware and ADCS for the controllers, and the model each
+/// estimator owns (see simulate.py). No keyword is passed on without a model.
+fn model_kwargs(
     py: Python<'_>,
-    satellite: PyObject,
-    environment: PyObject,
-    dynamics: PyObject,
-    mut state: PyObject,
-    mut solver: PyObject,
-    backend: &str,
-    resultsformat: Option<PyObject>,
-    seed: u64,
     model_runtime: Option<PyObject>,
     model_adcs: Option<PyObject>,
     estimator_models: Option<PyObject>,
-) -> PyResult<PyObject> {
-    // A model satellite's prepared hardware and ADCS for the controllers,
-    // and the model each estimator owns (see simulate.py). No keyword is
-    // passed on without a model.
-    let model_kwargs = PyDict::new(py);
-    if let Some(value) = model_runtime.filter(|v| !v.is_none(py)) {
-        model_kwargs.set_item("model_runtime", value)?;
+) -> PyResult<&PyDict> {
+    let kwargs = PyDict::new(py);
+    for (name, value) in [
+        ("model_runtime", model_runtime),
+        ("model_adcs", model_adcs),
+        ("estimator_models", estimator_models),
+    ] {
+        if let Some(value) = value.filter(|v| !v.is_none(py)) {
+            kwargs.set_item(name, value)?;
+        }
     }
-    if let Some(value) = model_adcs.filter(|v| !v.is_none(py)) {
-        model_kwargs.set_item("model_adcs", value)?;
+    Ok(kwargs)
+}
+
+/// The CoupledSolver or split Solver to run, and whether it is coupled.
+fn select_solver(mut solver: &PyAny) -> PyResult<(&PyAny, bool)> {
+    let solver_name = solver.get_type().name()?;
+    if solver_name == "Solver" && !solver.getattr("coupled")?.is_none() {
+        solver = solver.getattr("coupled")?;
     }
-    if let Some(value) = estimator_models.filter(|v| !v.is_none(py)) {
-        model_kwargs.set_item("estimator_models", value)?;
-    }
-    if !backend.eq_ignore_ascii_case("rust") {
-        return Err(PyValueError::new_err("backend must be 'rust'"));
-    }
-    let solver_name = solver.as_ref(py).get_type().name()?;
-    if solver_name == "Solver" && !solver.as_ref(py).getattr("coupled")?.is_none() {
-        solver = solver.as_ref(py).getattr("coupled")?.into_py(py);
-    }
-    let solver_name = solver.as_ref(py).get_type().name()?;
-    let is_coupled = !solver.is_none(py) && solver_name == "CoupledSolver";
-    let is_split = !solver.is_none(py)
+    let solver_name = solver.get_type().name()?;
+    let is_coupled = !solver.is_none() && solver_name == "CoupledSolver";
+    let is_split = !solver.is_none()
         && solver_name == "Solver"
-        && !solver.as_ref(py).getattr("orbital")?.is_none()
-        && !solver.as_ref(py).getattr("attitude")?.is_none();
+        && !solver.getattr("orbital")?.is_none()
+        && !solver.getattr("attitude")?.is_none();
     if !is_coupled && !is_split {
         return Err(PyTypeError::new_err(
             "solver must be a CoupledSolver or a split Solver",
         ));
     }
-    let rust_states = py.import("GenADCS.backends.rust.state")?;
-    if !state
-        .as_ref(py)
-        .is_instance(rust_states.getattr("State")?)?
-    {
-        state = rust_states
-            .getattr("State")?
-            .call_method1("from_python", (state,))?
-            .into_py(py);
+    Ok((solver, is_coupled))
+}
+
+/// The state as the Rust backend's State, converted when it is another one.
+fn to_rust_state<'py>(py: Python<'py>, state: &'py PyAny) -> PyResult<&'py PyAny> {
+    let class = py.import("GenADCS.backends.rust.state")?.getattr("State")?;
+    if state.is_instance(class)? {
+        Ok(state)
+    } else {
+        class.call_method1("from_python", (state,))
     }
-    let solver_ref = solver.as_ref(py);
-    let mode = if is_coupled { "coupled" } else { "split" };
-    let tf: f64 = solver_ref.getattr("tf")?.extract()?;
-    let mut format = match resultsformat {
-        Some(value) => value,
-        None => py
-            .import("GenADCS.backends.shared.simulationresult.resultsformat")?
-            .getattr("ResultsFormat")?
-            .call0()?
-            .into_py(py),
-    };
-    let adcs = satellite.as_ref(py).getattr("adcs")?;
-    let sensor_n: usize = adcs.getattr("N")?.extract()?;
-    if sensor_n == 0 {
-        return Err(PyValueError::new_err("ADCSSubsystem.N must be positive"));
+}
+
+/// Turn on the result fields that `estimator` records.
+fn add_estimator_record<'py>(
+    py: Python<'py>,
+    format: &'py PyAny,
+    estimator: &PyAny,
+) -> PyResult<&'py PyAny> {
+    let flags = PyDict::new(py);
+    for name in estimator.getattr("record")?.iter()? {
+        flags.set_item(name?, true)?;
     }
-    let estimator = adcs.getattr("estimator")?.into_py(py);
-    if !estimator.is_none(py) {
-        let flags = PyDict::new(py);
-        for name in estimator.as_ref(py).getattr("record")?.iter()? {
-            flags.set_item(name?, true)?;
-        }
-        format = py
-            .import("dataclasses")?
-            .getattr("replace")?
-            .call((format,), Some(flags))?
-            .into_py(py);
+    py.import("dataclasses")?
+        .getattr("replace")?
+        .call((format,), Some(flags))
+}
+
+/// The attribute `name`, when the object has it and it is not None.
+fn optional_attr<'py>(object: &'py PyAny, name: &str) -> PyResult<Option<&'py PyAny>> {
+    if !object.hasattr(name)? {
+        return Ok(None);
     }
-    if adcs.hasattr("orbit_estimator")? && !adcs.getattr("orbit_estimator")?.is_none() {
-        let flags = PyDict::new(py);
-        for name in adcs.getattr("orbit_estimator")?.getattr("record")?.iter()? {
-            flags.set_item(name?, true)?;
-        }
-        format = py
-            .import("dataclasses")?
-            .getattr("replace")?
-            .call((format,), Some(flags))?
-            .into_py(py);
-    }
-    let n: usize = format.as_ref(py).getattr("N")?.extract()?;
-    if n == 0 {
-        return Err(PyValueError::new_err("ResultsFormat.N must be positive"));
-    }
+    Ok(Some(object.getattr(name)?).filter(|value| !value.is_none()))
+}
+
+/// Whether the loop samples the sensors: there are sensors or something that
+/// acts on the samples.
+fn takes_samples(adcs: &PyAny, estimator: &PyAny, obc: Option<&PyAny>) -> PyResult<bool> {
     let has_sensor = !adcs.getattr("sensors")?.is_none() && adcs.getattr("sensors")?.len()? > 0;
-    let has_ctrl = adcs.hasattr("controller")? && !adcs.getattr("controller")?.is_none();
-    let has_adcs_sm = adcs.hasattr("state_machine")? && !adcs.getattr("state_machine")?.is_none();
-    let sat_ref = satellite.as_ref(py);
-    let obc = if sat_ref.hasattr("obc")? {
-        sat_ref.getattr("obc")?
-    } else {
-        py.None().into_ref(py)
-    };
+    let has_ctrl = optional_attr(adcs, "controller")?.is_some();
+    let has_adcs_sm = optional_attr(adcs, "state_machine")?.is_some();
     // An OBC without a state machine has no modes and takes no part in the loop.
-    let has_obc = !obc.is_none() && !obc.getattr("state_machine")?.is_none();
-    let has_control_or_sm = has_ctrl || has_adcs_sm || has_obc;
-    let environment_for_record = environment.clone_ref(py);
-    let dynamics_for_record = dynamics.clone_ref(py);
-    let satellite_for_record = satellite.clone_ref(py);
-    let initial_orbit = state.as_ref(py).getattr("orbit")?;
-    let epoch_jd: f64 = initial_orbit.getattr("julian_date")?.extract()?;
-    let progress = solver_ref.getattr("progress")?;
-    let progress_chunk_steps = solver_ref.getattr("progress_chunk_steps")?;
-    let nees = format
-        .as_ref(py)
-        .getattr("normalized_estimation_error_squared")?;
-    let coupled_mod = py.import("GenADCS.backends.rust.propagation.coupled_propagators._coupled")?;
-    let prepared = py
-        .import("GenADCS.backends.rust.propagation.coupled_propagators._coupled_dynamics")?
-        .getattr("_prepare")?
-        .call1((
-            satellite_for_record.as_ref(py),
-            environment_for_record.as_ref(py),
-            dynamics_for_record.as_ref(py),
-        ))?;
-    let wheel_count: usize = prepared.getattr("wheel_commands")?.len()?;
-    let initial = py
-        .import("GenADCS.backends.rust.propagation.coupled_propagators._state_layout")?
-        .getattr("pack_state")?
-        .call1((state.as_ref(py), wheel_count))?;
-
-    let fields = py.import("GenADCS.backends.shared.simulationresult.field_specs")?;
-    let ctrl_log_flags: u32 = fields
-        .getattr("rust_control_flags")?
-        .call1((format.as_ref(py),))?
-        .extract()?;
-    let mu: f64 = prepared.getattr("mu")?.extract()?;
-    let eff_sensor_every = if has_sensor || !estimator.is_none(py) || has_control_or_sm {
-        sensor_n
-    } else {
-        0
+    let has_obc = match obc {
+        Some(obc) => !obc.getattr("state_machine")?.is_none(),
+        None => false,
     };
+    Ok(has_sensor || !estimator.is_none() || has_ctrl || has_adcs_sm || has_obc)
+}
 
-    // The split solver with ignore_thruster_force applies no thruster force.
-    let thruster_force_applied: bool = mode == "coupled"
-        || !(solver_ref.hasattr("ignore_thruster_force")?
-            && solver_ref
-                .getattr("ignore_thruster_force")?
-                .extract::<bool>()
-                .unwrap_or(false));
-    let (dt, result): (f64, &PyAny) = if mode == "coupled" {
-        let propagator = solver_ref.getattr("propagator")?;
-        let prop_name = propagator.get_type().name()?;
-        let adaptive = match prop_name {
+/// Inputs that the coupled and the split native loops share.
+struct RunInputs<'py> {
+    /// Module with the native loops.
+    coupled_mod: &'py PyModule,
+    solver: &'py PyAny,
+    environment: &'py PyAny,
+    adcs: &'py PyAny,
+    estimator: &'py PyAny,
+    /// None when the satellite has no OBC.
+    obc: &'py PyAny,
+    orbit: &'py PyAny,
+    /// Hardware and dynamics prepared for the native code.
+    prepared: &'py PyAny,
+    initial: &'py PyAny,
+    epoch_jd: f64,
+    tf: f64,
+    /// Steps between recorded rows.
+    record_every: usize,
+    /// Steps between sensor samples, or 0 to take none.
+    sensor_every: usize,
+    seed: u64,
+    nees: &'py PyAny,
+    progress: &'py PyAny,
+    progress_chunk_steps: &'py PyAny,
+    ctrl_log_flags: u32,
+    mu: f64,
+    model_kwargs: &'py PyDict,
+}
+
+impl<'py> RunInputs<'py> {
+    /// Call the native loop `name`. Its own arguments go between the shared
+    /// ones (`solver_args`) and after them (`last_args`).
+    fn call(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        dt: f64,
+        solver_args: Vec<PyObject>,
+        last_args: Vec<PyObject>,
+    ) -> PyResult<&'py PyAny> {
+        let mut args = vec![
+            self.initial.into_py(py),
+            self.epoch_jd.into_py(py),
+            dt.into_py(py),
+            self.tf.into_py(py),
+            self.record_every.into_py(py),
+            self.sensor_every.into_py(py),
+            self.prepared.into_py(py),
+            self.adcs.getattr("sensors")?.into_py(py),
+            self.environment.into_py(py),
+            self.seed.into_py(py),
+            self.estimator.into_py(py),
+            self.nees.into_py(py),
+        ];
+        args.extend(solver_args);
+        args.extend([
+            self.progress.into_py(py),
+            self.progress_chunk_steps.into_py(py),
+            self.adcs.into_py(py),
+            self.obc.into_py(py),
+            self.ctrl_log_flags.into_py(py),
+            self.mu.into_py(py),
+        ]);
+        args.extend(last_args);
+        self.coupled_mod
+            .getattr(name)?
+            .call(PyTuple::new(py, args), Some(self.model_kwargs))
+    }
+}
+
+/// Run the coupled loop. Returns the step size and the native result.
+fn run_coupled<'py>(py: Python<'py>, inputs: &RunInputs<'py>) -> PyResult<(f64, &'py PyAny)> {
+    let propagator = inputs.solver.getattr("propagator")?;
+    let adaptive =
+        match propagator.get_type().name()? {
             "CoupledDOP853Propagator" => true,
             "CoupledRK4Propagator" => false,
-            _ => {
-                return Err(PyTypeError::new_err(
-                    "Rust coupled simulation requires CoupledRK4Propagator or CoupledDOP853Propagator",
-                ))
-            }
+            _ => return Err(PyTypeError::new_err(
+                "Rust coupled simulation requires CoupledRK4Propagator or CoupledDOP853Propagator",
+            )),
         };
-        let dt: f64 = propagator.getattr("dt")?.extract()?;
-        let (rtol, atol, max_step, min_step): (f64, PyObject, f64, f64) = if adaptive {
-            let scalar_atol: bool = propagator.getattr("_scalar_atol")?.extract()?;
-            let prop_atol = propagator.getattr("atol")?;
-            let atol = if scalar_atol {
-                py.import("numpy")?
-                    .getattr("array")?
-                    .call1(([prop_atol.get_item(0)?.extract::<f64>()?],),)?
-                    .into_py(py)
-            } else {
-                prop_atol.into_py(py)
-            };
-            (
-                propagator.getattr("rtol")?.extract()?,
-                atol,
-                propagator.getattr("max_step")?.extract()?,
-                propagator.getattr("min_step")?.extract()?,
-            )
-        } else {
-            (
-                1e-9,
-                py.import("numpy")?.getattr("array")?.call1(([1e-12_f64],))?.into_py(py),
-                dt,
-                1e-6,
-            )
-        };
-        let args = PyTuple::new(
-            py,
-            [
-                initial.into_py(py),
-                epoch_jd.into_py(py),
-                dt.into_py(py),
-                tf.into_py(py),
-                n.into_py(py),
-                eff_sensor_every.into_py(py),
-                prepared.into_py(py),
-                adcs.getattr("sensors")?.into_py(py),
-                environment_for_record.clone_ref(py),
-                seed.into_py(py),
-                estimator.clone_ref(py),
-                nees.into_py(py),
-                adaptive.into_py(py),
-                rtol.into_py(py),
-                atol,
-                max_step.into_py(py),
-                min_step.into_py(py),
-                progress.into_py(py),
-                progress_chunk_steps.into_py(py),
-                adcs.into_py(py),
-                obc.into_py(py),
-                ctrl_log_flags.into_py(py),
-                mu.into_py(py),
-            ],
-        );
-        let res = coupled_mod
-            .getattr("simulate_coupled")?
-            .call(args, Some(model_kwargs))?;
-        (dt, res)
-    } else {
-        let orbital = solver_ref.getattr("orbital")?;
-        let attitude = solver_ref.getattr("attitude")?;
-        let orbital_propagator = orbital.getattr("propagator")?;
-        let orbital_type = orbital_propagator.get_type().name()?;
-        if orbital_type != "KeplerianOrbitalPropagator" && orbital_type != "SGP4OrbitalPropagator" {
-            return Err(PyTypeError::new_err(
-                "Rust split simulation requires KeplerianOrbitalPropagator or SGP4OrbitalPropagator",
-            ));
+    let dt: f64 = propagator.getattr("dt")?.extract()?;
+    let array = |value: f64| py.import("numpy")?.getattr("array")?.call1(([value],));
+    // RK4 ignores the tolerances and step limits.
+    let (rtol, atol, max_step, min_step): (f64, &PyAny, f64, f64) = if adaptive {
+        let scalar_atol: bool = propagator.getattr("_scalar_atol")?.extract()?;
+        let mut atol = propagator.getattr("atol")?;
+        if scalar_atol {
+            atol = array(atol.get_item(0)?.extract()?)?;
         }
-        // SGP4: fit or reuse the propagator's TLE (B* from a drag force or
-        // torque if any) before the native loop. Keep the signed seconds lost
-        // to Julian date rounding separate from the simulation clock.
-        let mut sgp4_residual_s = 0.0_f64;
-        let sgp4_tle: PyObject = if orbital_type == "SGP4OrbitalPropagator" {
-            let has_drag = prepared.getattr("drag_force")?.is_true()?
-                || prepared.getattr("drag_torque")?.is_true()?;
-            let bstar: PyObject = if has_drag {
-                coupled_mod
-                    .getattr("average_bstar")?
-                    .call1((
-                        prepared.getattr("areas")?,
-                        prepared.getattr("drag_coefficients")?,
-                        prepared.getattr("mass")?,
-                    ))?
-                    .into_py(py)
-            } else {
-                py.None()
-            };
-            let (_, residual_s): (f64, f64) = py
-                .import("GenADCS.backends.shared._sgp4_time")?
-                .call_method1("start_epoch", (initial_orbit,))?
-                .extract()?;
-            sgp4_residual_s = residual_s;
-            orbital_propagator.call_method1("bind", (initial_orbit, bstar))?;
-            let lines: (String, String) = orbital_propagator.getattr("tle")?.extract()?;
-            lines.into_py(py)
-        } else {
-            py.None()
-        };
-        let dt: f64 = orbital.getattr("dt")?.extract()?;
-        let attitude_propagator = attitude.getattr("propagator")?;
-        let attitude_type = attitude_propagator.get_type().name()?;
-        let reference_mode: i32 = if attitude_type == "ReferenceAttitudePropagator" {
-            let mode = attitude_propagator.getattr("mode")?;
-            if let Ok(value) = mode.extract::<i32>() {
-                value
-            } else {
-                match mode.extract::<String>()?.as_str() {
-                    "nadir" | "nadir-pointing" => 0,
-                    "along-track" => 1,
-                    "sun" | "sun-pointing" => 2,
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "unsupported reference attitude mode {other:?}"
-                        )))
-                    }
-                }
-            }
-        } else if attitude_type == "RK4AttitudePropagator" {
-            -1
-        } else {
-            return Err(PyTypeError::new_err(
-                "Rust split simulation requires RK4AttitudePropagator or ReferenceAttitudePropagator",
-            ));
-        };
-        let ignore_thruster_force: bool = if solver_ref.hasattr("ignore_thruster_force")? {
-            solver_ref.getattr("ignore_thruster_force")?.extract()?
-        } else {
-            false
-        };
-        let args = PyTuple::new(
-            py,
-            [
-                initial.into_py(py),
-                epoch_jd.into_py(py),
-                dt.into_py(py),
-                tf.into_py(py),
-                n.into_py(py),
-                eff_sensor_every.into_py(py),
-                prepared.into_py(py),
-                adcs.getattr("sensors")?.into_py(py),
-                environment_for_record.clone_ref(py),
-                seed.into_py(py),
-                estimator.clone_ref(py),
-                nees.into_py(py),
-                reference_mode.into_py(py),
-                progress.into_py(py),
-                progress_chunk_steps.into_py(py),
-                adcs.into_py(py),
-                obc.into_py(py),
-                ctrl_log_flags.into_py(py),
-                mu.into_py(py),
-                ignore_thruster_force.into_py(py),
-                sgp4_tle,
-                sgp4_residual_s.into_py(py),
-            ],
-        );
-        let res = coupled_mod
-            .getattr("simulate_uncoupled")?
-            .call(args, Some(model_kwargs))?;
-        (dt, res)
+        (
+            propagator.getattr("rtol")?.extract()?,
+            atol,
+            propagator.getattr("max_step")?.extract()?,
+            propagator.getattr("min_step")?.extract()?,
+        )
+    } else {
+        (1e-9, array(1e-12)?, dt, 1e-6)
     };
-    let trajectory = result.downcast::<PyTuple>().map_err(|_| {
-        PyValueError::new_err("native simulation must return times, states, and samples")
-    })?;
-    if trajectory.len() != 3 {
-        return Err(PyValueError::new_err(
-            "native simulation must return times, states, and samples",
-        ));
+    let solver_args = vec![
+        adaptive.into_py(py),
+        rtol.into_py(py),
+        atol.into_py(py),
+        max_step.into_py(py),
+        min_step.into_py(py),
+    ];
+    let result = inputs.call(py, "simulate_coupled", dt, solver_args, Vec::new())?;
+    Ok((dt, result))
+}
+
+/// Run the split loop. Returns the step size and the native result.
+fn run_split<'py>(py: Python<'py>, inputs: &RunInputs<'py>) -> PyResult<(f64, &'py PyAny)> {
+    let orbital = inputs.solver.getattr("orbital")?;
+    let attitude = inputs.solver.getattr("attitude")?;
+    let orbital_propagator = orbital.getattr("propagator")?;
+    let (sgp4_tle, sgp4_residual_s) = match orbital_propagator.get_type().name()? {
+        "KeplerianOrbitalPropagator" => (py.None(), 0.0),
+        "SGP4OrbitalPropagator" => bind_sgp4(py, orbital_propagator, inputs)?,
+        _ => return Err(PyTypeError::new_err(
+            "Rust split simulation requires KeplerianOrbitalPropagator or SGP4OrbitalPropagator",
+        )),
+    };
+    let dt: f64 = orbital.getattr("dt")?.extract()?;
+    let mode = reference_mode(attitude.getattr("propagator")?)?;
+    let ignore_thruster_force: bool = if inputs.solver.hasattr("ignore_thruster_force")? {
+        inputs.solver.getattr("ignore_thruster_force")?.extract()?
+    } else {
+        false
+    };
+    let solver_args = vec![mode.into_py(py)];
+    let last_args = vec![
+        ignore_thruster_force.into_py(py),
+        sgp4_tle,
+        sgp4_residual_s.into_py(py),
+    ];
+    let result = inputs.call(py, "simulate_uncoupled", dt, solver_args, last_args)?;
+    Ok((dt, result))
+}
+
+/// Fit or reuse the propagator's TLE (B* from a drag force or torque if any)
+/// before the native loop. Also returns the signed seconds lost to Julian date
+/// rounding, which stay separate from the simulation clock.
+fn bind_sgp4(
+    py: Python<'_>,
+    propagator: &PyAny,
+    inputs: &RunInputs<'_>,
+) -> PyResult<(PyObject, f64)> {
+    let prepared = inputs.prepared;
+    let has_drag =
+        prepared.getattr("drag_force")?.is_true()? || prepared.getattr("drag_torque")?.is_true()?;
+    let bstar: PyObject = if has_drag {
+        inputs
+            .coupled_mod
+            .getattr("average_bstar")?
+            .call1((
+                prepared.getattr("areas")?,
+                prepared.getattr("drag_coefficients")?,
+                prepared.getattr("mass")?,
+            ))?
+            .into_py(py)
+    } else {
+        py.None()
+    };
+    let (_, residual_s): (f64, f64) = py
+        .import("GenADCS.backends.shared._sgp4_time")?
+        .call_method1("start_epoch", (inputs.orbit,))?
+        .extract()?;
+    propagator.call_method1("bind", (inputs.orbit, bstar))?;
+    let lines: (String, String) = propagator.getattr("tle")?.extract()?;
+    Ok((lines.into_py(py), residual_s))
+}
+
+/// Code of the attitude to follow, or -1 to integrate the attitude with RK4.
+fn reference_mode(propagator: &PyAny) -> PyResult<i32> {
+    match propagator.get_type().name()? {
+        "RK4AttitudePropagator" => return Ok(-1),
+        "ReferenceAttitudePropagator" => {}
+        _ => return Err(PyTypeError::new_err(
+            "Rust split simulation requires RK4AttitudePropagator or ReferenceAttitudePropagator",
+        )),
     }
-    let times = trajectory.get_item(0)?.into_py(py);
+    let mode = propagator.getattr("mode")?;
+    if let Ok(value) = mode.extract::<i32>() {
+        return Ok(value);
+    }
+    match mode.extract::<String>()?.as_str() {
+        "nadir" | "nadir-pointing" => Ok(0),
+        "along-track" => Ok(1),
+        "sun" | "sun-pointing" => Ok(2),
+        other => Err(PyValueError::new_err(format!(
+            "unsupported reference attitude mode {other:?}"
+        ))),
+    }
+}
+
+/// The rows of a native run that the result keeps.
+struct RecordedRows<'py> {
+    times: &'py PyAny,
+    vectors: &'py PyAny,
+    samples: &'py PyDict,
+}
+
+/// Check the native result and keep every `record_every`-th step. The sensor
+/// fields are empty when the loop took no samples.
+fn select_rows<'py>(
+    py: Python<'py>,
+    result: &'py PyAny,
+    dt: f64,
+    record_every: usize,
+    sampled: bool,
+) -> PyResult<RecordedRows<'py>> {
+    let trajectory = result
+        .downcast::<PyTuple>()
+        .ok()
+        .filter(|trajectory| trajectory.len() == 3)
+        .ok_or_else(|| {
+            PyValueError::new_err("native simulation must return times, states, and samples")
+        })?;
+    let times = trajectory.get_item(0)?;
     let vectors = trajectory.get_item(1)?;
     let samples = trajectory.get_item(2)?;
-    let time_array: PyReadonlyArray1<'_, f64> = times.as_ref(py).extract()?;
+    let time_array: PyReadonlyArray1<'_, f64> = times.extract()?;
     let state_array: PyReadonlyArray2<'_, f64> = vectors.extract()?;
     let time_values = time_array.as_array();
     let state_values = state_array.as_array();
@@ -370,38 +338,143 @@ pub fn simulate(
             "trajectory arrays must be non-empty, rectangular and aligned",
         ));
     }
-    let rows = crate::simulate::recorded_rows(&time_values.to_vec(), dt, n)
+    let rows = crate::simulate::recorded_rows(&time_values.to_vec(), dt, record_every)
         .map_err(PyValueError::new_err)?;
     let row_indices = rows.to_pyarray(py);
     let all_rows = rows.len() == time_values.len();
-    let sampled_times = if all_rows {
-        times.as_ref(py)
-    } else {
-        times.as_ref(py).get_item(row_indices)?
+    let select = |value: &'py PyAny| {
+        if all_rows {
+            Ok(value)
+        } else {
+            value.get_item(row_indices)
+        }
     };
-    let sampled_vectors = if all_rows {
-        vectors
-    } else {
-        vectors.get_item(row_indices)?
-    };
+    let times = select(times)?;
+    let vectors = select(vectors)?;
     let selected = PyDict::new(py);
-    if has_sensor || !estimator.is_none(py) || has_control_or_sm {
+    if sampled {
         for (key, value) in samples.downcast::<PyDict>()? {
-            selected.set_item(
-                key,
-                if all_rows {
-                    value
-                } else {
-                    value.get_item(row_indices)?
-                },
-            )?;
+            selected.set_item(key, select(value)?)?;
         }
     } else {
         let empty = numpy::ndarray::Array2::<f64>::zeros((rows.len(), 0)).into_pyarray(py);
+        let fields = py.import("GenADCS.backends.shared.simulationresult.field_specs")?;
         for name in fields.getattr("SENSOR_FIELDS")?.iter()? {
             selected.set_item(name?, empty)?;
         }
     }
+    Ok(RecordedRows {
+        times,
+        vectors,
+        samples: selected,
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0,model_runtime=None,model_adcs=None,estimator_models=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn simulate(
+    py: Python<'_>,
+    satellite: PyObject,
+    environment: PyObject,
+    dynamics: PyObject,
+    state: PyObject,
+    solver: PyObject,
+    backend: &str,
+    resultsformat: Option<PyObject>,
+    seed: u64,
+    model_runtime: Option<PyObject>,
+    model_adcs: Option<PyObject>,
+    estimator_models: Option<PyObject>,
+) -> PyResult<PyObject> {
+    let model_kwargs = model_kwargs(py, model_runtime, model_adcs, estimator_models)?;
+    if !backend.eq_ignore_ascii_case("rust") {
+        return Err(PyValueError::new_err("backend must be 'rust'"));
+    }
+    let (solver, is_coupled) = select_solver(solver.as_ref(py))?;
+    let state = to_rust_state(py, state.as_ref(py))?;
+    let (satellite, environment) = (satellite.as_ref(py), environment.as_ref(py));
+    let dynamics = dynamics.as_ref(py);
+    let tf: f64 = solver.getattr("tf")?.extract()?;
+    let mut format = match &resultsformat {
+        Some(value) => value.as_ref(py),
+        None => py
+            .import("GenADCS.backends.shared.simulationresult.resultsformat")?
+            .getattr("ResultsFormat")?
+            .call0()?,
+    };
+    let adcs = satellite.getattr("adcs")?;
+    let sensor_n: usize = adcs.getattr("N")?.extract()?;
+    if sensor_n == 0 {
+        return Err(PyValueError::new_err("ADCSSubsystem.N must be positive"));
+    }
+    let estimator = adcs.getattr("estimator")?;
+    if !estimator.is_none() {
+        format = add_estimator_record(py, format, estimator)?;
+    }
+    if let Some(orbit_estimator) = optional_attr(adcs, "orbit_estimator")? {
+        format = add_estimator_record(py, format, orbit_estimator)?;
+    }
+    let record_every: usize = format.getattr("N")?.extract()?;
+    if record_every == 0 {
+        return Err(PyValueError::new_err("ResultsFormat.N must be positive"));
+    }
+    let obc = optional_attr(satellite, "obc")?;
+    let sampled = takes_samples(adcs, estimator, obc)?;
+    let orbit = state.getattr("orbit")?;
+    let epoch_jd: f64 = orbit.getattr("julian_date")?.extract()?;
+    let progress = solver.getattr("progress")?;
+    let progress_chunk_steps = solver.getattr("progress_chunk_steps")?;
+    let nees = format.getattr("normalized_estimation_error_squared")?;
+    let prepared = py
+        .import("GenADCS.backends.rust.propagation.coupled_propagators._coupled_dynamics")?
+        .getattr("_prepare")?
+        .call1((satellite, environment, dynamics))?;
+    let wheel_count: usize = prepared.getattr("wheel_commands")?.len()?;
+    let initial = py
+        .import("GenADCS.backends.rust.propagation.coupled_propagators._state_layout")?
+        .getattr("pack_state")?
+        .call1((state, wheel_count))?;
+    let ctrl_log_flags: u32 = py
+        .import("GenADCS.backends.shared.simulationresult.field_specs")?
+        .getattr("rust_control_flags")?
+        .call1((format,))?
+        .extract()?;
+    // The split solver with ignore_thruster_force applies no thruster force.
+    let thruster_force_applied: bool = is_coupled
+        || !(solver.hasattr("ignore_thruster_force")?
+            && solver
+                .getattr("ignore_thruster_force")?
+                .extract::<bool>()
+                .unwrap_or(false));
+    let inputs = RunInputs {
+        coupled_mod: py.import("GenADCS.backends.rust.propagation.coupled_propagators._coupled")?,
+        solver,
+        environment,
+        adcs,
+        estimator,
+        obc: obc.unwrap_or_else(|| py.None().into_ref(py)),
+        orbit,
+        prepared,
+        initial,
+        epoch_jd,
+        tf,
+        record_every,
+        sensor_every: if sampled { sensor_n } else { 0 },
+        seed,
+        nees,
+        progress,
+        progress_chunk_steps,
+        ctrl_log_flags,
+        mu: prepared.getattr("mu")?.extract()?,
+        model_kwargs,
+    };
+    let (dt, result) = if is_coupled {
+        run_coupled(py, &inputs)?
+    } else {
+        run_split(py, &inputs)?
+    };
+    let recorded = select_rows(py, result, dt, record_every, sampled)?;
     let record_kwargs = PyDict::new(py);
     record_kwargs.set_item("seed", seed)?;
     record_kwargs.set_item("dt", dt)?;
@@ -411,17 +484,17 @@ pub fn simulate(
         .getattr("record_samples")?
         .call(
             (
-                sampled_times,
-                sampled_vectors,
+                recorded.times,
+                recorded.vectors,
                 format,
-                satellite_for_record,
-                environment_for_record,
-                dynamics_for_record,
+                satellite,
+                environment,
+                dynamics,
                 epoch_jd,
                 backend,
-                selected,
+                recorded.samples,
             ),
-            Some(&record_kwargs),
+            Some(record_kwargs),
         )?;
     Ok(result.into_py(py))
 }

@@ -319,7 +319,7 @@ impl ModelSatellite {
 }
 
 /// The measurement models an estimator uses, one per sensor in `specs`.
-fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
+pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
     let mut config = super::attitude_mekf::SensorConfig::default();
     let mut total_width = 0;
     for s in specs {

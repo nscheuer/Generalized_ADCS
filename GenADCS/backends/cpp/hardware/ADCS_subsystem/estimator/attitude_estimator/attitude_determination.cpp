@@ -800,6 +800,7 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
   Eigen::Matrix3d rate_noise = Eigen::Map<const RowMatrix3>(memory.data() + 38);
   Eigen::Matrix3d cross = Eigen::Map<const RowMatrix3>(memory.data() + 47);
   if (memory[0] > 0.0 && dt > 0.0) {
+    // The profile maps inertial to body, so a body rate w turns it by -w * dt.
     const Eigen::Matrix3d turn = body_turn(-w * dt);
     const Eigen::Matrix3d back = turn.transpose();
     profile = turn * profile;

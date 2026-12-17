@@ -28,6 +28,7 @@ class AttitudeEKF(AttitudeFilter):
 
 @njit(cache=True, nogil=True)
 def _propagate(q, w, dt):
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     return normalize_quaternion(multiply(rotation_vector_to_quaternion(-w * dt), q))
 
 
