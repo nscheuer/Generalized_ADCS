@@ -1,3 +1,6 @@
+// A JPL input [x, y, z, w] becomes the Hamilton quaternion [w, -x, -y, -z].
+// See docs/source/CONVENTIONS.md.
+
 #include "quaternion.hpp"
 #include "../../vector.hpp"
 #include "algebra.hpp"

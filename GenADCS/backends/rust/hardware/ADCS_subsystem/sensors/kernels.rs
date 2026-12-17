@@ -1,4 +1,6 @@
 //! Rust implementations of the shared sensor measurement and estimation kernels.
+//! The body-to-sensor rotation applies orientation first, then misalignment.
+//! See docs/source/CONVENTIONS.md.
 
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
