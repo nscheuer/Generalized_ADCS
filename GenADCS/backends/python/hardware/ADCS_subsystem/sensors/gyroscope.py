@@ -11,7 +11,12 @@ from .sensor import Sensor, StandaloneStream, advance_sensor_bias
 
 
 class Gyroscope:
-    """Three-axis rate sensor with additive sensor-frame bias and covariance."""
+    """Three-axis rate sensor with additive sensor-frame bias and covariance.
+
+    ``noise`` is the 3 x 3 covariance of one reading in (rad/s)². ``bias`` is three
+    values or a bias model, and ``saturation_value`` is the largest reading per
+    axis, both in rad/s and in sensor axes.
+    """
 
     _measurement_stream = StandaloneStream.GYROSCOPE
     seed = 0
