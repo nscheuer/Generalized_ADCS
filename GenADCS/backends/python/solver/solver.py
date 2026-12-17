@@ -2,6 +2,7 @@ import math
 from dataclasses import dataclass, field
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
+from GenADCS.backends.shared.solver_settings import check_coupled_settings
 
 from .attitude_solver import AttitudeSolver
 from .coupled_solver import CoupledSolver
@@ -27,7 +28,8 @@ class Solver:
     :type coupled: CoupledSolver | None
     :param tf: Final simulation time in seconds (required for split mode). With
         ``coupled`` the ``CoupledSolver``'s own ``tf``, ``progress`` and
-        ``progress_chunk_steps`` are used.
+        ``progress_chunk_steps`` are used. A different ``tf`` here raises
+        ``ValueError``; different progress settings give a warning.
     :type tf: float | None
     :param progress: Whether to display progress updates.
     :type progress: bool
@@ -66,6 +68,10 @@ class Solver:
             raise ValueError(
                 "ignore_thruster_force applies to the split solver only; "
                 "a CoupledSolver applies the thruster force"
+            )
+        if self.coupled is not None:
+            check_coupled_settings(
+                self.coupled, self.tf, self.progress, self.progress_chunk_steps, stacklevel=4
             )
         if self.coupled is None:
             if self.tf is None or not math.isfinite(float(self.tf)) or self.tf < 0:
