@@ -58,7 +58,7 @@ struct NoiseBlock {
 
 fn pack_rhs(p_zx: &[[f64; 6]], residual: &[f64], rhs: &mut Vec<f64>) {
     rhs.resize(residual.len() * 7, 0.0);
-    for (i, row) in rhs.chunks_exact_mut(7).enumerate() {
+    for (i, row) in rhs.as_chunks_mut::<7>().0.iter_mut().enumerate() {
         row[..6].copy_from_slice(&p_zx[i]);
         row[6] = residual[i];
     }
@@ -97,7 +97,8 @@ impl AttitudeBatchedUKF {
 
 /// Predict, then apply the stacked update of every sensor except the fine Sun and Earth
 /// sensors (codes 4 and 5), which `fine_sensor_updates` applies afterwards.
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn predict_and_stack(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -109,7 +110,7 @@ fn predict_and_stack(
     alpha: f64,
     beta: f64,
     kappa: f64,
-    mut diagnostics: Option<&mut [f64; 96]>,
+    diagnostics: Option<&mut [f64; 96]>,
     process: Process,
     workspace: &mut BatchedWorkspace,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
@@ -158,7 +159,7 @@ fn predict_and_stack(
             // Applied one at a time after the stacked update (fine_sensor_updates).
             continue;
         }
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
         dz_t.resize(m_total + meas_width, [0.0; SIGMA_COUNT]);
         res_all.resize(m_total + meas_width, 0.0);
         let mut coarse_sun_noise = None;
@@ -240,8 +241,8 @@ fn predict_and_stack(
                         .map(|k| w_c[k] * dz_t[m_total][k] * dz_t[m_total][k])
                         .sum();
                     let terms = coarse_sun_censoring(config, i, z_mean_a, variance, observed[0]);
-                    for k in 0..SIGMA_COUNT {
-                        dz_t[m_total][k] *= terms.slope;
+                    for value in &mut dz_t[m_total][..SIGMA_COUNT] {
+                        *value *= terms.slope;
                     }
                     res_all[m_total] = observed[0] - terms.expected;
                     coarse_sun_noise = Some(terms.noise);
@@ -395,7 +396,7 @@ fn predict_and_stack(
         }
         p = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));
 
-        if let Some(out) = diagnostics.as_deref_mut() {
+        if let Some(out) = diagnostics {
             let diag_w = m_total.min(3);
             for a in 0..3 {
                 out[43 + a] = if a < diag_w { res_all[a] } else { f64::NAN };
@@ -444,7 +445,6 @@ fn predict_and_stack(
 /// other sensors: sigma points are drawn again from the current estimate and carry no
 /// field-of-view test (the finite reading is the gate). This is the update of the sequential
 /// UKF. Diagnostics are those of the last sensor applied.
-#[allow(clippy::too_many_arguments)]
 fn fine_sensor_updates(
     mut q: [f64; 4],
     mut w: [f64; 3],
@@ -532,7 +532,6 @@ fn fine_sensor_updates(
     Ok((q, w, p))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -567,7 +566,6 @@ fn step_impl(
 }
 
 /// Predict and consume all valid attitude sensor readings from prepared sensor rows.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     w: [f64; 3],
@@ -626,7 +624,6 @@ pub fn step_diagnostics_process(
 }
 
 /// Same tick as [`step_diagnostics_process`], reusing storage between ticks.
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics_with_workspace(
     state: &mut AttitudeBatchedUKF,
     dt: f64,

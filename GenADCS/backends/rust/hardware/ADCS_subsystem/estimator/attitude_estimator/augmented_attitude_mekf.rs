@@ -68,6 +68,13 @@ impl PsdSpec {
     }
 }
 
+/// Augmented state vector, PSDs, metadata, sensor bias map and nominal
+/// inertia, as `build_augmented_config` returns them.
+pub type AugmentedConfig = (Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3);
+
+/// Quaternion, body rate, augmented state and flattened covariance.
+pub type AugmentedEstimate = ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AugmentedMeta {
     pub n_bias: usize,
@@ -140,7 +147,6 @@ pub fn to_inertia_vec6_from_matrix(mat: Mat3) -> Result<[f64; 6], String> {
 }
 
 impl AugmentedAttitudeMEKF {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         quaternion: [f64; 4],
         rate: [f64; 3],
@@ -266,7 +272,7 @@ impl AugmentedAttitudeMEKF {
         &self,
         sensors: &[(&str, bool)],
         satellite_inertia: Option<Mat3>,
-    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+    ) -> Result<AugmentedConfig, String> {
         let mut sensor_bias_map = vec![[-1isize, -1isize]; sensors.len()];
         let mut n_bias = 0usize;
         for (idx, (name, est_bias)) in sensors.iter().enumerate() {
@@ -369,6 +375,8 @@ impl AugmentedAttitudeMEKF {
         ))
     }
 
+    // Builds a new runtime state from the borrowed filter; the name is kept.
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_runtime_state(
         &self,
         sensors: &[(&str, bool)],
@@ -559,7 +567,6 @@ pub(crate) fn rk4_propagate_state(
     Ok((q_next, w_next))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn predict_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -574,7 +581,7 @@ pub fn predict_augmented(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
     dt: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
@@ -827,11 +834,10 @@ pub fn correct_augmented(
     residual: &[f64],
     h: &[f64],
     r_cov: &[f64],
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     Ok(correct_detail(q, w, aug_state, p, n_total, residual, h, r_cov)?.next)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_detail(
     q: [f64; 4],
     w: [f64; 3],
@@ -917,9 +923,8 @@ pub(crate) fn direction_measurement_with_bias(
         return direction_prediction(config, index, q);
     }
     let mut cfg_copy = config.clone();
-    for j in 0..bias_override.len().min(6) {
-        cfg_copy.bias[index][j] = bias_override[j];
-    }
+    let n = bias_override.len().min(6);
+    cfg_copy.bias[index][..n].copy_from_slice(&bias_override[..n]);
     direction_prediction(&cfg_copy, index, q)
 }
 
@@ -939,13 +944,11 @@ pub(crate) fn direction_measurement_with_bias_ungated(
         return direction_prediction_ungated(config, index, q);
     }
     let mut cfg_copy = config.clone();
-    for j in 0..bias_override.len().min(6) {
-        cfg_copy.bias[index][j] = bias_override[j];
-    }
+    let n = bias_override.len().min(6);
+    cfg_copy.bias[index][..n].copy_from_slice(&bias_override[..n]);
     direction_prediction_ungated(&cfg_copy, index, q)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -962,14 +965,13 @@ pub fn step_augmented(
     dt: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, None, dt, readings, sensor_config, None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -988,7 +990,7 @@ fn step_impl(
     readings: &[f64],
     sensor_config: &SensorConfig,
     mut diagnostics: Option<&mut [f64]>,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let mag_field_i = sensor_config
         .code
         .iter()
@@ -1341,6 +1343,8 @@ pub fn step_diagnostics(
 
 // --- Math helpers ---
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
     let mut mat = [
         [a[0][0], a[0][1], a[0][2], b[0]],

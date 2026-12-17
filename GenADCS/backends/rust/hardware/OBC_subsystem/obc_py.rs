@@ -438,7 +438,6 @@ pub struct PyInFOV {
 impl PyInFOV {
     #[new]
     #[pyo3(signature = (lat, lon, alt_km=0.0, max_off_nadir_deg=45.0, negate=false, goal=None, *, alt=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         lat: f64,

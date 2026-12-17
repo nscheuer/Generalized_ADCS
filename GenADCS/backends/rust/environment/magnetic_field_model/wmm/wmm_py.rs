@@ -1,5 +1,7 @@
 use super::*;
 
+// The Python class is named WMM.
+#[allow(clippy::upper_case_acronyms)]
 #[pyclass(extends = MagneticFieldModel)]
 pub(super) struct WMM {
     model: Wmm2025,

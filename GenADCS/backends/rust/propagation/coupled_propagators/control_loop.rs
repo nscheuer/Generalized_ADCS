@@ -19,6 +19,10 @@ use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
 use super::Runtime;
 
+/// Attitude control error [rad], covariance trace, eclipse flag, rate error, Sun
+/// position and estimate validity for the OBC conditions.
+type ObcConditionInputs = (f64, f64, bool, f64, [f64; 3], bool);
+
 /// The OBC sees either an unsampled prior at startup or the last live estimate.
 struct ObcEstimate {
     quaternion: Option<[f64; 4]>,
@@ -47,7 +51,6 @@ impl ObcEstimate {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_obc_cond_inputs(
     obc_rt: &OBCRuntime,
     has_adcs_sm: bool,
@@ -59,7 +62,7 @@ fn compute_obc_cond_inputs(
     estimate: &ObcEstimate,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
-) -> Result<(f64, f64, bool, f64, [f64; 3], bool), String> {
+) -> Result<ObcConditionInputs, String> {
     let est_valid = estimate.health == Health::Valid;
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;
@@ -310,7 +313,6 @@ pub struct ControlLoopContext {
 }
 
 impl ControlLoopContext {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         has_obc: bool,
         obc_rt: OBCRuntime,

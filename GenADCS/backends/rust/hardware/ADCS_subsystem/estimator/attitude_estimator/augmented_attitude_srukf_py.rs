@@ -65,7 +65,6 @@ impl PyAugmentedAttitudeSRUKF {
     }
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(
         quaternion,
         rate,
@@ -394,7 +393,6 @@ impl PyAugmentedAttitudeSRUKF {
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, alpha=1.0, beta=2.0, kappa=None))]
 fn predict_augmented_srukf(
     py: Python<'_>,
@@ -444,7 +442,6 @@ fn predict_augmented_srukf(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]
 fn step_augmented_srukf(
     py: Python<'_>,

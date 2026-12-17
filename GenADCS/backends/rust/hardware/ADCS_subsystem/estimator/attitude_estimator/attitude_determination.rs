@@ -266,6 +266,8 @@ struct Observation {
 /// Directions and sigmas of one tick, and the body rate of the last enabled
 /// gyroscope with a finite reading; see the Python
 /// ``determination_observations``.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn determination_observations(
     readings: &[f64],
     config: &SensorConfig,
@@ -432,6 +434,8 @@ fn triad_covariance(b1: [f64; 3], b2: [f64; 3], sigma1: f64, sigma2: f64) -> [[f
 /// Attitude quaternion of the profile matrix ``B = sum w_i b_i r_i^T``, with
 /// ``z = sum w_i b_i x r_i`` its antisymmetric part: the unit eigenvector of
 /// the largest eigenvalue of Davenport's 4x4 matrix; see [`quest`].
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn davenport_quaternion(b_mat: [[f64; 3]; 3], z: [f64; 3]) -> Result<[f64; 4], &'static str> {
     let mut s = [[0.0; 3]; 3];
     for i in 0..3 {
@@ -738,7 +742,6 @@ impl AttitudeTRIAD {
 /// sensor of the ADCS subsystem (missing entries count as 1.0). See the
 /// Python ``step_determination``: without a solution the attitude is held and
 /// the attitude block of ``covariance`` is NaN; the other blocks are untouched.
-#[allow(clippy::too_many_arguments)]
 pub fn step_determination(
     use_quest: bool,
     q: &mut [f64; 4],
@@ -807,7 +810,7 @@ pub fn step_determination(
             {
                 continue;
             }
-            if second.map_or(true, |s| obs[k].sigma < obs[s].sigma) {
+            if second.is_none_or(|s| obs[k].sigma < obs[s].sigma) {
                 second = Some(k);
             }
         }
@@ -924,7 +927,6 @@ fn request_inverse(
 /// See the Python ``step_request``: ``memory`` is ``[m, n, B, F, U, G, N, X]`` and is
 /// updated in place; without a solution the attitude is held and the attitude
 /// block of ``covariance`` is NaN; the other blocks are untouched.
-#[allow(clippy::too_many_arguments)]
 pub fn step_request(
     q: &mut [f64; 4],
     w: &mut [f64; 3],

@@ -104,6 +104,8 @@ fn ukf_weights(
     Ok((gamma, w_m, w_c))
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn jacobi_eigh_n<const N: usize>(mut a: [[f64; N]; N]) -> ([f64; N], [[f64; N]; N]) {
     let mut v = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }));
     for _ in 0..(64 * N * N) {
@@ -184,6 +186,8 @@ fn cholesky_n<const N: usize>(a: [[f64; N]; N]) -> Result<[[f64; N]; N], &'stati
     Ok(l)
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn cholesky_psd_n<const N: usize>(p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
     if p.iter().flatten().any(|x| !x.is_finite()) {
         return Err("UKF covariance must be finite");
@@ -308,6 +312,8 @@ fn rank1_fallback<const N: usize>(
 
 /// Householder QR on the first `rows` rows of `a` (`rows >= COLS`), returning lower-triangular
 /// `S = R^T` with non-negative diagonal entries.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn qr_to_lower<const MAX_ROWS: usize, const COLS: usize>(
     mut a: [[f64; COLS]; MAX_ROWS],
     rows: usize,
@@ -534,7 +540,6 @@ fn predict_sqrt(
 }
 
 /// Mean and QR/cholupdate square root of propagated sigma points plus `noise`.
-#[allow(clippy::too_many_arguments)]
 fn square_root_prediction(
     q_prop: &[[f64; 4]; SIGMA_COUNT],
     w_prop: &[[f64; 3]; SIGMA_COUNT],
@@ -581,7 +586,6 @@ fn square_root_prediction(
 /// The additive noise is the Van Loan `Qd` at the prior mean plus the held
 /// actuator-noise term, folded in through the same QR as the constant-rate
 /// noise.
-#[allow(clippy::too_many_arguments)]
 fn predict_sqrt_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -617,7 +621,6 @@ fn predict_sqrt_dynamics(
     square_root_prediction(&q_prop, &w_prop, w_mean, &w_m, &w_c, noise, max_noise, dt)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn predict_sqrt_with(
     q: [f64; 4],
     w: [f64; 3],
@@ -638,7 +641,6 @@ fn predict_sqrt_with(
 }
 
 /// Propagate sigma points in square-root form and return covariance `P = S * S^T`.
-#[allow(clippy::too_many_arguments)]
 pub fn predict(
     q: [f64; 4],
     w: [f64; 3],
@@ -655,7 +657,6 @@ pub fn predict(
 }
 
 /// Dynamics-model prediction in square-root form; returns `P = S * S^T`.
-#[allow(clippy::too_many_arguments)]
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -683,7 +684,8 @@ struct SquareRootCorrection {
     p_zz: Mat3,
 }
 
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn correct_srukf_m<const M: usize>(
     q: [f64; 4],
     w: [f64; 3],
@@ -747,9 +749,7 @@ fn correct_srukf_m<const M: usize>(
             }
             k_row[a] = sum / s_z[a][a];
         }
-        for a in 0..M {
-            gain[r][a] = k_row[a];
-        }
+        gain[r][..M].copy_from_slice(&k_row);
     }
 
     let mut delta = [0.0; 6];
@@ -827,7 +827,6 @@ pub(crate) fn noise_sqrt_plus(s_r: [[f64; 2]; 2], extra: [[f64; 2]; 2]) -> [[f64
     [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]]
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -902,9 +901,7 @@ fn record_measurement_diagnostics(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Non-detection update for a silent fine sensor; see `direction_correction`.
-#[allow(clippy::too_many_arguments)]
 fn correct_non_detection(
     q: [f64; 4],
     w: [f64; 3],
@@ -1023,7 +1020,7 @@ fn step_impl(
         let (q_pts, w_pts, w_m, w_c) =
             sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
         let mut scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
 
         if kind == 0 {
@@ -1194,8 +1191,8 @@ fn step_impl(
                         .sum();
                     let terms =
                         coarse_sun_censoring(config, i, z_mean[0], variance, observed[0]);
-                    for k in 0..SIGMA_COUNT {
-                        dz_pts[k][0] *= terms.slope;
+                    for point in &mut dz_pts[..SIGMA_COUNT] {
+                        point[0] *= terms.slope;
                     }
                     residual[0] = observed[0] - terms.expected;
                     // correct_srukf reads the noise standard deviation from here.
@@ -1258,7 +1255,6 @@ fn step_impl(
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
 /// The fine-sensor underweighting is off.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     w: [f64; 3],
@@ -1287,7 +1283,6 @@ pub fn step(
 }
 
 /// `step` with the fine-sensor underweighting switched on or off.
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_underweighting(
     q: [f64; 4],
     w: [f64; 3],
@@ -1324,7 +1319,6 @@ pub fn step_with_underweighting(
 /// reading is NaN is used as "target outside the field of view" (see
 /// `direction_correction`); the Sun sensor only while `sun_lit` says that the
 /// Sun is not eclipsed.
-#[allow(clippy::too_many_arguments)]
 pub fn step_no_reading(
     q: [f64; 4],
     w: [f64; 3],
@@ -1360,7 +1354,6 @@ pub fn step_no_reading(
 /// `step` with both fine-sensor switches: the underweighting, and the
 /// no-reading update (`no_reading_update`, with the Sun sensor used only while
 /// `sun_lit` says that the Sun is not eclipsed).
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_switches(
     q: [f64; 4],
     w: [f64; 3],
@@ -1424,7 +1417,6 @@ pub fn step_diagnostics_sun(
 }
 
 /// [`step_diagnostics_sun`] with an optional dynamics process model.
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics_process(
     state: &mut AttitudeSequentialSRUKF,
     dt: f64,

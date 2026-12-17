@@ -5,6 +5,8 @@ fn dcmarg(py: Python<'_>, x: &PyAny) -> PyResult<M> {
         mat3(py, x, "DCM")
     }
 }
+// The Python class is named DCM.
+#[allow(clippy::upper_case_acronyms)]
 #[pyclass]
 struct DCM {
     m: M,

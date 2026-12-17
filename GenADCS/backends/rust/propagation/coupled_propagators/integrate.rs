@@ -1,3 +1,5 @@
+// The SGP4 propagator in this crate includes the same shared source.
+#[allow(clippy::duplicate_mod)]
 #[path = "../../helpers/math/time/time_grid.rs"]
 mod time_grid;
 use self::time_grid::{split_duration, time_reached, GRID_RTOL};
@@ -170,6 +172,9 @@ pub fn tick_index(step: Option<usize>, every: usize) -> Option<u64> {
     }
 }
 
+/// Recorded times and the state at each recorded time.
+pub type Trajectory = (Vec<f64>, Vec<Vec<f64>>);
+
 /// Integrate an already constructed Rust runtime without entering Python.
 pub fn integrate_rk4_native<E, F>(
     y: Vec<f64>,
@@ -181,7 +186,7 @@ pub fn integrate_rk4_native<E, F>(
     progress_chunk_steps: usize,
     record_every: usize,
     poll: F,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
 {
@@ -204,7 +209,6 @@ where
 /// The observer gets the elapsed time, the state, whether the row is recorded,
 /// and the whole number of `dt` steps completed (`None` on a `tf` remainder
 /// step that ends off the step grid).
-#[allow(clippy::too_many_arguments)]
 pub fn integrate_rk4_observed<E, F, O>(
     y: Vec<f64>,
     jd: f64,
@@ -216,7 +220,7 @@ pub fn integrate_rk4_observed<E, F, O>(
     record_every: usize,
     poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
@@ -238,7 +242,6 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn integrate_rk4_core<E, F, O>(
     mut y: Vec<f64>,
     jd: f64,
@@ -250,7 +253,7 @@ fn integrate_rk4_core<E, F, O>(
     record_every: usize,
     mut poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut RuntimeRef<'_>) -> Result<bool, String>,
@@ -346,7 +349,7 @@ pub fn integrate_dop853_native<E, F>(
     progress_chunk_steps: usize,
     record_every: usize,
     poll: F,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
 {
@@ -373,7 +376,6 @@ where
 ///
 /// The observer gets the whole number of `dt` steps completed at each sample
 /// stop, and `None` for steps between stops and for a final `tf` off the grid.
-#[allow(clippy::too_many_arguments)]
 pub fn integrate_dop853_observed<E, F, O>(
     y: Vec<f64>,
     jd: f64,
@@ -389,7 +391,7 @@ pub fn integrate_dop853_observed<E, F, O>(
     record_every: usize,
     poll: F,
     observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
@@ -401,7 +403,6 @@ where
 }
 
 /// Keep the observer clock independent of which rows the caller retains.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn integrate_dop853_scheduled<E, F, O>(
     y: Vec<f64>,
     jd: f64,
@@ -418,7 +419,7 @@ pub(crate) fn integrate_dop853_scheduled<E, F, O>(
     record_every: usize,
     poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
@@ -445,7 +446,6 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn integrate_dop853_core<E, F, O>(
     mut y: Vec<f64>,
     jd: f64,
@@ -462,7 +462,7 @@ fn integrate_dop853_core<E, F, O>(
     record_every: usize,
     mut poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut RuntimeRef<'_>) -> Result<bool, String>,
@@ -553,7 +553,7 @@ where
         None
     };
     while t < tf {
-        if trials % progress_chunk_steps.max(1) == 0 {
+        if trials.is_multiple_of(progress_chunk_steps.max(1)) {
             poll().map_err(IntegrationError::Callback)?;
         }
         trials += 1;

@@ -142,7 +142,6 @@ fn rate_measurement(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn earthshine_measurement(
     py: Python<'_>,
     sun_from_earth: &PyAny,

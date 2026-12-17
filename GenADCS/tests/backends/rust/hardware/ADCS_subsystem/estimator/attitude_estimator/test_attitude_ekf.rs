@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::attitude_ekf::{
     correct_gyro, correct_star_tracker, predict, step, step_diagnostics, AttitudeEKF, Mat7,
 };

@@ -34,7 +34,6 @@ fn censored_measurement_terms(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn censored_measurement_update(
     reading: f64,
     mean: f64,

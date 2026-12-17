@@ -4,7 +4,6 @@ use super::controller::{
     allocate_dipoles, read_first_sensor_body, Controller, SensorConfig, CTRL_BDOT,
 };
 
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     gain: f64,
     dt_ctrl: f64,

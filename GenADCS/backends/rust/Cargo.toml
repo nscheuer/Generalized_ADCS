@@ -34,8 +34,19 @@ default-members = [
     "environment/magnetic_field_model", "environment/star_catalogue",
 ]
 
+[workspace.lints.clippy]
+# Constructors and Python entry points mirror the Python and C++ signatures
+# one parameter per value. Issue #630 will group them; until then allow it.
+too_many_arguments = "allow"
+# `!(x > 0.0)` is the NaN-rejecting guard: it is true for NaN, unlike
+# `x <= 0.0`. The estimators and bias models rely on it, so allow it.
+neg_cmp_op_on_partial_ord = "allow"
+
 [features]
 python-extension = ["pyo3/extension-module"]
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+
+[lints]
+workspace = true

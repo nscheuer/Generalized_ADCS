@@ -1,4 +1,8 @@
 //! The simulation sampler advances each sensor's truth bias once per tick.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use crate::simulation_sampling::{SensorSpec, SimulationSampler};
 use crate::Runtime;
 

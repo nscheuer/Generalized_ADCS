@@ -191,7 +191,6 @@ impl PyAugmentedAttitudeMEKF {
     }
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(
         quaternion,
         rate,
@@ -597,7 +596,6 @@ pub(crate) fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn predict_augmented(
     py: Python<'_>,
     q: &PyAny,
@@ -686,7 +684,6 @@ fn correct_augmented(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None))]
 fn step_augmented(
     py: Python<'_>,

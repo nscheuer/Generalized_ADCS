@@ -196,7 +196,6 @@ pub(super) fn advance_biases(
 
 /// Current truth bias plus the scale-factor error of the unsaturated,
 /// bias-free ideal value h, so that the reading is (1 + f) h + b.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn scaled_bias(
     s: &SensorSpec,
     w: [f64; 3],
@@ -330,6 +329,9 @@ pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::Se
     config
 }
 
+// One state per simulation, so the size difference costs little; boxing
+// would add an allocation and indirection on every estimator step.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum EstimateState {
     Mekf(super::base::AttitudeEstimator),
@@ -1481,7 +1483,6 @@ impl SimulationSampler {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn update_attitude(
         &mut self,
         y: &[f64],

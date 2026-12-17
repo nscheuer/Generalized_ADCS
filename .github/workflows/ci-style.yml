@@ -26,8 +26,11 @@ jobs:
           cache-dependency-path: |
             .github/scripts/style-requirements.txt
             pyproject.toml
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned so that lints added by a new Rust release don't fail every PR.
+      # Raise it deliberately, together with any fixes the new Clippy asks for.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
       - name: Install checkers and Python dependencies
         run: python -m pip install -r .github/scripts/style-requirements.txt -e .
@@ -37,3 +40,10 @@ jobs:
         # Compare the checked-out merge against its own first parent, even
         # when the target branch has advanced since the event was created.
         run: python .github/scripts/check_changes.py HEAD^1
+      # Clippy covers the whole workspace, so a warning fails CI wherever it is.
+      - name: Clippy with warnings denied
+        env:
+          PYO3_PYTHON: python
+        run: >-
+          cargo clippy --manifest-path GenADCS/backends/rust/Cargo.toml
+          --workspace --all-targets --locked -- -D warnings

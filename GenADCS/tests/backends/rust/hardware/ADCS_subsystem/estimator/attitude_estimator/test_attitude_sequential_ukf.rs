@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
     predict, quaternion_mean, step, step_diagnostics, step_with_underweighting,
@@ -246,6 +249,8 @@ fn ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
     let mut bias = vec![[0.0; 6]; 2];
     bias[0][0] = 0.002;
     bias[0][1] = -0.001;
+    // Quaternion components as written in the Python test.
+    #[allow(clippy::approx_constant)]
     let config = SensorConfig {
         code: vec![4, 5],
         orientation: vec![

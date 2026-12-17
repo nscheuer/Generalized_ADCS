@@ -10,7 +10,6 @@ fn mat3_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn quaternion_pd_step(
     q: [f64; 4],
     omega: [f64; 3],

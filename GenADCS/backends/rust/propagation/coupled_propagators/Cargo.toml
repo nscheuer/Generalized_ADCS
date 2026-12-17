@@ -27,3 +27,6 @@ adcs_subsystem = { package = "adcs-omni-rust-adcs-subsystem", path = "../../hard
 obc_subsystem = { package = "adcs-omni-rust-obc-subsystem", path = "../../hardware/OBC_subsystem" }
 math_native = { package = "adcs-omni-rust-math", path = "../../helpers/math" }
 frames_native = { package = "adcs-omni-rust-frames", path = "../../helpers/math/frames" }
+
+[lints]
+workspace = true

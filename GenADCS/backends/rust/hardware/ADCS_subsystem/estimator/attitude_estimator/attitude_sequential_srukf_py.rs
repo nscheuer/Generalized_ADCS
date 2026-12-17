@@ -114,7 +114,6 @@ impl PyAttitudeSequentialSRUKF {
 
     #[new]
     #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -193,7 +192,6 @@ impl PyAttitudeSequentialSRUKF {
 
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
-#[allow(clippy::too_many_arguments)]
 fn srukf_predict(
     py: Python<'_>,
     q: &PyAny,
@@ -224,7 +222,6 @@ fn srukf_predict(
 /// to false, which turns off the update of the fine Sun sensor only.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=true, no_reading_update=false, sun_lit=false))]
-#[allow(clippy::too_many_arguments)]
 fn srukf_step(
     py: Python<'_>,
     q: &PyAny,

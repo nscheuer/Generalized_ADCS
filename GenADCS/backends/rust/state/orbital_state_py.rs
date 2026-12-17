@@ -181,10 +181,14 @@ impl OrbitalState {
             body.get_type().str()?.to_str()?,
             body.str()?.to_str()?
         );
-        let current = self.body_positions_source.as_ref().map_or(false, |(jd, source)| {
-            *jd == self.julian_date
-                && source.as_ref().map(|v| v.as_ptr()) == self.ephemeris.as_ref().map(|v| v.as_ptr())
-        });
+        let current = self
+            .body_positions_source
+            .as_ref()
+            .is_some_and(|(jd, source)| {
+                *jd == self.julian_date
+                    && source.as_ref().map(|v| v.as_ptr())
+                        == self.ephemeris.as_ref().map(|v| v.as_ptr())
+            });
         if !current {
             self.body_positions.clear();
             self.body_positions_source = Some((

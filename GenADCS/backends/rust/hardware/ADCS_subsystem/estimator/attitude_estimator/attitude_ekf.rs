@@ -167,8 +167,8 @@ fn predict_general(
 
     let mut xp = step(x)?;
     if dot4([xp[0], xp[1], xp[2], xp[3]], q) < 0.0 {
-        for i in 0..4 {
-            xp[i] = -xp[i];
+        for value in &mut xp[..4] {
+            *value = -*value;
         }
     }
     let q_next = [xp[0], xp[1], xp[2], xp[3]];
@@ -184,13 +184,13 @@ fn predict_general(
         let mut yp = step(plus)?;
         let mut ym = step(minus)?;
         if dot4([yp[0], yp[1], yp[2], yp[3]], q_next) < 0.0 {
-            for i in 0..4 {
-                yp[i] = -yp[i];
+            for value in &mut yp[..4] {
+                *value = -*value;
             }
         }
         if dot4([ym[0], ym[1], ym[2], ym[3]], q_next) < 0.0 {
-            for i in 0..4 {
-                ym[i] = -ym[i];
+            for value in &mut ym[..4] {
+                *value = -*value;
             }
         }
         for row in 0..7 {
@@ -399,7 +399,6 @@ pub fn step(
 }
 
 /// [`step`] with an optional dynamics process model for the prediction.
-#[allow(clippy::too_many_arguments)]
 pub fn step_process(
     q: [f64; 4],
     w: [f64; 3],

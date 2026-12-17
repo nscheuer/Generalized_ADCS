@@ -81,7 +81,6 @@ pub struct PyAttitudeEstimator {
 impl PyAttitudeEstimator {
     #[new]
     #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,

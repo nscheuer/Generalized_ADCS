@@ -865,18 +865,21 @@ impl PyAttitudeController {
     }
 }
 
+/// Desired quaternion, rate, rate derivative and feedforward torque.
+type PassthroughArrays<'py> = (
+    &'py PyArray1<f64>,
+    &'py PyArray1<f64>,
+    &'py PyArray1<f64>,
+    &'py PyArray1<f64>,
+);
+
 #[pyfunction]
 fn passthrough_step<'py>(
     py: Python<'py>,
     q_goal: &PyAny,
     w_goal: &PyAny,
     q_current: &PyAny,
-) -> PyResult<(
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-)> {
+) -> PyResult<PassthroughArrays<'py>> {
     let qg = extract_vec4(py, q_goal)?;
     let wg = extract_vec3(py, w_goal)?;
     let qc = extract_vec4(py, q_current)?;
@@ -890,7 +893,6 @@ fn passthrough_step<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn mrp_feedback_linearized_step<'py>(
     py: Python<'py>,
     q: &PyAny,
@@ -947,7 +949,6 @@ fn mrp_feedback_linearized_step<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn quaternion_pd_step<'py>(
     py: Python<'py>,
     q: &PyAny,

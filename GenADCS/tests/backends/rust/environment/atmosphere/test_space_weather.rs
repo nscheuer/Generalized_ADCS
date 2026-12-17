@@ -13,7 +13,8 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 // UTC JD, day of year, seconds of day, lat, lon, F10.7, F10.7A, Ap,
 // pymsis density [kg/m^3] at 300, 400 and 550 km.
-const PYMSIS: [(f64, i32, f64, f64, f64, f64, f64, f64, [f64; 3]); 7] = [
+type PymsisRow = (f64, i32, f64, f64, f64, f64, f64, f64, [f64; 3]);
+const PYMSIS: [PymsisRow; 7] = [
     (
         2460373.5,
         64,

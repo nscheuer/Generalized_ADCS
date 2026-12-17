@@ -223,7 +223,6 @@ impl PyAttitudeMEKF {
     }
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     fn new(
         py: Python<'_>,

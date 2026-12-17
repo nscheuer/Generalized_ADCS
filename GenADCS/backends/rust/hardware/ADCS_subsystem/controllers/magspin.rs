@@ -7,7 +7,6 @@ use super::controller::{
 };
 use super::feedback::Mat3;
 
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     omega: [f64; 3],
@@ -45,7 +44,6 @@ pub fn step(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_with_goal_axis(
     q: [f64; 4],
     omega: [f64; 3],

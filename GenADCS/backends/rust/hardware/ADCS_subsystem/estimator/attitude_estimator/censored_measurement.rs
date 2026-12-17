@@ -37,7 +37,7 @@ pub const SURPRISE_SIGMAS: f64 = 3.0;
 const HAZARD_SERIES_SIGMAS: f64 = 3.0;
 const HAZARD_SERIES_TERMS: usize = 80;
 
-const INV_SQRT_2: f64 = 0.7071067811865476;
+const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const INV_SQRT_2PI: f64 = 0.3989422804014327;
 
 /// Positive nodes and weights of the 16-point Gauss-Legendre rule on [-1, 1].
@@ -93,6 +93,8 @@ pub struct CensoredTerms {
 /// x = 26.7; it is 0 from x = 27.3 (the exact value rounds to 0 beyond
 /// 27.226). The table test in tests/backends/rust/.../test_censored_measurement.rs
 /// checks this; its generator is next to it.
+// Cody\'s coefficients keep their published digits (same f64 as the short form).
+#[allow(clippy::excessive_precision)]
 pub fn erfc(x: f64) -> f64 {
     const A: [f64; 5] = [
         3.16112374387056560e00,
@@ -232,6 +234,8 @@ pub fn censored_gaussian_moments(mean: f64, variance: f64, lower: f64, upper: f6
     } else {
         0.5 * erfc(-b * INV_SQRT_2) - p_low
     };
+    // Not clamp(): max() maps NaN to 0.0 here, clamp() would keep NaN.
+    #[allow(clippy::manual_clamp)]
     let p_un = p_un.max(0.0).min(1.0);
     let pdf_a = INV_SQRT_2PI * (-0.5 * a * a).exp();
     let pdf_b = INV_SQRT_2PI * (-0.5 * b * b).exp();
@@ -384,6 +388,8 @@ pub fn censored_measurement_terms(
             2.0 * (ceiling - c) * excess + total_variance * ((1.0 + b * b) * tail - b * pdf_b);
         slope -= tail;
     }
+    // Not clamp(): max() maps NaN to 0.0 here, clamp() would keep NaN.
+    #[allow(clippy::manual_clamp)]
     let slope = slope.max(0.0).min(1.0);
     let spread = second - first * first;
     CensoredTerms {
@@ -416,7 +422,6 @@ pub fn censored_measurement_terms(
 ///
 /// Far from every limit the result is exactly `(mean, 1.0, noise_variance)`;
 /// while no bound is active it is [`censored_measurement_terms`] unchanged.
-#[allow(clippy::too_many_arguments)]
 pub fn censored_measurement_update(
     reading: f64,
     mean: f64,

@@ -225,7 +225,6 @@ pub fn step(
 }
 
 /// [`step`] with an optional dynamics process model for the prediction.
-#[allow(clippy::too_many_arguments)]
 pub fn step_process(
     q: [f64; 4],
     w: [f64; 3],

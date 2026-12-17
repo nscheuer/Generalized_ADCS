@@ -56,7 +56,6 @@ pub fn sentman_reemission_ratio(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_coefficients(
     py: Python<'_>,
     velocity_b: &PyAny,
@@ -78,7 +77,6 @@ pub fn sentman_drag_coefficients(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_face_forces(
     py: Python<'_>,
     velocity_b: &PyAny,
@@ -103,7 +101,6 @@ pub fn sentman_face_forces(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_force(
     py: Python<'_>,
     relative_velocity_i: &PyAny,
@@ -128,7 +125,6 @@ pub fn sentman_drag_force(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_torque(
     py: Python<'_>,
     relative_velocity_i: &PyAny,

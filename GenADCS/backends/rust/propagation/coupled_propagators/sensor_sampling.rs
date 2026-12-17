@@ -697,7 +697,6 @@ pub(super) fn estimator_model_for<'py>(
 /// model satellite's prepared hardware) and `model_adcs` are what the
 /// controllers assume; `estimator_models` holds the model each estimator
 /// owns. The plant sensors always sample the truth.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
@@ -1683,7 +1682,6 @@ fn samples_to_pydict(
 
 #[pyfunction]
 #[pyo3(signature=(times, states, epoch, interval, runtime, sensors, environment, seed=0, estimator=None, nees=false))]
-#[allow(clippy::too_many_arguments)]
 pub fn sample_sensors(
     py: Python<'_>,
     times: numpy::PyReadonlyArray1<'_, f64>,

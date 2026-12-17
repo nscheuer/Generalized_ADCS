@@ -19,3 +19,6 @@ magnetic_native = { package = "adcs-omni-rust-magnetic-field", path = "../magnet
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+
+[lints]
+workspace = true
