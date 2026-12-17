@@ -97,7 +97,7 @@ def validate_seed(seed: object) -> np.uint64:
 def next_draw(owner: Any, count: int) -> np.ndarray:
     r"""Advance the local stream for a standalone noise or sensor object.
 
-    :param owner: Object providing ``seed`` and ``_random_tick`` attributes.
+    :param owner: Object with a seed, draw counter and optional sensor stream.
     :type owner: Any
     :param count: Number of standard normal variates to draw.
     :type count: int
@@ -106,8 +106,7 @@ def next_draw(owner: Any, count: int) -> np.ndarray:
     :rtype: np.ndarray
     """
     tick = getattr(owner, "_random_tick", 0)
-    draw = standard_normals(
-        validate_seed(getattr(owner, "seed", 0)), tick, 0x40000000, count
-    )
+    stream = int(getattr(owner, "_measurement_stream", 0x40000000))
+    draw = standard_normals(validate_seed(getattr(owner, "seed", 0)), tick, stream, count)
     owner._random_tick = tick + 1
     return draw

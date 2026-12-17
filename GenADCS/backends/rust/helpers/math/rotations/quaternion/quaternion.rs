@@ -22,8 +22,10 @@ pub fn quaternion_rotate_native(q: [f64; 4], v: [f64; 3]) -> [f64; 3] { qrotate(
 
 pub fn quaternion_as_dcm_native(q: [f64; 4]) -> M { qdcm(q) }
 
-pub fn quaternion_relative_native(q: [f64; 4], reference: [f64; 4]) -> Result<[f64; 4], &'static str> {
-    let mut result = qnormalize_native(qmul(q, qinv_native(reference)?))?;
-    if result[0] < 0.0 { result = result.map(|value| -value); }
-    Ok(result)
+/// Target-first adapter for `target * inverse(reference)`.
+pub fn quaternion_relative_native(
+    target: [f64; 4],
+    reference: [f64; 4],
+) -> Result<[f64; 4], &'static str> {
+    relative_quaternion_native(reference, target)
 }

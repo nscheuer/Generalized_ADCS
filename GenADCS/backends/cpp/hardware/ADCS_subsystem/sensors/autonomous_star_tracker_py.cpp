@@ -64,7 +64,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
            py::arg("min_stars") = 0,
            py::arg("star_fov_half_angle") = 0.17453292519943295,
            py::arg("star_catalogue") = py::none(),
-           py::arg("moon_exclusion_half_angle") = 0.0)
+           py::arg("moon_exclusion_half_angle") = 0.0,
+           "Create a tracker with body-frame position (m) and field angles in radians.")
       .def_property_readonly("position",
                              [](const sensors::AutonomousStarTracker &s) {
                                return vector_array(s.position);
@@ -115,45 +116,60 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
            [](const sensors::AutonomousStarTracker &s, py::handle q) {
              return vector_array(s.noiseless_biasfree_measurement(
                  sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("attitude"),
+           "Return the inertial-to-tracker quaternion (scalar first) without noise.")
       .def("noiseless_biased_measurement",
            [](const sensors::AutonomousStarTracker &s, py::handle q) {
              return vector_array(s.noiseless_biased_measurement(
                  sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("attitude"),
+           "Return the inertial-to-tracker quaternion (scalar first) without noise.")
       .def("noisy_biasfree_measurement",
            [](sensors::AutonomousStarTracker &s, py::handle q) {
              return vector_array(s.noisy_biasfree_measurement(
                  sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("attitude"),
+           "Return the inertial-to-tracker quaternion (scalar first) with noise.")
       .def("noisy_biased_measurement",
            [](sensors::AutonomousStarTracker &s, py::handle q) {
              return vector_array(s.noisy_biased_measurement(
                  sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("attitude"),
+           "Return the inertial-to-tracker quaternion (scalar first) with noise.")
       .def("residual",
            [](const sensors::AutonomousStarTracker &s, py::handle m,
               py::handle e) {
              return vector_array(s.residual(
                  sensors::kernels::read_quaternion(m, "measured_attitude"),
                  sensors::kernels::read_quaternion(e, "estimated_attitude")));
-           })
+           },
+           py::arg("measured_attitude"), py::arg("estimated_attitude"),
+           "Return twice the vector part of measured times conjugate(estimated), shortest arc.")
       .def("jacobian_relative_quaternion",
            [](const sensors::AutonomousStarTracker &s) {
              return sensors::kernels::array_matrix(
                  s.jacobian_relative_quaternion());
-           })
+           },
+           "Return the measurement Jacobian for the attitude error quaternion vector part.")
       .def("jacobian_relative_mrp",
            [](const sensors::AutonomousStarTracker &s, py::handle d) {
              return sensors::kernels::array_matrix(s.jacobian_relative_mrp(
                  sensors::kernels::read_vector3(d, "delta_mrp")));
-           })
+           },
+           py::arg("delta_mrp"),
+           "Return the measurement Jacobian for a body attitude error in MRPs.")
       .def("jacobian_relative_angle_vector",
            [](const sensors::AutonomousStarTracker &s, py::handle d) {
              return sensors::kernels::array_matrix(
                  s.jacobian_relative_angle_vector(
                      sensors::kernels::read_vector3(d, "delta_angle")));
-           })
+           },
+           py::arg("delta_angle"),
+           "Return the measurement Jacobian for a body rotation vector (rad).")
       .def(
           "availability",
           [](const sensors::AutonomousStarTracker &s, py::object q,
@@ -183,10 +199,12 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
           py::arg("sun_inertial") = py::none(),
           py::arg("moon_inertial") = py::none(),
           py::arg("position") = py::none(),
-          py::arg("earth_radius") = omni::environment::STAR_EARTH_RADIUS_M)
+          py::arg("earth_radius") = omni::environment::STAR_EARTH_RADIUS_M,
+          "Check sensor enablement and any applicable visibility limits.")
       .def("fisher_information_matrix",
            [](const sensors::AutonomousStarTracker &s) {
              return sensors::kernels::array_matrix(
                  s.fisher_information_matrix());
-           });
+           },
+           "Return the Fisher information matrix for the body attitude error.");
 }

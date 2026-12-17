@@ -49,6 +49,7 @@ For new features or significant changes, please ensure that:
 
 Helpful guides:
 
+- [Formatting, lint and the optional commit hook](docs/source/contributing/quality.rst)
 - [Sphinx Documentation](https://nscheuer.github.io/Generalized_ADCS/contributing/documentation.html)
 - [Tests](https://nscheuer.github.io/Generalized_ADCS/contributing/index.html#tests)
 

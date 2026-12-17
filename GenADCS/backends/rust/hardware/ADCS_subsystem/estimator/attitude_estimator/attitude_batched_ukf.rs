@@ -15,15 +15,9 @@
 //! show at most the first three components.
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{
-    fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
-    normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
-    sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
-    wrap_angle, SIGMA_COUNT,
-};
+use super::attitude_sequential_ukf::{fine_deviations, correct_unscented, identity6, matmul6, mul, mul3v, normalize, record_measurement_diagnostics, sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params, wrap_angle, SIGMA_COUNT};
 #[allow(unused_imports)]
 pub use super::attitude_sequential_ukf::{predict, predict_dynamics, predict_with, quaternion_mean};
-use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::process_model::Process;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
@@ -31,6 +25,10 @@ use super::direction_correction::{
 };
 
 use super::innovation::innovation_solve_buffered;
+use math_native::{
+    qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 

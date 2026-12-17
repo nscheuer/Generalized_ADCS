@@ -4,6 +4,10 @@
 
 namespace omni::hardware::estimator {
 
+namespace detail {
+struct UKFDiagnostics;
+}
+
 class AttitudeSequentialSRUKF : public AttitudeEstimator {
 public:
   static constexpr int COVARIANCE_SIZE = 6;
@@ -44,6 +48,19 @@ public:
                             bool fine_sensor_underweighting = true,
                             bool no_reading_update = false,
                             bool sun_lit = false,
+                            const ProcessModel *model = nullptr,
+                            const ProcessInputs *inputs = nullptr);
+
+  // For repeated updates of one output map: its fields are looked up once.
+  static void update_sample(State &current,
+                            const Eigen::Matrix3d &acceleration_psd, double dt,
+                            const Eigen::VectorXd &truth,
+                            const Eigen::VectorXd &readings,
+                            const std::vector<Sensor> &sensors,
+                            const detail::UKFDiagnostics &output,
+                            Eigen::Index row, double alpha, double beta,
+                            double kappa, bool fine_sensor_underweighting,
+                            bool no_reading_update, bool sun_lit,
                             const ProcessModel *model = nullptr,
                             const ProcessInputs *inputs = nullptr);
 

@@ -92,12 +92,15 @@ def _to_cpp_sensor(sensor, sensors_mod):
     return converted
 
 
-_PLAIN_ESTIMATORS = (
+_PROCESS_ESTIMATORS = (
     "AttitudeMEKF",
     "AttitudeEKF",
     "AttitudeSequentialUKF",
     "AttitudeBatchedUKF",
     "AttitudeSequentialSRUKF",
+    "AugmentedAttitudeMEKF",
+    "AugmentedAttitudeUKF",
+    "AugmentedAttitudeSRUKF",
 )
 
 
@@ -118,7 +121,7 @@ def _propagation_kwargs(estimator, model_adcs):
 
 def _check_estimator_environment(estimator, environment):
     """Reject dynamics-model disturbance torques the environment cannot supply."""
-    if type(estimator).__name__ not in _PLAIN_ESTIMATORS:
+    if type(estimator).__name__ not in _PROCESS_ESTIMATORS:
         return
     if estimator.propagation != "dynamics":
         return
@@ -151,7 +154,7 @@ def _to_cpp_estimator(estimator, est_mod, adcs=None):
     if cls is None:
         raise TypeError(f"unsupported estimator {name!r}")
     if isinstance(estimator, cls) and (
-        name not in _PLAIN_ESTIMATORS or estimator.control_noise is not None
+        name not in _PROCESS_ESTIMATORS or estimator.control_noise is not None
     ):
         return estimator
     record = set(getattr(estimator, "record", ()))
@@ -190,8 +193,8 @@ def _to_cpp_estimator(estimator, est_mod, adcs=None):
             estimate_external_torque=estimator.estimate_external_torque,
             initial_external_torque=estimator.initial_external_torque,
             external_torque_psd=estimator.external_torque_psd,
-            inertia=estimator.inertia,
             record=record,
+            **_propagation_kwargs(estimator, adcs),
         )
         if name != "AugmentedAttitudeMEKF":
             kwargs.update(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)

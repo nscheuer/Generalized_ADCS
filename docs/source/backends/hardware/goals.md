@@ -113,7 +113,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateFMCG
 
 # Image Zurich with the footprint slowed to a fifth of the ground speed,
 # out to 30 deg off nadir.
-goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt=0.4, fmc_level=5, max_off_nadir_deg=30.0)
+goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt_km=0.4, fmc_level=5, max_off_nadir_deg=30.0)
 state_machine = ADCSStateMachine(
     initial="image",
     modes=[ADCSMode("image", goal=goal, controller=controller)],
@@ -300,7 +300,7 @@ A saved configuration written before this option existed loads its coordinate go
    Forward-motion compensation over a WGS84 geodetic target: the boresight
    footprint follows the ground track at ``1 / fmc_level`` of the ground speed
    and crosses the target at closest ground-track approach.
-   ``CoordinateFMCGoal(lat, lon, alt = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0, constrain_roll = true)``.
+   ``CoordinateFMCGoal(lat, lon, alt_km = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0, constrain_roll = true)``.
 
 .. cpp:class:: VectorGoal
 
@@ -380,7 +380,7 @@ A saved configuration written before this option existed loads its coordinate go
    Forward-motion compensation over a WGS84 geodetic target: the boresight
    footprint follows the ground track at ``1 / fmc_level`` of the ground speed
    and crosses the target at closest ground-track approach.
-   ``CoordinateFMCGoal::new(lat, lon, alt, fmc_level, max_off_nadir_deg)``.
+   ``CoordinateFMCGoal::new(lat, lon, alt_km, fmc_level, max_off_nadir_deg)``.
    ``with_constrain_roll(false)`` leaves roll free (fixed by default).
 
 .. describe:: struct VectorGoal

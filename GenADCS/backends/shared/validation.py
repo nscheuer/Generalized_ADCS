@@ -317,7 +317,12 @@ def _same_model(left: Any, right: Any) -> bool:
         for backend in ("python", "cpp", "rust")
     ):
         a, b = vars(left), vars(right)
-        # Disturbance models consume the derived noise_factor, not the noise wrapper.
+        # Compare the effective noise settings, ignoring each wrapper's RNG state.
+        if "noise_factor" in a and "noise_factor" in b:
+            from ._body_disturbances import noise_profile
+
+            if not np.array_equal(noise_profile(a["noise"]), noise_profile(b["noise"])):
+                return False
         return a.keys() == b.keys() and all(
             a[key] is b[key] or np.array_equal(a[key], b[key])
             for key in a
