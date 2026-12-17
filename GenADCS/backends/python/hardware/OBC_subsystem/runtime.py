@@ -20,7 +20,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     compile_thruster_mask,
 )
 from GenADCS.backends.python.helpers.math.frames.conversions import (
-    EARTH_ROTATION_RATE_RAD_S,
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
@@ -115,9 +114,6 @@ _OBC_WORK_BASE = 7
 _Timer = tuple[float, int, int, list[int]]
 _R_EARTH_M = 6378137.0
 
-# Earth rotation rate (rad/s) for conservative swath wake-up skipping.
-_OMEGA_EARTH = EARTH_ROTATION_RATE_RAD_S
-
 
 class OBCRuntime(NamedTuple):
     """Flat numeric representation of OBC state machine, FDIR, and triggers."""
@@ -134,8 +130,8 @@ class OBCRuntime(NamedTuple):
     # CSR-indexed orbital/nadir swath (InFOV) transitions per state:
     fov_trans_start: np.ndarray
     fov_trans_end: np.ndarray
-    fov_ecef: np.ndarray
-    fov_cos_limit: np.ndarray
+    fov_ecef: np.ndarray  # Each site has two rows: position in metres and unit up.
+    fov_limit_rad: np.ndarray
     fov_negate: np.ndarray
     fov_target: np.ndarray
     fov_goal: np.ndarray
@@ -196,8 +192,8 @@ class OBCRuntime(NamedTuple):
     cond_op_kind: np.ndarray
     cond_op_param: np.ndarray
     cond_op_fov_idx: np.ndarray
-    cond_fov_ecef: np.ndarray
-    cond_fov_cos: np.ndarray
+    cond_fov_ecef: np.ndarray  # Each site has two rows: position in metres and unit up.
+    cond_fov_limit_rad: np.ndarray
     cond_fov_negate: np.ndarray
     cond_sun_boresights: np.ndarray
     cond_sun_cos: np.ndarray
@@ -275,8 +271,8 @@ def _disabled_runtime() -> OBCRuntime:
         tc_trans_goal=empty_i,
         fov_trans_start=empty_i,
         fov_trans_end=empty_i,
-        fov_ecef=np.zeros((0, 3), dtype=np.float64),
-        fov_cos_limit=empty_f,
+        fov_ecef=np.zeros((0, 2, 3), dtype=np.float64),
+        fov_limit_rad=empty_f,
         fov_negate=np.zeros(0, dtype=np.bool_),
         fov_target=empty_i,
         fov_goal=empty_i,
@@ -319,8 +315,8 @@ def _disabled_runtime() -> OBCRuntime:
         cond_op_kind=empty_i,
         cond_op_param=empty_f,
         cond_op_fov_idx=empty_i,
-        cond_fov_ecef=np.zeros((0, 3), dtype=np.float64),
-        cond_fov_cos=empty_f,
+        cond_fov_ecef=np.zeros((0, 2, 3), dtype=np.float64),
+        cond_fov_limit_rad=empty_f,
         cond_fov_negate=np.zeros(0, dtype=np.bool_),
         cond_sun_boresights=np.zeros((0, 3), dtype=np.float64),
         cond_sun_cos=empty_f,
@@ -351,6 +347,13 @@ def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
                 )
 
 
+def _place_ecef(coord: CoordinateGoal) -> np.ndarray:
+    """Store the site and its geodetic vertical together before entering Numba."""
+    lat, lon = math.radians(coord.lat_deg), math.radians(coord.lon_deg)
+    up = np.array([math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)])
+    return np.stack((coord.target_ecef_m, up))
+
+
 class _ConditionCompiler:
     """Build the postfix condition program before entering Numba.
 
@@ -365,7 +368,7 @@ class _ConditionCompiler:
         self.op_param: list[float] = []
         self.op_fov_idx: list[int] = []
         self.fov_ecef: list[np.ndarray] = []
-        self.fov_cos: list[float] = []
+        self.fov_limit_rad: list[float] = []
         self.fov_neg: list[bool] = []
         self.sun_boresights: list[np.ndarray] = []
         self.sun_cos: list[float] = []
@@ -387,6 +390,12 @@ class _ConditionCompiler:
         end = len(self.op_kind)
         _check_condition_stack(self.op_kind, start, end)
         return start, end
+
+    def _emit_place(self, kind: int, coord: CoordinateGoal, limit: float, negate: bool) -> None:
+        self._emit(kind, index=len(self.fov_ecef))
+        self.fov_ecef.append(_place_ecef(coord))
+        self.fov_limit_rad.append(limit)
+        self.fov_neg.append(bool(negate))
 
     def _visit(self, trig: object, sources: list[int]) -> None:
         if isinstance(trig, (And, Or)):
@@ -433,18 +442,10 @@ class _ConditionCompiler:
             self._emit(_COND_MISSION_TIME_AFTER, float(trig.time_s))
         elif isinstance(trig, InFOV):
             coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
-            fov_idx = len(self.fov_ecef)
-            self.fov_ecef.append(coord.target_ecef_m)
-            self.fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
-            self.fov_neg.append(bool(trig.negate))
-            self._emit(_COND_IN_FOV, index=fov_idx)
+            self._emit_place(_COND_IN_FOV, coord, math.radians(trig.max_off_nadir_deg), trig.negate)
         elif isinstance(trig, GroundStationElevationAbove):
             coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
-            gs_idx = len(self.fov_ecef)
-            self.fov_ecef.append(coord.target_ecef_m)
-            self.fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
-            self.fov_neg.append(bool(trig.negate))
-            self._emit(_COND_GS_ELEV_ABOVE, index=gs_idx)
+            self._emit_place(_COND_GS_ELEV_ABOVE, coord, math.radians(trig.min_el_deg), trig.negate)
         elif isinstance(trig, (SunAngleBelow, SunAngleAbove)):
             self.has_sun_cond = True
             b = np.asarray(trig.boresight, dtype=np.float64)
@@ -678,12 +679,12 @@ def _collect_transitions(
         elif isinstance(trigger, InFOV):
             per_state = table.fov
             place = CoordinateGoal(trigger.lat, trigger.lon, trigger.alt_km)
-            cos_limit = math.cos(math.radians(trigger.max_off_nadir_deg))
+            limit_rad = math.radians(trigger.max_off_nadir_deg)
             if trigger.goal is not None:
                 goal = goal_table.register(trigger.goal)
             else:
                 goal = -1 if trigger.negate else goal_table.register(place)
-            row = (tr.priority, place.target_ecef_m, cos_limit, trigger.negate, target, goal)
+            row = (tr.priority, _place_ecef(place), limit_rad, trigger.negate, target, goal)
         elif isinstance(trigger, FDIRTriggered):
             per_state = table.fdir
             if trigger.monitor is not None and trigger.monitor not in monitor_to_id:
@@ -727,7 +728,7 @@ def _transition_arrays(table: _Transitions, devices: _Devices) -> dict[str, np.n
     sensor_mask, rw_mask, mtq_mask, thruster_mask = (
         _rows(rows, len(group), np.int8) for rows, group in zip(masks, devices)
     )
-    fov_start, fov_end, (places, cos_limits, negates, fov_targets, fov_goals) = _flatten(
+    fov_start, fov_end, (places, limit_rads, negates, fov_targets, fov_goals) = _flatten(
         table.fov, 5
     )
     fdir_start, fdir_end, (monitors, fdir_targets) = _flatten(table.fdir, 2)
@@ -744,8 +745,8 @@ def _transition_arrays(table: _Transitions, devices: _Devices) -> dict[str, np.n
         "tc_trans_thruster_mask": thruster_mask,
         "fov_trans_start": fov_start,
         "fov_trans_end": fov_end,
-        "fov_ecef": _rows(places, 3, np.float64),
-        "fov_cos_limit": np.asarray(cos_limits, dtype=np.float64),
+        "fov_ecef": np.asarray(places, dtype=np.float64).reshape(-1, 2, 3),
+        "fov_limit_rad": np.asarray(limit_rads, dtype=np.float64),
         "fov_negate": np.asarray(negates, dtype=np.bool_),
         "fov_target": np.asarray(fov_targets, dtype=np.int64),
         "fov_goal": np.asarray(fov_goals, dtype=np.int64),
@@ -766,8 +767,8 @@ def _condition_arrays(conditions: _ConditionCompiler) -> dict[str, np.ndarray]:
         "cond_op_kind": np.asarray(conditions.op_kind, dtype=np.int64),
         "cond_op_param": np.asarray(conditions.op_param, dtype=np.float64),
         "cond_op_fov_idx": np.asarray(conditions.op_fov_idx, dtype=np.int64),
-        "cond_fov_ecef": _rows(conditions.fov_ecef, 3, np.float64),
-        "cond_fov_cos": np.asarray(conditions.fov_cos, dtype=np.float64),
+        "cond_fov_ecef": np.asarray(conditions.fov_ecef, dtype=np.float64).reshape(-1, 2, 3),
+        "cond_fov_limit_rad": np.asarray(conditions.fov_limit_rad, dtype=np.float64),
         "cond_fov_negate": np.asarray(conditions.fov_neg, dtype=np.bool_),
         "cond_sun_boresights": _rows(conditions.sun_boresights, 3, np.float64),
         "cond_sun_cos": np.asarray(conditions.sun_cos, dtype=np.float64),
@@ -939,7 +940,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     *hold_t, *after_t, *ace_t]``. ``after_t[i]`` is the start time of timed
     transition ``i`` (-1 while its source set is not occupied) and
     ``next_timed_t`` the earliest deadline among the ones that can fire in the
-    current state.
+    current state. ``next_fov_t`` is reserved for layout compatibility.
     """
     n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
     after_base = _OBC_WORK_BASE + runtime.n_hold_timers
@@ -948,7 +949,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     work[1] = 0.0
     work[2] = np.inf
     work[3] = 0.0
-    work[4] = 0.0
+    work[4] = 0.0  # Retain the work array layout for existing callers.
     work[5] = 0.0
     work[OBC_EST_FAILED] = 0.0
     for i in range(_OBC_WORK_BASE, work.size):
@@ -984,7 +985,6 @@ def _enter_state(
 ) -> tuple[int, int, int]:
     prev = int(work[0])
     work[0] = float(target)
-    work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
     work[5] = elapsed_s
     # Entering a state restarts the HoldFor timers of its transitions. A timer
     # whose transition is active in both the old and the new state (a
@@ -1043,6 +1043,29 @@ def _restart_fired_timers(
 def _rate_norm(x: float, y: float, z: float) -> float:
     """Avoid overflow and underflow from squaring the components before comparison."""
     return math.hypot(math.hypot(x, y), z)
+
+
+@njit(cache=True, nogil=True)
+def _visible(sat: np.ndarray, place: np.ndarray, limit: float, in_fov: bool) -> bool:
+    """Test the station elevation mask or the local horizon plus off-nadir cone."""
+    rel = sat - place[0]
+    distance = np.sqrt(rel @ rel)
+    radius = np.sqrt(sat @ sat)
+    tol = 32.0 * np.finfo(np.float64).eps
+    if distance <= tol * radius or radius == 0.0:
+        return False
+    # atan2 retains angular resolution near zenith and in very narrow cones.
+    vertical = rel @ place[1]
+    if in_fov and vertical < -tol * distance:
+        return False
+    axis = sat if in_fov else place[1]
+    x = rel[1] * axis[2] - rel[2] * axis[1]
+    y = rel[2] * axis[0] - rel[0] * axis[2]
+    z = rel[0] * axis[1] - rel[1] * axis[0]
+    cross_norm = np.sqrt(x * x + y * y + z * z)
+    if in_fov:
+        return math.atan2(cross_norm, rel @ sat) <= limit + tol
+    return math.atan2(vertical, cross_norm) + tol >= limit
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -1142,44 +1165,13 @@ def _eval_cond_rpn(
         elif kind == _COND_MISSION_TIME_AFTER:
             stack[sp] = time_reached(elapsed_s, param)
             sp += 1
-        elif kind == _COND_IN_FOV:
-            fidx = obc.cond_op_fov_idx[op_i]
-            t_ecef = obc.cond_fov_ecef[fidx]
-            rot = ecef_to_gcrf_matrix(epoch_jd, epoch_jd)
-            t_eci = rot @ t_ecef
-            dx = t_eci[0] - r_sat[0]
-            dy = t_eci[1] - r_sat[1]
-            dz = t_eci[2] - r_sat[2]
-            dist = np.sqrt(dx * dx + dy * dy + dz * dz)
-            rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2]
-            r_horizon = np.sqrt(max(0.0, r_norm * r_norm - rt_sq))
-            if dist > r_horizon:
-                in_cone = False
-            else:
-                cos_off = -(dx * r_sat[0] + dy * r_sat[1] + dz * r_sat[2]) / (dist * r_norm)
-                in_cone = cos_off >= obc.cond_fov_cos[fidx]
-            stack[sp] = (not in_cone) if obc.cond_fov_negate[fidx] else in_cone
-            sp += 1
-        elif kind == _COND_GS_ELEV_ABOVE:
-            gs_idx = obc.cond_op_fov_idx[op_i]
-            gs_ecef = obc.cond_fov_ecef[gs_idx]
-            rot = ecef_to_gcrf_matrix(epoch_jd, epoch_jd)
-            gs_eci = rot @ gs_ecef
-            rx = r_sat[0] - gs_eci[0]
-            ry = r_sat[1] - gs_eci[1]
-            rz = r_sat[2] - gs_eci[2]
-            dist = np.sqrt(rx * rx + ry * ry + rz * rz)
-            gs_norm = np.sqrt(
-                gs_eci[0] * gs_eci[0] + gs_eci[1] * gs_eci[1] + gs_eci[2] * gs_eci[2]
+        elif kind == _COND_IN_FOV or kind == _COND_GS_ELEV_ABOVE:
+            idx = int(obc.cond_op_fov_idx[op_i])
+            sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+            visible = _visible(
+                sat_ecef, obc.cond_fov_ecef[idx], obc.cond_fov_limit_rad[idx], kind == _COND_IN_FOV
             )
-            if dist > 0.0 and gs_norm > 0.0:
-                sin_el = (
-                    rx * gs_eci[0] + ry * gs_eci[1] + rz * gs_eci[2]
-                ) / (dist * gs_norm)
-                in_el = sin_el >= obc.cond_fov_cos[gs_idx]
-            else:
-                in_el = False
-            stack[sp] = (not in_el) if obc.cond_fov_negate[gs_idx] else in_el
+            stack[sp] = (not visible) if obc.cond_fov_negate[idx] else visible
             sp += 1
         elif kind == _COND_SUN_ANGLE_BELOW or kind == _COND_SUN_ANGLE_ABOVE:
             ok = False
@@ -1487,39 +1479,13 @@ def _step_obc_core(
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
 
-    # 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
+    # 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
-    if fov_start < fov_end and time_reached(elapsed_s, work[4]):
-        r_sat = y[7:10]
-        v_sat = y[10:13]
-        r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
-        v_norm = np.sqrt(v_sat[0] * v_sat[0] + v_sat[1] * v_sat[1] + v_sat[2] * v_sat[2])
-        rot = ecef_to_gcrf_matrix(epoch_jd, epoch_jd)
-        min_skip = np.inf
-
+    if fov_start < fov_end:
+        sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ y[7:10]
         for k in range(fov_start, fov_end):
-            t_ecef = obc.fov_ecef[k]
-            t_eci = rot @ t_ecef
-            dx = t_eci[0] - r_sat[0]
-            dy = t_eci[1] - r_sat[1]
-            dz = t_eci[2] - r_sat[2]
-            dist = np.sqrt(dx * dx + dy * dy + dz * dz)
-            rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2]
-            r_horizon = np.sqrt(max(0.0, r_norm * r_norm - rt_sq))
-
-            if dist > r_horizon:
-                in_cone = False
-                v_max = v_norm + _OMEGA_EARTH * np.sqrt(rt_sq)
-                dt_skip = (dist - r_horizon) / max(1.0, v_max)
-                if 0.9 * dt_skip < min_skip:
-                    min_skip = 0.9 * dt_skip
-            else:
-                # Off-nadir cosine: dot(rel / dist, -r_sat / r_norm)
-                cos_off_nadir = -(dx * r_sat[0] + dy * r_sat[1] + dz * r_sat[2]) / (dist * r_norm)
-                in_cone = cos_off_nadir >= obc.fov_cos_limit[k]
-                min_skip = 0.0
-
+            in_cone = _visible(sat_ecef, obc.fov_ecef[k], obc.fov_limit_rad[k], True)
             triggered = (not in_cone) if obc.fov_negate[k] else in_cone
             if triggered:
                 fov_target = obc.fov_target[k]
@@ -1535,11 +1501,6 @@ def _step_obc_core(
                     in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
                 )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
-
-        if min_skip > dt_obc and not np.isinf(min_skip):
-            work[4] = elapsed_s + min_skip
-        else:
-            work[4] = elapsed_s + dt_obc
 
     # 4. General boolean/threshold condition transitions. These are evaluated
     # even on the tick a state was entered so a HoldFor timer starts at entry;

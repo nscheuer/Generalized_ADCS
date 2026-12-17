@@ -113,7 +113,9 @@ class Telecommand(Trigger):
 @accept_alt
 @dataclass(frozen=True, slots=True)
 class InFOV(Trigger):
-    """Test a ground point against the off-nadir cone.
+    """Require a target inside the off-nadir cone and a spacecraft at or above its local horizon.
+
+    The local horizontal passes through the target at its specified height.
 
     Latitude and longitude are in degrees. ``alt_km`` is height above the WGS84 ellipsoid in km.
     """
@@ -306,9 +308,9 @@ class MissionTimeAfter(Trigger):
 @accept_alt
 @dataclass(frozen=True, slots=True)
 class GroundStationElevationAbove(Trigger):
-    """Test whether spacecraft elevation reaches min_el_deg.
+    """Test whether elevation above the WGS84 local tangent plane reaches ``min_el_deg``.
 
-    Latitude and longitude are in degrees. ``alt_km`` is height above the WGS84 ellipsoid in km.
+    Geodetic latitude and longitude are in degrees. ``alt_km`` is height above the WGS84 ellipsoid in km.
     """
 
     lat: float
