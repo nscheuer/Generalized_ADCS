@@ -749,6 +749,7 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     rate_noise = np.ascontiguousarray(memory[38:47]).reshape(3, 3)
     cross = np.ascontiguousarray(memory[47:56]).reshape(3, 3)
     if memory[0] > 0.0 and dt > 0.0:
+        # The profile maps inertial to body, so a body rate w turns it by -w * dt.
         turn = _body_turn(-w * dt)
         back = np.ascontiguousarray(turn.T)
         profile = turn @ profile

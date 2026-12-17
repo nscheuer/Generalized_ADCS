@@ -469,6 +469,7 @@ def predict_augmented(
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
 
     if not dynamic_mode:
+        # q maps inertial to body, so a body rate w turns it by -w * dt.
         rotation = -w * dt
         increment = rotation_vector_to_quaternion(rotation)
         q_next = normalize_quaternion(multiply(increment, q))

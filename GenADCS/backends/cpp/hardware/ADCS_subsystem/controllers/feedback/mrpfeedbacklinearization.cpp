@@ -51,6 +51,8 @@ Eigen::Vector3d mrp_feedback_linearized_step(
     const Eigen::Matrix3d &total_inertia, const Eigen::Matrix3d &bus_inertia,
     const Eigen::Ref<const Eigen::MatrixXd> &wheel_axes,
     const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd) {
+  // q maps inertial to body. The MRP whose kinematics satisfy
+  // sigma_dot = B(sigma) * omega / 4 is -quaternion_to_mrp(q).
   const Eigen::Vector3d sigma = -quaternion_to_mrp(q);
   Eigen::Vector3d sigma_d = -quaternion_to_mrp(q_d);
 
