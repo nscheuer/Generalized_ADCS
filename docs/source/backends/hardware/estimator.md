@@ -190,8 +190,12 @@ and state agreement between both implementations during acquisition.
 
 ### Limiting the rotation spread
 
-The attitude part of a sigma point uses a rotation vector. To stay in the
-local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
+The attitude part of a sigma point uses a rotation vector. Its angle $\theta$
+is measured in radians. The vector part of the error quaternion has norm
+$\sin(\theta/2)$ on the principal branch. Keeping that norm at or below 0.95
+leaves a margin before the half-turn where the rotation vector changes branch.
+
+To stay in the local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
 the largest norm of the first three entries of a factor column. When
 $\alpha\sqrt{n+\kappa}\,m>c$, use
 
@@ -204,10 +208,6 @@ contribute $2(1/(2\gamma^2))\gamma^2\mathbf S_i\mathbf S_i^T$ to the
 covariance. Together they reproduce $P$, including correlations with
 the other states. Shortening only individual rotations while keeping the
 original weights would shrink the prior before any observation.
-
-The limit is in radians. The vector part of the error quaternion has norm
-$\sin(\theta/2)$ on the principal branch. Keeping that norm at or below 0.95
-leaves a margin before the half-turn where the rotation vector changes branch.
 
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one update. The innovation covariance has $m$ rows and $m$ columns for $m$ accepted measurement components. When it is singular, sensor order can affect which blocks are kept. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
