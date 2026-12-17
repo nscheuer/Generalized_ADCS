@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import ast
 import os
+import shutil
 from functools import cache
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "GenADCS" / "backends" / "python"
-OUTPUT = ROOT / "docs" / "source" / "backends" / "python_reference"
 
 BACKENDS = ("python", "cpp", "rust")
 
@@ -56,8 +56,8 @@ def native_class_docs(source: Path, counterpart: Path) -> str:
     )
 
 
-def write_module_page(source: Path) -> None:
-    target = OUTPUT / source.relative_to(SOURCE).with_suffix(".md")
+def write_module_page(source: Path, output: Path) -> None:
+    target = output / source.relative_to(SOURCE).with_suffix(".md")
     target.parent.mkdir(parents=True, exist_ok=True)
     module = module_name(source)
     title = title_for(source)
@@ -89,12 +89,14 @@ def write_module_page(source: Path) -> None:
     target.write_text(text, encoding="utf-8")
 
 
-def topic_for(source: Path) -> Path:
+def topic_for(source: Path, output: Path) -> Path:
     parts = source.relative_to(SOURCE).parts
     if len(parts) == 1:
-        return OUTPUT.parent / "index.rst"
-    category = OUTPUT.parent / parts[0]
-    candidates = [p for p in category.rglob("*.md") if OUTPUT not in p.parents] if category.exists() else []
+        return output.parent / "index.rst"
+    category = output.parent / parts[0]
+    candidates = (
+        [p for p in category.rglob("*.md") if output not in p.parents] if category.exists() else []
+    )
     names = [*parts[:-1], source.stem]
     matches = [p for p in candidates if p.stem != "index" and p.stem in names]
     if matches:
@@ -102,22 +104,22 @@ def topic_for(source: Path) -> Path:
     return category / "index.md"
 
 
-def write_topic_navigation(modules: list[Path]) -> None:
+def write_topic_navigation(modules: list[Path], output: Path) -> None:
     start = "<!-- Python module pages: generated start -->"
     end = "<!-- Python module pages: generated end -->"
     topics: dict[Path, list[Path]] = {}
     for source in modules:
-        topic = topic_for(source)
+        topic = topic_for(source, output)
         if topic.stem == source.stem:
             continue
-        topics.setdefault(topic, []).append(OUTPUT / source.relative_to(SOURCE).with_suffix(".md"))
-    root_index = OUTPUT.parent / "index.rst"
+        topics.setdefault(topic, []).append(output / source.relative_to(SOURCE).with_suffix(".md"))
+    root_index = output.parent / "index.rst"
     root_text = root_index.read_text()
     root_marker = ".. Auto-discovered API pages"
     if root_marker in root_text:
         root_index.write_text(root_text[:root_text.index(root_marker)].rstrip() + "\n")
-    for topic in (OUTPUT.parent).rglob("*.md"):
-        if OUTPUT in topic.parents:
+    for topic in output.parent.rglob("*.md"):
+        if output in topic.parents:
             continue
         text = topic.read_text()
         if start in text:
@@ -128,9 +130,12 @@ def write_topic_navigation(modules: list[Path]) -> None:
         if not topic.exists():
             topic.parent.mkdir(parents=True, exist_ok=True)
             topic.write_text(f"# {topic.parent.name.replace('_', ' ').title()}\n\n")
-        if topic.name == "index.md" and topic.parent.parent == OUTPUT.parent:
-            if f"{topic.parent.name}/index" not in root_index.read_text():
-                root_entries.append(topic)
+        if (
+            topic.name == "index.md"
+            and topic.parent.parent == output.parent
+            and f"{topic.parent.name}/index" not in root_index.read_text()
+        ):
+            root_entries.append(topic)
         if topic.suffix == ".rst":
             root_entries.extend(pages)
             continue
@@ -148,19 +153,41 @@ def write_topic_navigation(modules: list[Path]) -> None:
         root_index.write_text(root_index.read_text().rstrip() + "\n\n" + "\n".join(lines) + "\n")
 
 
-def main() -> None:
-    if OUTPUT.exists():
-        for path in sorted(OUTPUT.rglob("*.md"), reverse=True):
-            path.unlink()
-        for path in sorted((p for p in OUTPUT.rglob("*") if p.is_dir()), reverse=True):
-            path.rmdir()
+def _link_or_copy(source: Path, target: Path) -> None:
+    """Share read-only inputs where possible, with a fallback for Windows."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.symlink_to(source, target_is_directory=True)
+    except OSError:
+        shutil.copytree(source, target)
+
+
+def stage_sources(doctreedir: Path) -> Path:
+    """Build the module pages and navigation in Sphinx's cache, never in the checkout."""
+    original = ROOT / "docs" / "source"
+    staged = doctreedir / "genadcs-docs"
+    if staged.resolve().is_relative_to(original.resolve()):
+        raise ValueError("choose a Sphinx build directory outside docs/source")
+    if staged.exists():
+        shutil.rmtree(staged)
+    source_dir = staged / "docs" / "source"
+    # Only the guides need writable copies. Keep relative lesson includes working.
+    shutil.copytree(
+        original,
+        source_dir,
+        ignore=shutil.ignore_patterns("_static", "python_reference", "__pycache__"),
+    )
+    _link_or_copy(original / "_static", source_dir / "_static")
+    _link_or_copy(ROOT / "GenADCS" / "examples", staged / "GenADCS" / "examples")
+    output = source_dir / "backends" / "python_reference"
+    package_exports.cache_clear()
     modules = sorted(path for path in SOURCE.rglob("*.py") if path.name != "__init__.py")
     for source in modules:
-        if topic_for(source).stem != source.stem:
-            write_module_page(source)
-    write_topic_navigation(modules)
-    print(f"Generated {len(list(OUTPUT.rglob('*.md')))} Python module pages under {OUTPUT.relative_to(ROOT)}")
+        if topic_for(source, output).stem != source.stem:
+            write_module_page(source, output)
+    write_topic_navigation(modules, output)
+    return source_dir
 
 
 if __name__ == "__main__":
-    main()
+    print(stage_sources(ROOT / "docs" / "_build" / "doctrees"))

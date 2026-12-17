@@ -8,16 +8,13 @@ from docs import generate_python_api as generator
 from GenADCS.backends.python.hardware.ADCS_subsystem import goals
 
 
-def test_public_goals_have_native_reference_tabs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(generator, "OUTPUT", tmp_path)
+def test_public_goals_have_native_reference_tabs(tmp_path: Path) -> None:
     for name in goals.__all__:
         if not name.endswith("Goal"):
             continue
         module = getattr(goals, name).__module__
         relative = Path(*module.split(".")[3:]).with_suffix(".py")
-        generator.write_module_page(generator.SOURCE / relative)
+        generator.write_module_page(generator.SOURCE / relative, tmp_path)
         page = (tmp_path / relative.with_suffix(".md")).read_text(encoding="utf-8")
         for backend in ("python", "cpp", "rust"):
             assert page.count(f":sync: {backend}\n") == 1, (name, backend)
