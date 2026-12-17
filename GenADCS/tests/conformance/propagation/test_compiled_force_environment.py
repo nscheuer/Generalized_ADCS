@@ -86,7 +86,7 @@ def test_drag_refuses_negative_density_outside_a_smaller_body(backend: str) -> N
     body.reference_radius = 6_300_000.0
     satellite = _satellite()
     state = g.State(
-        g.AttitudeState((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        g.AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
         g.OrbitalState.from_cartesian((6_358_137, 0, 0), (0, 0, 7800), 2_461_000.5),
     )
     with pytest.raises(ValueError, match="NRLMSISE-00.*density"):

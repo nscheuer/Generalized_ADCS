@@ -39,8 +39,7 @@ double nrlmsise_density_geodetic(int doy, double sec, double alt, double lat,
   run_nrlmsise00(input, flags, output, effective);
   const double density = output.d[5] * 1000.0; // g/cm^3 to kg/m^3
   if (!std::isfinite(density) || density < 0.0) {
-    throw std::invalid_argument(
-        "NRLMSISE-00 returned a negative or nonfinite density");
+    throw std::invalid_argument("NRLMSISE-00 returned a negative or nonfinite density");
   }
   return density;
 }
