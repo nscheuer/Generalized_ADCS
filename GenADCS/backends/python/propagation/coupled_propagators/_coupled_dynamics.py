@@ -242,8 +242,8 @@ _stage_values = attrgetter(*_StageRuntime._fields)
 
 
 # Only _environment_conditions reads these fields at a derivative stage.
-# Keep one more Numba signature for runs that never need those lookups.
-_ENVIRONMENT_TABLES = {
+# A magnetic torque needs the field tables but no drag or ephemeris data.
+_AIR_AND_EPHEMERIS_TABLES = {
     "sw_start_jd",
     "sw_f107",
     "sw_f107a",
@@ -256,6 +256,8 @@ _ENVIRONMENT_TABLES = {
     "ephemeris_segments",
     "ephemeris_times",
     "ephemeris_data",
+}
+_ENVIRONMENT_TABLES = _AIR_AND_EPHEMERIS_TABLES | {
     "magnetic_kind",
     "magnetic_times",
     "magnetic_g",
@@ -264,6 +266,14 @@ _ENVIRONMENT_TABLES = {
     "magnetic_static_h",
     "magnetic_include_static",
 }
+# Derive the fields at runtime, like the other compact Numba stage records.
+_MAGNETIC_STAGE_FIELDS: list[str] = [
+    name for name in _StageRuntime._fields if name not in _AIR_AND_EPHEMERIS_TABLES
+]
+_MagneticStageRuntime = namedtuple(  # pyright: ignore[reportUntypedNamedTuple]
+    "_MagneticStageRuntime", _MAGNETIC_STAGE_FIELDS
+)
+_magnetic_stage_values = attrgetter(*_MagneticStageRuntime._fields)
 _LocalStageRuntime = namedtuple(
     "_LocalStageRuntime",
     [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
@@ -273,8 +283,11 @@ _local_stage_values = attrgetter(*_LocalStageRuntime._fields)
 
 def _stage_runtime(runtime: _Runtime):
     """Select once per integration. Sensors and control keep the full runtime."""
-    if any(environment_requirements(runtime)):
+    air, illumination, moon, field = environment_requirements(runtime)
+    if air or illumination or moon:
         return _StageRuntime._make(_stage_values(runtime))
+    if field:
+        return _MagneticStageRuntime._make(_magnetic_stage_values(runtime))
     return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
@@ -295,50 +308,52 @@ def _environment_conditions(
     moon = position
     illumination = 0.0
     field = position
-    # Numba resolves this at compile time. The compact RK4 tuple omits all
-    # three sets of environment tables together when no stage consumes them.
+    # Numba resolves these attributes at compile time. Reject an incomplete
+    # stage before a newly enabled consumer can read placeholder values.
     need_air, need_illumination, need_moon, need_field = environment_requirements(p)
-    if not hasattr(p, "atmosphere_kind"):
+    if not hasattr(p, "magnetic_kind"):
         if need_air or need_illumination or need_moon or need_field:
             raise ValueError("RK4 stage is missing required environment tables")
         return density, relative_velocity, sun, moon, illumination, field
-    if need_air:
-        if p.atmosphere_kind == ATMOSPHERE_SMAD:
-            density = smad_density(
-                position,
-                epoch_jd,
-                p.atmosphere_altitude_km,
-                p.atmosphere_log_density,
+    if not hasattr(p, "atmosphere_kind"):
+        if need_air or need_illumination or need_moon:
+            raise ValueError("RK4 stage is missing required environment tables")
+    else:
+        if need_air:
+            if p.atmosphere_kind == ATMOSPHERE_SMAD:
+                density = smad_density(
+                    position,
+                    epoch_jd,
+                    p.atmosphere_altitude_km,
+                    p.atmosphere_log_density,
+                )
+            else:
+                f107, f107a, ap = space_weather_indices(
+                    epoch_jd,
+                    p.sw_start_jd,
+                    p.sw_f107,
+                    p.sw_f107a,
+                    p.sw_ap,
+                    p.sw_pinned,
+                    p.sw_fallback,
+                )
+                density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
+            relative_velocity = velocity - co_rotating_atmosphere_velocity(position, epoch_jd)
+        if need_illumination or need_moon:
+            tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
+            sun = 1000.0 * ephemeris_position(
+                BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
             )
-        else:
-            f107, f107a, ap = space_weather_indices(
-                epoch_jd,
-                p.sw_start_jd,
-                p.sw_f107,
-                p.sw_f107a,
-                p.sw_ap,
-                p.sw_pinned,
-                p.sw_fallback,
-            )
-            density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
-        relative_velocity = velocity - co_rotating_atmosphere_velocity(
-            position, epoch_jd
-        )
-    if need_illumination or need_moon:
-        tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
-        sun = 1000.0 * ephemeris_position(
-            BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
-        )
-        if need_moon:
-            moon = 1000.0 * ephemeris_position(
-                BODY_MOON,
-                tdb_jd,
-                p.ephemeris_segments,
-                p.ephemeris_times,
-                p.ephemeris_data,
-            )
-        if need_illumination:
-            illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
+            if need_moon:
+                moon = 1000.0 * ephemeris_position(
+                    BODY_MOON,
+                    tdb_jd,
+                    p.ephemeris_segments,
+                    p.ephemeris_times,
+                    p.ephemeris_data,
+                )
+            if need_illumination:
+                illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
     if need_field:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
