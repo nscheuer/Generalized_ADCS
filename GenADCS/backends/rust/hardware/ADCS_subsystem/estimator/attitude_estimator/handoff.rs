@@ -25,6 +25,7 @@ use super::augmented_attitude_mekf::{
 use super::augmented_attitude_srukf::{AugmentedAttitudeSRUKF, AugmentedSrukfRuntimeState};
 use super::augmented_attitude_ukf::{AugmentedAttitudeUKF, AugmentedUkfRuntimeState};
 use super::base::{is_psd, min_eigenvalue, AttitudeEstimator, Mat6};
+use math_native::{skew3 as skew};
 
 /// Block kinds. Codes 6 and above are reserved for future blocks (wheel
 /// momentum, orbit).
@@ -390,10 +391,6 @@ fn import_tangent(
     *mean = new_mean;
     *cov = new_cov;
     Ok(report)
-}
-
-fn skew(v: [f64; 3]) -> [[f64; 3]; 3] {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 /// [attitude error, rate] from [quaternion, rate] at q: J(q) = 2[-qv, q0 I + [qv]x].

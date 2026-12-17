@@ -30,7 +30,9 @@ def to_gain_matrix(value: float | ArrayLike, name: str, *, require_spd: bool) ->
     min_eig = float(np.linalg.eigvalsh(mat).min())
     if require_spd and min_eig <= 0.0:
         raise ValueError(f"{name} must be positive definite")
-    if not require_spd and min_eig < 0.0:
+    # A rotated damping null direction can round below zero. Scale the
+    # tolerance with the gain itself, without an absolute floor for small gains.
+    if not require_spd and min_eig < -1e-12 * np.max(np.abs(mat)):
         raise ValueError(f"{name} must be positive semidefinite")
     return np.ascontiguousarray(mat)
 

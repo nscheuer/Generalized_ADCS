@@ -37,7 +37,7 @@ from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
-    _clamp_inertia_augmented,
+    clamp_inertia_augmented,
     _direction_measurement,
     _rk4_propagate_state,
     _to_inertia_vec6,
@@ -364,7 +364,7 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     sensor reading is fused whenever it is finite (the sensor saw the
     target). Sigma points are not tested against the sensor's field of view.
     A sensor with a finite reading whose predicted measurement is not finite
-    is skipped with a printed warning.
+    is skipped, and counted in ``skipped_measurements`` by a simulation.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -518,7 +518,7 @@ def _propagate_sigma_points_augmented(
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
 
     for k in range(count):
-        _clamp_inertia_augmented(aug_prop[k], aug_meta)
+        clamp_inertia_augmented(aug_prop[k], aug_meta)
         if dynamics is not None:
             q_prop[k], w_prop[k] = augmented_process.propagate_point(
                 q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
@@ -543,7 +543,7 @@ def _propagate_sigma_points_augmented(
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
     aug_mean = w_m @ aug_prop if n_aug > 0 else np.zeros(0)
-    _clamp_inertia_augmented(aug_mean, aug_meta)
+    clamp_inertia_augmented(aug_mean, aug_meta)
     deviations = _state_deviations_augmented(
         q_prop, w_prop, aug_prop, q_mean, w_mean, aug_mean
     )
@@ -650,7 +650,7 @@ def _correct_unscented_augmented(
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     aug_next = aug_state + delta[6:]
-    _clamp_inertia_augmented(aug_next, aug_meta)
+    clamp_inertia_augmented(aug_next, aug_meta)
     p_raw = p - gain @ p_zz @ gain.T
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
@@ -677,7 +677,7 @@ def step_augmented_ukf(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
@@ -689,18 +689,54 @@ def step_augmented_ukf(
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_ukf(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, alpha, beta, kappa, 0, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        alpha,
+        beta,
+        kappa,
+        0,
+        None,
+        None,
     )
 
 
 @njit(cache=True, nogil=True)
 def _step_augmented_ukf(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, alpha, beta, kappa, flags, diagnostics,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    alpha: float,
+    beta: float,
+    kappa: float | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -811,11 +847,14 @@ def _step_augmented_ukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: augmented UKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: augmented UKF sensor",
+                        i,
+                        "update skipped (predicted measurement is not finite)",
+                    )
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -830,7 +869,12 @@ def _step_augmented_ukf(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
         except Exception:
-            print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print(
+                    "WARNING: augmented UKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
         if diagnostics is not None and flags & 0x370:
             post = residual

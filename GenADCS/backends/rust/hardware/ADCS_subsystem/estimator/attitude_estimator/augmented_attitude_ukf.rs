@@ -2,21 +2,21 @@
 
 use std::f64::consts::PI;
 
-use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
     chart_limit_angle, fine_deviations, sensor_noise_matrix, wrap_angle,
 };
 use super::augmented_attitude_mekf::{
-    clamp_inertia_augmented, conjugate, dcm, diagnostic_nis,
-    dot3, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize,
-    quaternion_to_rotation_vector,
-    record_augmented_measurement, rk4_propagate_state, rotation_to_q,
-    so3_left_jacobian, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
+    clamp_inertia_augmented, diagnostic_nis, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v,
+    normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF,
+    AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
 use super::direction_correction::direction_prediction_ungated_with_bias;
+use super::innovation::innovation_solve;
+use math_native::{
+    qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeUKF {
@@ -524,7 +524,11 @@ pub(crate) fn propagate_sigma_points_augmented(
     }
 
     Ok(propagated_statistics(
-        &pts.q_pts, &pts.w_pts, &pts.aug_pts, &pts.w_m, aug_meta,
+        &pts.q_pts,
+        &pts.w_pts,
+        &pts.aug_pts,
+        &pts.w_m,
+        aug_meta,
     ))
 }
 
@@ -613,9 +617,8 @@ pub fn predict_augmented_ukf(
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
     let s_mat = cholesky_psd_dyn(p, n_total)?;
-    let mut pts = sigma_points_from_factor_augmented(
-        q, w, aug_state, &s_mat, n_total, alpha, beta, kappa,
-    )?;
+    let mut pts =
+        sigma_points_from_factor_augmented(q, w, aug_state, &s_mat, n_total, alpha, beta, kappa)?;
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
         &mut pts,
         aug_meta,
@@ -690,9 +693,7 @@ impl UnscentedCorrection {
         }
 
         let mut post = [f64::NAN; 3];
-        if let Ok((_, predicted)) =
-            direction_prediction_ungated_with_bias(config, i, *q, bias)
-        {
+        if let Ok((_, predicted)) = direction_prediction_ungated_with_bias(config, i, *q, bias) {
             for j in 0..m {
                 let r = observed[j] - predicted[j];
                 if r.is_finite() {
@@ -1041,10 +1042,9 @@ fn step_impl(
             continue;
         }
 
-        let s_mat = match cholesky_psd_dyn(&p, n_total) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        // A failed state factor affects every reading. Let the estimator
+        // failure policy handle it, even when the entries are still finite.
+        let s_mat = cholesky_psd_dyn(&p, n_total)?;
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;
@@ -1075,8 +1075,10 @@ fn step_impl(
             sensor_config,
             sensor_bias_map,
         ) else {
-            eprintln!(
-                "WARNING: augmented UKF sensor {i} update skipped (predicted measurement is not finite)"
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented UKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         };
@@ -1109,7 +1111,11 @@ fn step_impl(
             }
             (q, w, aug_state, p) = corr.next;
         } else {
-            eprintln!("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented UKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

@@ -22,7 +22,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     prepare_orbit_runtime,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -55,6 +54,7 @@ from ._coupled_dynamics import (
     _StageRuntime as _StageRuntime,
     _stage_runtime,
     check_integration_state,
+    dynamics_only,
     derivative as _derivative,
     prepare_runtime as _prepare,
     project_wheel_momentum as _project_wheel_momentum,
@@ -377,19 +377,49 @@ class CoupledRK4Propagator:
         progress: bool = False,
         progress_chunk_steps: int = 500,
         record_every: int = 1,
+        seed: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Integrate dynamics only. Use simulate() for sensor and controller updates.
+
+        Returns elapsed seconds and numeric states. The columns are quaternion
+        (0:4), body rates (4:7), inertial position (7:10), inertial velocity
+        (10:13) and wheel momenta (13:).
+        """
+        times, states = self._run(
+            state,
+            dynamics_only(satellite),
+            environment,
+            dynamics,
+            tf,
+            progress=progress,
+            progress_chunk_steps=progress_chunk_steps,
+            record_every=record_every,
+            seed=seed,
+        )
+        return times, states
+
+    def _run(
+        self,
+        state: State,
+        satellite: Satellite,
+        environment: Environment,
+        dynamics: DynamicsConfig,
+        tf: float,
+        progress: bool = False,
+        progress_chunk_steps: int = 500,
+        record_every: int = 1,
         sensor_every: int = 0,
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
         model_satellite: Satellite | None = None,
-        estimator_models=None,
+        estimator_models: object = None,
         output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
-        """Return elapsed seconds and numeric states for the complete interval.
+        """Run the whole simulation loop behind ``simulate()``.
 
-        Numeric state columns are quaternion (0:4), body rates (4:7),
-        inertial position (7:10), inertial velocity (10:13), and wheel momenta
-        (13:). ``model_satellite`` is the hardware the controllers assume and
+        Returns times and states, then the recorded sensor, estimator, mode and
+        control rows. ``model_satellite`` is the hardware the controllers assume and
         ``estimator_models`` one ``(estimator, model satellite or None)``
         pair per estimator (``None``: everything assumes ``satellite``).
         """
@@ -467,8 +497,11 @@ class CoupledRK4Propagator:
             satellite.adcs.sensors,
         )
         cov_start, estimates = allocate_estimates(
-            sensor_rows, est_table, sensor_config,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            sensor_rows,
+            est_table,
+            sensor_config,
+            estimator_flags,
+            orbit_record_width(orbit_rt),
         )
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.

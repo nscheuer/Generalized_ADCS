@@ -2,6 +2,7 @@
 
 import numpy as np
 from numba import njit
+from numpy.typing import NDArray
 from ...sensors.kernels import (
     vector_measurement,
     scalar_sun_measurement,
@@ -251,7 +252,7 @@ def ungated_latent_measurement(q, i, config, references):
 
 
 @njit(cache=True, nogil=True)
-def _direction_factor(covariance):
+def _direction_factor(covariance: NDArray[np.float64]) -> NDArray[np.float64]:
     """Pivoted square root for nearly exact scalar directions, including zero pivots."""
     p = covariance.copy()
     factor = np.zeros_like(p)
@@ -271,7 +272,18 @@ def _direction_factor(covariance):
 
 
 @njit(cache=True, nogil=True)
-def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
+def update(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    readings: np.ndarray,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    full: bool,
+    flags: int = 0,
+    diagnostics: np.ndarray | None = None,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     for i in range(config[0].size):
         kind = config[0][i]
         if not config[8][i] or kind not in (1, 3, 4, 5):
@@ -339,7 +351,10 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
             if diagnostics is not None and flags & 64 and variance > 0.0:
                 nis = innovation_nis(s2, transform @ residual) + np.dot(u, residual) ** 2 / variance
         if not ok:
-            print("WARNING: direction update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: direction update skipped (innovation covariance is singular)")
             continue
         gain = solved.T
         delta = gain @ residual
@@ -403,7 +418,19 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
 
 
 @njit(cache=True, nogil=True)
-def update_one(q, w, p, readings, config, references, full, index, flags=0, diagnostics=None):
+def update_one(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    readings: np.ndarray,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    full: bool,
+    index: int,
+    flags: int = 0,
+    diagnostics: np.ndarray | None = None,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Apply direction sensor ``index`` alone (if enabled, finite and a direction sensor).
 
     The MEKF and EKF call this from their single sensor loop, so magnetometer,
@@ -416,4 +443,4 @@ def update_one(q, w, p, readings, config, references, full, index, flags=0, diag
         config[0], config[1], config[2], config[3], config[4], config[5],
         config[6], config[7], enabled, config[9], config[10], config[11],
     )
-    return update(q, w, p, readings, single, references, full, flags, diagnostics)
+    return update(q, w, p, readings, single, references, full, flags, diagnostics, skipped)

@@ -1,10 +1,10 @@
 #pragma once
 
 #include "augmented_attitude_mekf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "direction_correction.hpp"
 #include "filter_limits.hpp"
 #include "innovation.hpp"
-#include "reset_jacobian.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -21,43 +21,13 @@
 namespace omni::hardware::estimator::detail {
 
 using Q = Eigen::Quaterniond;
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 
 inline constexpr double kPi = 3.14159265358979323846;
-
-inline Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
-
-inline Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle == 0.0) {
-    return Q(1.0, 0.0, 0.0, 0.0);
-  }
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  const double half = 0.5 * angle;
-  const double scale = std::sin(half) / angle;
-  return Q(std::cos(half), v.x() * scale, v.y() * scale, v.z() * scale);
-}
-
-inline Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n == 0.0) {
-    return Eigen::Vector3d::Zero();
-  }
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return (2.0 * std::atan2(n, q.w()) / n) * q.vec();
-}
 
 inline double wrap_angle(double value) {
   constexpr double two_pi = 2.0 * kPi;
@@ -322,9 +292,8 @@ inline void sigma_points_from_factor_augmented(
   }
   const double root = std::sqrt(static_cast<double>(n_total) + kappa);
   const double spread = alpha * root * widest;
-  const double effective_alpha = std::isfinite(spread) && spread > kChartLimitRad
-                                     ? kChartLimitRad / (root * widest)
-                                     : alpha;
+  const double effective_alpha =
+      std::isfinite(spread) && spread > kChartLimitRad ? kChartLimitRad / (root * widest) : alpha;
   ukf_weights_dyn(effective_alpha, beta, kappa, n_total, gamma, w_m, w_c);
   const Eigen::Index count = 2 * n_total + 1;
   q_pts.resize(static_cast<std::size_t>(count));
@@ -786,11 +755,11 @@ inline AugmentedConfig build_augmented_config_impl(
   return cfg;
 }
 
-inline void store_augmented_sample_diagnostics(
-    const AugmentedState &current, const AugmentedConfig &config,
-    const Eigen::VectorXd &truth,
-    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    const char *label) {
+inline void store_augmented_sample_diagnostics(const AugmentedState &current,
+                                               const AugmentedConfig &config,
+                                               const Eigen::VectorXd &truth,
+                                               std::map<std::string, Eigen::MatrixXd> &output,
+                                               Eigen::Index row) {
   auto store = [&](const std::string &name, const auto &value) {
     auto found = output.find(name);
     if (found == output.end()) {
@@ -844,10 +813,6 @@ inline void store_augmented_sample_diagnostics(
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
     const double score = attitude_nees(p6, error);
-    if (std::isnan(score)) {
-      std::cerr << "WARNING: " << label
-                << " NEES skipped (estimator covariance is singular)\n";
-    }
     scalar("normalized_estimation_error_squared", score);
   }
 }

@@ -10,6 +10,7 @@ from typing import Any
 
 from GenADCS.backends.shared.mission import Command, command_timeline, freeze_mapping, freeze_mask
 from GenADCS.backends.shared.obc_puml import export_state_machine_puml, state_machine_to_puml
+from GenADCS.backends.shared.renamed import accept_alt
 
 
 def _check_condition_trigger(trigger: Any) -> Trigger:
@@ -47,7 +48,7 @@ class Trigger:
                 items.append(item)
         return Or(tuple(items))
 
-    def __invert__(self) -> Not:
+    def __invert__(self) -> Trigger:
         _check_condition_trigger(self)
         return Not(self)
 
@@ -109,22 +110,23 @@ class Telecommand(Trigger):
         object.__setattr__(self, "actuators", freeze_mask(self.actuators))
 
 
+@accept_alt
 @dataclass(frozen=True, slots=True)
 class InFOV(Trigger):
     """Test a ground point against the off-nadir cone.
 
-    Latitude and longitude are in degrees. ``alt`` is height above the WGS84 ellipsoid in km.
+    Latitude and longitude are in degrees. ``alt_km`` is height above the WGS84 ellipsoid in km.
     """
 
     lat: float
     lon: float
-    alt: float = 0.0
+    alt_km: float = 0.0
     max_off_nadir_deg: float = 45.0
     negate: bool = False
     goal: Any = None
 
     def __post_init__(self) -> None:
-        if not all(map(math.isfinite, (self.lat, self.lon, self.alt, self.max_off_nadir_deg))):
+        if not all(map(math.isfinite, (self.lat, self.lon, self.alt_km, self.max_off_nadir_deg))):
             raise ValueError("InFOV parameters must be finite")
         if not -90.0 <= self.lat <= 90.0:
             raise ValueError("latitude must be between -90 and 90 degrees")
@@ -137,7 +139,7 @@ class InFOV(Trigger):
         return InFOV(
             lat=self.lat,
             lon=self.lon,
-            alt=self.alt,
+            alt_km=self.alt_km,
             max_off_nadir_deg=self.max_off_nadir_deg,
             negate=not self.negate,
             goal=None,
@@ -301,21 +303,22 @@ class MissionTimeAfter(Trigger):
             raise ValueError("time_s must be finite and nonnegative seconds")
 
 
+@accept_alt
 @dataclass(frozen=True, slots=True)
 class GroundStationElevationAbove(Trigger):
     """Test whether spacecraft elevation reaches min_el_deg.
 
-    Latitude and longitude are in degrees. ``alt`` is height above the WGS84 ellipsoid in km.
+    Latitude and longitude are in degrees. ``alt_km`` is height above the WGS84 ellipsoid in km.
     """
 
     lat: float
     lon: float
-    alt: float = 0.0
+    alt_km: float = 0.0
     min_el_deg: float = 5.0
     negate: bool = False
 
     def __post_init__(self) -> None:
-        if not all(map(math.isfinite, (self.lat, self.lon, self.alt, self.min_el_deg))):
+        if not all(map(math.isfinite, (self.lat, self.lon, self.alt_km, self.min_el_deg))):
             raise ValueError("GroundStationElevationAbove parameters must be finite")
         if not -90.0 <= self.lat <= 90.0:
             raise ValueError("latitude must be between -90 and 90 degrees")
@@ -328,7 +331,7 @@ class GroundStationElevationAbove(Trigger):
         return GroundStationElevationAbove(
             lat=self.lat,
             lon=self.lon,
-            alt=self.alt,
+            alt_km=self.alt_km,
             min_el_deg=self.min_el_deg,
             negate=not self.negate,
         )

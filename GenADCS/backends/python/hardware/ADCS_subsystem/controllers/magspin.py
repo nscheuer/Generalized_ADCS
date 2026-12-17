@@ -50,6 +50,7 @@ def step(
     mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
+    goal_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
 ) -> np.ndarray:
     """Compute Lyapunov spin-stabilized vector-pointing dipole command."""
     ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
@@ -68,8 +69,8 @@ def step(
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
 
-    # Goal quaternion is body-from-inertial with body +Z aligned to the target vector.
-    target_inertial = quaternion_to_dcm(q_goal)[2, :]
+    # The goal DCM maps the inertial target to its body boresight.
+    target_inertial = quaternion_to_dcm(q_goal).T @ np.asarray(goal_axis)
     target_body = quaternion_to_dcm(q) @ target_inertial
     target_norm = np.sqrt(np.dot(target_body, target_body))
     if target_norm <= 1e-12:
@@ -126,9 +127,11 @@ def step(
 class MagSpin(Controller):
     """Lyapunov-based magnetorquer-only spin-stabilized vector-pointing controller.
 
-    Switches between spin stabilization along principal axis ``axis`` with
-    angular momentum magnitude ``target_momentum`` and angular-momentum
-    pointing toward a vector goal (not ``QuaternionGoal``).
+    Stabilizes the full angular momentum vector H = J omega toward
+    ``target_momentum * axis``, then steers its direction toward a vector
+    goal. The goal boresight can differ from ``axis``. The controller uses
+    that boresight to recover the inertial target and does not hold the
+    instrument itself on target. A ``QuaternionGoal`` is unsupported.
 
     Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
     """

@@ -3,7 +3,6 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use super::direction_correction::{
@@ -11,6 +10,9 @@ use super::direction_correction::{
     latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -801,7 +803,7 @@ pub(crate) fn record_measurement_diagnostics(
     p_zz: Mat3,
     post_residual: [f64; 3],
     gain: [[f64; 3]; 6],
-) -> Result<(), &'static str> {
+) {
     for a in 0..3 {
         out[43 + a] = if a < width { residual[a] } else { f64::NAN };
         out[57 + a] = if a < width { post_residual[a] } else { f64::NAN };
@@ -813,13 +815,12 @@ pub(crate) fn record_measurement_diagnostics(
             };
         }
     }
-    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
+    out[55] = innovation_nis(p_zz, width, residual).unwrap_or(f64::NAN);
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
         }
     }
-    Ok(())
 }
 
 /// Non-detection update for a silent fine sensor; see `direction_correction`.
@@ -963,7 +964,7 @@ fn step_impl(
             let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
                 Ok(corr) => corr,
                 Err(msg) => {
-                    eprintln!("WARNING: sequential UKF gyro update skipped ({msg})");
+                    config.report_skipped(i, "sequential UKF gyro", msg);
                     continue;
                 }
             };
@@ -974,9 +975,7 @@ fn step_impl(
                     observed[1] - (post_rot[1] + config.bias[i][1]),
                     observed[2] - (post_rot[2] + config.bias[i][2]),
                 ];
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential UKF gyro diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -998,16 +997,14 @@ fn step_impl(
             let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
                 Ok(corr) => corr,
                 Err(msg) => {
-                    eprintln!("WARNING: sequential UKF star tracker update skipped ({msg})");
+                    config.report_skipped(i, "sequential UKF star tracker", msg);
                     continue;
                 }
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
                 let post_res = quaternion_to_rotation_vector(mul(obs_q, conjugate(post_pred)));
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential UKF star tracker diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -1079,13 +1076,14 @@ fn step_impl(
                 }
             }
 
-            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential UKF direction update skipped ({msg})");
-                    continue;
-                }
-            };
+            let corr =
+                match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width) {
+                    Ok(corr) => corr,
+                    Err(msg) => {
+                        config.report_skipped(i, "sequential UKF direction", msg);
+                        continue;
+                    }
+                };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
                 let mut post_res = [f64::NAN; 3];
@@ -1099,16 +1097,14 @@ fn step_impl(
                         };
                     }
                 }
-                if let Err(msg) = record_measurement_diagnostics(
+                record_measurement_diagnostics(
                     out,
                     meas_width,
                     residual,
                     corr.p_zz,
                     post_res,
                     corr.gain,
-                ) {
-                    eprintln!("WARNING: sequential UKF direction diagnostics skipped ({msg})");
-                }
+                );
             }
             q = corr.q;
             w = corr.w;
@@ -1344,71 +1340,11 @@ pub fn step_diagnostics_process(
             truth[6] - w[2],
         ];
         out[56] = super::innovation::attitude_nees(&p, &error);
-        if out[56].is_nan() {
-            eprintln!("WARNING: sequential UKF NEES skipped (estimator covariance is singular)");
-        }
     }
     state.base.quaternion = q;
     state.base.rate = w;
     state.base.covariance = p;
     Ok(out)
-}
-
-pub(crate) fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-pub(crate) fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 pub(crate) fn identity6() -> Mat6 {

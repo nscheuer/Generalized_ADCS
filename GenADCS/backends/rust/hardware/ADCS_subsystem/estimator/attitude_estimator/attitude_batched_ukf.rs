@@ -15,15 +15,9 @@
 //! show at most the first three components.
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{
-    fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
-    normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
-    sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
-    wrap_angle, SIGMA_COUNT,
-};
+use super::attitude_sequential_ukf::{fine_deviations, correct_unscented, identity6, matmul6, mul, mul3v, normalize, record_measurement_diagnostics, sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params, wrap_angle, SIGMA_COUNT};
 #[allow(unused_imports)]
 pub use super::attitude_sequential_ukf::{predict, predict_dynamics, predict_with, quaternion_mean};
-use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::process_model::Process;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
@@ -31,6 +25,10 @@ use super::direction_correction::{
 };
 
 use super::innovation::innovation_solve_buffered;
+use math_native::{
+    qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 
@@ -218,8 +216,10 @@ fn predict_and_stack(
                 z_pts[k] = z_k;
             }
             if !all_finite {
-                eprintln!(
-                    "WARNING: batched UKF sensor {i} update skipped (predicted measurement is not finite)"
+                config.report_skipped(
+                    i,
+                    format_args!("batched UKF sensor {i}"),
+                    "predicted measurement is not finite",
                 );
                 continue;
             }
@@ -326,8 +326,10 @@ fn predict_and_stack(
                 // Factor only. No right-hand side is needed to test the pivots.
                 if innovation_solve_buffered(sub, n, &mut [], 0, solve).is_none() {
                     rows.truncate(previous);
-                    eprintln!(
-                        "WARNING: batched UKF sensor {sensor} update skipped (innovation covariance is singular)"
+                    config.report_skipped(
+                        sensor,
+                        format_args!("batched UKF sensor {sensor}"),
+                        "innovation covariance is singular",
                     );
                 }
             }
@@ -422,7 +424,6 @@ fn predict_and_stack(
                     }
                 }
             } else {
-                eprintln!("WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic");
                 for a in 0..3 {
                     out[57 + a] = f64::NAN;
                 }
@@ -481,8 +482,10 @@ fn fine_sensor_updates(
             z_pts[k] = z_k;
         }
         if !all_finite {
-            eprintln!(
-                "WARNING: batched UKF sensor {i} update skipped (predicted measurement is not finite)"
+            config.report_skipped(
+                i,
+                format_args!("batched UKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         }
@@ -508,7 +511,7 @@ fn fine_sensor_updates(
         let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2) {
             Ok(corr) => corr,
             Err(msg) => {
-                eprintln!("WARNING: batched UKF sensor {i} update skipped ({msg})");
+                config.report_skipped(i, format_args!("batched UKF sensor {i}"), msg);
                 continue;
             }
         };
@@ -520,11 +523,7 @@ fn fine_sensor_updates(
                     post_res[a] = wrap_angle(observed[a] - post_pred[a]);
                 }
             }
-            if let Err(msg) =
-                record_measurement_diagnostics(out, 2, residual, corr.p_zz, post_res, corr.gain)
-            {
-                eprintln!("WARNING: batched UKF sensor {i} diagnostics skipped ({msg})");
-            }
+            record_measurement_diagnostics(out, 2, residual, corr.p_zz, post_res, corr.gain);
         }
         q = corr.q;
         w = corr.w;
@@ -682,9 +681,6 @@ pub fn step_diagnostics_with_workspace(
             truth[6] - w[2],
         ];
         out[56] = super::innovation::attitude_nees(&p, &error);
-        if out[56].is_nan() {
-            eprintln!("WARNING: batched UKF NEES skipped (estimator covariance is singular)");
-        }
     }
     state.base.quaternion = q;
     state.base.rate = w;

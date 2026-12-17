@@ -1,19 +1,19 @@
 //! Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
-use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
     clamp_inertia_augmented, identity_dyn, matmul_nt_dyn, mul, normalize,
-    record_augmented_measurement, rotation_to_q, so3_left_jacobian, sym_dyn,
-    AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
+    record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
+    AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
-    build_process_noise_augmented, cholesky_psd_dyn,
-    compute_measurement_sigma_points, propagate_sigma_points_augmented,
-    sigma_points_from_factor_augmented, state_deviations_augmented, validate_ukf_params_dyn,
-    UnscentedCorrection,
+    build_process_noise_augmented, cholesky_psd_dyn, compute_measurement_sigma_points,
+    propagate_sigma_points_augmented, sigma_points_from_factor_augmented,
+    state_deviations_augmented, validate_ukf_params_dyn, UnscentedCorrection,
 };
 use super::base::Mat3;
+use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
+use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeSRUKF {
@@ -240,9 +240,8 @@ fn predict_sqrt_augmented(
         validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
-    let mut pts = sigma_points_from_factor_augmented(
-        q, w, aug_state, s_mat, n_total, alpha, beta, kappa,
-    )?;
+    let mut pts =
+        sigma_points_from_factor_augmented(q, w, aug_state, s_mat, n_total, alpha, beta, kappa)?;
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
         &mut pts,
         aug_meta,
@@ -590,8 +589,10 @@ fn step_impl(
             sensor_config,
             sensor_bias_map,
         ) else {
-            eprintln!(
-                "WARNING: augmented SRUKF sensor {i} update skipped (predicted measurement is not finite)"
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented SRUKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         };
@@ -605,7 +606,7 @@ fn step_impl(
             s_r[2..].copy_from_slice(&noise[1]);
         }
 
-        if let Ok(corr) = correct_srukf_augmented(
+        if let Some(corr) = srukf_correction(correct_srukf_augmented(
             q,
             w,
             &aug_state,
@@ -618,7 +619,7 @@ fn step_impl(
             &s_r,
             &residual,
             aug_meta,
-        ) {
+        ))? {
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
                 // Use the accepted lower factor after the signed central update.
@@ -645,7 +646,11 @@ fn step_impl(
             }
             (q, w, aug_state, s_mat) = corr.next;
         } else {
-            eprintln!("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented SRUKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

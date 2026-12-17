@@ -664,6 +664,7 @@ fn sensor_config(codes: &[i64], offsets: &[usize]) -> SensorConfig {
         enabled: vec![true; n],
         offsets: offsets.to_vec(),
         reference: vec![[0.0; 3]; n],
+        ..SensorConfig::default()
     }
 }
 

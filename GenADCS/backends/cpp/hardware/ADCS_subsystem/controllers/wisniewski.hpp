@@ -9,21 +9,21 @@
 
 namespace omni::hardware::controllers {
 
-Eigen::Vector3d wisniewski_step(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
-    const Eigen::Vector4d &q_goal, const Eigen::Vector3d &w_goal,
-    const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd,
-    const Eigen::Ref<const Eigen::VectorXd> &readings,
-    const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
-    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
-    Eigen::Ref<Eigen::VectorXd> dipole_commands);
+Eigen::Vector3d wisniewski_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
+                                const Eigen::Vector4d &q_goal, const Eigen::Vector3d &w_goal,
+                                const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd,
+                                const Eigen::Ref<const Eigen::VectorXd> &readings,
+                                const SensorConfig &sensor_config,
+                                const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
+                                const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
+                                Eigen::Ref<Eigen::VectorXd> dipole_commands,
+                                const Eigen::Vector3d *gyro_torque = nullptr);
 
 class Wisniewski final : public Controller {
 public:
-  Wisniewski(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd);
-  Wisniewski(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd);
-  Wisniewski(double kp, double kd);
+  Wisniewski(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, bool gyro_compensation = false);
+  Wisniewski(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, bool gyro_compensation = false);
+  Wisniewski(double kp, double kd, bool gyro_compensation = false);
 
   int kind() const override { return CTRL_WISNIEWSKI; }
   void
@@ -33,9 +33,12 @@ public:
   const Eigen::Matrix3d &kp() const { return kp_; }
   const Eigen::Matrix3d &kd() const { return kd_; }
 
+  bool gyro_compensation() const { return gyro_compensation_; }
+
 private:
   Eigen::Matrix3d kp_;
   Eigen::Matrix3d kd_;
+  bool gyro_compensation_;
 };
 
 } // namespace omni::hardware::controllers

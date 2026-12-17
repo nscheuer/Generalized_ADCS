@@ -29,6 +29,9 @@ class Goal {
 public:
   virtual ~Goal() = default;
 
+  // Body axis aligned with the primary inertial direction by reference().
+  virtual Vector3 pointing_axis() const { return Vector3::UnitZ(); }
+
   virtual GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                   double epoch_jd,
                                   const GoalRuntime &runtime = {}) const = 0;

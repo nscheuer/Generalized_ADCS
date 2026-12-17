@@ -1299,7 +1299,15 @@ fn test_ace_monitor_debounce_and_scope() {
 fn estimator_failed_and_its_negation_do_not_depend_on_estimator_valid() {
     use crate::{runtime::ESTIMATOR_FAILED_SLOT, EstimatorFailed};
     let mode = |name: &str| {
-        Mode::new(name.into(), vec![], None, None, None, ModeBindings::default()).unwrap()
+        Mode::new(
+            name.into(),
+            vec![],
+            None,
+            None,
+            None,
+            ModeBindings::default(),
+        )
+        .unwrap()
     };
     let failed = EstimatorFailed::new(false);
     let sm = StateMachine::new(
@@ -1307,25 +1315,54 @@ fn estimator_failed_and_its_negation_do_not_depend_on_estimator_valid() {
         vec![mode("waiting"), mode("safe")],
         vec![
             Transition::new(
-                "waiting".into(), "safe".into(), Trigger::EstimatorFailed(failed), 0,
-            ).unwrap(),
+                "waiting".into(),
+                "safe".into(),
+                Trigger::EstimatorFailed(failed),
+                0,
+            )
+            .unwrap(),
             Transition::new(
-                "safe".into(), "waiting".into(), Trigger::EstimatorFailed(failed.inverted()), 0,
-            ).unwrap(),
+                "safe".into(),
+                "waiting".into(),
+                Trigger::EstimatorFailed(failed.inverted()),
+                0,
+            )
+            .unwrap(),
         ],
         vec![],
-    ).unwrap();
+    )
+    .unwrap();
     let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
     let rt = prepare_obc(
-        Some(&obc), &BTreeMap::new(), Some(&mut GoalTable::new()), &[], &[], &[], &[],
-    ).unwrap();
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut GoalTable::new()),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
     let mut work = init_obc_work(&rt);
     for (i, flag) in [0.0, 1.0, 1.0, 0.0].into_iter().enumerate() {
         work[ESTIMATOR_FAILED_SLOT] = flag;
         let (st, _, _, _, _) = step_obc_core(
-            &default_state(), i as f64, EPOCH_JD, 1.0, &rt, &mut work,
-            f64::NAN, f64::NAN, false, f64::NAN, [f64::NAN; 3], false,
+            &default_state(),
+            i as f64,
+            EPOCH_JD,
+            1.0,
+            &rt,
+            &mut work,
+            f64::NAN,
+            f64::NAN,
+            false,
+            f64::NAN,
+            [f64::NAN; 3],
+            false,
         );
-        assert_eq!(rt.mode_names[st], if flag > 0.0 { "safe" } else { "waiting" });
+        assert_eq!(
+            rt.mode_names[st],
+            if flag > 0.0 { "safe" } else { "waiting" }
+        );
     }
 }

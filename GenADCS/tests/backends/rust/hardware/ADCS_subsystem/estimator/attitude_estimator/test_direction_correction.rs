@@ -35,6 +35,7 @@ fn magnetometer_config(mag_ref: [f64; 3]) -> SensorConfig {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![mag_ref],
+        ..SensorConfig::default()
     }
 }
 
@@ -48,8 +49,8 @@ fn augmented_magnetometer_uses_each_sigma_point_bias() {
     for i in 9..12 {
         factor[i * 12 + i] = 0.03125;
     }
-    let pts = sigma_points_from_factor_augmented(q, [0.0; 3], &aug, &factor, 12, 1.0, 2.0, 4.0)
-        .unwrap();
+    let pts =
+        sigma_points_from_factor_augmented(q, [0.0; 3], &aug, &factor, 12, 1.0, 2.0, 4.0).unwrap();
     let mean = [0.375, 0.375, 0.1875];
     let (dz, residual, _) =
         compute_measurement_sigma_points(1, 0, 3, &mean, &pts, &config, &[[3, 3]]).unwrap();
@@ -128,6 +129,7 @@ fn coarse_sun_sensor_prediction_and_correction_use_noise_std() {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![sun_ref],
+        ..SensorConfig::default()
     };
 
     let (w_pred, obs) = direction_prediction(&config, 0, [1.0, 0.0, 0.0, 0.0]).unwrap();
@@ -165,6 +167,7 @@ fn fine_sun_and_earth_sensors_gate_fov_and_update_attitude() {
         enabled: vec![true, true],
         offsets: vec![0, 2],
         reference: vec![dir_ref, dir_ref],
+        ..SensorConfig::default()
     };
 
     let (w0, obs0) = direction_prediction(&config, 0, [1.0, 0.0, 0.0, 0.0]).unwrap();
@@ -224,6 +227,7 @@ fn coarse_sun_sensor_prediction_uses_sun_direction_not_metres() {
             enabled: vec![true],
             offsets: vec![0],
             reference: vec![[0.6 * au, 0.0, 0.8 * au]],
+            ..SensorConfig::default()
         };
         let (width, predicted) = direction_prediction(&config, 0, q).unwrap();
         assert_eq!(width, 1);

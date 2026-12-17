@@ -2,8 +2,8 @@
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
-        advance_biases, earthshine, scaled_bias, EstimateState, ModelSatellite, SensorSpec,
-        SimulationSampler, SENSOR_CLASSES, SENSOR_NAMES, SENSOR_WIDTH,
+        advance_biases, earthshine, estimator_config, gate_moon, scaled_bias, EstimateState,
+        ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -254,12 +254,28 @@ pub(super) fn run_estimators<'py>(
     Ok(all)
 }
 
-/// Read one sensor's configuration for the in-loop and post-hoc samplers.
-fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpec> {
+/// The plain record of each sensor. Python resolves classes and required
+/// fields once, so the readers below take every field as given.
+fn sensor_records<'py>(py: Python<'py>, sensors: &'py PyAny) -> PyResult<Vec<&'py PyAny>> {
+    py.import("GenADCS.backends.shared.sensor_records")?
+        .getattr("lower_sensors")?
+        .call1((sensors,))?
+        .extract()
+}
+
+/// Copy one value per sensor output into the fixed-width storage.
+fn fill(target: &mut [f64; 6], source: &PyAny) -> PyResult<()> {
+    let values: Vec<f64> = source.extract()?;
+    target[..values.len()].copy_from_slice(&values);
+    Ok(())
+}
+
+/// Read one sensor record for the in-loop and post-hoc samplers.
+fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpec> {
     let mut c = SensorSpec {
         kind,
         offset,
-        enabled: s.getattr("enabled")?.extract()?,
+        enabled: record.getattr("enabled")?.extract()?,
         ori: [1., 0., 0., 0.],
         mis: [1., 0., 0., 0.],
         bias: [0.; 6],
@@ -275,105 +291,67 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         sensitivity: 0.,
         std: 0.,
         albedo: 0.,
-        earth_radius: 6378137.0, // WGS84, as CoarseSunSensor
+        earth_radius: 0.,
     };
-    // The truth bias model, when the sensor has one; `bias` stays the
-    // current value read below, which is also what the estimator is told.
-    if kind != 2 && s.hasattr("bias_model")? {
-        let model = s.getattr("bias_model")?;
+    // A star tracker applies no bias. For the others `bias` is the current
+    // value, which is also what the estimator is told.
+    if kind != 2 {
+        let model = record.getattr("bias_model")?;
         let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
-        let width = SENSOR_WIDTH[kind];
-        for (target, source) in [
-            (&mut c.bias_drift, model.getattr("drift_rate")?),
-            (&mut c.bias_std, model.getattr("std_bias")?),
-            (&mut c.bias_lower, lower),
-            (&mut c.bias_upper, upper),
-            (&mut c.bias_scale, model.getattr("scale_factor_error")?),
-        ] {
-            let values: Vec<f64> = py
-                .import("numpy")?
-                .call_method1("asarray", (source, "float64"))?
-                .call_method0("ravel")?
-                .call_method0("tolist")?
-                .extract()?;
-            if values.len() != width {
-                return Err(PyValueError::new_err("invalid sensor bias model"));
-            }
-            target[..width].copy_from_slice(&values);
-        }
+        fill(&mut c.bias, record.getattr("bias")?)?;
+        fill(&mut c.bias_drift, model.getattr("drift_rate")?)?;
+        fill(&mut c.bias_std, model.getattr("std_bias")?)?;
+        fill(&mut c.bias_lower, lower)?;
+        fill(&mut c.bias_upper, upper)?;
+        fill(&mut c.bias_scale, model.getattr("scale_factor_error")?)?;
     }
     if kind != 6 {
-        c.ori = array(py, s, "orientation")?;
-        c.mis = array(py, s, "misalignment")?;
+        c.ori = record.getattr("orientation")?.extract()?;
+        c.mis = record.getattr("misalignment")?.extract()?;
     }
     if kind == 3 {
-        c.normal = array(py, s, "normal")?;
-        c.bias[0] = s.getattr("bias")?.extract()?;
-        c.sensitivity = s.getattr("sensitivity")?.extract()?;
-        c.std = s.getattr("noise_std")?.extract()?;
-        // Earthshine is optional; sensors saved before it existed have none.
-        if s.hasattr("albedo")? {
-            c.albedo = s.getattr("albedo")?.extract()?;
-            c.earth_radius = s.getattr("earth_radius")?.extract()?;
-        }
+        c.normal = record.getattr("normal")?.extract()?;
+        c.sensitivity = record.getattr("sensitivity")?.extract()?;
+        c.std = record.getattr("noise_std")?.extract()?;
+        c.albedo = record.getattr("albedo")?.extract()?;
+        c.earth_radius = record.getattr("earth_radius")?.extract()?;
     } else {
-        let l: Vec<Vec<f64>> = s
-            .getattr("noise_cholesky")?
-            .call_method0("tolist")?
-            .extract()?;
-        let width = if kind == 2 { 3 } else { SENSOR_WIDTH[kind] };
-        if l.len() != width || l.iter().any(|r| r.len() != width) {
-            return Err(PyValueError::new_err("invalid sensor noise matrix"));
-        }
-        for i in 0..width {
-            for j in 0..width {
-                c.chol[i][j] = l[i][j];
-            }
-        }
-        if kind != 2 {
-            let b: Vec<f64> = s.getattr("bias")?.call_method0("tolist")?.extract()?;
-            if b.len() != width {
-                return Err(PyValueError::new_err("invalid sensor bias"));
-            }
-            c.bias[..width].copy_from_slice(&b);
+        let rows: Vec<&PyAny> = record.getattr("noise_cholesky")?.extract()?;
+        for (target, row) in c.chol.iter_mut().zip(rows) {
+            fill(target, row)?;
         }
     }
     if [0, 1, 3, 7].contains(&kind) {
-        c.saturation = s.getattr("saturation_value")?.extract()?;
+        c.saturation = record.getattr("saturation_value")?.extract()?;
     }
     if kind == 2 || kind == 3 {
-        c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
+        c.fov[0] = record.getattr("fov_half_angle")?.extract()?;
     }
     if kind == 2 {
-        c.fov[1] = s.getattr("earth_limb_margin")?.extract()?;
+        c.fov[1] = record.getattr("earth_limb_margin")?.extract()?;
     }
     if kind == 4 || kind == 5 {
-        c.fov = array(py, s, "fov_half_angles")?;
+        c.fov = record.getattr("fov_half_angles")?.extract()?;
     }
     Ok(c)
 }
 
 /// A star tracker's gates, or `None` when it uses none (the default).
-fn star_gate(
-    py: Python<'_>,
-    s: &PyAny,
-    environment: &PyAny,
-) -> PyResult<Option<super::simulation_sampling::StarGate>> {
-    let read = |name: &str| -> PyResult<f64> {
-        Ok(if s.hasattr(name)? { s.getattr(name)?.extract()? } else { 0.0 })
-    };
-    let min_stars = read("min_stars")? as usize;
-    let moon = read("moon_exclusion_half_angle")?;
+fn star_gate(py: Python<'_>, record: &PyAny, environment: &PyAny) -> PyResult<Option<StarGate>> {
+    let min_stars: usize = record.getattr("min_stars")?.extract()?;
+    let moon: f64 = record.getattr("moon_exclusion_half_angle")?.extract()?;
     if min_stars == 0 && moon == 0.0 {
         return Ok(None);
     }
     let directions = if min_stars > 0 {
-        let catalogue = if s.getattr("use_environment_catalogue")?.extract::<bool>()?
+        let catalogue = if record
+            .getattr("use_environment_catalogue")?
+            .extract::<bool>()?
             && !environment.getattr("star_catalogue")?.is_none()
         {
             environment.getattr("star_catalogue")?
         } else {
-            s.getattr("star_catalogue")?
+            record.getattr("star_catalogue")?
         };
         star_catalogue_native::star_catalogue_from_py(py, catalogue)?
             .directions()
@@ -381,12 +359,32 @@ fn star_gate(
     } else {
         Vec::new()
     };
-    Ok(Some(super::simulation_sampling::StarGate {
+    Ok(Some(StarGate {
         min_stars,
-        star_fov_half_angle: read("star_fov_half_angle")?,
+        star_fov_half_angle: record.getattr("star_fov_half_angle")?.extract()?,
         moon_exclusion_half_angle: moon,
         directions: std::sync::Arc::new(directions),
     }))
+}
+
+/// One entry per sensor: the gates of a star tracker, `None` for the others.
+fn star_gates(
+    py: Python<'_>,
+    records: &[&PyAny],
+    specs: &[SensorSpec],
+    environment: &PyAny,
+) -> PyResult<Vec<Option<StarGate>>> {
+    records
+        .iter()
+        .zip(specs)
+        .map(|(record, spec)| {
+            if spec.kind == 2 {
+                star_gate(py, record, environment)
+            } else {
+                Ok(None)
+            }
+        })
+        .collect()
 }
 
 /// The runtime state of an attitude estimator object. `sensors` are the ADCS
@@ -619,17 +617,12 @@ fn sampling_magnetic_model(
 
 
 /// Sensor specs of a sensor list and the reading width of each sensor kind.
-fn sensor_specs(py: Python<'_>, sensors: &PyAny) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
+fn sensor_specs(records: &[&PyAny]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
     let mut counts = [0; 8];
-    let mut specs = Vec::new();
-    for item in sensors.iter()? {
-        let s = item?;
-        let name = s.get_type().name()?;
-        let kind = SENSOR_CLASSES
-            .iter()
-            .position(|x| *x == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        specs.push(sensor_spec(py, s, kind, counts[kind])?);
+    let mut specs = Vec::with_capacity(records.len());
+    for record in records {
+        let kind: usize = record.getattr("kind")?.extract()?;
+        specs.push(sensor_spec(record, kind, counts[kind])?);
         counts[kind] += SENSOR_WIDTH[kind];
     }
     Ok((specs, counts))
@@ -670,7 +663,7 @@ pub(super) fn model_satellite(
         wheel_max_torque.push(wheel?.getattr("max_torque")?.extract::<f64>()?);
     }
     Ok(ModelSatellite {
-        specs: sensor_specs(py, model_adcs.getattr("sensors")?)?.0,
+        specs: sensor_specs(&sensor_records(py, model_adcs.getattr("sensors")?)?)?.0,
         inertia: [inertia[0], inertia[1], inertia[2]],
         wheel_axes: rows("wheel_axes")?,
         wheel_inertias: values("wheel_inertias")?,
@@ -721,12 +714,9 @@ pub(super) fn build_sampler_and_runtime(
     estimator_models: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<(SimulationSampler, Runtime)> {
-    let (specs, counts) = sensor_specs(py, sensors)?;
-    let mut star_gates = Vec::new();
-    for (item, spec) in sensors.iter()?.zip(specs.iter()) {
-        let s = item?;
-        star_gates.push(if spec.kind == 2 { star_gate(py, s, environment)? } else { None });
-    }
+    let records = sensor_records(py, sensors)?;
+    let (specs, counts) = sensor_specs(&records)?;
+    let star_gates = star_gates(py, &records, &specs, environment)?;
     let controller_model = match (
         model_runtime.filter(|m| !m.is_none()),
         model_adcs.filter(|m| !m.is_none()),
@@ -941,6 +931,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
+        let skipped = Array2::from_shape_vec(
+            (rows, sampler.specs.len()),
+            sampler.recorded_skipped.clone(),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        result.set_item("skipped_measurements", skipped.into_pyarray(py))?;
         if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
@@ -973,27 +969,6 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
     }
     Ok(result.into())
 }
-const NAMES: [&str; 8] = [
-    "gyroscope",
-    "magnetometer",
-    "autonomous_star_tracker",
-    "coarse_sun_sensor",
-    "fine_sun_sensor",
-    "fine_earth_sensor",
-    "gnss",
-    "accelerometer",
-];
-const CLASSES: [&str; 8] = [
-    "Gyroscope",
-    "Magnetometer",
-    "AutonomousStarTracker",
-    "CoarseSunSensor",
-    "FineSunSensor",
-    "FineEarthSensor",
-    "GNSS",
-    "Accelerometer",
-];
-const WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64; N]> {
     let a: Vec<f64> = py
         .import("numpy")?
@@ -1018,21 +993,17 @@ fn optional_f64_vec(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<Option<Ve
         .extract()?;
     Ok(Some(v))
 }
-#[pyfunction]
-#[pyo3(signature=(times, states, epoch, interval, runtime, sensors, environment, seed=0, estimator=None, nees=false))]
-pub fn sample_sensors(
-    py: Python<'_>,
+
+/// Clean and noisy values of one sensor kind, one row per sample.
+type SampleRows = (Array2<f64>, Array2<f64>);
+
+/// Read and check the sample times and state rows.
+fn read_trajectory(
     times: numpy::PyReadonlyArray1<'_, f64>,
     states: numpy::PyReadonlyArray2<'_, f64>,
     epoch: f64,
     interval: f64,
-    runtime: &PyAny,
-    sensors: &PyAny,
-    environment: &PyAny,
-    seed: u64,
-    estimator: Option<&PyAny>,
-    nees: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
     let times = times.as_array().to_vec();
     let states: Vec<Vec<f64>> = states
         .as_array()
@@ -1058,552 +1029,705 @@ pub fn sample_sensors(
             "invalid sensor trajectory or interval",
         ));
     }
-    let mut counts = [0; 8];
-    let mut config = Vec::new();
-    let mut star_gates = Vec::new();
-    for item in sensors.iter()? {
-        let s = item?;
-        let name = s.get_type().name()?;
-        let kind = CLASSES
-            .iter()
-            .position(|x| *x == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        config.push(sensor_spec(py, s, kind, counts[kind])?);
-        star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
-        counts[kind] += WIDTH[kind];
+    Ok((times, states))
+}
+
+/// The sensors of a trajectory run with their star gates and reading widths.
+struct SensorSet {
+    specs: Vec<SensorSpec>,
+    star_gates: Vec<Option<StarGate>>,
+    counts: [usize; 8],
+}
+
+impl SensorSet {
+    /// Read every sensor, in order, and number its columns within its kind.
+    fn from_py(py: Python<'_>, sensors: &PyAny, environment: &PyAny) -> PyResult<Self> {
+        let records = sensor_records(py, sensors)?;
+        let (specs, counts) = sensor_specs(&records)?;
+        let star_gates = star_gates(py, &records, &specs, environment)?;
+        Ok(Self {
+            specs,
+            star_gates,
+            counts,
+        })
     }
-    // Keep post-hoc and in-loop sampling on the same estimator constructors.
-    let mut estimate = match estimator.filter(|e| !e.is_none()) {
-        None => None,
-        Some(e) => estimate_state_from_py(py, e, config.len(), sensors, runtime.getattr("inertia")?)?,
-    };
-    let is_ekf = matches!(estimate, Some(EstimateState::Ekf(_)));
-    let mut estimator_config = super::attitude_mekf::SensorConfig::default();
-    let mut total = 0;
-    for s in &config {
-        estimator_config.code.push(s.kind as i64);
-        estimator_config.orientation.push(s.ori);
-        estimator_config.misalignment.push(s.mis);
-        estimator_config.bias.push(s.bias);
-        estimator_config.noise_cholesky.push(s.chol);
-        estimator_config.normal.push(s.normal);
-        estimator_config.fov.push(s.fov);
-        estimator_config
-            .scalars
-            .push([s.saturation, s.sensitivity, s.std]);
-        estimator_config.reference.push([0.0; 3]);
-        estimator_config.enabled.push(s.enabled);
-        estimator_config.offsets.push(total);
-        total += WIDTH[s.kind];
+
+    fn needs_sun(&self) -> bool {
+        self.counts[2] + self.counts[3] + self.counts[4] > 0
     }
-    let (est_width, cov_range) = match &estimate {
-        Some(EstimateState::Ekf(_)) => (109, (7, 56)),
-        Some(EstimateState::AugmentedMekf(aug)) => {
-            let n_aug = aug.aug_state.len();
-            let cov_start = 96 + n_aug;
-            let cov_end = cov_start + aug.n_total * aug.n_total;
-            (cov_end, (cov_start, cov_end))
-        }
-        Some(EstimateState::AugmentedUkf(aug)) => {
-            let n_aug = aug.base.aug_state.len();
-            let cov_start = 96 + n_aug;
-            let cov_end = cov_start + aug.base.n_total * aug.base.n_total;
-            (cov_end, (cov_start, cov_end))
-        }
-        Some(EstimateState::AugmentedSrukf(aug)) => {
-            let n_aug = aug.base.aug_state.len();
-            let cov_start = 96 + n_aug;
-            let cov_end = cov_start + aug.base.n_total * aug.base.n_total;
-            (cov_end, (cov_start, cov_end))
-        }
-        Some(_) => (96, (7, 43)),
-        None => (0, (7, 43)),
-    };
-    let mut estimates = estimate
-        .as_ref()
-        .map(|_| Array2::from_elem((times.len(), est_width), f64::NAN));
-    let mut previous = 0.;
-    let mut r = Runtime::from_py(py, runtime)?;
-    let sun_needed = counts[2] + counts[3] + counts[4] > 0;
-    if sun_needed {
-        if environment.getattr("ephemeris")?.is_none() {
-            return Err(PyValueError::new_err(
-                "Sun and star tracker sensors require an ephemeris",
-            ));
-        }
-        if r.ephemeris.is_none() {
-            let path: String = runtime.getattr("ephemeris_path")?.extract()?;
-            r.ephemeris = Some(
-                ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
-                    .map_err(PyValueError::new_err)?,
-            );
-        }
+
+    /// Empty rows of every sensor kind. A row without a reading stays NaN.
+    fn allocate(&self, rows: usize) -> Vec<SampleRows> {
+        let empty = |width| Array2::from_elem((rows, width), f64::NAN);
+        self.counts.iter().map(|&n| (empty(n), empty(n))).collect()
     }
-    let sampling_magnetic = sampling_magnetic_model(runtime, &r, counts[1] > 0, false)?;
-    let (output, estimates) = py
-        .allow_threads(move || -> Result<_, String> {
-            let magnetic = r.magnetic.as_ref().or(sampling_magnetic.as_ref());
-            let mut output: Vec<_> = counts
-                .iter()
-                .map(|&n| {
-                    (
-                        Array2::from_elem((times.len(), n), f64::NAN),
-                        Array2::from_elem((times.len(), n), f64::NAN),
-                    )
-                })
-                .collect();
-            let mut bias_time: Option<f64> = None;
-            let mut batched_workspace = super::attitude_batched_ukf::BatchedWorkspace::default();
-            let mut readings = if estimate.is_some() { vec![f64::NAN; total] } else { Vec::new() };
-            for (row, (&time, y)) in times.iter().zip(&states).enumerate() {
-                let tick = (time / interval).round();
-                if (time - tick * interval).abs() > super::GRID_RTOL * time.abs() {
-                    continue;
-                }
-                // Truth bias models advance once per sample, as in
-                // SimulationSampler and the C++ sampler.
-                match bias_time {
-                    None => bias_time = Some(time),
-                    Some(previous) if time > previous => {
-                        advance_biases(&mut config, seed, tick as u64, time - previous)?;
-                        bias_time = Some(time);
-                    }
-                    Some(_) => {}
-                }
-                let jd = epoch + time / 86400.;
-                let q = [y[0], y[1], y[2], y[3]];
-                let w = super::vec3(&y[4..]);
-                let pos = super::vec3(&y[7..]);
-                let vel = super::vec3(&y[10..]);
-                let earth = pos.map(|x| -x);
-                let mut sun = [0.; 3];
-                let mut sun_dir = [0.; 3];
-                let mut visible = false;
-                if sun_needed {
-                    let sp = super::scale3(
-                        r.ephemeris
-                            .as_ref()
-                            .unwrap()
-                            .position_km(
-                                0,
-                                magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?,
-                            )
-                            .map_err(|e| e.to_string())?,
-                        1000.,
-                    );
-                    sun = super::sub3(sp, pos);
-                    let sun_norm = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
-                    if sun_norm > 0. {
-                        let inv = 1. / sun_norm;
-                        sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
-                    }
-                    visible =
-                        ephemeris_native::native_eclipse(pos, sp, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.;
-                }
-                let moon = super::simulation_sampling::gate_moon(&star_gates, &r, jd, pos)?;
-                let field = if counts[1] > 0 {
-                    magnetic
-                        .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
-                        .field_inertial_tesla(pos, jd)
-                        .map_err(|e| e.to_string())?
-                } else {
-                    [0.; 3]
-                };
-                let specific = if counts[7] > 0 {
-                    let d = super::derivative_vec(y, jd, &r)?;
-                    let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
-                        .map_err(|e| e.to_string())?;
-                    super::sub3(
-                super::vec3(&d[10..]),
-                super::add3(g, super::third_body_acceleration(pos, jd, &r)?),
+}
+
+/// Load the ephemeris that Sun sensors and star trackers need.
+fn load_sun_ephemeris(r: &mut Runtime, runtime: &PyAny, environment: &PyAny) -> PyResult<()> {
+    if environment.getattr("ephemeris")?.is_none() {
+        return Err(PyValueError::new_err(
+            "Sun and star tracker sensors require an ephemeris",
+        ));
+    }
+    if r.ephemeris.is_none() {
+        let path: String = runtime.getattr("ephemeris_path")?.extract()?;
+        r.ephemeris = Some(
+            ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
+                .map_err(PyValueError::new_err)?,
+        );
+    }
+    Ok(())
+}
+
+/// True state and environment at one sample, in SI units.
+struct Truth<'a> {
+    y: &'a [f64],
+    q: [f64; 4],
+    w: [f64; 3],
+    pos: [f64; 3],
+    vel: [f64; 3],
+    /// Vectors from the spacecraft to the Earth, the Sun and the Moon.
+    earth: [f64; 3],
+    sun: [f64; 3],
+    sun_dir: [f64; 3],
+    moon: [f64; 3],
+    /// Whether any part of the Sun is visible.
+    visible: bool,
+    field: [f64; 3],
+    specific: [f64; 3],
+}
+
+/// The vector to the Sun, its unit vector and whether the Sun is visible.
+fn sun_state(pos: [f64; 3], jd: f64, r: &Runtime) -> Result<([f64; 3], [f64; 3], bool), String> {
+    let sp = super::scale3(
+        r.ephemeris
+            .as_ref()
+            .unwrap()
+            .position_km(
+                0,
+                magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?,
             )
-                } else {
-                    [0.; 3]
-                };
-                for (index, s) in config.iter().enumerate() {
-                    if !s.enabled {
-                        continue;
-                    }
-                    let kind = s.kind;
-                    let ori = s.ori;
-                    let mis = s.mis;
-                    if kind == 3 && !visible {
-                        continue;
-                    }
-                    if kind == 4 || kind == 5 {
-                        if !k::fine_direction_available(
-                            if kind == 4 { sun } else { earth },
-                            q,
-                            ori,
-                            mis,
-                            s.fov,
-                            true,
-                            kind == 5 || visible,
-                        ) {
-                            continue;
-                        }
-                    }
-                    if kind == 2 && !s.tracker_available(earth, sun, q) {
-                        continue;
-                    }
-                    if let Some(Some(gate)) = star_gates.get(index) {
-                        if !gate.open(q, ori, mis, pos, moon) {
-                            continue;
-                        }
-                    }
-                    let draw =
-                        philox_native::philox::standard_normals(seed, tick as u64, index as u32, 6);
-                    let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
-                    let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
-                    let b = [bias[0], bias[1], bias[2]];
-                    for noisy in [false, true] {
-                        let z = k::MeasurementNoise::when(noisy, [draw[0], draw[1], draw[2]]);
-                        let value: Vec<f64> = match kind {
-                            0 => k::rate_measurement(
-                                w,
-                                ori,
-                                mis,
-                                b,
-                                l,
-                                s.saturation,
-                                noisy,
-                                z,
-                            )
-                            .to_vec(),
-                            1 | 7 => k::vector_measurement(
-                                if kind == 1 { field } else { specific },
-                                q,
-                                ori,
-                                mis,
-                                b,
-                                l,
-                                s.saturation,
-                                noisy,
-                                z,
-                            )
-                            .to_vec(),
-                            2 => k::star_tracker_measurement(q, ori, mis, l, z).to_vec(),
-                            3 => vec![k::scalar_sun_measurement_with_earthshine(
-                                sun_dir,
-                                q,
-                                ori,
-                                mis,
-                                s.normal,
-                                s.sensitivity,
-                                bias[0],
-                                s.std,
-                                s.saturation,
-                                noisy,
-                                k::MeasurementNoise::when(noisy, draw[0]),
-                                earthshine(s, q, sun, pos),
-                            )],
-                            4 | 5 => k::fine_direction_measurement(
-                                if kind == 4 { sun } else { earth },
-                                q,
-                                ori,
-                                mis,
-                                [bias[0], bias[1]],
-                                [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
-                                noisy,
-                                k::MeasurementNoise::when(noisy, [draw[0], draw[1]]),
-                            )
-                            .to_vec(),
-                            _ => (0..6)
-                                .map(|i| {
-                                    let base = if i < 3 { pos[i] } else { vel[i - 3] };
-                                    if noisy {
-                                        base + bias[i]
-                                            + (0..6).map(|j| s.chol[i][j] * draw[j]).sum::<f64>()
-                                    } else {
-                                        base
-                                    }
-                                })
-                                .collect(),
-                        };
-                        let dest = if noisy {
-                            &mut output[kind].1
-                        } else {
-                            &mut output[kind].0
-                        };
-                        for (j, v) in value.into_iter().enumerate() {
-                            dest[[row, s.offset + j]] = v;
-                        }
-                    }
-                }
-                if let Some(e) = estimate.as_mut() {
-                    readings.fill(f64::NAN);
-                    for (i, s) in config.iter().enumerate() {
-                        estimator_config.reference[i] = match s.kind {
-                            1 => field,
-                            3 | 4 => sun,
-                            5 => earth,
-                            _ => [0.0; 3],
-                        };
-                        for j in 0..WIDTH[s.kind] {
-                            readings[estimator_config.offsets[i] + j] =
-                                output[s.kind].1[[row, s.offset + j]];
-                        }
-                    }
-                    let dt = time - previous;
-                    previous = time;
-                    match e {
-                        EstimateState::Mekf(mekf) => {
-                            let values = super::attitude_mekf::step_diagnostics(
-                                mekf,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                y,
-                                nees,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::Ekf(ekf) => {
-                            let values = super::attitude_ekf::step_diagnostics(
-                                ekf,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                y,
-                                nees,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::Ukf(ukf) => {
-                            let values = super::attitude_sequential_ukf::step_diagnostics_sun(
-                                ukf,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                y,
-                                nees,
-                                visible,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::BatchedUkf(batched_ukf) => {
-                            let values = super::attitude_batched_ukf::step_diagnostics_with_workspace(
-                                batched_ukf,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                y,
-                                nees,
-                                None,
-                                &mut batched_workspace,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::Srukf(srukf) => {
-                            let values = super::attitude_sequential_srukf::step_diagnostics_sun(
-                                srukf,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                y,
-                                nees,
-                                visible,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::Quest(est) => {
-                            // One weight per sensor, validated above; none
-                            // means 1.0 for every sensor.
-                            let det_weights: &[f64] = est.weights.as_deref().unwrap_or(&[]);
-                            super::attitude_determination::step_determination(
-                                true,
-                                &mut est.base.quaternion,
-                                &mut est.base.rate,
-                                &mut est.base.covariance,
-                                &readings,
-                                &estimator_config,
-                                field,
-                                sun,
-                                earth,
-                                det_weights,
-                            );
-                            let out = estimates.as_mut().unwrap();
-                            for j in 0..4 {
-                                out[[row, j]] = est.base.quaternion[j];
-                            }
-                            for j in 0..3 {
-                                out[[row, 4 + j]] = est.base.rate[j];
-                            }
-                            for i in 0..6 {
-                                for j in 0..6 {
-                                    out[[row, 7 + 6 * i + j]] = est.base.covariance[i][j];
-                                }
-                            }
-                        }
-                        EstimateState::Request(est) => {
-                            super::attitude_determination::step_request(
-                                &mut est.base.quaternion,
-                                &mut est.base.rate,
-                                &mut est.base.covariance,
-                                &mut est.memory,
-                                est.rho,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                field,
-                                sun,
-                                earth,
-                                est.weights.as_deref().unwrap_or(&[]),
-                            );
-                            let out = estimates.as_mut().unwrap();
-                            for j in 0..4 {
-                                out[[row, j]] = est.base.quaternion[j];
-                            }
-                            for j in 0..3 {
-                                out[[row, 4 + j]] = est.base.rate[j];
-                            }
-                            for i in 0..6 {
-                                for j in 0..6 {
-                                    out[[row, 7 + 6 * i + j]] = est.base.covariance[i][j];
-                                }
-                            }
-                            for i in 0..3 {
-                                for j in 0..3 {
-                                    out[[row, 78 + 3 * i + j]] = est.base.covariance[i][j];
-                                    out[[row, 87 + 3 * i + j]] = est.base.covariance[3 + i][3 + j];
-                                }
-                            }
-                        }
-                        EstimateState::Triad(base) => {
-                            super::attitude_determination::step_determination(
-                                false,
-                                &mut base.quaternion,
-                                &mut base.rate,
-                                &mut base.covariance,
-                                &readings,
-                                &estimator_config,
-                                field,
-                                sun,
-                                earth,
-                                &[],
-                            );
-                            let out = estimates.as_mut().unwrap();
-                            for j in 0..4 {
-                                out[[row, j]] = base.quaternion[j];
-                            }
-                            for j in 0..3 {
-                                out[[row, 4 + j]] = base.rate[j];
-                            }
-                            for i in 0..6 {
-                                for j in 0..6 {
-                                    out[[row, 7 + 6 * i + j]] = base.covariance[i][j];
-                                }
-                            }
-                        }
-                        EstimateState::AugmentedMekf(aug) => {
-                            let values = super::augmented_attitude_mekf::step_diagnostics(
-                                aug,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                [0.0; 3],
-                                [0.0; 3],
-                                field,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::AugmentedUkf(aug) => {
-                            let values = super::augmented_attitude_ukf::step_diagnostics(
-                                aug,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                [0.0; 3],
-                                [0.0; 3],
-                                field,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
-                        EstimateState::AugmentedSrukf(aug) => {
-                            let values = super::augmented_attitude_srukf::step_diagnostics(
-                                aug,
-                                dt,
-                                &readings,
-                                &estimator_config,
-                                [0.0; 3],
-                                [0.0; 3],
-                                field,
-                            )
-                            .map_err(str::to_owned)?;
-                            for (j, v) in values.into_iter().enumerate() {
-                                estimates.as_mut().unwrap()[[row, j]] = v;
-                            }
-                        }
+            .map_err(|e| e.to_string())?,
+        1000.,
+    );
+    let sun = super::sub3(sp, pos);
+    let mut sun_dir = [0.; 3];
+    let sun_norm = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+    if sun_norm > 0. {
+        let inv = 1. / sun_norm;
+        sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
+    }
+    let visible =
+        ephemeris_native::native_eclipse(pos, sp, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.;
+    Ok((sun, sun_dir, visible))
+}
+
+/// Acceleration without gravity, which is what an accelerometer senses.
+fn specific_force(y: &[f64], pos: [f64; 3], jd: f64, r: &Runtime) -> Result<[f64; 3], String> {
+    let d = super::derivative_vec(y, jd, r)?;
+    let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
+        .map_err(|e| e.to_string())?;
+    Ok(super::sub3(
+        super::vec3(&d[10..]),
+        super::add3(g, super::third_body_acceleration(pos, jd, r)?),
+    ))
+}
+
+impl<'a> Truth<'a> {
+    /// Evaluate only the environment that `sensors` need; the rest stays zero.
+    fn at(
+        y: &'a [f64],
+        jd: f64,
+        sensors: &SensorSet,
+        r: &Runtime,
+        magnetic: Option<&magnetic_native::NativeMagneticField>,
+    ) -> Result<Self, String> {
+        let pos = super::vec3(&y[7..]);
+        let (sun, sun_dir, visible) = if sensors.needs_sun() {
+            sun_state(pos, jd, r)?
+        } else {
+            ([0.; 3], [0.; 3], false)
+        };
+        let moon = gate_moon(&sensors.star_gates, r, jd, pos)?;
+        let field = if sensors.counts[1] > 0 {
+            magnetic
+                .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
+                .field_inertial_tesla(pos, jd)
+                .map_err(|e| e.to_string())?
+        } else {
+            [0.; 3]
+        };
+        let specific = if sensors.counts[7] > 0 {
+            specific_force(y, pos, jd, r)?
+        } else {
+            [0.; 3]
+        };
+        Ok(Self {
+            y,
+            q: [y[0], y[1], y[2], y[3]],
+            w: super::vec3(&y[4..]),
+            pos,
+            vel: super::vec3(&y[10..]),
+            earth: pos.map(|x| -x),
+            sun,
+            sun_dir,
+            moon,
+            visible,
+            field,
+            specific,
+        })
+    }
+
+    /// The direction a fine Sun (kind 4) or fine Earth sensor (kind 5) measures.
+    fn fine_target(&self, kind: usize) -> [f64; 3] {
+        if kind == 4 {
+            self.sun
+        } else {
+            self.earth
+        }
+    }
+}
+
+/// Whether an enabled sensor gives a reading. An eclipse, a target outside the
+/// field of view, a blinded star tracker or a closed star gate prevents one.
+fn sensor_available(s: &SensorSpec, gate: Option<&StarGate>, truth: &Truth) -> bool {
+    let available = match s.kind {
+        2 => s.tracker_available(truth.earth, truth.sun, truth.q),
+        3 => truth.visible,
+        4 | 5 => k::fine_direction_available(
+            truth.fine_target(s.kind),
+            truth.q,
+            s.ori,
+            s.mis,
+            s.fov,
+            true,
+            s.kind == 5 || truth.visible,
+        ),
+        _ => true,
+    };
+    available
+        && gate
+            .iter()
+            .all(|g| g.open(truth.q, s.ori, s.mis, truth.pos, truth.moon))
+}
+
+/// Bias and noise of one sensor at one sample. The clean value (`noisy` false
+/// in the functions below) has neither.
+struct SensorErrors {
+    bias: [f64; 6],
+    chol3: [[f64; 3]; 3],
+    draw: Vec<f64>,
+}
+
+impl SensorErrors {
+    /// Noise of sensor `index` at `tick` is Philox(seed; tick, index).
+    fn new(s: &SensorSpec, truth: &Truth, seed: u64, tick: u64, index: usize) -> Self {
+        Self {
+            draw: philox_native::philox::standard_normals(seed, tick, index as u32, 6),
+            chol3: std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j])),
+            bias: scaled_bias(
+                s,
+                truth.w,
+                truth.q,
+                truth.field,
+                truth.specific,
+                truth.sun_dir,
+                truth.sun,
+                truth.earth,
+                truth.pos,
+                truth.vel,
+            ),
+        }
+    }
+
+    fn bias3(&self) -> [f64; 3] {
+        [self.bias[0], self.bias[1], self.bias[2]]
+    }
+
+    fn noise3(&self, noisy: bool) -> k::MeasurementNoise<[f64; 3]> {
+        k::MeasurementNoise::when(noisy, [self.draw[0], self.draw[1], self.draw[2]])
+    }
+}
+
+/// Body rate in the sensor frame.
+fn measure_gyroscope(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: bool) -> [f64; 3] {
+    k::rate_measurement(
+        truth.w,
+        s.ori,
+        s.mis,
+        e.bias3(),
+        e.chol3,
+        s.saturation,
+        noisy,
+        e.noise3(noisy),
+    )
+}
+
+/// A magnetometer measures the field, an accelerometer the specific force.
+fn measure_vector(
+    s: &SensorSpec,
+    inertial: [f64; 3],
+    truth: &Truth,
+    e: &SensorErrors,
+    noisy: bool,
+) -> [f64; 3] {
+    k::vector_measurement(
+        inertial,
+        truth.q,
+        s.ori,
+        s.mis,
+        e.bias3(),
+        e.chol3,
+        s.saturation,
+        noisy,
+        e.noise3(noisy),
+    )
+}
+
+/// The attitude quaternion of the sensor frame.
+fn measure_star_tracker(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: bool) -> [f64; 4] {
+    k::star_tracker_measurement(truth.q, s.ori, s.mis, e.chol3, e.noise3(noisy))
+}
+
+/// Output of a coarse Sun sensor, with earthshine when it has an albedo.
+fn measure_coarse_sun(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: bool) -> f64 {
+    k::scalar_sun_measurement_with_earthshine(
+        truth.sun_dir,
+        truth.q,
+        s.ori,
+        s.mis,
+        s.normal,
+        s.sensitivity,
+        e.bias[0],
+        s.std,
+        s.saturation,
+        noisy,
+        k::MeasurementNoise::when(noisy, e.draw[0]),
+        earthshine(s, truth.q, truth.sun, truth.pos),
+    )
+}
+
+/// The two angles of a fine Sun or fine Earth sensor.
+fn measure_fine_direction(
+    s: &SensorSpec,
+    truth: &Truth,
+    e: &SensorErrors,
+    noisy: bool,
+) -> [f64; 2] {
+    k::fine_direction_measurement(
+        truth.fine_target(s.kind),
+        truth.q,
+        s.ori,
+        s.mis,
+        [e.bias[0], e.bias[1]],
+        [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
+        noisy,
+        k::MeasurementNoise::when(noisy, [e.draw[0], e.draw[1]]),
+    )
+}
+
+/// Position, then velocity.
+fn measure_gnss(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: bool) -> [f64; 6] {
+    std::array::from_fn(|i| {
+        let base = if i < 3 {
+            truth.pos[i]
+        } else {
+            truth.vel[i - 3]
+        };
+        if noisy {
+            base + e.bias[i] + (0..6).map(|j| s.chol[i][j] * e.draw[j]).sum::<f64>()
+        } else {
+            base
+        }
+    })
+}
+
+/// Write the clean and the noisy value of one sensor into `row`.
+fn store_measurement(
+    s: &SensorSpec,
+    truth: &Truth,
+    errors: &SensorErrors,
+    output: &mut SampleRows,
+    row: usize,
+) {
+    for (noisy, rows) in [(false, &mut output.0), (true, &mut output.1)] {
+        let mut store = |values: &[f64]| {
+            for (j, &v) in values.iter().enumerate() {
+                rows[[row, s.offset + j]] = v;
+            }
+        };
+        match s.kind {
+            0 => store(&measure_gyroscope(s, truth, errors, noisy)),
+            1 => store(&measure_vector(s, truth.field, truth, errors, noisy)),
+            2 => store(&measure_star_tracker(s, truth, errors, noisy)),
+            3 => store(&[measure_coarse_sun(s, truth, errors, noisy)]),
+            4 | 5 => store(&measure_fine_direction(s, truth, errors, noisy)),
+            7 => store(&measure_vector(s, truth.specific, truth, errors, noisy)),
+            _ => store(&measure_gnss(s, truth, errors, noisy)),
+        }
+    }
+}
+
+/// Name, start and end of each group of columns in an estimate row.
+type EstimateColumns = [(&'static str, usize, usize); 11];
+
+/// An augmented filter puts its covariance after its other columns, an EKF has
+/// a 7x7 covariance and the others have a 6x6 one.
+fn estimate_columns(state: &EstimateState) -> EstimateColumns {
+    let after_augmented = |aug: &super::augmented_attitude_mekf::AugmentedRuntimeState| {
+        let start = 96 + aug.aug_state.len();
+        (start, start + aug.n_total * aug.n_total)
+    };
+    let covariance = match state {
+        EstimateState::Ekf(_) => (7, 56),
+        EstimateState::AugmentedMekf(aug) => after_augmented(aug),
+        EstimateState::AugmentedUkf(aug) => after_augmented(&aug.base),
+        EstimateState::AugmentedSrukf(aug) => after_augmented(&aug.base),
+        _ => (7, 43),
+    };
+    let d = if matches!(state, EstimateState::Ekf(_)) {
+        56
+    } else {
+        43
+    };
+    [
+        ("estimated_attitude", 0, 4),
+        ("estimated_rate", 4, 7),
+        ("estimated_covariance", covariance.0, covariance.1),
+        ("measurement_innovation", d, d + 3),
+        ("measurement_innovation_covariance", d + 3, d + 12),
+        ("normalized_innovation_squared", d + 12, d + 13),
+        ("normalized_estimation_error_squared", d + 13, d + 14),
+        ("measurement_residual", d + 14, d + 17),
+        ("kalman_gain", d + 17, d + 35),
+        ("estimated_attitude_covariance", d + 35, d + 44),
+        ("estimated_rate_covariance", d + 44, d + 53),
+    ]
+}
+
+/// Quaternion, rate and covariance of a single-frame attitude solution.
+fn store_determination(base: &super::base::AttitudeEstimator, out: &mut [f64]) {
+    out[..4].copy_from_slice(&base.quaternion);
+    out[4..7].copy_from_slice(&base.rate);
+    for i in 0..6 {
+        out[7 + 6 * i..13 + 6 * i].copy_from_slice(&base.covariance[i]);
+    }
+}
+
+/// An attitude estimator run on the sampled readings.
+struct EstimatorRun {
+    state: EstimateState,
+    config: super::attitude_mekf::SensorConfig,
+    nees: bool,
+    /// Readings of all sensors at one sample, in sensor order.
+    readings: Vec<f64>,
+    previous_time: f64,
+    batched_workspace: super::attitude_batched_ukf::BatchedWorkspace,
+    /// Estimates and diagnostics, one row per sample, and their named columns.
+    estimates: Array2<f64>,
+    columns: EstimateColumns,
+}
+
+impl EstimatorRun {
+    fn new(state: EstimateState, specs: &[SensorSpec], nees: bool, rows: usize) -> Self {
+        let columns = estimate_columns(&state);
+        let width = columns.iter().map(|column| column.2).max().unwrap_or(0);
+        Self {
+            state,
+            config: estimator_config(specs),
+            nees,
+            readings: vec![f64::NAN; specs.iter().map(|s| SENSOR_WIDTH[s.kind]).sum()],
+            previous_time: 0.,
+            batched_workspace: Default::default(),
+            estimates: Array2::from_elem((rows, width), f64::NAN),
+            columns,
+        }
+    }
+
+    /// Give the filter the readings and reference vectors of `row`, then step it.
+    fn update(
+        &mut self,
+        time: f64,
+        truth: &Truth,
+        specs: &[SensorSpec],
+        output: &[SampleRows],
+        row: usize,
+    ) -> Result<(), String> {
+        self.readings.fill(f64::NAN);
+        for (i, s) in specs.iter().enumerate() {
+            self.config.reference[i] = match s.kind {
+                1 => truth.field,
+                3 | 4 => truth.sun,
+                5 => truth.earth,
+                _ => [0.0; 3],
+            };
+            for j in 0..SENSOR_WIDTH[s.kind] {
+                self.readings[self.config.offsets[i] + j] = output[s.kind].1[[row, s.offset + j]];
+            }
+        }
+        let dt = time - self.previous_time;
+        self.previous_time = time;
+        self.step(dt, truth, row).map_err(str::to_owned)
+    }
+
+    /// Step the filter and store its diagnostics in `row`.
+    fn step(&mut self, dt: f64, truth: &Truth, row: usize) -> Result<(), &'static str> {
+        use super::attitude_determination::{step_determination, step_request};
+        let (readings, config) = (&self.readings, &self.config);
+        let (y, nees, visible) = (truth.y, self.nees, truth.visible);
+        let (field, sun, earth) = (truth.field, truth.sun, truth.earth);
+        let zero = [0.0; 3];
+        let mut estimates = self.estimates.row_mut(row);
+        let out = estimates.as_slice_mut().expect("rows are contiguous");
+        let mut store = |values: &[f64]| out[..values.len()].copy_from_slice(values);
+        match &mut self.state {
+            EstimateState::Mekf(s) => store(&super::attitude_mekf::step_diagnostics(
+                s, dt, readings, config, y, nees,
+            )?),
+            EstimateState::Ekf(s) => store(&super::attitude_ekf::step_diagnostics(
+                s, dt, readings, config, y, nees,
+            )?),
+            EstimateState::Ukf(s) => store(&super::attitude_sequential_ukf::step_diagnostics_sun(
+                s, dt, readings, config, y, nees, visible,
+            )?),
+            EstimateState::BatchedUkf(s) => store(
+                &super::attitude_batched_ukf::step_diagnostics_with_workspace(
+                    s,
+                    dt,
+                    readings,
+                    config,
+                    y,
+                    nees,
+                    None,
+                    &mut self.batched_workspace,
+                )?,
+            ),
+            EstimateState::Srukf(s) => {
+                store(&super::attitude_sequential_srukf::step_diagnostics_sun(
+                    s, dt, readings, config, y, nees, visible,
+                )?)
+            }
+            EstimateState::AugmentedMekf(s) => {
+                store(&super::augmented_attitude_mekf::step_diagnostics(
+                    s, dt, readings, config, zero, zero, field,
+                )?)
+            }
+            EstimateState::AugmentedUkf(s) => {
+                store(&super::augmented_attitude_ukf::step_diagnostics(
+                    s, dt, readings, config, zero, zero, field,
+                )?)
+            }
+            EstimateState::AugmentedSrukf(s) => {
+                store(&super::augmented_attitude_srukf::step_diagnostics(
+                    s, dt, readings, config, zero, zero, field,
+                )?)
+            }
+            EstimateState::Quest(s) => {
+                // One weight per sensor, checked when the state was read; none
+                // means 1.0 for every sensor.
+                step_determination(
+                    true,
+                    &mut s.base.quaternion,
+                    &mut s.base.rate,
+                    &mut s.base.covariance,
+                    readings,
+                    config,
+                    field,
+                    sun,
+                    earth,
+                    s.weights.as_deref().unwrap_or(&[]),
+                );
+                store_determination(&s.base, out);
+            }
+            EstimateState::Triad(s) => {
+                step_determination(
+                    false,
+                    &mut s.quaternion,
+                    &mut s.rate,
+                    &mut s.covariance,
+                    readings,
+                    config,
+                    field,
+                    sun,
+                    earth,
+                    &[],
+                );
+                store_determination(s, out);
+            }
+            EstimateState::Request(s) => {
+                step_request(
+                    &mut s.base.quaternion,
+                    &mut s.base.rate,
+                    &mut s.base.covariance,
+                    &mut s.memory,
+                    s.rho,
+                    dt,
+                    readings,
+                    config,
+                    field,
+                    sun,
+                    earth,
+                    s.weights.as_deref().unwrap_or(&[]),
+                );
+                store_determination(&s.base, out);
+                for i in 0..3 {
+                    for j in 0..3 {
+                        out[78 + 3 * i + j] = s.base.covariance[i][j];
+                        out[87 + 3 * i + j] = s.base.covariance[3 + i][3 + j];
                     }
                 }
             }
-            Ok((output, estimates))
-        })
-        .map_err(PyValueError::new_err)?;
+        }
+        Ok(())
+    }
+}
+
+/// Samples every sensor along a given trajectory, then runs the estimator.
+struct TrajectorySampler {
+    epoch: f64,
+    interval: f64,
+    seed: u64,
+    sensors: SensorSet,
+    runtime: Runtime,
+    /// Field model of the magnetometers when the dynamics have none.
+    sampling_magnetic: Option<magnetic_native::NativeMagneticField>,
+    estimator: Option<EstimatorRun>,
+    previous_time: Option<f64>,
+}
+
+impl TrajectorySampler {
+    /// Sample each time on the interval grid; the other rows stay NaN.
+    fn run(&mut self, times: &[f64], states: &[Vec<f64>]) -> Result<Vec<SampleRows>, String> {
+        let mut output = self.sensors.allocate(times.len());
+        for (row, (&time, y)) in times.iter().zip(states).enumerate() {
+            let tick = (time / self.interval).round();
+            if (time - tick * self.interval).abs() > super::GRID_RTOL * time.abs() {
+                continue;
+            }
+            self.sample(y, time, tick as u64, &mut output, row)?;
+        }
+        Ok(output)
+    }
+
+    /// Sample all sensors at one time into `row`, then step the estimator.
+    fn sample(
+        &mut self,
+        y: &[f64],
+        time: f64,
+        tick: u64,
+        output: &mut [SampleRows],
+        row: usize,
+    ) -> Result<(), String> {
+        self.advance_biases(time, tick)?;
+        let jd = self.epoch + time / 86400.;
+        let r = &self.runtime;
+        let magnetic = r.magnetic.as_ref().or(self.sampling_magnetic.as_ref());
+        let truth = Truth::at(y, jd, &self.sensors, r, magnetic)?;
+        let specs = &self.sensors.specs;
+        for (index, (s, gate)) in specs.iter().zip(&self.sensors.star_gates).enumerate() {
+            if !s.enabled || !sensor_available(s, gate.as_ref(), &truth) {
+                continue;
+            }
+            let errors = SensorErrors::new(s, &truth, self.seed, tick, index);
+            store_measurement(s, &truth, &errors, &mut output[s.kind], row);
+        }
+        match self.estimator.as_mut() {
+            Some(estimator) => estimator.update(time, &truth, specs, output, row),
+            None => Ok(()),
+        }
+    }
+
+    /// Truth bias models advance once per sample, as in SimulationSampler and
+    /// the C++ sampler. The first sample keeps the initial bias.
+    fn advance_biases(&mut self, time: f64, tick: u64) -> Result<(), String> {
+        match self.previous_time {
+            None => self.previous_time = Some(time),
+            Some(previous) if time > previous => {
+                advance_biases(&mut self.sensors.specs, self.seed, tick, time - previous)?;
+                self.previous_time = Some(time);
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+}
+
+/// The sampled readings and estimates as named arrays.
+fn samples_to_pydict(
+    py: Python<'_>,
+    output: Vec<SampleRows>,
+    estimator: Option<EstimatorRun>,
+) -> PyResult<PyObject> {
     let result = PyDict::new(py);
     for (kind, (a, b)) in output.into_iter().enumerate() {
-        result.set_item(format!("{}_clean", NAMES[kind]), a.into_pyarray(py))?;
-        result.set_item(format!("{}_reading", NAMES[kind]), b.into_pyarray(py))?;
+        result.set_item(format!("{}_clean", SENSOR_NAMES[kind]), a.into_pyarray(py))?;
+        result.set_item(
+            format!("{}_reading", SENSOR_NAMES[kind]),
+            b.into_pyarray(py),
+        )?;
     }
-    if let Some(e) = estimates {
-        let slices: [(&str, usize, usize); 11] = if is_ekf {
-            [
-                ("estimated_attitude", 0, 4),
-                ("estimated_rate", 4, 7),
-                ("estimated_covariance", 7, 56),
-                ("measurement_innovation", 56, 59),
-                ("measurement_innovation_covariance", 59, 68),
-                ("normalized_innovation_squared", 68, 69),
-                ("normalized_estimation_error_squared", 69, 70),
-                ("measurement_residual", 70, 73),
-                ("kalman_gain", 73, 91),
-                ("estimated_attitude_covariance", 91, 100),
-                ("estimated_rate_covariance", 100, 109),
-            ]
-        } else {
-            [
-                ("estimated_attitude", 0, 4),
-                ("estimated_rate", 4, 7),
-                ("estimated_covariance", cov_range.0, cov_range.1),
-                ("measurement_innovation", 43, 46),
-                ("measurement_innovation_covariance", 46, 55),
-                ("normalized_innovation_squared", 55, 56),
-                ("normalized_estimation_error_squared", 56, 57),
-                ("measurement_residual", 57, 60),
-                ("kalman_gain", 60, 78),
-                ("estimated_attitude_covariance", 78, 87),
-                ("estimated_rate_covariance", 87, 96),
-            ]
-        };
-        for (name, start, end) in slices {
+    if let Some(e) = estimator {
+        for (name, start, end) in e.columns {
             result.set_item(
                 name,
-                e.slice(numpy::ndarray::s![.., start..end])
+                e.estimates
+                    .slice(numpy::ndarray::s![.., start..end])
                     .to_owned()
                     .into_pyarray(py),
             )?;
         }
     }
     Ok(result.into())
+}
+
+#[pyfunction]
+#[pyo3(signature=(times, states, epoch, interval, runtime, sensors, environment, seed=0, estimator=None, nees=false))]
+#[allow(clippy::too_many_arguments)]
+pub fn sample_sensors(
+    py: Python<'_>,
+    times: numpy::PyReadonlyArray1<'_, f64>,
+    states: numpy::PyReadonlyArray2<'_, f64>,
+    epoch: f64,
+    interval: f64,
+    runtime: &PyAny,
+    sensors: &PyAny,
+    environment: &PyAny,
+    seed: u64,
+    estimator: Option<&PyAny>,
+    nees: bool,
+) -> PyResult<PyObject> {
+    let (times, states) = read_trajectory(times, states, epoch, interval)?;
+    let set = SensorSet::from_py(py, sensors, environment)?;
+    // Keep post-hoc and in-loop sampling on the same estimator constructors.
+    let estimate = match estimator.filter(|e| !e.is_none()) {
+        None => None,
+        Some(e) => {
+            let inertia = runtime.getattr("inertia")?;
+            estimate_state_from_py(py, e, set.specs.len(), sensors, inertia)?
+        }
+    };
+    let estimator = estimate.map(|e| EstimatorRun::new(e, &set.specs, nees, times.len()));
+    let mut r = Runtime::from_py(py, runtime)?;
+    if set.needs_sun() {
+        load_sun_ephemeris(&mut r, runtime, environment)?;
+    }
+    let sampling_magnetic = sampling_magnetic_model(runtime, &r, set.counts[1] > 0, false)?;
+    let mut sampler = TrajectorySampler {
+        epoch,
+        interval,
+        seed,
+        sensors: set,
+        runtime: r,
+        sampling_magnetic,
+        estimator,
+        previous_time: None,
+    };
+    let (output, estimator) = py
+        .allow_threads(move || {
+            let output = sampler.run(&times, &states)?;
+            Ok((output, sampler.estimator))
+        })
+        .map_err(|e: String| PyValueError::new_err(e))?;
+    samples_to_pydict(py, output, estimator)
 }
