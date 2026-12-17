@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -353,7 +353,7 @@ def simulate(
             **model_kwargs,
         )
     else:
-        integration = solver.propagator.integrate(
+        integration = cast(Any, solver).propagator._run(
             state,
             satellite,
             environment,
