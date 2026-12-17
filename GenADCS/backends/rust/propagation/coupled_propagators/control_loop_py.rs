@@ -53,18 +53,6 @@ use super::simulation_sampling::ModelSatellite;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
-fn vec3_from_py(obj: &PyAny) -> PyResult<[f64; 3]> {
-    let v: Vec<f64> = if obj.hasattr("tolist")? {
-        obj.call_method0("tolist")?.extract()?
-    } else {
-        obj.extract()?
-    };
-    if v.len() != 3 {
-        return Err(PyValueError::new_err("expected 3-element vector"));
-    }
-    Ok([v[0], v[1], v[2]])
-}
-
 fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
     let m: Vec<Vec<f64>> = if obj.hasattr("tolist")? {
         obj.call_method0("tolist")?.extract()?
@@ -261,37 +249,13 @@ fn extract_goal(
     }
 }
 
-fn gain_input_from_py(obj: &PyAny) -> PyResult<GainInput> {
-    if let Ok(s) = obj.extract::<f64>() {
-        return Ok(GainInput::Scalar(s));
-    }
-    let list_obj = if obj.hasattr("tolist")? {
-        obj.call_method0("tolist")?
-    } else {
-        obj
-    };
-    if let Ok(v) = list_obj.extract::<Vec<f64>>() {
-        if v.len() == 3 {
-            return Ok(GainInput::Vector([v[0], v[1], v[2]]));
-        }
-    }
-    if let Ok(m) = list_obj.extract::<Vec<Vec<f64>>>() {
-        if m.len() == 3 && m.iter().all(|r| r.len() == 3) {
-            return Ok(GainInput::Matrix([
-                [m[0][0], m[0][1], m[0][2]],
-                [m[1][0], m[1][1], m[1][2]],
-                [m[2][0], m[2][1], m[2][2]],
-            ]));
-        }
-    }
-    Err(PyValueError::new_err("invalid gain input"))
-}
-
-fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
-    if obj.is_none() {
+fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
+    if input.is_none() {
         return Ok(None);
     }
-    let name = obj.get_type().name()?;
+    let obj = input.py().import("GenADCS.backends.shared.controller_records")?
+        .call_method1("lower_controller", (input, "Rust"))?;
+    let name: &str = obj.getattr("kind")?.extract()?;
     match name {
         "NoController" => Ok(Some(Arc::new(NoController))),
         "BDot" => {
@@ -307,22 +271,22 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             )))
         }
         "Lovera" => {
-            let kp = gain_input_from_py(obj.getattr("kp")?)?;
-            let kd = gain_input_from_py(obj.getattr("kd")?)?;
+            let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
+            let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
             let epsilon: f64 = obj.getattr("epsilon")?.extract()?;
             Ok(Some(Arc::new(
                 Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?,
             )))
         }
         "Wisniewski" => {
-            let kp = gain_input_from_py(obj.getattr("kp")?)?;
-            let kd = gain_input_from_py(obj.getattr("kd")?)?;
+            let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
+            let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
             Ok(Some(Arc::new(
                 Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?,
             )))
         }
         "MagSpin" => {
-            let axis = vec3_from_py(obj.getattr("axis")?)?;
+            let axis = obj.getattr("axis")?.extract()?;
             let target_momentum: f64 = obj.getattr("target_momentum")?.extract()?;
             let tol_ss: f64 = obj.getattr("tol_ss")?.extract()?;
             let tol_p: f64 = obj.getattr("tol_p")?.extract()?;
@@ -334,91 +298,48 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             )))
         }
         "AttitudeController" => {
-            let fb_obj = obj.getattr("feedback")?;
-            let fb_name = fb_obj.get_type().name()?;
-            let feedback: Arc<dyn Feedback> = match fb_name {
+            let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
+            let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
+            let feedback: Arc<dyn Feedback> = match obj.getattr("feedback")?.extract::<&str>()? {
                 "MRPFeedbackLinearized" => {
-                    let kp = gain_input_from_py(fb_obj.getattr("kp")?)?;
-                    let kd = gain_input_from_py(fb_obj.getattr("kd")?)?;
                     Arc::new(MRPFeedbackLinearized::new(kp, kd).map_err(PyValueError::new_err)?)
                 }
                 "QuaternionPD" => {
-                    let kp = gain_input_from_py(fb_obj.getattr("kp")?)?;
-                    let kd = gain_input_from_py(fb_obj.getattr("kd")?)?;
                     Arc::new(QuaternionPD::new(kp, kd).map_err(PyValueError::new_err)?)
                 }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unsupported feedback type: {fb_name}"
-                    )))
-                }
+                other => return Err(PyValueError::new_err(format!("unsupported feedback: {other}"))),
             };
-            let ff_obj = obj.getattr("feedforward")?;
-            let feedforward: Option<Arc<dyn Feedforward>> = if ff_obj.is_none() {
-                None
-            } else {
-                Some(Arc::new(Passthrough))
+            let feedforward: Arc<dyn Feedforward> = match obj.getattr("feedforward")?.extract::<&str>()? {
+                "Passthrough" => Arc::new(Passthrough),
+                other => return Err(PyValueError::new_err(format!("unsupported feedforward: {other}"))),
             };
-            let alloc_obj = obj.getattr("allocator")?;
-            let allocator: Option<Arc<dyn Allocator>> = if alloc_obj.is_none() {
-                None
-            } else {
-                match alloc_obj.get_type().name()? {
-                    "L2Allocator" => Some(Arc::new(L2Allocator)),
-                    "LInfinityAllocator" => Some(Arc::new(LInfinityAllocator)),
-                    "LPAllocator" => Some(Arc::new(LPAllocator)),
-                    "QPAllocator" => Some(Arc::new(QPAllocator)),
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "unsupported allocator type: {other}"
-                        )))
-                    }
-                }
+            let allocator: Arc<dyn Allocator> = match obj.getattr("allocator")?.extract::<&str>()? {
+                "L2Allocator" => Arc::new(L2Allocator),
+                "LInfinityAllocator" => Arc::new(LInfinityAllocator),
+                "LPAllocator" => Arc::new(LPAllocator),
+                "QPAllocator" => Arc::new(QPAllocator),
+                other => return Err(PyValueError::new_err(format!("unsupported allocator: {other}"))),
             };
-            let desat_obj = obj.getattr("desaturation")?;
-            let desaturation: Option<Arc<dyn Desaturation>> = if desat_obj.is_none() {
-                None
-            } else {
-                match desat_obj.get_type().name()? {
-                    "NoDesaturation" => Some(Arc::new(NoDesaturation)),
-                    "HoganSchaubManagement" => {
-                        let gain: f64 = desat_obj.getattr("gain")?.extract()?;
-                        let mtq_gain: f64 = desat_obj.getattr("mtq_gain")?.extract()?;
-                        let target = desat_obj
-                            .py()
-                            .import("numpy")?
-                            .call_method1("asarray", (desat_obj.getattr("target_momentum")?, "float64"))?;
-                        let hs = match target.getattr("ndim")?.extract::<usize>()? {
-                            0 => HoganSchaubManagement::new(
-                                gain,
-                                target.call_method0("item")?.extract()?,
-                                mtq_gain,
-                            ),
-                            1 => HoganSchaubManagement::new_per_wheel(
-                                gain,
-                                target.call_method0("tolist")?.extract()?,
-                                mtq_gain,
-                            ),
-                            _ => {
-                                return Err(PyValueError::new_err(
-                                    "target_momentum must be a scalar or a 1-D per-wheel sequence",
-                                ))
-                            }
-                        };
-                        Some(Arc::new(hs.map_err(PyValueError::new_err)?))
-                    }
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "unsupported desaturation type: {other}"
-                        )))
-                    }
+            let desaturation: Arc<dyn Desaturation> = match obj.getattr("desaturation")?.extract::<&str>()? {
+                "NoDesaturation" => Arc::new(NoDesaturation),
+                "HoganSchaubManagement" => {
+                    let gain = obj.getattr("gain")?.extract()?;
+                    let mtq_gain = obj.getattr("mtq_gain")?.extract()?;
+                    let target = obj.getattr("target_momentum")?;
+                    let hs = if target.is_instance_of::<PyTuple>() {
+                        HoganSchaubManagement::new_per_wheel(gain, target.extract()?, mtq_gain)
+                    } else {
+                        HoganSchaubManagement::new(gain, target.extract()?, mtq_gain)
+                    };
+                    Arc::new(hs.map_err(PyValueError::new_err)?)
                 }
+                other => return Err(PyValueError::new_err(format!("unsupported desaturation: {other}"))),
             };
             Ok(Some(Arc::new(AttitudeController::new(
                 feedback,
-                feedforward,
-                allocator,
-                desaturation,
+                Some(feedforward),
+                Some(allocator),
+                Some(desaturation),
             ))))
         }
         other => Err(PyValueError::new_err(format!(
@@ -697,7 +618,9 @@ fn extract_obc_timeline(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Ve
 }
 
 fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Trigger> {
-    match trig_obj.get_type().name()? {
+    let kind = trig_obj.py().import("GenADCS.backends.shared.mission")?
+        .call_method1("trigger_kind", (trig_obj,))?;
+    match kind.extract::<&str>()? {
         "Telecommand" => {
             let command: String = trig_obj.getattr("command")?.extract()?;
             let g_obj = trig_obj.getattr("goal")?;

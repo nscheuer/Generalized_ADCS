@@ -219,52 +219,14 @@ goal_field_model(const std::vector<int> &goal_kinds,
 // given: the same rule as the Python ``to_gain_matrix`` and the Rust
 // ``gain_input_from_py``. The native constructors then validate the matrix
 // (finite, symmetric, definiteness).
-Eigen::Matrix3d extract_gain_matrix(const py::handle &owner,
-                                    const char *name) {
-  const std::string shape_error =
-      std::string(name) + " must be a scalar, 3-vector, or 3x3 matrix";
-  using GainArray =
-      py::array_t<double, py::array::c_style | py::array::forcecast>;
-  const py::object value = owner.attr(name);
-  GainArray arr = GainArray::ensure(value);
-  if (!arr) {
-    PyErr_Clear();
-    throw std::invalid_argument(shape_error);
-  }
-  Eigen::Matrix3d mat = Eigen::Matrix3d::Zero();
-  if (arr.ndim() == 0) {
-    const double k = *arr.data();
-    for (int i = 0; i < 3; ++i) {
-      mat(i, i) = k;
-    }
-    return mat;
-  }
-  if (arr.ndim() == 1 && arr.shape(0) == 3) {
-    for (int i = 0; i < 3; ++i) {
-      mat(i, i) = arr.at(i);
-    }
-    return mat;
-  }
-  if (arr.ndim() == 2 && arr.shape(0) == 3 && arr.shape(1) == 3) {
-    for (int r = 0; r < 3; ++r) {
-      for (int c = 0; c < 3; ++c) {
-        mat(r, c) = arr.at(r, c);
-      }
-    }
-    return mat;
-  }
-  throw std::invalid_argument(shape_error);
-}
-
 std::shared_ptr<hardware::controllers::Controller>
-extract_controller(const py::handle &obj) {
+extract_controller(const py::handle &input) {
   namespace c = hardware::controllers;
-  if (obj.is_none())
+  if (input.is_none())
     return std::make_shared<c::NoController>();
-  if (py::isinstance<c::Controller>(obj))
-    return obj.cast<std::shared_ptr<c::Controller>>();
-  const std::string tname =
-      py::str(py::type::handle_of(obj).attr("__name__")).cast<std::string>();
+  const auto obj = py::module_::import("GenADCS.backends.shared.controller_records")
+                       .attr("lower_controller")(input, "C");
+  const auto tname = obj.attr("kind").cast<std::string>();
   if (tname == "NoController")
     return std::make_shared<c::NoController>();
   if (tname == "BDot")
@@ -273,13 +235,13 @@ extract_controller(const py::handle &obj) {
     return std::make_shared<c::BCross>(obj.attr("gain").cast<double>());
   if (tname == "Lovera")
     return std::make_shared<c::Lovera>(
-        extract_gain_matrix(obj, "kp"),
-        extract_gain_matrix(obj, "kd"),
+        obj.attr("kp").cast<Eigen::Matrix3d>(),
+        obj.attr("kd").cast<Eigen::Matrix3d>(),
         obj.attr("epsilon").cast<double>());
   if (tname == "Wisniewski")
     return std::make_shared<c::Wisniewski>(
-        extract_gain_matrix(obj, "kp"),
-        extract_gain_matrix(obj, "kd"));
+        obj.attr("kp").cast<Eigen::Matrix3d>(),
+        obj.attr("kd").cast<Eigen::Matrix3d>());
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
     if (!obj.attr("max_dipole").is_none()) {
@@ -292,69 +254,52 @@ extract_controller(const py::handle &obj) {
         obj.attr("k").cast<double>(), max_dip);
   }
   if (tname == "AttitudeController") {
-    const py::object fb_obj = obj.attr("feedback");
-    const py::object ff_obj = obj.attr("feedforward");
-    const py::object alloc_obj = obj.attr("allocator");
-    const py::object desat_obj = obj.attr("desaturation");
-    const std::string fb_name =
-        py::str(py::type::handle_of(fb_obj).attr("__name__"))
-            .cast<std::string>();
+    const auto kp = obj.attr("kp").cast<Eigen::Matrix3d>();
+    const auto kd = obj.attr("kd").cast<Eigen::Matrix3d>();
+    const auto fb_name = obj.attr("feedback").cast<std::string>();
     std::shared_ptr<c::Feedback> fb;
-    if (fb_name == "MRPFeedbackLinearized") {
-      fb = std::make_shared<c::MRPFeedbackLinearized>(
-          extract_gain_matrix(fb_obj, "kp"),
-          extract_gain_matrix(fb_obj, "kd"));
-    } else if (fb_name == "QuaternionPD") {
-      fb = std::make_shared<c::QuaternionPD>(
-          extract_gain_matrix(fb_obj, "kp"),
-          extract_gain_matrix(fb_obj, "kd"));
-    } else {
+    if (fb_name == "MRPFeedbackLinearized")
+      fb = std::make_shared<c::MRPFeedbackLinearized>(kp, kd);
+    else if (fb_name == "QuaternionPD")
+      fb = std::make_shared<c::QuaternionPD>(kp, kd);
+    else
       throw py::type_error("unsupported Feedback: " + fb_name);
-    }
+
+    const auto ff_name = obj.attr("feedforward").cast<std::string>();
+    if (ff_name != "Passthrough")
+      throw py::type_error("unsupported Feedforward: " + ff_name);
     auto ff = std::make_shared<c::Passthrough>();
-    (void)ff_obj;
+
+    const auto alloc_name = obj.attr("allocator").cast<std::string>();
     std::shared_ptr<c::Allocator> alloc;
-    if (alloc_obj.is_none()) {
+    if (alloc_name == "L2Allocator")
       alloc = std::make_shared<c::L2Allocator>();
-    } else {
-      const std::string alloc_name =
-          py::str(py::type::handle_of(alloc_obj).attr("__name__"))
-              .cast<std::string>();
-      if (alloc_name == "L2Allocator") {
-        alloc = std::make_shared<c::L2Allocator>();
-      } else if (alloc_name == "LInfinityAllocator") {
-        alloc = std::make_shared<c::LInfinityAllocator>();
-      } else if (alloc_name == "LPAllocator") {
-        alloc = std::make_shared<c::LPAllocator>();
-      } else if (alloc_name == "QPAllocator") {
-        alloc = std::make_shared<c::QPAllocator>();
-      } else {
-        throw py::type_error("unsupported Allocator: " + alloc_name);
-      }
-    }
+    else if (alloc_name == "LInfinityAllocator")
+      alloc = std::make_shared<c::LInfinityAllocator>();
+    else if (alloc_name == "LPAllocator")
+      alloc = std::make_shared<c::LPAllocator>();
+    else if (alloc_name == "QPAllocator")
+      alloc = std::make_shared<c::QPAllocator>();
+    else
+      throw py::type_error("unsupported Allocator: " + alloc_name);
+
+    const auto desat_name = obj.attr("desaturation").cast<std::string>();
     std::shared_ptr<c::Desaturation> desat;
-    if (py::str(py::type::handle_of(desat_obj).attr("__name__"))
-            .cast<std::string>() == "HoganSchaubManagement") {
-      const double gain = desat_obj.attr("gain").cast<double>();
-      const double mtq_gain = desat_obj.attr("mtq_gain").cast<double>();
-      auto target = py::array_t<double, py::array::c_style |
-                                            py::array::forcecast>::ensure(
-          desat_obj.attr("target_momentum"));
-      if (!target || target.ndim() > 1) {
-        throw py::value_error(
-            "target_momentum must be a scalar or a 1-D per-wheel sequence");
-      }
-      if (target.ndim() == 0) {
+    if (desat_name == "NoDesaturation") {
+      desat = std::make_shared<c::NoDesaturation>();
+    } else if (desat_name == "HoganSchaubManagement") {
+      const double gain = obj.attr("gain").cast<double>();
+      const double mtq_gain = obj.attr("mtq_gain").cast<double>();
+      const auto target = obj.attr("target_momentum");
+      if (py::isinstance<py::tuple>(target)) {
         desat = std::make_shared<c::HoganSchaubManagement>(
-            gain, *target.data(), mtq_gain);
+            gain, target.cast<Eigen::VectorXd>(), mtq_gain);
       } else {
         desat = std::make_shared<c::HoganSchaubManagement>(
-            gain,
-            Eigen::Map<const Eigen::VectorXd>(target.data(), target.size()),
-            mtq_gain);
+            gain, target.cast<double>(), mtq_gain);
       }
     } else {
-      desat = std::make_shared<c::NoDesaturation>();
+      throw py::type_error("unsupported Desaturation: " + desat_name);
     }
     return std::make_shared<c::AttitudeController>(
         std::move(fb), std::move(ff), std::move(alloc), std::move(desat));
@@ -730,16 +675,14 @@ omni::propagation::ControlLoopContext build_control_context(
       obc_modes.push_back(extract_obc_mode(m, masks));
     }
     std::vector<hardware::obc::Transition> obc_trans;
+    const auto trigger_kind = py::module_::import("GenADCS.backends.shared.mission")
+                                  .attr("trigger_kind");
     for (py::handle tr : obc_sm_obj.attr("transitions")) {
       const py::object trig_obj = tr.attr("trigger");
-      const std::string tname =
-          py::str(py::type::handle_of(trig_obj).attr("__name__"))
-              .cast<std::string>();
       std::function<std::shared_ptr<hardware::obc::Trigger>(py::handle)>
           extract_trigger =
               [&](py::handle obj) -> std::shared_ptr<hardware::obc::Trigger> {
-        const std::string tname =
-            py::str(py::type::of(obj).attr("__name__")).cast<std::string>();
+        const auto tname = trigger_kind(obj).cast<std::string>();
         if (tname == "Telecommand") {
           return std::make_shared<hardware::obc::Telecommand>(
               obj.attr("command").cast<std::string>(),
