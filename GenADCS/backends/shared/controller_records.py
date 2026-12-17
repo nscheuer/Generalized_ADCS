@@ -50,6 +50,7 @@ class Stabilization(NamedTuple):
     kp: Matrix
     kd: Matrix
     epsilon: float | None
+    gyro_compensation: bool
 
 
 class Spin(NamedTuple):
@@ -152,9 +153,9 @@ def snapshot_controller(ctrl: Any, backend: str) -> Any:
     if kind in ("BDot", "BCross"):
         return getattr(laws, kind)(ctrl.gain)
     if kind == "Lovera":
-        return laws.Lovera(ctrl.kp, ctrl.kd, ctrl.epsilon)
+        return laws.Lovera(ctrl.kp, ctrl.kd, ctrl.epsilon, ctrl.gyro_compensation)
     if kind == "Wisniewski":
-        return laws.Wisniewski(ctrl.kp, ctrl.kd)
+        return laws.Wisniewski(ctrl.kp, ctrl.kd, ctrl.gyro_compensation)
     if kind == "MagSpin":
         return laws.MagSpin(
             np.array(ctrl.axis, dtype=np.float64),
@@ -196,7 +197,7 @@ def lower_controller(ctrl: Any, backend: str) -> ControllerRecord:
     if isinstance(law, (laws.Lovera, laws.Wisniewski)):
         epsilon = law.epsilon if isinstance(law, laws.Lovera) else None
         kp, kd = law.to_matrices()
-        return Stabilization(kind, _matrix(kp), _matrix(kd), epsilon)
+        return Stabilization(kind, _matrix(kp), _matrix(kd), epsilon, law.gyro_compensation)
     if isinstance(law, laws.MagSpin):
         return Spin(
             kind,

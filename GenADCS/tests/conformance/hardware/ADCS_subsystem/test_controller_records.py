@@ -25,8 +25,10 @@ def test_records_from_each_api(source: str) -> None:
         (api.NoController(), ("NoController",)),
         (api.BDot(1.5), ("BDot", 1.5)),
         (api.BCross(2.5), ("BCross", 2.5)),
-        (api.Lovera(2.0, 0.0, 0.1), ("Lovera", kp, kd, 0.1)),
-        (api.Wisniewski(2.0, 0.0), ("Wisniewski", kp, kd, None)),
+        (api.Lovera(2.0, 0.0, 0.1), ("Lovera", kp, kd, 0.1, False)),
+        (api.Lovera(2.0, 0.0, 0.1, True), ("Lovera", kp, kd, 0.1, True)),
+        (api.Wisniewski(2.0, 0.0), ("Wisniewski", kp, kd, None, False)),
+        (api.Wisniewski(2.0, 0.0, True), ("Wisniewski", kp, kd, None, True)),
         (api.MagSpin(), ("MagSpin", (0.0, 0.0, 1.0), 7e-4, 0.26, 0.15, 1e5, None)),
         (
             controller,
