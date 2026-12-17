@@ -333,9 +333,25 @@ def _obc_sun_position_km(cur_jd, segments, times, data):
 
 
 @njit(cache=True, nogil=True)
+def _pointing_state(
+    state: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    machine: ADCSSMRuntime,
+    goal: int,
+) -> np.ndarray:
+    """Resolve the free roll from the same attitude the feedback law sees."""
+    if estimator_kind > 0 and pointing_roll(goal, machine.goal_kinds, machine.goal_params) == 0:
+        # Retain the caller's orbit and leave both the plant and the log reference intact.
+        state = state.copy()
+        state[:4] = estimate_q
+    return state
+
+
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
     obc_runtime,
-    adcs_sm_runtime,
+    adcs_sm_runtime: ADCSSMRuntime,
     goal_idx: int,
     y: np.ndarray,
     cur_jd: float,
@@ -352,7 +368,7 @@ def compute_obc_cond_inputs(
             goal_idx,
             adcs_sm_runtime.goal_kinds,
             adcs_sm_runtime.goal_params,
-            y,
+            _pointing_state(y, estimator_kind, estimate_q, adcs_sm_runtime, goal_idx),
             cur_jd,
             runtime,
         )
@@ -725,7 +741,7 @@ def step_ctrl(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
-    goal_y=None,
+    goal_y: np.ndarray | None = None,
 ):
     """Step the controller with the post-update estimate and the current mode.
 
@@ -766,9 +782,15 @@ def step_ctrl(
                 np.full(3, np.nan),
                 np.full(3, np.nan),
             )
+        reference = _pointing_state(
+            y if goal_y is None else goal_y,
+            estimator_kind,
+            estimate_q,
+            adcs_sm_runtime,
+            active_adcs_goal,
+        )
         q_g, w_g, goal_axis, roll = controller_goal(
-            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
-            y if goal_y is None else goal_y, cur_jd, runtime,
+            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime, reference, cur_jd, runtime
         )
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
