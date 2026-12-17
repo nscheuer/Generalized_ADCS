@@ -6,6 +6,9 @@ SIAM J. Matrix Anal. Appl. 26(4), 1179-1193, doi:10.1137/04061101X.
 The discretizations follow Van Loan (1978), "Computing Integrals Involving
 the Matrix Exponential", IEEE Trans. Automatic Control 23(3), 395-404,
 doi:10.1109/TAC.1978.1101743.
+
+Van Loan discretization uses continuous noise intensity and dt in seconds.
+See docs/source/CONVENTIONS.md.
 """
 
 import numpy as np

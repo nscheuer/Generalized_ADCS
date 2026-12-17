@@ -918,27 +918,6 @@ def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
     return np.array([-1, -1, 0, hold, 0, 0, 0, 0], dtype=np.int64)
 
 
-def inherited_estimator_init(
-    est_rt: EstimatorRuntime, live: EstimatorLive, idx: int
-) -> tuple[int, np.ndarray, int, np.ndarray]:
-    """Seed ``(kind, q, n, p)`` of the slot that inherits table row ``idx``.
-
-    Row ``idx`` is the estimator the simulation starts with (or hands over
-    to). Its quaternion and covariance come from the loaded table row; an
-    empty row (``EST_NONE``) keeps the live quaternion and an empty
-    covariance.
-    """
-    kind = int(est_rt.kinds[idx])
-    q = est_rt.quaternions[idx] if kind else live.q
-    n = int(est_rt.p_dims[idx])
-    p = (
-        est_rt.covariances[idx, : n * n].reshape(n, n)
-        if kind and n > 0
-        else np.empty((0, 0))
-    )
-    return kind, q, n, p
-
-
 @njit(cache=True, nogil=True)
 def live_covariance(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> np.ndarray:
     """A contiguous ``n x n`` copy of the live covariance of table row ``idx``."""

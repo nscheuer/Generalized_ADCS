@@ -518,7 +518,8 @@ def _apply_timing(
         if coupled is None:
             new_solver = replace(new_solver, tf=drawn_tf)
         else:
-            new_solver = replace(new_solver, coupled=replace(coupled, tf=drawn_tf))
+            # The CoupledSolver's tf is the one used, so drop the copy on the Solver.
+            new_solver = replace(new_solver, coupled=replace(coupled, tf=drawn_tf), tf=None)
         recorded["tf"] = drawn_tf
     return new_solver
 

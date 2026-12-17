@@ -1,6 +1,6 @@
 extends Node3D
 ## Base class for overlays described in scene.json "overlays" (see
-## ADCS/viz/overlays.py). The viewer draws only what is described.
+## GenADCS/backends/shared/viewer/overlays.py). The viewer draws only what is described.
 ##
 ## Spacecraft-attached overlays are children of the spacecraft node: local
 ## coordinates are BODY-frame metres, and it already carries the spacecraft's

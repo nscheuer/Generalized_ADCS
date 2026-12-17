@@ -1,5 +1,5 @@
 extends RefCounted
-## Loads products built by `python -m ADCS.viz.assets` (docs/source/viz/assets.rst).
+## Loads products built by `python -m GenADCS.backends.shared.viewer.assets`.
 ##
 ## Cube faces are stored in OpenGL/Vulkan order and orientation (+X, -X, +Y,
 ## -Y, +Z, -Z), which is also Godot's Cubemap layer order, so shaders sample
