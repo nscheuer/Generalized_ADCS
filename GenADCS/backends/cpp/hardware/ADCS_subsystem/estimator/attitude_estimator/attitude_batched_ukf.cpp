@@ -614,14 +614,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
       const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
 
-      Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        z_pts.row(k) =
-            (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
-      }
-      const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
-      dz_buf.template middleRows<3>(m_total) =
-          (z_pts.rowwise() - z_mean.transpose()).transpose();
+      // A fixed bias shifts only the mean. Rotate deviations directly.
+      const Eigen::Vector3d z_mean = mount * w + sensor.bias;
+      dz_buf.template middleRows<3>(m_total) = mount * dx_pts.rightCols<3>().transpose();
       res_buf.template segment<3>(m_total) = observed - z_mean;
       r_buf.template block<3, 3>(m_total, m_total) =
           sensor_noise_matrix<3>(sensor);
@@ -681,10 +676,10 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     Eigen::VectorXd res_all = res_buf.head(m_total);
 
     auto solved = innovation_solve(p_zz, p_xz.transpose());
+    std::vector<Eigen::Index> rows;
     if (!solved) {
       // Drop only the offending sensors: keep each block, in sensor order,
       // while the kept rows still pass the shared singular test.
-      std::vector<Eigen::Index> rows;
       for (const auto &block : blocks) {
         std::vector<Eigen::Index> trial = rows;
         for (Eigen::Index k = 0; k < block[2]; ++k)
@@ -730,7 +725,32 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     q = (expmap(delta.head<3>()) * q).normalized();
     w = w + delta.tail<3>();
 
-    const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
+    Matrix6 p_raw;
+    // A retained gyro can remove almost the entire rate prior. Form the
+    // covariance of corrected sigma errors plus independent sensor noise.
+    // For a linear measurement this is precisely the Joseph update.
+    const auto kept = [&](const auto &block) {
+      return rows.empty() || std::binary_search(rows.begin(), rows.end(), block[1]);
+    };
+    if (std::any_of(blocks.begin(), blocks.end(), [&](const auto &block) {
+          return kept(block) && sensors[block[0]].code == 0;
+        })) {
+      auto errors = dx_pts.eval();
+      Matrix6 noise = Matrix6::Zero();
+      Eigen::Index col = 0;
+      for (const auto &block : blocks) {
+        if (!kept(block))
+          continue;
+        const auto start = block[1], width = block[2];
+        const auto k = gain.middleCols(col, width);
+        errors -= dz_t.middleRows(start, width).transpose() * k.transpose();
+        noise += k * r_all.block(start, start, width, width) * k.transpose();
+        col += width;
+      }
+      p_raw = errors.transpose() * w_c.asDiagonal() * errors + noise;
+    } else {
+      p_raw = p - gain * p_zz * gain.transpose();
+    }
     Matrix6 reset = Matrix6::Identity();
     reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
