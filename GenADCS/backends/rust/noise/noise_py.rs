@@ -131,6 +131,13 @@ impl Noise {
         rng: Option<&PyAny>,
     ) -> PyResult<PyObject> {
         let v = values(py, value)?;
+        self.inner.check_value(&v).map_err(|error| {
+            if self.inner.cholesky_factor.is_none() {
+                PyNotImplementedError::new_err(error)
+            } else {
+                PyValueError::new_err(error)
+            }
+        })?;
         let output = if let Some(rng) = rng {
             let draw: Vec<f64> = rng.call_method1("standard_normal", (v.len(),))?.extract()?;
             self.inner.apply_with_draw(&v, &draw)
@@ -139,15 +146,6 @@ impl Noise {
         } else {
             self.inner.apply(&v, dt)
         };
-        result(
-            py,
-            output.map_err(|e| {
-                if e.starts_with("configure") {
-                    PyNotImplementedError::new_err(e)
-                } else {
-                    PyValueError::new_err(e)
-                }
-            })?,
-        )
+        result(py, output.map_err(PyValueError::new_err)?)
     }
 }

@@ -1,5 +1,7 @@
 """Standalone Rust bindings must not reuse Gaussian values across samples."""
 
+from importlib import import_module
+
 import numpy as np
 import pytest
 
@@ -51,3 +53,29 @@ def test_seeded_noise_is_independent_of_other_objects_and_matches_python(create,
     alone.seed = None
     assert alone.seed is None
     assert not np.any(alone.apply(x, 1.0) == expected)
+
+
+def test_rejected_value_preserves_seeded_draw() -> None:
+    model = import_module("GenADCS.backends.rust.noise").Noise(np.eye(3))
+    model.seed = 9
+    with pytest.raises(ValueError, match="length"):
+        model.apply(np.zeros(2), 1.0)
+    first = model.apply(np.zeros(3), 1.0)
+    model.seed = 9
+    np.testing.assert_array_equal(first, model.apply(np.zeros(3), 1.0))
+
+
+@pytest.mark.parametrize(
+    ("covariance", "error"),
+    [(None, NotImplementedError), (np.eye(3), ValueError)],
+)
+def test_rejected_value_preserves_supplied_generator(
+    covariance: np.ndarray | None, error: type[Exception]
+) -> None:
+    rng = np.random.default_rng(77)
+    model = import_module("GenADCS.backends.rust.noise").Noise(covariance)
+    with pytest.raises(error):
+        model.apply(np.zeros(2), 1.0, rng=rng)
+    np.testing.assert_array_equal(
+        rng.standard_normal(3), np.random.default_rng(77).standard_normal(3)
+    )
