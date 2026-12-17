@@ -5,6 +5,7 @@ from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_distu
 from GenADCS.backends.shared.validation import (
     is_builtin_dynamics_model,
     is_builtin_environment_model,
+    symmetric_geometry_inertia,
 )
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
@@ -101,23 +102,22 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
             )
 
 
-def _prepare(satellite, environment, dynamics):
+def _prepare(satellite, environment, dynamics, *, is_model=False):
     from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     geometry=satellite.geometry
     mass=float(geometry.mass)
-    inertia=np.ascontiguousarray(geometry.inertia,dtype=np.float64)
-    if not np.isfinite(mass) or mass<=0 or inertia.shape!=(3,3) or not np.all(np.isfinite(inertia)):
-        raise ValueError("geometry requires positive finite mass and finite 3x3 inertia")
-    if not np.allclose(inertia,inertia.T) or np.linalg.eigvalsh(inertia).min()<=0:
-        raise ValueError("geometry.inertia must be symmetric positive definite")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+    if not np.isfinite(mass) or mass<=0:
+        raise ValueError("geometry.mass must be finite and positive")
+    inertia=symmetric_geometry_inertia(geometry.inertia)
+    if np.linalg.eigvalsh(inertia).min()<=0:
+        raise ValueError("geometry.inertia must be positive definite")
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
 
     wheels = satellite.adcs.reaction_wheels
     validate_wheel_misalignment(wheels)
-    if any(wheel.bias or wheel.noise for wheel in wheels):
-        raise NotImplementedError("compiled wheel torque bias and noise are not yet supported")
+    validate_wheel_torque(wheels, is_model=is_model)
     wheel_axes=np.ascontiguousarray(np.array([reaction_wheel_axis(wheel.orientation) for wheel in wheels],dtype=np.float64).reshape((-1,3)))
     wheel_inertias=np.ascontiguousarray(np.array([wheel.rotational_inertia for wheel in wheels],dtype=np.float64))
     wheel_torque_limits=np.asarray([wheel.max_torque for wheel in wheels],dtype=np.float64)
@@ -159,23 +159,31 @@ def _prepare(satellite, environment, dynamics):
         for name in single_names:
             if sum(type(m).__name__==name for m in models)>1:
                 raise ValueError(f"dynamics.{label} may contain at most one {name}")
-    df=next((m for m in forces if type(m).__name__ in _DRAG_FORCE_NAMES),None)
-    dt=next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES),None)
-    has_drag = df is not None or dt is not None
+    def pick(models, names):
+        return next((model for model in models if type(model).__name__ in names), None)
+
+    drag_force_model = pick(forces, _DRAG_FORCE_NAMES)
+    drag_torque_model = pick(torques, _DRAG_TORQUE_NAMES)
+    srp_force_model = pick(forces, ("ProjectedAreaSRPForceModel",))
+    srp_torque_model = pick(torques, ("ProjectedAreaSRPTorqueModel",))
+    lunisolar = pick(forces, ("LunisolarForceModel",))
+    zonal = pick(forces, ("ZonalForceModel",))
+    residual_dipole = pick(torques, ("StaticResidualDipoleModel",))
+    gravity_gradient = pick(torques, ("StaticGravityGradientModel",))
+
+    has_drag = drag_force_model is not None or drag_torque_model is not None
     atmosphere_fields = _atmosphere_fields(environment.atmosphere, has_drag)
-    if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
+    needs_sun = any(model is not None for model in (srp_force_model, srp_torque_model, lunisolar))
+    if needs_sun and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
-    if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
+    if residual_dipole is not None and environment.magnetic_field is None:
         raise ValueError("residual dipole requires environment.magnetic_field")
-    pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)
-    tb=pick(forces,"LunisolarForceModel")
-    zm=pick(forces,"ZonalForceModel")
-    rd=pick(torques,"StaticResidualDipoleModel")
-    normals,arms,areas,coefficients=prepare_panels(geometry)
+    normals, arms, areas, coefficients = prepare_panels(geometry)
     _check_model_geometry(
-        (("drag_force",df),("drag_torque",dt),("srp_force",pick(forces,"ProjectedAreaSRPForceModel")),("srp_torque",pick(torques,"ProjectedAreaSRPTorqueModel"))),
-        pick(torques,"StaticGravityGradientModel"),pick(forces,"LunisolarForceModel"),
-        (normals,arms,areas,coefficients),inertia,mass,environment.ephemeris,
+        (("drag_force", drag_force_model), ("drag_torque", drag_torque_model),
+         ("srp_force", srp_force_model), ("srp_torque", srp_torque_model)),
+        gravity_gradient, lunisolar, (normals, arms, areas, coefficients),
+        inertia, mass, environment.ephemeris,
     )
     magnetic=environment.magnetic_field
     mtqs = satellite.adcs.magnetorquers
@@ -209,25 +217,26 @@ def _prepare(satellite, environment, dynamics):
         **disturbances,
         disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
-        zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
+        zonals=np.ascontiguousarray(zonal.coefficients_for_radius(radius) if zonal else np.zeros(5)),
         normals=normals,arms=arms,areas=areas,
         drag_coefficients=np.ascontiguousarray(coefficients[:,0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:,1:4]),
-        dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
-        drag_force=df is not None,
-        drag_torque=dt is not None,
-        **_sentman_fields(df,dt),
+        dipole=np.ascontiguousarray(residual_dipole.dipole_b if residual_dipole else np.zeros(3)),
+        drag_force=drag_force_model is not None,
+        drag_torque=drag_torque_model is not None,
+        **_sentman_fields(drag_force_model, drag_torque_model),
         **atmosphere_fields,
         **space_weather_runtime(
             environment.atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
         ),
-        srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
-        srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
-        gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
-        residual_dipole=bool(rd),third_body=bool(tb),
+        srp_force=bool(srp_force_model),
+        srp_torque=bool(srp_torque_model),
+        gravity_gradient=bool(gravity_gradient),
+        residual_dipole=bool(residual_dipole),
+        third_body=bool(lunisolar),
         magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 3 if type(magnetic).__name__=="WMM" else 0,
         magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
-        ephemeris_path=ephemeris_path(environment.ephemeris, tb, mass),
+        ephemeris_path=ephemeris_path(environment.ephemeris, lunisolar, mass),
         wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,
         wheel_commands=commands,wheel_max_momentum=np.ascontiguousarray(wheel_max_momentum),
         mtq_axes=mtq_axes,mtq_max_dipole=mtq_max_dipole,dipole_commands=dipole_commands,

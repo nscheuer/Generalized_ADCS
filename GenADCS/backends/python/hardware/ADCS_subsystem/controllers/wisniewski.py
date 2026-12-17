@@ -6,7 +6,7 @@ GenADCS variant; see Wisniewski and Blanke (1999) for related work.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
@@ -41,6 +41,7 @@ def step(
     mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
+    gyro_torque: np.ndarray | None = None,
 ) -> np.ndarray:
     """Compute Wisniewski unit-field magnetic dipole: ``m = b_hat x (-Kp e_q - Kd w_e)``."""
     ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
@@ -57,6 +58,8 @@ def step(
     b_hat = b_body / b_norm
     e_q, w_e = magnetic_attitude_error(q, omega, q_goal, w_goal)
     tau_des = -(kp @ e_q) - (kd @ w_e)
+    if gyro_torque is not None:
+        tau_des = tau_des + gyro_torque / b_norm
     dipole_body = np.cross(b_hat, tau_des)
     allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
     return tau_des
@@ -71,19 +74,30 @@ class Wisniewski(Controller):
     Computes ``tau_des = -(kp @ e_q + kd @ w_e)`` and commands the dipole
     ``m = (B / ||B||) x tau_des``.
 
+    Set gyro_compensation=True to add the gyroscopic torque from the
+    controller inertia and wheel momenta before magnetic projection.
+    This option defaults to False and does not feed forward target acceleration.
+
     Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
     """
 
     kp: float | ArrayLike
     kd: float | ArrayLike
-    _kp_mat: np.ndarray = field(init=False, repr=False)
-    _kd_mat: np.ndarray = field(init=False, repr=False)
+    gyro_compensation: bool = False
     kind: ClassVar[int] = CTRL_WISNIEWSKI
     kernel = staticmethod(step)
 
     def __post_init__(self) -> None:
-        self._kp_mat = to_gain_matrix(self.kp, "kp", require_spd=True)
-        self._kd_mat = to_gain_matrix(self.kd, "kd", require_spd=False)
+        if type(self.gyro_compensation) is not bool:
+            raise TypeError("gyro_compensation must be a bool")
+        self.to_matrices()
+
+    def to_matrices(self) -> tuple[np.ndarray, np.ndarray]:
+        """Validate and copy the gains currently requested for this run."""
+        return (
+            to_gain_matrix(self.kp, "kp", require_spd=True),
+            to_gain_matrix(self.kd, "kd", require_spd=False),
+        )
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         if not any(type(s).__name__ == "Magnetometer" for s in sensors):
@@ -92,4 +106,4 @@ class Wisniewski(Controller):
             )
 
     def to_params(self) -> np.ndarray:
-        return np.zeros(1, dtype=np.float64)
+        return np.array([0.0, float(self.gyro_compensation)], dtype=np.float64)

@@ -6,6 +6,8 @@ of the rerun must have exactly the same bytes. No other backend is involved.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, fields
+
 import numpy as np
 import pytest
 
@@ -24,6 +26,7 @@ from .conftest import (
     load_backend,
     module_of,
     random_walk_gyro_run,
+    rk4_run,
     rich_satellite,
     run_rich,
     satellite,
@@ -229,6 +232,32 @@ def test_inputs_can_be_built_for_another_backend_and_run_there(api, target) -> N
 # --------------------------------------------------------------------------
 # What cannot be stored is reported, never dropped
 # --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("part", ["geometry", "geometry.panels[0]"])
+def test_custom_geometry_preserves_samples_but_disables_replay(part, tmp_path) -> None:
+    api = load_backend("python")
+    sat, env, dynamics, state, solver, results = rk4_run(api)
+    original = sat.geometry if part == "geometry" else sat.geometry.panels[0]
+
+    @dataclass(slots=True)
+    class Tagged(type(original)):
+        tag: str = "left"
+
+    tagged = Tagged(**{field.name: getattr(original, field.name) for field in fields(original)})
+    if part == "geometry":
+        sat.geometry = tagged
+    else:
+        sat.geometry.panels[0] = tagged
+    result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results, seed=7)
+    assert not result.rerunnable and part in result.configuration["reason"]
+    loaded = SimulationResult.load(result.save(tmp_path / "tagged.h5"))
+    assert_identical(result, loaded)
+    assert not loaded.rerunnable and part in loaded.configuration["reason"]
+    with pytest.raises(NotStoredError, match="geometry"):
+        loaded.to_inputs()
+    partial = loaded.satellites["sat_000"].to_satellite(partial=True)
+    np.testing.assert_array_equal(partial.geometry.panels[0].dimensions, sat.geometry.panels[0].dimensions)
+
 
 def test_user_subclass_in_the_satellite_marks_the_result_not_rerunnable(api, tmp_path) -> None:
     base = __import__("GenADCS.backends.python.hardware.state_machine", fromlist=["StateMachine"]).StateMachine

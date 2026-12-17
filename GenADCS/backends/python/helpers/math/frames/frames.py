@@ -1,3 +1,7 @@
+"""Rotations between GCRF and body axes. The scalar-first quaternion maps
+GCRF to body. See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 from numba import njit
 

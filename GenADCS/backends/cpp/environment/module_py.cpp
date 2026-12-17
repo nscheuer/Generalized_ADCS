@@ -1,3 +1,4 @@
+#include "kernel_directory_py.hpp"
 #include <pybind11/pybind11.h>
 namespace py = pybind11;
 void bind_planetary_body_planetary_body(py::module_ &module);
@@ -23,6 +24,7 @@ void bind_gravity_j6(py::module_ &module);
 void bind_star_catalogue_star_catalogue(py::module_ &module);
 
 PYBIND11_MODULE(_environment, module) {
+  omni::environment::python::use_package_kernels();
   module.doc() = "Native C/C++ environmental models with pybind11 bindings";
   bind_planetary_body_planetary_body(module);
   bind_planetary_body_earth(module);

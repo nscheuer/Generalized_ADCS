@@ -1,0 +1,5 @@
+# Preserve the distributed kernel bytes even on checkouts with core.autocrlf.
+GenADCS/kernels/environment/**/*.bsp -text
+GenADCS/kernels/environment/**/*.shc -text
+GenADCS/kernels/environment/**/*.COF -text
+GenADCS/kernels/environment/**/*.dat -text

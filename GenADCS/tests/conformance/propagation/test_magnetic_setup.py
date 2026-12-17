@@ -94,7 +94,7 @@ def test_standalone_propagation_does_not_sample_magnetometers(
 def test_python_integrator_with_sensor_ticks_requires_field(method: Any) -> None:
     satellite, state = _magnetometer_case(g, True)
     with pytest.raises(ValueError, match="magnetometer.*magnetic"):
-        method(1.0).integrate(
+        method(1.0)._run(
             state,
             satellite,
             g.Environment(),

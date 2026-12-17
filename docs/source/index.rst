@@ -47,6 +47,8 @@ development.
 Start here
 ----------
 
+Trace a run in :doc:`start_here` or look up :doc:`CONVENTIONS`.
+
 .. grid:: 1 2 2 4
    :gutter: 3
 
@@ -90,10 +92,12 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Model sensors and actuators
 
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and
-      fine Sun sensors, Earth sensors and GNSS; reaction wheels and
-      magnetorquers; zero-mean Gaussian noise set by a covariance matrix on
-      each sensor, and bias models on every sensor but the star tracker.
+      Model gyroscopes, magnetometers, accelerometers, star trackers, coarse
+      and fine Sun sensors, Earth sensors, GNSS, reaction wheels and
+      magnetorquers. Set Gaussian sensor noise with a covariance matrix or,
+      for ``CoarseSunSensor``, a scalar ``noise_variance``. Augmented attitude
+      filters can estimate biases for gyroscopes, magnetometers, coarse and
+      fine Sun sensors and fine Earth sensors with ``estimate_bias=True``.
 
       :doc:`Hardware API <backends/hardware/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
@@ -153,12 +157,13 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Add your own models
 
-      Contribute a model by adding it to the Python backend and, to run it on
-      C++ and Rust, to each native backend. ``simulate()`` runs only the
-      built-in classes: the Python backend rejects a goal, sensor or estimator
-      of your own with a ``TypeError``, and a controller of your own goes
-      through ``CustomController``. Conformance and differential tests check that the
-      C++ and Rust backends match Python.
+      On the Python backend, use
+      :doc:`CustomController.from_python <backends/hardware/controllers/custom>`
+      for a control law or
+      :doc:`CustomEstimator.from_python <backends/hardware/custom_estimator>`
+      for an attitude update. Both call regular Python while propagation
+      stays compiled with Numba enabled. To add a goal or sensor, implement
+      it in each backend that will run it.
 
       :doc:`Contributing <contributing/index>` ·
       `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/tests>`__
@@ -198,6 +203,8 @@ and models.
 
    installation/index
    local_build
+   start_here
+   CONVENTIONS
    learning_genadcs/index
    learning_adcs/index
 

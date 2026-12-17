@@ -16,11 +16,8 @@ use super::state_machine::{
     DeviceMaskSpec, GOAL_NONE, GOAL_PARAM_WIDTH,
 };
 
-fn parse_mask(obj: Option<&PyAny>) -> PyResult<DeviceMaskSpec> {
+fn parse_mask(val: &PyAny) -> PyResult<DeviceMaskSpec> {
     let mut map = BTreeMap::new();
-    let Some(val) = obj else {
-        return Ok(map);
-    };
     if val.is_none() {
         return Ok(map);
     }
@@ -102,8 +99,9 @@ impl PyADCSMode {
             }
             None => py.None(),
         };
-        let sensors_ref = sensors.as_ref().map(|o| o.as_ref(py));
-        let actuators_ref = actuators.as_ref().map(|o| o.as_ref(py));
+        let mission = py.import("GenADCS.backends.shared.mission")?;
+        let sensors = mission.call_method1("freeze_mask", (sensors,))?;
+        let actuators = mission.call_method1("freeze_mask", (actuators,))?;
         let g_native: Arc<dyn Goal + Send + Sync> = Arc::new(NoGoal);
         let c_native: Arc<dyn Controller> = Arc::new(NoController);
         let inner = NativeADCSMode::new(
@@ -113,8 +111,8 @@ impl PyADCSMode {
             [0.0; GOAL_PARAM_WIDTH],
             "NoGoal".to_string(),
             Some(c_native),
-            parse_mask(sensors_ref)?,
-            parse_mask(actuators_ref)?,
+            parse_mask(sensors)?,
+            parse_mask(actuators)?,
         )
         .map_err(PyValueError::new_err)?
         .with_estimator(None, reset_estimator);
@@ -123,8 +121,8 @@ impl PyADCSMode {
             goal_py,
             controller_py: ctrl_py,
             estimator_py,
-            sensors_py: sensors.unwrap_or_else(|| py.None()),
-            actuators_py: actuators.unwrap_or_else(|| py.None()),
+            sensors_py: sensors.into_py(py),
+            actuators_py: actuators.into_py(py),
         })
     }
 
@@ -167,7 +165,7 @@ impl PyADCSMode {
 #[pyclass(name = "ADCSStateMachine")]
 pub struct PyADCSStateMachine {
     pub(crate) inner: NativeADCSStateMachine,
-    modes_py: Vec<PyADCSMode>,
+    modes_py: Vec<Py<PyADCSMode>>,
     timeline_py: Py<PyAny>,
 }
 
@@ -178,44 +176,43 @@ impl PyADCSStateMachine {
     fn new(
         py: Python<'_>,
         initial: String,
-        modes: Vec<PyADCSMode>,
+        modes: Vec<Py<PyADCSMode>>,
         timeline: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let timeline = py
+            .import("GenADCS.backends.shared.mission")?
+            .call_method1("adcs_timeline", (timeline,))?;
         let mut native_tl = Vec::new();
-        if let Some(ref tl_obj) = timeline {
-            let tl = tl_obj.as_ref(py);
-            if !tl.is_none() {
-                for item in tl.iter()? {
-                    let tup = item?.downcast::<PyTuple>()?;
-                    if tup.len() != 2 {
-                        return Err(PyValueError::new_err(
-                            "ADCS timeline entries must be (time, mode_or_goal)",
-                        ));
-                    }
-                    let t: f64 = tup.get_item(0)?.extract()?;
-                    if let Ok(m_name) = tup.get_item(1)?.extract::<String>() {
-                        native_tl.push((t, ADCSTimelineTarget::ModeName(m_name)));
-                    } else {
-                        native_tl.push((
-                            t,
-                            ADCSTimelineTarget::GoalSpec {
-                                goal: Arc::new(NoGoal),
-                                kind: GOAL_NONE,
-                                params: [0.0; GOAL_PARAM_WIDTH],
-                                label: "Goal".to_string(),
-                            },
-                        ));
-                    }
-                }
+        for item in timeline.iter()? {
+            let tup = item?.downcast::<PyTuple>()?;
+            if tup.len() != 2 {
+                return Err(PyValueError::new_err(
+                    "ADCS timeline entries must be (time, mode_or_goal)",
+                ));
+            }
+            let t: f64 = tup.get_item(0)?.extract()?;
+            if let Ok(m_name) = tup.get_item(1)?.extract::<String>() {
+                native_tl.push((t, ADCSTimelineTarget::ModeName(m_name)));
+            } else {
+                native_tl.push((
+                    t,
+                    ADCSTimelineTarget::GoalSpec {
+                        goal: Arc::new(NoGoal),
+                        kind: GOAL_NONE,
+                        params: [0.0; GOAL_PARAM_WIDTH],
+                        label: "Goal".to_string(),
+                    },
+                ));
             }
         }
-        let native_modes: Vec<NativeADCSMode> = modes.iter().map(|m| m.inner.clone()).collect();
+        let native_modes: Vec<NativeADCSMode> =
+            modes.iter().map(|m| m.borrow(py).inner.clone()).collect();
         let inner = NativeADCSStateMachine::new(initial, native_modes, native_tl)
             .map_err(PyValueError::new_err)?;
         Ok(Self {
             inner,
             modes_py: modes,
-            timeline_py: timeline.unwrap_or_else(|| py.None()),
+            timeline_py: timeline.into_py(py),
         })
     }
 
@@ -225,8 +222,8 @@ impl PyADCSStateMachine {
     }
 
     #[getter]
-    fn modes(&self) -> Vec<PyADCSMode> {
-        self.modes_py.clone()
+    fn modes<'py>(&self, py: Python<'py>) -> &'py PyTuple {
+        PyTuple::new(py, &self.modes_py)
     }
 
     #[getter]

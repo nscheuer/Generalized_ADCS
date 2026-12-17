@@ -1,13 +1,11 @@
 """Satellite order past sat_999, and a device object listed twice in one satellite."""
 
-import os
-
 import numpy as np
 import pytest
 
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
 
-from .conftest import IDENTITY, ZERO, assert_identical, random_walk_gyro_run
+from .conftest import IDENTITY, ZERO, assert_identical, load_backend, random_walk_gyro_run
 
 FLEET = 1001  # sat_000 ... sat_1000: "sat_1000" < "sat_101" as text
 
@@ -26,11 +24,6 @@ def _zero_duration_fleet(api):
 
 
 def test_fleet_past_sat_999_keeps_hardware_and_states_paired(api, tmp_path):
-    if api.name == "python" and os.environ.get("NUMBA_DISABLE_JIT", "0") != "1":
-        # The compiled Python constellation loop passes one state per satellite
-        # in a tuple, and Numba refuses tuples of 1,000 or more, so a compiled
-        # Python run cannot reach sat_1000. C++, Rust and uncompiled Python can.
-        pytest.skip("compiled Python constellations are limited to 999 satellites (Numba tuple limit)")
     result = _zero_duration_fleet(api)
     loaded = SimulationResult.load(result.save(tmp_path / "fleet.h5"))
     expected_keys = [f"sat_{i:03d}" for i in range(FLEET)]
@@ -46,6 +39,58 @@ def test_fleet_past_sat_999_keeps_hardware_and_states_paired(api, tmp_path):
     offsets = np.array([state.orbit.position[0] for state in arguments["states"]]) - 6_878_137.0
     np.testing.assert_array_equal(masses, np.arange(1, FLEET + 1, dtype=float))
     np.testing.assert_array_equal(offsets, np.arange(FLEET, dtype=float))
+
+
+STEP = 0.25
+
+
+def _one_step_fleet(api):
+    """1,001 copies of one satellite, member i spinning at (i + 1) mrad/s about its z axis."""
+    hw, st = api.hardware, api.state
+    satellite = hw.Satellite(hw.SatelliteGeometry(4.0, np.diag([0.11, 0.10, 0.08])), adcs=hw.ADCSSubsystem())
+    states = [st.State(st.AttitudeState(IDENTITY, np.array([0.0, 0.0, 1e-3 * (i + 1)])),
+                       st.OrbitalState.from_cartesian([6_878_137.0 + i, 0.0, 0.0], [0.0, 7500.0, 0.0], 2461192.5))
+              for i in range(FLEET)]
+    solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(STEP), tf=STEP, progress=False)
+    fmt = api.ResultsFormat(N=1, satellite_attitude=True, satellite_rate=True, satellite_position=True,
+                            satellite_velocity=True)
+    return api.simulate_constellation(
+        satellite, api.env.Environment(), api.config.DynamicsConfig(forces=[], torques=[]), states, solver,
+        backend=api.backend, resultsformat=fmt)
+
+
+def test_fleet_past_sat_999_takes_a_step(api):
+    # A torque-free spin about a principal axis keeps its rate and turns the
+    # attitude by w t about that axis: q = [cos(w t / 2), 0, 0, -sin(w t / 2)]
+    # in the frame convention of test_analytical_simulations (rotvec -w t).
+    # One RK4 step of the linear quaternion equation is the fourth-order
+    # Taylor polynomial of that rotation: it is off by about (w t / 2)^5 / 120.
+    result = _one_step_fleet(api)
+    assert list(result.satellites) == [f"sat_{i:03d}" for i in range(FLEET)]
+    for i, sat in enumerate(result.satellites.values()):
+        rate = 1e-3 * (i + 1)
+        np.testing.assert_array_equal(sat.fields["satellite_rate"], [[0.0, 0.0, rate]] * 2)
+        angle = 0.5 * rate * STEP
+        np.testing.assert_allclose(sat.fields["satellite_attitude"][1], [np.cos(angle), 0.0, 0.0, -np.sin(angle)],
+                                   rtol=0, atol=angle**5 / 60.0 + 1e-15)
+        assert sat.fields["satellite_position"][0, 0] == 6_878_137.0 + i
+
+
+def test_fleet_past_sat_999_agrees_across_backends():
+    results = {}
+    for name in ("python", "cpp", "rust"):
+        try:
+            api = load_backend(name)
+        except ImportError as exc:
+            pytest.fail(f"{name} backend is unavailable; build its extension first: {exc}")
+        results[name] = _one_step_fleet(api)
+    for key, sat in results["python"].satellites.items():
+        for other in ("cpp", "rust"):
+            fields = results[other].satellites[key].fields
+            for name, atol in (("satellite_attitude", 1e-15), ("satellite_rate", 0.0),
+                               ("satellite_position", 1e-8), ("satellite_velocity", 1e-11)):
+                np.testing.assert_allclose(sat.fields[name], fields[name], rtol=0, atol=atol,
+                                           err_msg=f"{other} {key} {name}")
 
 
 def _satellite_result():

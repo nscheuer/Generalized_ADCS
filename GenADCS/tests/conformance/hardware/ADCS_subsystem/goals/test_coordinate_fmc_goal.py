@@ -88,7 +88,7 @@ def test_constructor_arguments(goals_api) -> None:
     assert (goal.lat_deg, goal.lon_deg, goal.alt_km) == (10.0, 20.0, 0.3)
     assert goal.fmc_level == 20.0
     goal = goals_api.CoordinateFMCGoal(
-        lat=10.0, lon=20.0, alt=0.0, fmc_level=2.5, max_off_nadir_deg=30.0
+        lat=10.0, lon=20.0, alt_km=0.0, fmc_level=2.5, max_off_nadir_deg=30.0
     )
     assert goal.fmc_level == 2.5
     assert goal.max_off_nadir_deg == 30.0
@@ -125,7 +125,7 @@ def test_boresight_points_at_the_slowed_ground_point(
 ) -> None:
     """The line of sight matches the definition to 1e-6 rad (0.5 m on the ground)."""
     lat, lon, target = _on_track_target(earth_orientation)
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, constrain_roll=True)
     start, end = _window_edges(goal) if level > 1.0 else (-300.0, 300.0)
     assert end - start > 100.0
     for t in np.linspace(start + 0.5, end - 0.5, 41):
@@ -155,7 +155,7 @@ def test_footprint_moves_at_ground_speed_over_level(
     differs by up to 0.01 % between the two places on the rotating ellipsoid.
     """
     lat, lon, _ = _on_track_target(earth_orientation)
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, constrain_roll=True)
     start, end = _window_edges(goal) if level > 1.0 else (-300.0, 300.0)
     half = 0.5
     for t in np.linspace(start + 1.0, end - 1.0, 31):
@@ -186,7 +186,7 @@ def test_footprint_crosses_an_off_track_target_at_closest_approach(
     t_closest = geo.closest_approach_time(target, earth_orientation)
     assert abs(t_closest) > 1.0
     level = 5.0
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, constrain_roll=True)
     footprint = _footprint(_reference(goal, t_closest)[0], t_closest, earth_orientation)
     assert np.linalg.norm(footprint - target) < 0.05
     for t in t_closest + np.array([-60.0, -20.0, 30.0, 70.0]):
@@ -207,7 +207,7 @@ def test_footprint_crosses_an_off_track_target_at_closest_approach(
 
 def test_level_one_is_nadir_pointing(goals_api, earth_orientation) -> None:
     lat, lon, _ = _on_track_target(earth_orientation)
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, 1.0)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, 1.0, constrain_roll=True)
     for t in (-2000.0, -400.0, -150.0, -3.0, 0.0, 40.0, 250.0, 900.0):
         dcm, rate = _reference(goal, t)
         assert geo.rotation_angle(dcm, _nadir_dcm(t)) < 1e-7
@@ -240,7 +240,7 @@ def test_eccentric_overflight_is_centred_on_ground_track(
         y = arc.sol(t)
         return y[:3], y[3:]
 
-    goal = goals_api.CoordinateFMCGoal(0.0, 0.0, fmc_level=level)
+    goal = goals_api.CoordinateFMCGoal(0.0, 0.0, fmc_level=level, constrain_roll=True)
     for t in (0.0, 20.0, 60.0):
         dcm, _ = _reference(goal, t, orbit)
         to_fixed = geo.earth_fixed_to_inertial(t, earth_orientation).T
@@ -265,7 +265,7 @@ def test_target_horizon_uses_wgs84_local_vertical(
     def orbit(_):
         return earth_orientation @ position, earth_orientation @ velocity
 
-    goal = goals_api.CoordinateFMCGoal(45.0, 0.0, fmc_level=1.2)
+    goal = goals_api.CoordinateFMCGoal(45.0, 0.0, fmc_level=1.2, constrain_roll=True)
     dcm, _ = _reference(goal, 0.0, orbit)
     off_nadir = geo.off_nadir_deg(orbit(0.0)[0], dcm[2])
     if visible:
@@ -278,7 +278,7 @@ def test_elevated_target_follows_local_vertical(goals_api, earth_orientation) ->
     """Add geodetic altitude at the slowed sub-point in an inclined pass."""
     lat, lon, _ = _on_track_target(earth_orientation)
     height_km, level, t = 3.0, 2.0, 90.0
-    goal = goals_api.CoordinateFMCGoal(lat, lon, height_km, level)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, height_km, level, constrain_roll=True)
     dcm, _ = _reference(goal, t)
     surface = geo.sub_point(t / level, earth_orientation)
     phi, lam = np.deg2rad(geo.geodetic_of_surface_point(surface))
@@ -294,8 +294,8 @@ def test_large_level_approaches_staring_at_the_target(
 ) -> None:
     lat, lon, target = _on_track_target(earth_orientation)
     level = 1.0e6
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level)
-    stare = goals_api.CoordinateGoal(lat, lon, 0.0)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, constrain_roll=True)
+    stare = goals_api.CoordinateGoal(lat, lon, 0.0, constrain_roll=True)
     start, end = _window_edges(goal)
     for t in np.linspace(start + 0.5, end - 0.5, 21):
         dcm, rate = _reference(goal, t)
@@ -316,7 +316,7 @@ def test_rate_is_the_derivative_of_the_attitude(
     goals_api, earth_orientation, level
 ) -> None:
     lat, lon, _ = _on_track_target(earth_orientation)
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, constrain_roll=True)
     start, end = _window_edges(goal)
     step = 0.25
     for t in list(np.linspace(start + 1.0, end - 1.0, 15)) + [start - 30.0, end + 30.0]:
@@ -348,7 +348,7 @@ def test_window_closes_at_the_maximum_off_nadir_angle(
 ) -> None:
     lat, lon, target = _on_track_target(earth_orientation)
     level = 5.0
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, max_off_nadir)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, max_off_nadir, constrain_roll=True)
     edges = _window_edges(goal)
 
     def expected_off_nadir(t):
@@ -389,7 +389,7 @@ def test_line_of_sight_never_leaves_the_earth(
     point. Every in-pass boresight meets the ground at the aim point.
     """
     lat, lon, target = _on_track_target(earth_orientation)
-    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, 89.9)
+    goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, 89.9, constrain_roll=True)
     limb_deg = np.rad2deg(np.arcsin(geo.WGS84_A / geo.ORBIT_RADIUS))
     in_pass_count = 0
     largest = 0.0
@@ -423,7 +423,7 @@ def test_target_on_the_far_side_gives_nadir_pointing(
 ) -> None:
     lat, lon, _ = _on_track_target(earth_orientation)
     far_lon = lon + 180.0 if lon < 0.0 else lon - 180.0
-    goal = goals_api.CoordinateFMCGoal(-lat, far_lon, 0.0, 5.0)
+    goal = goals_api.CoordinateFMCGoal(-lat, far_lon, 0.0, 5.0, constrain_roll=True)
     for t in (-300.0, 0.0, 300.0):
         dcm, rate = _reference(goal, t)
         assert geo.rotation_angle(dcm, _nadir_dcm(t)) < 1e-7

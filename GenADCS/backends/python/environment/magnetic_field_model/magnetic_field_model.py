@@ -50,6 +50,20 @@ def read_shc(
 
 
 @njit(cache=True, nogil=True)
+def _check_field_inputs(position_inertial_m: np.ndarray, epoch_jd: float) -> None:
+    if position_inertial_m.ndim != 1 or position_inertial_m.size != 3:
+        raise ValueError("position must have shape (3,)")
+    if not (
+        np.isfinite(position_inertial_m[0])
+        and np.isfinite(position_inertial_m[1])
+        and np.isfinite(position_inertial_m[2])
+    ):
+        raise ValueError("position must be finite")
+    if not np.isfinite(epoch_jd):
+        raise ValueError("position and epoch must be finite")
+
+
+@njit(cache=True, nogil=True)
 def magnetic_field_inertial_tesla(
     position_inertial_m: np.ndarray,
     epoch_jd: float,
@@ -66,16 +80,10 @@ def magnetic_field_inertial_tesla(
     """
     if nmax < 0:
         raise ValueError("nmax must be nonnegative")
+    # Numba needs this guard here to skip typing the matrix product for invalid ranks.
     if position_inertial_m.ndim != 1 or position_inertial_m.size != 3:
         raise ValueError("position must have shape (3,)")
-    if not (
-        np.isfinite(position_inertial_m[0])
-        and np.isfinite(position_inertial_m[1])
-        and np.isfinite(position_inertial_m[2])
-    ):
-        raise ValueError("position must be finite")
-    if not np.isfinite(epoch_jd):
-        raise ValueError("position and epoch must be finite")
+    _check_field_inputs(position_inertial_m, epoch_jd)
     if (
         g.shape[0] <= nmax
         or g.shape[1] <= nmax

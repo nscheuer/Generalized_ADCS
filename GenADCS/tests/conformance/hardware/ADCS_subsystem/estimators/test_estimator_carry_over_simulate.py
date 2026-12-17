@@ -30,9 +30,6 @@ never from another backend or from GenADCS estimator code:
 - With noisy sensors the filter error after the switch is checked against the
   true attitude and against its own covariance (normalized estimation error
   squared, three degrees of freedom).
-
-Python has no per-mode estimators in the split solver, so the split runs
-cover C++ and Rust.
 """
 
 import math
@@ -87,8 +84,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 BACKENDS = ("Python", "C", "Rust")
-# Python runs per-mode estimators in the coupled solvers only.
 RUNS = (
+    ("Python", "split"),
     ("Python", "rk4"),
     ("Python", "dop853"),
     ("C", "split"),
@@ -279,7 +276,7 @@ def _run(
     solver: str = "rk4",
     seed: int = 3,
     **fmt: Any,
-) -> dict:
+) -> dict[str, np.ndarray]:
     machine = ADCSStateMachine(initial=modes[0].name, modes=modes, timeline=timeline)
     satellite = Satellite(
         SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
@@ -307,7 +304,7 @@ def _run(
     ).satellites["sat_000"].fields
 
 
-def _covariances(fields: dict, n: int = 6) -> np.ndarray:
+def _covariances(fields: dict[str, np.ndarray], n: int = 6) -> np.ndarray:
     return np.asarray(fields["estimated_covariance"])[:, : n * n].reshape(-1, n, n)
 
 
@@ -436,6 +433,20 @@ def test_quest_without_a_solution_leaves_the_mekf_prior(backend: str, solver: st
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_nearly_exact_sun_readings_keep_mekf_covariance_positive_semidefinite(backend: str) -> None:
+    # The QUEST reset at t=4 would otherwise hide a negative variance at t=3.
+    prior = _spd(6, 3, 1e-4)
+    modes = [ADCSMode(name="fine", estimator=AttitudeMEKF(Q0, np.zeros(3), prior, NO_NOISE))]
+    fields = _run([_magnetometer(), *_cube(1e-30)], modes, [], _state(Q0), 3.0, backend)
+    covariance = _covariances(fields)
+    assert len(covariance) == 4
+    assert np.all(np.isfinite(covariance))
+    for sample in covariance:
+        scale = np.linalg.svd(sample, compute_uv=False)[0]
+        assert np.linalg.eigvalsh(sample)[0] >= -128 * np.finfo(float).eps * scale
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_mekf_to_quest_keeps_the_quest_covariance_layout(backend: str) -> None:
     # Into QUEST only the attitude and rate carry: QUEST writes its own
     # attitude block every tick and has no rate covariance.
@@ -453,8 +464,8 @@ def test_mekf_to_quest_keeps_the_quest_covariance_layout(backend: str) -> None:
         np.testing.assert_array_equal(covariances[tick][:, 3:], 0.0)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_mixed_sizes_carry_through_named_blocks(backend: str) -> None:
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
+def test_mixed_sizes_carry_through_named_blocks(backend: str, solver: str) -> None:
     # QUEST (6x6), the EKF (7x7), an augmented MEKF with a gyro bias (9x9)
     # and a MEKF (6x6) in one state machine; the filters only predict.
     #   - QUEST -> EKF: QUEST's attitude block, the EKF's own rate block;
@@ -488,7 +499,7 @@ def test_mixed_sizes_carry_through_named_blocks(backend: str) -> None:
     # A gyro noise of 1e-12 rad/s keeps the rate QUEST hands over at zero.
     sensors = [_magnetometer(), *_cube(), _gyroscope(1e-12, estimate_bias=True)]
     fields = _run(
-        sensors, modes, [(3.0, "ekf"), (5.0, "bias"), (7.0, "fine")], _state(Q0), 9.0, backend,
+        sensors, modes, [(3.0, "ekf"), (5.0, "bias"), (7.0, "fine")], _state(Q0), 9.0, backend, solver,
         estimated_sensor_biases=True,
     )
     mode = fields["adcs_mode"][:, 0].astype(int)
@@ -520,8 +531,8 @@ def test_mixed_sizes_carry_through_named_blocks(backend: str) -> None:
         assert _angle(fields["estimated_attitude"][tick], fields["estimated_attitude"][2]) < 1e-7
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_same_estimator_in_two_modes_resets_only_when_asked(backend: str) -> None:
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
+def test_same_estimator_in_two_modes_resets_only_when_asked(backend: str, solver: str) -> None:
     # One MEKF object in three modes. Entering "b" changes nothing; entering
     # "c" (reset_estimator=True) reloads the prior, then predicts one tick.
     prior = _spd(6, 7, 1e-3)
@@ -531,7 +542,7 @@ def test_same_estimator_in_two_modes_resets_only_when_asked(backend: str) -> Non
         ADCSMode(name="b", estimator=mekf, sensors=OFF),
         ADCSMode(name="c", estimator=mekf, sensors=OFF, reset_estimator=True),
     ]
-    fields = _run([_magnetometer(), *_cube()], modes, [(3.0, "b"), (6.0, "c")], _state(Q0), 8.0, backend)
+    fields = _run([_magnetometer(), *_cube()], modes, [(3.0, "b"), (6.0, "c")], _state(Q0), 8.0, backend, solver)
     np.testing.assert_array_equal(fields["adcs_mode"][:, 0], [0] * 3 + [1] * 3 + [2] * 3)
     covariances = _covariances(fields)
     for tick in range(6):
@@ -595,6 +606,41 @@ def test_resume_after_a_mode_without_estimator(backend: str, solver: str) -> Non
     for tick in range(6, 9):
         _assert_close(covariances[tick], _predict(second, tick - 5))
         assert _angle(fields["estimated_attitude"][tick], Q0) < 1e-9
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_split_switches_on_unrecorded_sensor_ticks(backend: str) -> None:
+    # Sample every 2 s and save every 3 s. The first saved sample after
+    # t=0 must reflect both the idle interval at 2 s and the switch at 4 s.
+    prior = _spd(6, 10, 1e-3)
+    tracker = AttitudeMEKF(IDENTITY, np.zeros(3), prior, NO_NOISE)
+    machine = ADCSStateMachine(
+        initial="start",
+        modes=[
+            ADCSMode(name="start", estimator=AttitudeMEKF(Q0, np.zeros(3), np.eye(6), NO_NOISE)),
+            ADCSMode(name="idle"),
+            ADCSMode(name="track", estimator=tracker),
+            ADCSMode(name="reset", estimator=tracker, reset_estimator=True),
+        ],
+        timeline=[(2.0, "idle"), (4.0, "track"), (8.0, "reset")],
+    )
+    result = simulate(
+        Satellite(SatelliteGeometry(4.0, np.eye(3)), ADCSSubsystem(N=2, state_machine=machine)),
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        _state(IDENTITY),
+        _solver("split", 12.0),
+        backend=backend,
+        resultsformat=ResultsFormat(N=3, estimated_attitude=True, estimated_covariance=True),
+    ).satellites["sat_000"]
+    np.testing.assert_array_equal(result.times_s, [0, 3, 6, 9, 12])
+    assert np.isnan(result.estimated_attitude[1::2]).all()
+    assert np.isnan(result.estimated_covariance[1::2]).all()
+    np.testing.assert_allclose(result.estimated_attitude[::2], [Q0, Q0, IDENTITY], atol=1e-12)
+    # Two predictions at 4 and 6 s after the gap, three after reset at 8 s.
+    cov = result.estimated_covariance.reshape(-1, 6, 6)
+    _assert_close(cov[2], _predict(prior, 4))
+    _assert_close(cov[4], _predict(prior, 6))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

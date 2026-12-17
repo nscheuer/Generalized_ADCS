@@ -49,6 +49,18 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
 
+## Magnetic controllers
+
+Version 0.2 always added the gyroscopic torque in these two laws. `Lovera` and
+`Wisniewski` now leave it out by default. Magnetorquers can only produce the
+part perpendicular to the magnetic field, and that part can slow down settling
+or, with stored wheel momentum, worsen the pointing. Pass
+`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+larger wheel momentum, so compare both. Saved configurations without the option
+load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
+gyroscopic torque. The option does not add feedforward for a changing
+reference rate.
+
 ## The simulation call
 
 0.2.2:
@@ -81,8 +93,10 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed 
 ### Checking a port against an earlier run
 
 - **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
+- **Ground pointing.** `Coordinate_Goal` left roll free and so does `CoordinateGoal` by default. Pass `constrain_roll=True` to put body +X along the projected velocity.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
+- **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
 ## Names

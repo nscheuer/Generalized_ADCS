@@ -1,13 +1,21 @@
 //! Native three-axis magnetometer.
+use super::kernels::MeasurementNoise;
+use super::noise_stream::NoiseStream;
 use super::{bias_model, kernels as k, Sensor};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Magnetometer {
+    pub(super) noise_stream: NoiseStream,
     pub sensor: Sensor,
     pub noise_cholesky: k::Mat3,
 }
 impl Magnetometer {
+    /// Select the device seed and restart only the measurement counter.
+    /// Use distinct seeds for independent streams. Simulation draws are unaffected.
+    pub fn reset_noise_seed(&mut self, seed: u64) {
+        self.noise_stream.reset(seed);
+    }
+
     pub fn new(
         position: &[f64],
         orientation: &[f64],
@@ -26,6 +34,7 @@ impl Magnetometer {
         )?;
         let l = k::cholesky3(sensor.noise).ok_or("noise covariance must be positive definite")?;
         Ok(Self {
+            noise_stream: NoiseStream::new(super::noise_stream::MAGNETOMETER),
             sensor,
             noise_cholesky: l,
         })
@@ -36,34 +45,48 @@ impl Magnetometer {
         self.sensor.set_bias_model(model, "Magnetometer")
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
-        self.sensor
-            .advance_bias(elapsed_seconds, standard_normal_draw)
+        bias_model::advance_with_key(
+            &mut self.sensor.bias_model,
+            &mut self.sensor.bias,
+            elapsed_seconds,
+            standard_normal_draw,
+            self.noise_stream.bias_key(),
+        )
     }
     pub fn noiseless_biasfree_measurement(&self, field: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
-        self.measure(field, attitude, false, false, None)
+        self.measure(field, attitude, false, MeasurementNoise::Off)
     }
     pub fn noiseless_biased_measurement(&self, field: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
-        self.measure(field, attitude, true, false, None)
+        self.measure(field, attitude, true, MeasurementNoise::Off)
     }
     pub fn noisy_biasfree_measurement(&self, field: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
-        self.measure(field, attitude, false, true, Some(draw3()))
+        self.measure(
+            field,
+            attitude,
+            false,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     pub fn noisy_biased_measurement(&self, field: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
-        self.measure(field, attitude, true, true, Some(draw3()))
+        self.measure(
+            field,
+            attitude,
+            true,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     fn measure(
         &self,
         field: [f64; 3],
         attitude: [f64; 4],
         with_bias: bool,
-        with_noise: bool,
-        draw: Option<[f64; 3]>,
+        noise: MeasurementNoise<[f64; 3]>,
     ) -> [f64; 3] {
         let bias = if with_bias {
             bias_model::effective(&self.sensor.bias_model, self.sensor.bias, || {
@@ -76,8 +99,7 @@ impl Magnetometer {
                     self.noise_cholesky,
                     f64::INFINITY,
                     false,
-                    false,
-                    None,
+                    MeasurementNoise::Off,
                 )
             })
         } else {
@@ -92,8 +114,7 @@ impl Magnetometer {
             self.noise_cholesky,
             self.sensor.saturation_value,
             with_bias,
-            with_noise,
-            draw,
+            noise,
         )
     }
     /// Body-frame attitude-error Jacobian with the mounting applied.
@@ -165,8 +186,4 @@ impl Magnetometer {
 fn identity3() -> k::Mat3 {
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
 }
-fn draw3() -> [f64; 3] {
-    static TICK: AtomicU64 = AtomicU64::new(0);
-    let z = philox_native::philox::standard_normals(0, TICK.fetch_add(1, Ordering::Relaxed), 0, 3);
-    [z[0], z[1], z[2]]
-}
+

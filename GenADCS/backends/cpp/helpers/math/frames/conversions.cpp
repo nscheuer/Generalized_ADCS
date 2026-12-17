@@ -272,11 +272,11 @@ Vector3 ecef_to_geodetic(const Vector3 &position_ecef_m) {
                             p);
     }
     const double sine_latitude = std::sin(latitude);
-    const double prime_vertical_radius =
-        kWgs84SemiMajorAxisM /
-        std::sqrt(1.0 -
-                  kWgs84EccentricitySquared * sine_latitude * sine_latitude);
-    altitude = (p / std::cos(latitude)) - prime_vertical_radius;
+    // Project onto the ellipsoid normal to avoid division by cos(latitude)
+    // near either pole.
+    altitude = p * std::cos(latitude) + z * sine_latitude -
+               kWgs84SemiMajorAxisM *
+                   std::sqrt(1.0 - kWgs84EccentricitySquared * sine_latitude * sine_latitude);
   }
   return Vector3(latitude / kDegreesToRadians, longitude / kDegreesToRadians,
                  altitude / 1000.0);
