@@ -298,6 +298,7 @@ where
     } else {
         None
     };
+    let mut workspace = Rk4Workspace::new(y.len());
     for i in 0..total_steps {
         if i % progress_chunk_steps.max(1) == 0 {
             poll().map_err(IntegrationError::Callback)?;
@@ -305,7 +306,7 @@ where
         let elapsed = i as f64 * dt;
         let h = if i == full { remainder } else { dt };
         runtime.as_ref().body_disturbances.refresh(i as u64);
-        y = rk4_vec(&y, jd + elapsed / 86400., h, runtime.as_ref())?;
+        rk4_into(&mut y, jd + elapsed / 86400., h, runtime.as_ref(), &mut workspace)?;
         let recorded = (i + 1) % record_every == 0 || i + 1 == total_steps;
         let t_now = if i + 1 == total_steps {
             tf
@@ -538,6 +539,7 @@ where
     let (full, remainder) = split_duration(tf, dt);
     let mut h = dt.min(max_step);
     let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
+    let mut workspace = Dop853Workspace::new(y.len());
     let mut trials = 0usize;
     let mut bar = if progress {
         Some(NativeProgress::new(
@@ -593,8 +595,16 @@ where
                 "DOP853 reached min_step before satisfying tolerances".to_owned(),
             ));
         }
-        let (candidate, next_f, error) =
-            dop853_vec(&y, &f, jd + t / 86400., step, runtime.as_ref(), rtol, &atol)?;
+        let error = dop853_into(
+            &y,
+            &f,
+            jd + t / 86400.,
+            step,
+            runtime.as_ref(),
+            rtol,
+            &atol,
+            &mut workspace,
+        )?;
         if !error.is_finite() {
             return Err(IntegrationError::Native(
                 "DOP853 produced a nonfinite error estimate".to_owned(),
@@ -621,8 +631,8 @@ where
             } else {
                 t + step
             };
-            y = candidate;
-            f = next_f;
+            std::mem::swap(&mut y, &mut workspace.next);
+            std::mem::swap(&mut f, &mut workspace.k[12]);
             check_integration_state(&y, runtime.as_ref().radius, t)?;
             let stop_step = hit_sample.then_some(sample_idx * stop_every);
             // Keep the native endpoint, even if the caller will later drop it.
@@ -631,7 +641,7 @@ where
             let mutated = observe(t, &y, recorded, stop_step, &mut runtime)
                 .map_err(IntegrationError::Native)?;
             if mutated && t < tf {
-                f = derivative_vec(&y, jd + t / 86400., runtime.as_ref())?;
+                derivative_into(&y, jd + t / 86400., runtime.as_ref(), &mut f)?;
             }
             if recorded {
                 times.push(t);
@@ -645,7 +655,7 @@ where
                 hold_tick += 1;
                 next_hold = (hold_tick + 1) as f64 * hold;
                 runtime.as_ref().body_disturbances.refresh(hold_tick);
-                f = derivative_vec(&y, jd + t / 86400., runtime.as_ref())?;
+                derivative_into(&y, jd + t / 86400., runtime.as_ref(), &mut f)?;
             }
             if let Some(bar) = bar.as_mut() {
                 bar.advance_to(t);

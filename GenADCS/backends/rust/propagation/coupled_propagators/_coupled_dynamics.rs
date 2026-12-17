@@ -340,8 +340,15 @@ pub fn third_body_acceleration(pos: [f64; 3], jd: f64, p: &Runtime) -> Result<[f
 }
 
 pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, String> {
+    let mut dy = vec![0.; y.len()];
+    derivative_into(y, jd, p, &mut dy)?;
+    Ok(dy)
+}
+
+/// Write the state derivative into `dy`, without allocating.
+pub fn derivative_into(y: &[f64], jd: f64, p: &Runtime, dy: &mut [f64]) -> Result<(), String> {
     let expected = p.state_len();
-    if y.len() != expected {
+    if y.len() != expected || dy.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
     }
     let mut q = [y[0], y[1], y[2], y[3]];
@@ -512,7 +519,6 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
         )
     };
     accel = add3(accel, scale3(force, 1. / p.mass));
-    let mut dy = vec![0.; expected];
     dy[0] = 0.5 * (q[1] * omega[0] + q[2] * omega[1] + q[3] * omega[2]);
     dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
     dy[2] = -0.5 * (q[0] * omega[1] + omega[2] * q[1] - omega[0] * q[3]);
@@ -528,13 +534,15 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
         }
     } else {
-        let mut active = vec![true; n_wheels];
+        // Until the rates are known, the wheel slots of `dy` mark the wheels
+        // that are still free (1) or held at their limit (0).
+        dy[13..].fill(1.);
         let mut eff_torque = torque;
         let gyro = cross3(omega, angular_momentum);
         loop {
             let mut changed = false;
             for wheel in 0..n_wheels {
-                if !active[wheel] {
+                if dy[13 + wheel] == 0. {
                     continue;
                 }
                 let rate = -p.wheel_commands[wheel]
@@ -542,7 +550,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 let momentum = y[13 + wheel];
                 let limit = p.wheel_max_momentum[wheel];
                 if (momentum >= limit && rate > 0.0) || (momentum <= -limit && rate < 0.0) {
-                    active[wheel] = false;
+                    dy[13 + wheel] = 0.;
                     eff_torque = sub3(eff_torque, scale3(p.wheel_axes[wheel], p.wheel_commands[wheel]));
                     changed = true;
                 }
@@ -552,7 +560,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
             }
             let mut eff_inertia = p.inertia;
             for wheel in 0..n_wheels {
-                if active[wheel] {
+                if dy[13 + wheel] != 0. {
                     let axis = p.wheel_axes[wheel];
                     let j = p.wheel_inertias[wheel];
                     for r in 0..3 {
@@ -566,7 +574,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
         }
         dy[4..7].copy_from_slice(&omegadot);
         for wheel in 0..n_wheels {
-            dy[13 + wheel] = if active[wheel] {
+            dy[13 + wheel] = if dy[13 + wheel] != 0. {
                 -p.wheel_commands[wheel]
                     - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot)
             } else {
@@ -574,7 +582,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
             };
         }
     }
-    Ok(dy)
+    Ok(())
 }
 
 fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
