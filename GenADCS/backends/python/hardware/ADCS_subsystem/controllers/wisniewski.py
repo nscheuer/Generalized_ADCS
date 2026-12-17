@@ -74,16 +74,16 @@ class Wisniewski(Controller):
     Computes ``tau_des = -(kp @ e_q + kd @ w_e)`` and commands the dipole
     ``m = (B / ||B||) x tau_des``.
 
-    Set gyro_compensation=True to add the gyroscopic torque from the
-    controller inertia and wheel momenta before magnetic projection.
-    This option defaults to False and does not feed forward target acceleration.
+    By default the law adds the gyroscopic torque from the controller inertia
+    and wheel momenta before magnetic projection. Set gyro_compensation=False
+    to leave it out. It does not feed forward target acceleration.
 
     Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
     """
 
     kp: float | ArrayLike
     kd: float | ArrayLike
-    gyro_compensation: bool = False
+    gyro_compensation: bool = True
     _kp_mat: np.ndarray = field(init=False, repr=False)
     _kd_mat: np.ndarray = field(init=False, repr=False)
     kind: ClassVar[int] = CTRL_WISNIEWSKI

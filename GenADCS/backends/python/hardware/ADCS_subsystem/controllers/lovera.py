@@ -71,9 +71,9 @@ class Lovera(Controller):
     onto the subspace orthogonal to the measured body magnetic field:
     ``m = (B x tau_des) / ||B||^2``.
 
-    Set gyro_compensation=True to add the gyroscopic torque from the
-    controller inertia and wheel momenta before magnetic projection.
-    This option defaults to False and does not feed forward target acceleration.
+    By default the law adds the gyroscopic torque from the controller inertia
+    and wheel momenta before magnetic projection. Set gyro_compensation=False
+    to leave it out. It does not feed forward target acceleration.
 
     Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
     """
@@ -81,7 +81,7 @@ class Lovera(Controller):
     kp: float | ArrayLike
     kd: float | ArrayLike
     epsilon: float = 1.0
-    gyro_compensation: bool = False
+    gyro_compensation: bool = True
     _kp_mat: np.ndarray = field(init=False, repr=False)
     _kd_mat: np.ndarray = field(init=False, repr=False)
     kind: ClassVar[int] = CTRL_LOVERA

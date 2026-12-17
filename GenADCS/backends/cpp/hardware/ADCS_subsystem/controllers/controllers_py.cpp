@@ -207,7 +207,7 @@ void bind_controllers(py::module_ &module) {
              return std::make_shared<ctrl::Lovera>(kp_mat, kd_mat, epsilon, gyro_compensation);
            }),
            py::arg("kp"), py::arg("kd"), py::arg("epsilon") = 1.0,
-           py::arg("gyro_compensation").noconvert() = false)
+           py::arg("gyro_compensation").noconvert() = true)
       .def_property_readonly("gyro_compensation", &ctrl::Lovera::gyro_compensation)
       .def_property_readonly("kp", &ctrl::Lovera::kp)
       .def_property_readonly("kd", &ctrl::Lovera::kd)
@@ -220,7 +220,7 @@ void bind_controllers(py::module_ &module) {
              auto kd_mat = parse_gain_matrix(kd, "kd", false);
              return std::make_shared<ctrl::Wisniewski>(kp_mat, kd_mat, gyro_compensation);
            }),
-           py::arg("kp"), py::arg("kd"), py::arg("gyro_compensation").noconvert() = false)
+           py::arg("kp"), py::arg("kd"), py::arg("gyro_compensation").noconvert() = true)
       .def_property_readonly("gyro_compensation", &ctrl::Wisniewski::gyro_compensation)
       .def_property_readonly("kp", &ctrl::Wisniewski::kp)
       .def_property_readonly("kd", &ctrl::Wisniewski::kd);

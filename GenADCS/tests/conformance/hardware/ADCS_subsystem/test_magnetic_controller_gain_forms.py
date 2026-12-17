@@ -358,10 +358,11 @@ def test_gyro_compensation_settings(backend: str, name: str) -> None:
 
     cls = codec.resolve(backend, name)
     assert cls is not None
-    assert cls(1.0, 1.0).gyro_compensation is False
+    assert cls(1.0, 1.0).gyro_compensation is True
     with pytest.raises(TypeError):
         cls(1.0, 1.0, gyro_compensation="False")
-    enabled = cls(1.0, 1.0, gyro_compensation=True)
+    assert cls(1.0, 1.0, gyro_compensation=False).gyro_compensation is False
+    enabled = cls(1.0, 1.0)
     ctx = codec._Context(backend)
     saved = codec.encode_value(enabled, ctx)
     assert codec.decode_value(saved, ctx).gyro_compensation is True

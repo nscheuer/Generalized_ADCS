@@ -21,9 +21,9 @@ Eigen::Vector3d wisniewski_step(const Eigen::Vector4d &q, const Eigen::Vector3d 
 
 class Wisniewski final : public Controller {
 public:
-  Wisniewski(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, bool gyro_compensation = false);
-  Wisniewski(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, bool gyro_compensation = false);
-  Wisniewski(double kp, double kd, bool gyro_compensation = false);
+  Wisniewski(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, bool gyro_compensation = true);
+  Wisniewski(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, bool gyro_compensation = true);
+  Wisniewski(double kp, double kd, bool gyro_compensation = true);
 
   int kind() const override { return CTRL_WISNIEWSKI; }
   void

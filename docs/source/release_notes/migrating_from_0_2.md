@@ -51,12 +51,12 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 ## Magnetic controllers
 
-`Lovera` and `Wisniewski` default to `gyro_compensation=False`. To request
-gyroscopic compensation, pass `gyro_compensation=True` when constructing the
-controller. Saved configurations without the option load with it off.
-Both laws use the body and wheel angular momentum. Only the component of
-the requested torque perpendicular to the magnetic field is achievable,
-and the dipole limits still apply. The option does not add feedforward for
+`Lovera` and `Wisniewski` cancel the gyroscopic torque by default, as in 0.2.
+Earlier 3.0 development versions did not. Pass `gyro_compensation=False` to
+leave it out. Saved configurations without the option load with it off, because
+they were written without it. Both laws use the body and wheel angular momentum.
+Only the component of the requested torque perpendicular to the magnetic field
+is achievable, and the dipole limits still apply. There is no feedforward for
 a changing reference rate.
 
 ## The simulation call

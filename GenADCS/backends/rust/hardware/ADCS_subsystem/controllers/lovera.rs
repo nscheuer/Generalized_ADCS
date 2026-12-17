@@ -103,7 +103,7 @@ impl Lovera {
         Ok(Self {
             kp: kp_mat,
             kd: kd_mat,
-            gyro_compensation: false,
+            gyro_compensation: true,
             epsilon,
         })
     }

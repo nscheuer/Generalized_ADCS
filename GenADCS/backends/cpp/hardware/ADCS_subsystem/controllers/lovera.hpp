@@ -22,10 +22,10 @@ Eigen::Vector3d lovera_step(const Eigen::Vector4d &q, const Eigen::Vector3d &ome
 class Lovera final : public Controller {
 public:
   Lovera(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, double epsilon = 1.0,
-         bool gyro_compensation = false);
+         bool gyro_compensation = true);
   Lovera(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, double epsilon = 1.0,
-         bool gyro_compensation = false);
-  Lovera(double kp, double kd, double epsilon = 1.0, bool gyro_compensation = false);
+         bool gyro_compensation = true);
+  Lovera(double kp, double kd, double epsilon = 1.0, bool gyro_compensation = true);
 
   int kind() const override { return CTRL_LOVERA; }
   void
