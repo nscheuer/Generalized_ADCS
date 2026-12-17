@@ -633,7 +633,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.cond_op_fov_idx.push_back(-1);
     } else if (const auto *fv = dynamic_cast<const InFOV *>(trig)) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
-          fv->lat(), fv->lon(), fv->alt());
+          fv->lat(), fv->lon(), fv->alt_km());
       const int fidx = static_cast<int>(rt.cond_fov_ecef.size());
       rt.cond_fov_ecef.push_back(coord->target_ecef_m());
       const double pi = std::acos(-1.0);
@@ -645,7 +645,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     } else if (const auto *gs =
                    dynamic_cast<const GroundStationElevationAbove *>(trig)) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
-          gs->lat(), gs->lon(), gs->alt());
+          gs->lat(), gs->lon(), gs->alt_km());
       const int gs_idx = static_cast<int>(rt.cond_fov_ecef.size());
       rt.cond_fov_ecef.push_back(coord->target_ecef_m());
       const double pi = std::acos(-1.0);
@@ -753,7 +753,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       }
     } else if (const auto *fov = dynamic_cast<const InFOV *>(tr.trigger.get())) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
-          fov->lat(), fov->lon(), fov->alt());
+          fov->lat(), fov->lon(), fov->alt_km());
       const double pi = std::acos(-1.0);
       const double cos_limit = std::cos(fov->max_off_nadir_deg() * pi / 180.0);
       int g_idx = -1;

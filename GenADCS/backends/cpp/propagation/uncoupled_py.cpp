@@ -784,7 +784,7 @@ omni::propagation::ControlLoopContext build_control_context(
           return std::make_shared<hardware::obc::InFOV>(
               obj.attr("lat").cast<double>(),
               obj.attr("lon").cast<double>(),
-              obj.attr("alt").cast<double>(),
+              obj.attr("alt_km").cast<double>(),
               obj.attr("max_off_nadir_deg").cast<double>(),
               obj.attr("negate").cast<bool>(),
               obj.attr("goal").is_none() ? nullptr
@@ -867,7 +867,7 @@ omni::propagation::ControlLoopContext build_control_context(
         if (tname == "GroundStationElevationAbove") {
           return std::make_shared<hardware::obc::GroundStationElevationAbove>(
               obj.attr("lat").cast<double>(), obj.attr("lon").cast<double>(),
-              obj.attr("alt").cast<double>(),
+              obj.attr("alt_km").cast<double>(),
               obj.attr("min_el_deg").cast<double>(),
               obj.attr("negate").cast<bool>());
         }

@@ -423,14 +423,14 @@ class _ConditionCompiler:
         elif isinstance(trig, MissionTimeAfter):
             self._emit(_COND_MISSION_TIME_AFTER, float(trig.time_s))
         elif isinstance(trig, InFOV):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
             fov_idx = len(self.fov_ecef)
             self.fov_ecef.append(coord.target_ecef_m)
             self.fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
             self.fov_neg.append(bool(trig.negate))
             self._emit(_COND_IN_FOV, index=fov_idx)
         elif isinstance(trig, GroundStationElevationAbove):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
             gs_idx = len(self.fov_ecef)
             self.fov_ecef.append(coord.target_ecef_m)
             self.fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
@@ -656,7 +656,7 @@ def prepare_obc(
                     )
                 )
         elif isinstance(tr.trigger, InFOV):
-            coord = CoordinateGoal(tr.trigger.lat, tr.trigger.lon, tr.trigger.alt)
+            coord = CoordinateGoal(tr.trigger.lat, tr.trigger.lon, tr.trigger.alt_km)
             cos_limit = math.cos(math.radians(tr.trigger.max_off_nadir_deg))
             if tr.trigger.goal is not None:
                 g_idx = goal_table.register(tr.trigger.goal)

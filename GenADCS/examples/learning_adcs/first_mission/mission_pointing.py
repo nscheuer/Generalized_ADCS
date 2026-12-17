@@ -84,7 +84,7 @@ angle = np.sqrt(mu / radius**3) * t_pass
 jd_pass = epoch + t_pass / 86_400.0
 under_ecef = ecef_to_gcrf_matrix(jd_pass, jd_pass).T @ (radius * np.array([np.cos(angle), np.sin(angle), 0.0]))
 station_lon = round(float(np.rad2deg(np.arctan2(under_ecef[1], under_ecef[0]))), 1)
-goal = CoordinateGoal(lat=0.0, lon=station_lon, alt=0.0)
+goal = CoordinateGoal(lat=0.0, lon=station_lon, alt_km=0.0)
 print(f"ground station: 0.0 deg N, {station_lon:.1f} deg E")
 
 
