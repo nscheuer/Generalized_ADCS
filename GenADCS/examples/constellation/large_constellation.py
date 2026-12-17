@@ -27,7 +27,7 @@ gravity-gradient / aerodynamic / SRP torques, and render in Godot with
 distinct per-satellite orbit tracks and ground tracks.
 
 Run from the repository root:
-    .venv/bin/python GenADCS/examples/constellation/large_constellation.py
+    venv/bin/python GenADCS/examples/constellation/large_constellation.py
 """
 
 import math

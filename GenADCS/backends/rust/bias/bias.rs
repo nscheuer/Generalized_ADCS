@@ -9,21 +9,21 @@ const CENTURY_SECONDS: f64 = 100.0 * 365.25 * 24.0 * 3600.0;
 pub const BIAS_STREAM: u32 = 0x8000_0000;
 const DEFAULT_SEED: u64 = 0;
 
-/// Advance a drifting, bounded random-walk bias by `dt_seconds`:
+/// Advance a drifting, bounded random-walk bias in place by `dt_seconds`:
 /// `clamp(b + drift_rate * dt + standard_deviation * sqrt(dt) * draw)`.
 pub fn advance_bias(
-    current: &[f64],
+    bias: &mut [f64],
     drift_rate: &[f64],
     standard_deviation: &[f64],
     lower: &[f64],
     upper: &[f64],
     dt_seconds: f64,
     standard_normals: &[f64],
-) -> Result<Vec<f64>, String> {
+) -> Result<(), String> {
     if !dt_seconds.is_finite() || dt_seconds < 0.0 {
         return Err("elapsed time must be finite and non-negative".into());
     }
-    let size = current.len();
+    let size = bias.len();
     if drift_rate.len() != size
         || standard_deviation.len() != size
         || lower.len() != size
@@ -33,14 +33,13 @@ pub fn advance_bias(
         return Err("one standard-normal variate is required per bias component".into());
     }
     let scale = dt_seconds.sqrt();
-    Ok((0..size)
-        .map(|i| {
-            let candidate = current[i]
-                + drift_rate[i] * dt_seconds
-                + standard_deviation[i] * scale * standard_normals[i];
-            candidate.max(lower[i]).min(upper[i])
-        })
-        .collect())
+    for i in 0..size {
+        let candidate = bias[i]
+            + drift_rate[i] * dt_seconds
+            + standard_deviation[i] * scale * standard_normals[i];
+        bias[i] = candidate.max(lower[i]).min(upper[i]);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,16 +280,15 @@ impl Bias {
         if !(elapsed_seconds > 0.0) {
             return Ok(());
         }
-        self.bias = advance_bias(
-            &self.bias,
+        advance_bias(
+            &mut self.bias,
             &self.drift_rate,
             &self.std_bias,
             &self.lower_bound,
             &self.upper_bound,
             elapsed_seconds,
             standard_normals,
-        )?;
-        Ok(())
+        )
     }
 
     /// Advance with a Philox draw keyed by `(seed, internal tick, stream)`.

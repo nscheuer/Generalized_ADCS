@@ -24,7 +24,7 @@ void Gyroscope::set_bias_model(const omni::bias::Bias &model) {
 void Gyroscope::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
   sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
-                       seed);
+                       seed, random_stream);
 }
 
 Gyroscope::V Gyroscope::measure(const V &rate, bool with_bias,

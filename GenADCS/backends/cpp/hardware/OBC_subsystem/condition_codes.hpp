@@ -2,6 +2,8 @@
 #pragma once
 
 namespace omni::hardware::obc {
+inline constexpr int CONDITION_CODE_MIN = 1;
+inline constexpr int CONDITION_CODE_MAX = 27;
 inline constexpr int COND_AND = 1;
 inline constexpr int COND_OR = 2;
 inline constexpr int COND_NOT = 3;

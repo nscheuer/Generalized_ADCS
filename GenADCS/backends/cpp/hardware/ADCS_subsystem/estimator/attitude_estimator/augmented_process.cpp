@@ -5,14 +5,9 @@
 #include <stdexcept>
 
 namespace omni::hardware::estimator {
-AugmentedProcess::AugmentedProcess(const ProcessModel &model,
-                                   const ProcessInputs &inputs,
+AugmentedProcess::AugmentedProcess(const ProcessModel &model, const ProcessInputs &inputs,
                                    const Layout &layout)
-    : model_(model), inputs_(inputs), layout_(layout),
-      known_torque_(inputs.end.segment<3>(14)) {
-  if (layout_[1] || layout_[3] || layout_[5])
-    model_.flags |= kThruster; // Includes the known wheel impulse torque.
-}
+    : model_(model), inputs_(inputs), layout_(layout), known_torque_(inputs.end.segment<3>(14)) {}
 
 void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
   // Physical parameter filters use full inertia and observed wheel impulse.

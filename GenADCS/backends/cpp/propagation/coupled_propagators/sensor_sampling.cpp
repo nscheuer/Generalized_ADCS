@@ -24,7 +24,8 @@ SensorSampler::SensorSampler(Runtime &runtime,
     offsets.push_back(counts[kind]);
     counts[kind] += sensor_widths[kind];
   }
-  need_sun = counts[COARSE_SUN_SENSOR] || counts[FINE_SUN_SENSOR] || counts[AUTONOMOUS_STAR_TRACKER];
+  need_sun =
+      counts[COARSE_SUN_SENSOR] || counts[FINE_SUN_SENSOR] || counts[AUTONOMOUS_STAR_TRACKER];
   // The Moon is looked up only when a star tracker gates on it or on stars.
   for (auto &sensor : sensors) {
     if (auto *tracker = std::get_if<AutonomousStarTracker>(&sensor)) {
@@ -54,8 +55,8 @@ SampleRows SensorSampler::allocate(Eigen::Index rows) const {
   std::map<std::string, Eigen::MatrixXd> result;
   for (std::size_t k = 0; k < sensor_names.size(); ++k) {
     for (auto suffix : {"_clean", "_reading"}) {
-      result[std::string(sensor_names[k]) + suffix] = Eigen::MatrixXd::Constant(
-          rows, counts[k], std::numeric_limits<double>::quiet_NaN());
+      result[std::string(sensor_names[k]) + suffix] =
+          Eigen::MatrixXd::Constant(rows, counts[k], std::numeric_limits<double>::quiet_NaN());
     }
   }
   return result;
@@ -97,8 +98,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   std::optional<V> moon;
   if (need_moon) {
     const Eigen::Vector3d moon_vec =
-        1000. * r.ephemeris->position(2, omni::time::utc_jd_to_tdb_jd(jd)) -
-        y.segment<3>(POSITION);
+        1000. * r.ephemeris->position(2, omni::time::utc_jd_to_tdb_jd(jd)) - y.segment<3>(POSITION);
     moon = array(moon_vec);
   }
   if (need_sun) {
@@ -110,14 +110,13 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
     if (sun_norm > 0.0) {
       sun_dir = array(sun_vec / sun_norm);
     }
-    visible = std::get<0>(omni::environment::eclipse_state(
-                  y.segment<3>(POSITION), sp, r.radius, omni::environment::kSunRadiusM)) > 0;
+    visible = std::get<0>(omni::environment::eclipse_state(y.segment<3>(POSITION), sp, r.radius,
+                                                           omni::environment::kSunRadiusM)) > 0;
   }
   if (counts[MAGNETOMETER]) {
-    field =
-        array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd)
-              : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd)
-                        : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    field = array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd)
+                  : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd)
+                            : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
   }
   if (counts[ACCELEROMETER]) {
     acceleration = array(derivative(y, jd, r).segment<3>(10));
@@ -148,10 +147,8 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
           s.random_stream = static_cast<std::uint32_t>(i);
           s.random_tick = static_cast<std::uint64_t>(tick);
           auto store = [&](const auto &a, const auto &b) {
-            auto &clean =
-                result[std::string(sensor_names[sensors[i].index()]) + "_clean"];
-            auto &reading =
-                result[std::string(sensor_names[sensors[i].index()]) + "_reading"];
+            auto &clean = result[std::string(sensor_names[sensors[i].index()]) + "_clean"];
+            auto &reading = result[std::string(sensor_names[sensors[i].index()]) + "_reading"];
             for (std::size_t j = 0; j < a.size(); ++j) {
               clean(row, offsets[i] + j) = a[j];
               reading(row, offsets[i] + j) = b[j];
@@ -211,10 +208,11 @@ void SensorSampler::set_enabled(const std::vector<bool> &enabled) {
   }
 }
 
-SampleRows sample_sensors(const Vector &times, const Eigen::MatrixXd &states,
-    double epoch, double interval, Runtime &r,
-    std::vector<omni::hardware::Sensor> sensors, std::uint64_t seed) {
-  if (!std::isfinite(interval) || interval <= 0 || states.rows() != times.size() || states.cols() < BASE_SIZE)
+SampleRows sample_sensors(const Vector &times, const Eigen::MatrixXd &states, double epoch,
+                          double interval, Runtime &r, std::vector<omni::hardware::Sensor> sensors,
+                          std::uint64_t seed) {
+  if (!std::isfinite(interval) || interval <= 0 || states.rows() != times.size() ||
+      states.cols() < BASE_SIZE)
     throw std::invalid_argument("invalid sensor sample trajectory or interval");
   SensorSampler sampler(r, std::move(sensors), epoch, seed);
   auto result = sampler.allocate(times.size());

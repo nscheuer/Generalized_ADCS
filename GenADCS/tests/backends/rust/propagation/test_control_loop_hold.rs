@@ -315,9 +315,13 @@ fn hold_expires_after_two_failed_adcs_ticks_and_is_never_used_while_acquiring() 
     for k in 0..=6 {
         let t = k as f64;
         let y = state_at(k * ADCS_EVERY);
-        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true).unwrap();
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true)
+            .unwrap();
         // The OBC reads the status of the preceding ADCS sample.
-        assert_eq!(ctx.obc_work[ESTIMATOR_FAILED_SLOT] != 0.0, (3..=5).contains(&k));
+        assert_eq!(
+            ctx.obc_work[ESTIMATOR_FAILED_SLOT] != 0.0,
+            (3..=5).contains(&k)
+        );
         sampler.health = match k {
             2..=4 => Health::Lost,
             6 => Health::Acquiring,

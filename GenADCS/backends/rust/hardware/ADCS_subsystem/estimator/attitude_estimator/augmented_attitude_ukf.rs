@@ -5,14 +5,11 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
-use super::augmented_attitude_mekf::{
-    conjugate, dcm, diagnostic_nis, direction_measurement_with_bias_ungated, dot3, identity_dyn,
-    matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, quaternion_to_rotation_vector,
-    record_augmented_measurement, rk4_propagate_state, rotation_to_q,
-    so3_left_jacobian, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
-};
+use super::augmented_attitude_mekf::{diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
 use super::base::Mat3;
+use math_native::{
+    qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 #[inline]
 pub(crate) fn chart_limit_angle() -> f64 {
@@ -1046,10 +1043,9 @@ fn step_impl(
             continue;
         }
 
-        let s_mat = match cholesky_psd_dyn(&p, n_total) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        // A failed state factor affects every reading. Let the estimator
+        // failure policy handle it, even when the entries are still finite.
+        let s_mat = cholesky_psd_dyn(&p, n_total)?;
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;

@@ -4,7 +4,7 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.python.helpers.random.philox import next_draw, standard_normals
+from GenADCS.backends.python.helpers.random.philox import next_draw, standard_normals, validate_seed
 
 DEFAULT_SEED = np.uint64(0)
 
@@ -116,6 +116,16 @@ class Noise:
             if np.any(lower > upper):
                 raise ValueError("each lower bound must be <= the upper bound")
             self.bounds = (lower, upper)
+
+    @property
+    def seed(self) -> int:
+        """The seed of standalone draws. Setting it restarts the sequence."""
+        return getattr(self, "_seed", 0)
+
+    @seed.setter
+    def seed(self, value: int | np.integer) -> None:
+        self._seed = int(validate_seed(value))
+        self._random_tick = 0
 
     def _shape(self, sample: np.ndarray) -> np.ndarray:
         mean = getattr(self, "mean", None)

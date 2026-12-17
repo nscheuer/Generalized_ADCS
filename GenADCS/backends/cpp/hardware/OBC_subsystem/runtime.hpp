@@ -1,26 +1,29 @@
 #ifndef ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 #define ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 
+#include "condition_codes.hpp"
 #include "helpers/math/frames/conversions.hpp"
 #include "obc_subsystem.hpp"
-#include "condition_codes.hpp"
 
 #include <Eigen/Core>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace omni::hardware::obc {
 
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
-inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 6;
-inline constexpr std::size_t OBC_WORK_BASE = 7;
+inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
+inline constexpr std::size_t OBC_WORK_BASE = 6;
 
 class GoalTable {
 public:
@@ -29,6 +32,17 @@ public:
 
   std::vector<std::shared_ptr<omni::hardware::goals::Goal>> objects;
   std::vector<std::string> names;
+};
+
+// Optional input and acknowledgement hooks for a paused simulation. The
+// integration stages never carry or call these hooks.
+struct CommandSession {
+  using Arrival = std::tuple<double, int, int>; // time, command code, sequence
+  using Update = std::pair<double, std::vector<Arrival>>;
+  std::function<Update(double, const Eigen::VectorXd &, int)> pause;
+  std::function<void(int, double, bool)> handled;
+  double next_pause_s = 0.0;
+  std::vector<int> sequences; // parallel to tc_times, -1 for preset arrivals
 };
 
 struct OBCRuntime {
@@ -86,6 +100,9 @@ struct OBCRuntime {
   std::vector<double> tc_times;
   std::vector<int> tc_codes;
   std::vector<int> tc_goals;
+  std::optional<CommandSession> session;
+  void pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
+                          const std::vector<double> &work);
 
   // FDIR configuration:
   bool fdir_enabled = false;

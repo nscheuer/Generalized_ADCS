@@ -391,3 +391,24 @@ fn test_magnetic_only_perpendicular_projection() {
         assert!((actual - expected).abs() < 2e-13);
     }
 }
+
+/// More actuators than the allocators keep on the stack: splitting every wheel into three
+/// with a third of its torque changes nothing that the satellite feels.
+#[test]
+fn split_wheels_give_the_same_torque_as_whole_wheels() {
+    let s = 1.0 / 3f64.sqrt();
+    let whole = DMatrix::from_row_slice(3, 4, &[s, s, -s, -s, s, -s, s, -s, s, s, s, s]);
+    let split = DMatrix::from_fn(3, 12, |i, j| whole[(i, j / 3)]);
+    let none = DMatrix::<f64>::zeros(3, 0);
+    for tau in [[1e-3, -5e-4, 8e-4], [6e-3, -5e-3, 4e-3]] {
+        for allocate in [allocate_lp, allocate_qp] {
+            let (a, _) = allocate(tau, &whole, &none, [0.0; 3], &[3e-3; 4], &[]);
+            let (b, _) = allocate(tau, &split, &none, [0.0; 3], &[1e-3; 12], &[]);
+            let ta = achieved_torque(&whole, &none, [0.0; 3], &a, &[]);
+            let tb = achieved_torque(&split, &none, [0.0; 3], &b, &[]);
+            for i in 0..3 {
+                assert!((ta[i] - tb[i]).abs() < 1e-12, "{ta:?} {tb:?}");
+            }
+        }
+    }
+}

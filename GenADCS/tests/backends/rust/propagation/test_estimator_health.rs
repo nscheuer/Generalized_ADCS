@@ -161,3 +161,89 @@ fn acquiring_determination_carries_its_held_mean_without_its_covariance() {
     assert_eq!(est.covariance_trace(), 0.0);
     assert_eq!(sampler.health, Health::Valid);
 }
+
+#[test]
+fn augmented_ukf_factor_failure_reaches_the_fault_policy() {
+    use crate::attitude_mekf::SensorConfig;
+    use crate::augmented_attitude_mekf::{AugmentedMeta, AugmentedRuntimeState};
+    use crate::augmented_attitude_ukf::{step_diagnostics, AugmentedUkfRuntimeState};
+
+    // Force a broken internal covariance just before a valid gyro reading.
+    // The entries are finite, but normalizing the cross term overflows.
+    let mut p = vec![0.0; 81];
+    p[0] = 1e-200;
+    p[10] = 1e-200;
+    p[1] = 1e200;
+    p[9] = 1e200;
+    let meta = AugmentedMeta {
+        n_bias: 3,
+        n_aug: 3,
+        estimate_inertia: false,
+        idx_inertia: 0,
+        estimate_residual_dipole: false,
+        idx_dipole: 0,
+        estimate_external_torque: false,
+        idx_torque: 0,
+    };
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let mut noise = [[0.0; 6]; 6];
+    for (i, row) in noise.iter_mut().enumerate().take(3) {
+        row[i] = 1e-4;
+    }
+    let gyro = SensorConfig {
+        code: vec![0],
+        enabled: vec![true],
+        offsets: vec![0],
+        orientation: vec![q],
+        misalignment: vec![q],
+        bias: vec![[0.0; 6]],
+        noise_cholesky: vec![noise],
+        ..Default::default()
+    };
+    let zero = [0.0; 3];
+    let inertia = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut ukf = AugmentedUkfRuntimeState {
+        base: AugmentedRuntimeState {
+            quaternion: q,
+            rate: zero,
+            aug_state: zero.to_vec(),
+            covariance: p,
+            n_total: 9,
+            acceleration_psd: [zero; 3],
+            aug_psd: zero.to_vec(),
+            aug_meta: meta,
+            sensor_bias_map: vec![[0, 3]],
+            nominal_inertia: inertia,
+        },
+        alpha: 1.0,
+        beta: 2.0,
+        kappa: -6.0,
+    };
+    let update = step_diagnostics(&mut ukf, 0.0, &[0.1, 0.0, 0.0], &gyro, zero, zero, zero)
+        .map(|_| ())
+        .map_err(str::to_owned);
+    let state = EstimateState::AugmentedUkf(ukf);
+    let check = |policy| Health::Valid.after_step(&state, update.clone(), policy, 1.0, 1);
+    let message = check(EstimatorFailure::Raise).unwrap_err();
+    assert!(message.contains("AugmentedAttitudeUKF") && message.contains("tick 1"));
+    for policy in [EstimatorFailure::Zero, EstimatorFailure::Hold(2)] {
+        assert_eq!(check(policy).unwrap(), Health::Blocked);
+    }
+}
+
+#[test]
+fn square_root_correction_only_skips_a_singular_innovation() {
+    use crate::augmented_attitude_srukf::cholupdate_dyn;
+    use crate::innovation::srukf_correction;
+
+    // A singular innovation is local to the reading. The state is unchanged.
+    let singular = cholupdate_dyn(&[0.0], &[0.0], 1, -1.0, true);
+    assert_eq!(srukf_correction(singular), Ok(None));
+    let good = cholupdate_dyn(&[5.0], &[3.0], 1, -1.0, false);
+    assert_eq!(srukf_correction(good), Ok(Some(vec![4.0])));
+
+    // A state downdate that overflows during repair must reach Health.
+    let failed = cholupdate_dyn(&[0.0], &[1e200], 1, -1.0, false);
+    let reason = srukf_correction(failed).unwrap_err();
+    assert_eq!(reason, "UKF covariance must be finite");
+}

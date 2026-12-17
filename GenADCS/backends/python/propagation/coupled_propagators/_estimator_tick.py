@@ -31,6 +31,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     HOLD_COMMAND,
     ZERO_COMMAND,
     prediction_interval,
+    NUMERICAL_FAILURE,
+    EstimatorLive,
+    EstimatorRuntime,
     EstimatorTable,
     live_augmented,
     live_covariance,
@@ -96,7 +99,9 @@ def _augmented_nees(
 
 
 @njit(cache=True, nogil=True)
-def _solution_status(q, w, covariance, augmented, determination):
+def _solution_status(
+    q: np.ndarray, w: np.ndarray, covariance: np.ndarray, augmented: np.ndarray, determination: bool
+) -> int:
     """1 for a fix, 0 for missing determination geometry, -1 for numerical failure."""
     if not np.all(np.isfinite(q)) or not np.any(q != 0.0):
         return -1
@@ -115,7 +120,7 @@ def _solution_status(q, w, covariance, augmented, determination):
 
 
 @njit(cache=True, nogil=True)
-def _unavailable(work, changes):
+def _unavailable(work: np.ndarray, changes: np.ndarray) -> int:
     """Keep the fault visible to slower OBC ticks, independent of the hold timeout."""
     if changes.size:
         changes[0, 0] = 0
@@ -133,8 +138,8 @@ def estimator_tick(
     mode: int,
     reset: bool,
     est_work: np.ndarray,
-    est_rt,
-    live,
+    est_rt: EstimatorRuntime,
+    live: EstimatorLive,
     y: np.ndarray,
     jd: float,
     dt: float,
@@ -184,7 +189,7 @@ def estimator_tick(
         est_work[UNAVAILABLE] = 0
         return kind
     if est_work[TERMINAL]:
-        estimates[row, :estimates.shape[1] - orbit_width] = np.nan
+        estimates[row, : estimates.shape[1] - orbit_width] = np.nan
         return _unavailable(est_work, changes)
     # From here on the row's own measurement models; the model lists the
     # same sensor kinds, offsets and enable flags as the truth configuration.
@@ -228,7 +233,7 @@ def estimator_tick(
                     flags=estimator_flags,
                     diagnostics=estimates[row, 43:78],
                 )
-            except Exception:
+            except NUMERICAL_FAILURE:
                 ok = False
         if ok and estimator_flags & 128:
             estimates[row, 56] = _augmented_nees(live.q, live.w, covariance, y)
@@ -250,36 +255,79 @@ def estimator_tick(
         refs = attitude_references(orbit_pos, jd, p, sensor_config)
         if kind == CUSTOM_ESTIMATOR:
             step_custom_estimator(
-                live.custom, index * dt, dt, reading_row, sensor_config, refs,
-                live.q, live.w, covariance, estimator_flags, estimates[row, 43:],
+                live.custom,
+                index * dt,
+                dt,
+                reading_row,
+                sensor_config,
+                refs,
+                live.q,
+                live.w,
+                covariance,
+                estimator_flags,
+                estimates[row, 43:],
                 est_work[HOLD_TICKS] >= 0,
             )
         elif ok:
             try:
                 update_estimator(
-                    kind, live.q, live.w, covariance, live.psd, dt, reading_row,
-                    sensor_config, estimator_flags, y[:4], y[4:7], estimates[row, 43:],
-                    refs, est_rt.ukf_params[est_idx], None, index * dt,
-                    est_rt.weights[est_idx], live.mem, model, inputs,
+                    kind,
+                    live.q,
+                    live.w,
+                    covariance,
+                    live.psd,
+                    dt,
+                    reading_row,
+                    sensor_config,
+                    estimator_flags,
+                    y[:4],
+                    y[4:7],
+                    estimates[row, 43:],
+                    refs,
+                    est_rt.ukf_params[est_idx],
+                    None,
+                    index * dt,
+                    est_rt.weights[est_idx],
+                    live.mem,
+                    model,
+                    inputs,
                 )
-            except Exception:
+            except NUMERICAL_FAILURE:
                 ok = False
     determination = kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
-    status = -1 if not ok else _solution_status(
-        live.q, live.w, covariance, live.aug[:est_rt.aug_lens[est_idx]], determination
+    status = (
+        -1
+        if not ok
+        else _solution_status(
+            live.q, live.w, covariance, live.aug[: est_rt.aug_lens[est_idx]], determination
+        )
     )
     if status < 0:
         if est_work[HOLD_TICKS] < 0:
-            names = ("none", "MEKF", "EKF", "UKF", "SRUKF", "batched UKF",
-                     "augmented MEKF", "augmented UKF", "augmented SRUKF",
-                     "QUEST", "TRIAD", "REQUEST")
+            names = (
+                "none",
+                "MEKF",
+                "EKF",
+                "UKF",
+                "SRUKF",
+                "batched UKF",
+                "augmented MEKF",
+                "augmented UKF",
+                "augmented SRUKF",
+                "QUEST",
+                "TRIAD",
+                "REQUEST",
+            )
             name = names[kind] if 0 <= kind < len(names) else "custom"
-            problem = ("numerical prediction or measurement update failed" if not ok
-                       else "invalid quaternion, rate, augmented state or covariance")
+            problem = (
+                "numerical prediction or measurement update failed"
+                if not ok
+                else "invalid quaternion, rate, augmented state or covariance"
+            )
             raise ValueError(
                 "Python " + name + " estimator failure at tick " + str(index) + ": " + problem
             )
-        estimates[row, :estimates.shape[1] - orbit_width] = np.nan
+        estimates[row, : estimates.shape[1] - orbit_width] = np.nan
         if live.previous_wheel_momenta.size:
             live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
         est_work[TERMINAL] = 1

@@ -2,6 +2,7 @@
 
 import numpy as np
 from numba import njit
+from numpy.typing import NDArray
 from ...sensors.kernels import (
     vector_measurement,
     scalar_sun_measurement,
@@ -251,7 +252,7 @@ def ungated_latent_measurement(q, i, config, references):
 
 
 @njit(cache=True, nogil=True)
-def _direction_factor(covariance):
+def _direction_factor(covariance: NDArray[np.float64]) -> NDArray[np.float64]:
     """Pivoted square root for nearly exact scalar directions, including zero pivots."""
     p = covariance.copy()
     factor = np.zeros_like(p)
@@ -271,7 +272,17 @@ def _direction_factor(covariance):
 
 
 @njit(cache=True, nogil=True)
-def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
+def update(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    readings: np.ndarray,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    full: bool,
+    flags: int = 0,
+    diagnostics: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     for i in range(config[0].size):
         kind = config[0][i]
         if not config[8][i] or kind not in (1, 3, 4, 5):

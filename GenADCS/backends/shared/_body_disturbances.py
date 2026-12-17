@@ -2,7 +2,8 @@
 
 Both models add an optional Gaussian draw that is held for one plant step.
 The draw for plant step ``tick`` of a simulation with seed ``seed`` is
-``L @ standard_normals(seed, tick, DISTURBANCE_STREAM + k, 3)``, where ``L``
+``clip(mean + L @ standard_normals(seed, tick, DISTURBANCE_STREAM + k, 3),
+lower, upper)`` before the nominal load is added. Here ``L``
 is the model's noise factor and ``k`` its index among the body-fixed force
 models in ``dynamics.forces`` followed by the constant-torque models in
 ``dynamics.torques``.
@@ -48,6 +49,26 @@ def noise_factor(noise: object) -> np.ndarray:
     raise TypeError("noise must be None, GaussianWhiteNoise or Noise")
 
 
+def noise_profile(noise: object) -> np.ndarray | None:
+    """Return rows of per-axis means, lower limits and upper limits, if configured."""
+    mean = getattr(noise, "mean", None)
+    bounds = getattr(noise, "bounds", None)
+    if mean is None and bounds is None:
+        return None
+    lower, upper = (-np.inf, np.inf) if bounds is None else bounds
+    profile = np.empty((3, 3))
+    profile[0] = 0.0 if mean is None else mean
+    profile[1] = lower
+    profile[2] = upper
+    if not np.isfinite(profile[0]).all():
+        raise ValueError("noise mean must be finite")
+    if not np.all(profile[1] <= profile[2]):
+        raise ValueError("noise lower bounds must be <= upper bounds")
+    if np.all(profile[0] == 0) and np.isneginf(profile[1]).all() and np.isposinf(profile[2]).all():
+        return None
+    return profile
+
+
 def finite_vector(value: object, name: str) -> np.ndarray:
     """Return ``value`` as a finite float 3-vector or raise ``ValueError``."""
     vector = np.ascontiguousarray(value, dtype=np.float64)
@@ -64,6 +85,7 @@ def prepare_body_disturbances(
     The noise-free parts are summed into a body torque and a body force. Each
     model with noise adds one row to the noise arrays: its factor, its arm
     (zero for a torque), whether it is a force, and its Philox stream.
+    Mean and clipping rows are allocated only if a model needs them.
 
     :param forces: ``dynamics.forces``.
     :type forces: list | tuple
@@ -81,6 +103,7 @@ def prepare_body_disturbances(
     torque = np.zeros(3)
     force = np.zeros(3)
     factors, arms, is_force, streams = [], [], [], []
+    profiles = []
     any_force = False
     for k, model in enumerate(models):
         factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
@@ -99,11 +122,19 @@ def prepare_body_disturbances(
             arm = np.zeros(3)
             torque += np.asarray(model.torque_b, dtype=np.float64)
         if noisy:
+            profiles.append(noise_profile(model.noise))
             factors.append(factor)
             arms.append(arm)
             is_force.append(type(model).__name__ == "BodyFixedForceModel")
             streams.append(DISTURBANCE_STREAM + k)
+    # Keep the ordinary covariance-only path free of per-draw shaping.
+    if any(profile is not None for profile in profiles):
+        default = np.array([[0.0] * 3, [-np.inf] * 3, [np.inf] * 3])
+        profiles = [default if profile is None else profile for profile in profiles]
+    else:
+        profiles = []
     return {
+        "disturbance_profiles": np.asarray(profiles, dtype=np.float64).reshape((-1, 3, 3)),
         "disturbance_torque_nominal": np.ascontiguousarray(torque),
         "disturbance_force_nominal": np.ascontiguousarray(force),
         "disturbance_factors": np.ascontiguousarray(

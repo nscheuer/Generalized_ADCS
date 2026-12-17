@@ -169,8 +169,9 @@ def test_save_load_preserves_numeric_samples(backend: str, tmp_path: Path) -> No
     for name, values in original.fields.items():
         np.testing.assert_array_equal(sat.fields[name], values, err_msg=name)
 
+
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_tracker_and_accelerometer_keep_separate_widths_and_inputs(backend):
+def test_tracker_and_accelerometer_keep_separate_widths_and_inputs(backend: str) -> None:
     """Both kinds used the other instrument's numeric ID in the C++ variant."""
     imu = Accelerometer(np.zeros(3), MOUNT, IDENTITY, 1.0, 1e-12 * np.eye(3), np.zeros(3))
     tracker = AutonomousStarTracker(
@@ -180,12 +181,16 @@ def test_tracker_and_accelerometer_keep_separate_widths_and_inputs(backend):
         SatelliteGeometry(4.0, np.eye(3)), adcs=ADCSSubsystem(N=1, sensors=[imu, tracker])
     )
     result = simulate(
-        sat, Environment(ephemeris=DE421()),
+        sat,
+        Environment(ephemeris=DE421()),
         DynamicsConfig(forces=[BodyFixedForceModel([0.4, -0.2, 0.1])]),
-        _state(), CoupledSolver(CoupledRK4Propagator(0.25), tf=0.5, progress=False),
+        _state(),
+        CoupledSolver(CoupledRK4Propagator(0.25), tf=0.5, progress=False),
         backend=backend,
         resultsformat=ResultsFormat(accelerometer_clean=True, autonomous_star_tracker_clean=True),
     ).satellites["sat_000"]
+    assert result.autonomous_star_tracker_clean is not None
+    assert result.accelerometer_clean is not None
     assert result.autonomous_star_tracker_clean.shape == (3, 4)
     np.testing.assert_allclose(
         result.accelerometer_clean, np.tile([0.05, 0.1, 0.025], (3, 1)), atol=1e-13, rtol=0

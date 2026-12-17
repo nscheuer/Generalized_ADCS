@@ -148,4 +148,9 @@ fn constant_torque_gives_linear_momentum_and_leak_gives_f_over_m() {
     for a in 0..3 {
         assert!((t[a] - expected[a]).abs() < 1e-20);
     }
+    // Equal bounds suppress only the noise and its moment.
+    leak.body_disturbances.profiles = vec![[[0.; 3]; 3]];
+    leak.body_disturbances.refresh(4);
+    assert_eq!(leak.body_disturbances.force_b.get(), force);
+    assert_eq!(leak.body_disturbances.torque_b.get(), [0.; 3]);
 }

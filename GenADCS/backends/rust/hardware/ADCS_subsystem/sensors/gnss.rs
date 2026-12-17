@@ -6,7 +6,7 @@ use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
 
 pub struct GNSS {
-    noise_stream: NoiseStream,
+    pub(super) noise_stream: NoiseStream,
     pub noise: Vec<Vec<f64>>,
     pub noise_cholesky: [[f64; 6]; 6],
     pub bias: [f64; 6],
@@ -16,7 +16,7 @@ pub struct GNSS {
 }
 
 impl GNSS {
-    /// Restart this standalone sensor's measurement draws at tick zero.
+    /// Select the device seed and restart only the measurement counter.
     /// Use distinct seeds for independent streams. Simulation draws are unaffected.
     pub fn reset_noise_seed(&mut self, seed: u64) {
         self.noise_stream.reset(seed);
@@ -45,7 +45,7 @@ impl GNSS {
         }
         let bias: [f64; 6] = std::array::from_fn(|i| bias[i]);
         Ok(Self {
-            noise_stream: NoiseStream::default(),
+            noise_stream: NoiseStream::new(super::noise_stream::GNSS),
             noise: noise.to_vec(),
             noise_cholesky: l,
             bias,
@@ -63,18 +63,19 @@ impl GNSS {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = self.bias;
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias;
         Ok(())
