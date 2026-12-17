@@ -368,13 +368,11 @@ void SimulationSampler::load_process_model(
       std::move(rotors),
       hardware ? hardware->mtq_axes : runtime_.mtq_axes,
       options.control_noise.value_or(Eigen::VectorXd::Zero(n_actuators)),
-      hardware ? hardware->normals : runtime_.normals,
-      hardware ? hardware->arms : runtime_.arms,
+      hardware ? hardware->normals : runtime_.normals, hardware ? hardware->arms : runtime_.arms,
       hardware ? hardware->areas : runtime_.areas,
       hardware ? hardware->drag_coefficients : runtime_.drag_coefficients,
       hardware ? hardware->optical_coefficients : runtime_.optical_coefficients,
-      hardware && hardware->residual_dipole ? *hardware->residual_dipole
-                                            : runtime_.dipole,
+      hardware && hardware->residual_dipole ? *hardware->residual_dipole : runtime_.dipole,
       runtime_.mu);
 }
 void SimulationSampler::ensure_magnetic_model() {
@@ -479,8 +477,7 @@ void SimulationSampler::count_missing_expected_readings(
 
 namespace {
 template <typename Hardware>
-Eigen::Vector3d thruster_torque(const Hardware &runtime,
-                                const std::vector<bool> &enabled) {
+Eigen::Vector3d thruster_torque(const Hardware &runtime, const std::vector<bool> &enabled) {
   Eigen::Vector3d torque = Eigen::Vector3d::Zero();
   for (Eigen::Index i = 0; i < runtime.thruster_thrust.size(); ++i) {
     const auto index = static_cast<std::size_t>(i);
@@ -773,8 +770,8 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
       auto env = estimator_environment(runtime_, y, epoch_ + end_time / 86400.0,
                                        process_->flags);
       if (use_thrusters)
-        env.segment<3>(14) = hardware ? thruster_torque(*hardware, enabled)
-                                      : thruster_torque(runtime_, enabled);
+        env.segment<3>(14) =
+            hardware ? thruster_torque(*hardware, enabled) : thruster_torque(runtime_, enabled);
       if (!uses_wheel_impulse() || n_w == 0)
         return process_->advance(env, std::move(commands), std::move(momentum));
 
@@ -796,8 +793,8 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
     // handles the final segment and the only measurement at this tick.
     if (use_thrusters) {
       for (auto &boundary : thruster_boundaries_) {
-        auto part = advance(boundary.state, boundary.time,
-                            std::move(boundary.commands), boundary.enabled);
+        auto part =
+            advance(boundary.state, boundary.time, std::move(boundary.commands), boundary.enabled);
         if (boundary.time == time) {
           inputs.emplace(std::move(part));
           break;
@@ -807,8 +804,7 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
       }
     }
     if (!inputs)
-      inputs.emplace(advance(state, time, held_commands(runtime_),
-                             runtime_.thruster_enabled));
+      inputs.emplace(advance(state, time, held_commands(runtime_), runtime_.thruster_enabled));
   }
   const est::ProcessModel *model = process_ ? &*process_ : nullptr;
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;

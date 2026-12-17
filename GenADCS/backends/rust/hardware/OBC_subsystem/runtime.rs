@@ -21,7 +21,7 @@ pub const FDIR_ACE: i64 = 3;
 pub const FDIR_COV: i64 = 4;
 pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
 pub const R_EARTH_M: f64 = 6378137.0;
-pub const ESTIMATOR_FAILED_SLOT: usize = 6;
+pub const ESTIMATOR_FAILED_SLOT: usize = 5;
 pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
 
 pub const COND_AND: i64 = 1;
@@ -1116,7 +1116,7 @@ pub fn prepare_obc_with_rw_limits(
 }
 
 /// Mutable scalar state: `[state, tc_idx, next_timed_t, fdir_latched,
-/// next_fov_t, enter_t, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
+/// next_fov_t, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
 /// time of timed transition `i` (-1 while its source set is not occupied);
 /// `next_timed_t` is the earliest deadline among the ones that can fire in the
 /// current state.
@@ -1129,7 +1129,6 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     work[2] = f64::INFINITY;
     work[3] = 0.0;
     work[4] = 0.0;
-    work[5] = 0.0;
     work[ESTIMATOR_FAILED_SLOT] = 0.0;
     for i in 0..runtime.n_after_timers {
         if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
@@ -1212,7 +1211,6 @@ fn enter_state(
     let prev = work[0] as usize;
     work[0] = target as f64;
     work[4] = elapsed_s;
-    work[5] = elapsed_s;
     // Entering a state restarts the HoldFor timers of its transitions. A timer
     // whose transition is active in both the old and the new state (a
     // parent-level HoldFor across a submode switch) keeps running.
