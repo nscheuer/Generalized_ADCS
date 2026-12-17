@@ -68,8 +68,12 @@ class ACEMonitor(FDIRMonitor):
             raise ValueError("monitor name must be nonempty")
         if not math.isfinite(self.duration) or self.duration < 0.0:
             raise ValueError("duration must be finite and nonnegative seconds")
+        if isinstance(self.modes, (str, bytes)):
+            raise TypeError("modes must be a sequence of mode names, such as ('SCIENCE',)")
         if self.modes is not None:
             object.__setattr__(self, "modes", tuple(self.modes))
+            if any(not isinstance(mode, str) for mode in self.modes):
+                raise TypeError("modes must contain only mode names")
             if not self.modes or any(not m for m in self.modes):
                 raise ValueError("modes must be a nonempty tuple of mode names")
 

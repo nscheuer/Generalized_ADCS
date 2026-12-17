@@ -25,7 +25,8 @@ Eigen::Matrix3d validate_gain_matrix(const Eigen::Matrix3d &mat,
   if (require_spd && min_eig <= 0.0) {
     throw std::invalid_argument(name + " must be positive definite");
   }
-  if (!require_spd && min_eig < 0.0) {
+  // Allow roundoff in a damping null direction, relative to the gain scale.
+  if (!require_spd && min_eig < -1e-12 * mat.cwiseAbs().maxCoeff()) {
     throw std::invalid_argument(name + " must be positive semidefinite");
   }
   return mat;
