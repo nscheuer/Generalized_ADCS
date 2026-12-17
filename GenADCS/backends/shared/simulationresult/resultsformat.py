@@ -143,6 +143,19 @@ class ResultsFormat:
                 raise TypeError(f"{name} must be a bool")
 
 
+def estimators_of(satellite: Any, attribute: str) -> list[Any]:
+    """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
+    ``"estimator"`` or ``"orbit_estimator"``."""
+    adcs = getattr(satellite, "adcs", None)
+    found = [getattr(adcs, attribute, None)]
+    machines = [getattr(adcs, "state_machine", None)]
+    machines.append(getattr(getattr(satellite, "obc", None), "state_machine", None))
+    for machine in machines:
+        for mode in getattr(machine, "modes", None) or ():
+            found.append(getattr(mode, attribute, None))
+    return [e for e in found if e is not None]
+
+
 def fleet_results_format(
     resultsformat: ResultsFormat | None, satellites: Sequence[Any]
 ) -> ResultsFormat:
@@ -151,11 +164,12 @@ def fleet_results_format(
     Orbit diagnostics stay local to the member that requested them.
     """
     fmt = ResultsFormat() if resultsformat is None else resultsformat
-    fields: dict[str, bool] = {}
-    for satellite in satellites:
-        estimator = getattr(getattr(satellite, "adcs", None), "estimator", None)
-        if estimator is not None and estimator.record:
-            fields.update(dict.fromkeys(estimator.record, True))
+    fields = {
+        name: True
+        for satellite in satellites
+        for estimator in estimators_of(satellite, "estimator")
+        for name in getattr(estimator, "record", ()) or ()
+    }
     return replace(fmt, **fields) if fields else fmt
 
 

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import nullcontext
 import math
+from typing import Any
 
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
@@ -280,11 +281,19 @@ def simulate_constellation(
         warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     resultsformat = fleet_results_format(resultsformat, sat_list)
-    entries_by_satellite = []
+    entries_by_satellite: list[list[tuple[Any, Any]]] = []
     for sat, dyn, model in zip(sat_list, dyn_list, model_list, strict=True):
-        entries_by_satellite.append(prepare_run(
-            sat, environment, dyn, configured_solver, resultsformat, backend, model, fleet=synchronous,
-        ))
+        entries_by_satellite.append(
+            prepare_run(
+                sat,
+                environment,
+                dyn,
+                configured_solver,
+                resultsformat,
+                backend,
+                model,
+            )
+        )
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
         if sat.adcs.state_machine is not None and any(

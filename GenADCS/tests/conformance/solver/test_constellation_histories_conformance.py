@@ -254,7 +254,7 @@ def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
                     )
 
 
-@pytest.mark.parametrize("kind", ["dop853", "nested", "split"])
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "nested", "split"])
 @pytest.mark.parametrize("module,backend", [("python", "Python"), ("cpp", "C"), ("rust", "Rust")])
 def test_fleet_checks_shared_estimator_fields_before_any_member(
     kind: str, module: str, backend: str
@@ -266,9 +266,12 @@ def test_fleet_checks_shared_estimator_fields_before_any_member(
     second.adcs.estimator = None
     # A diagnostic requested on the first estimator enters the common format.
     # Member two cannot supply it, so even member one's initial tick must wait.
+    hook = "simulate"
+    if kind == "rk4":
+        hook = "sample_sensors" if backend == "Python" else "_integrate_rk4"
     with patch(
-        f"GenADCS.backends.{module}.simulate_constellation.simulate",
-        side_effect=AssertionError("single member started before fleet validation"),
+        f"GenADCS.backends.{module}.simulate_constellation.{hook}",
+        side_effect=AssertionError("member started before fleet validation"),
     ) as run_member:
         with pytest.raises(ValueError, match="kalman_gain requires an estimator"):
             simulate_constellation(
@@ -280,6 +283,53 @@ def test_fleet_checks_shared_estimator_fields_before_any_member(
                 backend=backend,
             )
         run_member.assert_not_called()
+
+
+@pytest.mark.parametrize("module,backend", [("cpp", "C"), ("rust", "Rust")])
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+def test_later_mode_request_reaches_fleet_preflight(module: str, backend: str, kind: str) -> None:
+    from unittest.mock import patch
+
+    first, states = _scenario(2)
+    first.adcs.estimator = None
+    second, _ = _scenario(2, record=("kalman_gain",))
+    second.adcs.state_machine = ADCSStateMachine(
+        initial="idle",
+        modes=[ADCSMode("idle"), ADCSMode("track", estimator=second.adcs.estimator)],
+        timeline=[(0.5, "track")],
+    )
+    second.adcs.estimator = None
+    hook = "_integrate_rk4" if kind == "rk4" else "simulate"
+    with patch(f"GenADCS.backends.{module}.simulate_constellation.{hook}") as run_member:
+        with pytest.raises(ValueError, match="kalman_gain requires an estimator"):
+            simulate_constellation(
+                [first, second],
+                Environment(),
+                DynamicsConfig(),
+                states,
+                _solver(kind),
+                backend=backend,
+            )
+        run_member.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["adcs_mode", "adcs_goal", "obc_mode"])
+def test_rk4_rejects_unavailable_trace_before_sampling(field: str) -> None:
+    from unittest.mock import patch
+
+    first, states = _scenario(2)
+    first.adcs.state_machine = None
+    with patch("GenADCS.backends.python.simulate_constellation.sample_sensors") as tick:
+        with pytest.raises(ValueError, match=f"{field} requires"):
+            simulate_constellation(
+                first,
+                Environment(),
+                DynamicsConfig(),
+                states,
+                _solver("rk4"),
+                resultsformat=ResultsFormat(**{field: True}),
+            )
+        tick.assert_not_called()
 
 
 @pytest.mark.parametrize("kind", ["dop853", "nested", "split", "rk4"])

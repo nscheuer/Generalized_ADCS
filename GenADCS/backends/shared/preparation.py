@@ -38,15 +38,13 @@ def prepare_run(
     backend: str,
     model_satellite: Any = None,
     estimator_models: Any = None,
-    *,
-    fleet: bool = False,
 ) -> list[tuple[Any, Any]]:
     """Check models, requested fields and hardware, in that order, after run_options.
 
     Return resolved pairs so a one-shot iterable of model overrides is consumed
-    once. A fleet shares its output schema, so a member may lack a device.
+    once. Check the shared diagnostic requests on every fleet member.
     """
     entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
-    check_requested_fields(resultsformat, satellite, environment, dynamics, hardware=not fleet)
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
     validate_simulation_config(satellite, backend, solver, dynamics)
     return entries

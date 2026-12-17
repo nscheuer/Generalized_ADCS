@@ -254,3 +254,45 @@ def test_an_interrupt_stops_native_members_without_waiting_for_one_to_finish(mon
         timer.cancel()
         signal.signal(signal.SIGINT, previous)
     assert time.perf_counter() - start < 5.0
+
+
+@pytest.mark.parametrize("backend", ("C", "Rust"))
+def test_interrupt_while_submitting_members_stops_existing_work(
+    monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """Ctrl-C may arrive while the pool still has more members to submit."""
+    from collections.abc import Callable
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    started = threading.Event()
+    stop = threading.Event()
+    interrupted: list[tuple[str, bool]] = []
+    finished: list[tuple[int, bool]] = []
+    submit = ThreadPoolExecutor.submit
+
+    def run(index: int) -> None:
+        started.set()
+        finished.append((index, stop.wait(2.0)))
+
+    def submit_or_interrupt(
+        pool: ThreadPoolExecutor, fn: Callable[[int], None], index: int
+    ) -> Future[None]:
+        if index == 1:
+            assert started.wait(2.0)
+            raise KeyboardInterrupt
+        return submit(pool, fn, index)
+
+    def signal_stop(name: str, on: bool) -> None:
+        interrupted.append((name, on))
+        if on:
+            stop.set()
+        else:
+            stop.clear()
+
+    monkeypatch.setattr(montecarlo, "_set_native_interrupt", signal_stop)
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", submit_or_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        constellation.run_members(run, 3, backend, progress=False)
+    assert interrupted == [(backend, True), (backend, False)]
+    assert finished == [(0, True)]
+    assert not stop.is_set()

@@ -75,12 +75,9 @@ def simulate_native_constellation(
         coupled_solver is not None
         and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator"
     )
-    # The single-satellite solvers check each member's hardware. Apply their
-    # checks here before launching the first worker. RK4 has a shared log.
+    # Even with one shared RK4 log, every member must supply the requested fields.
     for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
-        prepare_run(
-            sat, environment, dyn, solver, resultsformat, backend, model_sat, fleet=synchronous
-        )
+        prepare_run(sat, environment, dyn, solver, resultsformat, backend, model_sat)
 
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
     members = Members(sat_list, dyn_list, state_list, model_list, seeds)

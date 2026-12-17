@@ -34,7 +34,7 @@ def member_threads(members: int) -> int:
     return max(1, min(members, processors))
 
 
-def run_members(run: Callable[[int], Any], members: int, backend: str, progress: bool) -> list:
+def run_members(run: Callable[[int], Any], members: int, backend: str, progress: bool) -> list[Any]:
     """Return ``[run(0), run(1), ...]`` for native runs that release the GIL.
 
     A failure is raised for the lowest failing member. Ctrl-C stops the native
@@ -48,8 +48,9 @@ def run_members(run: Callable[[int], Any], members: int, backend: str, progress:
 
     results = []
     with ThreadPoolExecutor(threads, initializer=share_recording()) as pool:
-        futures = [pool.submit(run, i) for i in range(members)]
         try:
+            # A member can be running before the last one is submitted.
+            futures = [pool.submit(run, i) for i in range(members)]
             for i, future in enumerate(futures):
                 # A wait without a limit ignores interrupts on Windows and from
                 # _thread.interrupt_main() until the member is finished.
