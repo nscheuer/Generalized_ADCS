@@ -16,81 +16,100 @@ use super::wisniewski::step_with_gyro as wisniewski_step;
 
 pub const CTRL_PARAM_WIDTH: usize = 8;
 
-fn compute_pinv_3xm(mat: &DMatrix<f64>) -> DMatrix<f64> {
-    let m = mat.ncols();
-    if m == 0 {
-        return DMatrix::zeros(0, 3);
+// One-sided Jacobi SVD of A^T (only three columns). The dynamic nalgebra
+// SVD can lose the singular vectors of symmetric actuator pyramids with a
+// repeated singular value. Rotating the columns directly also avoids squaring
+// the condition number of nearly parallel axes in a normal-equations solve.
+fn axis_svd(a: &DMatrix<f64>) -> (DMatrix<f64>, DMatrix<f64>, [f64; 3]) {
+    let scale = a.amax();
+    let mut v = a.transpose();
+    let mut u = DMatrix::identity(3, 3);
+    if scale == 0.0 {
+        return (v, u, [0.0; 3]);
     }
-    let svd = mat.clone().svd(true, true);
-    let u = svd.u.expect("SVD U");
-    let v_t = svd.v_t.expect("SVD V^T");
-    let s = &svd.singular_values;
-    let r_svd = s.len();
-    let tol = if r_svd > 0 {
-        1e-15 * (m.max(3) as f64) * s[0]
-    } else {
-        0.0
-    };
-    let mut s_pinv = DMatrix::zeros(r_svd, r_svd);
-    for i in 0..r_svd {
-        if s[i] > tol {
-            s_pinv[(i, i)] = 1.0 / s[i];
+    v /= scale;
+    // Maintain v = A^T u / scale until its columns are orthogonal.
+    for _ in 0..32 {
+        let mut changed = false;
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            let a = v.column(p).norm_squared();
+            let b = v.column(q).norm_squared();
+            let dot = v.column(p).dot(&v.column(q));
+            if a.min(b) <= f64::EPSILON * f64::EPSILON
+                || dot.abs() <= 4.0 * f64::EPSILON * a.sqrt() * b.sqrt()
+            {
+                continue;
+            }
+            let tau = (b - a) / (2.0 * dot);
+            let t = tau.signum() / (tau.abs() + tau.hypot(1.0));
+            let c = 1.0 / t.hypot(1.0);
+            let s = t * c;
+            for m in [&mut v, &mut u] {
+                for i in 0..m.nrows() {
+                    let (x, y) = (m[(i, p)], m[(i, q)]);
+                    m[(i, p)] = c * x - s * y;
+                    m[(i, q)] = s * x + c * y;
+                }
+            }
+            changed = true;
+        }
+        if !changed {
+            break;
         }
     }
-    v_t.transpose() * s_pinv * u.transpose()
+    let mut sigma: [f64; 3] = std::array::from_fn(|j| {
+        let norm = v.column(j).norm();
+        if norm > 0.0 {
+            v.column_mut(j).unscale_mut(norm);
+        }
+        norm * scale
+    });
+    // Order the three directions by decreasing singular value and keep
+    // at most one singular direction per actuator.
+    for (i, j) in [(0, 1), (1, 2), (0, 1)] {
+        if sigma[i] < sigma[j] {
+            sigma.swap(i, j);
+            v.swap_columns(i, j);
+            u.swap_columns(i, j);
+        }
+    }
+    sigma[a.ncols().min(3)..].fill(0.0);
+    (v, u, sigma)
+}
+
+fn compute_pinv_3xm(mat: &DMatrix<f64>) -> (DMatrix<f64>, DMatrix<f64>, usize, usize) {
+    let (v, u, sigma) = axis_svd(mat);
+    let mut pinv = DMatrix::zeros(mat.ncols(), 3);
+    let tol = 1e-15 * mat.ncols().max(3) as f64 * sigma[0];
+    for (j, s) in sigma.into_iter().enumerate() {
+        if s > tol {
+            pinv.ger(1.0 / s, &v.column(j), &u.column(j), 1.0);
+        }
+    }
+    // As in Python and C++, the projector follows the pseudoinverse,
+    // while the null basis uses a separate absolute rank cutoff.
+    let retained = sigma.iter().filter(|&&s| s > tol).count();
+    let rank = sigma.iter().filter(|&&s| s > 1e-12).count();
+    (pinv, v, retained, rank)
 }
 
 fn compute_allocation_matrices(
     a_mat: &DMatrix<f64>,
 ) -> (DMatrix<f64>, DMatrix<f64>, DMatrix<f64>, usize) {
     let k = a_mat.ncols();
-    if k == 0 {
-        return (
-            DMatrix::zeros(0, 3),
-            DMatrix::zeros(0, 0),
-            DMatrix::zeros(0, 0),
-            0,
-        );
-    }
-    let svd = a_mat.clone().svd(true, true);
-    let u = svd.u.expect("SVD U");
-    let v_t = svd.v_t.expect("SVD V^T");
-    let s = &svd.singular_values;
-    let r_svd = s.len();
-    let tol_pinv = if r_svd > 0 {
-        1e-15 * (k.max(3) as f64) * s[0]
-    } else {
-        0.0
-    };
-    let mut s_pinv = DMatrix::zeros(r_svd, r_svd);
-    let mut rank = 0usize;
-    for i in 0..r_svd {
-        if s[i] > tol_pinv {
-            s_pinv[(i, i)] = 1.0 / s[i];
-        }
-        if s[i] > 1e-12 {
-            rank += 1;
-        }
-    }
-    let a_pinv = v_t.transpose() * s_pinv * u.transpose();
-    let null_proj = DMatrix::identity(k, k) - &a_pinv * a_mat;
+    let (pinv, v, retained, rank) = compute_pinv_3xm(a_mat);
+    // I - V_r V_r^T = I - A^+ A without multiplying a possibly ill-conditioned
+    // inverse back into A.
+    let row_space = v.columns(0, retained);
+    let null_proj = DMatrix::identity(k, k) - row_space * row_space.transpose();
     let null_dim = k - rank;
-    let mut null_basis = DMatrix::zeros(k, null_dim);
-    if null_dim > 0 {
-        let eig = nalgebra::SymmetricEigen::new(null_proj.clone());
-        let mut order: Vec<usize> = (0..k).collect();
-        order.sort_by(|&i, &j| {
-            eig.eigenvalues[j]
-                .partial_cmp(&eig.eigenvalues[i])
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        for (col, &idx) in order.iter().take(null_dim).enumerate() {
-            null_basis
-                .column_mut(col)
-                .copy_from(&eig.eigenvectors.column(idx));
-        }
+    // Complete the retained right vectors to a full orthogonal basis.
+    let mut qt = DMatrix::identity(k, k);
+    if rank != 0 && null_dim != 0 {
+        v.columns(0, rank).into_owned().qr().q_tr_mul(&mut qt);
     }
-    (a_pinv, null_proj, null_basis, null_dim)
+    let null_basis = qt.rows(rank, null_dim).transpose();
+    (pinv, null_proj, null_basis, null_dim)
 }
 
 #[derive(Clone)]
@@ -215,7 +234,7 @@ pub fn prepare_controllers(
     } else {
         DMatrix::zeros(3, 0)
     };
-    let mtq_pinv = compute_pinv_3xm(&m_mat);
+    let (mtq_pinv, ..) = compute_pinv_3xm(&m_mat);
 
     let w_axes = wheel_axes.unwrap_or_default();
     let w_max_t = wheel_max_torque.unwrap_or_default();
@@ -315,7 +334,7 @@ pub fn sync_actuator_enable(
             let m_active = DMatrix::from_fn(3, active_m_idx.len(), |r, c| {
                 ctrl_rt.mtq_axes[active_m_idx[c]][r]
             });
-            let m_pinv_active = compute_pinv_3xm(&m_active);
+            let (m_pinv_active, ..) = compute_pinv_3xm(&m_active);
             for (c, &r_idx) in active_m_idx.iter().enumerate() {
                 for j in 0..3 {
                     ctrl_rt.mtq_pinv[(r_idx, j)] = m_pinv_active[(c, j)];
