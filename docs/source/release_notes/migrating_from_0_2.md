@@ -85,6 +85,17 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed 
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
+### Standalone sensor biases
+
+For two channels, replace `Bias([[1.0, 2.0]])` with `Bias([1.0, 2.0])`
+after checking the channel order. The initial bias and other model inputs
+must be scalars or nonempty vectors. A row or column now raises `ValueError`
+at construction. Keep separate sensors in separate models.
+
+For one channel, use `model.apply([value], dt)` and read `result[0]` if
+you need a scalar. This also applies to the C++ binding, which previously
+returned a float for one channel. See [sensor biases](../backends/bias/bias.md).
+
 ## Names
 
 The 3.0 filters, sensors and models are new implementations. The table gives the closest class for each old name. Check the constructor and the API page of the 3.0 class; the arguments are not the same.

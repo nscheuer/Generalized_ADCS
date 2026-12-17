@@ -30,6 +30,20 @@ fn walk_end(sigma: f64, dt: f64, steps: usize, seed: u64) -> Vec<f64> {
 }
 
 #[test]
+fn bias_rejects_matrix_shapes_even_when_the_component_count_matches() {
+    for shape in [vec![2, 1], vec![1, 2], vec![1, 1, 2]] {
+        assert!(Bias::new(
+            vec![1.0, 2.0],
+            vec![0.0; 2],
+            vec![-10.0; 2],
+            vec![10.0; 2],
+            shape,
+        )
+        .is_err());
+    }
+}
+
+#[test]
 fn named_models_fill_the_record() {
     let fixed = NativeFixedBias::new(1e-3).unwrap().to_bias(3);
     assert_eq!(fixed.bias, vec![1e-3; 3]);

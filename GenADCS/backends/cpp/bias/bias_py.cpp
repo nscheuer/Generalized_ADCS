@@ -17,7 +17,9 @@ using omni::bias::Matrix;
 using omni::bias::Vector;
 
 namespace {
-Vector to_vector(py::handle value, bool require_vector = false) {
+enum class InputShape { Any, Parameter, Measurement };
+
+Vector to_vector(py::handle value, InputShape shape = InputShape::Any) {
   auto array =
       py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
           value);
@@ -25,7 +27,10 @@ Vector to_vector(py::handle value, bool require_vector = false) {
     throw py::type_error("value must be convertible to a numeric array");
   }
   auto info = array.request();
-  if (require_vector && info.ndim != 1) {
+  if (shape == InputShape::Parameter && info.ndim > 1) {
+    throw py::value_error("bias parameters must be scalar or one-dimensional");
+  }
+  if (shape == InputShape::Measurement && info.ndim != 1) {
     throw py::value_error("value and bias must have matching shapes");
   }
   Vector result(static_cast<std::size_t>(info.size));
@@ -63,26 +68,28 @@ Vector widen(Vector value, std::size_t size) {
 PYBIND11_MODULE(_bias, module) {
   module.doc() = "Native C++ bias model bindings";
   py::class_<Bias>(module, "Bias")
-      .def(
-          py::init([](py::object bias, py::object std_bias, py::object bounds,
-                      py::object drift_rate, py::object scale_factor_error) {
-            auto pair = py::cast<py::tuple>(bounds);
-            const Vector drift = to_vector(drift_rate);
-            const Vector scale = to_vector(scale_factor_error);
-            // Like NumPy broadcasting: any vector argument sets the length.
-            Bias model(
-                widen(to_vector(bias), std::max(drift.size(), scale.size())),
-                to_vector(std_bias), to_vector(pair[0]), to_vector(pair[1]));
-            model.set_drift_rate(drift);
-            model.set_scale_factor_error(scale);
-            return model;
-          }),
-          py::arg("bias") = 0.0, py::arg("std_bias") = 0.0,
-          py::arg("bounds") =
-              py::make_tuple(-std::numeric_limits<double>::infinity(),
-                             std::numeric_limits<double>::infinity()),
-          py::kw_only(), py::arg("drift_rate") = 0.0,
-          py::arg("scale_factor_error") = 0.0)
+      .def(py::init([](py::object bias, py::object std_bias, py::object bounds,
+                       py::object drift_rate, py::object scale_factor_error) {
+             auto pair = py::cast<py::tuple>(bounds);
+             if (pair.size() != 2) {
+               throw py::value_error("bounds must contain a lower and an upper bound");
+             }
+             const auto parameter = [](py::handle value) {
+               return to_vector(value, InputShape::Parameter);
+             };
+             const Vector drift = parameter(drift_rate);
+             const Vector scale = parameter(scale_factor_error);
+             // Like NumPy broadcasting: any vector argument sets the length.
+             Bias model(widen(parameter(bias), std::max(drift.size(), scale.size())),
+                        parameter(std_bias), parameter(pair[0]), parameter(pair[1]));
+             model.set_drift_rate(drift);
+             model.set_scale_factor_error(scale);
+             return model;
+           }),
+           py::arg("bias") = 0.0, py::arg("std_bias") = 0.0,
+           py::arg("bounds") = py::make_tuple(-std::numeric_limits<double>::infinity(),
+                                              std::numeric_limits<double>::infinity()),
+           py::kw_only(), py::arg("drift_rate") = 0.0, py::arg("scale_factor_error") = 0.0)
       .def_property(
           "bias", [](const Bias &self) { return to_python(self.bias()); },
           [](Bias &self, py::object value) { self.set_bias(to_vector(value)); })
@@ -176,7 +183,7 @@ PYBIND11_MODULE(_bias, module) {
       .def(
           "apply",
           [](const Bias &self, py::object value, double, py::object) {
-            return vector_array(self.apply(to_vector(value, true)));
+            return vector_array(self.apply(to_vector(value, InputShape::Measurement)));
           },
           py::arg("value"), py::arg("dt"), py::arg("rng") = py::none());
 

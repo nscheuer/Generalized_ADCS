@@ -39,9 +39,14 @@ for compatibility. For a vector of length `n`, use
 `model = model.broadcast_to(n)` before the first advance. Sensors do this
 automatically.
 
-Use flat measurement vectors of shape `(n,)` across backends. For a
+Pass the initial bias, diffusion, drift rate, scale error and each bound
+as a scalar or a nonempty vector of channel values. Scalars broadcast to
+the number of channels. `Bias` rejects row, column and higher-dimensional
+arrays with `ValueError`. To represent several independent sensors, create
+one model per sensor.
+
+Use a flat measurement vector of shape `(n,)` with `Bias.apply`. For a
 single channel, pass `[20.0]` and expect a one-element array in return.
-A vector model rejects scalar measurements and row or column matrices.
 
 ## Using a model on a sensor
 

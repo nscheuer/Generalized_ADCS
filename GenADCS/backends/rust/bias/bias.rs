@@ -1,8 +1,7 @@
 //! Native implementation of the sensor bias model: initial value, linear
 //! drift, bounded random walk and scale-factor error.
 //!
-//! Values are stored in row-major flattened form. `shape` records the broadcast
-//! dimensions for callers that need to preserve them.
+//! Parameters are scalars or one-dimensional vectors in channel order.
 
 const CENTURY_SECONDS: f64 = 100.0 * 365.25 * 24.0 * 3600.0;
 /// Philox stream of the bias random walk; measurement noise uses other streams.
@@ -60,7 +59,7 @@ pub struct Bias {
 }
 
 impl Bias {
-    /// Construct a bias from already broadcast, equally sized flattened data.
+    /// Construct a bias from equally sized, nonempty channel vectors.
     pub fn new(
         bias: Vec<f64>,
         std_bias: Vec<f64>,
@@ -73,9 +72,10 @@ impl Bias {
             || std_bias.len() != size
             || lower_bound.len() != size
             || upper_bound.len() != size
+            || shape.len() > 1
             || shape.iter().product::<usize>() != size
         {
-            return Err("bias arrays must have the same nonzero size and match shape".into());
+            return Err("bias arrays must have matching, nonempty scalar or vector shapes".into());
         }
         if lower_bound
             .iter()
