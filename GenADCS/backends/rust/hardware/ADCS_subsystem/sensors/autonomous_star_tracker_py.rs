@@ -1,4 +1,6 @@
+use super::sensor_py::bind_inputs;
 use super::AutonomousStarTracker;
+use pyo3::types::{PyDict, PyTuple};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn floats(py: Python<'_>, x: &PyAny) -> PyResult<Vec<f64>> {
@@ -218,7 +220,24 @@ impl PyAutonomousStarTracker {
                 .noisy_biased_measurement(arr(py, attitude, "attitude")?),
         )
     }
-    fn residual(&self, py: Python<'_>, measured: &PyAny, estimated: &PyAny) -> PyResult<PyObject> {
+    /// Return the residual of the measured attitude relative to the estimate.
+    ///
+    /// Also accepts `measured` for `measured_attitude`, `estimated` for `estimated_attitude`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, measured_attitude, estimated_attitude)")]
+    fn residual(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [measured, estimated] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("measured_attitude", "measured"),
+                ("estimated_attitude", "estimated"),
+            ],
+        )?;
         result(
             py,
             self.inner.residual(
@@ -233,8 +252,15 @@ impl PyAutonomousStarTracker {
     }
     /// Return the measurement Jacobian for a body attitude error in MRPs.
     ///
-    /// In the Python backend, `d` is `delta_mrp`.
-    fn jacobian_relative_mrp(&self, py: Python<'_>, d: &PyAny) -> PyResult<PyObject> {
+    /// Also accepts `d` for `delta_mrp`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, delta_mrp)")]
+    fn jacobian_relative_mrp(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [d] = bind_inputs(args, kwargs, [("delta_mrp", "d")])?;
         result(
             py,
             self.inner
@@ -244,8 +270,15 @@ impl PyAutonomousStarTracker {
     }
     /// Return the measurement Jacobian for a body rotation vector (rad).
     ///
-    /// In the Python backend, `d` is `delta_angle`.
-    fn jacobian_relative_angle_vector(&self, py: Python<'_>, d: &PyAny) -> PyResult<PyObject> {
+    /// Also accepts `d` for `delta_angle`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, delta_angle)")]
+    fn jacobian_relative_angle_vector(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [d] = bind_inputs(args, kwargs, [("delta_angle", "d")])?;
         result(
             py,
             self.inner

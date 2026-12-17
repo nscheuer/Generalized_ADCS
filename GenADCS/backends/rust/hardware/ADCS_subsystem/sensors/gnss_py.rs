@@ -1,5 +1,7 @@
+use super::sensor_py::bind_inputs;
 use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use super::GNSS;
+use pyo3::types::{PyDict, PyTuple};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn floats(py: Python<'_>, x: &PyAny) -> PyResult<Vec<f64>> {
@@ -16,6 +18,11 @@ fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64;
 fn matrix(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
 }
+const MEASUREMENT_INPUTS: [(&str, &str); 2] = [
+    ("position_inertial", "position"),
+    ("velocity_inertial", "velocity"),
+];
+
 #[pyclass(name = "GNSS")]
 pub struct PyGNSS {
     inner: GNSS,
@@ -101,13 +108,15 @@ impl PyGNSS {
     }
     /// Return inertial position (m) and velocity (m/s) without noise or bias.
     ///
-    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
+    /// Also accepts `position` for `position_inertial`, `velocity` for `velocity_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, position_inertial, velocity_inertial)")]
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        position: &PyAny,
-        velocity: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [position, velocity] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         matrix(
             py,
             self.inner
@@ -120,13 +129,15 @@ impl PyGNSS {
     }
     /// Return inertial position (m) and velocity (m/s) with bias only.
     ///
-    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
+    /// Also accepts `position` for `position_inertial`, `velocity` for `velocity_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, position_inertial, velocity_inertial)")]
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        position: &PyAny,
-        velocity: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [position, velocity] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         matrix(
             py,
             self.inner
@@ -139,13 +150,15 @@ impl PyGNSS {
     }
     /// Return inertial position (m) and velocity (m/s) with noise only.
     ///
-    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
+    /// Also accepts `position` for `position_inertial`, `velocity` for `velocity_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, position_inertial, velocity_inertial)")]
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        position: &PyAny,
-        velocity: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [position, velocity] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         matrix(
             py,
             self.inner
@@ -158,13 +171,15 @@ impl PyGNSS {
     }
     /// Return inertial position (m) and velocity (m/s) with noise and bias.
     ///
-    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
+    /// Also accepts `position` for `position_inertial`, `velocity` for `velocity_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, position_inertial, velocity_inertial)")]
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        position: &PyAny,
-        velocity: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [position, velocity] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         matrix(
             py,
             self.inner

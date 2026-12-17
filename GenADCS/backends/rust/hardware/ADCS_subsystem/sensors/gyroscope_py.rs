@@ -1,9 +1,13 @@
+use super::sensor_py::bind_inputs;
 use super::{
     gyroscope::Gyroscope as Native,
     sensor_py::{array, bias_draw, bias_model, bias_model_object, matrix3, vector},
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
+
+const MEASUREMENT_INPUTS: [(&str, &str); 1] = [("angular_velocity_body", "w")];
 
 #[pyclass(name = "Gyroscope")]
 pub struct PyGyroscope {
@@ -146,8 +150,15 @@ impl PyGyroscope {
     }
     /// Return the sensor-frame rate (rad/s) without noise or bias for a body rate.
     ///
-    /// In the Python backend, `w` is `angular_velocity_body`.
-    fn noiseless_biasfree_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
+    /// Also accepts `w` for `angular_velocity_body`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, angular_velocity_body)")]
+    fn noiseless_biasfree_measurement(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [w] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -157,8 +168,15 @@ impl PyGyroscope {
     }
     /// Return the sensor-frame rate (rad/s) with bias only for a body rate.
     ///
-    /// In the Python backend, `w` is `angular_velocity_body`.
-    fn noiseless_biased_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
+    /// Also accepts `w` for `angular_velocity_body`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, angular_velocity_body)")]
+    fn noiseless_biased_measurement(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [w] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -168,8 +186,15 @@ impl PyGyroscope {
     }
     /// Return the sensor-frame rate (rad/s) with noise only for a body rate.
     ///
-    /// In the Python backend, `w` is `angular_velocity_body`.
-    fn noisy_biasfree_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
+    /// Also accepts `w` for `angular_velocity_body`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, angular_velocity_body)")]
+    fn noisy_biasfree_measurement(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [w] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -179,8 +204,15 @@ impl PyGyroscope {
     }
     /// Return the sensor-frame rate (rad/s) with noise and bias for a body rate.
     ///
-    /// In the Python backend, `w` is `angular_velocity_body`.
-    fn noisy_biased_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
+    /// Also accepts `w` for `angular_velocity_body`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, angular_velocity_body)")]
+    fn noisy_biased_measurement(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [w] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
