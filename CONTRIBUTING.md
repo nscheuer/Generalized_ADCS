@@ -70,12 +70,11 @@ use packaged data. Missing reference packages skip the affected checks in a
 local run unless `GENADCS_REQUIRE_ORACLES=1` is set, as it is in CI.
 
 The Ubuntu `compiled` job in [ci-integration.yml](.github/workflows/ci-integration.yml)
-also runs a single-process JIT subset covering frame conversions, lunisolar
-acceleration, attitude MEKF and orbit EKF updates, Vallado propagation, CHAOS-8.7,
-DE421 tables and Skyfield target positions. Keeping this job at the kernel level
-avoids recompiling the simulation loops already exercised by `ci-numba.yml`.
-The full conformance and differential suites run with JIT disabled on all three
-operating systems.
+also runs a single-process JIT subset covering the Python simulation-loop smoke
+tests, frame conversions, lunisolar acceleration, attitude MEKF and orbit EKF
+updates, Vallado propagation, CHAOS-8.7, DE421 tables and Skyfield target
+positions. The full conformance and differential suites run with JIT disabled on
+all three operating systems.
 
 ## License Terms for Contributions
 
