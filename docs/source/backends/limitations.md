@@ -60,6 +60,10 @@ wrap the whole control law in `CustomController` on Python.
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
   no bias.
+- **Noise classes.** All three backends export `Noise`. The C++ package
+  does not export `FlickerNoise`, `GaussMarkovNoise`, `GaussianWhiteNoise`,
+  `QuantizationNoise` or `UniformNoise`. For portable sensor configurations
+  use the sensor's covariance or variance argument.
 - **Reaction wheels.** Keep `bias` and `noise` at zero on the simulated
   satellite. Nonzero values raise `NotImplementedError` during setup.
   To model command uncertainty in a dynamics-based attitude filter, set
