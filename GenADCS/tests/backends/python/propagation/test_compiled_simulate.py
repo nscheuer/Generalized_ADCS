@@ -4,6 +4,8 @@ Keep the cases additive. All use the same compiled loops, so multiplying the
 solver, estimator and pointing combinations adds little compilation coverage.
 """
 
+import inspect
+
 import numpy as np
 import pytest
 from numba import config
@@ -17,6 +19,9 @@ from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
 from GenADCS.backends.python.propagation.coupled_propagators import (
     coupled_dop853_propagator,
     coupled_rk4_propagator,
+)
+from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+    _Runtime,
 )
 from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
 from GenADCS.tests.conformance.propagation.sgp4_reference import TEME_CASES
@@ -99,6 +104,25 @@ def test_compiled_solver(environment, kind):
         # Torque-free spin about a principal axis.
         np.testing.assert_allclose(out.satellite_rate, np.tile(W, (3, 1)), atol=1e-12)
     assert loop.nopython_signatures
+    if kind in ("rk4", "dop853"):
+        # Numba passes every field of a named tuple by value, so the stages
+        # must not be compiled for the full runtime.
+        step = (
+            coupled_rk4_propagator._rk4_step
+            if kind == "rk4"
+            else coupled_dop853_propagator._dop853_attempt
+        )
+        # A loop loaded from Numba's cache leaves step.signatures empty, so also
+        # check the types the loop itself received.
+        names = list(inspect.signature(loop.py_func).parameters)
+        for signature in loop.signatures:
+            types = dict(zip(names, signature, strict=True))
+            assert types["p"].instance_class is _Runtime
+            assert types["stages"].instance_class is not _Runtime
+        for signature in step.signatures:
+            assert all(
+                getattr(arg, "instance_class", None) is not _Runtime for arg in signature
+            )
 
 
 @pytest.mark.parametrize(

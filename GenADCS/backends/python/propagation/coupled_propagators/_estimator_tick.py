@@ -17,6 +17,9 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_inertial_tesla,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.innovation import (
+    attitude_nees,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_MEKF,
     EST_AUGMENTED_SRUKF,
@@ -150,11 +153,7 @@ def _augmented_nees(
     error = np.empty(6)
     error[:3] = quaternion_to_rotation_vector(multiply(truth[:4], conjugate(q)))
     error[3:] = truth[4:7] - w
-    block = np.ascontiguousarray(covariance[:6, :6])
-    try:
-        return np.dot(error, np.linalg.solve(block, error))
-    except Exception:
-        return np.nan
+    return attitude_nees(covariance, error)
 
 
 @njit(cache=True, nogil=True)

@@ -3,6 +3,7 @@
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
@@ -37,8 +38,8 @@ pub fn predict(
     acceleration_psd: Mat3,
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // A fixed GCRF vector moves opposite the body rate in body coordinates.
     let rotation = w.map(|x| -x * dt);
@@ -70,7 +71,7 @@ pub fn predict(
     Ok((q_next, w, sym6(result)))
 }
 
-/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+/// Propagate with the rigid-body process model.
 ///
 /// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
 /// come from Van Loan on the left-error Jacobian at the prior mean, plus the
@@ -84,11 +85,11 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
-    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
+    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt)?;
     let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
     Ok((q_next, w_next, sym6(result)))
 }
@@ -313,18 +314,6 @@ fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
     let k = 2. * n.atan2(q[0]) / n;
     [q[1] * k, q[2] * k, q[3] * k]
 }
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
 fn conjugate(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
@@ -354,9 +343,6 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 fn skew(v: [f64; 3]) -> Mat3 {
     [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
     let theta = dot3(v, v).sqrt();
@@ -593,33 +579,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        // Cholesky solve for e^T P^-1 e, without forming an inverse.
-        let mut l = [[0.; 6]; 6];
-        let mut z = [0.; 6];
-        let mut pd_ok = true;
-        for a in 0..6 {
-            for b in 0..=a {
-                let v = p[a][b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-                if a == b {
-                    if v <= 0. || !v.is_finite() {
-                        pd_ok = false;
-                        break;
-                    }
-                    l[a][b] = v.sqrt();
-                } else {
-                    l[a][b] = v / l[b][b];
-                }
-            }
-            if !pd_ok {
-                break;
-            }
-            z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-        }
-        if pd_ok {
-            out[56] = z.iter().map(|x| x * x).sum();
-        } else {
-            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is not positive definite)");
-            out[56] = f64::NAN;
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.quaternion = q;

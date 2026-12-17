@@ -67,7 +67,7 @@ from .OBC_subsystem import (
     RateBelow as RateBelow,
     RateErrorAbove as RateErrorAbove,
     RateErrorBelow as RateErrorBelow,
-    StateMachine as OBCStateMachine,
+    StateMachine as OBCStateMachine,  # noqa: F401  (re-exported for the hardware namespace)
     SunAngleAbove as SunAngleAbove,
     SunAngleBelow as SunAngleBelow,
     Telecommand as Telecommand,

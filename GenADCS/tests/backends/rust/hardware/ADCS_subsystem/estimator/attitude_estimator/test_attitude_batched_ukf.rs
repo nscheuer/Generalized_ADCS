@@ -476,3 +476,96 @@ fn batched_ukf_star_tracker_update_on_ill_conditioned_prior_matches_information_
     assert!(att < 1e-4, "attitude posterior relative error {att:e}");
     assert!(rest < 1e-12, "rate/cross block error {rest:e}");
 }
+
+fn gyro_array(count: usize, sigma: f64) -> SensorConfig {
+    SensorConfig {
+        code: vec![0; count],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]; count],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; count],
+        bias: vec![[0.0; 6]; count],
+        noise_cholesky: vec![eye6(sigma); count],
+        enabled: vec![true; count],
+        offsets: (0..count).map(|i| 3 * i).collect(),
+        ..SensorConfig::default()
+    }
+}
+
+#[test]
+fn batched_ukf_large_stack_matches_gaussian_update_and_joint_nis() {
+    // 255 and 258 active components bracket the former 256-component limit.
+    // A distinct last reading exercises the final three rows of the solve.
+    for count in [3, 85, 86] {
+        let mut filter = AttitudeBatchedUKF::new(make_base(), 1.0, 2.0, 0.0).unwrap();
+        filter.base.rate = [0.0; 3];
+        let prior = 0.1;
+        let sigma = 0.5;
+        let noise = sigma * sigma;
+        let config = gyro_array(count, sigma);
+        let mut observed = vec![0.0; 3 * count];
+        let last = [0.25, -0.5, 1.0];
+        observed[3 * (count - 1)..].copy_from_slice(&last);
+        let output =
+            step_diagnostics(&mut filter, 0.0, &observed, &config, &[0.0; 7], false).unwrap();
+        let variance = 1.0 / (1.0 / prior + count as f64 / noise);
+        let gain = variance / noise;
+        for axis in 0..3 {
+            assert!((output[4 + axis] - gain * last[axis]).abs() < 1e-12);
+            assert!((output[87 + 4 * axis] - variance).abs() < 1e-12);
+            assert!((output[46 + 4 * axis] - (prior + noise)).abs() < 1e-12);
+            assert!((output[60 + (3 + axis) * 3 + axis] - gain).abs() < 1e-12);
+        }
+        // Per axis the innovation covariance is noise I + prior 11^T.
+        let nis = last.iter().map(|v| v * v).sum::<f64>() * (1.0 - gain) / noise;
+        assert!((output[55] - nis).abs() < 1e-11);
+    }
+}
+
+#[test]
+fn batched_ukf_compacts_singular_stack_and_keeps_late_readings() {
+    let mut config = gyro_array(5, 0.5);
+    config.noise_cholesky[0] = eye6(0.0);
+    config.noise_cholesky[2] = eye6(0.0);
+    config.enabled[1] = false;
+    let mut observed = vec![1.0; 15];
+    observed[..3].fill(0.0);
+    observed[9] = f64::NAN;
+    // The first gyro pins the rate exactly. The later exact duplicate is
+    // singular and must be dropped. Only the final noisy gyro contributes NIS.
+    let mut filter = AttitudeBatchedUKF::new(make_base(), 1.0, 2.0, 0.0).unwrap();
+    filter.base.rate = [0.0; 3];
+    let output = step_diagnostics(&mut filter, 0.0, &observed, &config, &[0.0; 7], false).unwrap();
+    for axis in 0..3 {
+        assert!(output[4 + axis].abs() < 1e-12);
+        assert!(output[87 + 4 * axis].abs() < 1e-12);
+        assert_eq!(output[43 + axis], 0.0);
+    }
+    assert!((output[55] - 12.0).abs() < 1e-11);
+}
+
+
+#[test]
+fn batched_workspace_survives_dropouts_and_singular_stacks() {
+    use super::attitude_batched_ukf::{step_diagnostics_with_workspace, BatchedWorkspace};
+    let mut workspace = BatchedWorkspace::default();
+    let truth = [1., 0., 0., 0., 0., 0., 0.];
+    for count in [6, 0, 3, 5, 1, 6] {
+        let mut config = gyro_array(count, 0.5);
+        let mut readings = vec![0.25; 3 * count];
+        if count == 3 {
+            config.noise_cholesky[0] = eye6(0.0);
+            config.noise_cholesky[1] = eye6(0.0);
+        }
+        if count == 5 {
+            config.enabled[1] = false;
+            readings[9] = f64::NAN;
+        }
+        let mut fresh = AttitudeBatchedUKF::new(make_base(), 1.0, 2.0, 0.0).unwrap();
+        let mut reused = fresh.clone();
+        let expected = step_diagnostics(&mut fresh, 0.0, &readings, &config, &truth, true).unwrap();
+        let actual = step_diagnostics_with_workspace(
+            &mut reused, 0.0, &readings, &config, &truth, true, None, &mut workspace,
+        ).unwrap();
+        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        assert_eq!(fresh, reused);
+    }
+}

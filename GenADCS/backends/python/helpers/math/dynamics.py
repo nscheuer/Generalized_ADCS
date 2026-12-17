@@ -10,6 +10,21 @@ from numba.extending import overload
 
 
 @njit(cache=True, nogil=True)
+def bus_inertia_excluding_rotors(
+    inertia: np.ndarray, wheel_axes: np.ndarray, wheel_inertias: np.ndarray
+) -> np.ndarray:
+    """Bus inertia without the wheel rotors' spin-axis inertia.
+
+    Subtract ``I_rotor * axis axis^T`` of every reaction wheel from the
+    total ``inertia``; the result is the rigid body the wheels push on.
+    """
+    bus_inertia = inertia.copy()
+    for w in range(wheel_axes.shape[0]):
+        bus_inertia -= wheel_inertias[w] * np.outer(wheel_axes[w], wheel_axes[w])
+    return bus_inertia
+
+
+@njit(cache=True, nogil=True)
 def rigid_body_angular_acceleration(
     angular_velocity_b: np.ndarray, torque_b: np.ndarray, inertia_b: np.ndarray
 ) -> np.ndarray:

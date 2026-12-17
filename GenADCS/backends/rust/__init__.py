@@ -16,6 +16,11 @@ def __getattr__(name):
     if name in ("MCConfig", "MonteCarloConfig", "simulate_mc"):
         from importlib import import_module
         mod = import_module("GenADCS.backends.shared.montecarlo")
+        if name == "simulate_mc":
+            from functools import partial
+
+            globals()[name] = partial(mod.simulate_mc, backend="Rust")
+            return globals()[name]
         return getattr(mod, name)
     if name == "simulate_constellation":
         from importlib import import_module

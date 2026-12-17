@@ -6,6 +6,8 @@ use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
+pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
+use math_native::qnorm as norm4;
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
@@ -569,8 +571,8 @@ pub fn predict_augmented(
     mag_field_i: [f64; 3],
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let n_aug = aug_state.len();
     if dt == 0.0 {
@@ -959,7 +961,7 @@ pub fn step_augmented(
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, None,
+        nominal_inertia, applied_torque, wheel_momentum, None, dt, readings, sensor_config, None,
     )
 }
 
@@ -977,6 +979,7 @@ fn step_impl(
     nominal_inertia: Mat3,
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
+    inertial_field: Option<[f64; 3]>,
     dt: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
@@ -987,6 +990,7 @@ fn step_impl(
         .iter()
         .position(|&c| c == 1)
         .and_then(|idx| sensor_config.reference.get(idx).copied())
+        .or(inertial_field)
         .or_else(|| sensor_config.reference.first().copied())
         .unwrap_or([f64::NAN; 3]);
 
@@ -1273,15 +1277,6 @@ pub fn step_diagnostics(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<Vec<f64>, &'static str> {
-    let mut cfg = sensor_config.clone();
-    // If no magnetometer is present but residual dipole is estimated, pass mag_field_i via reference
-    if !cfg.code.contains(&1) && state.aug_meta.estimate_residual_dipole {
-        if cfg.reference.is_empty() {
-            cfg.reference.push(mag_field_i);
-        } else {
-            cfg.reference[0] = mag_field_i;
-        }
-    }
     let n_aug = state.aug_state.len();
     let n_total = state.n_total;
     let cov_len = n_total * n_total;
@@ -1299,9 +1294,12 @@ pub fn step_diagnostics(
         state.nominal_inertia,
         applied_torque,
         wheel_momentum,
+        // A sensor's own reference stays untouched: without a magnetometer
+        // the first row belongs to the Sun, Earth or star sensor.
+        Some(mag_field_i),
         dt,
         readings,
-        &cfg,
+        sensor_config,
         Some(&mut out),
     )?;
     state.quaternion = qn;
@@ -1331,30 +1329,8 @@ pub fn step_diagnostics(
 
 // --- Math helpers ---
 
-pub(crate) fn norm4(q: [f64; 4]) -> f64 {
-    q.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
-pub(crate) fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = norm4(q);
-    if n == 0.0 {
-        [1.0, 0.0, 0.0, 0.0]
-    } else {
-        q.map(|x| x / n)
-    }
-}
-
 pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
-}
-
-pub(crate) fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
 }
 
 fn quaternion_derivative(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
@@ -1430,14 +1406,6 @@ pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
 
 pub(crate) fn skew(v: [f64; 3]) -> Mat3 {
     [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}
-
-pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    [
-        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
-        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
-        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
-    ]
 }
 
 /// SO(3) left Jacobian `J_l(v) = I + a [v x] + b [v x]^2`. Also the covariance
