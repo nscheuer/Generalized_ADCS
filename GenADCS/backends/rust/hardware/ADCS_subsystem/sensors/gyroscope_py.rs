@@ -115,6 +115,7 @@ impl PyGyroscope {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.sensor.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -143,6 +144,9 @@ impl PyGyroscope {
     fn set_estimate_bias(&mut self, v: bool) {
         self.inner.sensor.estimate_bias = v;
     }
+    /// Return the sensor-frame rate (rad/s) without noise or bias for a body rate.
+    ///
+    /// In the Python backend, `w` is `angular_velocity_body`.
     fn noiseless_biasfree_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
         array(
             py,
@@ -151,6 +155,9 @@ impl PyGyroscope {
                 .to_vec(),
         )
     }
+    /// Return the sensor-frame rate (rad/s) with bias only for a body rate.
+    ///
+    /// In the Python backend, `w` is `angular_velocity_body`.
     fn noiseless_biased_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
         array(
             py,
@@ -159,6 +166,9 @@ impl PyGyroscope {
                 .to_vec(),
         )
     }
+    /// Return the sensor-frame rate (rad/s) with noise only for a body rate.
+    ///
+    /// In the Python backend, `w` is `angular_velocity_body`.
     fn noisy_biasfree_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
         array(
             py,
@@ -167,6 +177,9 @@ impl PyGyroscope {
                 .to_vec(),
         )
     }
+    /// Return the sensor-frame rate (rad/s) with noise and bias for a body rate.
+    ///
+    /// In the Python backend, `w` is `angular_velocity_body`.
     fn noisy_biased_measurement(&self, py: Python<'_>, w: &PyAny) -> PyResult<PyObject> {
         array(
             py,
@@ -175,12 +188,15 @@ impl PyGyroscope {
                 .to_vec(),
         )
     }
+    /// Return the sensor rate Jacobian with respect to body rate (rad/s).
     fn jacobian_angular_velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
         array(py, self.inner.jacobian_angular_velocity().to_vec())
     }
+    /// Return the measurement Jacobian with respect to the sensor bias.
     fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         array(py, self.inner.jacobian_bias().to_vec())
     }
+    /// Check sensor enablement and any applicable visibility limits.
     fn availability(&self) -> bool {
         self.inner.availability()
     }

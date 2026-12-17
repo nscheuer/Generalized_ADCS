@@ -182,6 +182,7 @@ impl PyAutonomousStarTracker {
     fn set_estimate_bias(&mut self, x: bool) {
         self.inner.sensor.estimate_bias = x
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) without noise.
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
@@ -193,6 +194,7 @@ impl PyAutonomousStarTracker {
                 .noiseless_biasfree_measurement(arr(py, attitude, "attitude")?),
         )
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) without noise.
     fn noiseless_biased_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -200,6 +202,7 @@ impl PyAutonomousStarTracker {
                 .noiseless_biased_measurement(arr(py, attitude, "attitude")?),
         )
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) with noise.
     fn noisy_biasfree_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -207,6 +210,7 @@ impl PyAutonomousStarTracker {
                 .noisy_biasfree_measurement(arr(py, attitude, "attitude")?),
         )
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) with noise.
     fn noisy_biased_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -223,9 +227,13 @@ impl PyAutonomousStarTracker {
             ),
         )
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
     fn jacobian_relative_quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
         result(py, self.inner.jacobian_relative_quaternion().to_vec())
     }
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
+    ///
+    /// In the Python backend, `d` is `delta_mrp`.
     fn jacobian_relative_mrp(&self, py: Python<'_>, d: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -234,6 +242,9 @@ impl PyAutonomousStarTracker {
                 .to_vec(),
         )
     }
+    /// Return the measurement Jacobian for a body rotation vector (rad).
+    ///
+    /// In the Python backend, `d` is `delta_angle`.
     fn jacobian_relative_angle_vector(&self, py: Python<'_>, d: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -242,6 +253,7 @@ impl PyAutonomousStarTracker {
                 .to_vec(),
         )
     }
+    /// Check sensor enablement and any applicable visibility limits.
     #[pyo3(signature=(attitude=None,earth_inertial=None,sun_inertial=None,moon_inertial=None,position=None,earth_radius=6378137.0))]
     fn availability(
         &self,
@@ -268,6 +280,7 @@ impl PyAutonomousStarTracker {
             earth_radius,
         ))
     }
+    /// Return the Fisher information matrix for the body attitude error.
     fn fisher_information_matrix(&self, py: Python<'_>) -> PyResult<PyObject> {
         result(py, self.inner.fisher_information_matrix().to_vec())
     }

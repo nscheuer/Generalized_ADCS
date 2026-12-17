@@ -103,6 +103,7 @@ impl PyFineEarthSensor {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -135,6 +136,9 @@ impl PyFineEarthSensor {
     fn set_estimate_bias(&mut self, x: bool) {
         self.inner.estimate_bias = x
     }
+    /// Return two sensor angles (rad) without noise or bias for an inertial direction.
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`.
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
@@ -149,6 +153,9 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return two sensor angles (rad) with bias only for an inertial direction.
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`.
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
@@ -163,6 +170,9 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return two sensor angles (rad) with noise only for an inertial direction.
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`.
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
@@ -177,6 +187,9 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return two sensor angles (rad) with noise and bias for an inertial direction.
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`.
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
@@ -191,9 +204,13 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return the measurement Jacobian with respect to the sensor bias.
     fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         out(py, self.inner.jacobian_bias())
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`, `delta` is `delta_quaternion`.
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
@@ -210,6 +227,9 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`, `delta` is `delta_mrp`.
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
@@ -226,6 +246,9 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return the measurement Jacobian for a body rotation vector (rad).
+    ///
+    /// In the Python backend, `earth` is `earth_inertial`, `delta` is `delta_angle`.
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
@@ -242,6 +265,7 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Check sensor enablement and any applicable visibility limits.
     #[pyo3(signature=(earth_inertial,attitude,earth_visible=true))]
     fn availability(
         &self,
@@ -256,6 +280,7 @@ impl PyFineEarthSensor {
             earth_visible,
         ))
     }
+    /// Return the Fisher information matrix for the body attitude error.
     #[pyo3(signature=(earth_inertial,attitude,earth_visible=true))]
     fn fisher_information_matrix(
         &self,

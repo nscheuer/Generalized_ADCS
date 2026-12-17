@@ -1,7 +1,6 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
-from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -74,6 +73,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     and ``estimator_models`` gives single estimators their own model; see the
     Python backend's ``simulate``.
     """
+    # Keep the optional PyO3 extension out of package initialization.
+    from ._simulate import simulate as _rust_simulate
+
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend, solver, dynamics)
     model_kwargs = _model_kwargs(satellite, model_satellite, estimator_models, environment, backend)

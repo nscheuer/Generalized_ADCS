@@ -66,6 +66,7 @@ impl PyGNSS {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -94,9 +95,13 @@ impl PyGNSS {
     fn set_estimate_bias(&mut self, value: bool) {
         self.inner.estimate_bias = value
     }
+    /// Check sensor enablement and any applicable visibility limits.
     fn availability(&self) -> bool {
         self.inner.availability()
     }
+    /// Return inertial position (m) and velocity (m/s) without noise or bias.
+    ///
+    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
@@ -113,6 +118,9 @@ impl PyGNSS {
                 .to_vec(),
         )
     }
+    /// Return inertial position (m) and velocity (m/s) with bias only.
+    ///
+    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
@@ -129,6 +137,9 @@ impl PyGNSS {
                 .to_vec(),
         )
     }
+    /// Return inertial position (m) and velocity (m/s) with noise only.
+    ///
+    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
@@ -145,6 +156,9 @@ impl PyGNSS {
                 .to_vec(),
         )
     }
+    /// Return inertial position (m) and velocity (m/s) with noise and bias.
+    ///
+    /// In the Python backend, `position` is `position_inertial`, `velocity` is `velocity_inertial`.
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
@@ -161,21 +175,27 @@ impl PyGNSS {
                 .to_vec(),
         )
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
     fn jacobian_relative_quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.jacobian_relative_quaternion().to_vec())
     }
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
     fn jacobian_relative_mrp(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.jacobian_relative_mrp().to_vec())
     }
+    /// Return the measurement Jacobian for a body rotation vector (rad).
     fn jacobian_relative_angle_vector(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.jacobian_relative_angle_vector().to_vec())
     }
+    /// Return the GNSS measurement Jacobian with respect to inertial position (m).
     fn jacobian_position(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.jacobian_position().to_vec())
     }
+    /// Return the GNSS measurement Jacobian with respect to inertial velocity (m/s).
     fn jacobian_velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.jacobian_velocity().to_vec())
     }
+    /// Return the measurement Jacobian with respect to the sensor bias.
     fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.jacobian_bias().to_vec())
     }
