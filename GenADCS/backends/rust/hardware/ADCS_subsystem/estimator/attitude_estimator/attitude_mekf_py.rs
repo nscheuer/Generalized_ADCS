@@ -182,6 +182,7 @@ pub(crate) fn parse_sensor_config(
         enabled,
         offsets,
         reference,
+        ..SensorConfig::default()
     })
 }
 

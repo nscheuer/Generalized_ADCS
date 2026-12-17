@@ -256,7 +256,7 @@ def step_augmented_srukf(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
@@ -268,9 +268,27 @@ def step_augmented_srukf(
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_srukf(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, alpha, beta, kappa, 0, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        alpha,
+        beta,
+        kappa,
+        0,
+        None,
+        None,
     )
 
 
@@ -296,6 +314,7 @@ def _step_augmented_srukf(
     kappa: float | None,
     flags: int,
     diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
@@ -407,11 +426,14 @@ def _step_augmented_srukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: augmented SRUKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: augmented SRUKF sensor",
+                        i,
+                        "update skipped (predicted measurement is not finite)",
+                    )
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -426,7 +448,12 @@ def _step_augmented_srukf(
             q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
         )
         if correction is None:
-            print("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print(
+                    "WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
         q, w, aug_state, s_mat, s_z, gain = correction
         if diagnostics is not None and flags & 0x370:

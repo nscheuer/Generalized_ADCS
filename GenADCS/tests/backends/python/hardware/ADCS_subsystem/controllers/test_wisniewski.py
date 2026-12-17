@@ -48,9 +48,9 @@ def _make_mtqs() -> list[Magnetorquer]:
 def test_wisniewski_validation_and_requires_magnetometer() -> None:
     assert issubclass(Wisniewski, Controller)
     with pytest.raises(ValueError):
-        Wisniewski(kp=-1.0, kd=1.0)
+        Wisniewski(kp=np.nan, kd=1.0)
     with pytest.raises(ValueError):
-        Wisniewski(kp=1.0, kd=-1.0)
+        Wisniewski(kp=1.0, kd=np.inf)
 
     geometry = SatelliteGeometry(mass=10.0, inertia=np.diag((0.1, 0.1, 0.1)), panels=[])
     env = Environment(planetary_body=Earth(), magnetic_field=IGRF14())

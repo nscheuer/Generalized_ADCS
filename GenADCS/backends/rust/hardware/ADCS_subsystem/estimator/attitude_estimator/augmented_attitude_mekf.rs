@@ -1170,7 +1170,11 @@ fn step_impl(
             aug_state = an;
             p = pn;
         } else {
-            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented MEKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 
@@ -1265,7 +1269,11 @@ fn step_impl(
             aug_state = an;
             p = pn;
         } else {
-            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented MEKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

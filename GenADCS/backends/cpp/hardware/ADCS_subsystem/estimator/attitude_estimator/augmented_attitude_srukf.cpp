@@ -438,8 +438,8 @@ AugmentedState step_impl(
     }
     if ((kind == 1 || kind == 3 || kind == 4 || kind == 5) &&
         !local_sensor.reference.allFinite()) {
-      std::cerr << "WARNING: augmented SRUKF sensor " << i
-                << " update skipped (predicted measurement is not finite)\n";
+      report_skipped(sensor, "augmented SRUKF sensor " + std::to_string(i),
+                     "predicted measurement is not finite");
       continue;
     }
 
@@ -522,8 +522,8 @@ AugmentedState step_impl(
         z_pts.row(k) = z_k.transpose();
       }
       if (!all_finite) {
-        std::cerr << "WARNING: augmented SRUKF sensor " << i
-                  << " update skipped (predicted measurement is not finite)\n";
+        report_skipped(sensor, "augmented SRUKF sensor " + std::to_string(i),
+                       "predicted measurement is not finite");
         continue;
       }
       if (kind == 4 || kind == 5) {
@@ -559,8 +559,7 @@ AugmentedState step_impl(
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: augmented SRUKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "augmented SRUKF measurement", e.what());
       continue;
     }
     if (log) {
@@ -612,14 +611,11 @@ void AugmentedAttitudeSRUKF::update_sample(
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
     double alpha, double beta, std::optional<double> kappa) {
   const detail::AugmentedDiagnostics log(output, row);
-  current = step_impl(
-      current.quaternion, current.rate, current.aug_state, current.covariance,
-      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
-      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings,
-      sensors, &mag_field_i, alpha, beta, kappa,
-      log.requested() ? &log : nullptr);
-  detail::store_augmented_sample_diagnostics(current, config, truth, output,
-                                             row, "AugmentedSRUKF");
+  current = step_impl(current.quaternion, current.rate, current.aug_state, current.covariance,
+                      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
+                      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
+                      &mag_field_i, alpha, beta, kappa, log.requested() ? &log : nullptr);
+  detail::store_augmented_sample_diagnostics(current, config, truth, output, row);
 }
 
 std::map<std::string, Eigen::MatrixXd>

@@ -271,8 +271,7 @@ State AttitudeEKF::step(const State &state,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: EKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "EKF measurement", e.what());
     }
   }
   return current;
@@ -437,8 +436,7 @@ void AttitudeEKF::update_sample(State &current,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: EKF measurement update skipped (" << e.what()
-                << ")\n";
+      report_skipped(sensor, "EKF measurement", e.what());
     }
   }
   store("estimated_attitude", current.quaternion);
@@ -457,9 +455,6 @@ void AttitudeEKF::update_sample(State &current,
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const double score = attitude_nees(error_covariance, error);
-    if (std::isnan(score)) {
-      std::cerr << "WARNING: EKF NEES skipped (EKF tangent covariance is singular)\n";
-    }
     scalar("normalized_estimation_error_squared", score);
   }
 }
