@@ -386,8 +386,14 @@ void SimulationSampler::ensure_magnetic_model() {
     runtime_.wmm = std::make_unique<omni::environment::WMM>();
   }
 }
+const est::detail::BatchedUKFDiagnostics &SimulationSampler::diagnostics() {
+  auto &view = diagnostics_.view;
+  if (!view)
+    view.emplace(scratch_);
+  return *view;
+}
 void SimulationSampler::allocate_estimator_fields() {
-  batched_diagnostics_.view.reset();
+  diagnostics_.view.reset();
   // The active estimator writes its own widths; record() pads them to the
   // recorded widths with NaN.
   for (const auto &[name, width] : output_widths_)
@@ -768,21 +774,18 @@ void SimulationSampler::sample(const Vector &state, double time,
     else if (ukf_)
       est::AttitudeSequentialUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-          readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
+          readings_, devices_, diagnostics(), 0, ukf_->alpha, ukf_->beta,
           ukf_->kappa, ukf_->fine_sensor_underweighting, no_reading_update,
           sun_lit, model, process_inputs);
-    else if (batched_ukf_) {
-      auto &diagnostics = batched_diagnostics_.view;
-      if (!diagnostics)
-        diagnostics.emplace(scratch_);
-      diagnostics->update_sample(
+    else if (batched_ukf_)
+      diagnostics().update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, 0, batched_ukf_->alpha, batched_ukf_->beta,
           batched_ukf_->kappa, model, process_inputs);
-    } else if (srukf_)
+    else if (srukf_)
       est::AttitudeSequentialSRUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-          readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
+          readings_, devices_, diagnostics(), 0, srukf_->alpha, srukf_->beta,
           srukf_->kappa, srukf_->fine_sensor_underweighting, no_reading_update,
           sun_lit, model, process_inputs);
     else if (quest_ || triad_ || request_) {

@@ -509,11 +509,32 @@ estimator_models_from_python(const py::object &entries) {
   return models;
 }
 
+void attach_command_session(hardware::obc::OBCRuntime &runtime, std::size_t member) {
+  const py::object session = py::module_::import("GenADCS.backends.shared.session")
+                                 .attr("_claim_session")(member);
+  if (session.is_none()) return;
+
+  // The owning control context outlives the scoped GIL release in each
+  // binding. Only a requested pause or a live command needs to acquire it.
+  auto &hooks = runtime.session.emplace();
+  hooks.pause = [session](double time, const Eigen::VectorXd &y, int mode) {
+    py::gil_scoped_acquire acquire;
+    const std::vector<double> state(y.data(), y.data() + y.size());
+    return session.attr("_pause")(time, state, mode)
+        .cast<hardware::obc::CommandSession::Update>();
+  };
+  hooks.handled = [session](int sequence, double time, bool matched) {
+    py::gil_scoped_acquire acquire;
+    session.attr("_handled")(sequence, time, matched);
+  };
+}
+
 omni::propagation::ControlLoopContext build_control_context(
     const py::object &adcs, const py::object &obc_obj, double mu,
     omni::propagation::Runtime &runtime,
     const std::vector<hardware::Sensor> &sensors,
-    const omni::propagation::ModelSatellite *model = nullptr) {
+    const omni::propagation::ModelSatellite *model = nullptr,
+    std::size_t member = 0) {
   if (model && !std::equal(
                    model->sensors.begin(), model->sensors.end(), sensors.begin(),
                    sensors.end(), [](const auto &a, const auto &b) {
@@ -763,7 +784,7 @@ omni::propagation::ControlLoopContext build_control_context(
           return std::make_shared<hardware::obc::InFOV>(
               obj.attr("lat").cast<double>(),
               obj.attr("lon").cast<double>(),
-              obj.attr("alt").cast<double>(),
+              obj.attr("alt_km").cast<double>(),
               obj.attr("max_off_nadir_deg").cast<double>(),
               obj.attr("negate").cast<bool>(),
               obj.attr("goal").is_none() ? nullptr
@@ -846,7 +867,7 @@ omni::propagation::ControlLoopContext build_control_context(
         if (tname == "GroundStationElevationAbove") {
           return std::make_shared<hardware::obc::GroundStationElevationAbove>(
               obj.attr("lat").cast<double>(), obj.attr("lon").cast<double>(),
-              obj.attr("alt").cast<double>(),
+              obj.attr("alt_km").cast<double>(),
               obj.attr("min_el_deg").cast<double>(),
               obj.attr("negate").cast<bool>());
         }
@@ -975,6 +996,7 @@ omni::propagation::ControlLoopContext build_control_context(
     ctx.adcs_sm_rt.goal_objects = goal_table.objects;
     ctx.adcs_sm_rt.goal_names = goal_table.names;
 
+    attach_command_session(ctx.obc_rt, member);
     ctx.obc_work = hardware::obc::init_obc_work(ctx.obc_rt);
     ctx.obc_every = native_obc->N;
   }
@@ -1173,7 +1195,7 @@ void bind_uncoupled(py::module_ &module) {
                         py::reinterpret_borrow<py::object>(model_adcss[i]));
           ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
               build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors,
-                                    model ? &*model : nullptr));
+                                    model ? &*model : nullptr, i));
           if (model) {
             auto &models = ctrl_ctxs[i]->estimator_models;
             if (m.estimator)

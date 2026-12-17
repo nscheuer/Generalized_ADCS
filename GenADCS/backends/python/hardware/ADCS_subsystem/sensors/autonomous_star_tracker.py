@@ -25,7 +25,7 @@ from .kernels import (
     star_tracker_residual,
     star_tracker_sun_excluded,
 )
-from .sensor import Sensor
+from .sensor import Sensor, StandaloneStream
 
 
 class AutonomousStarTracker:
@@ -55,6 +55,9 @@ class AutonomousStarTracker:
 
     # Older pickled trackers have no limb setting.
     _earth_limb_margin: float = 0.0
+
+    _measurement_stream = StandaloneStream.AUTONOMOUS_STAR_TRACKER
+    seed = 0
 
     def __init__(
         self,

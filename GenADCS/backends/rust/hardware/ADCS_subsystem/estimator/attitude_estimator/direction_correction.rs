@@ -9,6 +9,7 @@ pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_sub
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
 };
+use math_native::{dot3, quat_to_mat3 as dcm, rotvec_to_quat as rotation_to_q, skew3 as skew};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -573,46 +574,6 @@ pub fn correct_direction<const N: usize>(
     }))
 }
 
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 /// Unit vector along `v`; a zero vector is returned unchanged.
 fn unit3(v: [f64; 3]) -> [f64; 3] {
     let n = dot3(v, v).sqrt();
@@ -623,6 +584,3 @@ fn unit3(v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}

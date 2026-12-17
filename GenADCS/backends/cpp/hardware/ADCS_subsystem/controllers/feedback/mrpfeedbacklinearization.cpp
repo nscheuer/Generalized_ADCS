@@ -1,4 +1,5 @@
 #include "mrpfeedbacklinearization.hpp"
+#include "../../../../helpers/math/vector.hpp"
 
 #include <Eigen/Geometry>
 #include <cmath>
@@ -7,6 +8,8 @@
 namespace omni::hardware::controllers {
 
 namespace {
+
+using omni::math::skew;
 
 Eigen::Vector3d quaternion_to_mrp(const Eigen::Vector4d &q_in) {
   double norm = q_in.norm();
@@ -23,12 +26,6 @@ Eigen::Vector3d quaternion_to_mrp(const Eigen::Vector4d &q_in) {
     sigma = -sigma / s2;
   }
   return sigma;
-}
-
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d m;
-  m << 0.0, -v[2], v[1], v[2], 0.0, -v[0], -v[1], v[0], 0.0;
-  return m;
 }
 
 Eigen::Matrix3d mrp_b_matrix(const Eigen::Vector3d &sigma) {

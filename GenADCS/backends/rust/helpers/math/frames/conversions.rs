@@ -1,4 +1,5 @@
-//! Rust-native coordinate-frame selection and conversion operations.
+//! Rotations between GCRF, ECEF, Body, LVLH and TEME. LVLH means RSW axes:
+//! radial, along-track, cross-track. See docs/source/CONVENTIONS.md.
 
 use super::{ecef_geo, gcrf_teme, lvlh, mm, qmat, teme_ecef, tr, M, V};
 

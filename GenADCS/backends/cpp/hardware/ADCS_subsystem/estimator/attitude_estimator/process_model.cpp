@@ -1,4 +1,5 @@
 #include "process_model.hpp"
+#include "../../../../helpers/math/vector.hpp"
 #include "../../../../helpers/math/matrix_exponential.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
@@ -12,6 +13,8 @@ namespace {
 using V3 = Eigen::Vector3d;
 using V4 = Eigen::Vector4d;
 using M6 = Eigen::Matrix<double, 6, 6>;
+using omni::math::skew;
+
 const std::vector<std::string> kDisturbanceNames = {
     "gravity_gradient", "residual_dipole", "drag", "srp", "thruster"};
 constexpr double kJacobianStep = 1e-6;
@@ -54,11 +57,6 @@ Eigen::Matrix3d validated_inertia(Eigen::Matrix3d j) {
   return j;
 }
 
-Eigen::Matrix3d skew(const V3 &v) {
-  Eigen::Matrix3d s;
-  s << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
-  return s;
-}
 /// Body-from-inertial rotation of a scalar-first quaternion.
 Eigen::Matrix3d rotation(const V4 &q) {
   return Eigen::Quaterniond(q[0], q[1], q[2], q[3])
