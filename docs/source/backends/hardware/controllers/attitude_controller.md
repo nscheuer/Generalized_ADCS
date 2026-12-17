@@ -20,19 +20,20 @@ $$
 
 3. **Desaturation.** [Hogan–Schaub management](desaturation/hogan_schaub_desaturation.md) computes a wheel bias $\mathbf u_0$. With positive `mtq_gain` and magnetorquers installed, it also commands the magnetorquers to unload wheel momentum.
 
-4. **Allocation.** When dumping is active, all four allocators request the remaining body torque from the wheels. The controller uses the measured body field $\mathbf B_b$ and the dipole **after** applying the actuator limits.
+4. **Allocation.** The order of pointing and magnetic dumping depends on the allocator.
+
+- `L2Allocator` and `LInfinityAllocator` point with the wheels only. The dump dipoles are set first. The wheels then supply the rest of the body torque, using the measured body field $\mathbf B_b$ and the dipole **after** applying the actuator limits:
 
 $$
 \boldsymbol{\tau}_{\rm req} = \boldsymbol{\tau}_c -
 (A_{\rm mtq}\mathbf m_{\rm cmd})\times\mathbf B_b .
 $$
 
-Without a usable field reading, the dump command is zero. With no magnetic dumping, the request is $\boldsymbol{\tau}_c$.
+- `LPAllocator` and `QPAllocator` point first, with the wheels and magnetorquers together. The dump then uses the capacity that is left, and it is [scaled to fit every actuator limit](desaturation/hogan_schaub_desaturation.md). It does not change the body torque if the wheels can produce torque about all three axes. With one or two wheels it generally does.
 
-- `L2Allocator` and `LInfinityAllocator` allocate the request to the wheels and scale the projected bias to fit the wheel limits.
-- `LPAllocator` and `QPAllocator` normally allocate jointly to the wheels and magnetorquers. During magnetic dumping they leave the dipole commands intact and solve for the wheels alone. In either case, Hogan–Schaub management applies its bounded wheel nullspace correction after allocation.
+All four then apply the projected wheel bias, scaled to fit the wheel limits. Without a usable field reading, the dump command is zero.
 
-`reference_torque` records $\boldsymbol{\tau}_c$. To compare it with the commands during dumping, add the predicted magnetic torque to the body torque from the wheels. Agreement requires enough wheel authority to supply the remaining torque.
+`reference_torque` records $\boldsymbol{\tau}_c$. To compare it with the commands during dumping, add the predicted magnetic torque to the body torque from the wheels. Agreement requires enough actuator authority, and with LP or QP dumping also wheels that span all three axes.
 
 ## API Reference
 
