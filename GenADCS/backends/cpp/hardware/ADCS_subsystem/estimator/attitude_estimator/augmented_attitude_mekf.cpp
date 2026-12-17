@@ -458,6 +458,7 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
   Eigen::MatrixXd phi = Eigen::MatrixXd::Identity(n_total, n_total);
 
   if (!dynamic_mode) {
+    // q maps inertial to body, so a body rate w turns it by -w * dt.
     const Eigen::Vector3d rotation = -w * dt;
     const Q increment = expmap(rotation);
     q_next = vec(increment * quat(q));
