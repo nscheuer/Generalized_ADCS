@@ -155,7 +155,7 @@ default error policy and command limits.
 A positive `InFOV` used directly as the transition trigger sends its
 `goal=` to the ADCS. Without one it constructs a `CoordinateGoal` for the
 ground point. Either takes priority over a goal bound to the destination
-mode. The third positional argument is altitude in metres. Pass
+mode. The third positional argument is altitude in kilometres. Pass
 `max_off_nadir_deg` by name to set the cone angle.
 
 For example, let `visible = InFOV(0, -61, max_off_nadir_deg=70)`. Compare
@@ -175,8 +175,15 @@ desired goal to the destination mode for a compound condition.
 
 - Altitude is **spherical** (‖r‖ − R⊕), not geodetic: a 500 km spherical
   altitude reads about 521 km geodetic at the pole.
-- Ground-station elevation is measured from the **geocentric zenith**: a
-  geodetic 10.00° elevation reads about 9.81° at 45°N.
+- `GroundStationElevationAbove` measures elevation above the **local tangent
+  plane** using the WGS84 ellipsoid normal, as the viewer does. Set the same
+  elevation mask in both. The trigger checks at OBC ticks, while the viewer
+  interpolates between recorded samples.
+- `InFOV` requires the target to lie inside the spacecraft's off-nadir cone
+  and the spacecraft to be at or above the target's local horizontal. This
+  plane passes through the target at its specified height. At 1 km height
+  and −0.5° elevation the condition is false, even if the sightline clears
+  the ellipsoid. Both visibility triggers ignore terrain and refraction.
 - The Sun angle uses the true Sun vector and the **true attitude**, and is
   evaluated even inside the umbra.
 

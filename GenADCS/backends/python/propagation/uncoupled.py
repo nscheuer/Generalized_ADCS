@@ -67,7 +67,7 @@ from ._control_loop import (
     step_ctrl,
 )
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
-    _rk4_attitude_step_on_orbit,
+    attitude_derivative,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
@@ -78,6 +78,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
+    rk4_with_wheel_events,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -363,7 +364,7 @@ def _simulate_uncoupled_loop(
     full_steps: int,
     remainder: float,
     runtime: RuntimeParameters,
-    stages,
+    stages: RuntimeParameters,
     output: np.ndarray,
     start: int,
     count: int,
@@ -430,25 +431,20 @@ def _simulate_uncoupled_loop(
         refresh_body_disturbances(runtime, seed, row)
         # The orbit advances using its independent Keplerian or SGP4 model.
         # Each attitude RK4 stage sees that orbit at its own stage time.
-        position, velocity = _orbit_after(
-            y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
-        )
         if reference_mode < 0:
-            mid_position, mid_velocity = _orbit_after(
-                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, 0.5 * step_dt
-            )
-            y = _rk4_attitude_step_on_orbit(
+            y = rk4_with_wheel_events(
                 y,
                 epoch_jd,
                 step_dt,
                 stages,
-                mid_position,
-                mid_velocity,
-                position,
-                velocity,
+                attitude_derivative,
+                _orbit_after,
+                (runtime.mu, sgp4_record, initial_jd, orbit_elapsed),
             )
-        y[7:10] = position
-        y[10:13] = velocity
+        else:
+            y[7:10], y[10:13] = _orbit_after(
+                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
+            )
         check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
             set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)

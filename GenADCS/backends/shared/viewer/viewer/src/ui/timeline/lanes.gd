@@ -4,7 +4,7 @@ extends RefCounted
 ## - eclipse: sunlit / penumbra / umbra spans from shadow_factor;
 ## - passes: for each ground site of scene.json "timeline", when the spacecraft
 ##   is above the site's minimum elevation (same rule as
-##   ADCS.viz.timeline.ground_passes: geodetic elevation, linear rise/set).
+##   GenADCS.backends.shared.viewer.timeline.ground_passes: geodetic elevation, linear rise/set).
 
 enum Light { SUNLIT, PENUMBRA, UMBRA }
 

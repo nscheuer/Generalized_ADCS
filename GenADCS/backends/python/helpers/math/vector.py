@@ -1,3 +1,7 @@
+"""For vectors in the same frame, skew(a) times b is the cross product a x b.
+See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 from numba import njit
 

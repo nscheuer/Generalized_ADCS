@@ -93,7 +93,8 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   derivative(y, jd, r, dy);
   return dy;
 }
-void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy) {
+void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
+                const Vector *step_start) {
   Q q = y.segment<4>(0);
   q.normalize();
   const V omega = y.segment<3>(4), pos = y.segment<3>(7),
@@ -225,9 +226,13 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy) {
   dy.segment<3>(4) = omegadot;
   dy.segment<3>(7) = vel;
   dy.segment<3>(10) = accel + force / r.mass;
+  // An RK4 trial can reach a stop before the accepted state does. Only
+  // enforce a stop already reached at the start of this substep. The gyro
+  // term above still uses the actual stage momenta.
+  const Vector &start = step_start ? *step_start : y;
   bool any_at_limit = false;
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-    if (std::abs(y[13 + i]) >= r.wheel_max_momentum[i]) {
+    if (std::abs(start[13 + i]) >= r.wheel_max_momentum[i]) {
       any_at_limit = true;
       break;
     }
@@ -254,8 +259,9 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy) {
       const double rate =
           -applied_wheel[i] -
           r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
-      if ((y[13 + i] >= r.wheel_max_momentum[i] && rate > 0.0) ||
-          (y[13 + i] <= -r.wheel_max_momentum[i] && rate < 0.0)) {
+      const double limit = r.wheel_max_momentum[i];
+      if ((start[13 + i] >= limit && y[13 + i] >= limit && rate > 0.0) ||
+          (start[13 + i] <= -limit && y[13 + i] <= -limit && rate < 0.0)) {
         dy[13 + i] = 0.0;
         eff_torque -= r.wheel_axes.row(i).transpose() * applied_wheel[i];
         changed = true;

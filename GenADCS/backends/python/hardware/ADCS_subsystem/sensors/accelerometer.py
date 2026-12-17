@@ -17,6 +17,10 @@ class Accelerometer:
 
     Inputs ``acceleration_inertial`` and ``gravity_inertial`` are combined as
     ``a - g`` (specific force), then transformed using the shared mounting.
+
+    ``noise`` is the 3 x 3 covariance of one reading in (m/s²)². ``bias`` is three
+    values or a bias model, and ``saturation_value`` is the largest reading per
+    axis, both in m/s² and in sensor axes.
     """
 
     _measurement_stream = StandaloneStream.ACCELEROMETER

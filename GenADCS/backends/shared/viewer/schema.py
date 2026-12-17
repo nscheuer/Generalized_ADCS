@@ -86,36 +86,79 @@ REQUIRED_CHANNELS: Dict[str, Channel] = {c.name: c for c in [
 ]}
 
 #: Optional channels. ``width`` of ``0`` means it is set per log (e.g. number of wheels).
-OPTIONAL_CHANNELS: Dict[str, Channel] = {c.name: c for c in [
-    _ch("r_moon", 3, "km", "GCRS", description="apparent geocentric Moon position"),
-    _ch("q_sun_gcrs", 4, "-", "-", description="Sun body-to-GCRS orientation"),
-    _ch("q_moon_gcrs", 4, "-", "-", description="Moon body-to-GCRS orientation"),
-    *[_ch(f"r_{body}", 3, "km", "GCRS", description=f"geocentric {body} position") for body in
-      ("mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune")],
-    *[_ch(f"q_{body}_gcrs", 4, "-", "-", description=f"{body} body-to-GCRS orientation") for body in
-      ("mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune")],
-    _ch("sunlit_binary", 1, "-", "-",
-        description="eclipse flag the simulation used (1 sunlit, 0 eclipse)"),
-    _ch("b_field", 3, "T", "GCRS", description="geomagnetic field at the spacecraft"),
-    _ch("rho", 1, "kg/m^3", "-", description="atmospheric density"),
-    _ch("h_wheel", 0, "N m s", "-", description="wheel momentum relative to the body, per wheel"),
-    _ch("wheel_speed", 0, "rad/s", "-", description="wheel spin rate relative to the body, per wheel"),
-    _ch("h_rw_body", 3, "N m s", "BODY", description="total wheel momentum as a body vector (sum h_i a_i)"),
-    _ch("u_cmd", 0, "mixed", "-",
-        description="actuator commands in satellite.actuators order (MTQ A m^2, RW N m)"),
-    _ch("tau_act_body", 3, "N m", "BODY", description="total actuator torque"),
-    _ch("tau_dist_body", 3, "N m", "BODY", description="total disturbance torque"),
-    _ch("target_kind", 1, "-", "-", description="goal encoding, see TARGET_KIND"),
-    _ch("target", 4, "mixed", "GCRS",
-        description="kind 1: [nan, unit dir]; 2: q_gcrs_body target; 3: [nan, position km]"),
-    _ch("w_target", 3, "rad/s", "GCRS", description="target angular velocity"),
-    _ch("boresight_body", 3, "-", "BODY", description="boresight of the active goal"),
-    _ch("pointing_err", 1, "rad", "-", description="angle between attitude and active goal"),
-    _ch("q_est", 4, "-", "-", description="estimated q_gcrs_body"),
-    _ch("w_est", 3, "rad/s", "BODY", description="estimated angular velocity"),
-    _ch("r_est", 3, "km", "GCRS", description="estimated spacecraft position"),
-    _ch("v_est", 3, "km/s", "GCRS", description="estimated spacecraft velocity"),
-]}
+OPTIONAL_CHANNELS: dict[str, Channel] = {
+    c.name: c
+    for c in [
+        _ch("r_moon", 3, "km", "GCRS", description="apparent geocentric Moon position"),
+        _ch("q_sun_gcrs", 4, "-", "-", description="Sun body-to-GCRS orientation"),
+        _ch("q_moon_gcrs", 4, "-", "-", description="Moon body-to-GCRS orientation"),
+        *[
+            _ch(f"r_{body}", 3, "km", "GCRS", description=f"geocentric {body} position")
+            for body in ("mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune")
+        ],
+        *[
+            _ch(f"q_{body}_gcrs", 4, "-", "-", description=f"{body} body-to-GCRS orientation")
+            for body in ("mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune")
+        ],
+        _ch(
+            "sunlit_binary",
+            1,
+            "-",
+            "-",
+            description="eclipse flag the simulation used (1 sunlit, 0 eclipse)",
+        ),
+        _ch("b_field", 3, "T", "GCRS", description="geomagnetic field at the spacecraft"),
+        _ch("rho", 1, "kg/m^3", "-", description="atmospheric density"),
+        _ch(
+            "h_wheel", 0, "N m s", "-", description="wheel momentum relative to the body, per wheel"
+        ),
+        _ch(
+            "wheel_speed",
+            0,
+            "rad/s",
+            "-",
+            description="wheel spin rate relative to the body, per wheel",
+        ),
+        _ch(
+            "h_rw_body",
+            3,
+            "N m s",
+            "BODY",
+            description="total wheel momentum as a body vector (sum h_i a_i)",
+        ),
+        _ch(
+            "u_cmd",
+            0,
+            "mixed",
+            "-",
+            description="actuator commands in satellite.actuators order (MTQ A m^2, RW N m)",
+        ),
+        _ch("tau_act_body", 3, "N m", "BODY", description="total actuator torque"),
+        _ch("tau_dist_body", 3, "N m", "BODY", description="total disturbance torque"),
+        _ch("target_kind", 1, "-", "-", description="goal encoding, see TARGET_KIND"),
+        _ch(
+            "target",
+            4,
+            "mixed",
+            "GCRS",
+            description="kind 1: [nan, unit dir]; 2: q_gcrs_body target; 3: [nan, position km]",
+        ),
+        _ch("w_target", 3, "rad/s", "GCRS", description="target angular velocity"),
+        _ch("boresight_body", 3, "-", "BODY", description="boresight of the active goal"),
+        _ch("pointing_err", 1, "rad", "-", description="angle between attitude and active goal"),
+        _ch("q_est", 4, "-", "-", description="estimated q_gcrs_body"),
+        _ch(
+            "boresight_est",
+            3,
+            "-",
+            "GCRS",
+            description="boresight of the active goal, rotated by the estimated attitude",
+        ),
+        _ch("w_est", 3, "rad/s", "BODY", description="estimated angular velocity"),
+        _ch("r_est", 3, "km", "GCRS", description="estimated spacecraft position"),
+        _ch("v_est", 3, "km/s", "GCRS", description="estimated spacecraft velocity"),
+    ]
+}
 
 
 def channel_spec(name: str, width: Optional[int] = None, **overrides: Any) -> Channel:
