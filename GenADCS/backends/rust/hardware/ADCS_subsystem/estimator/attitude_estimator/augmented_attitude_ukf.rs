@@ -851,7 +851,7 @@ pub(crate) fn compute_measurement_sigma_points(
             z_mean[2] += pts.w_m[k] * mw[2];
         }
         let mut dz = z_pts;
-        for row in dz.chunks_exact_mut(3) {
+        for row in dz.as_chunks_mut::<3>().0 {
             for a in 0..3 {
                 row[a] -= z_mean[a];
             }
