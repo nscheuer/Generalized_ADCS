@@ -18,6 +18,7 @@ from GenADCS.backends.python.environment.ephemeris import (
 from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
+from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
     CTRL_CUSTOM,
@@ -87,7 +88,13 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
 _NO_DYNAMICS = SimpleNamespace(forces=(), torques=())
 
 
-def prepare_model(satellite, model_satellite, runtime, sensor_config, environment):
+def prepare_model(
+    satellite: Satellite,
+    model_satellite: Satellite | None,
+    runtime: RuntimeParameters,
+    sensor_config: SensorConfig,
+    environment: Environment,
+) -> tuple[RuntimeParameters, SensorConfig]:
     """Return the runtime and sensor arrays one model satellite describes.
 
     Without a model satellite these are the truth ``runtime`` and
@@ -114,8 +121,7 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
     model_config = prepare_sensors(
         model_satellite.adcs.sensors if sensor_config[0].size else [], environment
     )
-    model_config = (*model_config[:8], sensor_config[8], *model_config[9:])
-    return model_runtime, model_config
+    return model_runtime, model_config._replace(enabled=sensor_config.enabled)
 
 
 def model_bus_inertia(model_runtime) -> np.ndarray:
