@@ -185,8 +185,14 @@ def simulate_constellation(
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
         return _cpp_simulate(
-            sat, environment, dyn_list[i], state_list[i], quiet, backend="C",
-            resultsformat=with_orbit_record(resultsformat, sat), seed=_noise_seed(base_seed, i),
+            sat,
+            environment,
+            dyn_list[i],
+            state_list[i],
+            quiet,
+            backend="C",
+            resultsformat=with_orbit_record(resultsformat, sat),
+            seed=_noise_seed(base_seed, i),
             **({} if model_sat is None else {"model_satellite": model_sat}),
         )
 

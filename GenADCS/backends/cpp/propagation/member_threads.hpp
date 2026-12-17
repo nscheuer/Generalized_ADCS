@@ -23,8 +23,8 @@ namespace omni::propagation {
 /// lowest member number wins a tie. That is the failure a loop over time, then
 /// members, meets first, so it does not depend on the number of threads.
 template <class Step, class Poll>
-void run_members(std::size_t members, std::size_t steps, std::size_t threads,
-                 const Step &step, const Poll &poll) {
+void run_members(std::size_t members, std::size_t steps, std::size_t threads, const Step &step,
+                 const Poll &poll) {
   std::atomic<std::size_t> next{0}, done{0}, end{steps};
   std::mutex lock;
   std::condition_variable finished_one;
@@ -63,7 +63,8 @@ void run_members(std::size_t members, std::size_t steps, std::size_t threads,
       workers.emplace_back(work);
     } catch (const std::system_error &) {
       // The system has no thread left. The ones already running do the work.
-      if (workers.empty()) throw;
+      if (workers.empty())
+        throw;
       break;
     }
   }
@@ -71,9 +72,8 @@ void run_members(std::size_t members, std::size_t steps, std::size_t threads,
   for (bool running = true; running;) {
     {
       std::unique_lock<std::mutex> guard(lock);
-      running = !finished_one.wait_for(guard, std::chrono::milliseconds(50), [&] {
-        return finished == workers.size();
-      });
+      running = !finished_one.wait_for(guard, std::chrono::milliseconds(50),
+                                       [&] { return finished == workers.size(); });
     }
     if (!stopped) {
       try {
@@ -85,8 +85,11 @@ void run_members(std::size_t members, std::size_t steps, std::size_t threads,
       }
     }
   }
-  for (auto &worker : workers) worker.join();
-  if (stopped) std::rethrow_exception(stopped);
-  if (failure) std::rethrow_exception(failure);
+  for (auto &worker : workers)
+    worker.join();
+  if (stopped)
+    std::rethrow_exception(stopped);
+  if (failure)
+    std::rethrow_exception(failure);
 }
 } // namespace omni::propagation
