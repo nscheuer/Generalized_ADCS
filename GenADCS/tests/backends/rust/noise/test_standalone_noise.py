@@ -1,6 +1,7 @@
 """Standalone Rust bindings must not reuse Gaussian values across samples."""
 
 from importlib import import_module
+from typing import Any
 
 import numpy as np
 import pytest
@@ -27,14 +28,14 @@ def test_standalone_noise_streams(width):
     np.testing.assert_array_equal(actual, np.random.default_rng(12).standard_normal((8, width)))
 
 
-@pytest.mark.parametrize(
-    ("create", "covariance"),
-    [
-        (lambda: Noise(np.diag([1.0, 4.0, 9.0])), np.diag([1.0, 4.0, 9.0])),
-        (lambda: GaussianWhiteNoise(2.0), 4.0 * np.eye(3)),
-    ],
-)
-def test_seeded_noise_is_independent_of_other_objects_and_matches_python(create, covariance):
+@pytest.mark.parametrize("white", [False, True], ids=["covariance", "white"])
+def test_seeded_noise_is_independent_of_other_objects_and_matches_python(white: bool) -> None:
+    rust = import_module("GenADCS.backends.rust.noise")
+    covariance = 4.0 * np.eye(3) if white else np.diag([1.0, 4.0, 9.0])
+
+    def create() -> Any:
+        return rust.GaussianWhiteNoise(2.0) if white else rust.Noise(covariance)
+
     x = np.zeros(3)
     alone, shared, other = (create() for _ in range(3))
     reference = PythonNoise(covariance)
@@ -42,7 +43,7 @@ def test_seeded_noise_is_independent_of_other_objects_and_matches_python(create,
         model.seed = 7
     other.seed = 8
     expected = np.array([alone.apply(x, 1.0) for _ in range(8)])
-    mixed = []
+    mixed: list[np.ndarray] = []
     for _ in range(8):
         other.apply(x, 1.0)
         mixed.append(shared.apply(x, 1.0))

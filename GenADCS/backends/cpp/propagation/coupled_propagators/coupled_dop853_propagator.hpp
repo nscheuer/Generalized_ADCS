@@ -4,10 +4,9 @@
 #include <tuple>
 namespace omni::propagation {
 /// Perform one DOP853 trial step, returning (candidate, endpoint derivative, error norm).
-std::tuple<Vector, Vector, double> dop853_attempt(const Vector &,
-                                                  const Vector &, double,
-                                                  double, const Runtime &,
-                                                  double, const Vector &);
+std::tuple<Vector, Vector, double>
+dop853_attempt(const Vector &y, const Vector &f, double jd, double h,
+               const Runtime &p, double rtol, const Vector &atol);
 /// Stage storage kept between steps so that a step does not allocate.
 struct DOP853Workspace {
   std::array<Vector, 13> k;

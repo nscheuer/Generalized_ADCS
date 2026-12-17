@@ -172,6 +172,7 @@ pub(super) fn simulate_uncoupled(
         runtime_py,
         estimator_models,
         &mut ephemerides,
+        0,
     )?;
     let (result, signal_error) = py.allow_threads(move || {
         let mut signal_error = None;

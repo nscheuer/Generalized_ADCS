@@ -1,0 +1,6 @@
+include GenADCS/backends/cpp/CMakeLists.txt
+recursive-include GenADCS/backends/cpp *.h *.hpp *.c *.cpp
+recursive-include GenADCS/backends/rust Cargo.toml *.rs
+include GenADCS/backends/rust/Cargo.lock
+prune GenADCS/backends/rust/target
+prune GenADCS/backends/cpp/build

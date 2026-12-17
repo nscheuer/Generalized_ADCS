@@ -72,7 +72,8 @@ struct ProgressBar {
 void bind_integrate(py::module_ &m) {
   const auto check_interrupted = omni::propagation::python_signal_check();
   m.def("set_interrupted", &omni::propagation::set_interrupted,
-        py::arg("value"));
+        py::arg("value"),
+        "Set the stop flag checked by the native integration loops.");
   m.def("sample_sensors",
         [](py::array_t<double, py::array::c_style | py::array::forcecast> times,
            const Eigen::MatrixXd &states, double jd, double interval,
@@ -120,25 +121,29 @@ void bind_integrate(py::module_ &m) {
           }
           return sample_sensors(native_times, states, jd, interval, *r,
                                 std::move(sensors), seed);
-        });
+        },
+        py::arg("times"), py::arg("states"), py::arg("jd"), py::arg("interval"),
+        py::arg("runtime"), py::arg("adcs"), py::arg("seed"),
+        "Sample states at elapsed times (s) from UTC Julian date jd with interval in seconds.");
   m.def(
       "integrate_rk4",
-      [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, bool progress,
+      [check_interrupted](Vector y, double jd, double dt, double tf, py::object runtime, bool progress,
          std::size_t every, py::handle chunk_steps) {
-        auto r = runtime_from_python(p);
+        auto r = runtime_from_python(runtime);
         ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0, chunk_steps);
         return output(integrate_rk4(y, jd, dt, tf, r, bar.callback(), every,
                                     {}, check_interrupted));
       },
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
       py::arg("runtime"), py::arg("progress") = false,
-      py::arg("record_every") = 1, py::arg("progress_chunk_steps") = 500);
+      py::arg("record_every") = 1, py::arg("progress_chunk_steps") = 500,
+      "Integrate by fixed RK4 steps of dt seconds from UTC Julian date jd to elapsed time tf (s).");
   m.def(
       "integrate_dop853",
-      [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, double rtol,
+      [check_interrupted](Vector y, double jd, double dt, double tf, py::object runtime, double rtol,
          Vector atol, double max_step, double min_step, bool progress,
          std::size_t every, py::handle chunk_steps) {
-        auto r = runtime_from_python(p);
+        auto r = runtime_from_python(runtime);
         ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0, chunk_steps);
         return output(integrate_dop853(y, jd, dt, tf, r, rtol, atol, max_step,
                                        min_step, bar.callback(), every, {},
@@ -147,5 +152,6 @@ void bind_integrate(py::module_ &m) {
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
       py::arg("runtime"), py::arg("rtol"), py::arg("atol"), py::arg("max_step"),
       py::arg("min_step"), py::arg("progress") = false,
-      py::arg("record_every") = 0, py::arg("progress_chunk_steps") = 500);
+      py::arg("record_every") = 0, py::arg("progress_chunk_steps") = 500,
+      "Integrate with adaptive steps from UTC Julian date jd. All durations are in seconds.");
 }
