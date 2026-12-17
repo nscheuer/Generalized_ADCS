@@ -214,10 +214,16 @@ SeparateTrajectory integrate_uncoupled(
       Eigen::Vector3d mid_velocity;
       const Eigen::Vector3d mid_position =
           orbit_after(state, step_start, 0.5 * step_dt, mid_velocity);
-      state = rk4_attitude_step_on_orbit(state,
-          initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-          step_dt, *runtime, mid_position, mid_velocity, next_position,
-          next_velocity);
+      const auto sample = [&](double offset) {
+        Eigen::Vector3d velocity;
+        const auto position = orbit_after(state, step_start, offset, velocity);
+        OrbitSample value;
+        value << position, velocity;
+        return value;
+      };
+      state = rk4_attitude_step_on_orbit(state, initial_julian_date + step_start / 86400.0, step_dt,
+                                         *runtime, mid_position, mid_velocity, next_position,
+                                         next_velocity, sample);
     }
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
@@ -332,10 +338,17 @@ SeparateTrajectory integrate_separate_rk4(
     const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
         mid_velocity);
+    const auto sample = [&](double offset) {
+      Eigen::Vector3d velocity;
+      const auto position = keplerian_position_velocity_step(
+          state.segment<3>(7), state.segment<3>(10), mu, offset, velocity);
+      OrbitSample value;
+      value << position, velocity;
+      return value;
+    };
     state = rk4_attitude_step_on_orbit(
-        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-        step_dt, runtime, mid_position, mid_velocity, next_position,
-        next_velocity);
+        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0, step_dt, runtime,
+        mid_position, mid_velocity, next_position, next_velocity, sample);
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
     check_integration_state(state, runtime.radius,

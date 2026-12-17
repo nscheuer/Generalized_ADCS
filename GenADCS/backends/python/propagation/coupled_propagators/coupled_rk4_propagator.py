@@ -60,6 +60,7 @@ from ._coupled_dynamics import (
     prepare_runtime as _prepare,
     project_wheel_momentum as _project_wheel_momentum,
     refresh_body_disturbances,
+    rk4_with_wheel_events,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     allocate_estimates,
@@ -70,18 +71,7 @@ from ._state_layout import pack_state, unpack_state
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
-    k1 = _derivative(y, epoch_jd, p)
-    trial = y + 0.5 * dt * k1
-    k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    trial = y + 0.5 * dt * k2
-    k3 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    trial = y + dt * k3
-    k4 = _derivative(trial, epoch_jd + dt / SECONDS_PER_DAY, p)
-    result = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-    result[0:4] /= np.sqrt(np.dot(result[0:4], result[0:4]))
-    if p.wheel_commands.size:
-        _project_wheel_momentum(result, p)
-    return result
+    return rk4_with_wheel_events(y, epoch_jd, dt, p, _derivative)
 
 
 @njit(cache=True, nogil=True)

@@ -10,14 +10,6 @@ namespace omni::propagation {
 namespace {
 constexpr double seconds_per_day = 86400.0;
 
-Vector attitude_derivative(const Vector &state, double jd,
-                           const Runtime &runtime) {
-  Vector result = derivative(state, jd, runtime);
-  // Orbit position and velocity are frozen during attitude-only propagation.
-  result.segment<6>(7).setZero();
-  return result;
-}
-
 Vector normalized(Vector state, const Runtime &runtime) {
   const double norm = state.segment<4>(0).norm();
   if (!std::isfinite(norm) || norm <= 0.0) {
@@ -41,42 +33,42 @@ Vector rk4_attitude_step(const Vector &input, double jd, double dt,
       input.segment<3>(7), input.segment<3>(10));
 }
 
-Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt,
-                                  const Runtime &runtime,
+Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt, const Runtime &runtime,
                                   const Eigen::Vector3d &mid_position,
                                   const Eigen::Vector3d &mid_velocity,
                                   const Eigen::Vector3d &end_position,
-                                  const Eigen::Vector3d &end_velocity) {
+                                  const Eigen::Vector3d &end_velocity, const OrbitAt &sample) {
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
   if (input.size() != 13 + runtime.wheel_commands.size()) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
-  const Vector state = normalized(input, runtime);
-  const Vector k1 = attitude_derivative(state, jd, runtime);
-  Vector stage = state + 0.5 * dt * k1;
-  stage.segment<3>(7) = mid_position;
-  stage.segment<3>(10) = mid_velocity;
-  const Vector k2 =
-      attitude_derivative(stage, jd + 0.5 * dt / seconds_per_day, runtime);
-  stage = state + 0.5 * dt * k2;
-  stage.segment<3>(7) = mid_position;
-  stage.segment<3>(10) = mid_velocity;
-  const Vector k3 =
-      attitude_derivative(stage, jd + 0.5 * dt / seconds_per_day, runtime);
-  stage = state + dt * k3;
-  stage.segment<3>(7) = end_position;
-  stage.segment<3>(10) = end_velocity;
-  const Vector k4 =
-      attitude_derivative(stage, jd + dt / seconds_per_day, runtime);
-  Vector result = state + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  Vector result = normalized(input, runtime);
+  OrbitSample mid, end;
+  mid << mid_position, mid_velocity;
+  end << end_position, end_velocity;
+  // Both prescribed orbit models provide exact intermediate samples. The
+  // standalone attitude step supplies three identical, frozen samples.
+  const auto orbit = [&](double offset) -> OrbitSample {
+    if (offset == dt)
+      return end;
+    if (offset == 0.5 * dt)
+      return mid;
+    if (sample)
+      return sample(offset);
+    const double t = offset / dt;
+    const auto start = input.segment<6>(7);
+    return start + 4.0 * t * (1.0 - t) * (mid - start) + t * (2.0 * t - 1.0) * (end - start);
+  };
+  RK4Workspace workspace;
+  rk4_step(result, jd, dt, runtime, workspace, orbit);
   if (!result.allFinite()) {
     throw std::invalid_argument(
         "non-finite state: the integration diverged (a state component is "
         "NaN or infinite)");
   }
-  return normalized(std::move(result), runtime);
+  return result;
 }
 
 Trajectory integrate_attitude_rk4(Vector state, double jd, double dt,
