@@ -10,6 +10,7 @@
 
 #include "coupled_propagators/coupled_rk4_propagator.hpp"
 #include "coupled_propagators/integrate.hpp"
+#include "member_threads.hpp"
 #include <numeric>
 #include <algorithm>
 #include <chrono>
