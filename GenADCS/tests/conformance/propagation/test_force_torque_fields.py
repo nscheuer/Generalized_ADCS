@@ -708,3 +708,50 @@ def test_constellation_totals_include_each_satellites_actuators(backend: str) ->
         np.testing.assert_array_equal(out["environmental_force"], 0.0)
         torques.append(out["magnetorquer_torque"])
     assert not np.array_equal(torques[0], torques[1])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("pair", [False, True], ids=["one-jet", "balanced-pair"])
+def test_body_impulse_from_one_full_thrust_pulse(backend: str, kind: str, pair: bool) -> None:
+    """Fire for 125 ms, then coast. The second jet cancels force and doubles torque."""
+    duration = 0.125
+    jets = [
+        Thruster((sign * 0.2, 0.0, 0.0), (0.0, sign, 0.0), thrust=0.1, isp=220.0)
+        for sign in ((1.0, -1.0) if pair else (1.0,))
+    ]
+    machine = ADCSStateMachine(
+        initial="burn",
+        modes=[
+            ADCSMode("burn", actuators={"Thruster": True}),
+            ADCSMode("coast", actuators={"Thruster": False}),
+        ],
+        timeline=[(duration, "coast")],
+    )
+    satellite = Satellite(
+        SatelliteGeometry(mass=4.0, inertia=np.eye(3)),
+        ADCSSubsystem(thrusters=jets, state_machine=machine),
+    )
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        State(AttitudeState(IDENTITY, np.zeros(3)), _orbit()),
+        _solver(kind, duration, 2 * duration),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1, thruster_force=True, thruster_torque=True, satellite_rate=True
+        ),
+    )
+    out = result.satellites["sat_000"].fields
+    # At ignition the body and inertial frames coincide. The body force is
+    # constant over the pulse. Only its inertial representation rotates.
+    impulse_y = 0.0 if pair else 0.0125  # 0.1 N for 1/8 s
+    angular_z = 0.005 if pair else 0.0025  # 0.2 m lever arm per jet
+    np.testing.assert_allclose(duration * out["thruster_force"][0], [0, impulse_y, 0], atol=1e-15)
+    np.testing.assert_allclose(duration * out["thruster_torque"][0], [0, 0, angular_z], atol=1e-15)
+    np.testing.assert_array_equal(out["thruster_force"][1:], 0.0)
+    np.testing.assert_array_equal(out["thruster_torque"][1:], 0.0)
+    # With Izz = 1 kg m², angular impulse equals the rate increment.
+    expected_rate = [[0, 0, 0], [0, 0, angular_z], [0, 0, angular_z]]
+    np.testing.assert_allclose(out["satellite_rate"], expected_rate, atol=1e-13, rtol=0.0)
