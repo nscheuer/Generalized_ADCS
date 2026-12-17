@@ -19,13 +19,29 @@ $$
 \mathbf{m}_{\text{body}} = \frac{k_m}{\|\mathbf{B}_b\|_2^2} \left(\mathbf{H}_{\text{err}} \times \mathbf{B}_b\right)
 $$
 
-which is allocated to the magnetorquers via:
+With `L2Allocator` or `LInfinityAllocator`, the magnetorquer commands are:
 
 $$
 \mathbf{m}_{\text{cmd}} = \operatorname{clip}\!\left(A_{\text{mtq}}^+ \mathbf{m}_{\text{body}},\, -\mathbf{m}_{\max},\, \mathbf{m}_{\max}\right)
 $$
 
-The [attitude controller](../attitude_controller.md) subtracts the predicted torque from this limited dipole before allocating wheel torques. With `LPAllocator` or `QPAllocator` the magnetorquers are reserved for dumping while it is active. All four allocators support the wheel nullspace correction even when `mtq_gain=0`. A nonzero correction requires redundant wheel axes and room within the torque limits.
+The [attitude controller](../attitude_controller.md) subtracts the predicted torque from this limited dipole before allocating wheel torques. All four allocators support the wheel nullspace correction even when `mtq_gain=0`. A nonzero correction requires redundant wheel axes and room within the torque limits.
+
+### Dumping after LP or QP allocation
+
+`LPAllocator` and `QPAllocator` use the magnetorquers for pointing, so the dump comes second. This is the order version 0.2.2 used. The allocator first finds the pointing commands $(\mathbf u_w, \mathbf m)$ with every actuator. The controller then adds a wheel torque and an opposite magnetic torque:
+
+$$
+\boldsymbol\tau_m = -k_m \left(I - \hat{\mathbf B}\hat{\mathbf B}^T\right)\mathbf H_{\text{err}}, \qquad
+\Delta\mathbf u_w = -A^+ \boldsymbol\tau_m, \qquad
+\Delta\mathbf m = M^+ \boldsymbol\tau_m,
+$$
+
+where column $j$ of $M$ is $\hat{\mathbf a}_{\text{mtq},j} \times \mathbf B_b$. Both are scaled by the largest common factor $\beta \in [0, 1]$ that keeps every actuator within its limit. If pointing already needs all of an actuator the dump would use, $\beta$ is zero and no momentum is dumped on that step.
+
+```{warning}
+The two torques cancel only if the wheels can produce $-\boldsymbol\tau_m$. With one or two wheels they generally cannot, and the remainder, $(I - AA^+)\boldsymbol\tau_m$, disturbs the attitude while the wheels unload. The disturbance grows with `mtq_gain`, so check the pointing error when you choose the gain for such a satellite.
+```
 
 ## Targets and validation
 
