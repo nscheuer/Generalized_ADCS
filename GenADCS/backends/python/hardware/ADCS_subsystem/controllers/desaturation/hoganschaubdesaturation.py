@@ -74,6 +74,95 @@ def hogan_schaub_mtq_dump(
     allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
 
 
+@njit(cache=True, nogil=True)
+def add_leftover_mtq_dump(
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
+    wheel_momenta: np.ndarray,
+    wheel_axes: np.ndarray,
+    a_pinv: np.ndarray,
+    mtq_gain: float,
+    target_momentum: np.ndarray,
+    b_body: np.ndarray,
+    mtq_axes: np.ndarray,
+    wheel_max_torque: np.ndarray,
+    mtq_max_dipole: np.ndarray,
+) -> None:
+    """Dump wheel momentum with the capacity an LP or QP allocation left over.
+
+    Adds equal and opposite wheel and magnetorquer torques to the commands, in
+    place. One factor in ``[0, 1]`` scales both so every actuator stays within
+    its limit. The torques cancel when the wheels and magnetorquers can
+    both produce them. One or two wheels generally leave a net torque.
+    """
+    b_sq = np.dot(b_body, b_body)
+    if mtq_gain <= 0.0 or wheel_commands.size == 0 or b_sq <= 1e-18:
+        return
+    h_err = np.zeros(3, dtype=np.float64)
+    for w in range(wheel_momenta.size):
+        h_err += wheel_axes[w] * (wheel_momenta[w] - target_momentum[w])
+    b_hat = b_body / np.sqrt(b_sq)
+    tau_mtq = -mtq_gain * (h_err - np.dot(h_err, b_hat) * b_hat)
+
+    # Least-squares dipoles for tau_mtq = sum_j u_j (a_j x B). Every torque
+    # is perpendicular to B, so solve the 2x2 system in that plane.
+    k = int(np.argmin(np.abs(b_hat)))
+    axis = np.zeros(3, dtype=np.float64)
+    axis[k] = 1.0
+    e1 = np.cross(b_hat, axis)
+    e1 /= np.sqrt(np.dot(e1, e1))
+    e2 = np.cross(b_hat, e1)
+    n_m = dipole_commands.size
+    g = np.zeros((n_m, 2), dtype=np.float64)
+    s11 = s12 = s22 = 0.0
+    for j in range(n_m):
+        if mtq_max_dipole[j] <= 0.0:
+            continue
+        column = np.cross(mtq_axes[j], b_body)
+        g[j, 0] = np.dot(e1, column)
+        g[j, 1] = np.dot(e2, column)
+        s11 += g[j, 0] * g[j, 0]
+        s12 += g[j, 0] * g[j, 1]
+        s22 += g[j, 1] * g[j, 1]
+    largest = 0.5 * (s11 + s22) + np.hypot(0.5 * (s11 - s22), s12)
+    if largest <= 0.0:
+        return
+    t1 = np.dot(e1, tau_mtq)
+    t2 = np.dot(e2, tau_mtq)
+    det = s11 * s22 - s12 * s12
+    if det > 1e-12 * largest * largest:
+        x1 = (s22 * t1 - s12 * t2) / det
+        x2 = (s11 * t2 - s12 * t1) / det
+    else:
+        # The magnetorquers produce torque along one line only.
+        x1 = (s11 * t1 + s12 * t2) / (largest * largest)
+        x2 = (s12 * t1 + s22 * t2) / (largest * largest)
+    d_mtq = np.zeros(n_m, dtype=np.float64)
+    for j in range(n_m):
+        d_mtq[j] = g[j, 0] * x1 + g[j, 1] * x2
+    d_rw = np.zeros(wheel_commands.size, dtype=np.float64)
+    for i in range(d_rw.size):
+        d_rw[i] = -np.dot(a_pinv[i], tau_mtq)
+
+    scale = 1.0
+    for i in range(d_rw.size):
+        if d_rw[i] != 0.0:
+            limit = np.copysign(wheel_max_torque[i], d_rw[i])
+            scale = min(scale, (limit - wheel_commands[i]) / d_rw[i])
+    for j in range(n_m):
+        if d_mtq[j] != 0.0:
+            limit = np.copysign(mtq_max_dipole[j], d_mtq[j])
+            scale = min(scale, (limit - dipole_commands[j]) / d_mtq[j])
+    if scale <= 0.0:
+        return
+    for i in range(d_rw.size):
+        limit = wheel_max_torque[i]
+        wheel_commands[i] = min(max(wheel_commands[i] + scale * d_rw[i], -limit), limit)
+    for j in range(n_m):
+        limit = mtq_max_dipole[j]
+        dipole_commands[j] = min(max(dipole_commands[j] + scale * d_mtq[j], -limit), limit)
+
+
 @dataclass(slots=True)
 class HoganSchaubManagement(Desaturation):
     """Continuous nullspace + optional magnetorquer wheel momentum management.
