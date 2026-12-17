@@ -1,7 +1,8 @@
 """Catch release version drift before building the Rust extensions (Python 3.11+)."""
 
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 RUST = ROOT / "GenADCS/backends/rust"
