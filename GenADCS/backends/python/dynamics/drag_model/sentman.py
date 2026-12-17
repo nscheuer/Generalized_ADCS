@@ -163,8 +163,8 @@ def sentman_reemission_ratio(
     :return: Re-emission speed ratio [-].
     :rtype: float
     """
-    if speed <= 0.0:
-        return 0.0
+    if not (speed > 0.0) or not math.isfinite(speed):
+        raise ValueError("speed must be positive and finite")
     mass = molecular_mass_amu * ATOMIC_MASS_KG
     thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed)
     return math.sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)))

@@ -206,13 +206,13 @@ pub fn sentman_reemission_ratio(
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
-) -> f64 {
-    if speed <= 0.0 {
-        return 0.0;
+) -> Result<f64, &'static str> {
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err("speed must be positive and finite");
     }
     let mass = molecular_mass_amu * ATOMIC_MASS_KG;
     let thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed);
-    (0.5 * (1.0 + accommodation * (thermal - 1.0))).sqrt()
+    Ok((0.5 * (1.0 + accommodation * (thermal - 1.0))).sqrt())
 }
 
 /// Per-panel drag and lift coefficients (C_D, C_L).
@@ -242,7 +242,7 @@ pub fn sentman_coefficients(
         p.wall_temperature,
         p.accommodation,
         p.molecular_mass_amu,
-    );
+    )?;
     let g = 1.0 / (2.0 * s * s);
     let q = 1.0 + g;
     for k in 0..count {

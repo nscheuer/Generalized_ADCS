@@ -33,8 +33,8 @@ double sentman_speed_ratio(double speed, double gas_temperature,
 double sentman_reemission_ratio(double speed, double wall_temperature,
                                 double accommodation,
                                 double molecular_mass_amu) {
-  if (speed <= 0.0) {
-    return 0.0;
+  if (!(speed > 0.0) || !std::isfinite(speed)) {
+    throw std::invalid_argument("speed must be positive and finite");
   }
   const double mass = molecular_mass_amu * kAtomicMass;
   const double thermal =
