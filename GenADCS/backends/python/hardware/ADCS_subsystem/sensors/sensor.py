@@ -12,6 +12,12 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 
 
+def validate_fine_sensor_fov(fov_half_angles: np.ndarray) -> None:
+    """Check the two angular limits of a fine Sun or Earth sensor in radians."""
+    if not all(0.0 < float(angle) <= np.pi / 2 for angle in fov_half_angles):
+        raise ValueError("FOV half-angles must be positive and <= pi/2")
+
+
 def advance_sensor_bias(
     sensor: Any,
     elapsed_seconds: float,

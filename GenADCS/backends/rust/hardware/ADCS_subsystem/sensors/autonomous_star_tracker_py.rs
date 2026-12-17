@@ -23,6 +23,11 @@ pub struct PyAutonomousStarTracker {
 }
 #[pymethods]
 impl PyAutonomousStarTracker {
+    /// Restart only this sensor's standalone measurement stream.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false,earth_limb_margin=0.0,*,min_stars=0,star_fov_half_angle=0.17453292519943295,star_catalogue=None,moon_exclusion_half_angle=0.0))]
     fn new(

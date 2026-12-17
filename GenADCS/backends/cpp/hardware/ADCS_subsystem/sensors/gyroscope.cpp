@@ -64,10 +64,10 @@ Gyroscope::V Gyroscope::noisy_biased_measurement(const V &rate) {
 }
 
 Gyroscope::M Gyroscope::jacobian_angular_velocity() const {
-  return {{{{1, 0, 0}}, {{0, 1, 0}}, {{0, 0, 1}}}};
+  return kernels::mounting_dcm(orientation, misalignment);
 }
 Gyroscope::M Gyroscope::jacobian_bias() const {
-  return jacobian_angular_velocity();
+  return kernels::identity();
 }
 bool Gyroscope::availability() const { return enabled; }
 } // namespace omni::hardware::sensors

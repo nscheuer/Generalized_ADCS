@@ -245,3 +245,18 @@ def test_gain_of_another_shape_is_rejected(backend: str, law: type, kp: object) 
     """
     with pytest.raises(ValueError, match="kp must be a scalar, 3-vector, or 3x3"):
         _first_tick(backend, law(kp=kp, kd=5.0e-4))
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("law", (Lovera, Wisniewski))
+def test_gain_edits_before_simulation_reach_the_first_command(backend: str, law: type) -> None:
+    """A parameter sweep can assign kp and edit the original kd vector in place."""
+    damping = np.zeros(3)
+    controller = law(kp=1.0e-6, kd=damping)
+    controller.kp = 4.0e-6
+    damping[:] = (2.0e-4, 3.0e-4, 4.0e-4)
+    field, dipole = _first_tick(backend, controller)
+    torque = -(4.0e-6 * E_Q + damping * RATE)
+    norm = np.linalg.norm(field)
+    divisor = norm**2 if law is Lovera else norm
+    np.testing.assert_allclose(dipole, np.cross(field, torque) / divisor, rtol=1e-9)

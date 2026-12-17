@@ -140,3 +140,29 @@ def magnetic_projection(
         transform -= np.outer((basis @ factor @ radial) / variance, u)
     noise = transform @ factor
     return basis, transform, noise @ noise.T, u, variance
+
+
+@njit(cache=True, nogil=True)
+def attitude_nees(p: np.ndarray, error: np.ndarray) -> float:
+    """Six-state NEES. Test relative pivots as for innovations, then whiten once."""
+    lower = np.zeros((6, 6))
+    z = np.empty(6)
+    score = 0.0
+    for i in range(6):
+        if not np.isfinite(p[i, i]) or p[i, i] <= 0.0:
+            return np.nan
+        value = error[i]
+        for j in range(i + 1):
+            pivot = 0.5 * p[i, j] + 0.5 * p[j, i] if i != j else p[i, i]
+            for k in range(j):
+                pivot -= lower[i, k] * lower[j, k]
+            if i == j:
+                if not (pivot / p[i, i] > INNOVATION_PIVOT_TOLERANCE):
+                    return np.nan
+                lower[i, i] = np.sqrt(pivot)
+            else:
+                lower[i, j] = pivot / lower[j, j]
+                value -= lower[i, j] * z[j]
+        z[i] = value / lower[i, i]
+        score += z[i] * z[i]
+    return score

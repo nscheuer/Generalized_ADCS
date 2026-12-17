@@ -13,6 +13,9 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
+)
 from GenADCS.backends.python.helpers.math.time._time_grid import (
     GRID_RTOL,
     split_duration,
@@ -20,12 +23,14 @@ from GenADCS.backends.python.helpers.math.time._time_grid import (
 )
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
+    model_bus_inertia,
     prepare_control_loop,
     record_control_row,
     step_ctrl,
     step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -75,8 +80,10 @@ from ._coupled_dynamics import (
 from ._estimator_tick import allocate_estimates, estimator_tick
 from ._dop853_coefficients import E3, E5, A, B, C
 from ._state_layout import pack_state, unpack_state
+from .coupled_rk4_propagator import _stage_runtime
 
 DEFAULT_SEED = 0
+MAX_DOP853_TRIALS = 2_147_483_647
 
 
 @njit(cache=True, nogil=True)
@@ -88,23 +95,29 @@ def _dop853_attempt(
     p: _Runtime,
     rtol: float,
     atol: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """One DOP853 trial, including the embedded 5/3 error estimate."""
+    stages: np.ndarray,
+    candidate: np.ndarray,
+) -> tuple[np.ndarray, float]:
+    """Write one trial into caller-owned scratch and return its derivative and error.
+
+    Each stage needs only its predecessors' derivatives. Reuse the candidate
+    vector for intermediate states, keeping the accepted state and derivative
+    unchanged on rejection.
+    """
     components = y.size
-    stages = np.empty((13, components), dtype=np.float64)
     stages[0, :] = f
     for stage in range(1, 12):
-        trial = y.copy()
+        candidate[:] = y
         for previous in range(stage):
             coefficient = h * A[stage, previous]
             if coefficient != 0.0:
                 for component in range(components):
-                    trial[component] += coefficient * stages[previous, component]
+                    candidate[component] += coefficient * stages[previous, component]
         stages[stage, :] = _derivative(
-            trial, epoch_jd + C[stage] * h / SECONDS_PER_DAY, p
+            candidate, epoch_jd + C[stage] * h / SECONDS_PER_DAY, p
         )
 
-    candidate = y.copy()
+    candidate[:] = y
     for stage in range(12):
         coefficient = h * B[stage]
         if coefficient != 0.0:
@@ -113,7 +126,9 @@ def _dop853_attempt(
     candidate[0:4] /= np.sqrt(np.dot(candidate[0:4], candidate[0:4]))
     if p.wheel_commands.size:
         _project_wheel_momentum(candidate, p)
-    stages[12, :] = _derivative(candidate, epoch_jd + h / SECONDS_PER_DAY, p)
+    # Keep the derivative's own array so reusing the slab cannot change f.
+    next_f = _derivative(candidate, epoch_jd + h / SECONDS_PER_DAY, p)
+    stages[12, :] = next_f
 
     norm5_squared = 0.0
     norm3_squared = 0.0
@@ -136,7 +151,7 @@ def _dop853_attempt(
             * norm5_squared
             / np.sqrt((norm5_squared + 0.01 * norm3_squared) * components)
         )
-    return candidate, stages[12, :].copy(), error_norm
+    return next_f, error_norm
 
 
 @njit(cache=True, nogil=True)
@@ -209,6 +224,7 @@ def _integrate_adaptive_chunk(
     initial_jd: float,
     tf: float,
     p: _Runtime,
+    stages,
     rtol: float,
     atol: np.ndarray,
     max_step: float,
@@ -252,6 +268,7 @@ def _integrate_adaptive_chunk(
     orbit_rt: OrbitRuntime | None = None,
     history_every: int = 1,
     output_every: int = 1,
+    trials_left: int = MAX_DOP853_TRIALS,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -264,11 +281,14 @@ def _integrate_adaptive_chunk(
     np.ndarray,
     np.ndarray,
     int,
+    int,
 ]:
     """Store accepted states while all adaptive trial steps stay inside Numba.
 
     ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
     updated index is returned so a chunked run carries it to the next chunk.
+    The chunk size counts accepted steps. The run budget counts every attempt,
+    including rejected steps, and carries over across chunk boundaries.
     """
     capacity = min(max_accepted_steps + 1, 1024)
     capacity = max(capacity, 1)
@@ -297,6 +317,11 @@ def _integrate_adaptive_chunk(
     )
     times[0] = t
     states[0, :] = y
+    # Keep y available for the initial wheel-limit event, but never reuse
+    # the caller's initial row as scratch. Alternate two private buffers.
+    candidate = np.empty_like(y)
+    spare = np.empty_like(y)
+    derivatives = np.empty((13, y.size), dtype=np.float64)
     count = 1
     accepted = 0
     # Form each stop from the integer plant step. Multiplying a rounded
@@ -323,10 +348,17 @@ def _integrate_adaptive_chunk(
     if hold_interval > 0.0:
         hold_tick = split_duration(t, hold_interval)[0]
         next_hold = (hold_tick + 1) * hold_interval
+    # Only the first real chunk starts without a draw. Later chunks inherit
+    # both the held values and f, including any updates at a tick. Rebuilding
+    # f here can round the Julian date differently from the preceding stage.
+    if hold_interval > 0.0 and t == 0.0 and max_accepted_steps > 0:
         refresh_body_disturbances(p, seed, hold_tick)
-        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
+        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
 
     while t < tf and accepted < max_accepted_steps:
+        if trials_left <= 0:
+            raise ValueError("DOP853 exceeded maximum trials")
+        trials_left -= 1
         remaining = tf - t
         step = min(h, max_step, remaining)
         if sample_interval > 0.0 and next_sample < tf:
@@ -334,7 +366,7 @@ def _integrate_adaptive_chunk(
         if hold_interval > 0.0 and next_hold < tf:
             step = min(step, next_hold - t)
         f, event_step = _wheel_saturation_step(
-            y, f, initial_jd + t / SECONDS_PER_DAY, p, rtol, atol
+            y, f, initial_jd + t / SECONDS_PER_DAY, stages, rtol, atol
         )
         event_limited = event_step < step
         step = min(step, event_step)
@@ -352,14 +384,16 @@ def _integrate_adaptive_chunk(
         ):
             raise ValueError("DOP853 reached min_step before satisfying tolerances")
 
-        candidate, next_f, error = _dop853_attempt(
+        next_f, error = _dop853_attempt(
             y,
             f,
             initial_jd + t / SECONDS_PER_DAY,
             step,
-            p,
+            stages,
             rtol,
             atol,
+            derivatives,
+            candidate,
         )
         if not np.isfinite(error):
             raise ValueError("DOP853 produced a nonfinite error estimate")
@@ -380,6 +414,7 @@ def _integrate_adaptive_chunk(
             else:
                 t = t + step
             y = candidate
+            candidate, spare = spare, candidate
             f = next_f
             check_integration_state(y, p.radius)
             at_stop = sample_interval == 0.0 or hit_sample
@@ -581,7 +616,7 @@ def _integrate_adaptive_chunk(
                         last_ff_w[:] = ff_w
                         last_ref_torque[:] = ref_t
                 if (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)) and t < tf:
-                    f = _derivative(y, jd_now, p)
+                    f = _derivative(y, jd_now, stages)
                 if save:
                     record_control_row(
                         count,
@@ -617,7 +652,7 @@ def _integrate_adaptive_chunk(
                 hold_tick += 1
                 next_hold = (hold_tick + 1) * hold_interval
                 refresh_body_disturbances(p, seed, hold_tick)
-                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
+                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
             accepted += 1
             factor = (
                 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))
@@ -642,6 +677,7 @@ def _integrate_adaptive_chunk(
         cmd_wheel_log[:count, :],
         cmd_dipole_log[:count, :],
         sample_idx,
+        trials_left,
     )
 
 
@@ -748,14 +784,8 @@ class CoupledDOP853Propagator:
         sensor_rows = history_rows(split_duration(tf, self.dt)[0], sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-        )
-        bus_inertia = p.inertia.copy()
-        for w_i in range(p.wheel_axes.shape[0]):
-            bus_inertia -= p.wheel_inertias[w_i] * np.outer(
-                p.wheel_axes[w_i], p.wheel_axes[w_i]
-            )
+        wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
+        bus_inertia = model_bus_inertia(p)
         (
             ctrl_rt,
             adcs_sm_runtime,
@@ -795,13 +825,8 @@ class CoupledDOP853Propagator:
             sensor_rows, est_table, sensor_config,
             bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        init_kind = int(est_rt.kinds[est_inherit])
-        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
-        init_n = int(est_rt.p_dims[est_inherit])
-        init_p = (
-            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
-            if init_kind and init_n > 0
-            else np.empty((0, 0))
+        init_kind, init_q, init_n, init_p = inherited_estimator_init(
+            est_rt, live, est_inherit
         )
         (
             obc_work,
@@ -998,8 +1023,10 @@ class CoupledDOP853Propagator:
         sample_interval = 0.0 if record_every is None else record_every * self.dt
 
         t = 0.0
+        trials_left = MAX_DOP853_TRIALS
         h = min(self.dt, self.max_step)
-        f = _derivative(y, state.orbit.julian_date, p)
+        stage_rt = _stage_runtime(p)
+        f = _derivative(y, state.orbit.julian_date, stage_rt)
         if progress:
             from tqdm import tqdm
 
@@ -1012,6 +1039,7 @@ class CoupledDOP853Propagator:
                     state.orbit.julian_date,
                     tf,
                     p,
+                    stage_rt,
                     self.rtol,
                     atol,
                     self.max_step,
@@ -1055,6 +1083,7 @@ class CoupledDOP853Propagator:
                     orbit_rt,
                     history_every,
                     output_every,
+                    trials_left,
                 )
                 bar.update(1)
         else:
@@ -1091,6 +1120,7 @@ class CoupledDOP853Propagator:
                     wheel_chunk,
                     dipole_chunk,
                     sample_idx,
+                    trials_left,
                 ) = _integrate_adaptive_chunk(
                     y,
                     f,
@@ -1099,6 +1129,7 @@ class CoupledDOP853Propagator:
                     state.orbit.julian_date,
                     tf,
                     p,
+                    stage_rt,
                     self.rtol,
                     atol,
                     self.max_step,
@@ -1142,6 +1173,7 @@ class CoupledDOP853Propagator:
                     orbit_rt,
                     history_every,
                     output_every,
+                    trials_left,
                 )
                 # Do not retain the backing capacity of sparse progress chunks.
                 if times.size > 1:

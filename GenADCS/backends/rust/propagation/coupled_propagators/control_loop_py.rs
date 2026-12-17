@@ -53,30 +53,6 @@ use super::simulation_sampling::ModelSatellite;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
-fn vec3_from_py(obj: &PyAny) -> PyResult<[f64; 3]> {
-    let v: Vec<f64> = if obj.hasattr("tolist")? {
-        obj.call_method0("tolist")?.extract()?
-    } else {
-        obj.extract()?
-    };
-    if v.len() != 3 {
-        return Err(PyValueError::new_err("expected 3-element vector"));
-    }
-    Ok([v[0], v[1], v[2]])
-}
-
-fn vec4_from_py(obj: &PyAny) -> PyResult<[f64; 4]> {
-    let v: Vec<f64> = if obj.hasattr("tolist")? {
-        obj.call_method0("tolist")?.extract()?
-    } else {
-        obj.extract()?
-    };
-    if v.len() != 4 {
-        return Err(PyValueError::new_err("expected 4-element vector"));
-    }
-    Ok([v[0], v[1], v[2], v[3]])
-}
-
 fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
     let m: Vec<Vec<f64>> = if obj.hasattr("tolist")? {
         obj.call_method0("tolist")?.extract()?
@@ -91,26 +67,6 @@ fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
         [m[1][0], m[1][1], m[1][2]],
         [m[2][0], m[2][1], m[2][2]],
     ])
-}
-
-fn extract_boresight(obj: &PyAny) -> PyResult<Option<[f64; 3]>> {
-    if obj.hasattr("_boresight")? {
-        let attr = obj.getattr("_boresight")?;
-        if !attr.is_none() {
-            return Ok(Some(vec3_from_py(attr)?));
-        }
-    }
-    Ok(None)
-}
-
-fn extract_constrain_roll(obj: &PyAny) -> PyResult<bool> {
-    if obj.hasattr("constrain_roll")? {
-        let attr = obj.getattr("constrain_roll")?;
-        if !attr.is_none() {
-            return attr.extract();
-        }
-    }
-    Ok(false)
 }
 
 // Goals and OBC conditions access the same file as dynamics and sensors.
@@ -131,26 +87,31 @@ fn extract_goal(
     obj: &PyAny,
     eph: &mut GoalEphemeris<'_>,
 ) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
-    if obj.is_none() {
-        return Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string()));
-    }
-    let name = obj.get_type().name()?;
-    match name {
-        "NoGoal" => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
-        "NadirGoal" => {
-            let g = NadirGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+    // Lower once at setup. The record requires every field for this kind,
+    // including any optional values already resolved by the constructor.
+    let record = obj.py().import("GenADCS.backends.shared.goal_records")?
+        .getattr("lower_goal")?.call1((obj,))?;
+    let kind: i32 = record.getattr("kind")?.extract()?;
+    let boresight = || -> PyResult<Option<[f64; 3]>> {
+        Ok(Some(record.getattr("boresight")?.extract()?))
+    };
+    let constrain_roll = || -> PyResult<bool> { record.getattr("constrain_roll")?.extract() };
+    match kind {
+        GOAL_NONE => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
+        GOAL_NADIR => {
+            let g = NadirGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string()))
         }
-        "ZenithGoal" => {
-            let g = ZenithGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_ZENITH => {
+            let g = ZenithGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string()))
         }
-        "AlongTrackGoal" => {
+        GOAL_ALONG_TRACK => {
             let g = AlongTrackGoal::with_options(
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
+                boresight()?,
+                constrain_roll()?,
             )
             .map_err(PyValueError::new_err)?;
             Ok((
@@ -160,10 +121,10 @@ fn extract_goal(
                 "AlongTrackGoal".to_string(),
             ))
         }
-        "CrossTrackGoal" => {
+        GOAL_CROSS_TRACK => {
             let g = CrossTrackGoal::with_options(
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
+                boresight()?,
+                constrain_roll()?,
             )
             .map_err(PyValueError::new_err)?;
             Ok((
@@ -173,10 +134,10 @@ fn extract_goal(
                 "CrossTrackGoal".to_string(),
             ))
         }
-        "VelocityGoal" => {
+        GOAL_VELOCITY => {
             let g = VelocityGoal::with_options(
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
+                boresight()?,
+                constrain_roll()?,
             )
             .map_err(PyValueError::new_err)?;
             Ok((
@@ -186,12 +147,12 @@ fn extract_goal(
                 "VelocityGoal".to_string(),
             ))
         }
-        "SunGoal" => {
-            let roll_reference = obj.getattr("roll_reference")?.extract()?;
+        GOAL_SUN => {
+            let roll_reference = record.getattr("roll_reference")?.extract()?;
             let g = SunGoal::from_ephemeris_with_options(
                 Arc::new(eph.load()?),
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
+                boresight()?,
+                constrain_roll()?,
             )
             .and_then(|goal| goal.with_roll_reference(roll_reference))
             .map_err(PyValueError::new_err)?;
@@ -199,29 +160,30 @@ fn extract_goal(
         }
         // Field goals are bound to the simulation's field model in
         // build_control_loop_context.
-        "BFieldGoal" => {
-            let g = BFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_BFIELD => {
+            let g = BFieldGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_BFIELD, [0.0; 4], "BFieldGoal".to_string()))
         }
-        "AntiBFieldGoal" => {
-            let g = AntiBFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_ANTI_BFIELD => {
+            let g = AntiBFieldGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_ANTI_BFIELD, [0.0; 4], "AntiBFieldGoal".to_string()))
         }
-        "PerpBFieldGoal" => {
-            let g = PerpBFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_PERP_BFIELD => {
+            let g = PerpBFieldGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_PERP_BFIELD, [0.0; 4], "PerpBFieldGoal".to_string()))
         }
-        "CoordinateGoal" => {
-            let lat: f64 = obj.getattr("lat_deg")?.extract()?;
-            let lon: f64 = obj.getattr("lon_deg")?.extract()?;
-            let alt: f64 = obj.getattr("alt_km")?.extract()?;
-            let boresight = extract_boresight(obj)?;
+        GOAL_COORDINATE => {
+            let lat: f64 = record.getattr("lat_deg")?.extract()?;
+            let lon: f64 = record.getattr("lon_deg")?.extract()?;
+            let alt: f64 = record.getattr("alt_km")?.extract()?;
+            let boresight = boresight()?;
             let g = CoordinateGoal::new(lat, lon, Some(alt))
                 .and_then(|g| g.with_boresight(boresight))
-                .map_err(PyValueError::new_err)?;
+                .map_err(PyValueError::new_err)?
+                .with_constrain_roll(constrain_roll()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE,
@@ -229,14 +191,15 @@ fn extract_goal(
                 "CoordinateGoal".to_string(),
             ))
         }
-        "CoordinateFMCGoal" => {
-            let lat: f64 = obj.getattr("lat_deg")?.extract()?;
-            let lon: f64 = obj.getattr("lon_deg")?.extract()?;
-            let alt: f64 = obj.getattr("alt_km")?.extract()?;
-            let fmc: f64 = obj.getattr("fmc_level")?.extract()?;
-            let max_off_nadir: f64 = obj.getattr("max_off_nadir_deg")?.extract()?;
+        GOAL_COORDINATE_FMC => {
+            let lat: f64 = record.getattr("lat_deg")?.extract()?;
+            let lon: f64 = record.getattr("lon_deg")?.extract()?;
+            let alt: f64 = record.getattr("alt_km")?.extract()?;
+            let fmc: f64 = record.getattr("fmc_level")?.extract()?;
+            let max_off_nadir: f64 = record.getattr("max_off_nadir_deg")?.extract()?;
             let g = CoordinateFMCGoal::new(lat, lon, Some(alt), Some(fmc), Some(max_off_nadir))
-                .map_err(PyValueError::new_err)?;
+                .map_err(PyValueError::new_err)?
+                .with_constrain_roll(constrain_roll()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE_FMC,
@@ -244,13 +207,9 @@ fn extract_goal(
                 "CoordinateFMCGoal".to_string(),
             ))
         }
-        "QuaternionGoal" => {
-            let q = vec4_from_py(obj.getattr("quaternion")?)?;
-            let rate = if obj.hasattr("rate")? && !obj.getattr("rate")?.is_none() {
-                Some(vec3_from_py(obj.getattr("rate")?)?)
-            } else {
-                None
-            };
+        GOAL_QUATERNION => {
+            let q = record.getattr("quaternion")?.extract()?;
+            let rate = Some(record.getattr("rate")?.extract()?);
             let g = QuaternionGoal::new(q, rate).map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
@@ -259,8 +218,8 @@ fn extract_goal(
                 "QuaternionGoal".to_string(),
             ))
         }
-        "AngularRateGoal" => {
-            let w = vec3_from_py(obj.getattr("rate")?)?;
+        GOAL_ANGULAR_RATE => {
+            let w = record.getattr("rate")?.extract()?;
             let g = AngularRateGoal::new(w).map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
@@ -269,68 +228,34 @@ fn extract_goal(
                 "AngularRateGoal".to_string(),
             ))
         }
-        "VectorGoal" => {
-            let iv = vec3_from_py(obj.getattr("inertial_vector")?)?;
-            let ba = vec3_from_py(obj.getattr("body_axis")?)?;
-            let ir_attr = obj.getattr("inertial_roll")?;
-            let ir = if ir_attr.is_none() {
-                None
-            } else {
-                Some(vec3_from_py(ir_attr)?)
-            };
-            let br_attr = obj.getattr("body_roll")?;
-            let br = if br_attr.is_none() {
-                None
-            } else {
-                Some(vec3_from_py(br_attr)?)
-            };
-            let cr = extract_constrain_roll(obj)?;
+        GOAL_VECTOR => {
+            let iv = record.getattr("inertial_vector")?.extract()?;
+            let ba = record.getattr("body_axis")?.extract()?;
+            let ir = record.getattr("inertial_roll")?.extract()?;
+            let br = record.getattr("body_roll")?.extract()?;
+            let cr = constrain_roll()?;
             let g = VectorGoal::new(iv, Some(ba), ir, br, cr).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_VECTOR, [0.0; GOAL_PARAM_WIDTH], "VectorGoal".to_string()))
         }
-        "TwoVectorGoal" => {
-            let iv1 = vec3_from_py(obj.getattr("inertial_first")?)?;
-            let iv2 = vec3_from_py(obj.getattr("inertial_second")?)?;
-            let bv1 = vec3_from_py(obj.getattr("body_first")?)?;
-            let bv2 = vec3_from_py(obj.getattr("body_second")?)?;
+        GOAL_TWO_VECTOR => {
+            let iv1 = record.getattr("inertial_first")?.extract()?;
+            let iv2 = record.getattr("inertial_second")?.extract()?;
+            let bv1 = record.getattr("body_first")?.extract()?;
+            let bv2 = record.getattr("body_second")?.extract()?;
             let g = TwoVectorGoal::new([iv1, iv2], [bv1, bv2]).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_TWO_VECTOR, [0.0; GOAL_PARAM_WIDTH], "TwoVectorGoal".to_string()))
         }
-        other => Err(PyValueError::new_err(format!("unsupported goal type: {other}"))),
+        other => Err(PyValueError::new_err(format!("unsupported goal kind: {other}"))),
     }
 }
 
-fn gain_input_from_py(obj: &PyAny) -> PyResult<GainInput> {
-    if let Ok(s) = obj.extract::<f64>() {
-        return Ok(GainInput::Scalar(s));
-    }
-    let list_obj = if obj.hasattr("tolist")? {
-        obj.call_method0("tolist")?
-    } else {
-        obj
-    };
-    if let Ok(v) = list_obj.extract::<Vec<f64>>() {
-        if v.len() == 3 {
-            return Ok(GainInput::Vector([v[0], v[1], v[2]]));
-        }
-    }
-    if let Ok(m) = list_obj.extract::<Vec<Vec<f64>>>() {
-        if m.len() == 3 && m.iter().all(|r| r.len() == 3) {
-            return Ok(GainInput::Matrix([
-                [m[0][0], m[0][1], m[0][2]],
-                [m[1][0], m[1][1], m[1][2]],
-                [m[2][0], m[2][1], m[2][2]],
-            ]));
-        }
-    }
-    Err(PyValueError::new_err("invalid gain input"))
-}
-
-fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
-    if obj.is_none() {
+fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
+    if input.is_none() {
         return Ok(None);
     }
-    let name = obj.get_type().name()?;
+    let obj = input.py().import("GenADCS.backends.shared.controller_records")?
+        .call_method1("lower_controller", (input, "Rust"))?;
+    let name: &str = obj.getattr("kind")?.extract()?;
     match name {
         "NoController" => Ok(Some(Arc::new(NoController))),
         "BDot" => {
@@ -346,22 +271,22 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             )))
         }
         "Lovera" => {
-            let kp = gain_input_from_py(obj.getattr("kp")?)?;
-            let kd = gain_input_from_py(obj.getattr("kd")?)?;
+            let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
+            let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
             let epsilon: f64 = obj.getattr("epsilon")?.extract()?;
             Ok(Some(Arc::new(
                 Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?,
             )))
         }
         "Wisniewski" => {
-            let kp = gain_input_from_py(obj.getattr("kp")?)?;
-            let kd = gain_input_from_py(obj.getattr("kd")?)?;
+            let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
+            let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
             Ok(Some(Arc::new(
                 Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?,
             )))
         }
         "MagSpin" => {
-            let axis = vec3_from_py(obj.getattr("axis")?)?;
+            let axis = obj.getattr("axis")?.extract()?;
             let target_momentum: f64 = obj.getattr("target_momentum")?.extract()?;
             let tol_ss: f64 = obj.getattr("tol_ss")?.extract()?;
             let tol_p: f64 = obj.getattr("tol_p")?.extract()?;
@@ -373,91 +298,48 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             )))
         }
         "AttitudeController" => {
-            let fb_obj = obj.getattr("feedback")?;
-            let fb_name = fb_obj.get_type().name()?;
-            let feedback: Arc<dyn Feedback> = match fb_name {
+            let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
+            let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
+            let feedback: Arc<dyn Feedback> = match obj.getattr("feedback")?.extract::<&str>()? {
                 "MRPFeedbackLinearized" => {
-                    let kp = gain_input_from_py(fb_obj.getattr("kp")?)?;
-                    let kd = gain_input_from_py(fb_obj.getattr("kd")?)?;
                     Arc::new(MRPFeedbackLinearized::new(kp, kd).map_err(PyValueError::new_err)?)
                 }
                 "QuaternionPD" => {
-                    let kp = gain_input_from_py(fb_obj.getattr("kp")?)?;
-                    let kd = gain_input_from_py(fb_obj.getattr("kd")?)?;
                     Arc::new(QuaternionPD::new(kp, kd).map_err(PyValueError::new_err)?)
                 }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unsupported feedback type: {fb_name}"
-                    )))
-                }
+                other => return Err(PyValueError::new_err(format!("unsupported feedback: {other}"))),
             };
-            let ff_obj = obj.getattr("feedforward")?;
-            let feedforward: Option<Arc<dyn Feedforward>> = if ff_obj.is_none() {
-                None
-            } else {
-                Some(Arc::new(Passthrough))
+            let feedforward: Arc<dyn Feedforward> = match obj.getattr("feedforward")?.extract::<&str>()? {
+                "Passthrough" => Arc::new(Passthrough),
+                other => return Err(PyValueError::new_err(format!("unsupported feedforward: {other}"))),
             };
-            let alloc_obj = obj.getattr("allocator")?;
-            let allocator: Option<Arc<dyn Allocator>> = if alloc_obj.is_none() {
-                None
-            } else {
-                match alloc_obj.get_type().name()? {
-                    "L2Allocator" => Some(Arc::new(L2Allocator)),
-                    "LInfinityAllocator" => Some(Arc::new(LInfinityAllocator)),
-                    "LPAllocator" => Some(Arc::new(LPAllocator)),
-                    "QPAllocator" => Some(Arc::new(QPAllocator)),
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "unsupported allocator type: {other}"
-                        )))
-                    }
-                }
+            let allocator: Arc<dyn Allocator> = match obj.getattr("allocator")?.extract::<&str>()? {
+                "L2Allocator" => Arc::new(L2Allocator),
+                "LInfinityAllocator" => Arc::new(LInfinityAllocator),
+                "LPAllocator" => Arc::new(LPAllocator),
+                "QPAllocator" => Arc::new(QPAllocator),
+                other => return Err(PyValueError::new_err(format!("unsupported allocator: {other}"))),
             };
-            let desat_obj = obj.getattr("desaturation")?;
-            let desaturation: Option<Arc<dyn Desaturation>> = if desat_obj.is_none() {
-                None
-            } else {
-                match desat_obj.get_type().name()? {
-                    "NoDesaturation" => Some(Arc::new(NoDesaturation)),
-                    "HoganSchaubManagement" => {
-                        let gain: f64 = desat_obj.getattr("gain")?.extract()?;
-                        let mtq_gain: f64 = desat_obj.getattr("mtq_gain")?.extract()?;
-                        let target = desat_obj
-                            .py()
-                            .import("numpy")?
-                            .call_method1("asarray", (desat_obj.getattr("target_momentum")?, "float64"))?;
-                        let hs = match target.getattr("ndim")?.extract::<usize>()? {
-                            0 => HoganSchaubManagement::new(
-                                gain,
-                                target.call_method0("item")?.extract()?,
-                                mtq_gain,
-                            ),
-                            1 => HoganSchaubManagement::new_per_wheel(
-                                gain,
-                                target.call_method0("tolist")?.extract()?,
-                                mtq_gain,
-                            ),
-                            _ => {
-                                return Err(PyValueError::new_err(
-                                    "target_momentum must be a scalar or a 1-D per-wheel sequence",
-                                ))
-                            }
-                        };
-                        Some(Arc::new(hs.map_err(PyValueError::new_err)?))
-                    }
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "unsupported desaturation type: {other}"
-                        )))
-                    }
+            let desaturation: Arc<dyn Desaturation> = match obj.getattr("desaturation")?.extract::<&str>()? {
+                "NoDesaturation" => Arc::new(NoDesaturation),
+                "HoganSchaubManagement" => {
+                    let gain = obj.getattr("gain")?.extract()?;
+                    let mtq_gain = obj.getattr("mtq_gain")?.extract()?;
+                    let target = obj.getattr("target_momentum")?;
+                    let hs = if target.is_instance_of::<PyTuple>() {
+                        HoganSchaubManagement::new_per_wheel(gain, target.extract()?, mtq_gain)
+                    } else {
+                        HoganSchaubManagement::new(gain, target.extract()?, mtq_gain)
+                    };
+                    Arc::new(hs.map_err(PyValueError::new_err)?)
                 }
+                other => return Err(PyValueError::new_err(format!("unsupported desaturation: {other}"))),
             };
             Ok(Some(Arc::new(AttitudeController::new(
                 feedback,
-                feedforward,
-                allocator,
-                desaturation,
+                Some(feedforward),
+                Some(allocator),
+                Some(desaturation),
             ))))
         }
         other => Err(PyValueError::new_err(format!(
@@ -736,7 +618,9 @@ fn extract_obc_timeline(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Ve
 }
 
 fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Trigger> {
-    match trig_obj.get_type().name()? {
+    let kind = trig_obj.py().import("GenADCS.backends.shared.mission")?
+        .call_method1("trigger_kind", (trig_obj,))?;
+    match kind.extract::<&str>()? {
         "Telecommand" => {
             let command: String = trig_obj.getattr("command")?.extract()?;
             let g_obj = trig_obj.getattr("goal")?;

@@ -1,6 +1,7 @@
 //! Rust-native common configuration for three-axis sensors.
 use super::bias_model;
 use bias_native::bias::Bias;
+use math_native::qnormalize_checked as normalize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sensor {
@@ -94,12 +95,4 @@ impl Sensor {
     pub fn availability(&self) -> bool {
         self.enabled
     }
-}
-
-fn normalize(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
-    let norm = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    if norm == 0.0 || !norm.is_finite() {
-        return Err("quaternion must have nonzero finite norm");
-    }
-    Ok(q.map(|x| x / norm))
 }

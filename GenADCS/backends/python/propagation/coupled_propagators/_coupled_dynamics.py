@@ -1,5 +1,7 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
+from collections import namedtuple
+from operator import attrgetter
 from typing import NamedTuple, cast
 
 import numpy as np
@@ -73,6 +75,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer impo
     magnetorquer_axis,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
     reaction_wheel_axis,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
@@ -82,9 +85,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
 # Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
@@ -211,6 +216,66 @@ def environment_requirements(p: _Runtime) -> tuple[bool, bool, bool, bool]:
         p.third_body,
         p.residual_dipole or p.dipole_commands.size > 0,
     )
+
+
+# Numba passes each member of a namedtuple by value, including the array
+# descriptors. Keep noise generation and controller limits out of the four
+# derivative calls. The held values and commands still share their arrays
+# with the full runtime, so each update is visible to the next stage.
+_STEP_ONLY = {
+    "disturbance_torque_nominal",
+    "disturbance_force_nominal",
+    "disturbance_factors",
+    "disturbance_arms",
+    "disturbance_is_force",
+    "disturbance_streams",
+    "mtq_max_dipole",
+    "requested_wheel",
+    "requested_dipole",
+    "wheel_max_torque",
+    "limit_commands",
+}
+_StageRuntime = namedtuple(
+    "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
+)
+_stage_values = attrgetter(*_StageRuntime._fields)
+
+
+# Only _environment_conditions reads these fields at a derivative stage.
+# Keep one more Numba signature for runs that never need those lookups.
+_ENVIRONMENT_TABLES = {
+    "sw_start_jd",
+    "sw_f107",
+    "sw_f107a",
+    "sw_ap",
+    "sw_pinned",
+    "sw_fallback",
+    "atmosphere_kind",
+    "atmosphere_altitude_km",
+    "atmosphere_log_density",
+    "ephemeris_segments",
+    "ephemeris_times",
+    "ephemeris_data",
+    "magnetic_kind",
+    "magnetic_times",
+    "magnetic_g",
+    "magnetic_h",
+    "magnetic_static_g",
+    "magnetic_static_h",
+    "magnetic_include_static",
+}
+_LocalStageRuntime = namedtuple(
+    "_LocalStageRuntime",
+    [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
+)
+_local_stage_values = attrgetter(*_LocalStageRuntime._fields)
+
+
+def _stage_runtime(runtime: _Runtime):
+    """Select once per integration. Sensors and control keep the full runtime."""
+    if any(environment_requirements(runtime)):
+        return _StageRuntime._make(_stage_values(runtime))
+    return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -581,7 +646,7 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
 
 
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
-    satellite: Satellite, environment: Environment, dynamics: DynamicsConfig
+    satellite: Satellite, environment: Environment, dynamics: DynamicsConfig, *, is_model: bool = False
 ) -> _Runtime:
     from GenADCS.backends.python.dynamics import (
         BodyFixedForceModel,
@@ -695,18 +760,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
 
     geometry = satellite.geometry
     mass = float(geometry.mass)
-    inertia = np.ascontiguousarray(geometry.inertia, dtype=np.float64)
-    if (
-        not np.isfinite(mass)
-        or mass <= 0
-        or inertia.shape != (3, 3)
-        or not np.all(np.isfinite(inertia))
-    ):
-        raise ValueError(
-            "geometry requires positive finite mass and finite 3x3 inertia"
-        )
-    if not np.allclose(inertia, inertia.T) or np.linalg.eigvalsh(inertia).min() <= 0:
-        raise ValueError("geometry.inertia must be symmetric positive definite")
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("geometry.mass must be finite and positive")
+    inertia = symmetric_geometry_inertia(geometry.inertia)
+    if np.linalg.eigvalsh(inertia).min() <= 0:
+        raise ValueError("geometry.inertia must be positive definite")
     # ADCS wheel axes, rotor inertias, momentum and torque sign conventions.
     wheels = satellite.adcs.reaction_wheels
     if any(
@@ -714,13 +772,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for wheel in cast(list[object], wheels)
     ):
         raise TypeError("reaction wheels must be ReactionWheel instances")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
 
     validate_wheel_misalignment(wheels)
-    if any(wheel.bias != 0.0 or wheel.noise != 0.0 for wheel in wheels):
-        raise NotImplementedError(
-            "compiled wheel torque bias and noise are not yet supported"
-        )
+    validate_wheel_torque(wheels, is_model=is_model)
     wheel_axes = np.ascontiguousarray(
         np.array(
             [reaction_wheel_axis(wheel.orientation) for wheel in wheels], dtype=np.float64
@@ -729,9 +784,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     wheel_inertias = np.ascontiguousarray(
         np.array([wheel.rotational_inertia for wheel in wheels], dtype=np.float64)
     )
-    wheel_torque_limits = np.asarray(
-        [wheel.max_torque for wheel in wheels], dtype=np.float64
-    )
+    wheel_torque_limits = max_torque_limits(wheels)
     wheel_max_momentum = np.asarray(
         [wheel.max_momentum for wheel in wheels], dtype=np.float64
     )
@@ -747,11 +800,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError("wheel axes, inertias and limits must be finite and valid")
     # Before the first control update all motor torques are zero.
     commands = np.zeros(len(wheels), dtype=np.float64)
-    bus_inertia = inertia.copy()
-    for wheel in range(len(wheels)):
-        bus_inertia -= wheel_inertias[wheel] * np.outer(
-            wheel_axes[wheel], wheel_axes[wheel]
-        )
+    bus_inertia = bus_inertia_excluding_rotors(inertia, wheel_axes, wheel_inertias)
     if np.linalg.eigvalsh(bus_inertia).min() <= 0:
         raise ValueError("inertia excluding wheel rotors must be positive definite")
     body = environment.planetary_body

@@ -38,6 +38,10 @@ impl TwoVectorGoal {
 }
 
 impl Goal for TwoVectorGoal {
+    fn pointing_axis(&self) -> [f64; 3] {
+        self.body_first
+    }
+
     fn reference(&self, state: &[f64], _epoch_jd: f64, _mu: f64) -> Result<GoalReference, String> {
         validate_reference_state(state)?;
         let q = triad_quaternion(

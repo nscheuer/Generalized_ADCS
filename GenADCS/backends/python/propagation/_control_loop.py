@@ -14,15 +14,10 @@ from GenADCS.backends.python.environment.ephemeris import (
     eclipse_state,
     ephemeris_position,
 )
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
-    CTRL_ATTITUDE,
-    CTRL_CUSTOM,
-    CTRL_LOVERA,
-    CTRL_MAGSPIN,
-    CTRL_WISNIEWSKI,
-)
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import CTRL_MAGSPIN
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
     ControllerTable,
@@ -43,12 +38,14 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_QUATERNION,
     GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
     enabled_bitmask,
     evaluate_goal,
+    goal_pointing_axis,
     init_adcs_work,
     prepare_adcs_sm,
     require_goal_field_model,
@@ -57,13 +54,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
+    _rate_norm,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
-    SECONDS_PER_DAY,
     prepare_runtime,
 )
 
@@ -84,7 +81,7 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
     """
     if model_satellite is None or model_satellite is satellite:
         return runtime, sensor_config
-    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS)
+    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS, is_model=True)
     model_runtime = runtime._replace(
         inertia=hardware.inertia,
         inverse_inertia=hardware.inverse_inertia,
@@ -105,12 +102,9 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
 
 def model_bus_inertia(model_runtime) -> np.ndarray:
     """Inertia without the wheel rotors' spin-axis inertia."""
-    bus_inertia = model_runtime.inertia.copy()
-    for w_i in range(model_runtime.wheel_axes.shape[0]):
-        bus_inertia -= model_runtime.wheel_inertias[w_i] * np.outer(
-            model_runtime.wheel_axes[w_i], model_runtime.wheel_axes[w_i]
-        )
-    return bus_inertia
+    return bus_inertia_excluding_rotors(
+        model_runtime.inertia, model_runtime.wheel_axes, model_runtime.wheel_inertias
+    )
 
 
 def prepare_control_loop(
@@ -336,11 +330,11 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and not np.isnan(w_g_ref[0]):
+        if obc_runtime.has_rate_err_cond and np.isfinite(w_g_ref[0]):
             dw0 = y[4] - w_g_ref[0]
             dw1 = y[5] - w_g_ref[1]
             dw2 = y[6] - w_g_ref[2]
-            rate_err = math.sqrt(dw0 * dw0 + dw1 * dw1 + dw2 * dw2)
+            rate_err = _rate_norm(dw0, dw1, dw2)
     cov_trace = np.trace(estimate_p) if estimator_kind else np.nan
     in_eclipse = False
     sun_x = np.nan
@@ -599,6 +593,33 @@ def apply_plant_limits(runtime):
 
 
 @njit(cache=True, nogil=True)
+def controller_goal(
+    kind: int,
+    goal: int,
+    machine: ADCSSMRuntime,
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: object,
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
+    """Evaluate the active goal on every control tick, independent of recording."""
+    if (
+        kind == CTRL_MAGSPIN
+        and 0 <= goal < machine.goal_kinds.size
+        and machine.goal_kinds[goal] == GOAL_QUATERNION
+    ):
+        raise ValueError(
+            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+        )
+    q_goal, w_goal = evaluate_goal(
+        goal, machine.goal_kinds, machine.goal_params, state, epoch_jd, runtime
+    )
+    axis = (0.0, 0.0, 1.0)
+    if kind == CTRL_MAGSPIN:
+        axis = goal_pointing_axis(goal, machine.goal_params)
+    return q_goal, w_goal, axis
+
+
+@njit(cache=True, nogil=True)
 def step_ctrl(
     y: np.ndarray,
     elapsed_s: float,
@@ -643,35 +664,10 @@ def step_ctrl(
         if ctrl_idx != prev_ctrl_idx:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
-        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
-            if (
-                ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
-                and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
-            ):
-                raise ValueError(
-                    "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
-                )
-            if goal_y is None:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    y,
-                    cur_jd,
-                    runtime,
-                )
-            else:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    goal_y,
-                    cur_jd,
-                    runtime,
-                )
-        else:
-            q_g = np.full(4, np.nan, dtype=np.float64)
-            w_g = np.full(3, np.nan, dtype=np.float64)
+        q_g, w_g, goal_axis = controller_goal(
+            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
+            y if goal_y is None else goal_y, cur_jd, runtime,
+        )
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
         last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
@@ -689,6 +685,7 @@ def step_ctrl(
             runtime.requested_wheel,
             runtime.requested_dipole,
             elapsed_s,
+            goal_axis,
         )
         apply_plant_limits(runtime)
     return (

@@ -5,64 +5,47 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
-from typing import NamedTuple, cast
+from typing import NamedTuple
 
 import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
+from GenADCS.backends.shared import goal_records as records
 from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
+# Re-export the existing goal constants for callers of the state-machine module.
+from GenADCS.backends.shared.goal_records import (
+    GOAL_ALONG_TRACK as GOAL_ALONG_TRACK,
+    GOAL_ANGULAR_RATE,
+    GOAL_ANTI_BFIELD as GOAL_ANTI_BFIELD,
+    GOAL_BFIELD,
+    GOAL_COORDINATE,
+    GOAL_COORDINATE_FMC,
+    GOAL_CROSS_TRACK as GOAL_CROSS_TRACK,
+    GOAL_NADIR,
+    GOAL_NONE,
+    GOAL_PERP_BFIELD,
+    GOAL_QUATERNION,
+    GOAL_SUN,
+    GOAL_TWO_VECTOR,
+    GOAL_VECTOR,
+    GOAL_VELOCITY as GOAL_VELOCITY,
+    GOAL_ZENITH as GOAL_ZENITH,
+)
+from GenADCS.backends.shared.mission import adcs_timeline, freeze_mapping
 
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
 from .estimator.attitude_estimator.base import AttitudeEstimator
+from .goals import CoordinateGoal, Goal, NoGoal
 from .goals._bfield_kernels import _bfield_goal
 from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
-from .goals.vector_goal import _vector_boresight_reference
-from .goals import (
-    AlongTrackGoal,
-    AngularRateGoal,
-    AntiBFieldGoal,
-    BFieldGoal,
-    CoordinateFMCGoal,
-    CoordinateGoal,
-    CrossTrackGoal,
-    Goal,
-    NadirGoal,
-    NoGoal,
-    PerpBFieldGoal,
-    QuaternionGoal,
-    SunGoal,
-    TwoVectorGoal,
-    VectorGoal,
-    VelocityGoal,
-    ZenithGoal,
-)
+from .goals.vector_goal import _vector_boresight_reference, fixed_attitude
 
-# Compiled Goal kind opcodes.
-GOAL_NONE = 0
-GOAL_NADIR = 1
-GOAL_ZENITH = 2
-GOAL_ALONG_TRACK = 3
-GOAL_CROSS_TRACK = 4
-GOAL_VELOCITY = 5
-GOAL_SUN = 6
-GOAL_COORDINATE = 7
-GOAL_COORDINATE_FMC = 8
-GOAL_QUATERNION = 9
-GOAL_ANGULAR_RATE = 10
-GOAL_VECTOR = 11
-GOAL_TWO_VECTOR = 12
-GOAL_BFIELD = 13
-GOAL_ANTI_BFIELD = 14
-GOAL_PERP_BFIELD = 15
-
-_GOAL_PARAM_WIDTH = 7
-_DUMMY_GOAL_STATE = np.array(
-    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7e6, 0.0, 0.0, 0.0, 7500.0, 0.0],
-    dtype=np.float64,
-)
+# Keep the pointing axis even when the compiled goal is only a fixed quaternion.
+_GOAL_AXIS = 7
+_GOAL_PARAM_WIDTH = _GOAL_AXIS + 3
 
 
 class GoalTable:
@@ -74,94 +57,61 @@ class GoalTable:
         self.names: list[str] = ["NoGoal"]
 
     def register(self, goal: Goal | None) -> int:
-        if goal is None or isinstance(goal, NoGoal):
+        config = records.lower_goal(goal)
+        if isinstance(config, records.Inactive):
             return 0
         p = np.zeros(_GOAL_PARAM_WIDTH, dtype=np.float64)
-        if isinstance(goal, NadirGoal):
-            kind = GOAL_NADIR
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "NadirGoal"
-        elif isinstance(goal, ZenithGoal):
-            kind = GOAL_ZENITH
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "ZenithGoal"
-        elif isinstance(goal, AlongTrackGoal):
-            kind = GOAL_ALONG_TRACK
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "AlongTrackGoal"
-        elif isinstance(goal, CrossTrackGoal):
-            kind = GOAL_CROSS_TRACK
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "CrossTrackGoal"
-        elif isinstance(goal, VelocityGoal):
-            kind = GOAL_VELOCITY
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "VelocityGoal"
-        elif isinstance(goal, SunGoal):
-            kind = GOAL_SUN
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            p[4] = 1.0 if goal.roll_reference == "orbit_normal" else 0.0
-            label = "SunGoal"
-        elif isinstance(goal, BFieldGoal):
-            kind = GOAL_BFIELD
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "BFieldGoal"
-        elif isinstance(goal, AntiBFieldGoal):
-            kind = GOAL_ANTI_BFIELD
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "AntiBFieldGoal"
-        elif isinstance(goal, PerpBFieldGoal):
-            kind = GOAL_PERP_BFIELD
-            p[0:3] = goal._boresight
-            p[3] = 1.0 if goal.constrain_roll else 0.0
-            label = "PerpBFieldGoal"
-        elif isinstance(goal, CoordinateFMCGoal):
-            kind = GOAL_COORDINATE_FMC
-            p[0:3] = goal._geodetic_to_ecef(goal.lat_deg, goal.lon_deg, 0.0)
-            p[3] = float(goal.fmc_level)
-            p[4] = math.radians(goal.max_off_nadir_deg)
-            p[5] = goal.alt_km * 1000.0
-            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level:g})"
-        elif isinstance(goal, CoordinateGoal):
-            kind = GOAL_COORDINATE
-            p[0:3] = goal.target_ecef_m
-            p[3:6] = goal._boresight
-            label = f"CoordinateGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f})"
-        elif isinstance(goal, QuaternionGoal):
-            kind = GOAL_QUATERNION
-            p[0:4] = goal.quaternion
-            p[4:7] = goal.rate
-            label = "QuaternionGoal"
-        elif isinstance(goal, AngularRateGoal):
-            kind = GOAL_ANGULAR_RATE
-            p[0:3] = goal.rate
-            label = "AngularRateGoal"
-        elif isinstance(goal, VectorGoal):
-            kind = GOAL_VECTOR
-            if goal.constrain_roll:
-                q, _ = goal.reference(_DUMMY_GOAL_STATE, 0.0, None)
-                p[0:4] = q
+        kind = config.kind
+        label = records.SPECS[kind].name
+        if isinstance(config, (records.Pointing, records.Sun)):
+            p[:3] = config.boresight
+            p[3] = float(config.constrain_roll)
+            if isinstance(config, records.Sun):
+                p[4] = float(config.roll_reference == "orbit_normal")
+        elif isinstance(config, records.ForwardMotion):
+            p[:3] = CoordinateGoal.geodetic_to_ecef(config.lat_deg, config.lon_deg, 0.0)
+            p[3] = config.fmc_level
+            p[4] = math.radians(config.max_off_nadir_deg)
+            p[5] = config.alt_km * 1000.0
+            p[6] = float(config.constrain_roll)
+            label = f"{label}({config.lat_deg:.2f}, {config.lon_deg:.2f}, fmc={config.fmc_level:g})"
+        elif isinstance(config, records.Coordinate):
+            p[:3] = CoordinateGoal.geodetic_to_ecef(config.lat_deg, config.lon_deg, config.alt_km)
+            p[3:6] = config.boresight
+            p[6] = float(config.constrain_roll)
+            label = f"{label}({config.lat_deg:.2f}, {config.lon_deg:.2f})"
+        elif isinstance(config, records.Attitude):
+            p[:4] = config.quaternion
+            p[4:7] = config.rate
+        elif isinstance(config, records.Rate):
+            p[:3] = config.rate
+        elif isinstance(config, records.Axis):
+            if config.constrain_roll:
+                p[:4] = fixed_attitude(
+                    np.asarray(config.inertial_vector),
+                    np.asarray(config.body_axis),
+                    np.asarray(config.inertial_roll),
+                    np.asarray(config.body_roll),
+                )
                 p[6] = 1.0
             else:
-                p[0:3] = goal.inertial_vector
-                p[3:6] = goal.body_axis
-                p[6] = 0.0
-            label = "VectorGoal"
-        elif isinstance(goal, TwoVectorGoal):
-            kind = GOAL_TWO_VECTOR
-            q, _ = goal.reference(_DUMMY_GOAL_STATE, 0.0, None)
-            p[0:4] = q
-            label = "TwoVectorGoal"
+                p[:3] = config.inertial_vector
+                p[3:6] = config.body_axis
+        else:  # Triad
+            p[:4] = fixed_attitude(
+                np.asarray(config.inertial_first),
+                np.asarray(config.body_first),
+                np.asarray(config.inertial_second),
+                np.asarray(config.body_second),
+            )
+        if isinstance(config, (records.Pointing, records.Sun, records.Coordinate)):
+            p[_GOAL_AXIS:] = config.boresight
+        elif isinstance(config, records.Axis):
+            p[_GOAL_AXIS:] = config.body_axis
+        elif isinstance(config, records.Triad):
+            p[_GOAL_AXIS:] = config.body_first
         else:
-            raise TypeError(f"unsupported Goal in state machine: {type(goal).__name__}")
+            p[_GOAL_AXIS + 2] = 1.0
         idx = len(self.kinds)
         self.kinds.append(kind)
         self.params.append(p)
@@ -228,7 +178,7 @@ def enabled_bitmask(enabled: np.ndarray) -> int:
     return mask
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ADCSMode:
     """One ADCS operating mode (e.g. ``detumble``, ``nominal``, ``safe``)."""
 
@@ -237,32 +187,34 @@ class ADCSMode:
     controller: Controller | str = field(default_factory=NoController)
     estimator: object = field(default=None)
     reset_estimator: bool = False
-    sensors: dict[object, bool] = field(default_factory=dict)
-    actuators: dict[object, bool] = field(default_factory=dict)
+    sensors: Mapping[object, bool] = field(default_factory=dict)
+    actuators: Mapping[object, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "sensors", freeze_mapping(self.sensors))
+        object.__setattr__(self, "actuators", freeze_mapping(self.actuators))
         if not self.name:
             raise ValueError("ADCSMode name must be nonempty")
         if (
             type(self.controller).__name__ == "MagSpin"
-            and type(self.goal).__name__ == "QuaternionGoal"
+            and records.goal_kind(self.goal) == GOAL_QUATERNION
         ):
             raise ValueError(
                 "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
             )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ADCSStateMachine:
     """Subsystem-level ADCS state machine (standalone or OBC-commanded)."""
 
     initial: str
-    modes: list[ADCSMode]
-    timeline: list[tuple[float, str | Goal]] = field(
-        default_factory=lambda: cast(list[tuple[float, str | Goal]], [])
-    )
+    modes: Sequence[ADCSMode]
+    timeline: Sequence[tuple[float, str | Goal]] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "modes", tuple(self.modes))
+        object.__setattr__(self, "timeline", adcs_timeline(self.timeline))
         if not self.modes:
             raise ValueError("ADCSStateMachine requires at least one ADCSMode")
         names = [m.name for m in self.modes]
@@ -472,6 +424,18 @@ def step_adcs_sm(
 
 
 @njit(cache=True, nogil=True)
+def goal_pointing_axis(index: int, params: np.ndarray) -> tuple[float, float, float]:
+    """Body direction aligned to the primary target by the active goal."""
+    if index <= 0 or index >= params.shape[0]:
+        return (0.0, 0.0, 1.0)
+    return (
+        params[index, _GOAL_AXIS],
+        params[index, _GOAL_AXIS + 1],
+        params[index, _GOAL_AXIS + 2],
+    )
+
+
+@njit(cache=True, nogil=True)
 def evaluate_goal(
     goal_idx: int,
     goal_kinds: np.ndarray,
@@ -505,6 +469,7 @@ def evaluate_goal(
             goal_params[goal_idx, :3],
             runtime.mu,
             goal_params[goal_idx, 3:6],
+            goal_params[goal_idx, 6] != 0.0,
         )
     if kind == GOAL_COORDINATE_FMC:
         return _coordinate_fmc_rate(
@@ -515,6 +480,7 @@ def evaluate_goal(
             goal_params[goal_idx, 3],
             goal_params[goal_idx, 4],
             goal_params[goal_idx, 5],
+            goal_params[goal_idx, 6] != 0.0,
         )
     if kind == GOAL_QUATERNION:
         return goal_params[goal_idx, :4].copy(), goal_params[goal_idx, 4:7].copy()

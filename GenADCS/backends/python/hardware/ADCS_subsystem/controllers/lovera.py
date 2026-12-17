@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
 from typing import TYPE_CHECKING, ClassVar
 
@@ -74,17 +74,21 @@ class Lovera(Controller):
     kp: float | ArrayLike
     kd: float | ArrayLike
     epsilon: float = 1.0
-    _kp_mat: np.ndarray = field(init=False, repr=False)
-    _kd_mat: np.ndarray = field(init=False, repr=False)
     kind: ClassVar[int] = CTRL_LOVERA
     kernel = staticmethod(step)
 
     def __post_init__(self) -> None:
-        self._kp_mat = to_gain_matrix(self.kp, "kp", require_spd=True)
-        self._kd_mat = to_gain_matrix(self.kd, "kd", require_spd=False)
+        self.to_matrices()
         self.epsilon = float(self.epsilon)
         if not math.isfinite(self.epsilon) or self.epsilon <= 0.0:
             raise ValueError("Lovera epsilon must be finite and positive")
+
+    def to_matrices(self) -> tuple[np.ndarray, np.ndarray]:
+        """Validate and copy the gains currently requested for this run."""
+        return (
+            to_gain_matrix(self.kp, "kp", require_spd=True),
+            to_gain_matrix(self.kd, "kd", require_spd=False),
+        )
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         if not any(type(s).__name__ == "Magnetometer" for s in sensors):

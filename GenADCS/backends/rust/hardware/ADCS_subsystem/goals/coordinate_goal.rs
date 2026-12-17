@@ -6,6 +6,7 @@ use super::goal::{
     dcm_from_rows, validate_reference_state, validate_vector, vec_add, vec_cross, vec_dot,
     vec_norm, vec_scale, vec_sub, Goal, GoalReference,
 };
+use super::orbit_goal_base::pointing_reference;
 
 #[inline]
 pub(crate) fn ecef_target_to_gcrf(epoch_jd: f64, target_ecef: [f64; 3]) -> [f64; 3] {
@@ -72,19 +73,28 @@ where
     Ok((Some(quaternion), Some(body_rate)))
 }
 
-fn coordinate_dcm(
+/// Inertial unit vector from the spacecraft to the target.
+fn coordinate_line_of_sight(
     position: [f64; 3],
-    velocity: [f64; 3],
     epoch_jd: f64,
     target_ecef: [f64; 3],
-) -> Result<Matrix3<f64>, String> {
+) -> Result<[f64; 3], String> {
     let target = ecef_target_to_gcrf(epoch_jd, target_ecef);
     let relative = vec_sub(target, position);
     let distance = vec_norm(relative);
     if distance == 0.0 {
         return Err("spacecraft position coincides with coordinate target".into());
     }
-    let z_axis = vec_scale(relative, 1.0 / distance);
+    Ok(vec_scale(relative, 1.0 / distance))
+}
+
+fn coordinate_dcm(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    epoch_jd: f64,
+    target_ecef: [f64; 3],
+) -> Result<Matrix3<f64>, String> {
+    let z_axis = coordinate_line_of_sight(position, epoch_jd, target_ecef)?;
 
     let mut x_raw = vec_sub(velocity, vec_scale(z_axis, vec_dot(velocity, z_axis)));
     let mut x_norm = vec_norm(x_raw);
@@ -101,6 +111,36 @@ fn coordinate_dcm(
         return Err("coordinate goal roll reference is degenerate".into());
     }
     Ok(finish_dcm(z_axis, x_raw, x_norm))
+}
+
+/// Free roll: shortest arc to the line of sight, with the line-of-sight rate
+/// from the same +/-1 s two-body central difference as the constrained frame.
+fn free_roll_reference(
+    state: &[f64],
+    epoch_jd: f64,
+    mu: f64,
+    target_ecef: [f64; 3],
+    boresight: [f64; 3],
+) -> Result<GoalReference, String> {
+    let position = [state[7], state[8], state[9]];
+    let velocity = [state[10], state[11], state[12]];
+    let radius = vec_norm(position);
+    if radius == 0.0 {
+        return Err("coordinate goal is undefined at zero position".into());
+    }
+    let acceleration = vec_scale(position, -mu / radius.powi(3));
+    let step = 1.0;
+    let day_step = step / 86400.0;
+    let bend = vec_scale(acceleration, 0.5 * step * step);
+    let plus_position = vec_add(vec_add(position, vec_scale(velocity, step)), bend);
+    let minus_position = vec_add(vec_sub(position, vec_scale(velocity, step)), bend);
+    let z = coordinate_line_of_sight(position, epoch_jd, target_ecef)?;
+    let z_plus = coordinate_line_of_sight(plus_position, epoch_jd + day_step, target_ecef)?;
+    let z_minus = coordinate_line_of_sight(minus_position, epoch_jd - day_step, target_ecef)?;
+    let z_dot = vec_scale(vec_sub(z_plus, z_minus), 1.0 / (2.0 * step));
+    // Free roll uses no roll axis.
+    let unused = [0.0; 3];
+    pointing_reference(state, z, z_dot, unused, unused, boresight, false)
 }
 
 /// Minimal rotation taking +Z to the unit `boresight` (Rodrigues), with the
@@ -131,6 +171,10 @@ fn coordinate_boresight_rotation(boresight: [f64; 3]) -> Matrix3<f64> {
 /// The body boresight (default +Z) points at the coordinate. A boresight
 /// other than +Z rotates the +Z pointing frame by the minimal rotation taking
 /// +Z to the boresight, as the orbit-relative goals do.
+///
+/// Roll is free by default: the shortest-arc rotation from the current
+/// attitude, with the rate of the line of sight alone. With `constrain_roll`
+/// body +X follows the velocity projected normal to the line of sight.
 #[derive(Debug, Clone, Copy)]
 pub struct CoordinateGoal {
     pub lat_deg: f64,
@@ -138,9 +182,13 @@ pub struct CoordinateGoal {
     pub alt_km: f64,
     pub target_ecef_m: [f64; 3],
     boresight: [f64; 3],
+    constrain_roll: bool,
 }
 
 impl CoordinateGoal {
+    /// Leave roll free unless asked, as the orbit-relative goals do.
+    pub const DEFAULT_CONSTRAIN_ROLL: bool = false;
+
     pub fn new(lat: f64, lon: f64, alt: Option<f64>) -> Result<Self, String> {
         let alt = alt.unwrap_or(0.0);
         if !lat.is_finite() || !lon.is_finite() || !alt.is_finite() {
@@ -162,7 +210,19 @@ impl CoordinateGoal {
             alt_km: alt,
             target_ecef_m,
             boresight: [0.0, 0.0, 1.0],
+            constrain_roll: Self::DEFAULT_CONSTRAIN_ROLL,
         })
+    }
+
+    /// Fix roll with the projected velocity (`true`) or leave it free (`false`).
+    pub fn with_constrain_roll(mut self, constrain_roll: bool) -> Self {
+        self.constrain_roll = constrain_roll;
+        self
+    }
+
+    /// Whether the goal fixes roll.
+    pub fn constrain_roll(&self) -> bool {
+        self.constrain_roll
     }
 
     /// Point `boresight` (body frame, normalized; `None` keeps +Z) at the coordinate.
@@ -197,10 +257,23 @@ impl CoordinateGoal {
 }
 
 impl Goal for CoordinateGoal {
+    fn pointing_axis(&self) -> [f64; 3] {
+        self.boresight()
+    }
+
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
         validate_reference_state(state)?;
         if !epoch_jd.is_finite() {
             return Err("epoch_jd must be finite".into());
+        }
+        if !self.constrain_roll {
+            return free_roll_reference(
+                state,
+                epoch_jd,
+                mu,
+                self.target_ecef_m,
+                self.boresight,
+            );
         }
         let position = [state[7], state[8], state[9]];
         let velocity = [state[10], state[11], state[12]];
