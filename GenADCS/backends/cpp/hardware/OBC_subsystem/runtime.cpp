@@ -230,7 +230,6 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
   const auto tgt = static_cast<std::size_t>(target);
   work[0] = static_cast<double>(target);
   work[4] = elapsed_s;
-  work[5] = elapsed_s;
   // Entering a state restarts the HoldFor timers of its transitions. A timer
   // whose transition is active in both the old and the new state (a
   // parent-level HoldFor across a submode switch) keeps running.
@@ -1061,7 +1060,7 @@ void OBCRuntime::pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
 }
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime) {
-  // Layout: [state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
+  // Layout: [state, tc_idx, next_timed_t, fdir_latched, next_fov_t, est_failed,
   // *hold_t, *after_t, *ace_t]. after_t[i] is the start time of timed
   // transition i (-1 while its source set is not occupied); next_timed_t is
   // the earliest deadline among the ones that can fire in the current state.
@@ -1077,7 +1076,6 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   work[2] = std::numeric_limits<double>::infinity();
   work[3] = 0.0;
   work[4] = 0.0;
-  work[5] = 0.0;
   work[ESTIMATOR_FAILED_SLOT] = 0.0;
   const auto ns = static_cast<std::size_t>(runtime.n_states);
   const auto init = static_cast<std::size_t>(runtime.initial_state);
