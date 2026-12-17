@@ -116,8 +116,13 @@ def _run(kind: str, tables: bool, consumer: type | None = None) -> list[np.ndarr
     fields = g.ResultsFormat(satellite_position=True, satellite_velocity=True)
     if kind == "fleet":
         result = g.simulate_constellation(
-            [satellite, satellite], environment, [dynamics, g.DynamicsConfig()],
-            [state, state], solver, backend="Python", resultsformat=fields,
+            [satellite, satellite],
+            environment,
+            [dynamics, g.DynamicsConfig()],
+            [state, state],
+            solver,
+            backend="Python",
+            resultsformat=fields,
         )
     else:
         result = g.simulate(
@@ -127,8 +132,10 @@ def _run(kind: str, tables: bool, consumer: type | None = None) -> list[np.ndarr
         array
         for member in result.satellites.values()
         for array in (
-            member.satellite_attitude, member.satellite_rate,
-            member.satellite_position, member.satellite_velocity,
+            member.satellite_attitude,
+            member.satellite_rate,
+            member.satellite_position,
+            member.satellite_velocity,
         )
     ]
 
@@ -177,7 +184,9 @@ def test_single_consumer_stages_match_full_runtime(
             assert not hasattr(stage, "atmosphere_kind")
             assert not hasattr(stage, "ephemeris_data")
         elif consumer in (
-            ProjectedAreaSRPForceModel, ProjectedAreaSRPTorqueModel, LunisolarForceModel
+            ProjectedAreaSRPForceModel,
+            ProjectedAreaSRPTorqueModel,
+            LunisolarForceModel,
         ):
             assert stage.ephemeris_data is runtime.ephemeris_data
         else:
