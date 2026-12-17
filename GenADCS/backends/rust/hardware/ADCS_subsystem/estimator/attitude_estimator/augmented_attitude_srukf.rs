@@ -1,12 +1,7 @@
 //! Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
-use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, rotation_to_q,
-    so3_left_jacobian, sym_dyn,
-    AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
-};
+use super::augmented_attitude_mekf::{identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
     compute_measurement_sigma_points, propagate_sigma_points_augmented,
@@ -14,6 +9,8 @@ use super::augmented_attitude_ukf::{
     UnscentedCorrection,
 };
 use super::base::Mat3;
+use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
+use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeSRUKF {
@@ -608,7 +605,7 @@ fn step_impl(
             s_r[2..].copy_from_slice(&noise[1]);
         }
 
-        if let Ok(corr) = correct_srukf_augmented(
+        if let Some(corr) = srukf_correction(correct_srukf_augmented(
             q,
             w,
             &aug_state,
@@ -621,7 +618,7 @@ fn step_impl(
             &s_r,
             &residual,
             aug_meta,
-        ) {
+        ))? {
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
                 // Use the accepted lower factor after the signed central update.

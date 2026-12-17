@@ -4,7 +4,7 @@
 
 ## Mathematical Model
 
-The feedback law uses rate error without gyroscopic or reference-acceleration feedforward. Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$ and derivative gain $K_D \succeq 0$ is:
+By default the law uses rate error without gyroscopic or reference-acceleration feedforward. Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$ and derivative gain $K_D \succeq 0$ is:
 
 $$
 \boldsymbol{\tau}_{\text{des}} = -K_P \mathbf{e}_q - K_D \boldsymbol{\omega}_e
@@ -21,6 +21,18 @@ The dipole vector is mapped to individual magnetorquers and saturated:
 $$
 \mathbf{m}_{\text{cmd}} = \operatorname{clip}\!\left(A_{\text{mtq}}^+ \mathbf{m}_{\text{body}},\, -\mathbf{m}_{\max},\, \mathbf{m}_{\max}\right)
 $$
+
+## Optional gyroscopic compensation
+
+Set `gyro_compensation=True` to account for the rotating body's angular momentum. The controller uses its configured inertia $J$, angular rate $\boldsymbol{\omega}$ and the wheel momenta $h_i$ on body axes $\mathbf{a}_i$. The additional torque request in N m is
+
+$$
+\boldsymbol{\tau}_g = \boldsymbol{\omega}\times\left(J\boldsymbol{\omega}+\sum_i h_i\mathbf{a}_i\right).
+$$
+
+The unit-field law scales the delivered magnetic torque by the field strength. Add $\boldsymbol{\tau}_g/\|\mathbf B_b\|_2$ to the feedback vector before the cross product to compensate for that scaling.
+
+Only the component perpendicular to the magnetic field is available, subject to the dipole limits. A missing or near-zero field still gives zero command. Because only that part is delivered, the option can slow down settling after a fast tumble and can worsen pointing with a small stored wheel momentum. It can help with a larger one, so compare both settings. It defaults to `False` for new controllers and older saved runs. It does not add reference-acceleration feedforward.
 
 ## API Reference
 

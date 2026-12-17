@@ -1,9 +1,9 @@
 """Small numeric dispatch boundary shared by the compiled propagators."""
 
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-from numba import njit
+from numba import config, njit
 
 from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
 from GenADCS.backends.python.environment.atmosphere.atmospheric_model import (
@@ -60,13 +60,6 @@ from .attitude_estimator.attitude_determination import (
 )
 from .attitude_estimator.attitude_ekf import predict_dynamics as predict_ekf
 from .attitude_estimator.attitude_ekf import step as ekf_step
-from .attitude_estimator.custom import (
-    CUSTOM_ESTIMATOR,
-    CustomEstimator,
-    CustomEstimatorRuntime,
-    prepare_custom_estimator,
-    step_custom_estimator,
-)
 from .attitude_estimator.attitude_mekf import predict_dynamics as predict_mekf
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
@@ -84,6 +77,13 @@ from .attitude_estimator.augmented_attitude_ukf import (
     predict_augmented_ukf,
 )
 from .attitude_estimator.augmented_process import predict_mekf as predict_augmented_mekf
+from .attitude_estimator.custom import (
+    CUSTOM_ESTIMATOR,
+    CustomEstimator,
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+    step_custom_estimator,
+)
 from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.process_model import (
     DRAG,
@@ -96,6 +96,24 @@ from .attitude_estimator.process_model import (
     disturbance_flags,
     process_model,
 )
+
+if TYPE_CHECKING:
+    from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
+    from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+        RuntimeParameters,
+    )
+
+
+# The nopython compiler only supports matching Exception. Keep the interpreted
+# path narrow so a programming error cannot masquerade as a failed estimate.
+NUMERICAL_FAILURE = (
+    (np.linalg.LinAlgError, ArithmeticError, ValueError)
+    if getattr(config, "DISABLE_JIT", False)
+    else Exception
+)
+
+_ProcessInputs = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+_AugmentedSpan = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 
 # Compiled estimator kind opcodes, mirroring the controller kind constants.
 EST_NONE = 0
@@ -226,7 +244,9 @@ def prepare_estimator_model(
 
 
 @njit(cache=True, nogil=True)
-def estimator_inputs(model, y: np.ndarray, jd: float, p):
+def estimator_inputs(
+    model: tuple[np.ndarray, ...], y: np.ndarray, jd: float, p: "RuntimeParameters"
+) -> _ProcessInputs:
     """Gather the process-model inputs at a sensor tick and advance the model.
 
     Reads the commands held since the previous control update, the simulated
@@ -332,33 +352,40 @@ def end_thruster_interval(history, old, elapsed, y, runtime):
     row = history[slot]
     row[0] = elapsed
     row[1:4] = old
-    w = 4 + runtime.requested_wheel.size
-    c = w + runtime.requested_dipole.size
-    row[4:w] = runtime.requested_wheel
-    row[w:c] = runtime.requested_dipole
-    row[c:] = y[:row.size - c]
+    dipole_start = 4 + runtime.requested_wheel.size
+    state_start = dipole_start + runtime.requested_dipole.size
+    row[4:dipole_start] = runtime.requested_wheel
+    row[dipole_start:state_start] = runtime.requested_dipole
+    row[state_start:] = y[:row.size - state_start]
 
 
 @njit(cache=True, nogil=True)
-def _predict_augmented_span(kind, q, w, cov, psd, params, model, inputs, dt, y, augmented):
+def _predict_augmented_span(
+    kind: int,
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...],
+    dt: float,
+    y: np.ndarray,
+    augmented: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> None:
     """Advance one span with the wheel impulse already delivered in it."""
     state, aug_psd, meta, previous = augmented
     if meta[1] or meta[3] or meta[5]:
-        # A mechanical parameter is estimated. Keep full inertia and
-        # the measured impulse even when a motor saturated mid-interval.
-        # Treat the reaction as held torque, with no second wheel command.
-        n_w = previous.size
-        if n_w:
-            flags = model[0].copy()
-            flags[1] |= THRUSTER
-            model = (flags,) + model[1:]
-            for i in range(n_w):
-                momentum = y[13 + i]
-                if dt > 0.0:
-                    inputs[3][14:17] += model[3][i] * ((previous[i] - momentum) / dt)
-                previous[i] = momentum
-                inputs[0][i] = 0.0
-                inputs[1][i] = momentum
+        # The measured change includes rotor acceleration and any saturation.
+        # This model uses full inertia and zero rotor terms. With u = -Δh / dt
+        # the RK4 stages follow the ramp from h_start to h_end, applying the
+        # delivered impulse exactly once through the estimator's wheel axes.
+        for i in range(previous.size):
+            momentum = y[13 + i]
+            if dt > 0.0:
+                inputs[0][i] = (previous[i] - momentum) / dt
+                inputs[1][i] = previous[i]
+            previous[i] = momentum
     if dt <= 0.0:
         return
     if kind == EST_AUGMENTED_MEKF:
@@ -386,20 +413,74 @@ def _predict_augmented_span(kind, q, w, cov, psd, params, model, inputs, dt, y, 
 
 
 @njit(cache=True, nogil=True)
+def _predict_span(
+    kind: int,
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    span: float,
+    y: np.ndarray,
+    augmented: _AugmentedSpan | None,
+) -> bool:
+    """Return numerical success for an already prepared subinterval.
+
+    Numba only supports catching Exception. Keep all configuration, environment
+    lookup and actuator preparation outside this numerical failure boundary.
+    """
+    try:
+        if augmented is not None:
+            _predict_augmented_span(kind, q, w, cov, psd, params, model, inputs, span, y, augmented)
+        else:
+            if kind == EST_MEKF:
+                q[:], w[:], cov[:, :] = predict_mekf(q, w, cov, psd, span, model, inputs)
+            elif kind == EST_EKF:
+                q[:], w[:], cov[:, :] = predict_ekf(q, w, cov, psd, span, model, inputs)
+            elif kind == EST_SRUKF:
+                q[:], w[:], cov[:, :] = predict_srukf(
+                    q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+                )
+            else:  # Sequential and batched UKF share the same prediction.
+                q[:], w[:], cov[:, :] = predict_ukf(
+                    q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+                )
+    except NUMERICAL_FAILURE:
+        return False
+    return True
+
+
+@njit(cache=True, nogil=True)
 def prediction_interval(
-    history, kind, q, w, cov, psd, params, model, y, now, jd, dt, runtime, augmented=None
-):
+    history: np.ndarray,
+    kind: int,
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    y: np.ndarray,
+    now: float,
+    jd: float,
+    dt: float,
+    runtime: "RuntimeParameters",
+    augmented: _AugmentedSpan | None = None,
+) -> tuple[float, _ProcessInputs, bool]:
     """Predict across changes. Only the last span gets a measurement.
 
     A plain filter combines its final prediction with the measurement.
     For augmented dynamics, consume every span here and return dt=0 for
-    the subsequent measurement. This keeps the OBC on its original clock.
+    the subsequent measurement. The last return value indicates success.
+    A failed intermediate prediction must never reach the measurement update.
     """
     count = 0
     if history.size and (model[0][1] & THRUSTER):
         count = int(history[0, 0])
     if not count and (augmented is None or model[0][0] == 0):
-        return dt, estimator_inputs(model, y, jd, runtime)
+        return dt, estimator_inputs(model, y, jd, runtime), True
     start = now - dt
     c = 4 + runtime.requested_wheel.size + runtime.requested_dipole.size
     for i in range(1, count + 1):
@@ -411,37 +492,18 @@ def prediction_interval(
         # A coincident mask change belongs to the next sensor interval.
         last = time_reached(end, now)
         span = (now if last else end) - start
-        if augmented is not None:
-            _predict_augmented_span(
-                kind, q, w, cov, psd, params, model, inputs, span, row[c:], augmented
-            )
-            if last:
-                return 0.0, inputs
-        elif last:
-            return span, inputs
-        else:
-            if kind == EST_MEKF:
-                q1, w1, p1 = predict_mekf(q, w, cov, psd, span, model, inputs)
-            elif kind == EST_EKF:
-                q1, w1, p1 = predict_ekf(q, w, cov, psd, span, model, inputs)
-            elif kind == EST_SRUKF:
-                q1, w1, p1 = predict_srukf(
-                    q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
-                )
-            else:  # Sequential and batched UKF share the same prediction.
-                q1, w1, p1 = predict_ukf(
-                    q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
-                )
-            _store_step_result(q, w, cov, q1, w1, p1)
+        if last and augmented is None:
+            return span, inputs, True
+        ok = _predict_span(kind, q, w, cov, psd, params, model, inputs, span, row[c:], augmented)
+        if not ok or last:
+            return 0.0, inputs, ok
         start = end
     inputs = estimator_inputs(model, y, jd, runtime)
     span = dt if count == 0 else now - start
     if augmented is not None:
-        _predict_augmented_span(
-            kind, q, w, cov, psd, params, model, inputs, span, y, augmented
-        )
-        return 0.0, inputs
-    return span, inputs
+        ok = _predict_span(kind, q, w, cov, psd, params, model, inputs, span, y, augmented)
+        return 0.0, inputs, ok
+    return span, inputs, True
 
 
 class EstimatorRuntime(NamedTuple):
@@ -468,7 +530,7 @@ class EstimatorRuntime(NamedTuple):
     bias_maps: np.ndarray
     nom_inertias: np.ndarray
     thruster_changes: np.ndarray
-    models: tuple = ()
+    models: tuple[tuple[np.ndarray, ...], ...] = ()
     """One process-model tuple per row (see :func:`prepare_estimator_model`).
 
     Row ``e`` propagates its own filter with ``models[e]``: its propagation
@@ -476,7 +538,7 @@ class EstimatorRuntime(NamedTuple):
     placeholders until the table is built against a satellite
     (:meth:`EstimatorTable.build_models`).
     """
-    sensor_models: tuple = ()
+    sensor_models: tuple[tuple[np.ndarray, ...], ...] = ()
     """One prepared sensor configuration per row: the row's measurement models.
 
     Row ``e`` predicts its readings with ``sensor_models[e]``: the mounting,
@@ -837,9 +899,21 @@ def build_estimator_table(
     return table, inherit
 
 
-def new_estimator_work() -> np.ndarray:
-    """Switch bookkeeping for :func:`switch_estimator`, before any load."""
-    return np.array([-1, -1, 0], dtype=np.int64)
+# The first three entries belong to switch_estimator. The failure latch is
+# independent of the current row, so a switch alone cannot erase a fault.
+HOLD_TICKS = 3  # -1 means stop on irrecoverable failure
+ACQUIRED = 4
+FAULT_AGE = 5  # zero when clear, one on the first failed ADCS update
+TERMINAL = 6  # do not retry a corrupt filter until a reset or replacement
+UNAVAILABLE = 7
+ZERO_COMMAND = -1
+HOLD_COMMAND = -2
+
+
+def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
+    """Prepare switch bookkeeping, recovery policy and per-satellite health."""
+    hold = -1 if obc is None or obc.estimator_failure == "raise" else obc.estimator_hold_ticks
+    return np.array([-1, -1, 0, hold, 0, 0, 0, 0], dtype=np.int64)
 
 
 def inherited_estimator_init(
@@ -900,8 +974,9 @@ def switch_estimator(
 ) -> int:
     """Make table row ``est_idx`` the live estimator and return its kind.
 
-    ``est_work`` is ``[loaded row (-1 none yet), mode of the last call, 1 once
-    an estimator has been loaded]`` (see :func:`new_estimator_work`).
+    The first three entries of ``est_work`` track the loaded row, previous
+    mode and whether a prior has ever been loaded. The remaining entries hold
+    the fault policy and health (see :func:`new_estimator_work`).
     Nothing happens while the row stays the same, unless ``mode`` changed
     and ``reset`` is set. On the first load or a reset the new row starts
     from its prior (quaternion, rate, covariance, augmented state).
@@ -925,11 +1000,13 @@ def switch_estimator(
     est_work[1] = mode
     if est_idx == previous and not (mode_changed and reset):
         return est_rt.kinds[est_idx]
+    est_work[ACQUIRED] = 0
+    est_work[TERMINAL] = 0
     kind = est_rt.kinds[est_idx]
     if kind == EST_NONE:
         est_work[0] = est_idx
         return kind
-    keep = not reset and est_work[2] != 0
+    keep = not reset and est_work[2] != 0 and est_work[FAULT_AGE] == 0
     held = keep and (
         previous < 0
         or est_rt.kinds[previous] == EST_NONE

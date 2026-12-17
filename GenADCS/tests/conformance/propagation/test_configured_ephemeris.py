@@ -32,12 +32,17 @@ from GenADCS.backends.python.dynamics import LunisolarForceModel
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
+    After,
+    InEclipse,
     Mode,
     NoController,
+    Not,
     OBCStateMachine,
     OBCSubsystem,
+    SunAngleAbove,
     SunAngleBelow,
     Transition,
+    Trigger,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import SunGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import CoarseSunSensor
@@ -80,10 +85,10 @@ def kernel(tmp_path: Path) -> Path:
     return path
 
 
-def _state() -> State:
+def _state(jd: float = 2451545.0) -> State:
     return State(
         AttitudeState(IDENTITY, np.zeros(3)),
-        OrbitalState.from_cartesian(POSITION, VELOCITY, 2451545.0),
+        OrbitalState.from_cartesian(POSITION, VELOCITY, jd),
     )
 
 
@@ -245,3 +250,62 @@ def test_native_ephemeris_preserves_relative_path(
     ).satellites["sat_000"]
     w, x, y, z = row.satellite_attitude[0]
     assert 2 * (x * z - w * y) == pytest.approx(1.0, abs=1e-12)
+
+
+def _obc_modes(
+    backend: str, trigger: Trigger, jd: float, ephemeris: DE421 | None = None
+) -> np.ndarray:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="idle",
+            modes=[Mode("idle"), Mode("active")],
+            transitions=[Transition("idle", "active", trigger)],
+        )
+    )
+    row = simulate(
+        Satellite(SatelliteGeometry(8.0, np.eye(3)), obc=obc),
+        Environment(ephemeris=ephemeris),
+        DynamicsConfig(forces=[], torques=[]),
+        _state(jd),
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=2.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(obc_mode=True),
+    ).satellites["sat_000"]
+    return row.obc_mode[:, 0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "trigger",
+    (
+        InEclipse(),
+        Not(InEclipse()),
+        SunAngleBelow((1.0, 0.0, 0.0), 1.0),
+        SunAngleAbove((1.0, 0.0, 0.0), 1.0),
+    ),
+)
+def test_obc_missing_sun_at_start(backend: str, trigger: Trigger) -> None:
+    """An unavailable Sun must not make a negated eclipse trigger true."""
+    with pytest.raises(ValueError, match=r"UTC JD.*2480000\.5"):
+        _obc_modes(backend, trigger, 2480000.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_time_conversion_before_leap_seconds(backend: str) -> None:
+    # DE421 includes this date but UTC conversion starts on 1972-01-01.
+    with pytest.raises(ValueError, match=r"UTC JD.*2441316\.5"):
+        _obc_modes(backend, InEclipse(), 2441316.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_needs_sun_at_each_tick(kernel: Path, backend: str) -> None:
+    # The file ends at JD 2451546 TDB. At J2000, TDB is about 64.184 s
+    # ahead of UTC, so the first tick is covered and the next is not.
+    start = 2451546.0 - 65.0 / 86400.0
+    with pytest.raises(ValueError, match=r"UTC JD.*2451545\.99925"):
+        _obc_modes(backend, InEclipse(), start, DE421(kernel))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_timer_without_sun_outside_coverage(backend: str) -> None:
+    np.testing.assert_array_equal(_obc_modes(backend, After(1.0), 2480000.5), [0, 1, 1])

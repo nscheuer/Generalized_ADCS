@@ -3,6 +3,8 @@
 #include "runtime.hpp"
 #include "state_machine.hpp"
 
+#include "hardware/renamed_alt_py.hpp"
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -88,12 +90,15 @@ struct BoundOBCSubsystem {
   std::shared_ptr<obc::FDIR> fdir;
   int N;
   py::object timeline;
+  std::string estimator_failure;
+  int estimator_hold_ticks;
 
-  BoundOBCSubsystem(std::shared_ptr<BoundStateMachine> machine,
-                    std::shared_ptr<obc::FDIR> monitors, int cadence,
-                    const py::object &entries)
-      : state_machine(std::move(machine)), fdir(std::move(monitors)),
-        N(cadence), timeline(command_timeline(entries)) {
+  BoundOBCSubsystem(std::shared_ptr<BoundStateMachine> machine, std::shared_ptr<obc::FDIR> monitors,
+                    int cadence, const py::object &entries, std::string failure, int hold_ticks)
+      : state_machine(std::move(machine)), fdir(std::move(monitors)), N(cadence),
+        timeline(command_timeline(entries)), estimator_failure(std::move(failure)),
+        estimator_hold_ticks(hold_ticks) {
+    obc::validate_estimator_policy(estimator_failure, hold_ticks, state_machine != nullptr);
     if (N < 1) {
       throw std::invalid_argument("N must be a positive integer");
     }
@@ -225,16 +230,25 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(
       module, "InFOV",
-      "Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.")
+      "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool,
                     std::shared_ptr<goals::Goal>>(),
-           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
+           py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
+           py::arg("goal") = nullptr)
+      .def(py::init([](double lat, double lon, double alt,
+                       double max_off_nadir_deg, bool negate,
+                       std::shared_ptr<goals::Goal> goal) {
+             return obc::InFOV(lat, lon, omni::hardware::renamed_alt(alt),
+                               max_off_nadir_deg, negate, std::move(goal));
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
            py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
            py::arg("goal") = nullptr)
       .def("__invert__", &obc::InFOV::inverted)
       .def_property_readonly("lat", &obc::InFOV::lat)
       .def_property_readonly("lon", &obc::InFOV::lon)
-      .def_property_readonly("alt", &obc::InFOV::alt)
+      .def_property_readonly("alt_km", &obc::InFOV::alt_km)
       .def_property_readonly("max_off_nadir_deg",
                              &obc::InFOV::max_off_nadir_deg)
       .def_property_readonly("negate", &obc::InFOV::negate)
@@ -339,14 +353,22 @@ PYBIND11_MODULE(_obc_subsystem, module) {
   py::class_<obc::GroundStationElevationAbove, obc::Trigger,
              std::shared_ptr<obc::GroundStationElevationAbove>>(
       module, "GroundStationElevationAbove",
-      "Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.")
+      "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool>(), py::arg("lat"),
-           py::arg("lon"), py::arg("alt") = 0.0, py::arg("min_el_deg") = 5.0,
+           py::arg("lon"), py::arg("alt_km") = 0.0, py::arg("min_el_deg") = 5.0,
            py::arg("negate") = false)
+      .def(py::init([](double lat, double lon, double alt, double min_el_deg,
+                       bool negate) {
+             return obc::GroundStationElevationAbove(
+                 lat, lon, omni::hardware::renamed_alt(alt), min_el_deg,
+                 negate);
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
+           py::arg("min_el_deg") = 5.0, py::arg("negate") = false)
       .def("__invert__", &obc::GroundStationElevationAbove::inverted)
       .def_property_readonly("lat", &obc::GroundStationElevationAbove::lat)
       .def_property_readonly("lon", &obc::GroundStationElevationAbove::lon)
-      .def_property_readonly("alt", &obc::GroundStationElevationAbove::alt)
+      .def_property_readonly("alt_km", &obc::GroundStationElevationAbove::alt_km)
       .def_property_readonly("min_el_deg",
                              &obc::GroundStationElevationAbove::min_el_deg)
       .def_property_readonly("negate",
@@ -407,6 +429,12 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def(py::init<bool>(), py::arg("negate") = false)
       .def("__invert__", &obc::EstimatorValid::inverted)
       .def_property_readonly("negate", &obc::EstimatorValid::negate);
+
+  py::class_<obc::EstimatorFailed, obc::Trigger, std::shared_ptr<obc::EstimatorFailed>>(
+      module, "EstimatorFailed")
+      .def(py::init<bool>(), py::arg("negate") = false)
+      .def("__invert__", &obc::EstimatorFailed::inverted)
+      .def_property_readonly("negate", &obc::EstimatorFailed::negate);
 
   py::class_<obc::Mode>(module, "Mode")
       .def(py::init([](std::string name, std::vector<obc::Mode> submodes,
@@ -484,10 +512,26 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<BoundOBCSubsystem, std::shared_ptr<BoundOBCSubsystem>>(
       module, "OBCSubsystem")
-      .def(py::init<std::shared_ptr<BoundStateMachine>, std::shared_ptr<obc::FDIR>,
-                    int, const py::object &>(),
-           py::arg("state_machine") = nullptr, py::arg("fdir") = nullptr,
-           py::arg("N") = 1, py::arg("timeline") = py::none())
+      .def(py::init([](std::shared_ptr<BoundStateMachine> state_machine,
+                       std::shared_ptr<obc::FDIR> fdir, int N, const py::object &timeline,
+                       std::string estimator_failure, const py::object &ticks) {
+             int hold_ticks;
+             try {
+               if (!py::isinstance<py::int_>(ticks) || py::isinstance<py::bool_>(ticks))
+                 throw py::value_error("estimator_hold_ticks must be an integer");
+               hold_ticks = ticks.cast<int>();
+             } catch (const py::cast_error &) {
+               throw py::value_error("estimator_hold_ticks must be a nonnegative 32-bit integer");
+             }
+             return std::make_shared<BoundOBCSubsystem>(std::move(state_machine), std::move(fdir),
+                                                        N, timeline, std::move(estimator_failure),
+                                                        hold_ticks);
+           }),
+           py::arg("state_machine") = nullptr, py::arg("fdir") = nullptr, py::arg("N") = 1,
+           py::arg("timeline") = py::none(), py::kw_only(), py::arg("estimator_failure") = "raise",
+           py::arg("estimator_hold_ticks") = 0)
+      .def_readonly("estimator_failure", &BoundOBCSubsystem::estimator_failure)
+      .def_readonly("estimator_hold_ticks", &BoundOBCSubsystem::estimator_hold_ticks)
       .def_readonly("state_machine", &BoundOBCSubsystem::state_machine)
       .def_readonly("fdir", &BoundOBCSubsystem::fdir)
       .def_readonly("N", &BoundOBCSubsystem::N)

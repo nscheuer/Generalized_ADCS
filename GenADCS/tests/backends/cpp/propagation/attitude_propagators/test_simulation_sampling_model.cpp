@@ -154,9 +154,9 @@ void each_estimator_keeps_its_own_model() {
         "switching back must restore the first estimator's model");
 }
 
-// A copied run owns different output matrices. Switching back to a batched
-// filter also replaces the per-estimator matrices in the original run.
-void batched_diagnostics_follow_the_active_sampler() {
+// A copied run owns different output matrices. Switching back to the filter
+// also replaces the per-estimator matrices in the original run.
+template <class Filter> void diagnostics_follow_the_active_sampler() {
   auto r = runtime();
   const Eigen::Vector4d q = Eigen::Vector4d(0.9, 0.1, -0.3, 0.2).normalized();
   Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
@@ -165,7 +165,7 @@ void batched_diagnostics_follow_the_active_sampler() {
   state[11] = 7.5e3;
   const auto psd = 1e-8 * Eigen::Matrix3d::Identity();
   const est::Matrix6 p = 1e-3 * est::Matrix6::Identity();
-  const est::AttitudeBatchedUKF ukf(q, Eigen::Vector3d::Zero(), p, psd);
+  const Filter ukf(q, Eigen::Vector3d::Zero(), p, psd);
   const est::AttitudeMEKF mekf(q, Eigen::Vector3d::Zero(), p, psd);
   SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &ukf,
                             2461000.5, 7,
@@ -252,12 +252,105 @@ void model_must_list_the_same_devices() {
   check(threw, "a model without the plant's wheels must be rejected");
 }
 
+void numerical_failure_requires_a_new_prior() {
+  Runtime r = runtime();
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
+  state[0] = 1.0;
+  state[7] = 7e6;
+  state[11] = 7.5e3;
+  // A finite PSD prior. With constant rate the attitude variance grows
+  // by dt^2 * 1e300, exceeding double range after 1e6 seconds.
+  const auto options = est::PropagationOptions::make("constant_rate");
+  est::Matrix6 covariance = est::Matrix6::Zero();
+  covariance(5, 5) = 1e300;
+  const est::AttitudeMEKF filter(Eigen::Vector4d::UnitX(), Eigen::Vector3d::Zero(), covariance,
+                                 Eigen::Matrix3d::Zero(), {}, options);
+  const Eigen::Vector3d fresh_rate(0, 0, 0.01);
+  const est::AttitudeMEKF fresh(Eigen::Vector4d::UnitX(), fresh_rate, est::Matrix6::Identity(),
+                                Eigen::Matrix3d::Zero(), {}, options);
+  for (bool recover : {false, true}) {
+    SimulationSampler sampler(r, {}, &filter, 2461000.5, 7,
+                              {"estimated_attitude", "estimated_covariance"});
+    sampler.allocate(1);
+    sampler.set_estimator_recovery(recover);
+    sampler.sample(state, 0.0, 0);
+    check(sampler.estimator_valid(), "a large finite variance is valid");
+    try {
+      sampler.sample(state, 1e6, 1);
+      check(recover, "the default must stop on a non-finite covariance");
+    } catch (const est::EstimatorFailure &e) {
+      const std::string message = e.what();
+      check(!recover && message.find("AttitudeMEKF") != std::string::npos &&
+                message.find("tick 1") != std::string::npos,
+            "the error must identify the filter and tick");
+      continue;
+    }
+    sampler.record(0);
+    check(sampler.estimator_failed() && !sampler.estimator_valid(), "numerical failure must latch");
+    check(sampler.output.at("estimated_attitude").array().isNaN().all() &&
+              sampler.output.at("estimated_covariance").array().isNaN().all(),
+          "no partial estimate may be recorded");
+    sampler.switch_estimator(nullptr);
+    sampler.sample(state, 1e6 + 1, 2);
+    check(sampler.estimator_failed(), "disabling cannot acknowledge a fault");
+    sampler.switch_estimator(&fresh);
+    check(sampler.estimator_failed(), "verify a fresh result before clearing");
+    sampler.sample(state, 1e6 + 2, 3);
+    check(sampler.estimator_valid() && sampler.estimate().rate == fresh_rate,
+          "a successful replacement uses its own prior");
+  }
+}
+
+// For spherical inertia J and one active z wheel, the transverse rate
+// rotates by the integral of h(t) / J. The z rate follows angular impulse.
+void wheel_momentum_spans_a_thruster_switch() {
+  Runtime r = runtime();
+  r.inertia.setIdentity();
+  r.inverse_inertia.setIdentity();
+  r.inverse_bus_inertia = r.inertia / (1.0 - 1e-5);
+  r.wheel_commands[2] = -0.16;
+  r.thruster_arms = Eigen::RowVector3d::UnitX();
+  r.thruster_axes = Eigen::RowVector3d::UnitY();
+  r.thruster_thrust = Eigen::VectorXd::Constant(1, 0.016);
+  r.thruster_enabled = {true};
+  const Eigen::Vector4d q(1.0, 0.0, 0.0, 0.0);
+  const Eigen::Vector3d rate(0.25, 0.0, 0.0);
+  const est::AugmentedAttitudeMEKF filter(
+      q, rate, Eigen::MatrixXd::Identity(9, 9), Eigen::Matrix3d::Zero(), true, 0.0, {},
+      std::nullopt, false, std::nullopt, est::Vector6::Zero(), false, std::nullopt,
+      Eigen::Vector3d::Zero(), true, std::nullopt, Eigen::Vector3d::Zero(), std::nullopt, {},
+      "dynamics", {"thruster"});
+  SimulationSampler sampler(r, {}, nullptr, 2461000.5, 7, {}, {&filter});
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
+  state.head<4>() = q;
+  state.segment<3>(4) = rate;
+  state[7] = 7e6;
+  state[15] = 0.01;
+  sampler.sample(state, 0.0, 0);
+
+  // The wheel fills just as the thruster switches off. Its request stays
+  // unchanged but its momentum stays at the limit for the next half second.
+  state[15] = 0.05;
+  sampler.remember_thruster_switch(state, 0.25, {false});
+  r.thruster_enabled = {false};
+  sampler.switch_estimator(&filter, true);
+  sampler.sample(state, 0.75, 1);
+
+  const double phase = 0.25 * (0.01 + 0.05) / 2.0 + 0.5 * 0.05;
+  const Eigen::Vector3d expected(0.25 * std::cos(phase), 0.25 * std::sin(phase),
+                                 0.25 * 0.016 + 0.01 - 0.05);
+  check((sampler.estimate().rate - expected).norm() < 1e-9,
+        "propagate each wheel segment and count both impulses once");
+}
+
 void bus_inertia_removes_rotor_spin_inertia() {
   ModelSatellite model;
   model.inertia << 0.03, 0.001, 0.0, 0.001, 0.04, 0.0, 0.0, 0.0, 0.05;
   model.wheel_axes.resize(2, 3);
   model.wheel_axes << 0.6, 0.0, 0.8, 0.0, 1.0, 0.0;
-  model.wheel_inertias = Eigen::Vector2d(2e-4, 1e-4);
+  model.wheel_inertias.resize(2);
+  model.wheel_inertias[0] = 2e-4;
+  model.wheel_inertias[1] = 1e-4;
   // J - 2e-4 [0.36 0 0.48; 0 0 0; 0.48 0 0.64] - 1e-4 e_y e_y^T.
   Eigen::Matrix3d expected;
   expected << 0.03 - 0.72e-4, 0.001, -0.96e-4, 0.001, 0.04 - 1e-4, 0.0,
@@ -270,8 +363,12 @@ void bus_inertia_removes_rotor_spin_inertia() {
 int main() {
   estimator_uses_model_misalignment();
   each_estimator_keeps_its_own_model();
-  batched_diagnostics_follow_the_active_sampler();
+  diagnostics_follow_the_active_sampler<est::AttitudeBatchedUKF>();
+  diagnostics_follow_the_active_sampler<est::AttitudeSequentialUKF>();
+  diagnostics_follow_the_active_sampler<est::AttitudeSequentialSRUKF>();
   model_must_list_the_same_devices();
+  numerical_failure_requires_a_new_prior();
+  wheel_momentum_spans_a_thruster_switch();
   bus_inertia_removes_rotor_spin_inertia();
   std::cout << "simulation sampling model tests passed\n";
   return 0;

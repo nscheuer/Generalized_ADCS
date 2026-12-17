@@ -1,4 +1,5 @@
 #include "augmented_attitude_mekf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "augmented_diagnostics.hpp"
@@ -13,50 +14,12 @@
 namespace omni::hardware::estimator {
 namespace {
 using Q = Eigen::Quaterniond;
-
-Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
-
-Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
-  return s;
-}
-
-Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  return Q(Eigen::AngleAxisd(angle, v / angle));
-}
-
-Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return 2.0 * std::atan2(n, q.w()) * q.vec() / n;
-}
-
-Eigen::Matrix3d left_jacobian(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  const Eigen::Matrix3d k = skew(v);
-  if (angle < 1e-6) {
-    return Eigen::Matrix3d::Identity() + 0.5 * k + k * k / 6.0;
-  }
-  return Eigen::Matrix3d::Identity() +
-         ((1.0 - std::cos(angle)) / (angle * angle)) * k +
-         ((angle - std::sin(angle)) / (angle * angle * angle)) * k * k;
-}
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::skew;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 
 Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
                                       const Eigen::Vector3d &w) {
@@ -70,7 +33,7 @@ Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
 Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   const double n = q.norm();
   if (n == 0.0 || !std::isfinite(n)) {
-    throw std::invalid_argument("quaternion must have nonzero finite norm");
+    throw EstimatorFailure("quaternion must have nonzero finite norm");
   }
   return q / n;
 }
@@ -495,12 +458,13 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
   Eigen::MatrixXd phi = Eigen::MatrixXd::Identity(n_total, n_total);
 
   if (!dynamic_mode) {
+    // q maps inertial to body, so a body rate w turns it by -w * dt.
     const Eigen::Vector3d rotation = -w * dt;
     const Q increment = expmap(rotation);
     q_next = vec(increment * quat(q));
     w_next = w;
     phi.topLeftCorner<3, 3>() = increment.toRotationMatrix();
-    phi.block<3, 3>(0, 3) = -left_jacobian(rotation) * dt;
+    phi.block<3, 3>(0, 3) = -so3_left_jacobian(rotation) * dt;
   } else {
     auto propagated = rk4_propagate_state(
         q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
@@ -728,6 +692,8 @@ AugmentedState step_impl(
     try {
       st = correct_sensor(st, residual, h, r_cov, log,
                           projection ? &*projection : nullptr);
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented MEKF measurement update skipped ("
                 << e.what() << ")\n";
@@ -791,6 +757,8 @@ AugmentedState step_impl(
           }
         }
       }
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented MEKF measurement update skipped ("
                 << e.what() << ")\n";

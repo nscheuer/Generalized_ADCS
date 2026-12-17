@@ -1,3 +1,5 @@
+// Rodrigues parameters of the rotation that a scalar-first quaternion
+// describes. See docs/source/CONVENTIONS.md.
 pub fn rodrigues_to_quaternion_native(parameters: [f64; 3]) -> [f64; 4] {
     let denominator = (1.0 + dot(&parameters, &parameters)).sqrt();
     [

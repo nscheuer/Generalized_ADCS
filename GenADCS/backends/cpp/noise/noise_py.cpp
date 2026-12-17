@@ -38,7 +38,22 @@ PYBIND11_MODULE(_noise, m) {
       .def_readonly("cholesky_factor", &Noise::cholesky_factor)
       .def_readonly("mean", &Noise::mean)
       .def_readonly("bounds", &Noise::bounds)
-      .def_readwrite("seed", &Noise::seed)
+      .def_property(
+          "seed", [](const Noise &self) { return self.seed; },
+          [](Noise &self, const py::object &seed) {
+            constexpr auto message = "seed must be an integer in [0, 2**64)";
+            if (py::isinstance<py::bool_>(seed) ||
+                (!py::isinstance<py::int_>(seed) &&
+                 !py::isinstance(seed, py::module_::import("numpy").attr("integer")))) {
+              throw py::value_error(message);
+            }
+            try {
+              self.set_seed(seed.cast<std::uint64_t>());
+            } catch (const py::cast_error &) {
+              throw py::value_error(message);
+            }
+          },
+          "Setting the seed restarts the standalone noise sequence.")
       .def(
           "apply",
           [](Noise &self, const Eigen::VectorXd &value, double dt,

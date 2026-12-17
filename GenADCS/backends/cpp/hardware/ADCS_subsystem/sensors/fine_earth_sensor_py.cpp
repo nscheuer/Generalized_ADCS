@@ -5,6 +5,7 @@
 #include "coarse_sun_sensor.hpp"
 #include "fine_earth_sensor.hpp"
 #include "fine_sun_sensor.hpp"
+#include "fine_direction_py.hpp"
 #include "gyroscope.hpp"
 #include "magnetometer.hpp"
 
@@ -48,8 +49,9 @@ std::array<double, N> read_fixed(py::handle value, const char *name) {
 } // namespace
 
 void bind_sensors_fine_earth_sensor(py::module_ &module) {
-  py::class_<native_sensors::FineEarthSensor, native_sensors::FineSunSensor>(
-      module, "FineEarthSensor")
+  py::class_<native_sensors::FineEarthSensor, native_sensors::FineSunSensor>
+      sensor(module, "FineEarthSensor");
+  sensor
       .def(
           py::init([](py::object p, py::object q, py::object m, py::object n,
                       py::object b, py::object f, bool estimate_bias) {
@@ -84,7 +86,8 @@ void bind_sensors_fine_earth_sensor(py::module_ &module) {
           }),
           py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
           py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"),
-          py::arg("estimate_bias") = false)
+          py::arg("estimate_bias") = false,
+          "Create an Earth sensor with body-frame position (m) and half-angles in radians.")
       .def(
           "availability",
           [](const native_sensors::FineEarthSensor &s, py::handle earth,
@@ -95,7 +98,8 @@ void bind_sensors_fine_earth_sensor(py::module_ &module) {
                 visible);
           },
           py::arg("earth_inertial"), py::arg("attitude"),
-          py::arg("earth_visible") = true)
+          py::arg("earth_visible") = true,
+          "Check sensor enablement and any applicable visibility limits.")
       .def(
           "fisher_information_matrix",
           [](const native_sensors::FineEarthSensor &s, py::handle earth,
@@ -106,5 +110,7 @@ void bind_sensors_fine_earth_sensor(py::module_ &module) {
                 visible));
           },
           py::arg("earth_inertial"), py::arg("attitude"),
-          py::arg("earth_visible") = true);
+          py::arg("earth_visible") = true,
+          "Return the Fisher information matrix for the body attitude error.");
+  native_sensors::bind_fine_measurements(sensor, "earth_inertial");
 }

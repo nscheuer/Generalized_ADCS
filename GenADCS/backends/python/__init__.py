@@ -81,6 +81,8 @@ from .hardware import (
     ADCSSubsystem as ADCSSubsystem,
     ControllerInput as ControllerInput,
     CustomController as CustomController,
+    PointingKind as PointingKind,
+    PointingReference as PointingReference,
 )
 from .hardware import (
     CustomEstimator as CustomEstimator,
@@ -246,6 +248,8 @@ from GenADCS.backends.shared.montecarlo import (
     MonteCarloConfig as MonteCarloConfig,
     simulate_mc as simulate_mc,
 )
+from GenADCS.backends.shared.session import SimulationSession as SimulationSession
+
 from .simulate import MonteCarloResult as MonteCarloResult
 from .simulate import SimulationResult as SimulationResult
 from .simulate import simulate as simulate
@@ -296,6 +300,8 @@ __all__ = [
     "ADCSSubsystem",
     "ControllerInput",
     "CustomController",
+    "PointingKind",
+    "PointingReference",
     "AdaptiveRK45AttitudePropagator",
     "AtmosphericModel",
     "AttitudeSolver",
@@ -412,6 +418,7 @@ __all__ = [
     "SatellitePanel",
     "ScaleFactorError",
     "SimulationConfig",
+    "SimulationSession",
     "SimulationResult",
     "Solver",
     "State",

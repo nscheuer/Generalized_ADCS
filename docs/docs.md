@@ -4,14 +4,14 @@ From the repository root, create and activate a virtual environment with Python
 3.12 or newer (the pins in `requirements.txt` need it):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv venv
+source venv/bin/activate
 ```
 
 On Windows PowerShell, activate it with:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.\venv\Scripts\Activate.ps1
 ```
 
 Install the project and documentation dependencies:

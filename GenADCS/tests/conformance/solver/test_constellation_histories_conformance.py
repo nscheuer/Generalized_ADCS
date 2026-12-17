@@ -6,6 +6,7 @@ import pytest
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
+    CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
@@ -31,7 +32,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoa
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 
 
-def _scenario(every):
+def _scenario(every: int, *, record: tuple[str, ...] = ()) -> tuple[Satellite, list[State]]:
     q = np.array([1.0, 0.0, 0.0, 0.0])
     w = np.array([0.0, 0.0, 0.03])
     mode = ADCSMode(
@@ -45,7 +46,7 @@ def _scenario(every):
             ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.001, 0.004, 0.01)
         ],
         sensors=[Gyroscope(np.zeros(3), q, q, 10.0, 4e-6 * np.eye(3), np.zeros(3))],
-        estimator=AttitudeMEKF(q, w, np.eye(6) * 1e-5, 0.0),
+        estimator=AttitudeMEKF(q, w, np.eye(6) * 1e-5, 0.0, record=record),
         state_machine=ADCSStateMachine(initial="track", modes=[mode]),
     )
     sat = Satellite(SatelliteGeometry(4.0, np.diag([0.08, 0.09, 0.1])), adcs=adcs)
@@ -254,6 +255,152 @@ def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
                     )
 
 
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "nested", "split"])
+@pytest.mark.parametrize("module,backend", [("python", "Python"), ("cpp", "C"), ("rust", "Rust")])
+def test_fleet_checks_shared_estimator_fields_before_any_member(
+    kind: str, module: str, backend: str
+) -> None:
+    from unittest.mock import patch
+
+    first, states = _scenario(2, record=("kalman_gain",))
+    second, _ = _scenario(2)
+    second.adcs.estimator = None
+    # A diagnostic requested on the first estimator enters the common format.
+    # Member two cannot supply it, so even member one's initial tick must wait.
+    hook = "simulate"
+    if kind == "rk4":
+        hook = "sample_sensors" if backend == "Python" else "_integrate_rk4"
+    with patch(
+        f"GenADCS.backends.{module}.simulate_constellation.{hook}",
+        side_effect=AssertionError("member started before fleet validation"),
+    ) as run_member:
+        with pytest.raises(ValueError, match="kalman_gain requires an estimator"):
+            simulate_constellation(
+                [first, second],
+                Environment(),
+                DynamicsConfig(),
+                states,
+                _solver(kind),
+                backend=backend,
+            )
+        run_member.assert_not_called()
+
+
+@pytest.mark.parametrize("module,backend", [("cpp", "C"), ("rust", "Rust")])
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+def test_later_mode_request_reaches_fleet_preflight(module: str, backend: str, kind: str) -> None:
+    from unittest.mock import patch
+
+    first, states = _scenario(2)
+    first.adcs.estimator = None
+    second, _ = _scenario(2, record=("kalman_gain",))
+    second.adcs.state_machine = ADCSStateMachine(
+        initial="idle",
+        modes=[ADCSMode("idle"), ADCSMode("track", estimator=second.adcs.estimator)],
+        timeline=[(0.5, "track")],
+    )
+    second.adcs.estimator = None
+    hook = "_integrate_rk4" if kind == "rk4" else "simulate"
+    with patch(f"GenADCS.backends.{module}.simulate_constellation.{hook}") as run_member:
+        with pytest.raises(ValueError, match="kalman_gain requires an estimator"):
+            simulate_constellation(
+                [first, second],
+                Environment(),
+                DynamicsConfig(),
+                states,
+                _solver(kind),
+                backend=backend,
+            )
+        run_member.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["adcs_mode", "adcs_goal", "obc_mode"])
+def test_rk4_rejects_unavailable_trace_before_sampling(field: str) -> None:
+    from unittest.mock import patch
+
+    first, states = _scenario(2)
+    first.adcs.state_machine = None
+    with patch("GenADCS.backends.python.simulate_constellation.sample_sensors") as tick:
+        with pytest.raises(ValueError, match=f"{field} requires"):
+            simulate_constellation(
+                first,
+                Environment(),
+                DynamicsConfig(),
+                states,
+                _solver("rk4"),
+                resultsformat=ResultsFormat(**{field: True}),
+            )
+        tick.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["dop853", "nested", "split", "rk4"])
+def test_fleet_shares_estimator_requests_from_the_last_member(kind: str) -> None:
+    first, states = _scenario(2)
+    second, _ = _scenario(2, record=("kalman_gain",))
+    result = simulate_constellation(
+        [first, second], Environment(), DynamicsConfig(), states, _solver(kind)
+    )
+    # The first gyro update has a 1e-5 rate variance and 4e-6 measurement variance.
+    expected = np.vstack((np.zeros((3, 3)), np.eye(3) * (5.0 / 7.0)))
+    for key in ("sat_000", "sat_001"):
+        gain = result.satellites[key].fields["kalman_gain"][0].reshape(6, 3)
+        np.testing.assert_allclose(gain, expected, atol=1e-13, rtol=0.0)
+
+
+@pytest.mark.parametrize("kind", ["dop853", "split", "rk4"])
+def test_shared_core_estimate_allows_an_unfiltered_member(kind: str) -> None:
+    first, states = _scenario(2, record=("kalman_gain",))
+    second, _ = _scenario(2)
+    second.adcs.estimator = None
+    result = simulate_constellation(
+        [first, second],
+        Environment(),
+        DynamicsConfig(),
+        states,
+        _solver(kind),
+        resultsformat=ResultsFormat(estimated_rate=True),
+    )
+    # A requested core estimate allows missing diagnostic rows on an unfiltered member.
+    fields = result.satellites["sat_001"].fields
+    for name, width in (("estimated_rate", 3), ("kalman_gain", 18)):
+        assert fields[name].shape == (7, width)
+        assert np.isnan(fields[name]).all()
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+def test_shared_attitude_fields_preserve_orbit_only_member(kind: str, backend: str) -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem import OrbitGNSS
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import GNSS
+
+    first, states = _scenario(1, record=("kalman_gain",))
+    second = Satellite(
+        SatelliteGeometry(3.0, np.eye(3)),
+        adcs=ADCSSubsystem(
+            N=1,
+            sensors=[GNSS(np.eye(6), np.zeros(6))],
+            orbit_estimator=OrbitGNSS(record=("estimated_position",)),
+        ),
+    )
+    states[1] = State(states[1].attitude, states[1].orbit)
+    result = simulate_constellation(
+        [first, second],
+        Environment(),
+        DynamicsConfig(),
+        states,
+        _solver(kind),
+        backend=backend,
+        resultsformat=ResultsFormat(estimated_rate=True, gnss_reading=True),
+    )
+    fields = result.satellites["sat_001"].fields
+    for name, width in (("estimated_rate", 3), ("kalman_gain", 18)):
+        assert fields[name].shape == (7, width)
+        assert np.isnan(fields[name]).all()
+    assert np.isfinite(fields["estimated_position"]).all()
+    np.testing.assert_array_equal(fields["estimated_position"], fields["gnss_reading"][:, :3])
+    assert "estimated_position" not in result.satellites["sat_000"].fields
+
+
 def _counting_estimator(ticks):
     from GenADCS import CustomEstimator
 
@@ -372,3 +519,31 @@ def test_constellation_requires_matching_members_and_epoch(backend):
     )
     with pytest.raises(ValueError, match="same julian_date .*sat 1 differs"):
         simulate_constellation(satellite, environment, dynamics, states, solver, backend=backend)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("commands", (False, True))
+def test_zero_duration_run_records_the_first_row(backend, commands):
+    sat, states = _scenario(1)
+    fmt = ResultsFormat(N=1, adcs_mode=True, adcs_goal=True, estimated_rate=True, commanded_wheel_torque=commands)
+    rk4, dop853 = (
+        simulate(
+            sat, Environment(), DynamicsConfig(), states[0],
+            CoupledSolver(propagator(0.25), tf=0.0, progress=False),
+            backend=backend, resultsformat=fmt,
+        ).satellites["sat_000"]
+        for propagator in (CoupledRK4Propagator, CoupledDOP853Propagator)
+    )
+    np.testing.assert_array_equal(dop853.times_s, [0.0])
+    assert dop853.fields.keys() == rk4.fields.keys()
+    for name, value in rk4.fields.items():
+        np.testing.assert_array_equal(dop853.fields[name], value, err_msg=name)
+
+
+@pytest.mark.parametrize("propagator", (CoupledRK4Propagator, CoupledDOP853Propagator))
+def test_zero_duration_integration_returns_the_start(propagator):
+    sat, states = _scenario(1)
+    sat = Satellite(sat.geometry, adcs=ADCSSubsystem(reaction_wheels=sat.adcs.reaction_wheels))
+    times, vectors = propagator(0.25).integrate(states[0], sat, Environment(), DynamicsConfig(), 0.0)
+    np.testing.assert_array_equal(times, [0.0])
+    assert vectors.shape[0] == 1

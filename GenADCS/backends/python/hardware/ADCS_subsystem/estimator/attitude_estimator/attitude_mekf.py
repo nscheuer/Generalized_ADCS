@@ -57,6 +57,7 @@ def predict(
     """Propagate the nominal state and its left/body attitude error."""
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     rotation = -w * dt
     increment = rotation_vector_to_quaternion(rotation)
     q_next = normalize_quaternion(multiply(increment, q))
@@ -174,7 +175,8 @@ def step(
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
     Readings are applied one sensor at a time in sensor-list order.
-    References contain inertial magnetic, Sun and Earth vectors (three rows).
+    References have four rows: the inertial magnetic, Sun and Earth vectors, then
+    the illumination in the first column (see ``attitude_references``).
     Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
     estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped. Without a

@@ -16,6 +16,7 @@ from GenADCS.backends.python.helpers.math.kepler import keplerian_step
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     dcm_to_quaternion,
 )
+from GenADCS.backends.shared.renamed import accept_alt
 
 from ._orbital_kernels import _boresight_rotation, _pointing_reference
 from .goal import Goal, validate_reference_state, validate_vector
@@ -448,6 +449,7 @@ def _coordinate_fmc_rate(
     return quaternion, body_rate
 
 
+@accept_alt
 class CoordinateGoal(Goal):
     """Track a fixed WGS84 latitude/longitude/altitude coordinate.
 
@@ -457,7 +459,7 @@ class CoordinateGoal(Goal):
         WGS84 geodetic latitude in degrees.
     lon : float
         WGS84 longitude in degrees.
-    alt : float
+    alt_km : float
         Altitude above the WGS84 ellipsoid in kilometers, matching the
         upstream ``Coordinate_Goal`` constructor.
     boresight : array_like, optional
@@ -480,33 +482,33 @@ class CoordinateGoal(Goal):
         self,
         lat: float,
         lon: float,
-        alt: float = 0.0,
+        alt_km: float = 0.0,
         boresight=None,
         constrain_roll: bool = False,
     ) -> None:
         if not isinstance(constrain_roll, bool):
             raise TypeError("constrain_roll must be a bool")
         self.constrain_roll = constrain_roll
-        lat, lon, alt = float(lat), float(lon), float(alt)
-        if not all(map(math.isfinite, (lat, lon, alt))):
+        lat, lon, alt_km = float(lat), float(lon), float(alt_km)
+        if not all(map(math.isfinite, (lat, lon, alt_km))):
             raise ValueError("latitude, longitude, and altitude must be finite")
         if not -90.0 <= lat <= 90.0:
             raise ValueError("latitude must be between -90 and 90 degrees")
         if not -180.0 <= lon <= 180.0:
             raise ValueError("longitude must be between -180 and 180 degrees")
-        if alt < -6378.137:
+        if alt_km < -6378.137:
             raise ValueError("altitude is below the WGS84 ellipsoid center")
         self.lat_deg = lat
         self.lon_deg = lon
-        self.alt_km = alt
-        self.target_ecef_m = self._geodetic_to_ecef(lat, lon, alt)
+        self.alt_km = alt_km
+        self.target_ecef_m = self._geodetic_to_ecef(lat, lon, alt_km)
         if boresight is None:
             self._boresight = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         else:
             self._boresight = validate_vector(boresight, "boresight")
 
     @staticmethod
-    def _geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
+    def geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
         lat = math.radians(lat_deg)
         lon = math.radians(lon_deg)
         semi_major = 6378137.0
@@ -525,6 +527,8 @@ class CoordinateGoal(Goal):
             ],
             dtype=np.float64,
         )
+
+    _geodetic_to_ecef = geodetic_to_ecef
 
     def reference(
         self, state: np.ndarray, epoch_jd: float, runtime: Any

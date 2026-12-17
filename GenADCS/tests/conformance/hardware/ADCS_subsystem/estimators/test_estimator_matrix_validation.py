@@ -1,5 +1,7 @@
 """Matrix validity must be independent of the units of each state."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -86,3 +88,20 @@ def test_import_validates_destination_covariance(adcs_api, name):
     if ekf:
         v = np.r_[0.0, 0.5 * v[:3], v[3:]]
     np.testing.assert_array_equal(updated.covariance, np.outer(v, v))
+
+
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [
+        ("AttitudeEKF", 7),
+        ("AttitudeMEKF", 6),
+        ("AttitudeSequentialUKF", 6),
+        ("AttitudeBatchedUKF", 6),
+        ("AttitudeSequentialSRUKF", 6),
+    ],
+)
+def test_plain_filters_reject_a_zero_quaternion(adcs_api: Any, name: str, size: int) -> None:
+    estimator = getattr(adcs_api, name)
+    with pytest.raises(ValueError, match="quaternion"):
+        estimator(np.zeros(4), np.zeros(3), np.eye(size), 1e-5)
+    estimator(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(size), 1e-5)

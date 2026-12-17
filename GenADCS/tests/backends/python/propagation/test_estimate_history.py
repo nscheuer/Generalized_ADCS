@@ -119,7 +119,7 @@ def test_sparse_simulation_bounds_sensor_and_estimate_histories(monkeypatch, kin
         solver = g.CoupledSolver(
             step(0.25), tf=25.0, progress=True, progress_chunk_steps=3
         )
-        owner, name = step, "integrate"
+        owner, name = step, "_run"
     integrate = getattr(owner, name)
     shapes = []
 
