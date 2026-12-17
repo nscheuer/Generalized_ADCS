@@ -19,6 +19,7 @@ import inspect
 import threading
 import warnings
 from typing import Any
+from collections.abc import Mapping
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 
@@ -126,7 +127,8 @@ def check(configuration: Any) -> dict:
 
 def _encode_models(models, plants, backend: str):
     """Preserve broadcasts, uncalibrated members and explicit references to the plant."""
-    indices = {id(plant): i for i, plant in enumerate(_as_list(plants))}
+    plants = _as_list(plants)
+    indices = {id(plant): i for i, plant in enumerate(plants)}
 
     def encode(model):
         if model is None:
@@ -148,10 +150,12 @@ def _encode_models(models, plants, backend: str):
             raise NotStoredError(f"cannot save model satellite: {exc}") from exc
 
     if isinstance(models, (list, tuple)):
-        return [encode(model) for model in models]
-    if not hasattr(models, "adcs"):
-        # Recording must never consume a one-shot iterable needed by the solver.
-        raise NotStoredError("model satellites must be a list or tuple to record each member")
+        # A repeated plant becomes one object per member on replay. Keep an
+        # explicit own-plant calibration bound to that member after editing.
+        return [
+            {"plant_index": i} if i < len(plants) and model is plants[i] else encode(model)
+            for i, model in enumerate(models)
+        ]
     return encode(models)
 
 
@@ -306,7 +310,9 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
     try:
         header["seed"] = int(arguments["seed"])
         # Do not consume a one-shot iterator of per-estimator overrides.
-        if arguments.get("estimator_models") is not None:
+        overrides = arguments.get("estimator_models")
+        empty = isinstance(overrides, (Mapping, list, tuple)) and not overrides
+        if overrides is not None and not empty:
             return not_rerunnable(header, "per-estimator model satellites were not stored"), blocks
         run = encode_run(
             environment, arguments["dynamics"], arguments["states" if constellation else "state"],
@@ -378,6 +384,15 @@ def records_configuration(constellation: bool = False):
                 bound.apply_defaults()
             except TypeError:
                 return function(*args, **kwargs)  # the call itself reports its arguments
+            # Recording and simulation must see the same one-shot member list.
+            models = bound.arguments.get("model_satellites")
+            if (
+                models is not None
+                and not hasattr(models, "adcs")
+                and not isinstance(models, (list, tuple))
+            ):
+                bound.arguments["model_satellites"] = list(models)
+                args, kwargs = bound.args, bound.kwargs
             configuration, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth, _ACTIVE.taken = 1, blocks is not None
             _ACTIVE.binding_checks = set()

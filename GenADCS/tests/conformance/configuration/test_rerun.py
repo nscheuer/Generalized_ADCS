@@ -102,6 +102,39 @@ def test_constellation_rerun_is_bit_identical(api, tmp_path) -> None:
     assert_identical(original, loaded.rerun())
 
 
+def test_empty_estimator_models_replay_like_omission(api: SimpleNamespace) -> None:
+    run = api.simulate(*split_run(api)[:5], backend=api.backend, estimator_models={})
+    assert run.rerunnable
+    assert_identical(run, run.rerun())
+
+
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_repeated_plant_models_follow_their_own_member(
+    api: SimpleNamespace, tmp_path: Path, one_shot: bool
+) -> None:
+    plant, env, dynamics, state, solver = rk4_run(api)[:5]
+    twin = satellite(api)
+    states = [state, cartesian_state(api, offset=1e3), cartesian_state(api, offset=2e3)]
+    models = [plant, plant, None]
+    run = api.simulate_constellation(
+        [plant, plant, twin],
+        env,
+        dynamics,
+        states,
+        solver,
+        backend=api.backend,
+        resultsformat=api.ResultsFormat(satellite_position=True),
+        model_satellites=iter(models) if one_shot else models,
+    )
+    loaded = SimulationResult.load(run.save(tmp_path / "members.h5"))
+    assert_identical(run, loaded.rerun())
+    data = loaded.to_inputs()
+    first, second, third = data["model_satellites"]
+    assert first is data["satellites"][0]
+    assert second is data["satellites"][1]
+    assert third is None
+
+
 def test_one_satellite_for_every_state_is_passed_as_one_again(api) -> None:
     env = environment(api)
     dynamics = api.config.DynamicsConfig()
