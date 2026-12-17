@@ -1,4 +1,16 @@
 use nalgebra::{DMatrix, Dyn, Matrix, Storage};
+use smallvec::SmallVec;
+
+/// Work array of an allocator: on the stack up to `N` entries, on the heap beyond.
+pub(super) type Scratch<T, const N: usize> = SmallVec<[T; N]>;
+
+/// Wheels plus magnetorquers up to which the allocators need no heap memory for their
+/// work arrays. Larger sets give the same commands, only more slowly.
+pub(super) const MAX_INLINE: usize = 8;
+
+pub(super) fn scratch<T: Clone, const N: usize>(value: T, len: usize) -> Scratch<T, N> {
+    SmallVec::from_elem(value, len)
+}
 
 pub const ALLOC_L2: i32 = 0;
 pub const ALLOC_LINFINITY: i32 = 1;
@@ -99,7 +111,7 @@ pub fn apply_nullspace_desaturation(
 }
 
 pub fn desaturate_nullspace(
-    u_rw: Vec<f64>,
+    mut u_rw: Vec<f64>,
     null_basis: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     null_proj: &DMatrix<f64>,
     u_0: &[f64],
@@ -111,7 +123,7 @@ pub fn desaturate_nullspace(
         return u_rw;
     }
 
-    let mut u_null = vec![0.0; n_rw];
+    let mut u_null: Scratch<f64, MAX_INLINE> = scratch(0.0, n_rw);
     let mut max_u_null = 0.0_f64;
     for i in 0..n_rw {
         let mut s = 0.0;
@@ -136,11 +148,10 @@ pub fn desaturate_nullspace(
         }
     }
     if within_bounds {
-        return u_rw
-            .iter()
-            .zip(u_null.iter())
-            .map(|(&u, &d)| u + d)
-            .collect();
+        for (u, &d) in u_rw.iter_mut().zip(u_null.iter()) {
+            *u += d;
+        }
+        return u_rw;
     }
 
     if r == 1 {
@@ -178,10 +189,10 @@ pub fn desaturate_nullspace(
             z_hi = 0.0;
         }
         let z_star = z_des.clamp(z_lo, z_hi);
-        let out: Vec<f64> = (0..n_rw)
-            .map(|i| u_rw[i] + z_star * null_basis[(i, 0)])
-            .collect();
-        return saturate_wheels(out, max_torque);
+        for i in 0..n_rw {
+            u_rw[i] += z_star * null_basis[(i, 0)];
+        }
+        return saturate_wheels(u_rw, max_torque);
     }
 
     let mut alpha = 1.0_f64;
@@ -203,8 +214,10 @@ pub fn desaturate_nullspace(
             }
         }
     }
-    let out: Vec<f64> = (0..n_rw).map(|i| u_rw[i] + alpha * u_null[i]).collect();
-    saturate_wheels(out, max_torque)
+    for (u, &d) in u_rw.iter_mut().zip(u_null.iter()) {
+        *u += alpha * d;
+    }
+    saturate_wheels(u_rw, max_torque)
 }
 
 pub trait Allocator: Send + Sync {

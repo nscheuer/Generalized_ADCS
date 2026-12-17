@@ -154,9 +154,9 @@ void each_estimator_keeps_its_own_model() {
         "switching back must restore the first estimator's model");
 }
 
-// A copied run owns different output matrices. Switching back to a batched
-// filter also replaces the per-estimator matrices in the original run.
-void batched_diagnostics_follow_the_active_sampler() {
+// A copied run owns different output matrices. Switching back to the filter
+// also replaces the per-estimator matrices in the original run.
+template <class Filter> void diagnostics_follow_the_active_sampler() {
   auto r = runtime();
   const Eigen::Vector4d q = Eigen::Vector4d(0.9, 0.1, -0.3, 0.2).normalized();
   Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
@@ -165,7 +165,7 @@ void batched_diagnostics_follow_the_active_sampler() {
   state[11] = 7.5e3;
   const auto psd = 1e-8 * Eigen::Matrix3d::Identity();
   const est::Matrix6 p = 1e-3 * est::Matrix6::Identity();
-  const est::AttitudeBatchedUKF ukf(q, Eigen::Vector3d::Zero(), p, psd);
+  const Filter ukf(q, Eigen::Vector3d::Zero(), p, psd);
   const est::AttitudeMEKF mekf(q, Eigen::Vector3d::Zero(), p, psd);
   SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &ukf,
                             2461000.5, 7,
@@ -270,7 +270,9 @@ void bus_inertia_removes_rotor_spin_inertia() {
 int main() {
   estimator_uses_model_misalignment();
   each_estimator_keeps_its_own_model();
-  batched_diagnostics_follow_the_active_sampler();
+  diagnostics_follow_the_active_sampler<est::AttitudeBatchedUKF>();
+  diagnostics_follow_the_active_sampler<est::AttitudeSequentialUKF>();
+  diagnostics_follow_the_active_sampler<est::AttitudeSequentialSRUKF>();
   model_must_list_the_same_devices();
   bus_inertia_removes_rotor_spin_inertia();
   std::cout << "simulation sampling model tests passed\n";

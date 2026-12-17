@@ -17,6 +17,7 @@ dependencies = [
  "nalgebra",
  "numpy",
  "pyo3",
+ "smallvec",
 ]
 
 [[package]]

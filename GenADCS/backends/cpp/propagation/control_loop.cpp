@@ -5,11 +5,31 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace omni::propagation {
 
 namespace {
+
+Eigen::Vector3d obc_sun_position_m(
+    const omni::hardware::goals::GoalRuntime &runtime, double utc_jd) {
+  try {
+    if (runtime.ephemeris == nullptr) {
+      throw std::invalid_argument("missing ephemeris");
+    }
+    return 1000.0 * runtime.ephemeris->position(
+                        0, omni::time::utc_jd_to_tdb_jd(utc_jd));
+  } catch (const std::logic_error &error) {
+    // Time conversion throws invalid_argument and DE421 throws out_of_range.
+    // Report both as bad simulation inputs with the actual OBC tick.
+    std::ostringstream message;
+    message.precision(std::numeric_limits<double>::max_digits10);
+    message << "OBC Sun position unavailable at UTC JD " << utc_jd << ": "
+            << error.what();
+    throw std::invalid_argument(message.str());
+  }
+}
 
 void apply_obc_state_masks(
     int state_id, const omni::hardware::obc::OBCRuntime &obc_rt,
@@ -148,6 +168,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       obc_work = omni::hardware::obc::init_obc_work(obc_rt);
     }
     active_obc_mode = static_cast<int>(obc_work[0]);
+    if (obc_rt.session) obc_rt.pause_for_commands(0.0, y, obc_work);
     const int init_state = active_obc_mode;
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
@@ -190,11 +211,9 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     double init_sx = std::numeric_limits<double>::quiet_NaN();
     double init_sy = std::numeric_limits<double>::quiet_NaN();
     double init_sz = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
-        goal_runtime.ephemeris != nullptr) {
+    if (obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) {
       const Eigen::Vector3d sun_pos =
-          1000.0 * goal_runtime.ephemeris->position(
-                       0, omni::time::utc_jd_to_tdb_jd(initial_jd));
+          obc_sun_position_m(goal_runtime, initial_jd);
       init_sx = sun_pos[0];
       init_sy = sun_pos[1];
       init_sz = sun_pos[2];
@@ -331,6 +350,7 @@ bool ControlLoopContext::on_step_pre_record(
 
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
+    if (obc_rt.session) obc_rt.pause_for_commands(elapsed_now, y, obc_work);
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
@@ -356,11 +376,9 @@ bool ControlLoopContext::on_step_pre_record(
     double sun_x = std::numeric_limits<double>::quiet_NaN();
     double sun_y = std::numeric_limits<double>::quiet_NaN();
     double sun_z = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
-        goal_runtime.ephemeris != nullptr) {
+    if (obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) {
       const Eigen::Vector3d sun_pos =
-          1000.0 * goal_runtime.ephemeris->position(
-                       0, omni::time::utc_jd_to_tdb_jd(epoch_now));
+          obc_sun_position_m(goal_runtime, epoch_now);
       sun_x = sun_pos[0];
       sun_y = sun_pos[1];
       sun_z = sun_pos[2];
