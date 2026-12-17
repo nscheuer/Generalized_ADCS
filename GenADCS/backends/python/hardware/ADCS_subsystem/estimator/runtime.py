@@ -75,8 +75,15 @@ from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
 from .attitude_estimator.attitude_sequential_ukf import predict_dynamics as predict_ukf
 from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import _step_augmented
-from .attitude_estimator.augmented_attitude_srukf import _step_augmented_srukf
-from .attitude_estimator.augmented_attitude_ukf import _step_augmented_ukf
+from .attitude_estimator.augmented_attitude_srukf import (
+    _step_augmented_srukf,
+    predict_augmented_srukf,
+)
+from .attitude_estimator.augmented_attitude_ukf import (
+    _step_augmented_ukf,
+    predict_augmented_ukf,
+)
+from .attitude_estimator.augmented_process import predict_mekf as predict_augmented_mekf
 from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.process_model import (
     DRAG,
@@ -110,12 +117,15 @@ EST_REQUEST = 11
 # tick; see ``_estimator_tick``.)
 DIAGNOSTICS_MASK = 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512  # 1020
 
-_PLAIN_ESTIMATORS = (
+_PROCESS_ESTIMATORS = (
     AttitudeMEKF,
     AttitudeEKF,
     AttitudeSequentialUKF,
     AttitudeSequentialSRUKF,
     AttitudeBatchedUKF,
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeUKF,
+    AugmentedAttitudeSRUKF,
 )
 
 
@@ -162,13 +172,13 @@ def prepare_estimator_model(
 ) -> tuple:
     """Build the process-model tuple of one estimator.
 
-    Returns the constant-rate placeholder for no estimator, for the augmented
-    filters and the determinations, and for ``propagation="constant_rate"``.
+    Returns the constant-rate placeholder for no estimator, for
+    the determinations, and for ``propagation="constant_rate"``.
     ``runtime`` is the prepared coupled-dynamics runtime; actuator order
     matches its wheel and magnetorquer arrays. Each estimator carries its own
     propagation mode, inertia, disturbance torques and control noise.
     """
-    if not isinstance(estimator, _PLAIN_ESTIMATORS) or estimator.propagation == "constant_rate":
+    if not isinstance(estimator, _PROCESS_ESTIMATORS) or estimator.propagation == "constant_rate":
         return constant_rate_model()
     adcs = satellite.adcs  # type: ignore[attr-defined]
     wheels = list(adcs.reaction_wheels)
@@ -185,6 +195,13 @@ def prepare_estimator_model(
                 "control_noise needs one entry per reaction wheel then per magnetorquer"
             )
     flags = disturbance_flags(estimator.disturbance_torques)
+    if getattr(estimator, "estimate_residual_dipole", False):
+        flags |= RESIDUAL_DIPOLE
+    # With an estimated mechanical block, the measured wheel impulse
+    # includes the rotor's acceleration. Use full inertia in the solve.
+    use_impulse = any(getattr(estimator, name, False) for name in (
+        "estimate_inertia", "estimate_residual_dipole", "estimate_external_torque"
+    ))
     if flags & SRP and runtime.ephemeris_segments.size == 0:  # type: ignore[attr-defined]
         raise ValueError("the srp disturbance torque requires environment.ephemeris=DE421()")
     if flags & RESIDUAL_DIPOLE and runtime.magnetic_kind == 0:  # type: ignore[attr-defined]
@@ -195,7 +212,7 @@ def prepare_estimator_model(
         flags,
         inertia,
         runtime.wheel_axes,  # type: ignore[attr-defined]
-        runtime.wheel_inertias,  # type: ignore[attr-defined]
+        np.zeros(len(wheels)) if use_impulse else runtime.wheel_inertias,  # type: ignore[attr-defined]
         runtime.mtq_axes,  # type: ignore[attr-defined]
         noise,
         runtime.normals,  # type: ignore[attr-defined]
@@ -315,49 +332,116 @@ def end_thruster_interval(history, old, elapsed, y, runtime):
     row = history[slot]
     row[0] = elapsed
     row[1:4] = old
-    w = 4 + runtime.requested_wheel.size
-    c = w + runtime.requested_dipole.size
-    row[4:w] = runtime.requested_wheel
-    row[w:c] = runtime.requested_dipole
-    row[c:] = y[:row.size - c]
+    dipole_start = 4 + runtime.requested_wheel.size
+    state_start = dipole_start + runtime.requested_dipole.size
+    row[4:dipole_start] = runtime.requested_wheel
+    row[dipole_start:state_start] = runtime.requested_dipole
+    row[state_start:] = y[:row.size - state_start]
 
 
 @njit(cache=True, nogil=True)
-def prediction_interval(history, kind, q, w, cov, psd, params, model, y, now, jd, dt, runtime):
-    """Predict across earlier changes. Only the last span gets a measurement.
+def _predict_augmented_span(kind, q, w, cov, psd, params, model, inputs, dt, y, augmented):
+    """Advance one span with the wheel impulse already delivered in it."""
+    state, aug_psd, meta, previous = augmented
+    if meta[1] or meta[3] or meta[5]:
+        # A mechanical parameter is estimated. Keep full inertia and
+        # the measured impulse even when a motor saturated mid-interval.
+        # Treat the reaction as held torque, with no second wheel command.
+        n_w = previous.size
+        if n_w:
+            flags = model[0].copy()
+            flags[1] |= THRUSTER
+            model = (flags,) + model[1:]
+            for i in range(n_w):
+                momentum = y[13 + i]
+                if dt > 0.0:
+                    inputs[3][14:17] += model[3][i] * ((previous[i] - momentum) / dt)
+                previous[i] = momentum
+                inputs[0][i] = 0.0
+                inputs[1][i] = momentum
+    if dt <= 0.0:
+        return
+    if kind == EST_AUGMENTED_MEKF:
+        q1, w1, state1, p1 = predict_augmented_mekf(
+            q, w, state, cov, psd, aug_psd, meta, model, inputs, dt
+        )
+    else:
+        # The standalone API accepts a resolved torque and momentum.
+        # The simulation supplies the full model instead.
+        unused = np.zeros(3)
+        if kind == EST_AUGMENTED_SRUKF:
+            q1, w1, state1, p1 = predict_augmented_srukf(
+                q, w, state, cov, psd, aug_psd, meta, model[1], unused, unused, unused,
+                dt, params[0], params[1], params[2], (model, inputs),
+            )
+        else:
+            q1, w1, state1, p1 = predict_augmented_ukf(
+                q, w, state, cov, psd, aug_psd, meta, model[1], unused, unused, unused,
+                dt, params[0], params[1], params[2], (model, inputs),
+            )
+    q[:] = q1
+    w[:] = w1
+    state[:] = state1
+    cov[:, :] = p1
 
-    The OBC has already seen the last sampled estimate. Deferring these
-    predictions also lets a newly selected estimator use its own model.
+
+@njit(cache=True, nogil=True)
+def prediction_interval(
+    history, kind, q, w, cov, psd, params, model, y, now, jd, dt, runtime, augmented=None
+):
+    """Predict across changes. Only the last span gets a measurement.
+
+    A plain filter combines its final prediction with the measurement.
+    For augmented dynamics, consume every span here and return dt=0 for
+    the subsequent measurement. This keeps the OBC on its original clock.
     """
-    if not history.size or history[0, 0] == 0 or not (model[0][1] & THRUSTER):
+    count = 0
+    if history.size and (model[0][1] & THRUSTER):
+        count = int(history[0, 0])
+    if not count and (augmented is None or model[0][0] == 0):
         return dt, estimator_inputs(model, y, jd, runtime)
     start = now - dt
     c = 4 + runtime.requested_wheel.size + runtime.requested_dipole.size
-    for i in range(1, int(history[0, 0]) + 1):
+    for i in range(1, count + 1):
         row = history[i]
         end = row[0]
         inputs = estimator_inputs(model, row[c:], jd - (now - end) / 86400.0, runtime)
         inputs[0][:] = row[4:c]
         inputs[3][14:17] = row[1:4]
         # A coincident mask change belongs to the next sensor interval.
-        if time_reached(end, now):
-            return now - start, inputs
-        span = end - start
-        if kind == EST_MEKF:
-            q1, w1, p1 = predict_mekf(q, w, cov, psd, span, model, inputs)
-        elif kind == EST_EKF:
-            q1, w1, p1 = predict_ekf(q, w, cov, psd, span, model, inputs)
-        elif kind == EST_SRUKF:
-            q1, w1, p1 = predict_srukf(
-                q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+        last = time_reached(end, now)
+        span = (now if last else end) - start
+        if augmented is not None:
+            _predict_augmented_span(
+                kind, q, w, cov, psd, params, model, inputs, span, row[c:], augmented
             )
-        else:  # Sequential and batched UKF share the same prediction.
-            q1, w1, p1 = predict_ukf(
-                q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
-            )
-        _store_step_result(q, w, cov, q1, w1, p1)
+            if last:
+                return 0.0, inputs
+        elif last:
+            return span, inputs
+        else:
+            if kind == EST_MEKF:
+                q1, w1, p1 = predict_mekf(q, w, cov, psd, span, model, inputs)
+            elif kind == EST_EKF:
+                q1, w1, p1 = predict_ekf(q, w, cov, psd, span, model, inputs)
+            elif kind == EST_SRUKF:
+                q1, w1, p1 = predict_srukf(
+                    q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+                )
+            else:  # Sequential and batched UKF share the same prediction.
+                q1, w1, p1 = predict_ukf(
+                    q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+                )
+            _store_step_result(q, w, cov, q1, w1, p1)
         start = end
-    return now - start, estimator_inputs(model, y, jd, runtime)
+    inputs = estimator_inputs(model, y, jd, runtime)
+    span = dt if count == 0 else now - start
+    if augmented is not None:
+        _predict_augmented_span(
+            kind, q, w, cov, psd, params, model, inputs, span, y, augmented
+        )
+        return 0.0, inputs
+    return span, inputs
 
 
 class EstimatorRuntime(NamedTuple):

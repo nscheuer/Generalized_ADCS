@@ -5,12 +5,12 @@ use super::{bias_model, kernels as k, Sensor};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Magnetometer {
-    noise_stream: NoiseStream,
+    pub(super) noise_stream: NoiseStream,
     pub sensor: Sensor,
     pub noise_cholesky: k::Mat3,
 }
 impl Magnetometer {
-    /// Restart this standalone sensor's measurement draws at tick zero.
+    /// Select the device seed and restart only the measurement counter.
     /// Use distinct seeds for independent streams. Simulation draws are unaffected.
     pub fn reset_noise_seed(&mut self, seed: u64) {
         self.noise_stream.reset(seed);
@@ -34,7 +34,7 @@ impl Magnetometer {
         )?;
         let l = k::cholesky3(sensor.noise).ok_or("noise covariance must be positive definite")?;
         Ok(Self {
-            noise_stream: NoiseStream::default(),
+            noise_stream: NoiseStream::new(super::noise_stream::MAGNETOMETER),
             sensor,
             noise_cholesky: l,
         })
@@ -45,14 +45,19 @@ impl Magnetometer {
         self.sensor.set_bias_model(model, "Magnetometer")
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
-        self.sensor
-            .advance_bias(elapsed_seconds, standard_normal_draw)
+        bias_model::advance_with_key(
+            &mut self.sensor.bias_model,
+            &mut self.sensor.bias,
+            elapsed_seconds,
+            standard_normal_draw,
+            self.noise_stream.bias_key(),
+        )
     }
     pub fn noiseless_biasfree_measurement(&self, field: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
         self.measure(field, attitude, false, MeasurementNoise::Off)

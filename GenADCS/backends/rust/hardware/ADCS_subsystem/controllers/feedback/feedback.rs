@@ -37,11 +37,13 @@ pub fn to_gain_matrix(value: GainInput, name: &str, require_spd: bool) -> Result
         GainInput::Matrix(m) => m,
     };
 
+    let mut scale = 0.0_f64;
     for row in &mat {
         for &val in row {
             if !val.is_finite() {
                 return Err(format!("{name} must be finite"));
             }
+            scale = scale.max(val.abs());
         }
     }
 
@@ -75,7 +77,8 @@ pub fn to_gain_matrix(value: GainInput, name: &str, require_spd: bool) -> Result
     if require_spd && min_eig <= 0.0 {
         return Err(format!("{name} must be positive definite"));
     }
-    if !require_spd && min_eig < 0.0 {
+    // Allow roundoff in a damping null direction, relative to the gain scale.
+    if !require_spd && min_eig < -1e-12 * scale {
         return Err(format!("{name} must be positive semidefinite"));
     }
     Ok(mat)

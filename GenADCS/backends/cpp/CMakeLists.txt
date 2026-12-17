@@ -381,6 +381,11 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME cpp_math_${component} COMMAND cpp_test_math_${component})
     endforeach()
+    add_executable(cpp_test_math_attitude_math
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/helpers/math/test_attitude_math.cpp)
+    target_link_libraries(cpp_test_math_attitude_math PRIVATE Eigen3::Eigen)
+    target_include_directories(cpp_test_math_attitude_math PRIVATE helpers/math/rotations)
+    add_test(NAME cpp_math_attitude_math COMMAND cpp_test_math_attitude_math)
     add_library(state_native_core STATIC
         state/attitude_state.cpp
         state/internal_state.cpp
@@ -1119,6 +1124,7 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/base.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/censored_measurement.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/process_model.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_process.cpp
     helpers/math/matrix_exponential.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_ekf.cpp

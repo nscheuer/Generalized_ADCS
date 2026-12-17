@@ -58,7 +58,11 @@ def run_members(run: Callable[[int], Any], members: int, backend: str, progress:
                     wait((future,), timeout=0.05)
                 results.append(future.result())
                 if progress:
-                    print(f"\rConstellation ({backend}): {i + 1}/{members} satellites", end="", flush=True)
+                    print(
+                        f"\rConstellation ({backend}): {i + 1}/{members} satellites",
+                        end="",
+                        flush=True,
+                    )
         except KeyboardInterrupt:
             _set_native_interrupt(backend, True)
             try:
@@ -100,7 +104,7 @@ def normalize_native_inputs(
     return broadcast(satellites, "satellites"), broadcast(dynamics, "dynamics configs"), state_list
 
 
-def constellation_epoch(state_list: Sequence) -> float:
+def constellation_epoch(state_list: Sequence[Any]) -> float:
     """Check the common UTC epoch after the backend normalizes its inputs."""
     epoch_jd = float(state_list[0].orbit.julian_date)
     for idx, st in enumerate(state_list):

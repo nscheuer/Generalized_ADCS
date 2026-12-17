@@ -72,8 +72,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     """
     backend, seed = run_options(backend, seed, "Rust")
     entry_models = prepare_run(
-        satellite, environment, dynamics, solver, resultsformat, backend,
-        model_satellite, estimator_models,
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
     )
     model_kwargs = _model_kwargs(satellite, model_satellite, entry_models, environment)
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None

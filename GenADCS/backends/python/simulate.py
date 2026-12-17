@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -214,8 +214,14 @@ def simulate(
     """
     backend, seed = run_options(backend, seed)
     entry_models = prepare_run(
-        satellite, environment, dynamics, solver, resultsformat, backend,
-        model_satellite, estimator_models,
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
     )
     if model_satellite is satellite:
         model_satellite = None
@@ -347,7 +353,7 @@ def simulate(
             **model_kwargs,
         )
     else:
-        integration = solver.propagator._run(
+        integration = cast(Any, solver).propagator._run(
             state,
             satellite,
             environment,

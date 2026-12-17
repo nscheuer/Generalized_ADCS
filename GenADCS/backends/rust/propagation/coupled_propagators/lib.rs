@@ -1,12 +1,8 @@
 #![allow(non_local_definitions)]
 use pyo3::prelude::*;
 
-#[allow(dead_code)]
-#[path = "../../dynamics/constant_torque_model/constant.rs"]
-mod constant_torque_kernel;
-#[allow(dead_code)]
-#[path = "../../dynamics/body_fixed_force_model/body_fixed.rs"]
-mod body_fixed_force_kernel;
+#[path = "../../dynamics/_body_disturbances.rs"]
+mod body_disturbances;
 
 include!("_coupled_dynamics.rs");
 include!("_dop853_coefficients.rs");
@@ -14,8 +10,7 @@ include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
 mod member_threads;
-#[path = "../../dynamics/drag_model/sentman.rs"]
-pub mod sentman_kernel;
+pub use dynamics_native::drag_model::sentman as sentman_kernel;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;
@@ -66,6 +61,8 @@ mod attitude_sequential_srukf;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.rs"]
 mod augmented_attitude_mekf;
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_process.rs"]
+mod augmented_process;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.rs"]
 mod augmented_attitude_ukf;

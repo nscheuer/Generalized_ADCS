@@ -128,7 +128,7 @@ def test_same_name_allocator_subclass_is_rejected(backend):
 
 
 @pytest.mark.parametrize("module", ["python", "cpp", "rust"])
-def test_direct_entry_rejects_an_unsupported_feedback_before_conversion(module):
+def test_direct_entry_rejects_an_unsupported_feedback_before_conversion(module: str) -> None:
     from importlib import import_module
 
     run = import_module(f"GenADCS.backends.{module}.simulate").simulate

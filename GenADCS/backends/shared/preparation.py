@@ -16,7 +16,11 @@ class RunOptions(NamedTuple):
 
 def checked_seed(seed: object) -> int:
     """Accept Python and NumPy integer scalars across the full Philox key range."""
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
+    if (
+        isinstance(seed, bool)
+        or not isinstance(seed, (int, np.integer))
+        or not 0 <= int(seed) < 2**64
+    ):
         raise ValueError("seed must be an unsigned 64-bit integer in [0, 2**64)")
     return int(seed)
 

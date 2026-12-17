@@ -2,6 +2,12 @@
 
 ADCS pointing goals compute the reference attitude quaternion $\mathbf{q}_{\text{ref}}$ and the reference angular velocity $\boldsymbol{\omega}_{\text{ref}}$ at each control step. The quaternion is scalar-first and takes inertial coordinates to body coordinates, the same convention as the attitude state $\mathbf{q}$. The angular velocity is in the body frame. A goal returns NaN for a part it does not set.
 
+At setup, all three backends read the same goal fields into immutable
+records. Use an exported goal class when configuring a simulation. A subclass
+that overrides `reference()` raises `NotImplementedError` during setup because
+the compiled loop cannot execute that override. See
+[Adding a goal](../../contributing/adding_a_goal.md) to implement a new law.
+
 Each controller forms its own error from the reference, and none of them rotates $\boldsymbol{\omega}_{\text{ref}}$:
 
 - `Lovera` and `Wisniewski` use $\mathbf{q}_{\text{err}} = \mathbf{q} \otimes \mathbf{q}_{\text{ref}}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
@@ -107,7 +113,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateFMCG
 
 # Image Zurich with the footprint slowed to a fifth of the ground speed,
 # out to 30 deg off nadir.
-goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt=0.4, fmc_level=5, max_off_nadir_deg=30.0)
+goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt_km=0.4, fmc_level=5, max_off_nadir_deg=30.0)
 state_machine = ADCSStateMachine(
     initial="image",
     modes=[ADCSMode("image", goal=goal, controller=controller)],
@@ -294,7 +300,7 @@ A saved configuration written before this option existed loads its coordinate go
    Forward-motion compensation over a WGS84 geodetic target: the boresight
    footprint follows the ground track at ``1 / fmc_level`` of the ground speed
    and crosses the target at closest ground-track approach.
-   ``CoordinateFMCGoal(lat, lon, alt = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0, constrain_roll = true)``.
+   ``CoordinateFMCGoal(lat, lon, alt_km = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0, constrain_roll = true)``.
 
 .. cpp:class:: VectorGoal
 
@@ -374,7 +380,7 @@ A saved configuration written before this option existed loads its coordinate go
    Forward-motion compensation over a WGS84 geodetic target: the boresight
    footprint follows the ground track at ``1 / fmc_level`` of the ground speed
    and crosses the target at closest ground-track approach.
-   ``CoordinateFMCGoal::new(lat, lon, alt, fmc_level, max_off_nadir_deg)``.
+   ``CoordinateFMCGoal::new(lat, lon, alt_km, fmc_level, max_off_nadir_deg)``.
    ``with_constrain_roll(false)`` leaves roll free (fixed by default).
 
 .. describe:: struct VectorGoal

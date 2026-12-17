@@ -211,6 +211,16 @@ def ephemeris_velocity(
 
 
 @njit(cache=True, nogil=True)
+def _segment_area(theta: float) -> float:
+    """Area cut from a unit disc by a chord subtending 2 * theta."""
+    # The direct expression loses its cubic leading term near tangency.
+    if theta < 0.01:
+        t2 = theta * theta
+        return theta * t2 * (2.0 / 3.0 + t2 * (-2.0 / 15.0 + t2 * (4.0 / 315.0)))
+    return theta - 0.5 * np.sin(2.0 * theta)
+
+
+@njit(cache=True, nogil=True)
 def eclipse_state(
     spacecraft_position_m: np.ndarray,
     sun_position_m: np.ndarray,
@@ -228,38 +238,46 @@ def eclipse_state(
         return 0.0, True, False
     sun_angle = np.arcsin(min(1.0, sun_radius_m / sun_distance))
     body_angle = np.arcsin(min(1.0, occulting_body_radius_m / body_distance))
-    cosine_separation = np.dot(spacecraft_to_sun, spacecraft_to_body) / (
-        sun_distance * body_distance
+    # atan2 also resolves nearly coincident disc centres. Use scalars to
+    # keep the cross product allocation-free inside the propagation loop.
+    sx, sy, sz = spacecraft_to_sun
+    bx, by, bz = spacecraft_to_body
+    x, y, z = sy * bz - sz * by, sz * bx - sx * bz, sx * by - sy * bx
+    separation = np.arctan2(
+        np.sqrt(x * x + y * y + z * z), np.dot(spacecraft_to_sun, spacecraft_to_body)
     )
-    separation = np.arccos(min(1.0, max(-1.0, cosine_separation)))
-    if separation >= sun_angle + body_angle:
+    outer = body_angle + sun_angle
+    difference = body_angle - sun_angle
+    # Allow a few rounding errors in the three angles at exact contact.
+    roundoff = 8.0 * np.finfo(np.float64).eps
+    if separation >= outer - roundoff:
         return 1.0, False, False
-    if body_angle >= sun_angle and separation <= body_angle - sun_angle:
-        return 0.0, True, False
-    if separation <= abs(body_angle - sun_angle):
-        overlap_area = np.pi * min(body_angle, sun_angle) ** 2
+    if separation <= abs(difference) + roundoff:
+        # Equal apparent radii at conjunction give totality.
+        if difference >= -roundoff * outer:
+            return 0.0, True, False
+        return min(1.0, -difference * outer / (sun_angle * sun_angle)), False, True
+
+    # The two disc centres and a chord endpoint form a triangle. Its
+    # half-angle formulas retain the small gaps to both contacts.
+    gap = outer - separation
+    span = outer + separation
+    left = separation - difference
+    right = separation + difference
+    sun_numerator = np.sqrt(right * gap)
+    sun_denominator = np.sqrt(left * span)
+    body_arc = 2.0 * np.arctan2(np.sqrt(left * gap), np.sqrt(right * span))
+    ratio = body_angle / sun_angle
+    body_area = ratio * ratio * _segment_area(body_arc)
+    # Near totality use the visible solar segment directly, so a small
+    # crescent is never obtained by subtracting two nearly equal discs.
+    if sun_numerator > sun_denominator:
+        visible_arc = 2.0 * np.arctan2(sun_denominator, sun_numerator)
+        illumination = (_segment_area(visible_arc) - body_area) / np.pi
     else:
-        sun_term = (
-            separation * separation + sun_angle * sun_angle - body_angle * body_angle
-        ) / (2.0 * separation * sun_angle)
-        body_term = (
-            separation * separation + body_angle * body_angle - sun_angle * sun_angle
-        ) / (2.0 * separation * body_angle)
-        radicand = (-separation + sun_angle + body_angle) * (
-            separation + sun_angle - body_angle
-        )
-        radicand *= (separation - sun_angle + body_angle) * (
-            separation + sun_angle + body_angle
-        )
-        overlap_area = (
-            sun_angle * sun_angle * np.arccos(min(1.0, max(-1.0, sun_term)))
-            + body_angle * body_angle * np.arccos(min(1.0, max(-1.0, body_term)))
-            - 0.5 * np.sqrt(max(0.0, radicand))
-        )
-    illumination = min(
-        1.0, max(0.0, 1.0 - overlap_area / (np.pi * sun_angle * sun_angle))
-    )
-    return illumination, False, True
+        covered_arc = 2.0 * np.arctan2(sun_numerator, sun_denominator)
+        illumination = 1.0 - (_segment_area(covered_arc) + body_area) / np.pi
+    return min(1.0, max(0.0, illumination)), False, True
 
 
 class EphemerisModel:

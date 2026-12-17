@@ -760,8 +760,15 @@ class CoupledDOP853Propagator:
         ``record_every=None`` records every accepted step.
         """
         times, states = self._run(
-            state, dynamics_only(satellite), environment, dynamics, tf, progress=progress,
-            progress_chunk_steps=progress_chunk_steps, record_every=record_every, seed=seed,
+            state,
+            dynamics_only(satellite),
+            environment,
+            dynamics,
+            tf,
+            progress=progress,
+            progress_chunk_steps=progress_chunk_steps,
+            record_every=record_every,
+            seed=seed,
         )
         return times, states
 
@@ -780,7 +787,7 @@ class CoupledDOP853Propagator:
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
         model_satellite: Satellite | None = None,
-        estimator_models=None,
+        estimator_models: object = None,
         output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
         """Run the whole simulation loop behind ``simulate()``. See the RK4 propagator."""
@@ -1040,7 +1047,11 @@ class CoupledDOP853Propagator:
                 result = (*result, clean, reading, estimates)
             elif sensor_every:
                 result = (*result, clean, reading)
-            return (*result, init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole)
+            if has_sm:
+                result = (*result, init_sm_trace)
+            if ctrl_log_flags:
+                result = (*result, init_ctrl_log, init_cmd_wheel, init_cmd_dipole)
+            return result
 
         if record_every is not None and (
             isinstance(record_every, bool)

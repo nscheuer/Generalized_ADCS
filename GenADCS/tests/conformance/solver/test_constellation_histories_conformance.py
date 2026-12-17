@@ -6,6 +6,7 @@ import pytest
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
+    CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
@@ -484,3 +485,31 @@ def test_constellation_requires_matching_members_and_epoch(backend):
     )
     with pytest.raises(ValueError, match="same julian_date .*sat 1 differs"):
         simulate_constellation(satellite, environment, dynamics, states, solver, backend=backend)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("commands", (False, True))
+def test_zero_duration_run_records_the_first_row(backend, commands):
+    sat, states = _scenario(1)
+    fmt = ResultsFormat(N=1, adcs_mode=True, adcs_goal=True, estimated_rate=True, commanded_wheel_torque=commands)
+    rk4, dop853 = (
+        simulate(
+            sat, Environment(), DynamicsConfig(), states[0],
+            CoupledSolver(propagator(0.25), tf=0.0, progress=False),
+            backend=backend, resultsformat=fmt,
+        ).satellites["sat_000"]
+        for propagator in (CoupledRK4Propagator, CoupledDOP853Propagator)
+    )
+    np.testing.assert_array_equal(dop853.times_s, [0.0])
+    assert dop853.fields.keys() == rk4.fields.keys()
+    for name, value in rk4.fields.items():
+        np.testing.assert_array_equal(dop853.fields[name], value, err_msg=name)
+
+
+@pytest.mark.parametrize("propagator", (CoupledRK4Propagator, CoupledDOP853Propagator))
+def test_zero_duration_integration_returns_the_start(propagator):
+    sat, states = _scenario(1)
+    sat = Satellite(sat.geometry, adcs=ADCSSubsystem(reaction_wheels=sat.adcs.reaction_wheels))
+    times, vectors = propagator(0.25).integrate(states[0], sat, Environment(), DynamicsConfig(), 0.0)
+    np.testing.assert_array_equal(times, [0.0])
+    assert vectors.shape[0] == 1

@@ -1,40 +1,28 @@
+// Julian dates in the named time scale (UTC, TAI, TT, TDB, UT1).
+// See docs/source/CONVENTIONS.md.
 const SECS: f64 = 86400.0;
-const LEAPS: [(f64, f64); 28] = [
-    (2441317.5, 10.),
-    (2441499.5, 11.),
-    (2441683.5, 12.),
-    (2442048.5, 13.),
-    (2442413.5, 14.),
-    (2442778.5, 15.),
-    (2443144.5, 16.),
-    (2443509.5, 17.),
-    (2443874.5, 18.),
-    (2444239.5, 19.),
-    (2444786.5, 20.),
-    (2445151.5, 21.),
-    (2445516.5, 22.),
-    (2446247.5, 23.),
-    (2447161.5, 24.),
-    (2447892.5, 25.),
-    (2448257.5, 26.),
-    (2448804.5, 27.),
-    (2449169.5, 28.),
-    (2449534.5, 29.),
-    (2450083.5, 30.),
-    (2450630.5, 31.),
-    (2451179.5, 32.),
-    (2453736.5, 33.),
-    (2454832.5, 34.),
-    (2456109.5, 35.),
-    (2457204.5, 36.),
-    (2457754.5, 37.),
-];
+
+/// UTC Julian date and TAI-UTC seconds per row, from the table all backends share.
+fn leap_seconds() -> &'static [(f64, f64)] {
+    static TABLE: std::sync::OnceLock<Vec<(f64, f64)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        include_str!("../../../../shared/leap_seconds.inc")
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| {
+                let (jd, offset) = line.trim_matches(&['{', '}', ','][..]).split_once(',').unwrap();
+                (jd.trim().parse().unwrap(), offset.trim().parse().unwrap())
+            })
+            .collect()
+    })
+}
 
 pub fn tai_offset_native(jd: f64) -> Result<f64, &'static str> {
-    if !jd.is_finite() || jd < LEAPS[0].0 {
+    let leaps = leap_seconds();
+    if !jd.is_finite() || jd < leaps[0].0 {
         return Err("UTC/TAI conversion is supported from 1972-01-01");
     }
-    Ok(LEAPS.iter().filter(|(e, _)| jd >= *e).last().unwrap().1)
+    Ok(leaps.iter().filter(|(e, _)| jd >= *e).last().unwrap().1)
 }
 /// Annual and semiannual approximation to TDB - TT in seconds.
 /// The coefficients follow Kaplan, USNO Circular 179 (2005), eq. 2.6

@@ -80,7 +80,7 @@ for entry in "${packages[@]}"; do
     directory="${entry%%:*}"
     module="${entry##*:}"
     package_dir="$rust_root/$directory"
-    options=(build --manifest-path "$package_dir/Cargo.toml" --quiet)
+    options=(build --locked --manifest-path "$package_dir/Cargo.toml" --quiet)
     if [[ "$directory" == "." ]]; then
         # The root simulation crate is excluded from Cargo's default-members.
         options+=(--package adcs-omni-rust-simulate)
