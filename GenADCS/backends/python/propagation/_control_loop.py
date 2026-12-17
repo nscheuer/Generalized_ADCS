@@ -54,6 +54,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     GOAL_QUATERNION,
+    GOAL_VECTOR,
     GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
@@ -339,9 +340,25 @@ def _obc_sun_position_km(cur_jd, segments, times, data):
 
 
 @njit(cache=True, nogil=True)
+def _pointing_state(
+    state: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    machine: ADCSSMRuntime,
+    goal: int,
+) -> np.ndarray:
+    """Resolve the free roll from the same attitude the feedback law sees."""
+    if estimator_kind > 0 and pointing_roll(goal, machine.goal_kinds, machine.goal_params) == 0:
+        # Retain the caller's orbit and leave both the plant and the log reference intact.
+        state = state.copy()
+        state[:4] = estimate_q
+    return state
+
+
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
-    obc_runtime,
-    adcs_sm_runtime,
+    obc_runtime: OBCRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
     goal_idx: int,
     y: np.ndarray,
     cur_jd: float,
@@ -349,20 +366,36 @@ def compute_obc_cond_inputs(
     estimator_kind: int,
     estimate_q: np.ndarray,
     estimate_p: np.ndarray,
+    unavailable: bool = False,
 ):
     """Compute (ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid) for OBC."""
     ace_rad = np.nan
     rate_err = np.nan
-    if (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond) and goal_idx > 0:
+    cold = estimate_p.size > 0 and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+    est_valid = (
+        not unavailable
+        and not cold
+        and (not estimator_kind or (np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)))
+    )
+    # A moving direction needs a roll reference to express its rate in body axes.
+    if (
+        (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond)
+        and 0 < goal_idx < adcs_sm_runtime.goal_kinds.size
+        and (
+            est_valid
+            or pointing_roll(goal_idx, adcs_sm_runtime.goal_kinds, adcs_sm_runtime.goal_params) != 0
+            or adcs_sm_runtime.goal_kinds[goal_idx] == GOAL_VECTOR
+        )
+    ):
         q_g_ace, w_g_ref = evaluate_goal(
             goal_idx,
             adcs_sm_runtime.goal_kinds,
             adcs_sm_runtime.goal_params,
-            y,
+            _pointing_state(y, estimator_kind, estimate_q, adcs_sm_runtime, goal_idx),
             cur_jd,
             runtime,
         )
-        if obc_runtime.has_ace_cond and not np.isnan(q_g_ace[0]):
+        if obc_runtime.has_ace_cond and est_valid and not np.isnan(q_g_ace[0]):
             cq = estimate_q if estimator_kind else y[0:4]
             dot_q = abs(
                 cq[0] * q_g_ace[0]
@@ -396,13 +429,7 @@ def compute_obc_cond_inputs(
         if obc_runtime.has_eclipse_cond:
             _, in_u, in_p = eclipse_state(y[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
-    est_valid = not estimator_kind or (
-        np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)
-    )
-    if estimate_p.size and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
-        # At initialization a determination has a placeholder, not a fix.
-        est_valid = False
-        ace_rad = np.nan
+    if not est_valid:
         cov_trace = np.nan
     return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
 
@@ -554,7 +581,7 @@ def step_obc_and_sm(
     dt_obc: float,
     on_obc: bool,
     on_adcs_sm: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime: OBCRuntime,
@@ -588,22 +615,23 @@ def step_obc_and_sm(
     old_torque = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
-        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
-            obc_runtime,
-            adcs_sm_runtime,
-            active_adcs_goal,
-            y,
-            cur_jd,
-            runtime,
-            estimator_kind,
-            estimate_q,
-            np.empty((0, 0)),
+        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = (
+            compute_obc_cond_inputs(
+                obc_runtime,
+                adcs_sm_runtime,
+                active_adcs_goal,
+                y,
+                cur_jd,
+                runtime,
+                estimator_kind,
+                estimate_q,
+                np.empty((0, 0)),
+                est_work is not None and est_work[UNAVAILABLE] != 0.0,
+            )
         )
         if est_work is not None:
             obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
             if est_work[UNAVAILABLE]:
-                est_valid = False
-                ace_rad = np.nan
                 cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
             y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
@@ -731,7 +759,7 @@ def step_ctrl(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
-    goal_y=None,
+    goal_y: np.ndarray | None = None,
 ):
     """Step the controller with the post-update estimate and the current mode.
 
@@ -772,9 +800,15 @@ def step_ctrl(
                 np.full(3, np.nan),
                 np.full(3, np.nan),
             )
+        reference = _pointing_state(
+            y if goal_y is None else goal_y,
+            estimator_kind,
+            estimate_q,
+            adcs_sm_runtime,
+            active_adcs_goal,
+        )
         q_g, w_g, goal_axis, roll = controller_goal(
-            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
-            y if goal_y is None else goal_y, cur_jd, runtime,
+            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime, reference, cur_jd, runtime
         )
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]

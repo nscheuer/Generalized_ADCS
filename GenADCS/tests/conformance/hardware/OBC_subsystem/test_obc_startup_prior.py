@@ -31,8 +31,17 @@ from GenADCS.backends.python.hardware import (
     QuaternionPD,
     ReactionWheel,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF, AttitudeQUEST
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem import (
+    AttitudeMEKF,
+    AttitudeQUEST,
+    AttitudeREQUEST,
+    AttitudeTRIAD,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    AngularRateGoal,
+    NadirGoal,
+    QuaternionGoal,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     FDIR,
@@ -42,6 +51,8 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     CovarianceAbove,
     Mode,
     OBCSubsystem,
+    RateErrorAbove,
+    RateErrorBelow,
     StateMachine,
     Transition,
 )
@@ -158,3 +169,59 @@ def test_first_obc_guard_without_any_estimator_uses_truth(backend: str, path: st
     for truth, safe in ((0.1, False), (-0.8, True)):
         fields = _startup(backend, path, "none", "high", truth)
         assert fields["obc_mode"][0, 0] == int(safe)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", SOLVERS)
+@pytest.mark.parametrize("source", ["quest", "triad", "request", "prior", "rate", "fixed"])
+def test_rate_guards_need_an_attitude_only_for_moving_free_roll(
+    backend: str, path: str, source: str
+) -> None:
+    # At +X moving along +Y, free-roll nadir from identity takes orbit
+    # normal +Z to body +X. A hidden 60 degree yaw would rotate the rate by
+    # 60 degrees and create a spurious error 2*omega*sin(30 deg) = omega.
+    omega = 7500.0 / 7e6
+    rate = np.array([omega, 0.0, 0.0])
+    zero = np.zeros(3)
+    estimator = {
+        "quest": AttitudeQUEST(),
+        "triad": AttitudeTRIAD(),
+        "request": AttitudeREQUEST(),
+        "prior": AttitudeMEKF(IDENTITY, rate, 1e-3 * np.eye(6), 1e-10),
+    }.get(source, AttitudeQUEST())
+    goal = (
+        AngularRateGoal(rate) if source == "rate" else NadirGoal(constrain_roll=source == "fixed")
+    )
+    track = ADCSMode("track", goal=goal, estimator=estimator, sensors={"*": False})
+    adcs = ADCSSubsystem(
+        sensors=[Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), zero)],
+        state_machine=ADCSStateMachine(initial="track", modes=[track]),
+    )
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="wait",
+            modes=[Mode(name, bindings={"adcs": "track"}) for name in ("wait", "low", "high")],
+            transitions=[
+                Transition("wait", "low", RateErrorBelow(omega / 2)),
+                Transition("wait", "high", RateErrorAbove(omega / 2)),
+            ],
+        )
+    )
+    orbit = OrbitalState.from_cartesian(
+        position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
+    )
+    # Fixed roll maps +Z to -Y. Rate-only and the valid prior match +X.
+    # Without a fix neither comparison may fire on any tick.
+    expected = {"prior": 1, "rate": 1, "fixed": 2}.get(source, 0)
+    for yaw in (0.0, np.pi / 3):
+        result = simulate(
+            Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+            Environment(),
+            DynamicsConfig(),
+            State(AttitudeState(_yaw(yaw), rate), orbit),
+            _solver(path),
+            backend=backend,
+            resultsformat=ResultsFormat(obc_mode=True),
+        )
+        modes = result.satellites["sat_000"].fields["obc_mode"]
+        np.testing.assert_array_equal(modes[:, 0], [expected] * 3)

@@ -63,10 +63,24 @@ fn compute_obc_cond_inputs(
     let est_valid = estimate.health == Health::Valid;
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;
-    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && has_adcs_sm && goal_idx > 0 {
-        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu)?;
+    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond)
+        && has_adcs_sm
+        && goal_idx > 0
+        && (est_valid
+            || adcs_sm_rt
+                .goal_objects
+                .get(goal_idx as usize)
+                .is_some_and(|goal| !goal.rate_requires_attitude()))
+    {
+        // Resolve free roll from the same prior or live estimate used for ACE.
+        let mut goal_state = [0.0; 13];
+        goal_state.copy_from_slice(&y[..13]);
+        if let Some(q) = estimate.quaternion.filter(|_| est_valid) {
+            goal_state[..4].copy_from_slice(&q);
+        }
+        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, &goal_state, jd, mu)?;
         if obc_rt.has_ace_cond && gq[0].is_finite() && est_valid {
-            let cq = estimate.quaternion.unwrap_or([y[0], y[1], y[2], y[3]]);
+            let cq = &goal_state[..4];
             let dq = (cq[0] * gq[0] + cq[1] * gq[1] + cq[2] * gq[2] + cq[3] * gq[3])
                 .abs()
                 .min(1.0);
@@ -399,7 +413,10 @@ impl ControlLoopContext {
             plant_mtq_max: Vec::new(),
             scratch_sm: [-1, -1, -1],
             scratch_ctrl: [f64::NAN; 20],
-            scratch_goal: if sampler.orbit.is_some() {
+            scratch_goal: if sampler.orbit.is_some()
+                || sampler.has_estimator()
+                || !mode_estimators.is_empty()
+            {
                 Vec::with_capacity(13 + n_wheels)
             } else {
                 Vec::new()
@@ -805,24 +822,6 @@ impl ControlLoopContext {
 
         self.scratch_ctrl.fill(f64::NAN);
 
-        // The controller's goal sees the orbit estimate when one replaces the
-        // true orbit; the logged goal stays on the true orbit, as in Python
-        // and C++.
-        let (q_log, w_log) = self.log_goal(y, jd)?;
-        let (q_goal, w_goal) =
-            if sampler.uses_estimated_orbit() && self.has_adcs_sm && self.active_adcs_goal > 0 {
-                sampler.goal_state_into(y, &mut self.scratch_goal);
-                evaluate_goal(
-                    self.active_adcs_goal as usize,
-                    &self.adcs_sm_rt,
-                    &self.scratch_goal,
-                    jd,
-                    self.mu,
-                )?
-            } else {
-                (q_log, w_log)
-            };
-
         if self.has_ctrl {
             let ctrl_idx = if self.adcs_sm_rt.enabled && self.active_adcs_mode >= 0 {
                 self.adcs_sm_rt
@@ -883,6 +882,29 @@ impl ControlLoopContext {
                 y,
                 sampler.has_estimator().then_some(sampler.estimate_slice()),
             );
+            // Free roll depends on the feedback attitude even with an exact
+            // orbit. The geometric goal is evaluated separately in record().
+            let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
+                let use_attitude = sampler.has_estimator() && sampler.health == Health::Valid;
+                let state = if use_attitude || sampler.uses_estimated_orbit() {
+                    sampler.goal_state_into(y, &mut self.scratch_goal);
+                    if use_attitude {
+                        self.scratch_goal[..4].copy_from_slice(&q_est);
+                    }
+                    self.scratch_goal.as_slice()
+                } else {
+                    y
+                };
+                evaluate_goal(
+                    self.active_adcs_goal as usize,
+                    &self.adcs_sm_rt,
+                    state,
+                    jd,
+                    self.mu,
+                )?
+            } else {
+                ([f64::NAN; 4], [f64::NAN; 3])
+            };
 
             let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
             let goal_axis = if self.ctrl_rt.kinds.get(ctrl_idx) == Some(&CTRL_MAGSPIN) {
@@ -930,7 +952,7 @@ impl ControlLoopContext {
 
     /// Goal of the active ADCS goal at the state `y`, written to the goal
     /// log fields. NaN without a state machine or with no goal.
-    fn log_goal(&mut self, y: &[f64], jd: f64) -> Result<([f64; 4], [f64; 3]), String> {
+    fn log_goal(&mut self, y: &[f64], jd: f64) -> Result<(), String> {
         let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
             evaluate_goal(
                 self.active_adcs_goal as usize,
@@ -948,7 +970,7 @@ impl ControlLoopContext {
         if (self.ctrl_log_flags & 2) != 0 {
             self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
         }
-        Ok((q_goal, w_goal))
+        Ok(())
     }
 
     /// Append one recorded row at time `t` and state `y`. Rows between ADCS
