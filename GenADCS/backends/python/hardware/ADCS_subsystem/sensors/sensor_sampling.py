@@ -1,7 +1,6 @@
 """Prepared sensor configuration and compiled sampling at subsystem ticks."""
 
 from collections.abc import Sequence
-from typing import Any, cast
 
 import numpy as np
 from numba import njit
@@ -65,6 +64,14 @@ from .kernels import (
     star_tracker_sun_excluded,
     vector_measurement,
 )
+from GenADCS.backends.shared.sensor_records import (
+    CoarseSun,
+    FineDirection,
+    Receiver,
+    StarTracker,
+    VectorSensor,
+    lower_sensors,
+)
 
 DEFAULT_SEED = np.uint64(0)
 # Philox stream of sensor ``i``'s bias random walk is ``BIAS_STREAM + i``;
@@ -80,16 +87,6 @@ SENSOR_NAMES = (
     "fine_earth_sensor",
     "gnss",
     "accelerometer",
-)
-SENSOR_CLASSES = (
-    "Gyroscope",
-    "Magnetometer",
-    "AutonomousStarTracker",
-    "CoarseSunSensor",
-    "FineSunSensor",
-    "FineEarthSensor",
-    "GNSS",
-    "Accelerometer",
 )
 WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
 # A fine Sun or Earth sensor reading is expected when the estimate puts the
@@ -130,42 +127,30 @@ def prepare_sensors(
     enabled = np.empty(n, np.bool_)
     offsets = np.empty(n, np.int64)
     counts = np.zeros(len(SENSOR_NAMES), np.int64)
-    for i, sensor in enumerate(sensors):
-        try:
-            kind = SENSOR_CLASSES.index(type(sensor).__name__)
-        except ValueError as exc:
-            raise TypeError(
-                f"unsupported sensor type: {type(sensor).__name__}"
-            ) from exc
-        # Sensor variants are intentionally selected by their exact class names
-        # above, then packed into homogeneous numeric arrays for the JIT kernel.
-        sensor = cast(Any, sensor)
+    for i, record in enumerate(lower_sensors(sensors)):
+        kind = record.kind
         code[i] = kind
         offsets[i] = counts[kind]
         counts[kind] += WIDTHS[kind]
-        enabled[i] = sensor.enabled
-        if kind != 6:
-            orientation[i] = sensor.orientation
-            misalignment[i] = sensor.misalignment
-        if kind == 3:
-            normal[i] = sensor.normal
-            scalars[i] = sensor.saturation_value, sensor.sensitivity, sensor.noise_std
-            bias[i, 0] = sensor.bias
-            fov[i, 0] = sensor.fov_half_angle
-        elif kind == 2:
-            fov[i, 0] = sensor.fov_half_angle
-            fov[i, 1] = sensor.earth_limb_margin
-            noise = sensor.noise_cholesky
-            chol[i, :3, :3] = noise
-        else:
-            if kind != 2:
-                bias[i, : WIDTHS[kind]] = sensor.bias
-            if kind in (0, 1, 7):
-                scalars[i, 0] = sensor.saturation_value
-            if kind in (4, 5):
-                fov[i] = sensor.fov_half_angles
-            noise = sensor.noise_cholesky
-            chol[i, : noise.shape[0], : noise.shape[1]] = noise
+        enabled[i] = record.enabled
+        if not isinstance(record, Receiver):
+            orientation[i] = record.orientation
+            misalignment[i] = record.misalignment
+        if not isinstance(record, StarTracker):
+            bias[i, : WIDTHS[kind]] = record.bias
+        if isinstance(record, CoarseSun):
+            normal[i] = record.normal
+            scalars[i] = record.saturation_value, record.sensitivity, record.noise_std
+            fov[i, 0] = record.fov_half_angle
+            continue
+        size = len(record.noise_cholesky)
+        chol[i, :size, :size] = record.noise_cholesky
+        if isinstance(record, VectorSensor):
+            scalars[i, 0] = record.saturation_value
+        elif isinstance(record, FineDirection):
+            fov[i] = record.fov_half_angles
+        elif isinstance(record, StarTracker):
+            fov[i] = record.fov_half_angle, record.earth_limb_margin
     if np.any(code == 1) and environment.magnetic_field is None:
         raise ValueError("magnetometer requires an environment magnetic model")
     if (
@@ -239,40 +224,34 @@ def prepare_sensor_errors(
     star_blocks = []
     star_total = 0
     earthshine = np.zeros((n, 2))
-    for i, sensor in enumerate(sensors):
-        sensor = cast(Any, sensor)
-        kind = SENSOR_CLASSES.index(type(sensor).__name__)
-        if kind == 3:
-            earthshine[i] = (
-                getattr(sensor, "albedo", 0.0),
-                getattr(sensor, "earth_radius", 6378137.0),
-            )
-        if kind == 2:
-            min_stars = int(getattr(sensor, "min_stars", 0))
+    for i, record in enumerate(lower_sensors(sensors)):
+        if isinstance(record, CoarseSun):
+            earthshine[i] = record.albedo, record.earth_radius
+        if isinstance(record, StarTracker):
             star_gate[i] = (
-                min_stars,
-                getattr(sensor, "star_fov_half_angle", 0.0),
-                getattr(sensor, "moon_exclusion_half_angle", 0.0),
+                record.min_stars,
+                record.star_fov_half_angle,
+                record.moon_exclusion_half_angle,
             )
-            if min_stars > 0:
-                catalogue = sensor.star_catalogue
-                if (sensor.use_environment_catalogue and environment is not None
-                        and environment.star_catalogue is not None):
+            if record.min_stars > 0:
+                catalogue = record.star_catalogue
+                if (
+                    record.use_environment_catalogue
+                    and environment is not None
+                    and environment.star_catalogue is not None
+                ):
                     catalogue = environment.star_catalogue
                 directions = np.asarray(catalogue.directions, dtype=np.float64).reshape(-1, 3)
                 star_rows[i] = star_total, directions.shape[0]
                 star_blocks.append(directions)
                 star_total += directions.shape[0]
             continue
-        width = WIDTHS[kind]
-        current[i, :width] = sensor.bias
-        model = getattr(sensor, "bias_model", None)
-        if model is None:
-            continue
+        width = WIDTHS[record.kind]
+        model = record.bias_model
+        current[i, :width] = model.bias
         drift[i, :width] = model.drift_rate
         std[i, :width] = model.std_bias
-        lower[i, :width] = model.bounds[0]
-        upper[i, :width] = model.bounds[1]
+        lower[i, :width], upper[i, :width] = model.bounds
         scale[i, :width] = model.scale_factor_error
     return (
         drift,

@@ -20,17 +20,6 @@ pub const SENSOR_NAMES: [&str; 8] = [
     "accelerometer",
 ];
 
-pub const SENSOR_CLASSES: [&str; 8] = [
-    "Gyroscope",
-    "Magnetometer",
-    "AutonomousStarTracker",
-    "CoarseSunSensor",
-    "FineSunSensor",
-    "FineEarthSensor",
-    "GNSS",
-    "Accelerometer",
-];
-
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 
 /// Star-field gates of one autonomous star tracker: a Moon exclusion cone
