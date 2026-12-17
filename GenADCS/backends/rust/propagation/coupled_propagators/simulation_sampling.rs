@@ -186,8 +186,8 @@ pub(super) fn advance_biases(
             bias_native::bias::BIAS_STREAM + index as u32,
             &mut draw,
         );
-        let advanced = bias_native::bias::advance_bias(
-            &s.bias,
+        bias_native::bias::advance_bias(
+            &mut s.bias,
             &s.bias_drift,
             &s.bias_std,
             &s.bias_lower,
@@ -195,7 +195,6 @@ pub(super) fn advance_biases(
             dt,
             &draw,
         )?;
-        s.bias.copy_from_slice(&advanced);
     }
     Ok(())
 }
