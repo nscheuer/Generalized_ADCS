@@ -15,7 +15,12 @@ void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
   if (layout_[1]) {
     const auto j = state.segment<6>(layout_[2]);
     model_.inertia << j[0], j[3], j[4], j[3], j[1], j[5], j[4], j[5], j[2];
-    model_.inverse_bus = model_.inertia.inverse();
+    Eigen::Matrix3d bus = model_.inertia;
+    for (Eigen::Index i = 0; i < model_.wheel_axes.rows(); ++i) {
+      const Eigen::Vector3d axis = model_.wheel_axes.row(i).transpose();
+      bus -= model_.wheel_inertias[i] * (axis * axis.transpose());
+    }
+    model_.inverse_bus = bus.inverse();
     if (!model_.inverse_bus.allFinite())
       throw std::runtime_error("singular estimated inertia during prediction");
   }

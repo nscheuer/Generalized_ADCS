@@ -41,7 +41,15 @@ impl<'a> AugmentedProcess<'a> {
         if meta.estimate_inertia {
             let model = self.model.to_mut();
             model.inertia = build_inertia(&state[meta.idx_inertia..]);
-            model.inverse_bus = inverse3(model.inertia)
+            let mut bus = model.inertia;
+            for (axis, &jr) in model.wheel_axes.iter().zip(&model.wheel_inertias) {
+                for r in 0..3 {
+                    for c in 0..3 {
+                        bus[r][c] -= jr * axis[r] * axis[c];
+                    }
+                }
+            }
+            model.inverse_bus = inverse3(bus)
                 .filter(|a| a.iter().flatten().all(|v| v.is_finite()))
                 .ok_or("singular estimated inertia during prediction")?;
         }
