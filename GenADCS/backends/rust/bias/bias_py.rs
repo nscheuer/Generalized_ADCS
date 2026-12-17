@@ -16,7 +16,11 @@ fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<PyOb
 fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
     let numpy = py.import("numpy")?;
     let array = numpy.call_method1("atleast_1d", (value,))?;
-    let array = numpy.call_method1("asarray", (array, "float64"))?;
+    measurement_values(numpy, array)
+}
+
+fn measurement_values(numpy: &PyModule, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
+    let array = numpy.call_method1("asarray", (value, "float64"))?;
     let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
     let values = array
         .call_method0("ravel")?
@@ -324,7 +328,12 @@ impl PyBias {
         rng: Option<PyObject>,
     ) -> PyResult<PyObject> {
         let _ = (dt, rng);
-        let (values, shape) = array_values(py, value)?;
+        let (values, shape) = measurement_values(py.import("numpy")?, value)?;
+        if shape != self.inner.shape {
+            return Err(PyValueError::new_err(
+                "value and bias must have matching shapes",
+            ));
+        }
         let result = self.inner.apply(&values).map_err(core_error)?;
         numpy_array(py, &result, &shape)
     }

@@ -39,6 +39,10 @@ for compatibility. For a vector of length `n`, use
 `model = model.broadcast_to(n)` before the first advance. Sensors do this
 automatically.
 
+Use flat measurement vectors of shape `(n,)` across backends. For a
+single channel, pass `[20.0]` and expect a one-element array in return.
+A vector model rejects scalar measurements and row or column matrices.
+
 ## Using a model on a sensor
 
 Every sensor except the star tracker accepts a model as its `bias` argument, in place of a constant vector. The sensor keeps its own copy in `bias_model`, sized to its output (a scalar model is repeated on every axis; any other size is an error), and `sensor.bias` is always the current bias vector.

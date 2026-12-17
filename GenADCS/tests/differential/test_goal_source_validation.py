@@ -82,8 +82,13 @@ def test_adcs_mode_and_command_names_are_not_goals(backend: str) -> None:
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize("binding", [123, ("hold",), (42, NadirGoal()), ("hold", 123)])
 def test_malformed_obc_binding_fails_before_dispatch(backend: str, binding: object) -> None:
-    sat = _satellite("inherited", NadirGoal())
-    sat.obc.state_machine.modes[0].bindings["adcs"] = binding
+    parent = Mode("parent", bindings={"adcs": binding})
+    mission = StateMachine("parent", [parent])
+    sat = Satellite(
+        SatelliteGeometry(12.0, np.diag([0.1, 0.11, 0.12])),
+        adcs=ADCSSubsystem(),
+        obc=OBCSubsystem(state_machine=mission),
+    )
     with pytest.raises(ValueError, match="parent.*adcs"):
         validate_simulation_config(sat, backend)
 

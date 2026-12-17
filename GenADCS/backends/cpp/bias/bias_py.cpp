@@ -17,7 +17,7 @@ using omni::bias::Matrix;
 using omni::bias::Vector;
 
 namespace {
-Vector to_vector(py::handle value) {
+Vector to_vector(py::handle value, bool require_vector = false) {
   auto array =
       py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
           value);
@@ -25,18 +25,24 @@ Vector to_vector(py::handle value) {
     throw py::type_error("value must be convertible to a numeric array");
   }
   auto info = array.request();
+  if (require_vector && info.ndim != 1) {
+    throw py::value_error("value and bias must have matching shapes");
+  }
   Vector result(static_cast<std::size_t>(info.size));
   const auto *data = static_cast<const double *>(info.ptr);
   std::copy(data, data + info.size, result.begin());
+  return result;
+}
+py::array_t<double> vector_array(const Vector &value) {
+  py::array_t<double> result(value.size());
+  std::copy(value.begin(), value.end(), result.mutable_data());
   return result;
 }
 py::object to_python(const Vector &value) {
   if (value.size() == 1) {
     return py::float_(value[0]);
   }
-  py::array_t<double> result(value.size());
-  std::copy(value.begin(), value.end(), result.mutable_data());
-  return result;
+  return vector_array(value);
 }
 py::array_t<double> matrix_array(const Matrix &matrix) {
   py::array_t<double> array({matrix.size(), matrix.size()});
@@ -170,7 +176,7 @@ PYBIND11_MODULE(_bias, module) {
       .def(
           "apply",
           [](const Bias &self, py::object value, double, py::object) {
-            return to_python(self.apply(to_vector(value)));
+            return vector_array(self.apply(to_vector(value, true)));
           },
           py::arg("value"), py::arg("dt"), py::arg("rng") = py::none());
 

@@ -147,6 +147,31 @@ def test_named_bias_uses_updated_state_and_requires_matching_width(
     np.testing.assert_array_equal(vector.apply(value, 0.0), gain * value + 1.0)
 
 
+@pytest.mark.parametrize("shape", [(2, 1), (1, 2)])
+def test_apply_rejects_matrix_with_correct_width(
+    models: ModuleType, shape: tuple[int, int]
+) -> None:
+    model = models.Bias([1.0, 2.0])
+    with pytest.raises(ValueError, match="matching shapes"):
+        model.apply(np.ones(shape), 0.0)
+
+
+def test_apply_requires_a_vector_even_for_a_single_channel(models: ModuleType) -> None:
+    model = models.FixedBias(1.0)
+    with pytest.raises(ValueError, match="matching shapes"):
+        model.apply(20.0, 0.0)
+    result = model.apply([20.0], 0.0)
+    assert np.shape(result) == (1,)
+    np.testing.assert_array_equal(result, [21.0])
+
+
+def test_apply_preserves_strided_vector_order(models: ModuleType) -> None:
+    model = models.Bias([1.0, 2.0])
+    result = model.apply(np.array([30.0, 20.0])[::-1], 0.0)
+    assert np.shape(result) == (2,)
+    np.testing.assert_array_equal(result, [21.0, 32.0])
+
+
 def test_sensors_accept_a_model_from_any_backend(
     native: str, models: ModuleType
 ) -> None:
