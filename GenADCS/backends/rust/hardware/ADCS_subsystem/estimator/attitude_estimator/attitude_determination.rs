@@ -738,7 +738,6 @@ impl AttitudeTRIAD {
 /// sensor of the ADCS subsystem (missing entries count as 1.0). See the
 /// Python ``step_determination``: without a solution the attitude is held and
 /// the attitude block of ``covariance`` is NaN; the other blocks are untouched.
-#[allow(clippy::too_many_arguments)]
 pub fn step_determination(
     use_quest: bool,
     q: &mut [f64; 4],
@@ -924,7 +923,6 @@ fn request_inverse(
 /// See the Python ``step_request``: ``memory`` is ``[m, n, B, F, U, G, N, X]`` and is
 /// updated in place; without a solution the attitude is held and the attitude
 /// block of ``covariance`` is NaN; the other blocks are untouched.
-#[allow(clippy::too_many_arguments)]
 pub fn step_request(
     q: &mut [f64; 4],
     w: &mut [f64; 3],

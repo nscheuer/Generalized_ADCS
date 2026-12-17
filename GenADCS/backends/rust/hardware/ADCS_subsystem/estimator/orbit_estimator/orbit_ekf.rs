@@ -5,7 +5,6 @@
 //! with the Joseph-form update.
 use super::base::{Mat6, OrbitEstimator, ORBIT_EKF};
 
-#[allow(clippy::too_many_arguments)]
 pub fn orbit_ekf(
     position: [f64; 3],
     velocity: [f64; 3],

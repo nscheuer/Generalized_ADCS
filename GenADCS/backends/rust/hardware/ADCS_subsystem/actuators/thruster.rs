@@ -13,7 +13,6 @@ pub struct ThrusterData {
 }
 
 impl ThrusterData {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         position: [f64; 3],
         orientation: [f64; 3],

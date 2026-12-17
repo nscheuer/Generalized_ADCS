@@ -6,7 +6,6 @@ use super::controller::{
 };
 use super::feedback::{to_gain_matrix, GainInput, Mat3};
 
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     omega: [f64; 3],
@@ -36,7 +35,6 @@ pub fn step(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn step_with_gyro(
     q: [f64; 4],
     omega: [f64; 3],

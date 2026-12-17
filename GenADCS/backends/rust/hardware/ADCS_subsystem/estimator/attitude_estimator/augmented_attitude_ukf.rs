@@ -33,7 +33,6 @@ pub struct AugmentedUkfRuntimeState {
 }
 
 impl AugmentedAttitudeUKF {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         quaternion: [f64; 4],
         rate: [f64; 3],
@@ -475,7 +474,6 @@ pub(crate) fn state_deviations_augmented(
     deviations
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn propagate_sigma_points_augmented(
     q_pts: &[[f64; 4]],
     w_pts: &[[f64; 3]],
@@ -577,7 +575,6 @@ pub(crate) fn build_process_noise_augmented(
     noise
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn predict_augmented_ukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -701,7 +698,6 @@ impl UnscentedCorrection {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn correct_unscented_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -946,7 +942,6 @@ pub(crate) fn compute_measurement_sigma_points(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_augmented_ukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -975,7 +970,6 @@ pub fn step_augmented_ukf(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -1117,7 +1111,6 @@ fn step_impl(
     Ok((q, w, aug_state, p))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics(
     state: &mut AugmentedUkfRuntimeState,
     dt: f64,

@@ -65,7 +65,6 @@ impl Sgp4OrbitPropagatorPy {
         Ok(out)
     }
     #[pyo3(signature=(y, julian_date, tf, record_every=1, residual_s=0.0))]
-    #[allow(clippy::too_many_arguments)]
     fn integrate(
         &self,
         py: Python<'_>,
@@ -140,7 +139,6 @@ fn tle_bstar_field(value: f64) -> PyResult<String> {
 
 #[pyfunction]
 #[pyo3(signature=(epoch_jd, inclination, ascending_node, eccentricity, argument_of_periapsis, mean_anomaly, mean_motion_rev_per_day, *, bstar=0.0, satellite_number=99999, classification="U"))]
-#[allow(clippy::too_many_arguments)]
 fn format_tle(
     epoch_jd: f64,
     inclination: f64,

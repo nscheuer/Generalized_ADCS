@@ -140,7 +140,6 @@ pub fn to_inertia_vec6_from_matrix(mat: Mat3) -> Result<[f64; 6], String> {
 }
 
 impl AugmentedAttitudeMEKF {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         quaternion: [f64; 4],
         rate: [f64; 3],
@@ -559,7 +558,6 @@ pub(crate) fn rk4_propagate_state(
     Ok((q_next, w_next))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn predict_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -831,7 +829,6 @@ pub fn correct_augmented(
     Ok(correct_detail(q, w, aug_state, p, n_total, residual, h, r_cov)?.next)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_detail(
     q: [f64; 4],
     w: [f64; 3],
@@ -945,7 +942,6 @@ pub(crate) fn direction_measurement_with_bias_ungated(
     direction_prediction_ungated(&cfg_copy, index, q)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -969,7 +965,6 @@ pub fn step_augmented(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],

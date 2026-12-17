@@ -525,7 +525,6 @@ pub fn predict(
 ///
 /// The additive noise is the Van Loan `Qd` of the error-state Jacobian at the
 /// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`.
-#[allow(clippy::too_many_arguments)]
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -573,7 +572,6 @@ pub fn predict_dynamics(
 }
 
 /// Dynamics prediction when a process model is given, constant rate otherwise.
-#[allow(clippy::too_many_arguments)]
 pub fn predict_with(
     q: [f64; 4],
     w: [f64; 3],
@@ -601,7 +599,6 @@ pub(crate) struct UnscentedCorrection {
     pub(crate) p_zz: Mat3,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn correct_unscented(
     q: [f64; 4],
     w: [f64; 3],
@@ -823,7 +820,6 @@ pub(crate) fn record_measurement_diagnostics(
 }
 
 /// Non-detection update for a silent fine sensor; see `direction_correction`.
-#[allow(clippy::too_many_arguments)]
 fn correct_non_detection(
     q: [f64; 4],
     w: [f64; 3],
@@ -872,7 +868,6 @@ fn correct_non_detection(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -1121,7 +1116,6 @@ fn step_impl(
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
 /// The fine-sensor underweighting is off.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     w: [f64; 3],
@@ -1150,7 +1144,6 @@ pub fn step(
 }
 
 /// `step` with the fine-sensor underweighting switched on or off.
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_underweighting(
     q: [f64; 4],
     w: [f64; 3],
@@ -1187,7 +1180,6 @@ pub fn step_with_underweighting(
 /// reading is NaN is used as "target outside the field of view" (see
 /// `direction_correction`); the Sun sensor only while `sun_lit` says that the
 /// Sun is not eclipsed.
-#[allow(clippy::too_many_arguments)]
 pub fn step_no_reading(
     q: [f64; 4],
     w: [f64; 3],
@@ -1223,7 +1215,6 @@ pub fn step_no_reading(
 /// `step` with both fine-sensor switches: the underweighting, and the
 /// no-reading update (`no_reading_update`, with the Sun sensor used only while
 /// `sun_lit` says that the Sun is not eclipsed).
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_switches(
     q: [f64; 4],
     w: [f64; 3],
@@ -1287,7 +1278,6 @@ pub fn step_diagnostics_sun(
 }
 
 /// [`step_diagnostics_sun`] with an optional dynamics process model.
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics_process(
     state: &mut AttitudeSequentialUKF,
     dt: f64,

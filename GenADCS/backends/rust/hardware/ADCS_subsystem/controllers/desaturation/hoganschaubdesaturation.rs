@@ -20,7 +20,6 @@ pub fn hogan_schaub_u0(wheel_momenta: &[f64], gain: f64, target_momenta: &[f64])
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn hogan_schaub_mtq_dump(
     wheel_momenta: &[f64],
     wheel_axes: &[[f64; 3]],
@@ -71,7 +70,6 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// Adds equal and opposite wheel and magnetorquer torques to the commands, with
 /// one factor in `[0, 1]` that keeps every actuator within its limit. One or two
 /// wheels generally cannot cancel the magnetic torque and leave a net torque.
-#[allow(clippy::too_many_arguments)]
 pub fn add_leftover_mtq_dump(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],

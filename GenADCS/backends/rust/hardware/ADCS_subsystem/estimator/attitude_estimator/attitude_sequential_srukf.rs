@@ -534,7 +534,6 @@ fn predict_sqrt(
 }
 
 /// Mean and QR/cholupdate square root of propagated sigma points plus `noise`.
-#[allow(clippy::too_many_arguments)]
 fn square_root_prediction(
     q_prop: &[[f64; 4]; SIGMA_COUNT],
     w_prop: &[[f64; 3]; SIGMA_COUNT],
@@ -581,7 +580,6 @@ fn square_root_prediction(
 /// The additive noise is the Van Loan `Qd` at the prior mean plus the held
 /// actuator-noise term, folded in through the same QR as the constant-rate
 /// noise.
-#[allow(clippy::too_many_arguments)]
 fn predict_sqrt_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -617,7 +615,6 @@ fn predict_sqrt_dynamics(
     square_root_prediction(&q_prop, &w_prop, w_mean, &w_m, &w_c, noise, max_noise, dt)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn predict_sqrt_with(
     q: [f64; 4],
     w: [f64; 3],
@@ -638,7 +635,6 @@ fn predict_sqrt_with(
 }
 
 /// Propagate sigma points in square-root form and return covariance `P = S * S^T`.
-#[allow(clippy::too_many_arguments)]
 pub fn predict(
     q: [f64; 4],
     w: [f64; 3],
@@ -655,7 +651,6 @@ pub fn predict(
 }
 
 /// Dynamics-model prediction in square-root form; returns `P = S * S^T`.
-#[allow(clippy::too_many_arguments)]
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -683,7 +678,6 @@ struct SquareRootCorrection {
     p_zz: Mat3,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_srukf_m<const M: usize>(
     q: [f64; 4],
     w: [f64; 3],
@@ -827,7 +821,6 @@ pub(crate) fn noise_sqrt_plus(s_r: [[f64; 2]; 2], extra: [[f64; 2]; 2]) -> [[f64
     [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]]
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -903,9 +896,7 @@ fn record_measurement_diagnostics(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Non-detection update for a silent fine sensor; see `direction_correction`.
-#[allow(clippy::too_many_arguments)]
 fn correct_non_detection(
     q: [f64; 4],
     w: [f64; 3],
@@ -1253,7 +1244,6 @@ fn step_impl(
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
 /// The fine-sensor underweighting is off.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     w: [f64; 3],
@@ -1282,7 +1272,6 @@ pub fn step(
 }
 
 /// `step` with the fine-sensor underweighting switched on or off.
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_underweighting(
     q: [f64; 4],
     w: [f64; 3],
@@ -1319,7 +1308,6 @@ pub fn step_with_underweighting(
 /// reading is NaN is used as "target outside the field of view" (see
 /// `direction_correction`); the Sun sensor only while `sun_lit` says that the
 /// Sun is not eclipsed.
-#[allow(clippy::too_many_arguments)]
 pub fn step_no_reading(
     q: [f64; 4],
     w: [f64; 3],
@@ -1355,7 +1343,6 @@ pub fn step_no_reading(
 /// `step` with both fine-sensor switches: the underweighting, and the
 /// no-reading update (`no_reading_update`, with the Sun sensor used only while
 /// `sun_lit` says that the Sun is not eclipsed).
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_switches(
     q: [f64; 4],
     w: [f64; 3],
@@ -1419,7 +1406,6 @@ pub fn step_diagnostics_sun(
 }
 
 /// [`step_diagnostics_sun`] with an optional dynamics process model.
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics_process(
     state: &mut AttitudeSequentialSRUKF,
     dt: f64,

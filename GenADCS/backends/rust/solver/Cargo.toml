@@ -14,3 +14,6 @@ python-extension = ["pyo3/extension-module"]
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+
+[lints]
+workspace = true

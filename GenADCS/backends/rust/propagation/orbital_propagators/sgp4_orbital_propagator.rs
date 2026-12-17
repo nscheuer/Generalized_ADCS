@@ -177,7 +177,6 @@ fn gstime(jdut1: f64) -> f64 {
 }
 
 /// Lunar-solar periodics (reference `dpper`, improved mode).
-#[allow(clippy::too_many_arguments)]
 fn dpper(
     rec: &Sgp4Record,
     t: f64,
@@ -290,7 +289,6 @@ struct DscomOut {
 }
 
 /// Deep-space common terms (reference `dscom`); fills record fields.
-#[allow(clippy::too_many_arguments)]
 fn dscom(rec: &mut Sgp4Record, epoch: f64, ep: f64, argpp: f64, tc: f64, inclp: f64, nodep: f64, np: f64) -> DscomOut {
     let (zes, zel, c1ss, c1l) = (0.01675, 0.05490, 2.9864797e-6, 4.7968065e-7);
     let (zsinis, zcosis, zcosgs, zsings) = (0.39785416, 0.91744867, 0.1945905, -0.98088458);
@@ -591,7 +589,6 @@ fn dsinit(rec: &mut Sgp4Record, w: &DscomOut, tc: f64, xpidot: f64, eccsq: f64, 
 }
 
 /// Deep-space secular effects and resonance integration (reference `dspace`).
-#[allow(clippy::too_many_arguments)]
 fn dspace(
     rec: &Sgp4Record,
     t: f64,

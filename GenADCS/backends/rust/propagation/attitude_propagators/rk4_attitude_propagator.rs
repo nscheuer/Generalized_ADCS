@@ -30,7 +30,6 @@ pub(crate) fn attitude_rk4(
 /// One RK4 attitude step with the orbit given at the stage times: stage 1
 /// uses the orbit in `y`, stages 2 and 3 the orbit at `dt / 2` and stage 4
 /// the orbit at `dt`. The result keeps the orbit of `y`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn attitude_rk4_on_orbit(
     y: &[f64],
     jd: f64,

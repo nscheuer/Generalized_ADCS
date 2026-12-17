@@ -372,7 +372,6 @@ fn select_rows<'py>(
 
 #[pyfunction]
 #[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0,model_runtime=None,model_adcs=None,estimator_models=None))]
-#[allow(clippy::too_many_arguments)]
 pub fn simulate(
     py: Python<'_>,
     satellite: PyObject,

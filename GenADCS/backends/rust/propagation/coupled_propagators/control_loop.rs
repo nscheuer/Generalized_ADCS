@@ -19,7 +19,6 @@ use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
 use super::Runtime;
 
-#[allow(clippy::too_many_arguments)]
 fn compute_obc_cond_inputs(
     obc_rt: &OBCRuntime,
     has_adcs_sm: bool,
@@ -279,7 +278,6 @@ pub struct ControlLoopContext {
 }
 
 impl ControlLoopContext {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         has_obc: bool,
         obc_rt: OBCRuntime,

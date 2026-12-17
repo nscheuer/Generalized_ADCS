@@ -236,7 +236,6 @@ pub fn measurement_covariance(noise: &Mat6, ecef_axes: bool, julian_date: f64) -
 /// Advance an estimate in place: kind 1 copies the first finite reading,
 /// kind 2 predicts (RK4 + STM, then adds Q) and applies each finite reading
 /// with a Joseph-form update.
-#[allow(clippy::too_many_arguments)]
 pub fn orbit_update(
     kind: i32,
     estimate: &mut OrbitEstimate,
@@ -346,7 +345,6 @@ pub struct OrbitEstimator {
 }
 
 impl OrbitEstimator {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         kind: i32,
         position: [f64; 3],

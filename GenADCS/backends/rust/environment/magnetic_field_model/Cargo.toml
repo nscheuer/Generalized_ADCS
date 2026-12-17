@@ -20,3 +20,6 @@ math_native = { package = "adcs-omni-rust-math", path = "../../helpers/math" }
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+
+[lints]
+workspace = true

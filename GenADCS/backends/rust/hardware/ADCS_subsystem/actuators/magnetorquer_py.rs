@@ -19,7 +19,6 @@ pub struct Magnetorquer {
 impl Magnetorquer {
     #[new]
     #[pyo3(signature = (position, orientation, max_dipole, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         position: PyObject,

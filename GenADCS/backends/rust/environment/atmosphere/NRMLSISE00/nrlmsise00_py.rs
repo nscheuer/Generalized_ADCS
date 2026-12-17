@@ -161,7 +161,6 @@ impl NRLMSISE00 {
     }
 
     #[pyo3(signature = (position_inertial_m, epoch_jd, f107=None, f107a=None, ap=None, effective_density=true, ap_array=None))]
-    #[allow(clippy::too_many_arguments)]
     fn density(
         slf: PyRef<'_, Self>,
         py: Python<'_>,

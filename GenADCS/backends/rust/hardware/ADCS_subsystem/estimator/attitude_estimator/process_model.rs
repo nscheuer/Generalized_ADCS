@@ -190,7 +190,6 @@ pub struct ProcessInputs {
 }
 
 impl ProcessModel {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         flags: u32,
         inertia: Mat3,
@@ -404,7 +403,6 @@ pub fn rk4_step(
 }
 
 /// One RK4 step over the interval fractions `[f0, f1]` of the inputs.
-#[allow(clippy::too_many_arguments)]
 fn rk4_span(
     q: [f64; 4],
     w: [f64; 3],

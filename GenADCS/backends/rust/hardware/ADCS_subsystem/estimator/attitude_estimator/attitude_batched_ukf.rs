@@ -97,7 +97,6 @@ impl AttitudeBatchedUKF {
 
 /// Predict, then apply the stacked update of every sensor except the fine Sun and Earth
 /// sensors (codes 4 and 5), which `fine_sensor_updates` applies afterwards.
-#[allow(clippy::too_many_arguments)]
 fn predict_and_stack(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -441,7 +440,6 @@ fn predict_and_stack(
 /// other sensors: sigma points are drawn again from the current estimate and carry no
 /// field-of-view test (the finite reading is the gate). This is the update of the sequential
 /// UKF. Diagnostics are those of the last sensor applied.
-#[allow(clippy::too_many_arguments)]
 fn fine_sensor_updates(
     mut q: [f64; 4],
     mut w: [f64; 3],
@@ -531,7 +529,6 @@ fn fine_sensor_updates(
     Ok((q, w, p))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -566,7 +563,6 @@ fn step_impl(
 }
 
 /// Predict and consume all valid attitude sensor readings from prepared sensor rows.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     w: [f64; 3],
@@ -625,7 +621,6 @@ pub fn step_diagnostics_process(
 }
 
 /// Same tick as [`step_diagnostics_process`], reusing storage between ticks.
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics_with_workspace(
     state: &mut AttitudeBatchedUKF,
     dt: f64,

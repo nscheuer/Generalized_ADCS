@@ -194,7 +194,6 @@ pub(super) fn advance_biases(
 
 /// Current truth bias plus the scale-factor error of the unsaturated,
 /// bias-free ideal value h, so that the reading is (1 + f) h + b.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn scaled_bias(
     s: &SensorSpec,
     w: [f64; 3],
@@ -1464,7 +1463,6 @@ impl SimulationSampler {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn update_attitude(
         &mut self,
         y: &[f64],

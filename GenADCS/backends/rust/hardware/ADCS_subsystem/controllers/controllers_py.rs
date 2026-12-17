@@ -907,7 +907,6 @@ fn passthrough_step<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn mrp_feedback_linearized_step<'py>(
     py: Python<'py>,
     q: &PyAny,
@@ -964,7 +963,6 @@ fn mrp_feedback_linearized_step<'py>(
 }
 
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn quaternion_pd_step<'py>(
     py: Python<'py>,
     q: &PyAny,

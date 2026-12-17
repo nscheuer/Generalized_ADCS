@@ -416,7 +416,6 @@ pub fn censored_measurement_terms(
 ///
 /// Far from every limit the result is exactly `(mean, 1.0, noise_variance)`;
 /// while no bound is active it is [`censored_measurement_terms`] unchanged.
-#[allow(clippy::too_many_arguments)]
 pub fn censored_measurement_update(
     reading: f64,
     mean: f64,

@@ -29,7 +29,6 @@ pub struct AugmentedSrukfRuntimeState {
 }
 
 impl AugmentedAttitudeSRUKF {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         quaternion: [f64; 4],
         rate: [f64; 3],
@@ -211,7 +210,6 @@ pub(crate) fn cholupdate_dyn(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn predict_sqrt_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -289,7 +287,6 @@ pub(crate) fn predicted_factor(
     cholupdate_dyn(&s_pred, &v0, n_total, sign0, false)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn predict_augmented_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -331,7 +328,6 @@ pub fn predict_augmented_srukf(
     Ok((q_mean, w_mean, aug_mean, sym_dyn(&p_pred, n_total)))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_srukf_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -458,7 +454,6 @@ fn correct_srukf_augmented(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_augmented_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -487,7 +482,6 @@ pub fn step_augmented_srukf(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -653,7 +647,6 @@ fn step_impl(
     Ok((q, w, aug_state, sym_dyn(&p_out, n_total)))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics(
     state: &mut AugmentedSrukfRuntimeState,
     dt: f64,

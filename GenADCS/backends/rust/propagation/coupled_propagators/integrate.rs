@@ -204,7 +204,6 @@ where
 /// The observer gets the elapsed time, the state, whether the row is recorded,
 /// and the whole number of `dt` steps completed (`None` on a `tf` remainder
 /// step that ends off the step grid).
-#[allow(clippy::too_many_arguments)]
 pub fn integrate_rk4_observed<E, F, O>(
     y: Vec<f64>,
     jd: f64,
@@ -238,7 +237,6 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn integrate_rk4_core<E, F, O>(
     mut y: Vec<f64>,
     jd: f64,
@@ -373,7 +371,6 @@ where
 ///
 /// The observer gets the whole number of `dt` steps completed at each sample
 /// stop, and `None` for steps between stops and for a final `tf` off the grid.
-#[allow(clippy::too_many_arguments)]
 pub fn integrate_dop853_observed<E, F, O>(
     y: Vec<f64>,
     jd: f64,
@@ -401,7 +398,6 @@ where
 }
 
 /// Keep the observer clock independent of which rows the caller retains.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn integrate_dop853_scheduled<E, F, O>(
     y: Vec<f64>,
     jd: f64,
@@ -445,7 +441,6 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn integrate_dop853_core<E, F, O>(
     mut y: Vec<f64>,
     jd: f64,

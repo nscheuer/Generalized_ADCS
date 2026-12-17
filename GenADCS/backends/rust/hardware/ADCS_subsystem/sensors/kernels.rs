@@ -123,7 +123,6 @@ pub fn scalar_sun_measurement(
 /// Coarse Sun reading with an additive earthshine term, added before bias,
 /// noise and clamping (skipped when zero, so `scalar_sun_measurement` is
 /// unchanged).
-#[allow(clippy::too_many_arguments)]
 pub fn scalar_sun_measurement_with_earthshine(
     sun: Vec3,
     attitude: [f64; 4],
@@ -327,7 +326,6 @@ pub fn earthshine_scale(
     albedo * ratio * ratio * elevation
 }
 /// Earthshine reading of one photodiode: the factor times its cosine to nadir.
-#[allow(clippy::too_many_arguments)]
 pub fn earthshine_measurement(
     sun_from_earth: Vec3,
     position: Vec3,
@@ -451,7 +449,6 @@ pub fn fine_direction_angle_sigma(
 /// Whether the estimate puts the target inside the FOV by `margin_sigma`
 /// sigma. When this is true and the sensor returns no reading, the silence
 /// contradicts the estimate.
-#[allow(clippy::too_many_arguments)]
 pub fn fine_direction_expected(
     direction: Vec3,
     attitude: [f64; 4],
