@@ -1,5 +1,5 @@
 pub fn finite(values: &[f64], name: &str, size: Option<usize>) -> Result<(), String> {
-    if size.map_or(false, |expected| values.len() != expected)
+    if size.is_some_and(|expected| values.len() != expected)
         || values.iter().any(|value| !value.is_finite())
     {
         let description = size.map_or_else(

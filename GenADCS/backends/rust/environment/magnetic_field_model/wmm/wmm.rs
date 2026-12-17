@@ -45,7 +45,7 @@ impl Wmm2025 {
             .parse()
             .map_err(|_| "invalid WMM-2025 epoch".to_owned())?;
         let mut values = vec![vec![0.0; COEFFICIENTS]; 4];
-        let mut seen = vec![false; COEFFICIENTS];
+        let mut seen = [false; COEFFICIENTS];
         let mut count = 0;
         for line in lines {
             let parts: Vec<&str> = line.split_whitespace().collect();

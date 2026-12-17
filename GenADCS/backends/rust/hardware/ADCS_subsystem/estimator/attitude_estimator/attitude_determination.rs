@@ -806,7 +806,7 @@ pub fn step_determination(
             {
                 continue;
             }
-            if second.map_or(true, |s| obs[k].sigma < obs[s].sigma) {
+            if second.is_none_or(|s| obs[k].sigma < obs[s].sigma) {
                 second = Some(k);
             }
         }

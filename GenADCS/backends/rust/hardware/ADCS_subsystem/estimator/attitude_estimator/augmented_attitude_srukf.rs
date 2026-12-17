@@ -96,6 +96,8 @@ impl AugmentedAttitudeSRUKF {
         self.base.build_augmented_config(sensors, satellite_inertia)
     }
 
+    // Builds a new runtime state from the borrowed filter; the name is kept.
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_runtime_state(
         &self,
         sensors: &[(&str, bool)],
@@ -565,7 +567,7 @@ fn step_impl(
             w,
             &aug_state,
         );
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let chol_i = &sensor_config.noise_cholesky[i];
         let mut s_r = vec![0.0; meas_width * meas_width];

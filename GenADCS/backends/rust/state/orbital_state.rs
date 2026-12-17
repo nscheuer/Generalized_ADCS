@@ -204,10 +204,10 @@ impl OrbitalState {
         if !julian_date.is_finite() {
             return Err("julian_date must be finite");
         }
-        if position.map_or(false, |values| values.iter().any(|v| !v.is_finite())) {
+        if position.is_some_and(|values| values.iter().any(|v| !v.is_finite())) {
             return Err("position must be a finite 3-vector");
         }
-        if velocity.map_or(false, |values| values.iter().any(|v| !v.is_finite())) {
+        if velocity.is_some_and(|values| values.iter().any(|v| !v.is_finite())) {
             return Err("velocity must be a finite 3-vector");
         }
         Ok(Self {

@@ -22,7 +22,7 @@ pub fn tai_offset_native(jd: f64) -> Result<f64, &'static str> {
     if !jd.is_finite() || jd < leaps[0].0 {
         return Err("UTC/TAI conversion is supported from 1972-01-01");
     }
-    Ok(leaps.iter().filter(|(e, _)| jd >= *e).last().unwrap().1)
+    Ok(leaps.iter().rfind(|(e, _)| jd >= *e).unwrap().1)
 }
 /// Annual and semiannual approximation to TDB - TT in seconds.
 /// The coefficients follow Kaplan, USNO Circular 179 (2005), eq. 2.6

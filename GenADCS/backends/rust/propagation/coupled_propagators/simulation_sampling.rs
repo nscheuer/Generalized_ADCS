@@ -327,6 +327,9 @@ pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::Se
     config
 }
 
+// One state per simulation, so the size difference costs little; boxing
+// would add an allocation and indirection on every estimator step.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum EstimateState {
     Mekf(super::base::AttitudeEstimator),

@@ -796,7 +796,7 @@ impl<Row: Clone> PerState<Row> {
         let (mut start, mut end) = (Vec::new(), Vec::new());
         let mut cursor = 0;
         for mut rows in self.0 {
-            rows.sort_by(|a, b| b.0.cmp(&a.0));
+            rows.sort_by_key(|row| std::cmp::Reverse(row.0));
             start.push(cursor);
             cursor += rows.len();
             end.push(cursor);
@@ -1836,36 +1836,30 @@ pub fn step_obc_with_matches(
                     rate_err,
                     sun_pos,
                     est_valid,
-                ) {
-                    if entered_state < 0 {
-                        let cond_target = obc.cond_trans_target[k];
-                        if cond_target != state {
-                            work[3] = 0.0;
-                        }
-                        let (st, cm, cg) = enter_state(
-                            cond_target,
-                            elapsed_s,
-                            obc,
-                            work,
-                            obc.cond_trans_goal[k],
-                        );
-                        state = st;
-                        restart_fired_timers(
-                            obc.cond_trans_op_start[k],
-                            obc.cond_trans_op_end[k],
-                            state,
-                            elapsed_s,
-                            obc,
-                            work,
-                        );
-                        entered_state = st as i64;
-                        (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-                        eval_entry_conditions(
-                            state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                            in_eclipse, rate_err, sun_pos, est_valid,
-                        );
-                        return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
+                ) && entered_state < 0
+                {
+                    let cond_target = obc.cond_trans_target[k];
+                    if cond_target != state {
+                        work[3] = 0.0;
                     }
+                    let (st, cm, cg) =
+                        enter_state(cond_target, elapsed_s, obc, work, obc.cond_trans_goal[k]);
+                    state = st;
+                    restart_fired_timers(
+                        obc.cond_trans_op_start[k],
+                        obc.cond_trans_op_end[k],
+                        state,
+                        elapsed_s,
+                        obc,
+                        work,
+                    );
+                    entered_state = st as i64;
+                    (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
+                    eval_entry_conditions(
+                        state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                        rate_err, sun_pos, est_valid,
+                    );
+                    return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
                 }
             }
         }

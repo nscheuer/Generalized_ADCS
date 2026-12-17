@@ -922,7 +922,7 @@ fn step_impl(
 
         let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let mut r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
 

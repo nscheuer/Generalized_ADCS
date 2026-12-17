@@ -375,6 +375,8 @@ impl AugmentedAttitudeMEKF {
         ))
     }
 
+    // Builds a new runtime state from the borrowed filter; the name is kept.
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_runtime_state(
         &self,
         sensors: &[(&str, bool)],
@@ -921,9 +923,8 @@ pub(crate) fn direction_measurement_with_bias(
         return direction_prediction(config, index, q);
     }
     let mut cfg_copy = config.clone();
-    for j in 0..bias_override.len().min(6) {
-        cfg_copy.bias[index][j] = bias_override[j];
-    }
+    let n = bias_override.len().min(6);
+    cfg_copy.bias[index][..n].copy_from_slice(&bias_override[..n]);
     direction_prediction(&cfg_copy, index, q)
 }
 
@@ -943,9 +944,8 @@ pub(crate) fn direction_measurement_with_bias_ungated(
         return direction_prediction_ungated(config, index, q);
     }
     let mut cfg_copy = config.clone();
-    for j in 0..bias_override.len().min(6) {
-        cfg_copy.bias[index][j] = bias_override[j];
-    }
+    let n = bias_override.len().min(6);
+    cfg_copy.bias[index][..n].copy_from_slice(&bias_override[..n]);
     direction_prediction_ungated(&cfg_copy, index, q)
 }
 

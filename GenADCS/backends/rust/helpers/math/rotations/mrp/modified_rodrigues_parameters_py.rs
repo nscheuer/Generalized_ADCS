@@ -1,3 +1,5 @@
+// Named like the Python and C++ MRP types.
+#[allow(clippy::upper_case_acronyms)]
 #[pyclass(name = "Modified_Rodriguez_Parameters")]
 struct MRP {
     p: [f64; 3],

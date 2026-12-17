@@ -50,7 +50,7 @@ fn wrap_angle(x: f64) -> f64 {
     }
 }
 
-fn field<'a>(line: &'a str, start: usize, len: usize) -> &'a str {
+fn field(line: &str, start: usize, len: usize) -> &str {
     &line[start..(start + len).min(line.len())]
 }
 

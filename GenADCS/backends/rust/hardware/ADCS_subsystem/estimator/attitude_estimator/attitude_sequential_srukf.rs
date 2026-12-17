@@ -741,9 +741,7 @@ fn correct_srukf_m<const M: usize>(
             }
             k_row[a] = sum / s_z[a][a];
         }
-        for a in 0..M {
-            gain[r][a] = k_row[a];
-        }
+        gain[r][..M].copy_from_slice(&k_row);
     }
 
     let mut delta = [0.0; 6];
@@ -1015,7 +1013,7 @@ fn step_impl(
         let (q_pts, w_pts, w_m, w_c) =
             sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
         let mut scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
 
         if kind == 0 {

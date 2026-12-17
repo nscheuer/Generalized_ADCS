@@ -39,7 +39,7 @@ impl Quaternion {
     }
     #[staticmethod]
     fn from_axis_angle(py: Python<'_>, axis: &PyAny, angle: f64) -> PyResult<Self> {
-        let q: _ = _axis_angle_to_quaternion(py, axis, angle)?;
+        let q = _axis_angle_to_quaternion(py, axis, angle)?;
         Self::new(py, Some(q.as_ref(py)), "Hamilton")
     }
     #[staticmethod]

@@ -572,7 +572,7 @@ pub(super) fn simulate_constellation_coupled(
             let h = if step == full { remainder } else { dt };
             let jd_step = jd + elapsed / 86_400.0;
             let t = if step < full { (step + 1) as f64 * dt } else { tf };
-            let recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
+            let recorded = (step + 1).is_multiple_of(record_every) || step + 1 == total_steps;
             // Ticks follow the whole step count, never t over the tick interval.
             // The tf remainder step ends off the dt grid.
             let completed = (step < full).then_some(step + 1);

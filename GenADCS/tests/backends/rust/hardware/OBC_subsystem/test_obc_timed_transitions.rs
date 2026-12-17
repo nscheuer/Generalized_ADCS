@@ -341,9 +341,12 @@ fn test_completion_without_a_duration_names_the_mode() {
             .unwrap(),
             mode("safe", None, None),
         ];
-        let err = compile(modes, vec![tr(source, "safe", Trigger::Completion(Completion), 0)], vec![])
-            .err()
-            .expect("Completion without a duration must be rejected");
+        let err = compile(
+            modes,
+            vec![tr(source, "safe", Trigger::Completion(Completion), 0)],
+            vec![],
+        )
+        .expect_err("Completion without a duration must be rejected");
         assert!(err.contains(&format!("mode '{leaf}'")), "{err}");
         assert!(err.contains("has no duration"), "{err}");
         assert!(err.contains("After(seconds)"), "{err}");

@@ -170,7 +170,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
     if record_every == 0 {
         return Err("record_every must be a positive integer".into());
     }
-    if reference_mode < -1 || reference_mode > 2 {
+    if !(-1..=2).contains(&reference_mode) {
         return Err("reference_mode must be -1, 0, 1, or 2".into());
     }
     if runtime.body_disturbances.body_fixed_force {

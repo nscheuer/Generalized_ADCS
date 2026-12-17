@@ -1,3 +1,5 @@
+// The SGP4 propagator in this crate includes the same shared source.
+#[allow(clippy::duplicate_mod)]
 #[path = "../../helpers/math/time/time_grid.rs"]
 mod time_grid;
 use self::time_grid::{split_duration, time_reached, GRID_RTOL};
@@ -551,7 +553,7 @@ where
         None
     };
     while t < tf {
-        if trials % progress_chunk_steps.max(1) == 0 {
+        if trials.is_multiple_of(progress_chunk_steps.max(1)) {
             poll().map_err(IntegrationError::Callback)?;
         }
         trials += 1;

@@ -266,7 +266,7 @@ impl StarCatalogue {
             if (sign != b'+' && sign != b'-')
                 || !(0..24).contains(&ra_h)
                 || !(0..60).contains(&ra_m)
-                || !(ra_s >= 0.0 && ra_s < 60.0)
+                || !(0.0..60.0).contains(&ra_s)
                 || !(0..=90).contains(&dec_d)
                 || !(0..60).contains(&dec_m)
                 || !(0..60).contains(&dec_s)
@@ -338,7 +338,7 @@ impl StarCatalogue {
         Ok((0..self.len())
             .filter(|&k| {
                 dot(self.directions[k], axis) >= threshold
-                    && max_vmag.map_or(true, |m| self.vmag[k] <= m)
+                    && max_vmag.is_none_or(|m| self.vmag[k] <= m)
             })
             .collect())
     }
@@ -374,7 +374,7 @@ impl StarCatalogue {
                 in_ra
                     && decs[k] >= dec_min
                     && decs[k] <= dec_max
-                    && max_vmag.map_or(true, |m| self.vmag[k] <= m)
+                    && max_vmag.is_none_or(|m| self.vmag[k] <= m)
             })
             .collect())
     }

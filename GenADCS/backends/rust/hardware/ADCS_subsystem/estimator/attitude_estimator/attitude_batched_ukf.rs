@@ -58,7 +58,7 @@ struct NoiseBlock {
 
 fn pack_rhs(p_zx: &[[f64; 6]], residual: &[f64], rhs: &mut Vec<f64>) {
     rhs.resize(residual.len() * 7, 0.0);
-    for (i, row) in rhs.chunks_exact_mut(7).enumerate() {
+    for (i, row) in rhs.as_chunks_mut::<7>().0.iter_mut().enumerate() {
         row[..6].copy_from_slice(&p_zx[i]);
         row[6] = residual[i];
     }
@@ -108,7 +108,7 @@ fn predict_and_stack(
     alpha: f64,
     beta: f64,
     kappa: f64,
-    mut diagnostics: Option<&mut [f64; 96]>,
+    diagnostics: Option<&mut [f64; 96]>,
     process: Process,
     workspace: &mut BatchedWorkspace,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
@@ -157,7 +157,7 @@ fn predict_and_stack(
             // Applied one at a time after the stacked update (fine_sensor_updates).
             continue;
         }
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
         dz_t.resize(m_total + meas_width, [0.0; SIGMA_COUNT]);
         res_all.resize(m_total + meas_width, 0.0);
         let mut coarse_sun_noise = None;
@@ -390,7 +390,7 @@ fn predict_and_stack(
         }
         p = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));
 
-        if let Some(out) = diagnostics.as_deref_mut() {
+        if let Some(out) = diagnostics {
             let diag_w = m_total.min(3);
             for a in 0..3 {
                 out[43 + a] = if a < diag_w { res_all[a] } else { f64::NAN };

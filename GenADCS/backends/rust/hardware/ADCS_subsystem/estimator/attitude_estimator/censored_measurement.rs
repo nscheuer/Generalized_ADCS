@@ -234,6 +234,8 @@ pub fn censored_gaussian_moments(mean: f64, variance: f64, lower: f64, upper: f6
     } else {
         0.5 * erfc(-b * INV_SQRT_2) - p_low
     };
+    // Not clamp(): max() maps NaN to 0.0 here, clamp() would keep NaN.
+    #[allow(clippy::manual_clamp)]
     let p_un = p_un.max(0.0).min(1.0);
     let pdf_a = INV_SQRT_2PI * (-0.5 * a * a).exp();
     let pdf_b = INV_SQRT_2PI * (-0.5 * b * b).exp();
@@ -386,6 +388,8 @@ pub fn censored_measurement_terms(
             2.0 * (ceiling - c) * excess + total_variance * ((1.0 + b * b) * tail - b * pdf_b);
         slope -= tail;
     }
+    // Not clamp(): max() maps NaN to 0.0 here, clamp() would keep NaN.
+    #[allow(clippy::manual_clamp)]
     let slope = slope.max(0.0).min(1.0);
     let spread = second - first * first;
     CensoredTerms {
