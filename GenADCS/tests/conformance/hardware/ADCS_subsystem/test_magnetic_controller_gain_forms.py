@@ -10,9 +10,9 @@ zero goal rate, the quaternion vector error is ``e_q = (-1/2, 0, 0)`` (the
 convention fixed in ``test_quaternionpd.py``) and the rate error is the body
 rate ``w``. The laws are
 
-- Lovera: ``tau = -(eps^2 Kp e_q + eps Kd w)``, ``m = (B x tau) / |B|^2``;
+- Lovera: ``tau = -(eps^2 Kp e_q + eps Kd w) + w x (J w)``, ``m = (B x tau) / |B|^2``;
   the magnetic torque ``m x B`` is ``tau`` minus its part along ``B``.
-- Wisniewski: ``tau = -(Kp e_q + Kd w)``, ``m = (B / |B|) x tau``; the
+- Wisniewski: ``tau = -(Kp e_q + Kd w) + w x (J w) / |B|``, ``m = (B / |B|) x tau``; the
   magnetic torque ``m x B`` is ``|B|`` times ``tau`` minus its part along ``B``.
 
 ``B`` is the magnetometer reading that the same run records at the first tick
@@ -55,6 +55,7 @@ IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 Q0 = np.array([np.sqrt(3.0) / 2.0, 0.5, 0.0, 0.0])
 E_Q = np.array([-0.5, 0.0, 0.0])
 RATE = np.array([0.01, -0.02, 0.015])
+INERTIA = np.diag((0.08, 0.06, 0.03))
 
 # (id, kp as passed, kd as passed, Kp matrix, Kd matrix)
 GAIN_CASES = (
@@ -133,9 +134,7 @@ def _first_tick(backend: str, controller: object) -> tuple[np.ndarray, np.ndarra
         ),
     )
     satellite = Satellite(
-        geometry=SatelliteGeometry(
-            mass=6.0, inertia=np.diag((0.08, 0.06, 0.03)), panels=[]
-        ),
+        geometry=SatelliteGeometry(mass=6.0, inertia=INERTIA, panels=[]),
         adcs=adcs,
     )
     environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14())
@@ -198,12 +197,13 @@ def test_gain_form_gives_hand_computed_command(
     assert 1.0e-5 < b_norm < 7.0e-5  # LEO field strength [T]
     kp_m = np.array(kp_matrix)
     kd_m = np.array(kd_matrix)
+    gyroscopic = np.cross(RATE, INERTIA @ RATE)
     if law == "Lovera":
-        tau = -(EPSILON**2 * (kp_m @ E_Q) + EPSILON * (kd_m @ RATE))
+        tau = -(EPSILON**2 * (kp_m @ E_Q) + EPSILON * (kd_m @ RATE)) + gyroscopic
         expected_dipole = np.cross(field, tau) / b_norm**2
         expected_torque = _perpendicular(tau, field)
     else:
-        tau = -((kp_m @ E_Q) + (kd_m @ RATE))
+        tau = -((kp_m @ E_Q) + (kd_m @ RATE)) + gyroscopic / b_norm
         expected_dipole = np.cross(field / b_norm, tau)
         expected_torque = b_norm * _perpendicular(tau, field)
 

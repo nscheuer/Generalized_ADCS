@@ -6,8 +6,10 @@ for another:
 
 * ``BCross``: ``m = k (w x B) / |B|^2`` from the gyroscope and magnetometer
   readings;
-* ``Lovera``: ``m = B x tau / |B|^2`` with ``tau = -eps^2 Kp e - eps Kd w``;
-* ``Wisniewski``: ``m = (B / |B|) x tau`` with ``tau = -Kp e - Kd w``;
+* ``Lovera``: ``m = B x tau / |B|^2`` with
+  ``tau = -eps^2 Kp e - eps Kd w + w x (J w)``;
+* ``Wisniewski``: ``m = (B / |B|) x tau`` with
+  ``tau = -Kp e - Kd w + w x (J w) / |B|``;
 
 where ``e`` is minus the vector part of ``q (x) q_goal^-1`` taken on the short
 way round, ``w`` is the body rate (the goal is at rest) and ``B`` is the
@@ -26,6 +28,7 @@ from GenADCS.tests.conformance.hardware.ADCS_subsystem.magnetic_controller_scena
     EPSILON,
     EVERY,
     GOAL,
+    INERTIA,
     LAWS,
     LOVERA_KD,
     LOVERA_KP,
@@ -56,11 +59,13 @@ def _expected_dipole(law: str, fields: dict[str, np.ndarray]) -> np.ndarray:
         )
     error = _attitude_error(fields["satellite_attitude"])
     rate = fields["satellite_rate"]
+    gyroscopic = np.cross(rate, rate @ INERTIA.T)
     if law == "lovera":
-        torque = -(EPSILON**2) * error @ LOVERA_KP.T - EPSILON * rate @ LOVERA_KD.T
+        torque = -(EPSILON**2) * error @ LOVERA_KP.T - EPSILON * rate @ LOVERA_KD.T + gyroscopic
         return np.cross(field, torque) / field_squared
-    torque = -error @ WISNIEWSKI_KP.T - rate @ WISNIEWSKI_KD.T
-    return np.cross(field / np.sqrt(field_squared), torque)
+    strength = np.sqrt(field_squared)
+    torque = -error @ WISNIEWSKI_KP.T - rate @ WISNIEWSKI_KD.T + gyroscopic / strength
+    return np.cross(field / strength, torque)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
