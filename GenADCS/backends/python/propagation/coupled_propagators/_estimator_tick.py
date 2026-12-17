@@ -6,7 +6,7 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 """
 
 import numpy as np
-from numba import njit
+from numba import njit, objmode
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
     CUSTOM_ESTIMATOR,
@@ -58,6 +58,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 
 from GenADCS.backends.python.propagation._sensor_history import history_index
+from GenADCS.backends.shared.skipped_updates import warn_first_skip
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
 
@@ -135,19 +136,14 @@ def _unavailable(work: np.ndarray, changes: np.ndarray) -> int:
     return ZERO_COMMAND
 
 
-@njit(cache=True, nogil=True)
+# Not nogil: the warning needs the GIL. It runs at most once per run.
+@njit(cache=True)
 def _report_first_skip(skipped: np.ndarray, time: float) -> None:
-    """Say once per run that an update was skipped; the counts hold the rest."""
+    """Warn once per run that an update was skipped; the counts hold the rest."""
     for i in range(skipped.size):
         if skipped[i] > 0.0:
-            print(
-                "WARNING: measurement update of sensor",
-                i,
-                "skipped at t =",
-                time,
-                "s (singular innovation covariance or non-finite prediction). "
-                "Record skipped_measurements to count all of them.",
-            )
+            with objmode():
+                warn_first_skip(i, time)
             return
 
 

@@ -38,7 +38,7 @@ from .direction_updates import (
 )
 from .direction_updates import ungated_latent_measurement as latent_measurement
 from .direction_updates import ungated_measurement as direction_measurement
-from .innovation import attitude_nees, innovation_solve, sqrt_factor_singular
+from .innovation import attitude_nees, innovation_solve, report_skipped_update, sqrt_factor_singular
 from .process_model import discrete_noise, propagate
 
 
@@ -482,7 +482,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     s_mat = _cholesky_psd(p)
     if model is not None and model[0][0] == 1:
@@ -573,9 +573,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -604,9 +602,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -664,9 +660,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:

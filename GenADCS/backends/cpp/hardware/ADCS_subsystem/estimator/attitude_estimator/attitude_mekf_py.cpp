@@ -1,12 +1,12 @@
 #include "attitude_mekf.hpp"
+#include "skipped_updates_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 namespace py = pybind11;
 using namespace omni::hardware::estimator;
 void bind_estimator_mekf(py::module_ &m) {
-  m.def("sample", &AttitudeMEKF::sample,
-        py::call_guard<py::gil_scoped_release>());
+  m.def("sample", counted_sample(&AttitudeMEKF::sample));
   py::class_<Sensor>(m, "Sensor")
       .def(py::init<>())
       .def_readwrite("code", &Sensor::code)
@@ -72,10 +72,11 @@ void bind_estimator_mekf(py::module_ &m) {
             .state;
     return py::make_tuple(s.quaternion, s.rate, s.covariance);
   });
-  m.def("step",
-        [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a,
-           double dt, Eigen::VectorXd readings, std::vector<Sensor> sensors) {
-          auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, sensors);
-          return py::make_tuple(s.quaternion, s.rate, s.covariance);
-        });
+  m.def("step", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a, double dt,
+                   Eigen::VectorXd readings, std::vector<Sensor> sensors) {
+    const CountedSensors counted(std::move(sensors));
+    auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, counted.sensors());
+    counted.warn();
+    return py::make_tuple(s.quaternion, s.rate, s.covariance);
+  });
 }

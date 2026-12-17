@@ -241,8 +241,9 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        finite readings that the attitude filter could not use because the
        innovation covariance was singular or the prediction was not finite.
        The count includes ticks between saved rows and continues when the
-       estimator changes. NaN without a valid estimator update. One warning
-       is printed at the first skip, whether or not this field is recorded.
+       estimator changes. NaN without a valid estimator update. One
+       ``RuntimeWarning`` is raised at the first skip, whether or not this
+       field is recorded.
 
 Modes and commands
 ------------------

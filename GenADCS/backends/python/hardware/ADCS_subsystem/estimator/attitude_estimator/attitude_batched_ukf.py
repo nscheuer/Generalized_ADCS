@@ -37,7 +37,7 @@ from .direction_updates import (
     latent_measurement,
     ungated_measurement,
 )
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -158,7 +158,7 @@ def _nonsingular_rows(
 ) -> np.ndarray:
     """Rows of the sensor blocks kept after dropping each block that makes
     the stacked innovation covariance fail the shared singular test. Each
-    dropped sensor is counted in ``skipped`` or, without it, reported."""
+    dropped sensor is counted in ``skipped`` or, without it, raises a warning."""
     rows = np.empty(p_zz.shape[0], dtype=np.int64)
     kept = 0
     for b in range(n_blocks):
@@ -172,11 +172,7 @@ def _nonsingular_rows(
             if skipped is not None:
                 skipped[block_sensor[b]] += 1.0
             else:
-                print(
-                    "WARNING: batched UKF sensor",
-                    block_sensor[b],
-                    "update skipped (innovation covariance is singular)",
-                )
+                report_skipped_update(block_sensor[b])
     return rows[:kept].copy()
 
 
@@ -208,7 +204,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if dt != 0.0 and model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -309,11 +305,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: batched UKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
@@ -419,11 +411,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: batched UKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
             # A known attitude gives a constant bearing even when the rate varies.
@@ -438,11 +426,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: batched UKF sensor",
-                        i,
-                        "update skipped (innovation covariance is singular)",
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = ungated_measurement(q_next, i, sensor_config, references)

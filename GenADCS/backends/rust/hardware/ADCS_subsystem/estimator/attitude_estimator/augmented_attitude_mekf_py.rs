@@ -2,7 +2,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::{
     self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, PsdSpec,
     AUGMENTED_DIAGNOSTIC_FIELDS,
@@ -729,6 +729,7 @@ fn step_augmented(
         &reading, &cfg,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &cfg)?;
 
     let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
     let tuple = [

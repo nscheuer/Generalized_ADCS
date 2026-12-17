@@ -43,7 +43,7 @@ from .augmented_attitude_mekf import (
     _to_psd_vector,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_solve
+from .innovation import innovation_solve, report_skipped_update
 
 
 class _AugmentedUKFBase(AttitudeFilter):
@@ -862,11 +862,7 @@ def _step_augmented_ukf(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: augmented UKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -884,9 +880,7 @@ def _step_augmented_ukf(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented UKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         if diagnostics is not None and flags & 0x370:
             post = residual

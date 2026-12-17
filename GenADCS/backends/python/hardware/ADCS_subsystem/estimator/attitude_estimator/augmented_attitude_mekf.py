@@ -30,7 +30,7 @@ from ...sensors.kernels import (
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve, magnetic_projection
+from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -790,9 +790,7 @@ def _step_augmented(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:
@@ -859,9 +857,7 @@ def _step_augmented(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:
