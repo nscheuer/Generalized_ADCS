@@ -1,7 +1,8 @@
 """Switch times of the OBC condition triggers and FDIR monitors through ``simulate``.
 
-Every case runs in Python, C++ and Rust with the split, coupled RK4 and
-coupled DOP853 solvers (default dt = 0.5 s, OBC every step). The expected switch times
+Every case runs in Python, C++ and Rust. Timing cases use the split, coupled
+RK4 and coupled DOP853 solvers (default dt = 0.5 s, OBC every step). Extreme
+threshold cases run only the initial tick of coupled RK4. The expected switch times
 are derived by hand from the scenario and the tick order below; none is taken
 from a backend.
 
@@ -75,11 +76,13 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     CovarianceMonitor,
     EstimatorValid,
     FDIR,
+    FDIRMonitor,
     HoldFor,
     InEclipse,
     MissionTimeAfter,
     Mode,
     OBCSubsystem,
+    RateAbove,
     RateBelow,
     RateErrorAbove,
     RateErrorBelow,
@@ -356,6 +359,52 @@ def test_covariance_monitor_switch_times(case: str, kind: str):
     p0, expected = _COVARIANCE_CASES[case]
     sat = _fdir_sat(CovarianceMonitor(3e-3), "hold", estimator=_mekf(p0))
     _assert_switch(_first_switch_times(sat, _state(), kind, 2.0, target=1), expected)
+
+
+def _assert_t0_threshold(condition, state, expected: bool, *, estimator=None):
+    # "point" tracks zero rate without a controller. Stop before integrating
+    # these extreme initial states so only the OBC comparison is exercised.
+    if isinstance(condition, FDIRMonitor):
+        sat = _fdir_sat(condition, "point", estimator=estimator)
+    else:
+        machine = StateMachine(
+            initial="a", modes=_modes("point", ("a", "b")),
+            transitions=[Transition("a", "b", condition)],
+        )
+        sat = _sat(OBCSubsystem(state_machine=machine), estimator=estimator)
+    times = _first_switch_times(sat, state, "rk4", 0.0, target=1)
+    _assert_switch(times, 0.0 if expected else None)
+
+
+@pytest.mark.parametrize("check", [CovarianceAbove, CovarianceBelow, CovarianceMonitor])
+@pytest.mark.parametrize(
+    ("p0", "limit", "fires"),
+    [
+        # Each diagonal entry is finite, but their sum exceeds float64 range.
+        pytest.param(3.1e307, 1.0, (CovarianceAbove, CovarianceMonitor), id="overflow"),
+        pytest.param(1.0, 6.0, (), id="equality"),
+        pytest.param(None, 1.0, (), id="no_estimator"),
+    ],
+)
+def test_t0_covariance_threshold(check, p0, limit, fires):
+    estimator = None if p0 is None else _mekf(p0)
+    # This case intentionally overflows NumPy's trace with the JIT off.
+    with np.errstate(over="ignore" if p0 == 3.1e307 else "raise"):
+        _assert_t0_threshold(check(limit), _state(), check in fires, estimator=estimator)
+
+
+@pytest.mark.parametrize(
+    "check", [RateAbove, RateBelow, RateErrorAbove, RateErrorBelow, AngularRateMonitor]
+)
+@pytest.mark.parametrize(
+    ("rate", "limit"),
+    [(1e155, 1.0), (1e155, 2e154), (1e155, 1e155), (1e155, 1e160), (1e-200, 1e-201)],
+)
+def test_t0_rate_threshold(check, rate, limit):
+    # For a positive single-axis spin both norms equal the component itself,
+    # even if squaring it would overflow or underflow.
+    expected = rate < limit if check in (RateBelow, RateErrorBelow) else rate > limit
+    _assert_t0_threshold(check(limit), _state(w=(rate, 0.0, 0.0)), expected)
 
 
 @pytest.mark.parametrize("kind", _SOLVERS)

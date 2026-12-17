@@ -68,7 +68,7 @@ public:
                        const Eigen::Matrix3d &acceleration_psd, double dt,
                        double alpha = 1.0, double beta = 2.0,
                        double kappa = 0.0);
-  /// Sigma points through the rigid-body process model (v0.2.2 behaviour).
+  /// Sigma points through the rigid-body process model.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,
                                 double dt, const ProcessModel &model,

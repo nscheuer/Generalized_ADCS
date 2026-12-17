@@ -40,6 +40,11 @@ pub struct PyFineSunSensor {
 
 #[pymethods]
 impl PyFineSunSensor {
+    /// Restart only this sensor's standalone measurement stream.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(position, orientation, misalignment, noise, bias, fov_half_angles, estimate_bias=false))]
     fn new(

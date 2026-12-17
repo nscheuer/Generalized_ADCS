@@ -3,6 +3,7 @@
 import numpy as np
 
 from GenADCS.backends.python.bias.bias import Bias
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import mounting_dcm
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import rate_measurement
@@ -120,7 +121,8 @@ class Gyroscope:
         )
 
     def jacobian_angular_velocity(self) -> np.ndarray:
-        return np.eye(3)
+        """Derivative of the ideal, unsaturated sensor rate with respect to body rate."""
+        return mounting_dcm(self.orientation, self.misalignment)
 
     def jacobian_bias(self) -> np.ndarray:
         return np.eye(3)

@@ -11,7 +11,7 @@ estimation and control.
 Ways to contribute
 ------------------
 
-- Develop new controllers, pointing goals or allocators.
+- Develop new controllers, :doc:`pointing goals <adding_a_goal>` or allocators.
 - Add sensor, actuator, noise or bias models.
 - Implement new estimators.
 - Create simulation scenarios, examples or benchmark cases.
@@ -77,3 +77,4 @@ bugs to `Issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__.
    :hidden:
 
    documentation
+   adding_a_goal

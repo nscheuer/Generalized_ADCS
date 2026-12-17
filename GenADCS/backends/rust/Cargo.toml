@@ -10,6 +10,10 @@ crate-type=["cdylib","rlib"]
 numpy = "0.20"
 pyo3={version="0.20",features=["auto-initialize"]}
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 [workspace]
 resolver = "2"
 members = [

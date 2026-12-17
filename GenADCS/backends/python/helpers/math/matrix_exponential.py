@@ -5,7 +5,7 @@ The exponential is the scaling-and-squaring Pade(13) method of Higham (2005),
 SIAM J. Matrix Anal. Appl. 26(4), 1179-1193, doi:10.1137/04061101X.
 The discretizations follow Van Loan (1978), "Computing Integrals Involving
 the Matrix Exponential", IEEE Trans. Automatic Control 23(3), 395-404,
-doi:10.1109/TAC.1978.1101743, with the same block layout as v0.2.2.
+doi:10.1109/TAC.1978.1101743.
 """
 
 import numpy as np
@@ -95,8 +95,8 @@ def van_loan_discretize(
     r"""Discretize :math:`\dot x = F x + w`, :math:`E[w w^T] = Q_c\,\delta`.
 
     Builds :math:`M = [[-F, Q_c], [0, F^T]]\,\Delta t` and returns
-    :math:`\Phi = (e^{M})_{22}^T` and :math:`Q_d = \Phi\,(e^{M})_{12}`, as
-    v0.2.2 ``van_loan_discretize`` (Van Loan 1978, Theorem 1).
+    :math:`\Phi = (e^{M})_{22}^T` and :math:`Q_d = \Phi\,(e^{M})_{12}`
+    (Van Loan 1978, Theorem 1).
 
     :return: ``(transition, discrete_psd)``.
     """
@@ -122,8 +122,7 @@ def zero_order_hold_noise(
     r"""Covariance of a held input error: :math:`\Gamma Q_u \Gamma^T`.
 
     :math:`\Gamma = \int_0^{\Delta t} e^{F s} B\,ds` is the top-right block of
-    :math:`\exp([[F, B], [0, 0]]\,\Delta t)` (Van Loan 1978), as v0.2.2
-    ``discretize_control_noise``.
+    :math:`\exp([[F, B], [0, 0]]\,\Delta t)` (Van Loan 1978).
     """
     n = transfer.shape[0]
     m = input_matrix.shape[1]

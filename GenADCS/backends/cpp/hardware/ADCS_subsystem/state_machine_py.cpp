@@ -96,18 +96,21 @@ void bind_adcs_state_machine(py::module_ &module) {
            py::arg("controller") = nullptr, py::arg("estimator") = py::none(),
            py::arg("reset_estimator") = false, py::arg("sensors") = py::none(),
            py::arg("actuators") = py::none())
-      .def_readwrite("name", &hw::ADCSMode::name)
-      .def_readwrite("goal", &hw::ADCSMode::goal)
-      .def_readwrite("controller", &hw::ADCSMode::controller)
-      .def_property(
-          "estimator",
-          [](const hw::ADCSMode &mode) { return mode.estimator.get(); },
-          [](hw::ADCSMode &mode, const py::object &value) {
-            mode.estimator = mode_estimator(value);
-          })
-      .def_readwrite("reset_estimator", &hw::ADCSMode::reset_estimator)
-      .def_readonly("sensors", &hw::ADCSMode::sensors)
-      .def_readonly("actuators", &hw::ADCSMode::actuators);
+      .def_readonly("name", &hw::ADCSMode::name)
+      .def_readonly("goal", &hw::ADCSMode::goal)
+      .def_readonly("controller", &hw::ADCSMode::controller)
+      .def_property_readonly("estimator", [](const hw::ADCSMode &mode) {
+        return mode.estimator.get();
+      })
+      .def_readonly("reset_estimator", &hw::ADCSMode::reset_estimator)
+      .def_property_readonly("sensors", [](const hw::ADCSMode &mode) {
+        return py::module_::import("GenADCS.backends.shared.mission")
+            .attr("freeze_mapping")(mode.sensors);
+      })
+      .def_property_readonly("actuators", [](const hw::ADCSMode &mode) {
+        return py::module_::import("GenADCS.backends.shared.mission")
+            .attr("freeze_mapping")(mode.actuators);
+      });
 
   py::class_<hw::ADCSStateMachine, std::shared_ptr<hw::ADCSStateMachine>>(
       module, "ADCSStateMachine")
@@ -119,7 +122,11 @@ void bind_adcs_state_machine(py::module_ &module) {
            }),
            py::arg("initial"), py::arg("modes"),
            py::arg("timeline") = py::none())
-      .def_readwrite("initial", &hw::ADCSStateMachine::initial)
-      .def_readwrite("modes", &hw::ADCSStateMachine::modes)
-      .def_readonly("timeline", &hw::ADCSStateMachine::timeline);
+      .def_readonly("initial", &hw::ADCSStateMachine::initial)
+      .def_property_readonly("modes", [](const hw::ADCSStateMachine &self) {
+        return py::tuple(py::cast(self.modes));
+      })
+      .def_property_readonly("timeline", [](const hw::ADCSStateMachine &self) {
+        return py::tuple(py::cast(self.timeline));
+      });
 }

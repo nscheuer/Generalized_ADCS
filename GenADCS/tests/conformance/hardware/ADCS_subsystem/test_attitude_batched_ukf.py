@@ -213,3 +213,42 @@ def test_batched_ukf_two_star_trackers_match_information_form(
         p1[:3, :3], np.eye(3) * exact, rtol=0.0, atol=1e-4 * exact
     )
     np.testing.assert_allclose(p1[3:, 3:], np.eye(3) * 1e-4, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("count", [3, 86], ids=["9-rows", "258-rows"])
+def test_batched_and_sequential_gyro_posteriors(adcs_api: Any, count: int) -> None:
+    """Independent rate readings give an exact linear posterior in both filters."""
+    from .test_attitude_sequential_ukf import _ukf_kernels
+
+    _, batched, sensor_cls = _batched_ukf_kernels(adcs_api)
+    _, sequential, _ = _ukf_kernels(adcs_api)
+    noise = 0.25
+    if sensor_cls is None:
+        gyros: list[Sensor] = [
+            Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * noise, np.zeros(3))
+            for _ in range(count)
+        ]
+        sensors = prepare_sensors(
+            gyros, Environment(ephemeris=cast(EphemerisModel, object()))
+        )
+    else:
+        sensors = []
+        for i in range(count):
+            sensor = sensor_cls()
+            sensor.code = 0
+            sensor.offset = 3 * i
+            sensor.noise_cholesky = np.eye(3) * np.sqrt(noise)
+            sensors.append(sensor)
+
+    readings = np.zeros(3 * count)
+    readings[-3:] = [0.25, -0.5, 1.0]
+    variance = 1.0 / (1.0 / 0.1 + count / noise)
+    expected_rate = variance * readings[-3:] / noise
+    for update in (batched, sequential):
+        _, rate, covariance = update(
+            IDENTITY, np.zeros(3), np.eye(6) * 0.1, np.zeros((3, 3)), 0.0, readings, sensors
+        )
+        np.testing.assert_allclose(rate, expected_rate, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(
+            covariance[3:, 3:], np.eye(3) * variance, rtol=0.0, atol=1e-12
+        )
