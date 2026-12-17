@@ -274,13 +274,12 @@ extract_controller(const py::handle &obj) {
     return std::make_shared<c::BCross>(obj.attr("gain").cast<double>());
   if (tname == "Lovera")
     return std::make_shared<c::Lovera>(
-        extract_gain_matrix(obj, "kp"),
-        extract_gain_matrix(obj, "kd"),
-        obj.attr("epsilon").cast<double>());
+        extract_gain_matrix(obj, "kp"), extract_gain_matrix(obj, "kd"),
+        obj.attr("epsilon").cast<double>(), obj.attr("gyro_compensation").cast<bool>());
   if (tname == "Wisniewski")
-    return std::make_shared<c::Wisniewski>(
-        extract_gain_matrix(obj, "kp"),
-        extract_gain_matrix(obj, "kd"));
+    return std::make_shared<c::Wisniewski>(extract_gain_matrix(obj, "kp"),
+                                           extract_gain_matrix(obj, "kd"),
+                                           obj.attr("gyro_compensation").cast<bool>());
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
     if (!obj.attr("max_dipole").is_none()) {

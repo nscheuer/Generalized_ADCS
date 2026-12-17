@@ -270,28 +270,42 @@ def test_gyroscopic_torque_projection_through_rate_goal(
     inertia = np.diag([0.02, 0.03, 0.04])
     wheel = ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1e-5, 1e-3, 0.01)
     if law == "Lovera":
-        controller = Lovera(kp=1e-6, kd=1e-4)
         torque_per_rate = 1e-4
         baseline = np.array([0.08, -0.04, 0.0]) * (25e-6 / strength)
     else:
-        controller = Wisniewski(kp=1e-6, kd=10.0)
         torque_per_rate = 10.0 * strength
         baseline = np.array([0.2, -0.1, 0.0])
 
-    def command(reference: np.ndarray) -> np.ndarray:
+    def command(
+        reference: np.ndarray,
+        enabled: bool = False,
+        momentum: float = 1e-4,
+        limit: float = 1.0,
+        dark: bool = False,
+    ) -> np.ndarray:
+        if law == "Lovera":
+            # Keep epsilon * kd fixed so a scaled gyro term is detectable.
+            controller = Lovera(kp=1e-6, kd=2e-4, epsilon=0.5, gyro_compensation=enabled)
+        else:
+            controller = Wisniewski(kp=1e-6, kd=10.0, gyro_compensation=enabled)
+        active_sensor = sensor
+        if dark:
+            active_sensor = Magnetometer(
+                np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-36 * np.eye(3), bias - reading
+            )
         mode = ADCSMode(
             name="track", controller=controller, goal=QuaternionGoal(IDENTITY, reference)
         )
         adcs = ADCSSubsystem(
             reaction_wheels=[wheel],
-            magnetorquers=[Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 1.0) for axis in np.eye(3)],
-            sensors=[cast(Sensor, sensor)],
+            magnetorquers=[Magnetorquer((0.0, 0.0, 0.0), tuple(axis), limit) for axis in np.eye(3)],
+            sensors=[cast(Sensor, active_sensor)],
             state_machine=ADCSStateMachine(initial="track", modes=[mode]),
         )
         state = State(
             AttitudeState(IDENTITY, rate),
             OrbitalState.from_cartesian(position, (0.0, 7500.0, 0.0), epoch),
-            WheelMomentumState(wheel_momentum=[1e-4]),
+            WheelMomentumState(wheel_momentum=[momentum]),
         )
         result = simulate(
             Satellite(SatelliteGeometry(mass=6.0, inertia=inertia), adcs),
@@ -305,7 +319,9 @@ def test_gyroscopic_torque_projection_through_rate_goal(
             ),
         ).satellites["sat_000"]
         np.testing.assert_allclose(
-            result.fields["magnetometer_reading"][0].reshape(3), reading, atol=1e-14
+            result.fields["magnetometer_reading"][0].reshape(3),
+            0.0 if dark else reading,
+            atol=1e-14,
         )
         return np.asarray(result.fields["commanded_magnetic_dipole"][0])
 
@@ -313,7 +329,7 @@ def test_gyroscopic_torque_projection_through_rate_goal(
     # of w × H are (26 - 18, 6 - 13, 6 - 4) micro N m.
     normal = command(np.zeros(3))
     np.testing.assert_allclose(normal, baseline, atol=1e-10, rtol=0.0)
-    # The existing controllers add no automatic compensation. A shifted rate
+    # With automatic compensation disabled, a shifted rate
     # goal supplies the exact extra request through their derivative gains.
     shifted = command(np.array([8e-6, -7e-6, 2e-6]) / torque_per_rate)
     delta = shifted - normal
@@ -321,3 +337,33 @@ def test_gyroscopic_torque_projection_through_rate_goal(
         delta, np.array([0.28, 0.32, 0]) * 25e-6 / strength, atol=1e-10, rtol=0.0
     )
     np.testing.assert_allclose(np.cross(delta, reading), [8e-6, -7e-6, 0], atol=1e-14, rtol=0.0)
+
+    compensated = command(np.zeros(3), enabled=True)
+    np.testing.assert_allclose(compensated, shifted, atol=1e-10, rtol=0.0)
+    stationary = command(np.zeros(3), enabled=True, momentum=0.0)
+    np.testing.assert_allclose(
+        stationary - baseline, np.array([6e-6, 6e-6, 0.0]) / strength, atol=1e-10, rtol=0
+    )
+    np.testing.assert_array_equal(command(np.zeros(3), enabled=True, dark=True), np.zeros(3))
+    bounded = command(np.zeros(3), enabled=True, limit=0.05)
+    np.testing.assert_allclose(bounded, np.clip(shifted, -0.05, 0.05), atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("name", ("Lovera", "Wisniewski"))
+def test_gyro_compensation_settings(backend: str, name: str) -> None:
+    from importlib import import_module
+
+    codec = import_module("GenADCS.backends.shared.simulationresult.configuration.satellite_codec")
+
+    cls = codec.resolve(backend, name)
+    assert cls is not None
+    assert cls(1.0, 1.0).gyro_compensation is False
+    with pytest.raises(TypeError):
+        cls(1.0, 1.0, gyro_compensation="False")
+    enabled = cls(1.0, 1.0, gyro_compensation=True)
+    ctx = codec._Context(backend)
+    saved = codec.encode_value(enabled, ctx)
+    assert codec.decode_value(saved, ctx).gyro_compensation is True
+    saved["config"].pop("gyro_compensation")
+    assert codec.decode_value(saved, ctx).gyro_compensation is False

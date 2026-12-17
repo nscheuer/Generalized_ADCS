@@ -49,6 +49,16 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
 
+## Magnetic controllers
+
+`Lovera` and `Wisniewski` default to `gyro_compensation=False`. To request
+gyroscopic compensation, pass `gyro_compensation=True` when constructing the
+controller. Saved configurations without the option load with it off.
+Both laws use the body and wheel angular momentum. Only the component of
+the requested torque perpendicular to the magnetic field is achievable,
+and the dipole limits still apply. The option does not add feedforward for
+a changing reference rate.
+
 ## The simulation call
 
 0.2.2:

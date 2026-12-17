@@ -349,16 +349,16 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             let kp = gain_input_from_py(obj.getattr("kp")?)?;
             let kd = gain_input_from_py(obj.getattr("kd")?)?;
             let epsilon: f64 = obj.getattr("epsilon")?.extract()?;
-            Ok(Some(Arc::new(
-                Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?,
-            )))
+            let mut law = Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
         }
         "Wisniewski" => {
             let kp = gain_input_from_py(obj.getattr("kp")?)?;
             let kd = gain_input_from_py(obj.getattr("kd")?)?;
-            Ok(Some(Arc::new(
-                Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?,
-            )))
+            let mut law = Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
         }
         "MagSpin" => {
             let axis = vec3_from_py(obj.getattr("axis")?)?;
