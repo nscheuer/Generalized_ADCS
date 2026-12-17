@@ -21,6 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .attitude_sequential_srukf import _cholupdate, _noise_sqrt_plus, _sensor_noise_sqrt
+from .attitude_sequential_srukf import srukf_gain
 from .attitude_sequential_ukf import (
     _cholesky_psd,
     _fine_deviations,
@@ -42,7 +43,6 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
-from .innovation import sqrt_factor_singular
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -206,28 +206,13 @@ def _correct_srukf_augmented(
     s_r: np.ndarray,
     residual: np.ndarray,
     aug_meta: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    count = dz_pts.shape[0]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     m = dz_pts.shape[1]
     n_total = s_mat.shape[0]
-    compound = np.empty((count - 1 + m, m))
-    for k in range(1, count):
-        compound[k - 1] = np.sqrt(w_c[k]) * dz_pts[k]
-    compound[count - 1 :] = s_r.T
-    _, r_z = np.linalg.qr(compound)
-    s_z = r_z.T
-    for i in range(m):
-        if s_z[i, i] < 0.0:
-            s_z[:, i] = -s_z[:, i]
-
-    sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
-    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
-
-    p_xz = (dx_pts.T * w_c) @ dz_pts
-    if sqrt_factor_singular(s_z):
-        raise ValueError("innovation covariance is singular")
-    y_solve = np.linalg.solve(s_z, p_xz.T)
-    gain = np.linalg.solve(s_z.T, y_solve).T
+    solution = srukf_gain(dx_pts, dz_pts, w_c, s_r)
+    if solution is None:
+        return None
+    s_z, gain = solution
     delta = gain @ residual
 
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
@@ -290,10 +275,28 @@ def step_augmented_srukf(
 
 @njit(cache=True, nogil=True)
 def _step_augmented_srukf(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, alpha, beta, kappa, flags, diagnostics, skipped,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    alpha: float,
+    beta: float,
+    kappa: float | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -422,16 +425,16 @@ def _step_augmented_srukf(
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
 
-        try:
-            q, w, aug_state, s_mat, s_z, gain = _correct_srukf_augmented(
-                q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
-            )
-        except Exception:
+        correction = _correct_srukf_augmented(
+            q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
+        )
+        if correction is None:
             if skipped is not None:
                 skipped[i] += 1.0
             else:
                 print("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)")
             continue
+        q, w, aug_state, s_mat, s_z, gain = correction
         if diagnostics is not None and flags & 0x370:
             post = residual
             if flags & 256:

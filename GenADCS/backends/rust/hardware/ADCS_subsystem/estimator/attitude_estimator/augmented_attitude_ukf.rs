@@ -1046,10 +1046,9 @@ fn step_impl(
             continue;
         }
 
-        let s_mat = match cholesky_psd_dyn(&p, n_total) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        // A failed state factor affects every reading. Let the estimator
+        // failure policy handle it, even when the entries are still finite.
+        let s_mat = cholesky_psd_dyn(&p, n_total)?;
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;
