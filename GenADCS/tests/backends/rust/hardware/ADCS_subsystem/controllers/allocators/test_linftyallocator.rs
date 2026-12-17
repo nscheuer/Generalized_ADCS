@@ -57,6 +57,8 @@ fn test_linfinity_allocator_minimizes_max_wheel_torque_on_4_wheels() {
 
 #[test]
 fn test_linfinity_allocator_general_5_wheel_nullspace() {
+    // Eight-digit cosine as written in the Python test, not FRAC_1_SQRT_2.
+    #[allow(clippy::approx_constant)]
     let a_mat = DMatrix::from_row_slice(
         3,
         5,

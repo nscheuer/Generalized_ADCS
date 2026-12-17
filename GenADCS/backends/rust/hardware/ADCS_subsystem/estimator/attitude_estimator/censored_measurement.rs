@@ -37,7 +37,7 @@ pub const SURPRISE_SIGMAS: f64 = 3.0;
 const HAZARD_SERIES_SIGMAS: f64 = 3.0;
 const HAZARD_SERIES_TERMS: usize = 80;
 
-const INV_SQRT_2: f64 = 0.7071067811865476;
+const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const INV_SQRT_2PI: f64 = 0.3989422804014327;
 
 /// Positive nodes and weights of the 16-point Gauss-Legendre rule on [-1, 1].
@@ -93,6 +93,8 @@ pub struct CensoredTerms {
 /// x = 26.7; it is 0 from x = 27.3 (the exact value rounds to 0 beyond
 /// 27.226). The table test in tests/backends/rust/.../test_censored_measurement.rs
 /// checks this; its generator is next to it.
+// Cody\'s coefficients keep their published digits (same f64 as the short form).
+#[allow(clippy::excessive_precision)]
 pub fn erfc(x: f64) -> f64 {
     const A: [f64; 5] = [
         3.16112374387056560e00,

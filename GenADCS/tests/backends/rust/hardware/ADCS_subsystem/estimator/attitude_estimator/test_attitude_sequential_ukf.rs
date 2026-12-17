@@ -244,6 +244,8 @@ fn ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
     let mut bias = vec![[0.0; 6]; 2];
     bias[0][0] = 0.002;
     bias[0][1] = -0.001;
+    // Quaternion components as written in the Python test.
+    #[allow(clippy::approx_constant)]
     let config = SensorConfig {
         code: vec![4, 5],
         orientation: vec![
