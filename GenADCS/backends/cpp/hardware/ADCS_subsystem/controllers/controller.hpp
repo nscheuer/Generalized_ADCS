@@ -17,6 +17,9 @@ inline constexpr int CTRL_LOVERA = 4;
 inline constexpr int CTRL_WISNIEWSKI = 5;
 inline constexpr int CTRL_MAGSPIN = 6;
 
+// Return target * conjugate(current) for attitude feedback.
+Eigen::Vector4d feedback_quaternion(const Eigen::Vector4d &target, const Eigen::Vector4d &current);
+
 // At a half-turn choose the largest component positive, breaking ties X, Y, Z.
 inline Eigen::Vector3d half_turn_axis(Eigen::Vector3d axis) {
   int pivot = 0;

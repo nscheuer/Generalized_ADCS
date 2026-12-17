@@ -33,6 +33,16 @@ CTRL_CUSTOM = 7
 
 
 @njit(cache=True, nogil=True, inline="always")
+def feedback_quaternion(target: np.ndarray, current: np.ndarray) -> np.ndarray:
+    """Keep cancelling pairs together in the scalar of target * conjugate(current)."""
+    error = multiply(target, conjugate(current))
+    error[0] = (target[0] * current[0] + target[1] * current[1]) + (
+        target[2] * current[2] + target[3] * current[3]
+    )
+    return error
+
+
+@njit(cache=True, nogil=True, inline="always")
 def half_turn_axis(axis: np.ndarray) -> np.ndarray:
     """At a half-turn choose the largest component positive, breaking ties X, Y, Z."""
     pivot = 0
@@ -58,7 +68,7 @@ def magnetic_attitude_error(
     ):
         e_q = np.zeros(3, dtype=np.float64)
     else:
-        q_err = multiply(q, conjugate(q_goal))
+        q_err = feedback_quaternion(q, q_goal)
         if q_err[0] < 0.0:
             q_err = -q_err
         e_q = -q_err[1:4]

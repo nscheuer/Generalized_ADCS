@@ -6,6 +6,19 @@
 
 namespace omni::hardware::controllers {
 
+Eigen::Vector4d feedback_quaternion(const Eigen::Vector4d &target, const Eigen::Vector4d &current) {
+  const auto &p = target;
+  const auto q = omni::rotations::conjugate(current);
+  Eigen::Vector4d result;
+  // Match the grouping on all backends. Opposite pairs cancel exactly
+  // for a half-turn about a coordinate axis, even for a rotated target.
+  result[0] = (p[0] * q[0] - p[1] * q[1]) - (p[2] * q[2] + p[3] * q[3]);
+  result[1] = p[0] * q[1] + q[0] * p[1] + p[2] * q[3] - p[3] * q[2];
+  result[2] = p[0] * q[2] + q[0] * p[2] + p[3] * q[1] - p[1] * q[3];
+  result[3] = p[0] * q[3] + q[0] * p[3] + p[1] * q[2] - p[2] * q[1];
+  return result;
+}
+
 std::pair<Eigen::Vector3d, Eigen::Vector3d>
 magnetic_attitude_error(const Eigen::Vector4d &q,
                         const Eigen::Vector3d &omega,
@@ -15,8 +28,7 @@ magnetic_attitude_error(const Eigen::Vector4d &q,
   if (q_goal.array().isNaN().any()) {
     e_q.setZero();
   } else {
-    Eigen::Vector4d q_err =
-        omni::rotations::multiply(q, omni::rotations::conjugate(q_goal));
+    Eigen::Vector4d q_err = feedback_quaternion(q, q_goal);
     if (q_err[0] < 0.0) {
       q_err = -q_err;
     }
