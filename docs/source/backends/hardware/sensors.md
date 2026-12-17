@@ -20,6 +20,11 @@ radiation pressure, thrust and body-fixed forces divided by the mass. Central,
 zonal and Sun and Moon gravity are not sensed, so a satellite in free fall reads
 zero.
 
+`simulate()` accepts the built-in sensor classes of any backend and copies
+their settings once at the start. A subclass is rejected, because its methods
+would not run during the simulation. To implement a new sensor, see
+[Adding a sensor](../../contributing/adding_a_sensor.md).
+
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
 

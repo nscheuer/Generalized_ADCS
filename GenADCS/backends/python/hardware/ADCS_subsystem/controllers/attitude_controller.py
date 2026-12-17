@@ -26,6 +26,7 @@ from .desaturation import (
     DESAT_HOGAN_SCHAUB,
     Desaturation,
     NoDesaturation,
+    add_leftover_mtq_dump,
     hogan_schaub_mtq_dump,
     hogan_schaub_u0,
 )
@@ -135,10 +136,12 @@ def step(
     # 3. Desaturation nullspace vector u_0 + optional magnetorquer momentum dump
     if desat_kind == DESAT_HOGAN_SCHAUB:
         u_0 = hogan_schaub_u0(wheel_momenta, desat_gain, desat_target)
+        # LP and QP point with the magnetorquers first and dump afterwards.
+        pointing_first = alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP
         hogan_schaub_mtq_dump(
             wheel_momenta,
             wheel_axes,
-            desat_mtq_gain,
+            0.0 if pointing_first else desat_mtq_gain,
             desat_target,
             readings,
             sensor_config,
@@ -176,39 +179,45 @@ def step(
         tau_rw_req = tau_c
 
     if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP:
-        if mtq_dump_active:
-            a_mtq_alloc = np.zeros((3, 0), dtype=np.float64)
-            mtq_max_alloc = np.zeros(0, dtype=np.float64)
-        else:
-            a_mtq_alloc = mtq_axes.T
-            mtq_max_alloc = mtq_max_dipole
         if alloc_kind == ALLOC_LP:
             u_rw, u_mtq = allocate_lp(
                 tau_rw_req,
                 wheel_axes.T,
-                a_mtq_alloc,
+                mtq_axes.T,
                 b_body,
                 wheel_max_torque,
-                mtq_max_alloc,
+                mtq_max_dipole,
             )
         else:
             u_rw, u_mtq = allocate_qp(
                 tau_rw_req,
                 wheel_axes.T,
-                a_mtq_alloc,
+                mtq_axes.T,
                 b_body,
                 wheel_max_torque,
-                mtq_max_alloc,
+                mtq_max_dipole,
             )
         if desat_kind == DESAT_HOGAN_SCHAUB:
+            add_leftover_mtq_dump(
+                u_rw,
+                u_mtq,
+                wheel_momenta,
+                wheel_axes,
+                a_pinv,
+                desat_mtq_gain,
+                desat_target,
+                b_body,
+                mtq_axes,
+                wheel_max_torque,
+                mtq_max_dipole,
+            )
             u_rw = desaturate_nullspace(
                 u_rw, null_basis, null_proj, u_0, wheel_max_torque
             )
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
-        if not mtq_dump_active:
-            for i in range(dipole_commands.size):
-                dipole_commands[i] = u_mtq[i]
+        for i in range(dipole_commands.size):
+            dipole_commands[i] = u_mtq[i]
     elif alloc_kind == ALLOC_L2:
         u_rw = allocate_l2(tau_rw_req, a_pinv, null_proj, u_0, wheel_max_torque)
         for i in range(wheel_commands.size):
