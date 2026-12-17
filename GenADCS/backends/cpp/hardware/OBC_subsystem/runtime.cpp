@@ -229,8 +229,6 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
   const auto prev = static_cast<std::size_t>(static_cast<int>(work[0]));
   const auto tgt = static_cast<std::size_t>(target);
   work[0] = static_cast<double>(target);
-  work[4] = elapsed_s;
-  work[5] = elapsed_s;
   // Entering a state restarts the HoldFor timers of its transitions. A timer
   // whose transition is active in both the old and the new state (a
   // parent-level HoldFor across a submode switch) keeps running.
@@ -513,6 +511,13 @@ void set_state_bindings(const ModeTree &tree,
   }
 }
 
+// The local vertical depends on geodetic latitude, independent of height.
+PlaceECEF place_ecef(const omni::hardware::goals::CoordinateGoal &place) {
+  const double phi = radians(place.lat_deg()), lambda = radians(place.lon_deg());
+  return {place.target_ecef_m(), Eigen::Vector3d(std::cos(phi) * std::cos(lambda),
+                                                 std::cos(phi) * std::sin(lambda), std::sin(phi))};
+}
+
 // Writes the postfix condition program. Each operation has a kind, a numeric
 // argument and an optional table index. Composite conditions emit their
 // children first. A clock belongs to the transition that created it, even
@@ -557,8 +562,8 @@ private:
                   bool negate) {
     const omni::hardware::goals::CoordinateGoal place(lat, lon, alt);
     emit(kind, 0.0, static_cast<int>(rt_.cond_fov_ecef.size()));
-    rt_.cond_fov_ecef.push_back(place.target_ecef_m());
-    rt_.cond_fov_cos.push_back(limit);
+    rt_.cond_fov_ecef.push_back(place_ecef(place));
+    rt_.cond_fov_limit_rad.push_back(limit);
     rt_.cond_fov_negate.push_back(negate);
   }
 
@@ -592,11 +597,11 @@ private:
       hold_sources.push_back(sources);
     } else if (const auto *fov = dynamic_cast<const InFOV *>(t)) {
       emit_place(COND_IN_FOV, fov->lat(), fov->lon(), fov->alt_km(),
-                 std::cos(radians(fov->max_off_nadir_deg())), fov->negate());
+                 radians(fov->max_off_nadir_deg()), fov->negate());
     } else if (const auto *station =
                    dynamic_cast<const GroundStationElevationAbove *>(t)) {
       emit_place(COND_GS_ELEV_ABOVE, station->lat(), station->lon(), station->alt_km(),
-                 std::sin(radians(station->min_el_deg())), station->negate());
+                 radians(station->min_el_deg()), station->negate());
     } else if (const auto *below = dynamic_cast<const SunAngleBelow *>(t)) {
       emit_sun(COND_SUN_ANGLE_BELOW, *below, below->max_deg());
     } else if (const auto *above = dynamic_cast<const SunAngleAbove *>(t)) {
@@ -691,8 +696,8 @@ struct TelecommandRow {
 };
 struct FovRow {
   int priority;
-  Eigen::Vector3d ecef;
-  double cos_limit;
+  PlaceECEF ecef;
+  double limit_rad;
   bool negate;
   int target;
   int goal;
@@ -801,9 +806,8 @@ Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
         goal = goals.register_goal(place);
       }
       add_row(table.fov, sources,
-              FovRow{tr.priority, place->target_ecef_m(),
-                     std::cos(radians(fov->max_off_nadir_deg())), fov->negate(),
-                     target, goal});
+              FovRow{tr.priority, place_ecef(*place), radians(fov->max_off_nadir_deg()),
+                     fov->negate(), target, goal});
     } else if (dynamic_cast<const Completion *>(trigger) != nullptr) {
       for (Timer &timer : completion_timers(tr, tree)) {
         conditions.after_timers.push_back(std::move(timer));
@@ -844,35 +848,31 @@ void flatten(PerState<Row> &table, std::vector<int> &start,
 }
 
 void set_transitions(Transitions &table, OBCRuntime &rt) {
-  flatten(table.telecommand, rt.tc_trans_start, rt.tc_trans_end,
-          [&rt](const TelecommandRow &row) {
-            rt.tc_trans_code.push_back(row.code);
-            rt.tc_trans_target.push_back(row.target);
-            rt.tc_trans_goal.push_back(row.goal);
-            rt.tc_trans_sensor_mask.push_back(row.sensor_mask);
-            rt.tc_trans_rw_mask.push_back(row.actuators.rw);
-            rt.tc_trans_mtq_mask.push_back(row.actuators.mtq);
-            rt.tc_trans_thruster_mask.push_back(row.actuators.thruster);
-          });
-  flatten(table.fov, rt.fov_trans_start, rt.fov_trans_end,
-          [&rt](const FovRow &row) {
-            rt.fov_ecef.push_back(row.ecef);
-            rt.fov_cos_limit.push_back(row.cos_limit);
-            rt.fov_negate.push_back(row.negate);
-            rt.fov_target.push_back(row.target);
-            rt.fov_goal.push_back(row.goal);
-          });
-  flatten(table.fdir, rt.fdir_trans_start, rt.fdir_trans_end,
-          [&rt](const FdirRow &row) {
-            rt.fdir_trans_monitor.push_back(row.monitor);
-            rt.fdir_trans_target.push_back(row.target);
-          });
-  flatten(table.condition, rt.cond_trans_start, rt.cond_trans_end,
-          [&rt](const ConditionRow &row) {
-            rt.cond_trans_op_start.push_back(row.operations.first);
-            rt.cond_trans_op_end.push_back(row.operations.second);
-            rt.cond_trans_target.push_back(row.target);
-          });
+  flatten(table.telecommand, rt.tc_trans_start, rt.tc_trans_end, [&rt](const TelecommandRow &row) {
+    rt.tc_trans_code.push_back(row.code);
+    rt.tc_trans_target.push_back(row.target);
+    rt.tc_trans_goal.push_back(row.goal);
+    rt.tc_trans_sensor_mask.push_back(row.sensor_mask);
+    rt.tc_trans_rw_mask.push_back(row.actuators.rw);
+    rt.tc_trans_mtq_mask.push_back(row.actuators.mtq);
+    rt.tc_trans_thruster_mask.push_back(row.actuators.thruster);
+  });
+  flatten(table.fov, rt.fov_trans_start, rt.fov_trans_end, [&rt](const FovRow &row) {
+    rt.fov_ecef.push_back(row.ecef);
+    rt.fov_limit_rad.push_back(row.limit_rad);
+    rt.fov_negate.push_back(row.negate);
+    rt.fov_target.push_back(row.target);
+    rt.fov_goal.push_back(row.goal);
+  });
+  flatten(table.fdir, rt.fdir_trans_start, rt.fdir_trans_end, [&rt](const FdirRow &row) {
+    rt.fdir_trans_monitor.push_back(row.monitor);
+    rt.fdir_trans_target.push_back(row.target);
+  });
+  flatten(table.condition, rt.cond_trans_start, rt.cond_trans_end, [&rt](const ConditionRow &row) {
+    rt.cond_trans_op_start.push_back(row.operations.first);
+    rt.cond_trans_op_end.push_back(row.operations.second);
+    rt.cond_trans_target.push_back(row.target);
+  });
 }
 
 // Merge the timelines of the OBC and its state machine, sorted by time.
@@ -1061,7 +1061,7 @@ void OBCRuntime::pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
 }
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime) {
-  // Layout: [state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
+  // Layout: [state, tc_idx, next_timed_t, fdir_latched, reserved, est_failed,
   // *hold_t, *after_t, *ace_t]. after_t[i] is the start time of timed
   // transition i (-1 while its source set is not occupied); next_timed_t is
   // the earliest deadline among the ones that can fire in the current state.
@@ -1076,8 +1076,7 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   work[1] = 0.0;
   work[2] = std::numeric_limits<double>::infinity();
   work[3] = 0.0;
-  work[4] = 0.0;
-  work[5] = 0.0;
+  work[4] = 0.0; // Retain the work array layout for existing callers.
   work[ESTIMATOR_FAILED_SLOT] = 0.0;
   const auto ns = static_cast<std::size_t>(runtime.n_states);
   const auto init = static_cast<std::size_t>(runtime.initial_state);
@@ -1090,6 +1089,24 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
     }
   }
   return work;
+}
+
+// Test the station elevation mask or the local horizon plus off-nadir cone.
+static bool visible(const Eigen::Vector3d &sat, const PlaceECEF &place, double limit, int kind) {
+  const Eigen::Vector3d rel = sat - place.position_m;
+  const double distance = rel.norm();
+  const double radius = sat.norm();
+  constexpr double tol = 32.0 * std::numeric_limits<double>::epsilon();
+  if (distance <= tol * radius || radius == 0.0) {
+    return false;
+  }
+  // atan2 retains angular resolution near zenith and in very narrow cones.
+  const double vertical = rel.dot(place.up);
+  if (kind == COND_GS_ELEV_ABOVE) {
+    return std::atan2(vertical, rel.cross(place.up).norm()) + tol >= limit;
+  }
+  return vertical >= -tol * distance &&
+         std::atan2(rel.cross(sat).norm(), rel.dot(sat)) <= limit + tol;
 }
 
 static bool eval_cond_rpn(int op_start, int op_end,
@@ -1198,39 +1215,13 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_MISSION_TIME_AFTER:
       stack[sp++] = time_reached(elapsed_s, param);
       break;
-    case COND_IN_FOV: {
-      const auto fidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
-      const Eigen::Vector3d &t_ecef = obc.cond_fov_ecef[fidx];
-      const Eigen::Matrix3d rot =
-          omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
-      const Eigen::Vector3d t_eci = rot * t_ecef;
-      const Eigen::Vector3d rel = t_eci - r_sat;
-      const double dist = rel.norm();
-      const double rt_sq = t_ecef.squaredNorm();
-      const double r_horizon = std::sqrt(std::max(0.0, r_norm * r_norm - rt_sq));
-      bool in_cone = false;
-      if (dist <= r_horizon) {
-        const double cos_off = -rel.dot(r_sat) / (dist * r_norm);
-        in_cone = cos_off >= obc.cond_fov_cos[fidx];
-      }
-      stack[sp++] = obc.cond_fov_negate[fidx] ? (!in_cone) : in_cone;
-      break;
-    }
+    case COND_IN_FOV:
     case COND_GS_ELEV_ABOVE: {
-      const auto gs_idx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
-      const Eigen::Vector3d &gs_ecef = obc.cond_fov_ecef[gs_idx];
-      const Eigen::Matrix3d rot =
-          omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
-      const Eigen::Vector3d gs_eci = rot * gs_ecef;
-      const Eigen::Vector3d rel = r_sat - gs_eci;
-      const double dist = rel.norm();
-      const double gs_norm = gs_eci.norm();
-      bool in_el = false;
-      if (dist > 0.0 && gs_norm > 0.0) {
-        const double sin_el = rel.dot(gs_eci) / (dist * gs_norm);
-        in_el = sin_el >= obc.cond_fov_cos[gs_idx];
-      }
-      stack[sp++] = obc.cond_fov_negate[gs_idx] ? (!in_el) : in_el;
+      const auto site = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+      const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
+      const bool seen = visible(rot.transpose() * r_sat, obc.cond_fov_ecef[site],
+                                obc.cond_fov_limit_rad[site], kind);
+      stack[sp++] = obc.cond_fov_negate[site] ? !seen : seen;
       break;
     }
     case COND_SUN_ANGLE_BELOW:
@@ -1320,10 +1311,9 @@ static void eval_entry_conditions(int state,
 }
 
 std::tuple<int, int, int, int, int>
-step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
-              double epoch_jd, double dt_obc, const OBCRuntime &obc,
-              std::vector<double> &work, double ace_rad, double cov_trace,
-              bool in_eclipse, double rate_err, double sun_x, double sun_y,
+step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, double epoch_jd,
+              double /*dt_obc*/, const OBCRuntime &obc, std::vector<double> &work, double ace_rad,
+              double cov_trace, bool in_eclipse, double rate_err, double sun_x, double sun_y,
               double sun_z, bool est_valid) {
   int state = static_cast<int>(work[0]);
   int cmd_mode = -1;
@@ -1501,41 +1491,15 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     }
   }
 
-  // 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
+  // 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
-  if (fov_start < fov_end && time_reached(elapsed_s, work[4])) {
-    const Eigen::Vector3d r_sat = y.segment<3>(7);
-    const Eigen::Vector3d v_sat = y.segment<3>(10);
-    const double r_norm = r_sat.norm();
-    const double v_norm = v_sat.norm();
-    const Eigen::Matrix3d rot =
-        omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
-    double min_skip = std::numeric_limits<double>::infinity();
-
+  if (fov_start < fov_end) {
+    const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
+    const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(7);
     for (int k = fov_start; k < fov_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
-      const Eigen::Vector3d &t_ecef = obc.fov_ecef[ku];
-      const Eigen::Vector3d t_eci = rot * t_ecef;
-      const Eigen::Vector3d rel = t_eci - r_sat;
-      const double dist = rel.norm();
-      const double rt_sq = t_ecef.squaredNorm();
-      const double r_horizon = std::sqrt(std::max(0.0, r_norm * r_norm - rt_sq));
-
-      bool in_cone = false;
-      if (dist > r_horizon) {
-        in_cone = false;
-        const double v_max = v_norm + OMEGA_EARTH * std::sqrt(rt_sq);
-        const double dt_skip = (dist - r_horizon) / std::max(1.0, v_max);
-        if (0.9 * dt_skip < min_skip) {
-          min_skip = 0.9 * dt_skip;
-        }
-      } else {
-        const double cos_off_nadir = -rel.dot(r_sat) / (dist * r_norm);
-        in_cone = cos_off_nadir >= obc.fov_cos_limit[ku];
-        min_skip = 0.0;
-      }
-
+      const bool in_cone = visible(sat_ecef, obc.fov_ecef[ku], obc.fov_limit_rad[ku], COND_IN_FOV);
       const bool triggered = obc.fov_negate[ku] ? (!in_cone) : in_cone;
       if (triggered) {
         const int fov_target = obc.fov_target[ku];
@@ -1552,12 +1516,6 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
                               sun_y, sun_z, est_valid);
         return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
       }
-    }
-
-    if (min_skip > dt_obc && std::isfinite(min_skip)) {
-      work[4] = elapsed_s + min_skip;
-    } else {
-      work[4] = elapsed_s + dt_obc;
     }
   }
 

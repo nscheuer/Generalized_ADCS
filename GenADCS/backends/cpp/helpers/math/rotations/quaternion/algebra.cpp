@@ -1,3 +1,6 @@
+// Hamilton product q2 * q1 applies q1 first, then q2.
+// See docs/source/CONVENTIONS.md.
+
 #include "algebra.hpp"
 #include "../../vector.hpp"
 #include <Eigen/Geometry>

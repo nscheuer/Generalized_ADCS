@@ -42,21 +42,19 @@ make_hogan_schaub(double gain, const py::handle &target, double mtq_gain) {
   return std::make_shared<ctrl::HoganSchaubManagement>(gain, t, mtq_gain);
 }
 
-Eigen::Matrix3d parse_gain_matrix(const py::handle &obj,
-                                  const std::string &name, bool require_spd) {
-  auto arr =
-      py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
-          obj);
+Eigen::Matrix3d parse_gain_matrix(const py::handle &obj, const std::string &name) {
+  using GainArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
+  auto arr = GainArray::ensure(obj);
   if (!arr) {
     throw std::invalid_argument(name +
                                 " must be a scalar, 3-vector, or 3x3 matrix");
   }
   if (arr.ndim() == 0) {
-    return ctrl::to_gain_matrix(*arr.data(), name, require_spd);
+    return ctrl::to_gain_matrix(*arr.data(), name);
   }
   if (arr.ndim() == 1 && arr.shape(0) == 3) {
     Eigen::Vector3d v(arr.at(0), arr.at(1), arr.at(2));
-    return ctrl::to_gain_matrix(v, name, require_spd);
+    return ctrl::to_gain_matrix(v, name);
   }
   if (arr.ndim() == 2 && arr.shape(0) == 3 && arr.shape(1) == 3) {
     Eigen::Matrix3d m;
@@ -65,7 +63,7 @@ Eigen::Matrix3d parse_gain_matrix(const py::handle &obj,
         m(r, c) = arr.at(r, c);
       }
     }
-    return ctrl::to_gain_matrix(m, name, require_spd);
+    return ctrl::to_gain_matrix(m, name);
   }
   throw std::invalid_argument(name +
                               " must be a scalar, 3-vector, or 3x3 matrix");
@@ -101,8 +99,8 @@ void bind_controllers(py::module_ &module) {
              std::shared_ptr<ctrl::MRPFeedbackLinearized>>(
       module, "MRPFeedbackLinearized")
       .def(py::init([](const py::handle &kp, const py::handle &kd) {
-             auto kp_mat = parse_gain_matrix(kp, "kp", true);
-             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             auto kp_mat = parse_gain_matrix(kp, "kp");
+             auto kd_mat = parse_gain_matrix(kd, "kd");
              return std::make_shared<ctrl::MRPFeedbackLinearized>(kp_mat,
                                                                   kd_mat);
            }),
@@ -113,8 +111,8 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::QuaternionPD, ctrl::Feedback,
              std::shared_ptr<ctrl::QuaternionPD>>(module, "QuaternionPD")
       .def(py::init([](const py::handle &kp, const py::handle &kd) {
-             auto kp_mat = parse_gain_matrix(kp, "kp", true);
-             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             auto kp_mat = parse_gain_matrix(kp, "kp");
+             auto kd_mat = parse_gain_matrix(kd, "kd");
              return std::make_shared<ctrl::QuaternionPD>(kp_mat, kd_mat);
            }),
            py::arg("kp"), py::arg("kd"))
@@ -202,8 +200,8 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::Lovera, ctrl::Controller, std::shared_ptr<ctrl::Lovera>>(module, "Lovera")
       .def(py::init([](const py::handle &kp, const py::handle &kd, double epsilon,
                        bool gyro_compensation) {
-             auto kp_mat = parse_gain_matrix(kp, "kp", true);
-             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             auto kp_mat = parse_gain_matrix(kp, "kp");
+             auto kd_mat = parse_gain_matrix(kd, "kd");
              return std::make_shared<ctrl::Lovera>(kp_mat, kd_mat, epsilon, gyro_compensation);
            }),
            py::arg("kp"), py::arg("kd"), py::arg("epsilon") = 1.0,
@@ -216,8 +214,8 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::Wisniewski, ctrl::Controller,
              std::shared_ptr<ctrl::Wisniewski>>(module, "Wisniewski")
       .def(py::init([](const py::handle &kp, const py::handle &kd, bool gyro_compensation) {
-             auto kp_mat = parse_gain_matrix(kp, "kp", true);
-             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             auto kp_mat = parse_gain_matrix(kp, "kp");
+             auto kd_mat = parse_gain_matrix(kd, "kd");
              return std::make_shared<ctrl::Wisniewski>(kp_mat, kd_mat, gyro_compensation);
            }),
            py::arg("kp"), py::arg("kd"), py::arg("gyro_compensation").noconvert() = false)

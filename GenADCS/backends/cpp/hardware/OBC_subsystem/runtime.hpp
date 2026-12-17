@@ -26,8 +26,8 @@ inline constexpr int FDIR_ACE = 3;
 inline constexpr int FDIR_COV = 4;
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
 inline constexpr double R_EARTH_M = 6378137.0;
-inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 6;
-inline constexpr std::size_t OBC_WORK_BASE = 7;
+inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
+inline constexpr std::size_t OBC_WORK_BASE = 6;
 
 inline constexpr int COND_AND = 1;
 inline constexpr int COND_OR = 2;
@@ -77,6 +77,11 @@ struct CommandSession {
   std::vector<int> sequences; // parallel to tc_times, -1 for preset arrivals
 };
 
+struct PlaceECEF {
+  Eigen::Vector3d position_m;
+  Eigen::Vector3d up;
+};
+
 struct OBCRuntime {
   bool enabled = false;
   int initial_state = 0;
@@ -92,8 +97,8 @@ struct OBCRuntime {
   // CSR-indexed orbital/nadir swath (InFOV) transitions per state:
   std::vector<int> fov_trans_start;
   std::vector<int> fov_trans_end;
-  std::vector<Eigen::Vector3d> fov_ecef;
-  std::vector<double> fov_cos_limit;
+  std::vector<PlaceECEF> fov_ecef;
+  std::vector<double> fov_limit_rad;
   std::vector<bool> fov_negate;
   std::vector<int> fov_target;
   std::vector<int> fov_goal;
@@ -164,8 +169,8 @@ struct OBCRuntime {
   std::vector<int> cond_op_kind;
   std::vector<double> cond_op_param;
   std::vector<int> cond_op_fov_idx;
-  std::vector<Eigen::Vector3d> cond_fov_ecef;
-  std::vector<double> cond_fov_cos;
+  std::vector<PlaceECEF> cond_fov_ecef;
+  std::vector<double> cond_fov_limit_rad;
   std::vector<bool> cond_fov_negate;
   std::vector<Eigen::Vector3d> cond_sun_boresights;
   std::vector<double> cond_sun_cos;

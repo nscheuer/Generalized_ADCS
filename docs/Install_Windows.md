@@ -15,8 +15,8 @@ In PowerShell, clone the repository and install Python plus build dependencies:
 ```powershell
 git clone https://github.com/nscheuer/Generalized_ADCS.git
 cd Generalized_ADCS
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+py -3 -m venv venv
+.\venv\Scripts\Activate.ps1
 python -m pip install -e '.[docs]' cmake ninja pybind11
 ```
 
@@ -26,7 +26,7 @@ Run in Developer PowerShell for Visual Studio with the virtual environment
 active:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.\venv\Scripts\Activate.ps1
 cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$((Get-Command python).Source)"
 cmake --build build/genadcs_cpp --parallel
 ```
@@ -37,7 +37,7 @@ Run in Git Bash from the repository root. Activate the venv there first; Git
 Bash provides the shell used by the extension build script.
 
 ```bash
-source .venv/Scripts/activate
+source venv/Scripts/activate
 export PYO3_PYTHON="$(command -v python)"
 bash GenADCS/backends/rust/build_extensions.sh
 cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
@@ -48,7 +48,7 @@ cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
 In PowerShell, with the virtual environment active:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.\venv\Scripts\Activate.ps1
 python GenADCS/examples/quickstart.py
 ```
 
@@ -57,7 +57,7 @@ python GenADCS/examples/quickstart.py
 In PowerShell, with the virtual environment active:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.\venv\Scripts\Activate.ps1
 sphinx-build -W -b html docs/source _site
 python -m http.server 8000 -d _site
 ```

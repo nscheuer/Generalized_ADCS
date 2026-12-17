@@ -53,8 +53,8 @@ class QuaternionPD(Feedback):
     kind: ClassVar[int] = FB_QUATERNION_PD
 
     def __init__(self, kp: float | ArrayLike, kd: float | ArrayLike) -> None:
-        self.kp = to_gain_matrix(kp, "kp", require_spd=True)
-        self.kd = to_gain_matrix(kd, "kd", require_spd=False)
+        self.kp = to_gain_matrix(kp, "kp")
+        self.kd = to_gain_matrix(kd, "kd")
 
     def to_matrices(self) -> tuple[np.ndarray, np.ndarray]:
         return self.kp, self.kd

@@ -3,8 +3,7 @@ use super::{
     sensor_kernels as k,
     simulation_sampling::{
         advance_biases, earthshine, estimator_config, gate_moon, scaled_bias, EstimateState,
-        ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_CLASSES, SENSOR_NAMES,
-        SENSOR_WIDTH,
+        ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -255,12 +254,28 @@ pub(super) fn run_estimators<'py>(
     Ok(all)
 }
 
-/// Read one sensor's configuration for the in-loop and post-hoc samplers.
-fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpec> {
+/// The plain record of each sensor. Python resolves classes and required
+/// fields once, so the readers below take every field as given.
+fn sensor_records<'py>(py: Python<'py>, sensors: &'py PyAny) -> PyResult<Vec<&'py PyAny>> {
+    py.import("GenADCS.backends.shared.sensor_records")?
+        .getattr("lower_sensors")?
+        .call1((sensors,))?
+        .extract()
+}
+
+/// Copy one value per sensor output into the fixed-width storage.
+fn fill(target: &mut [f64; 6], source: &PyAny) -> PyResult<()> {
+    let values: Vec<f64> = source.extract()?;
+    target[..values.len()].copy_from_slice(&values);
+    Ok(())
+}
+
+/// Read one sensor record for the in-loop and post-hoc samplers.
+fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpec> {
     let mut c = SensorSpec {
         kind,
         offset,
-        enabled: s.getattr("enabled")?.extract()?,
+        enabled: record.getattr("enabled")?.extract()?,
         ori: [1., 0., 0., 0.],
         mis: [1., 0., 0., 0.],
         bias: [0.; 6],
@@ -276,105 +291,67 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         sensitivity: 0.,
         std: 0.,
         albedo: 0.,
-        earth_radius: 6378137.0, // WGS84, as CoarseSunSensor
+        earth_radius: 0.,
     };
-    // The truth bias model, when the sensor has one; `bias` stays the
-    // current value read below, which is also what the estimator is told.
-    if kind != 2 && s.hasattr("bias_model")? {
-        let model = s.getattr("bias_model")?;
+    // A star tracker applies no bias. For the others `bias` is the current
+    // value, which is also what the estimator is told.
+    if kind != 2 {
+        let model = record.getattr("bias_model")?;
         let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
-        let width = SENSOR_WIDTH[kind];
-        for (target, source) in [
-            (&mut c.bias_drift, model.getattr("drift_rate")?),
-            (&mut c.bias_std, model.getattr("std_bias")?),
-            (&mut c.bias_lower, lower),
-            (&mut c.bias_upper, upper),
-            (&mut c.bias_scale, model.getattr("scale_factor_error")?),
-        ] {
-            let values: Vec<f64> = py
-                .import("numpy")?
-                .call_method1("asarray", (source, "float64"))?
-                .call_method0("ravel")?
-                .call_method0("tolist")?
-                .extract()?;
-            if values.len() != width {
-                return Err(PyValueError::new_err("invalid sensor bias model"));
-            }
-            target[..width].copy_from_slice(&values);
-        }
+        fill(&mut c.bias, record.getattr("bias")?)?;
+        fill(&mut c.bias_drift, model.getattr("drift_rate")?)?;
+        fill(&mut c.bias_std, model.getattr("std_bias")?)?;
+        fill(&mut c.bias_lower, lower)?;
+        fill(&mut c.bias_upper, upper)?;
+        fill(&mut c.bias_scale, model.getattr("scale_factor_error")?)?;
     }
     if kind != 6 {
-        c.ori = array(py, s, "orientation")?;
-        c.mis = array(py, s, "misalignment")?;
+        c.ori = record.getattr("orientation")?.extract()?;
+        c.mis = record.getattr("misalignment")?.extract()?;
     }
     if kind == 3 {
-        c.normal = array(py, s, "normal")?;
-        c.bias[0] = s.getattr("bias")?.extract()?;
-        c.sensitivity = s.getattr("sensitivity")?.extract()?;
-        c.std = s.getattr("noise_std")?.extract()?;
-        // Earthshine is optional; sensors saved before it existed have none.
-        if s.hasattr("albedo")? {
-            c.albedo = s.getattr("albedo")?.extract()?;
-            c.earth_radius = s.getattr("earth_radius")?.extract()?;
-        }
+        c.normal = record.getattr("normal")?.extract()?;
+        c.sensitivity = record.getattr("sensitivity")?.extract()?;
+        c.std = record.getattr("noise_std")?.extract()?;
+        c.albedo = record.getattr("albedo")?.extract()?;
+        c.earth_radius = record.getattr("earth_radius")?.extract()?;
     } else {
-        let l: Vec<Vec<f64>> = s
-            .getattr("noise_cholesky")?
-            .call_method0("tolist")?
-            .extract()?;
-        let width = if kind == 2 { 3 } else { SENSOR_WIDTH[kind] };
-        if l.len() != width || l.iter().any(|r| r.len() != width) {
-            return Err(PyValueError::new_err("invalid sensor noise matrix"));
-        }
-        for i in 0..width {
-            for j in 0..width {
-                c.chol[i][j] = l[i][j];
-            }
-        }
-        if kind != 2 {
-            let b: Vec<f64> = s.getattr("bias")?.call_method0("tolist")?.extract()?;
-            if b.len() != width {
-                return Err(PyValueError::new_err("invalid sensor bias"));
-            }
-            c.bias[..width].copy_from_slice(&b);
+        let rows: Vec<&PyAny> = record.getattr("noise_cholesky")?.extract()?;
+        for (target, row) in c.chol.iter_mut().zip(rows) {
+            fill(target, row)?;
         }
     }
     if [0, 1, 3, 7].contains(&kind) {
-        c.saturation = s.getattr("saturation_value")?.extract()?;
+        c.saturation = record.getattr("saturation_value")?.extract()?;
     }
     if kind == 2 || kind == 3 {
-        c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
+        c.fov[0] = record.getattr("fov_half_angle")?.extract()?;
     }
     if kind == 2 {
-        c.fov[1] = s.getattr("earth_limb_margin")?.extract()?;
+        c.fov[1] = record.getattr("earth_limb_margin")?.extract()?;
     }
     if kind == 4 || kind == 5 {
-        c.fov = array(py, s, "fov_half_angles")?;
+        c.fov = record.getattr("fov_half_angles")?.extract()?;
     }
     Ok(c)
 }
 
 /// A star tracker's gates, or `None` when it uses none (the default).
-fn star_gate(
-    py: Python<'_>,
-    s: &PyAny,
-    environment: &PyAny,
-) -> PyResult<Option<super::simulation_sampling::StarGate>> {
-    let read = |name: &str| -> PyResult<f64> {
-        Ok(if s.hasattr(name)? { s.getattr(name)?.extract()? } else { 0.0 })
-    };
-    let min_stars = read("min_stars")? as usize;
-    let moon = read("moon_exclusion_half_angle")?;
+fn star_gate(py: Python<'_>, record: &PyAny, environment: &PyAny) -> PyResult<Option<StarGate>> {
+    let min_stars: usize = record.getattr("min_stars")?.extract()?;
+    let moon: f64 = record.getattr("moon_exclusion_half_angle")?.extract()?;
     if min_stars == 0 && moon == 0.0 {
         return Ok(None);
     }
     let directions = if min_stars > 0 {
-        let catalogue = if s.getattr("use_environment_catalogue")?.extract::<bool>()?
+        let catalogue = if record
+            .getattr("use_environment_catalogue")?
+            .extract::<bool>()?
             && !environment.getattr("star_catalogue")?.is_none()
         {
             environment.getattr("star_catalogue")?
         } else {
-            s.getattr("star_catalogue")?
+            record.getattr("star_catalogue")?
         };
         star_catalogue_native::star_catalogue_from_py(py, catalogue)?
             .directions()
@@ -382,12 +359,32 @@ fn star_gate(
     } else {
         Vec::new()
     };
-    Ok(Some(super::simulation_sampling::StarGate {
+    Ok(Some(StarGate {
         min_stars,
-        star_fov_half_angle: read("star_fov_half_angle")?,
+        star_fov_half_angle: record.getattr("star_fov_half_angle")?.extract()?,
         moon_exclusion_half_angle: moon,
         directions: std::sync::Arc::new(directions),
     }))
+}
+
+/// One entry per sensor: the gates of a star tracker, `None` for the others.
+fn star_gates(
+    py: Python<'_>,
+    records: &[&PyAny],
+    specs: &[SensorSpec],
+    environment: &PyAny,
+) -> PyResult<Vec<Option<StarGate>>> {
+    records
+        .iter()
+        .zip(specs)
+        .map(|(record, spec)| {
+            if spec.kind == 2 {
+                star_gate(py, record, environment)
+            } else {
+                Ok(None)
+            }
+        })
+        .collect()
 }
 
 /// The runtime state of an attitude estimator object. `sensors` are the ADCS
@@ -620,17 +617,12 @@ fn sampling_magnetic_model(
 
 
 /// Sensor specs of a sensor list and the reading width of each sensor kind.
-fn sensor_specs(py: Python<'_>, sensors: &PyAny) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
+fn sensor_specs(records: &[&PyAny]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
     let mut counts = [0; 8];
-    let mut specs = Vec::new();
-    for item in sensors.iter()? {
-        let s = item?;
-        let name = s.get_type().name()?;
-        let kind = SENSOR_CLASSES
-            .iter()
-            .position(|x| *x == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        specs.push(sensor_spec(py, s, kind, counts[kind])?);
+    let mut specs = Vec::with_capacity(records.len());
+    for record in records {
+        let kind: usize = record.getattr("kind")?.extract()?;
+        specs.push(sensor_spec(record, kind, counts[kind])?);
         counts[kind] += SENSOR_WIDTH[kind];
     }
     Ok((specs, counts))
@@ -671,7 +663,7 @@ pub(super) fn model_satellite(
         wheel_max_torque.push(wheel?.getattr("max_torque")?.extract::<f64>()?);
     }
     Ok(ModelSatellite {
-        specs: sensor_specs(py, model_adcs.getattr("sensors")?)?.0,
+        specs: sensor_specs(&sensor_records(py, model_adcs.getattr("sensors")?)?)?.0,
         inertia: [inertia[0], inertia[1], inertia[2]],
         wheel_axes: rows("wheel_axes")?,
         wheel_inertias: values("wheel_inertias")?,
@@ -722,12 +714,9 @@ pub(super) fn build_sampler_and_runtime(
     estimator_models: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<(SimulationSampler, Runtime)> {
-    let (specs, counts) = sensor_specs(py, sensors)?;
-    let mut star_gates = Vec::new();
-    for (item, spec) in sensors.iter()?.zip(specs.iter()) {
-        let s = item?;
-        star_gates.push(if spec.kind == 2 { star_gate(py, s, environment)? } else { None });
-    }
+    let records = sensor_records(py, sensors)?;
+    let (specs, counts) = sensor_specs(&records)?;
+    let star_gates = star_gates(py, &records, &specs, environment)?;
     let controller_model = match (
         model_runtime.filter(|m| !m.is_none()),
         model_adcs.filter(|m| !m.is_none()),
@@ -988,27 +977,6 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
     }
     Ok(result.into())
 }
-const NAMES: [&str; 8] = [
-    "gyroscope",
-    "magnetometer",
-    "autonomous_star_tracker",
-    "coarse_sun_sensor",
-    "fine_sun_sensor",
-    "fine_earth_sensor",
-    "gnss",
-    "accelerometer",
-];
-const CLASSES: [&str; 8] = [
-    "Gyroscope",
-    "Magnetometer",
-    "AutonomousStarTracker",
-    "CoarseSunSensor",
-    "FineSunSensor",
-    "FineEarthSensor",
-    "GNSS",
-    "Accelerometer",
-];
-const WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64; N]> {
     let a: Vec<f64> = py
         .import("numpy")?
@@ -1082,24 +1050,9 @@ struct SensorSet {
 impl SensorSet {
     /// Read every sensor, in order, and number its columns within its kind.
     fn from_py(py: Python<'_>, sensors: &PyAny, environment: &PyAny) -> PyResult<Self> {
-        let mut counts = [0; 8];
-        let mut specs = Vec::new();
-        let mut star_gates = Vec::new();
-        for item in sensors.iter()? {
-            let s = item?;
-            let name = s.get_type().name()?;
-            let kind = CLASSES
-                .iter()
-                .position(|x| *x == name)
-                .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-            specs.push(sensor_spec(py, s, kind, counts[kind])?);
-            star_gates.push(if kind == 2 {
-                star_gate(py, s, environment)?
-            } else {
-                None
-            });
-            counts[kind] += WIDTH[kind];
-        }
+        let records = sensor_records(py, sensors)?;
+        let (specs, counts) = sensor_specs(&records)?;
+        let star_gates = star_gates(py, &records, &specs, environment)?;
         Ok(Self {
             specs,
             star_gates,
@@ -1492,7 +1445,7 @@ impl EstimatorRun {
             state,
             config: estimator_config(specs),
             nees,
-            readings: vec![f64::NAN; specs.iter().map(|s| WIDTH[s.kind]).sum()],
+            readings: vec![f64::NAN; specs.iter().map(|s| SENSOR_WIDTH[s.kind]).sum()],
             previous_time: 0.,
             batched_workspace: Default::default(),
             estimates: Array2::from_elem((rows, width), f64::NAN),
@@ -1517,7 +1470,7 @@ impl EstimatorRun {
                 5 => truth.earth,
                 _ => [0.0; 3],
             };
-            for j in 0..WIDTH[s.kind] {
+            for j in 0..SENSOR_WIDTH[s.kind] {
                 self.readings[self.config.offsets[i] + j] = output[s.kind].1[[row, s.offset + j]];
             }
         }
@@ -1716,8 +1669,11 @@ fn samples_to_pydict(
 ) -> PyResult<PyObject> {
     let result = PyDict::new(py);
     for (kind, (a, b)) in output.into_iter().enumerate() {
-        result.set_item(format!("{}_clean", NAMES[kind]), a.into_pyarray(py))?;
-        result.set_item(format!("{}_reading", NAMES[kind]), b.into_pyarray(py))?;
+        result.set_item(format!("{}_clean", SENSOR_NAMES[kind]), a.into_pyarray(py))?;
+        result.set_item(
+            format!("{}_reading", SENSOR_NAMES[kind]),
+            b.into_pyarray(py),
+        )?;
     }
     if let Some(e) = estimator {
         for (name, start, end) in e.columns {

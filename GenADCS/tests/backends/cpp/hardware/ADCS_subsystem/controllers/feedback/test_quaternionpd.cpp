@@ -4,6 +4,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 using namespace omni::hardware::controllers;
@@ -18,7 +19,7 @@ int main() {
 
   bool threw_kp = false;
   try {
-    QuaternionPD bad_kp(0.0, 1.0);
+    QuaternionPD bad_kp(std::numeric_limits<double>::quiet_NaN(), 1.0);
   } catch (const std::invalid_argument &) {
     threw_kp = true;
   }
@@ -26,11 +27,22 @@ int main() {
 
   bool threw_kd = false;
   try {
-    QuaternionPD bad_kd(0.5, -0.1);
+    QuaternionPD bad_kd(0.5, std::numeric_limits<double>::infinity());
   } catch (const std::invalid_argument &) {
     threw_kd = true;
   }
   CHECK(threw_kd);
+
+  Eigen::Matrix3d directed = 1e-9 * Eigen::Matrix3d::Identity();
+  directed(0, 1) = 9e-9;
+  CHECK(to_gain_matrix(directed, "kd") == directed);
+  bool rejected = false;
+  try {
+    to_gain_matrix(directed, "kd", false);
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  CHECK(rejected);
 
   // 2. Restoring + gyroscopic + feedforward torque
   const double pi = std::acos(-1.0);

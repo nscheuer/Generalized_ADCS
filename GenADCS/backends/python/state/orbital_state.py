@@ -254,7 +254,7 @@ class OrbitalState:
         :type position: object
         :param velocity: Cartesian velocity vector in m/s with shape ``(3,)``.
         :type velocity: object
-        :param julian_date: Epoch Julian date.
+        :param julian_date: Epoch Julian date (UTC).
         :type julian_date: float
         :param ephemeris: Optional ephemeris model for celestial body queries.
         :type ephemeris: EphemerisModel | None
@@ -290,7 +290,7 @@ class OrbitalState:
         :type argument_of_periapsis: float
         :param true_anomaly: True anomaly in radians.
         :type true_anomaly: float
-        :param julian_date: Epoch Julian date.
+        :param julian_date: Epoch Julian date (UTC).
         :type julian_date: float
         :param ephemeris: Optional ephemeris model for celestial body queries.
         :type ephemeris: EphemerisModel | None

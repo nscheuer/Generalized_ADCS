@@ -95,7 +95,9 @@ struct Runtime {
 Vector derivative(const Vector &y, double jd, const Runtime &runtime);
 /// Write the state derivative into @p dy, which must not be @p y. Does not
 /// allocate once @p dy has the size of the state.
-void derivative(const Vector &y, double jd, const Runtime &runtime, Vector &dy);
+/// An RK4 trial supplies @p step_start to distinguish existing wheel stops.
+void derivative(const Vector &y, double jd, const Runtime &runtime, Vector &dy,
+                const Vector *step_start = nullptr);
 void project(Vector &y, const Runtime &runtime);
 /// Draw the constant-torque and body-fixed force noise for plant step @p tick
 /// with the runtime's disturbance_seed. The held values stay fixed until the
