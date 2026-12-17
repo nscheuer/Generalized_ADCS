@@ -45,6 +45,13 @@ Use SI units and radians unless an argument specifies otherwise. For new
 public quantities, include the unit in the name when it could be ambiguous,
 for example `rate_rad_s`, `torque_N_m` or `dipole_A_m2`.
 
+For ground targets, `CoordinateGoal`, `CoordinateFMCGoal`, `InFOV` and
+`GroundStationElevationAbove` take latitude and longitude in degrees and
+height above the WGS84 ellipsoid in **kilometres**. The third argument in
+`CoordinateGoal(47.3769, 8.5417, 0.4)` places the target 400 m above the
+ellipsoid. The orbital altitude triggers `AltitudeBelow` and `AltitudeAbove`
+take `alt_m` in **metres** above the spherical reference surface.
+
 The input Julian date is in Coordinated Universal Time (UTC). Solver times
 and `times_s` are elapsed seconds. The simulation queries the DE421 ephemeris
 in Barycentric Dynamical Time (TDB). The lower-level frame helpers distinguish

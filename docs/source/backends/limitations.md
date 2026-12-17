@@ -1,8 +1,11 @@
 # Backend support and limitations
 
 Choose a backend with `simulate(..., backend="Python")`, `"C"` for C++, or
-`"Rust"`. If you want to run your own Python control law or attitude estimator,
-select `"Python"`. C++ and Rust reject both kinds of callback during setup.
+`"Rust"`. The names are case-sensitive. Both `simulate()` and
+`simulate_constellation()` also accept `"cpp"` and `"rust"`. Passing `"C++"`
+or `"python"` raises `ValueError`. For a Python control law or attitude
+estimator, select `"Python"`. C++ and Rust reject both kinds of callback
+during setup.
 
 ## Python callbacks
 
@@ -53,12 +56,13 @@ wrap the whole control law in `CustomController` on Python.
 - **[Augmented attitude filters](hardware/estimator.md).** Constant-rate
   propagation supports sensor biases only. Select dynamics to estimate
   inertia, residual dipole or external torque.
-- **Goals and sensors.** Use the built-in types. A subclass can be
-  rejected at setup or processed as its base type. For example, a
-  `QuaternionGoal` subclass can use its stored quaternion and rate
-  without calling the overridden `reference()`.
-  To change the pointing axis, use the `boresight` argument on
-  [goals that support it](hardware/goals.md).
+- **Pointing goals.** Use an exported goal class. All three backends reject
+  subclasses with `NotImplementedError` during setup, even when they inherit
+  `reference()` unchanged. To change the pointing axis, use `boresight` on
+  [goals that support it](hardware/goals.md). For a new law, follow
+  [Adding a pointing goal](../contributing/adding_a_goal.md).
+- **Sensors.** Use built-in sensor types. The compiled sampler evaluates
+  the built-in measurement models. It cannot call a Python override.
 - **Sensor errors.** Supply a covariance matrix for Gaussian noise, or
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies

@@ -5,7 +5,16 @@ The documentation is built with Sphinx. Pages are written in reStructuredText
 or MyST Markdown; the API reference is assembled from docstrings and doc
 comments in the three backends. To build it on your machine, see
 :doc:`../local_build`.
-Sphinx runs ``docs/generate_python_api.py`` to rebuild ``docs/source/backends/python_reference/``. Edit the Python docstrings for those pages and maintain the component guides by hand.
+Sphinx runs ``docs/generate_python_api.py`` to rebuild
+``docs/source/backends/python_reference/``. Edit the Python docstrings for
+those pages and maintain the component guides by hand.
+
+The generator adds a backend tab when a matching Python module file exists
+in that backend. A class exported directly from a compiled extension may
+therefore appear only in the component guide. For example, maintain the
+C++ and Rust entries in :doc:`../backends/hardware/goals` when adding a
+pointing goal. Check the exported classes in each backend before marking
+a feature unavailable.
 
 API pages for the three backends
 --------------------------------
