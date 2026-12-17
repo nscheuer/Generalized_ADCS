@@ -148,8 +148,12 @@ See {doc}`../../contributing/citations`.
 
 `AutonomousStarTracker` has no solution while either exclusion holds:
 
-- **Sun:** the Sun lies within `fov_half_angle` of the boresight (+Z).
-  This cone applies to the Sun only.
+- **Sun:** the angle from the boresight (+Z) to the Sun is strictly less
+  than `fov_half_angle`. This Sun exclusion half-angle defaults to 30°
+  ($\pi/6$ radians). Use the specification for your tracker and baffle.
+  The accepted range is $(0,\pi]$ radians. A 120° cone excludes a Sun
+  100° off axis, including when it is behind the tracker. At exactly
+  the configured angle the Sun alone does not block a solution.
 - **Earth:** the boresight's angle from nadir is at or below
   $\arcsin(R_E/r)$ plus `earth_limb_margin`, where $r$ is the distance to
   Earth's center and $R_E = 6{,}378{,}137$ m (spherical Earth). The check is
@@ -157,6 +161,17 @@ See {doc}`../../contributing/citations`.
   intersects or grazes Earth; a positive margin adds clearance beyond the
   limb, even if the sum exceeds 90°. Margins must be finite and in
   $[0,\pi]$.
+
+A 30° baffle is available on both the [ST200](https://www.aac-clyde.space/satellite-components/st200-star-tracker/)
+and the [Terma T1](https://www.terma.com/media/pokirm23/2-pager-_t1-star-tracker.pdf).
+Use the Sun avoidance angle for your baffle, which can differ from the
+optical field of view.
+
+Earlier builds capped the Sun exclusion at 90° even when the configured
+angle was larger. Loading those saved runs preserves the cap. In an old
+script with an omitted angle or an angle above 90°, use
+`fov_half_angle=np.pi / 2` to keep the old behavior. Explicitly setting
+`np.pi` now blocks every Sun direction except exactly opposite the boresight.
 
 For example, a tracker with a 30° Sun exclusion and a 15° Earth limb
 clearance uses `fov_half_angle=np.deg2rad(30), earth_limb_margin=np.deg2rad(15)`.

@@ -1,12 +1,12 @@
-"""Star tracker: attitude quaternions, their error, and the Sun and Earth exclusion cone.
+"""Star tracker attitude error, Sun exclusion and Earth limb clearance.
 
 A 4 kg 3U CubeSat in a 500 km orbit carries an autonomous star tracker that
 looks along body +z and reports the full attitude quaternion. Its noise is
 5 arcsec (1 sigma) about each cross-boresight axis and 40 arcsec about the
 boresight. The spacecraft turns about the orbit normal once every 20 minutes,
-so the boresight sweeps past the Sun and past Earth. Whenever the Sun or
-Earth's center is within 40 deg of the boresight, the tracker gives no
-solution.
+so the boresight sweeps past the Sun and past Earth. The tracker gives no
+solution while the Sun is less than 40 deg from the boresight or the
+boresight intersects or grazes Earth.
 
 Run from the repository root:
     python GenADCS/examples/learning_adcs/attitude_sensors/star_trackers.py [--save DIR] [--video]
@@ -56,7 +56,7 @@ tracker_settings = dict(
     saturation_value=1.0,
     noise=np.diag((5.0 * arcsec, 5.0 * arcsec, 40.0 * arcsec)) ** 2,   # rad^2, tracker frame
     bias=np.zeros(3),
-    fov_half_angle=exclusion,          # Sun/Earth exclusion half-angle about the boresight
+    fov_half_angle=exclusion,  # Sun exclusion half-angle about the boresight
 )
 tracker = AutonomousStarTracker(**tracker_settings)
 satellite = Satellite(
@@ -69,7 +69,8 @@ environment = Environment(planetary_body=Earth(), ephemeris=DE421())
 jd0 = 2_461_000.5
 sun_direction = environment.ephemeris.position(0, utc_jd_to_tdb_jd(jd0))
 sun_direction /= np.linalg.norm(sun_direction)
-radius = 6_378_137.0 + 500_000.0
+earth_radius = 6_378_137.0  # Spherical Earth used by the tracker limb check, in metres.
+radius = earth_radius + 500_000.0
 along_track = np.cross(sun_direction, (0.0, 0.0, 1.0))
 along_track /= np.linalg.norm(along_track)
 speed = np.sqrt(environment.planetary_body.gravitational_parameter / radius)
@@ -117,14 +118,20 @@ def boresight_angle(directions):
 
 
 sun_angle = boresight_angle(np.asarray(run.relative_sun_vector))
-earth_angle = boresight_angle(-np.asarray(run.satellite_position))
-limit = np.rad2deg(exclusion)
-expected_gap = (sun_angle < limit) | (earth_angle < limit)
+positions = np.asarray(run.satellite_position)
+earth_angle = boresight_angle(-positions)
+sun_limit = np.rad2deg(exclusion)
+earth_limit = np.rad2deg(
+    np.arcsin(earth_radius / np.linalg.norm(positions, axis=1)) + tracker.earth_limb_margin
+)
+sun_gap = sun_angle < sun_limit
+earth_gap = earth_angle <= earth_limit
+expected_gap = sun_gap | earth_gap
 print(f"solutions: {valid.sum()} of {valid.size} samples ({100 * valid.mean():.0f}%)")
-print(f"no solution exactly when the Sun or Earth's center is within {limit:.0f} deg of the boresight: "
-      f"{np.array_equal(~valid, expected_gap)}")
-print(f"gaps from the Sun: {np.count_nonzero(sun_angle < limit)}, from Earth: {np.count_nonzero(earth_angle < limit)}, "
-      f"both: {np.count_nonzero((sun_angle < limit) & (earth_angle < limit))} samples")
+print(f"Sun and Earth limb exclusions explain all gaps: {np.array_equal(~valid, expected_gap)}")
+print(
+    f"gaps from the Sun: {sun_gap.sum()}, from Earth: {earth_gap.sum()}, both: {(sun_gap & earth_gap).sum()} samples"
+)
 rms = np.sqrt(np.nanmean(error**2, axis=0))
 print(f"RMS error about x, y, z (boresight): {rms[0]:.1f}, {rms[1]:.1f}, {rms[2]:.1f} arcsec")
 
@@ -135,7 +142,14 @@ axes[0].set(ylabel="Attitude error [arcsec]", title="Star tracker attitude error
 axes[0].legend(ncol=3, loc="upper right", markerscale=3)
 axes[1].plot(t_min, sun_angle, color="#e6a700", label="boresight to Sun")
 axes[1].plot(t_min, earth_angle, color="#2563a6", label="boresight to Earth's center")
-axes[1].axhline(limit, color="#777777", linestyle="--", linewidth=1, label=f"exclusion ({limit:.0f} deg)")
+axes[1].axhline(
+    sun_limit,
+    color="#e6a700",
+    linestyle="--",
+    linewidth=1,
+    label=f"Sun exclusion ({sun_limit:.0f} deg)",
+)
+axes[1].plot(t_min, earth_limit, color="#2563a6", linestyle="--", linewidth=1, label="Earth limb")
 axes[1].set(xlabel="Time [min]", ylabel="Angle [deg]", ylim=(0, 185))
 axes[1].legend(loc="upper right", fontsize=9)
 for ax in axes:
