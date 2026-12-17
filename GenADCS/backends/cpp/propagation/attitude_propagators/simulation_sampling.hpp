@@ -24,9 +24,9 @@ struct ModelSatellite {
   std::vector<omni::hardware::Sensor> sensors;
   /// Total inertia, rotors included (kg m^2).
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity();
-  /// Wheel spin axes (one row each), rotor inertias and torque limits.
+  /// Wheel spin axes (one row each), rotor inertias, torque and momentum limits.
   Eigen::MatrixXd wheel_axes;
-  Eigen::VectorXd wheel_inertias, wheel_max_torque;
+  Eigen::VectorXd wheel_inertias, wheel_max_torque, wheel_max_momentum;
   /// Magnetorquer axes (one row each) and dipole limits.
   Eigen::MatrixXd mtq_axes;
   Eigen::VectorXd mtq_max_dipole;

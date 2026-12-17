@@ -402,6 +402,7 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.wheel_axes = model_runtime.attr("wheel_axes").cast<Eigen::MatrixXd>();
   model.wheel_inertias =
       model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
+  model.wheel_max_momentum = model_runtime.attr("wheel_max_momentum").cast<Eigen::VectorXd>();
   std::vector<double> max_torque;
   for (py::handle rw : model_adcs.attr("reaction_wheels"))
     max_torque.push_back(rw.attr("max_torque").cast<double>());
@@ -720,6 +721,7 @@ void check_model_devices(const omni::propagation::ModelSatellite *model,
   if (model && (model->wheel_axes.rows() != runtime.wheel_axes.rows() ||
                 model->wheel_inertias.size() != runtime.wheel_axes.rows() ||
                 model->wheel_max_torque.size() != runtime.wheel_axes.rows() ||
+                model->wheel_max_momentum.size() != runtime.wheel_axes.rows() ||
                 model->mtq_axes.rows() != runtime.mtq_axes.rows() ||
                 model->mtq_max_dipole.size() != runtime.mtq_axes.rows()))
     throw py::value_error("model satellite must list the same actuators as the satellite");
@@ -957,7 +959,7 @@ void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::str
       &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
       &assumed.inertia);
   hardware::controllers::validate_desaturation_targets(
-      ctx.ctrl_rt, runtime.wheel_max_momentum);
+      ctx.ctrl_rt, model ? model->wheel_max_momentum : runtime.wheel_max_momentum);
   // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
   ctx.ctrl_rt.bus_inertia = assumed.bus_inertia();
   ctx.ctrl_work = hardware::controllers::init_controller_work();
