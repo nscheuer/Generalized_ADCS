@@ -79,6 +79,7 @@ fn star_tracker_config(sigma: f64) -> SensorConfig {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0; 3]],
+        ..SensorConfig::default()
     }
 }
 
@@ -161,6 +162,7 @@ fn batched_ukf_step_is_order_invariant() {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0],
         ],
+        ..SensorConfig::default()
     };
     // The stacked sensors (codes 0 to 3) are reversed. The fine Sun sensor stays ahead of the
     // fine Earth sensor: those two are applied one at a time, in sensor order, after the stack.
@@ -197,6 +199,7 @@ fn batched_ukf_step_is_order_invariant() {
             [1.0, 0.0, 0.0],
             [0.0; 3],
         ],
+        ..SensorConfig::default()
     };
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let w_init = [0.1, -0.1, 0.05];
@@ -273,6 +276,7 @@ fn batched_ukf_step_consumes_all_six_sensor_types_skips_nan_and_fuses_at_the_fov
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0],
         ],
+        ..SensorConfig::default()
     };
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let w_init = [0.1, -0.1, 0.05];
@@ -341,6 +345,7 @@ fn batched_ukf_step_consumes_all_six_sensor_types_skips_nan_and_fuses_at_the_fov
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let (q_fov, w_fov, p_fov) = step(
         [1.0, 0.0, 0.0, 0.0],
@@ -383,6 +388,7 @@ fn batched_ukf_step_diagnostics_populates_96_element_layout_and_nees() {
         enabled: vec![true; 2],
         offsets: vec![0, 3],
         reference: vec![[0.0; 3], [0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let mut ukf = AttitudeBatchedUKF::new(make_base(), 0.5, 2.0, 0.0).unwrap();
     let truth = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];

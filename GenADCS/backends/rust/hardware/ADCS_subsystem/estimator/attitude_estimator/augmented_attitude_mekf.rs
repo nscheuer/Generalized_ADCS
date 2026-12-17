@@ -8,6 +8,10 @@ use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
+use math_native::{
+    cross3 as cross, quaternion_derivative_native as quaternion_derivative, dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
+};
 
 // kg m^2. Keep estimated diagonal moments away from zero in the rate
 // dynamics. The floor alone cannot ensure a positive definite tensor.
@@ -1181,7 +1185,11 @@ fn step_impl(
             aug_state = an;
             p = pn;
         } else {
-            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented MEKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 
@@ -1269,7 +1277,11 @@ fn step_impl(
             aug_state = an;
             p = pn;
         } else {
-            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented MEKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 
@@ -1336,118 +1348,6 @@ pub fn step_diagnostics(
 }
 
 // --- Math helpers ---
-
-pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-fn quaternion_derivative(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
-    [
-        0.5 * (q[1] * w[0] + q[2] * w[1] + q[3] * w[2]),
-        -0.5 * (q[0] * w[0] + w[1] * q[3] - w[2] * q[2]),
-        -0.5 * (q[0] * w[1] + w[2] * q[1] - w[0] * q[3]),
-        -0.5 * (q[0] * w[2] + w[0] * q[2] - w[1] * q[1]),
-    ]
-}
-
-pub(crate) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-pub(crate) fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-pub(crate) fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let v = [q[1], q[2], q[3]];
-    let vn = dot3(v, v).sqrt();
-    if vn < 1e-12 {
-        return [2.0 * v[0], 2.0 * v[1], 2.0 * v[2]];
-    }
-    let scale = 2.0 * vn.atan2(q[0]) / vn;
-    [v[0] * scale, v[1] * scale, v[2] * scale]
-}
-
-pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-pub(crate) fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}
-
-/// SO(3) left Jacobian `J_l(v) = I + a [v x] + b [v x]^2`. Also the covariance
-/// reset of the unscented filters: with `q_true = Exp(e) q_hat` and the estimate
-/// moved by `Exp(delta)`, the error about the new estimate is
-/// `J_l(delta) (e - delta)` to first order in `(e - delta)`.
-pub(crate) fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
-    let theta = dot3(v, v).sqrt();
-    let k = skew(v);
-    let k2 = matmul3(k, k);
-    let (a, b) = if theta < 1e-6 {
-        let t2 = theta * theta;
-        (0.5 - t2 / 24.0, 1.0 / 6.0 - t2 / 120.0)
-    } else {
-        let t2 = theta * theta;
-        (
-            (1.0 - theta.cos()) / t2,
-            (theta - theta.sin()) / (theta * t2),
-        )
-    };
-    let mut out = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for i in 0..3 {
-        for j in 0..3 {
-            out[i][j] += a * k[i][j] + b * k2[i][j];
-        }
-    }
-    out
-}
-
-fn matmul3(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| {
-        std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum())
-    })
-}
 
 fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
     let mut mat = [

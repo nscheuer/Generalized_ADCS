@@ -27,15 +27,9 @@ pub(crate) struct AugmentedProcess<'a> {
 
 impl<'a> AugmentedProcess<'a> {
     pub(crate) fn new(model: &'a ProcessModel, inputs: ProcessInputs, meta: AugmentedMeta) -> Self {
-        // The input already includes the measured wheel impulse when
-        // estimating mechanical parameters. Use it even without thrusters.
-        let mut model = Cow::Borrowed(model);
-        if meta.n_bias < meta.n_aug && !model.wheel_axes.is_empty() {
-            model.to_mut().flags |= THRUSTER;
-        }
         let known_torque = std::array::from_fn(|i| inputs.end[14 + i]);
         Self {
-            model,
+            model: Cow::Borrowed(model),
             inputs,
             meta,
             known_torque,

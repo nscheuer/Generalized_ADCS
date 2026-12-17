@@ -43,6 +43,9 @@ pub use runtime::{
 pub use wisniewski::Wisniewski;
 
 #[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_allocation_geometry.rs"]
+mod test_allocation_geometry;
+#[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_bdot.rs"]
 mod test_bdot;
 #[cfg(test)]

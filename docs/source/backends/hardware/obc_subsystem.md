@@ -45,6 +45,83 @@ list from a callback affects the next run only.
 The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
 goal timeline. It executes on ADCS ticks.
 
+## Pausing a simulation to send a command
+
+Use `SimulationSession` when the next command depends on what happens
+during the run. It runs the same solver once on a worker thread. Pausing
+keeps the filter history, random draws, pending inputs, timers and
+controller memory. Ordinary `simulate()` starts no session or worker.
+
+The example below uses the `START` transition defined above. Pass the
+satellite with that OBC installed and remove the example's scheduled
+`START` so the decision is made during the run. The solver must cover at
+least two seconds.
+
+```python
+from GenADCS import SimulationSession
+
+obc.timeline.clear()
+with SimulationSession(satellite, environment, dynamics, state, solver) as sim:
+    snapshot = sim.advance_to(1.1)
+    if snapshot.obc_mode == "idle":
+        sim.send_command("START")
+    result = sim.finish()
+```
+
+- `advance_to(t)` pauses immediately **before** the first OBC tick at or
+  after `t` seconds. With the clocks above, the call pauses at 2 s.
+  `advance_to(0)` permits commands before initialization of the first tick.
+  A second request for the current tick returns the same snapshot.
+  An earlier time or a request beyond the last OBC tick raises an error.
+- `sim.telemetry` is the returned snapshot. It contains `time_s`,
+  `obc_mode`, scalar-first quaternion `attitude`, body `rate` (rad/s),
+  inertial `position` (m) and `velocity` (m/s), and `wheel_momenta` (N m s).
+  These are read-only copies of simulation truth before the OBC decision.
+  Use care when modeling ground decisions with limited measurements.
+- `send_command("START")` schedules an arrival for the current tick.
+  `send_command("START", time_s=3.5)` queues a future arrival. Before the
+  first advance, the current time is zero. Commands must exist as triggers
+  in this mission. Define their goal and hardware masks in advance. The
+  command returns a sequence number. It does not force a mode switch.
+- `advance_to` and `finish` resume processing. Fault protection has priority
+  and can leave an arrival pending until another tick. At equal times the
+  mission schedule precedes the subsystem schedule, then live arrivals
+  follow in submission order. A command sent now follows already-due
+  arrivals even when the clock rounds slightly below a decimal timestamp.
+- `finish()` returns a normal simulation result. Leaving the context without
+  finishing cancels the run. Use the session from the creating thread.
+  Leave inputs unchanged while the session is open. It accepts decisions
+  at pauses only, with no wall-clock deadline or background network input.
+
+### Replay and command outcomes
+
+When commands were submitted, `result.configuration["live_commands"]`
+records satellite, sequence, name, submission and arrival times, handling
+time and status. An applied command matched a transition, an ignored one
+had no match in the active mode, and a pending one remained unprocessed
+at the end. Times are in simulated seconds. The normal replay timeline
+includes these arrivals after the original subsystem entries. The original
+count is `result.configuration["pre_run_command_count"]`. The input satellite
+is unchanged. For a rerunnable configuration, saving and reloading the
+result and calling `rerun()` reproduces the run without a live source.
+The usual restrictions for custom callbacks and model overrides apply.
+
+### Selecting a constellation member
+
+For a coupled RK4 constellation, select one recipient for the lifetime
+of the session. Other members retain their own command schedules, even
+if all members were built from the same satellite. Each snapshot is for
+the selected member. It is not a synchronized observation of the fleet.
+
+```python
+with SimulationSession.for_constellation(
+    satellites, environment, dynamics, states, solver, recipient="sat_001"
+) as sim:
+    sim.advance_to(1.1)
+    sim.send_command("START")
+    fleet_result = sim.finish()
+```
+
 ## Swath and timing
 
 Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h)$ lies within the off-nadir cone $\theta \le \theta_{\max}$:

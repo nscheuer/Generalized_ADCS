@@ -1,6 +1,6 @@
 [build-system]
 # >=77 for PEP 639 SPDX license metadata (license expression and license-files).
-requires = ["setuptools>=77", "wheel>=0.43"]
+requires = ["setuptools>=77", "wheel>=0.43", "cmake>=3.24", "ninja", "pybind11>=2.12"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -106,6 +106,11 @@ Repository = "https://github.com/nscheuer/Generalized_ADCS"
 Issues = "https://github.com/nscheuer/Generalized_ADCS/issues"
 Changelog = "https://github.com/nscheuer/Generalized_ADCS/releases"
 
+[tool.setuptools]
+# MANIFEST.in lists native sources for the sdist. Only the declared data
+# files and the outputs of build_ext should accompany Python in the wheel.
+include-package-data = false
+
 [tool.setuptools.packages.find]
 include = ["GenADCS", "GenADCS.*"]
 exclude = ["GenADCS.tests*", "GenADCS.examples*"]
@@ -119,6 +124,7 @@ exclude = ["GenADCS.tests*", "GenADCS.examples*"]
 "GenADCS.kernels.environment.magnetic_field_model.wmm" = ["*.COF"]
 "GenADCS.kernels.environment.magnetic_field_model.igrf14" = ["*.shc"]
 "GenADCS.kernels.environment.star_catalogue.bsc5" = ["bsc5_catalog.dat", "README.md"]
+"GenADCS.backends.shared" = ["leap_seconds.inc"]
 "GenADCS.backends.shared.viewer" = ["bin/LICENSE-GODOT.txt", "bin/COPYRIGHT-GODOT.txt", "viewer/*.godot", "viewer/*.tscn", "viewer/*.json", "viewer/shaders/*.gdshader", "viewer/shaders/*.gdshaderinc", "viewer/src/*.gd", "viewer/src/*/*.gd", "viewer/src/*/*/*.gd", "viewer/tests/*.gd", "_viewer_manifest.json"]
 "GenADCS.backends.shared.viewer.assets" = ["sources.json"]
 
@@ -167,6 +173,10 @@ exclude_also = [
     "@(numba\\.)?guvectorize",
     "@(numba\\.)?cfunc",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
 
 [tool.pyright]
 include = ["GenADCS/backends/python", "GenADCS/tests"]

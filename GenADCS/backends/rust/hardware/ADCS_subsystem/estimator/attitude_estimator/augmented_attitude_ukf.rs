@@ -8,14 +8,15 @@ use super::attitude_sequential_ukf::{
     chart_limit_angle, fine_deviations, sensor_noise_matrix, wrap_angle,
 };
 use super::augmented_attitude_mekf::{
-    clamp_inertia_augmented, conjugate, dcm, diagnostic_nis, direction_measurement_with_bias_ungated,
-    dot3, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize,
-    quaternion_to_rotation_vector,
-    record_augmented_measurement, rk4_propagate_state, rotation_to_q,
-    so3_left_jacobian, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
+    clamp_inertia_augmented, diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn,
+    matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement,
+    rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState,
+    PsdSpec,
 };
 use super::base::Mat3;
+use math_native::{
+    qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeUKF {
@@ -1032,10 +1033,9 @@ fn step_impl(
             continue;
         }
 
-        let s_mat = match cholesky_psd_dyn(&p, n_total) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        // A failed state factor affects every reading. Let the estimator
+        // failure policy handle it, even when the entries are still finite.
+        let s_mat = cholesky_psd_dyn(&p, n_total)?;
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;
@@ -1066,8 +1066,10 @@ fn step_impl(
             sensor_config,
             sensor_bias_map,
         ) else {
-            eprintln!(
-                "WARNING: augmented UKF sensor {i} update skipped (predicted measurement is not finite)"
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented UKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         };
@@ -1100,7 +1102,11 @@ fn step_impl(
             }
             (q, w, aug_state, p) = corr.next;
         } else {
-            eprintln!("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented UKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

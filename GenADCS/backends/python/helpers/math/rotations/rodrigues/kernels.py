@@ -1,3 +1,7 @@
+"""Rodrigues parameters of the rotation that a scalar-first quaternion
+describes. See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 from numba import njit
 

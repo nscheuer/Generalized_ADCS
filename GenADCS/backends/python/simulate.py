@@ -1,25 +1,23 @@
 """Simulation entry point for the Numba backend."""
 
 import math
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
 )
 
@@ -36,7 +34,6 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import GRID_RTOL
-from .helpers.random.philox import validate_seed
 from .propagation.attitude_propagators.rk4_attitude_propagator import (
     RK4AttitudePropagator,
 )
@@ -105,12 +102,16 @@ def _record_attitude_estimates(
 ) -> None:
     """Unpack one satellite's estimator log, including fields that move with its layout."""
     columns = packed_columns("estimate", "diagnostic")
-    # All modes share the space needed for the largest covariance. Missed
-    # readings occupy one column per fine sensor, just before the orbit log.
+    # All modes share the space needed for the largest covariance. The trailing
+    # blocks are missing fine readings, skipped updates and the orbit estimate.
     start, width = table.record_layout()
     columns["estimated_covariance"] = slice(start, start + width)
     end = estimates.shape[1] - orbit_width
-    columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
+    if resultsformat.skipped_measurements:
+        columns["skipped_measurements"] = slice(end - config[0].size, end)
+        end -= config[0].size
+    if resultsformat.expected_reading_missing:
+        columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
 
     meta = table.augmented_meta()
     if meta is not None:
@@ -184,7 +185,9 @@ def simulate(
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
     model_satellite: Satellite | None = None,
-    estimator_models=None,
+    estimator_models: Mapping[object, Satellite | None]
+    | Iterable[tuple[object, Satellite | None]]
+    | None = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude on the selected backend.
 
@@ -216,10 +219,16 @@ def simulate(
     is the truth satellite. The controllers always assume
     ``model_satellite``. With neither argument the result is unchanged.
     """
-    backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend, solver, dynamics)
-    entry_models = resolve_estimator_models(
-        satellite, model_satellite, estimator_models, backend
+    backend, seed = run_options(backend, seed)
+    entry_models = prepare_run(
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
     )
     if model_satellite is satellite:
         model_satellite = None
@@ -291,9 +300,7 @@ def simulate(
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
     # int64 specialization, while np.uint64 compiles a uint64 kernel.
-    seed = validate_seed(seed)
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
+    seed = np.uint64(seed)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, backend)
@@ -353,7 +360,7 @@ def simulate(
             **model_kwargs,
         )
     else:
-        integration = solver.propagator.integrate(
+        integration = cast(Any, solver).propagator._run(
             state,
             satellite,
             environment,
@@ -445,7 +452,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     estimator_flags, ctrl_log_flags = python_log_flags(resultsformat)
     # Validate the full set before any member of a constellation gets its first tick.
-    if estimator_flags & 0x3F0 and any(
+    if estimator_flags & 0x13F0 and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")

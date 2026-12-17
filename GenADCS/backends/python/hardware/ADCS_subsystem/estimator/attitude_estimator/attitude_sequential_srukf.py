@@ -167,7 +167,9 @@ def _cholupdate(
                 # Check before the state covariance fallback adds jitter.
                 _, ok = innovation_solve(p_fallback, np.empty((n, 0)))
                 if not ok:
-                    raise ValueError("innovation covariance is singular")
+                    # Return a singular measurement factor for the same pivot
+                    # check as the QR path. State downdates must still raise.
+                    return np.zeros_like(s_mat)
             return _cholesky_psd(p_fallback)
         r = np.sqrt(r2)
         c = r / diag
@@ -375,17 +377,10 @@ def _noise_sqrt_plus(s_r: np.ndarray, extra: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
-def _correct_srukf(
-    q: np.ndarray,
-    w: np.ndarray,
-    s_mat: np.ndarray,
-    dx_pts: np.ndarray,
-    dz_pts: np.ndarray,
-    w_c: np.ndarray,
-    s_r: np.ndarray,
-    residual: np.ndarray,
-    gyro_mount: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def srukf_gain(
+    dx_pts: np.ndarray, dz_pts: np.ndarray, w_c: np.ndarray, s_r: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Return the innovation factor and gain, or None for a singular reading."""
     count = dz_pts.shape[0]
     m = dz_pts.shape[1]
     compound = np.empty((count - 1 + m, m))
@@ -400,13 +395,32 @@ def _correct_srukf(
 
     sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
     s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
-
-    p_xz = (dx_pts.T * w_c) @ dz_pts
     if sqrt_factor_singular(s_z):
-        raise ValueError("innovation covariance is singular")
+        return None
+    p_xz = (dx_pts.T * w_c) @ dz_pts
     # Solve S_z @ Y = P_xz.T, then S_z.T @ K.T = Y
     y_solve = np.linalg.solve(s_z, p_xz.T)
     gain = np.linalg.solve(s_z.T, y_solve).T
+    return s_z, gain
+
+
+@njit(cache=True, nogil=True)
+def _correct_srukf(
+    q: np.ndarray,
+    w: np.ndarray,
+    s_mat: np.ndarray,
+    dx_pts: np.ndarray,
+    dz_pts: np.ndarray,
+    w_c: np.ndarray,
+    s_r: np.ndarray,
+    residual: np.ndarray,
+    gyro_mount: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    m = dz_pts.shape[1]
+    solution = srukf_gain(dx_pts, dz_pts, w_c, s_r)
+    if solution is None:
+        return None
+    s_z, gain = solution
     delta = gain @ residual
 
     q_next = normalize_quaternion(
@@ -463,6 +477,7 @@ def step(
     sun_lit: bool = False,
     model=None,
     inputs=None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings in square-root form.
 
@@ -472,6 +487,10 @@ def step(
     to False: a caller that leaves it out turns off the update of the fine Sun
     sensor only (the conservative direction); the fine Earth sensor still gets
     it.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
     """
     s_mat = _cholesky_psd(p)
     if model is not None and model[0][0] == 1:
@@ -556,13 +575,16 @@ def step(
             z_mean = mount @ w_pts[0] + bias[i, :3]
             dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
-            try:
-                q_next, w_next, s_next, gain, innovation = _correct_srukf(
-                    q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, mount
-                )
-            except Exception:
-                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, mount)
+            if correction is None:
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
+            q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
                 _record_measurement_diagnostics(
@@ -584,13 +606,16 @@ def step(
             residual = quaternion_to_rotation_vector(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
-            try:
-                q_next, w_next, s_next, gain, innovation = _correct_srukf(
-                    q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
-                )
-            except Exception:
-                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            if correction is None:
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
+            q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
                 post_res = quaternion_to_rotation_vector(
@@ -641,13 +666,16 @@ def step(
                     dz_pts *= slope
                     s_r[0, 0] = np.sqrt(noise)
                 residual = observed - z_mean
-            try:
-                q_next, w_next, s_next, gain, innovation = _correct_srukf(
-                    q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
-                )
-            except Exception:
-                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            if correction is None:
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
+            q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):

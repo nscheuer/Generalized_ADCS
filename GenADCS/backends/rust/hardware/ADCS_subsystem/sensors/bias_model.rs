@@ -32,10 +32,27 @@ pub fn advance<const N: usize>(
     elapsed_seconds: f64,
     standard_normal_draw: Option<&[f64]>,
 ) -> Result<(), String> {
+    advance_with_key(
+        model,
+        bias,
+        elapsed_seconds,
+        standard_normal_draw,
+        (0, BIAS_STREAM),
+    )
+}
+
+/// Use the instrument seed and bias stream without advancing the measurement counter.
+pub(super) fn advance_with_key<const N: usize>(
+    model: &mut Bias,
+    bias: &mut [f64; N],
+    elapsed_seconds: f64,
+    standard_normal_draw: Option<&[f64]>,
+    (seed, stream): (u64, u32),
+) -> Result<(), String> {
     model.bias = bias.to_vec();
     match standard_normal_draw {
         Some(draw) => model.advance(elapsed_seconds, draw)?,
-        None => model.advance_seeded(elapsed_seconds, 0, BIAS_STREAM)?,
+        None => model.advance_seeded(elapsed_seconds, seed, stream)?,
     }
     *bias = std::array::from_fn(|i| model.bias[i]);
     Ok(())

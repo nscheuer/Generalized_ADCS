@@ -13,6 +13,8 @@ import base64
 import copy
 import json
 import pickle
+from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -397,6 +399,30 @@ def test_options_added_after_a_file_was_written_take_their_defaults(api) -> None
     assert "AttitudeSequentialUKF" in SEQUENTIAL
 
 
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_altitude_saved_as_alt_loads_as_alt_km(api, name) -> None:
+    """``alt_km`` was called ``alt`` in earlier files."""
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    original = getattr(goals if name.startswith("Coordinate") else api.hardware, name)(42.36, -71.09, alt_km=3.571)
+    context = satellite_codec._Context(api.backend)
+    entry = satellite_codec.encode_value(original, context)
+    older = {**entry, "config": {("alt" if key == "alt_km" else key): value for key, value in entry["config"].items()}}
+    assert "alt" in older["config"]
+    rebuilt = satellite_codec.decode_value(older, context)
+    assert rebuilt.alt_km == 3.571
+    assert tree.canonical(satellite_codec.encode_value(rebuilt, context)) == tree.canonical(entry)
+
+
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_alt_still_works_with_a_warning(api, name) -> None:
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    cls = getattr(goals if name.startswith("Coordinate") else api.hardware, name)
+    with pytest.warns(DeprecationWarning, match="alt is now called alt_km"):
+        assert cls(42.36, -71.09, alt=3.571).alt_km == 3.571
+    with pytest.raises(TypeError):
+        cls(42.36, -71.09, alt_km=1.0, alt=3.571)
+
+
 class _Payload:
     ran = False
 
@@ -528,16 +554,14 @@ def test_augmented_legacy_prediction_settings(api, physical):
         assert legacy.propagation == "constant_rate"
 
 
-def test_estimator_failure_policy_survives_hdf5(api, tmp_path):
+def test_estimator_failure_policy_survives_hdf5(api: SimpleNamespace, tmp_path: Path) -> None:
     hw = api.hardware
     machine = hw.OBCStateMachine(
         initial="normal",
         modes=[hw.Mode("normal"), hw.Mode("safe")],
         transitions=[hw.Transition("normal", "safe", hw.EstimatorFailed())],
     )
-    obc = hw.OBCSubsystem(
-        state_machine=machine, estimator_failure="hold", estimator_hold_ticks=2
-    )
+    obc = hw.OBCSubsystem(state_machine=machine, estimator_failure="hold", estimator_hold_ticks=2)
     satellite = hw.Satellite(geometry=rich_satellite(api).geometry, obc=obc)
     restored = stored(satellite, tmp_path).obc
     assert restored.estimator_failure == "hold"

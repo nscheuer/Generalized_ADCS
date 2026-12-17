@@ -105,7 +105,8 @@ def reference_update(
     p: np.ndarray,
     gyro: np.ndarray | None,
     mag: np.ndarray,
-    *, alpha: float = 1.0,
+    *,
+    alpha: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Gyroscope update (if a reading is given), then magnetometer update.
 
@@ -519,9 +520,13 @@ def test_twelve_state_tracking_with_turning_reference(
     assert np.linalg.norm(biases[3:] - TRUE_MAG_BIAS) < 0.01
 
 
-@pytest.mark.parametrize("filter_name", ("ukf", "srukf", "batched_ukf", "augmented_ukf", "augmented_srukf"))
+@pytest.mark.parametrize(
+    "filter_name", ("ukf", "srukf", "batched_ukf", "augmented_ukf", "augmented_srukf")
+)
 @pytest.mark.parametrize("spread", (0.99, 1.01))
-def test_magnetometer_update_across_chart_limit(adcs_api: Any, filter_name: str, spread: float) -> None:
+def test_magnetometer_update_across_chart_limit(
+    adcs_api: Any, filter_name: str, spread: float
+) -> None:
     """Check a nonlinear measurement against explicit NumPy points just inside and outside the cap."""
     n = 12 if filter_name.startswith("augmented") else 6
     variances = PRIOR_VARIANCES[:n].copy()
@@ -537,7 +542,11 @@ def test_magnetometer_update_across_chart_limit(adcs_api: Any, filter_name: str,
         plain_step = _six_state_step(adcs_api, filter_name)
         q, x, p = plain_step(PRIOR_Q, PRIOR_RATE, prior.copy(), 0.0, MAG_READING, kappa=-3.0)
     q_ref, x_ref, p_ref = reference_update(
-        PRIOR_Q, np.r_[PRIOR_RATE, np.zeros(n - 6)], prior, None, MAG_READING,
+        PRIOR_Q,
+        np.r_[PRIOR_RATE, np.zeros(n - 6)],
+        prior,
+        None,
+        MAG_READING,
         alpha=min(1.0, 1.0 / spread),
     )
     assert _rotation_angle(q, q_ref) < 1e-9
@@ -554,9 +563,18 @@ def test_inertia_floor_on_prediction_points(adcs_api: Any, kind: str) -> None:
     prior = np.eye(12) * 1e-16
     prior[6, 6] = prior[7, 7] = 1e-10
     _, _, inertia, _ = predict(
-        IDENTITY, np.zeros(3), state.copy(), prior, PSD, np.zeros(6),
-        np.array([0, 1, 0, 0, 6, 0, 6, 6]), np.eye(3),
-        np.zeros(3), np.zeros(3), np.full(3, np.nan), 0.01,
+        IDENTITY,
+        np.zeros(3),
+        state.copy(),
+        prior,
+        PSD,
+        np.zeros(6),
+        np.array([0, 1, 0, 0, 6, 0, 6, 6]),
+        np.eye(3),
+        np.zeros(3),
+        np.zeros(3),
+        np.full(3, np.nan),
+        0.01,
     )
     expected = state.copy()
     expected[0] += (1e-5 - (state[0] - np.sqrt(3.0) * 1e-5)) / 6.0
@@ -576,9 +594,21 @@ def test_inertia_floor_after_gyro_correction(adcs_api: Any, kind: str) -> None:
     readings = np.array([-0.15, 0.05, 0.0, np.nan, np.nan, np.nan])
     kwargs = {"references": REFERENCES} if _backend_name(adcs_api) == "python" else {}
     _, _, inertia, _ = step(
-        IDENTITY, np.zeros(3), state.copy(), prior, PSD, np.zeros(6),
-        np.array([0, 1, 0, 0, 6, 0, 6, 6]), np.full((2, 2), -1), np.eye(3),
-        np.zeros(3), np.zeros(3), 0.0, readings, sensors, **kwargs,
+        IDENTITY,
+        np.zeros(3),
+        state.copy(),
+        prior,
+        PSD,
+        np.zeros(6),
+        np.array([0, 1, 0, 0, 6, 0, 6, 6]),
+        np.full((2, 2), -1),
+        np.eye(3),
+        np.zeros(3),
+        np.zeros(3),
+        0.0,
+        readings,
+        sensors,
+        **kwargs,
     )
     expected = state.copy()
     expected[0] = 1e-5

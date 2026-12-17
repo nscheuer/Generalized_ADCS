@@ -4,9 +4,20 @@
 
 ## Mathematical Model
 
-Let $\hat{\mathbf{a}} \in \mathbb{R}^3$ ($\|\hat{\mathbf{a}}\|_2 = 1$) be the target body spin axis, $h^* > 0$ be the target angular momentum magnitude, and $\bar{\mathbf{h}} = h^* \hat{\mathbf{a}}$. From the spacecraft inertia $J$ and angular velocity $\boldsymbol{\omega}$, the body-frame angular momentum is $\mathbf{h} = J \boldsymbol{\omega}$.
+MagSpin controls angular momentum in two stages. In the notation of [Fisch et al., Eq. (2) and Algorithm 1](https://roboticexplorationlab.org/papers/Sun_pointing_attitude_control_paper.pdf), the rigid-body angular momentum in body coordinates is $\mathbf h = J\boldsymbol\omega$. Here $J$ is the controller's inertia tensor, the same quantity the simulation passes as `total_inertia`. The law uses all three components of $\mathbf h$. It does not add separately stored wheel momentum.
 
-Given the goal quaternion $\mathbf{q}_{\text{goal}}$ (whose 3rd row of $R_{b \leftarrow i}(\mathbf{q}_{\text{goal}})$ defines the target inertial vector $\hat{\mathbf{s}}_i$), the unit target pointing vector in body coordinates is:
+1. **Spin stabilization.** `MagSpin(axis=...)` gives the desired body direction $\hat{\mathbf a}$ for angular momentum. `target_momentum` sets its magnitude $h^* > 0$. The controller drives $\mathbf h$ toward $\bar{\mathbf h}=h^*\hat{\mathbf a}$. Transverse momentum still matters even when $\mathbf h \cdot \hat{\mathbf a} = h^*$.
+2. **Momentum pointing.** Once the spin error is within tolerance, the controller compares $\mathbf h/\|\mathbf h\|_2$ with the target direction. Angular velocity and momentum can point in different directions during a maneuver. The pointing command uses the current magnitude $\|\mathbf h\|_2$.
+
+The goal's body boresight $\hat{\mathbf b}$ and `MagSpin.axis` can differ. The goal rotation maps the requested inertial direction onto $\hat{\mathbf b}$, so the controller recovers that direction as
+
+$$
+\hat{\mathbf{s}}_i=R_{b\leftarrow i}(\mathbf q_{\rm goal})^\mathsf{T}\hat{\mathbf b}.
+$$
+
+For example, a `VectorGoal` with `body_axis=(1, 0, 0)` encodes the target in the first row of the goal rotation. A spacecraft stabilizing momentum about body $+Z$ can still use that target. The controller steers angular momentum toward it, so the $+X$ instrument may sweep around the target as the spacecraft spins. For `TwoVectorGoal` the first correspondence defines the target and the second fixes roll, which MagSpin does not control.
+
+The unit target pointing vector in body coordinates is
 
 $$
 \hat{\mathbf{s}}_b = \frac{R_{b \leftarrow i}(\mathbf{q}) \, \hat{\mathbf{s}}_i}{\|R_{b \leftarrow i}(\mathbf{q}) \, \hat{\mathbf{s}}_i\|_2}
