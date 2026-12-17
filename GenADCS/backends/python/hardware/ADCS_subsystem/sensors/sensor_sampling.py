@@ -320,6 +320,38 @@ def advance_sensor_errors(
     last_tick[0] = tick
 
 
+def sensor_bias_history(
+    sensors: Sequence[object], interval_seconds: float, seed: int, ticks: np.ndarray
+) -> np.ndarray:
+    """True bias of every sensor at the given ADCS ``ticks``, one row each, in sensor order.
+
+    The bias depends only on the sensor's bias model, ``seed`` and the tick, and
+    the three backends draw the same random numbers. A run of any backend can
+    therefore be evaluated afterwards. ``ticks`` must not decrease.
+    """
+    errors = prepare_sensor_errors(sensors, interval_seconds)
+    used = np.zeros(errors[5].shape, dtype=np.bool_)
+    for i, sensor in enumerate(sensors):
+        # A star tracker applies no bias, so its three columns stay zero.
+        used[i, : np.size(cast(Any, sensor).bias)] = True
+    history = np.empty((ticks.size, *used.shape))
+    _record_biases(errors, seed, ticks, history)
+    return history[:, used]
+
+
+@njit(cache=True, nogil=True)
+def _record_biases(
+    sensor_errors: SensorErrors, seed: int, ticks: np.ndarray, history: np.ndarray
+) -> None:
+    tick = 0
+    advance_sensor_errors(sensor_errors, seed, tick)
+    for row in range(ticks.size):
+        while tick < ticks[row]:
+            tick += 1
+            advance_sensor_errors(sensor_errors, seed, tick)
+        history[row] = sensor_errors[5]
+
+
 @njit(cache=True, nogil=True)
 def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.ndarray:
     """Bias plus the scale-factor error of the unsaturated ideal value."""

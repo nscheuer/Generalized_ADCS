@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Sequence
 
@@ -439,7 +440,12 @@ class _EstimatedWithTruthPlot(Subplot):
 
 
 class EstimatedBiasPlot(_EstimatedWithTruthPlot):
-    """Plot estimated sensor biases alongside the true configured sensor biases."""
+    """Plot estimated sensor biases alongside the true sensor biases.
+
+    Record ``sensor_biases`` to draw a true bias that changes during the run
+    (``LinearDrift`` or ``RandomWalkBias``). Without that field, only constant
+    biases are drawn, from the saved satellite.
+    """
 
     def __init__(self, **kwargs):
         kwargs.setdefault("title", "Estimated Sensor Biases")
@@ -466,20 +472,34 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
 
     def _truth_series(self, run, times, width):
         sat = run.satellites[self.satellite].to_satellite(partial=True)
-        bias_vals = []
-        for sensor in sat.adcs.sensors:
-            if not getattr(sensor, "estimate_bias", False):
-                continue
-            name = type(sensor).__name__
-            if name in ("Gyroscope", "Magnetometer"):
-                bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:3].tolist())
-            elif name == "CoarseSunSensor":
-                bias_vals.append(float(sensor.bias))
-            elif name in ("FineSunSensor", "FineEarthSensor"):
-                bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:2].tolist())
-        if len(bias_vals) != width:
+        configured: list[float] = []
+        estimated: list[bool] = []  # per component, whether the filter estimates it
+        changing: list[str] = []
+        for index, sensor in enumerate(sat.adcs.sensors):
+            bias = np.atleast_1d(np.asarray(sensor.bias, dtype=float))
+            configured.extend(bias.tolist())
+            estimates = bool(getattr(sensor, "estimate_bias", False))
+            estimated.extend([estimates] * bias.size)
+            model = getattr(sensor, "bias_model", None)
+            if (
+                estimates
+                and model is not None
+                and (np.any(model.drift_rate) or np.any(model.std_bias))
+            ):
+                changing.append(f"{type(sensor).__name__}[{index}]")
+        if sum(estimated) != width:
             return None
-        return np.tile(np.asarray(bias_vals, dtype=float), (len(times), 1))
+        recorded = run.satellites[self.satellite].sensor_biases
+        if recorded is not None:
+            return np.asarray(recorded, dtype=float)[:, estimated]
+        if changing:
+            warnings.warn(
+                f"the true bias of {', '.join(changing)} changes during the run and was not "
+                "recorded, so it is not drawn; request ResultsFormat(sensor_biases=True)",
+                stacklevel=2,
+            )
+            return None
+        return np.tile(np.asarray(configured, dtype=float)[estimated], (len(times), 1))
 
 
 class EstimatedInertiaPlot(_EstimatedWithTruthPlot):

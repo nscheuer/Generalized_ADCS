@@ -305,6 +305,20 @@ def _missing_estimates(
     return missing
 
 
+def _sensor_biases(times: np.ndarray, satellite: Any, seed: int, dt: float | None) -> np.ndarray:
+    """True sensor biases held at each sample: those of the last ADCS tick."""
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        sensor_bias_history,
+    )
+
+    if dt is None:
+        raise ValueError("sensor_biases needs the plant step dt")
+    adcs = satellite.adcs
+    # The tolerance keeps rounding in the saved times from losing a step.
+    steps = np.floor(times / dt + 1e-6).astype(np.int64)
+    return sensor_bias_history(list(adcs.sensors), dt * adcs.N, seed, steps // adcs.N)
+
+
 def record_samples(
     times: Any,
     vectors: Any,
@@ -345,6 +359,9 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+    if "sensor_biases" in requested:
+        fields["sensor_biases"] = _sensor_biases(times, satellite, seed, dt)
+        requested.remove("sensor_biases")
     estimates = requested & ESTIMATE_FIELDS
     if estimates:
         samples = sensor_samples or {}
