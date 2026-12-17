@@ -73,12 +73,26 @@ def _header(backend: str, objects: str, constellation: bool, seed) -> dict:
     }
 
 
-def encode_run(environment, dynamics, states, solver, backend="Python", resultsformat=None,
-               seed=0, constellation=False, one_satellite=True) -> dict:
-    """Return the run part of the configuration for one ``simulate`` argument set."""
+def encode_run(
+    environment,
+    dynamics,
+    states,
+    solver,
+    backend="Python",
+    resultsformat=None,
+    seed=0,
+    constellation=False,
+    one_satellite=True,
+    model_is_satellite=False,
+) -> dict:
+    """Return the run part of the configuration for one ``simulate`` argument set.
+
+    ``model_is_satellite`` records a call with ``model_satellite=satellite``.
+    """
     backend = normalize_backend(backend)
     block = _header(backend, object_backend(environment, backend), constellation, seed)
     block["one_satellite"] = bool(one_satellite)
+    block["model_is_satellite"] = bool(model_is_satellite)
     block["environment"] = codecs.encode_environment(environment)
     block["dynamics"] = [codecs.encode_dynamics(d, environment) for d in _as_list(dynamics)]
     block["states"] = [codecs.encode_state(s, environment) for s in _as_list(states)]
@@ -142,6 +156,8 @@ def inputs(result, backend: str | None = None) -> dict:
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
     if not configuration["constellation"]:
+        if configuration.get("model_is_satellite", False):
+            common["model_satellite"] = satellites[0]
         return {"satellite": satellites[0], "dynamics": dynamics[0], "state": states[0], **common}
     return {
         "satellites": satellites[0] if len(satellites) == 1 else satellites,
@@ -226,6 +242,7 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
             environment, arguments["dynamics"], arguments["states" if constellation else "state"],
             arguments["solver"], backend, arguments["resultsformat"], arguments["seed"], constellation,
             one_satellite=not isinstance(given, (list, tuple)) or len(given) == 1,
+            model_is_satellite=arguments.get("model_satellite") is given,
         )
     except NotStoredError as exc:
         return not_rerunnable(header, str(exc)), blocks

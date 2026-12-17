@@ -31,7 +31,7 @@ The saved configuration contains the plant hardware only. If you supply a separa
 - **Flight software** always comes from the plant. This includes the controller, estimators, state machine, update period and OBC. The model's versions are ignored. Goals keep their own boresights.
 - **Disturbance torques** for plain filters are selected by each estimator's `disturbance_torques` option. The model can change the inertia and actuator geometry used during prediction. The environment, panel data, residual dipole, thruster geometry, enable masks and simulated wheel momenta still come from the plant.
 
-`model_satellite` sets the default for controllers and attitude estimators. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
+`model_satellite` sets the default for controllers and attitude estimators. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant, with its true sensor misalignment and bias. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
 
 ```python
 result = simulate(
@@ -43,7 +43,17 @@ result = simulate(
 
 `simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`. Each model applies to all attitude estimators on that spacecraft. Python constellation runs support a single subsystem estimator per spacecraft.
 
-Without either argument, flight software uses the plant parameters. To study a 10% total inertia error in the Python backend, copy the plant and change only its inertia. The feedback-linearised controller uses the resulting bus inertia $\mathbf{J}_{\text{bus}}$ from the equation above. With fixed rotor inertias, the bus inertia need not scale by exactly 1.1.
+Without either argument, flight software uses the plant parameters, except that attitude filters assume zero sensor misalignment and zero sensor bias. The simulated readings still contain both errors, so an uncalibrated sensor shifts the estimate. There are three ways to choose what the filters know:
+
+| Call | Misalignment and bias assumed by the filters |
+|---|---|
+| `simulate(satellite, ...)` | Zero |
+| `simulate(satellite, ..., model_satellite=satellite)` | The true values (bias at the start of the run) |
+| `simulate(satellite, ..., model_satellite=model)` | The values configured on `model`, such as a calibration result |
+
+For one filter only, use `estimator_models={filter: None}` for the true values or `{filter: model}` for your own. A saved run repeats either of the first two choices.
+
+To study a 10% total inertia error in the Python backend, copy the plant and change only its inertia. The feedback-linearised controller uses the resulting bus inertia $\mathbf{J}_{\text{bus}}$ from the equation above. With fixed rotor inertias, the bus inertia need not scale by exactly 1.1.
 
 ```python
 import copy

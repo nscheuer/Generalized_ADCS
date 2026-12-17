@@ -14,8 +14,9 @@ gyroscope's variance (1e-14), so every update leaves
 matrix of a scalar-first quaternion ``(q0, v)``, coded here by hand; a sensor
 mounted with ``o`` reads the body vector ``u`` as ``C(o) u``. Expected values are this formula, never GenADCS output.
 
-* Without a model the estimator is given the plant's own mounting and bias
-  and reports ``w`` (the behaviour before model satellites existed).
+* Without a model the estimator knows the nominal mounting only: it assumes
+  zero misalignment and zero bias, and the plant's errors shift its estimate.
+* With ``model_satellite=satellite`` it is given the true values and reports ``w``.
 * With ``model_satellite`` the estimator follows the model, not the truth.
 * ``estimator_models`` gives each estimator of the estimator table its own
   model: an ADCS state machine switches between three ``AttitudeMEKF`` modes
@@ -28,6 +29,8 @@ mounted with ``o`` reads the body vector ``u`` as ``C(o) u``. Expected values ar
 from __future__ import annotations
 
 import copy
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -55,6 +58,7 @@ from GenADCS import (
     simulate_constellation,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
@@ -71,6 +75,7 @@ DT = 1.0
 W0 = np.array([0.03, -0.01, 0.04])
 INERTIA = 0.05 * np.eye(3)  # a sphere: the torque-free rate is constant
 GYRO_VARIANCE = 1e-14
+MISALIGNMENT = np.array([np.cos(0.025), np.sin(0.025), 0.0, 0.0])
 FIRST_SWITCH, SECOND_SWITCH, TICKS = 4, 8, 11
 # 10 sigma of the gyroscope noise; the models below differ by 1e-3 rad/s and more.
 ATOL = 1e-6
@@ -128,7 +133,7 @@ def _satellite(parameters, estimator=None, machine=None, *, variance=GYRO_VARIAN
     )
 
 
-def _solver(name: str) -> object:
+def _solver(name: str) -> CoupledSolver | Solver:
     tf = float(TICKS) * DT
     if name == "split":
         return Solver(
@@ -148,7 +153,7 @@ def _state() -> State:
     )
 
 
-def _run(satellite: Satellite, backend: str, solver: str, **models) -> dict:
+def _run(satellite: Satellite, backend: str, solver: str, **models: Any) -> dict[str, np.ndarray]:
     result = simulate(
         satellite,
         Environment(planetary_body=Earth()),
@@ -177,10 +182,11 @@ def test_the_models_can_be_told_apart() -> None:
 
 
 @pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
-def test_without_a_model_the_estimator_is_given_the_plant_parameters(
+def test_the_satellite_as_its_own_model_gives_the_true_parameters(
     backend: str, solver: str
 ) -> None:
-    fields = _run(_satellite(TRUTH, estimator=_mekf()), backend, solver)
+    satellite = _satellite(TRUTH, estimator=_mekf())
+    fields = _run(satellite, backend, solver, model_satellite=satellite)
     rate = np.asarray(fields["estimated_rate"])
     np.testing.assert_allclose(rate, np.tile(W0, (TICKS + 1, 1)), rtol=0, atol=ATOL)
     # The body rate is constant and the reading carries the plant's bias.
@@ -188,6 +194,91 @@ def test_without_a_model_the_estimator_is_given_the_plant_parameters(
     np.testing.assert_allclose(
         reading, np.tile(_dcm(TRUTH[0]) @ W0 + TRUTH[1], (TICKS + 1, 1)), rtol=0, atol=ATOL
     )
+
+
+def _misaligned_satellite(estimator: AttitudeMEKF) -> Satellite:
+    """``TRUTH`` with a misalignment of 0.05 rad about x behind its mounting."""
+    gyroscope = Gyroscope(
+        np.zeros(3), TRUTH[0], MISALIGNMENT, 10.0, GYRO_VARIANCE * np.eye(3), TRUTH[1].copy()
+    )
+    return Satellite(
+        SatelliteGeometry(4.0, INERTIA, []),
+        ADCSSubsystem(sensors=[gyroscope], estimator=estimator),
+    )
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+def test_by_default_misalignment_and_bias_shift_the_estimate(backend: str, solver: str) -> None:
+    """``C(o)^T (C(m) C(o) w + b)``: the filter knows ``o`` but neither ``m`` nor ``b``."""
+    estimator = _mekf()
+    satellite = _misaligned_satellite(estimator)
+    reading = _dcm(MISALIGNMENT) @ _dcm(TRUTH[0]) @ W0 + TRUTH[1]
+    shifted = _dcm(TRUTH[0]).T @ reading
+    assert np.linalg.norm(shifted - W0) > 1e-3
+    cases: tuple[tuple[dict[str, object], np.ndarray], ...] = (
+        ({}, shifted),
+        ({"model_satellite": satellite}, W0),
+        ({"estimator_models": {estimator: None}}, W0),
+    )
+    for models, expected in cases:
+        fields = _run(satellite, backend, solver, **models)
+        np.testing.assert_allclose(
+            np.asarray(fields["gyroscope_reading"])[:, :3],
+            np.tile(reading, (TICKS + 1, 1)),
+            rtol=0,
+            atol=ATOL,
+        )
+        np.testing.assert_allclose(
+            fields["estimated_rate"], np.tile(expected, (TICKS + 1, 1)), rtol=0, atol=ATOL
+        )
+    # The simulation must not change the configured sensor.
+    np.testing.assert_array_equal(satellite.adcs.sensors[0].bias, TRUTH[1])
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("solver", ("rk4", "dop853"))
+def test_constellation_default_ignores_sensor_errors(backend: str, solver: str) -> None:
+    satellite = _satellite(TRUTH, estimator=_mekf())
+    result = simulate_constellation(
+        satellite,
+        Environment(planetary_body=Earth()),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        _solver(solver),
+        backend=backend,
+        seed=1,
+        resultsformat=ResultsFormat(N=1, estimated_rate=True),
+        model_satellites=[None, satellite],
+    )
+    for name, expected in (("sat_000", _expected_rate(MODEL_A)), ("sat_001", W0)):
+        np.testing.assert_allclose(
+            result.satellites[name].fields["estimated_rate"],
+            np.tile(expected, (TICKS + 1, 1)),
+            rtol=0,
+            atol=ATOL,
+        )
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+def test_saved_run_repeats_what_the_filter_knew(backend: str, tmp_path: Path) -> None:
+    satellite = _satellite(TRUTH, estimator=_mekf())
+    for model in (None, satellite):
+        result = simulate(
+            satellite,
+            Environment(planetary_body=Earth()),
+            DynamicsConfig(forces=[], torques=[]),
+            _state(),
+            _solver("rk4"),
+            backend=backend,
+            seed=1,
+            resultsformat=ResultsFormat(N=1, estimated_rate=True),
+            model_satellite=model,
+        )
+        loaded = SimulationResult.load(result.save(tmp_path / f"run{model is None}.h5"))
+        np.testing.assert_array_equal(
+            loaded.rerun().satellites["sat_000"].estimated_rate,
+            result.satellites["sat_000"].estimated_rate,
+        )
 
 
 @pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
@@ -308,7 +399,7 @@ def test_constellation_model_applies_to_every_mode_estimator(backend: str) -> No
         resultsformat=ResultsFormat(N=1, estimated_rate=True),
         model_satellites=[_satellite(MODEL_C), None],
     )
-    for name, model in (("sat_000", MODEL_C), ("sat_001", TRUTH)):
+    for name, model in (("sat_000", MODEL_C), ("sat_001", MODEL_A)):
         np.testing.assert_allclose(
             result.satellites[name].fields["estimated_rate"],
             np.tile(_expected_rate(model), (TICKS + 1, 1)),
@@ -319,13 +410,14 @@ def test_constellation_model_applies_to_every_mode_estimator(backend: str) -> No
 
 @pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
 def test_models_equal_to_the_truth_change_nothing(backend: str, solver: str) -> None:
-    """No model, a copy of the satellite and per-entry copies give the same bits."""
+    """The satellite as its own model, a copy of it and per-entry copies give the same bits."""
     satellite, estimators = _switching_satellite()
-    plain = _run(satellite, backend, solver)
+    plain = _run(satellite, backend, solver, model_satellite=satellite)
     cases = (
         {"model_satellite": copy.deepcopy(satellite)},
         {"estimator_models": [(e, _satellite(TRUTH)) for e in estimators]},
-        {"estimator_models": [(estimators[1], None)]},
+        {"estimator_models": [(e, None) for e in estimators]},
+        {"model_satellite": satellite, "estimator_models": [(estimators[1], None)]},
     )
     for models in cases:
         other = _run(satellite, backend, solver, **models)
