@@ -257,6 +257,10 @@ impl CoordinateGoal {
 }
 
 impl Goal for CoordinateGoal {
+    fn pointing_axis(&self) -> [f64; 3] {
+        self.boresight()
+    }
+
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
         validate_reference_state(state)?;
         if !epoch_jd.is_finite() {

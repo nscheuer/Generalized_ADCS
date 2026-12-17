@@ -11,7 +11,7 @@ use super::controller::{
 };
 use super::feedback::Mat3;
 use super::lovera::step as lovera_step;
-use super::magspin::step as magspin_step;
+use super::magspin::step_with_goal_axis as magspin_step;
 use super::wisniewski::step as wisniewski_step;
 
 pub const CTRL_PARAM_WIDTH: usize = 8;
@@ -382,6 +382,41 @@ pub fn step_controller(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
 ) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+    step_controller_with_goal_axis(
+        ctrl_idx,
+        dt_ctrl,
+        q,
+        omega,
+        q_goal,
+        w_goal,
+        wheel_momenta,
+        readings,
+        sensor_config,
+        ctrl_rt,
+        ctrl_work,
+        wheel_commands,
+        dipole_commands,
+        [0.0, 0.0, 1.0],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn step_controller_with_goal_axis(
+    ctrl_idx: usize,
+    dt_ctrl: f64,
+    q: [f64; 4],
+    omega: [f64; 3],
+    q_goal: [f64; 4],
+    w_goal: [f64; 3],
+    wheel_momenta: &[f64],
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    ctrl_rt: &ControllerRuntime,
+    ctrl_work: &mut [f64],
+    wheel_commands: &mut [f64],
+    dipole_commands: &mut [f64],
+    goal_axis: [f64; 3],
+) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
     let nan_q = [f64::NAN; 4];
     let nan_3 = [f64::NAN; 3];
     let kind = ctrl_rt.kinds.get(ctrl_idx).copied().unwrap_or(-1);
@@ -487,6 +522,7 @@ pub fn step_controller(
                 &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                goal_axis,
             );
             return (nan_3, q_goal, w_goal, tau_des);
         }

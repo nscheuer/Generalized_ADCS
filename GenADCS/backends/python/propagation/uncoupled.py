@@ -532,7 +532,7 @@ def _simulate_uncoupled_loop(
                 if ctrl_idx != prev_ctrl_idx:
                     ctrl_work[:] = 0.0
                     prev_ctrl_idx = ctrl_idx
-                q_g, w_g = controller_goal(
+                q_g, w_g, goal_axis = controller_goal(
                     ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
                     goal_state(y, orbit), jd_now, runtime,
                 )
@@ -553,6 +553,7 @@ def _simulate_uncoupled_loop(
                     runtime.requested_wheel,
                     runtime.requested_dipole,
                     completed * dt,
+                    goal_axis,
                 )
                 apply_plant_limits(runtime)
                 last_ff_torque[:] = ff_t

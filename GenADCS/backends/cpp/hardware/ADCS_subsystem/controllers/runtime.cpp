@@ -322,11 +322,9 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
                 const Eigen::Vector3d &w_goal,
                 const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,
                 const Eigen::Ref<const Eigen::VectorXd> &readings,
-                const SensorConfig &sensor_config,
-                const ControllerRuntime &ctrl_rt,
-                Eigen::Ref<Eigen::VectorXd> ctrl_work,
-                Eigen::Ref<Eigen::VectorXd> wheel_commands,
-                Eigen::Ref<Eigen::VectorXd> dipole_commands) {
+                const SensorConfig &sensor_config, const ControllerRuntime &ctrl_rt,
+                Eigen::Ref<Eigen::VectorXd> ctrl_work, Eigen::Ref<Eigen::VectorXd> wheel_commands,
+                Eigen::Ref<Eigen::VectorXd> dipole_commands, const Eigen::Vector3d &goal_axis) {
   const double nan_val = std::numeric_limits<double>::quiet_NaN();
   const Eigen::Vector4d nan_q = Eigen::Vector4d::Constant(nan_val);
   const Eigen::Vector3d nan_3 = Eigen::Vector3d::Constant(nan_val);
@@ -390,14 +388,12 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
   if (kind == CTRL_MAGSPIN) {
     wheel_commands.setZero();
     if (dipole_commands.size() > 0) {
-      const Eigen::Vector3d axis =
-          ctrl_rt.params.block<1, 3>(idx, 0).transpose();
-      const Eigen::Vector3d tau_des = magspin_step(
-          q, omega, q_goal, ctrl_rt.total_inertia, axis,
-          ctrl_rt.params(idx, 3), ctrl_rt.params(idx, 4),
-          ctrl_rt.params(idx, 5), ctrl_rt.params(idx, 6),
-          ctrl_rt.params(idx, 7), readings, sensor_config, ctrl_rt.mtq_pinv,
-          ctrl_rt.mtq_max_dipole, dipole_commands);
+      const Eigen::Vector3d axis = ctrl_rt.params.block<1, 3>(idx, 0).transpose();
+      const Eigen::Vector3d tau_des =
+          magspin_step(q, omega, q_goal, ctrl_rt.total_inertia, axis, ctrl_rt.params(idx, 3),
+                       ctrl_rt.params(idx, 4), ctrl_rt.params(idx, 5), ctrl_rt.params(idx, 6),
+                       ctrl_rt.params(idx, 7), readings, sensor_config, ctrl_rt.mtq_pinv,
+                       ctrl_rt.mtq_max_dipole, dipole_commands, goal_axis);
       return {nan_3, q_goal, w_goal, tau_des};
     }
     return {nan_3, q_goal, w_goal, nan_3};

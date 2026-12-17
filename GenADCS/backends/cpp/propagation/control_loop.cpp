@@ -11,6 +11,23 @@ namespace omni::propagation {
 
 namespace {
 
+Eigen::Vector3d
+controller_goal_axis(const omni::hardware::controllers::ControllerRuntime &controllers,
+                     std::size_t controller, const omni::hardware::ADCSSMRuntime &machine,
+                     int goal) {
+  if (controller >= controllers.kinds.size() ||
+      controllers.kinds[controller] != omni::hardware::controllers::CTRL_MAGSPIN || goal <= 0 ||
+      static_cast<std::size_t>(goal) >= machine.goal_objects.size()) {
+    return Eigen::Vector3d::UnitZ();
+  }
+  const auto index = static_cast<std::size_t>(goal);
+  if (machine.goal_kinds[index] == omni::hardware::GOAL_QUATERNION) {
+    throw std::invalid_argument(
+        "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
+  }
+  return machine.goal_objects[index]->pointing_axis();
+}
+
 void apply_obc_state_masks(
     int state_id, const omni::hardware::obc::OBCRuntime &obc_rt,
     std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
@@ -276,16 +293,6 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                     adcs_sm_rt.mode_default_controller[static_cast<std::size_t>(
                         active_adcs_mode)])
               : default_ctrl_idx;
-      if (ctrl_idx < ctrl_rt.kinds.size() &&
-          ctrl_rt.kinds[ctrl_idx] == omni::hardware::controllers::CTRL_MAGSPIN &&
-          active_adcs_goal >= 0 &&
-          static_cast<std::size_t>(active_adcs_goal) <
-              adcs_sm_rt.goal_kinds.size() &&
-          adcs_sm_rt.goal_kinds[static_cast<std::size_t>(active_adcs_goal)] ==
-              omni::hardware::GOAL_QUATERNION) {
-        throw std::invalid_argument(
-            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
-      }
       const auto [gq, gw] = omni::hardware::evaluate_goal(
           active_adcs_goal, adcs_sm_rt, sampler.goal_state(y), initial_jd,
           goal_runtime);
@@ -304,9 +311,10 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                           : Eigen::VectorXd::Zero(0);
       std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
           omni::hardware::controllers::step_controller(
-              ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels,
-              sampler.readings(), ctrl_sensor_config, ctrl_rt, ctrl_work,
-              runtime.wheel_commands, runtime.dipole_commands);
+              ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels, sampler.readings(),
+              ctrl_sensor_config, ctrl_rt, ctrl_work, runtime.wheel_commands,
+              runtime.dipole_commands,
+              controller_goal_axis(ctrl_rt, ctrl_idx, adcs_sm_rt, active_adcs_goal));
       apply_plant_limits(runtime);
     }
   }
@@ -452,16 +460,6 @@ bool ControlLoopContext::on_step_pre_record(
                     adcs_sm_rt.mode_default_controller[static_cast<std::size_t>(
                         active_adcs_mode)])
               : default_ctrl_idx;
-      if (ctrl_idx < ctrl_rt.kinds.size() &&
-          ctrl_rt.kinds[ctrl_idx] == omni::hardware::controllers::CTRL_MAGSPIN &&
-          active_adcs_goal >= 0 &&
-          static_cast<std::size_t>(active_adcs_goal) <
-              adcs_sm_rt.goal_kinds.size() &&
-          adcs_sm_rt.goal_kinds[static_cast<std::size_t>(active_adcs_goal)] ==
-              omni::hardware::GOAL_QUATERNION) {
-        throw std::invalid_argument(
-            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
-      }
       const auto [gq, gw] = omni::hardware::evaluate_goal(
           active_adcs_goal, adcs_sm_rt, sampler.goal_state(y), epoch_now,
           goal_runtime);
@@ -480,9 +478,10 @@ bool ControlLoopContext::on_step_pre_record(
                           : Eigen::VectorXd::Zero(0);
       std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
           omni::hardware::controllers::step_controller(
-              ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels,
-              sampler.readings(), ctrl_sensor_config, ctrl_rt, ctrl_work,
-              runtime.wheel_commands, runtime.dipole_commands);
+              ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels, sampler.readings(),
+              ctrl_sensor_config, ctrl_rt, ctrl_work, runtime.wheel_commands,
+              runtime.dipole_commands,
+              controller_goal_axis(ctrl_rt, ctrl_idx, adcs_sm_rt, active_adcs_goal));
       apply_plant_limits(runtime);
     }
   }

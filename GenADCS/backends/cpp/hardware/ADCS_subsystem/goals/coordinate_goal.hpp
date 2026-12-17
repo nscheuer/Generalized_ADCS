@@ -34,6 +34,7 @@ public:
   double lon_deg() const { return lon_deg_; }
   double alt_km() const { return alt_km_; }
   const Vector3 &target_ecef_m() const { return target_ecef_m_; }
+  Vector3 pointing_axis() const override { return boresight_; }
   const Vector3 &boresight() const { return boresight_; }
   bool constrain_roll() const { return constrain_roll_; }
 

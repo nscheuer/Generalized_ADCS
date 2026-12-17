@@ -43,7 +43,9 @@ from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
 from .goals.vector_goal import _vector_boresight_reference, fixed_attitude
 
-_GOAL_PARAM_WIDTH = 7
+# Keep the pointing axis even when the compiled goal is only a fixed quaternion.
+_GOAL_AXIS = 7
+_GOAL_PARAM_WIDTH = _GOAL_AXIS + 3
 
 
 class GoalTable:
@@ -102,6 +104,14 @@ class GoalTable:
                 np.asarray(config.inertial_second),
                 np.asarray(config.body_second),
             )
+        if isinstance(config, (records.Pointing, records.Sun, records.Coordinate)):
+            p[_GOAL_AXIS:] = config.boresight
+        elif isinstance(config, records.Axis):
+            p[_GOAL_AXIS:] = config.body_axis
+        elif isinstance(config, records.Triad):
+            p[_GOAL_AXIS:] = config.body_first
+        else:
+            p[_GOAL_AXIS + 2] = 1.0
         idx = len(self.kinds)
         self.kinds.append(kind)
         self.params.append(p)
@@ -411,6 +421,18 @@ def step_adcs_sm(
     work[0] = mode
     work[1] = goal
     return mode, goal
+
+
+@njit(cache=True, nogil=True)
+def goal_pointing_axis(index: int, params: np.ndarray) -> tuple[float, float, float]:
+    """Body direction aligned to the primary target by the active goal."""
+    if index <= 0 or index >= params.shape[0]:
+        return (0.0, 0.0, 1.0)
+    return (
+        params[index, _GOAL_AXIS],
+        params[index, _GOAL_AXIS + 1],
+        params[index, _GOAL_AXIS + 2],
+    )
 
 
 @njit(cache=True, nogil=True)
