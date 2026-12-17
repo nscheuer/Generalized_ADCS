@@ -1148,11 +1148,11 @@ void bind_uncoupled(py::module_ &module) {
       "Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.");
   module.def("simulate_constellation_coupled",
       // The native constellation loop calls initial_julian_date its UTC epoch.
-      [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch,
-         double dt, double tf, int record_every, py::list runtimes,
-         py::list adcss, std::vector<std::uint64_t> seeds, std::set<std::string> fields,
-         bool progress, std::size_t chunk_steps, py::list obcs,
-         py::list model_runtimes, py::list model_adcss) {
+      [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch, double dt, double tf,
+                          int record_every, py::list runtimes, py::list adcss,
+                          std::vector<std::uint64_t> seeds, std::set<std::string> fields,
+                          bool progress, std::size_t chunk_steps, py::list obcs,
+                          py::list model_runtimes, py::list model_adcss, std::size_t threads) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         const std::size_t n_sats = initials.size();
@@ -1207,14 +1207,15 @@ void bind_uncoupled(py::module_ &module) {
         }
         py::gil_scoped_release release;
         return omni::propagation::simulate_constellation_coupled(
-            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps, check_interrupted);
-      }, py::arg("initials"), py::arg("initial_julian_date"),
-      py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtimes"),
-      py::arg("adcss"), py::arg("seeds"), py::arg("fields"),
-      "Propagate multiple coupled states from the UTC epoch for tf seconds.",
+            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps,
+            check_interrupted, threads);
+      },
+      py::arg("initials"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
+      py::arg("record_every"), py::arg("runtimes"), py::arg("adcss"), py::arg("seeds"),
+      py::arg("fields"), "Propagate multiple coupled states from the UTC epoch for tf seconds.",
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list(), py::arg("model_runtimes") = py::list(),
-      py::arg("model_adcss") = py::list());
+      py::arg("model_adcss") = py::list(), py::arg("threads") = 1);
   module.def("integrate_separate_reference",
              [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
                 double dt, double tf, int record_every,

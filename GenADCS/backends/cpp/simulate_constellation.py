@@ -22,8 +22,11 @@ from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.constellation import (
     constellation_epoch,
+    member_threads,
     normalize_native_inputs as _normalize_inputs,
+    run_members,
 )
+from GenADCS.backends.shared.montecarlo import _mute_progress
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     run_estimators,
@@ -141,6 +144,7 @@ def simulate_constellation(
                 if any(m is not None for m in model_runtimes)
                 else ()
             ),
+            threads=member_threads(len(sat_list)),
         )
 
         from .propagation._separate import recorded_rows
@@ -175,17 +179,27 @@ def simulate_constellation(
         )
 
     # Fallback for adaptive DOP853 or split Solver
-    sat_results = {}
-    for i, (sat, dyn, st, model_sat) in enumerate(
-        zip(sat_list, dyn_list, state_list, model_list)
-    ):
-        sat_seed = _noise_seed(base_seed, i)
-        single = _cpp_simulate(
-            sat, environment, dyn, st, solver, backend="C",
-            resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,
+    progress = bool(getattr(solver, "progress", False))
+    quiet = _mute_progress(solver) if member_threads(len(sat_list)) > 1 else solver
+
+    def run(i: int):
+        sat, model_sat = sat_list[i], model_list[i]
+        return _cpp_simulate(
+            sat,
+            environment,
+            dyn_list[i],
+            state_list[i],
+            quiet,
+            backend="C",
+            resultsformat=with_orbit_record(resultsformat, sat),
+            seed=_noise_seed(base_seed, i),
             **({} if model_sat is None else {"model_satellite": model_sat}),
         )
-        sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
+
+    sat_results = {
+        f"sat_{i:03d}": single.satellites["sat_000"]
+        for i, single in enumerate(run_members(run, len(sat_list), "C", progress))
+    }
 
     return SimulationResult(
         epoch_jd=epoch_jd,
