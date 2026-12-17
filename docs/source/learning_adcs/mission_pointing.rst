@@ -96,7 +96,7 @@ The Python, C++ and Rust backends print the same numbers.
 .. admonition:: Tips and tricks
    :class: tutorial-tip
 
-   ``CoordinateGoal(lat, lon, alt)`` takes a geodetic latitude and longitude
+   ``CoordinateGoal(lat, lon, alt_km)`` takes a geodetic latitude and longitude
    in degrees and an altitude in kilometers. Its ``target_ecef_m`` attribute
    gives the station position in the Earth-fixed frame; rotate it with
    ``ecef_to_gcrf_matrix`` to compare the boresight with the true line of

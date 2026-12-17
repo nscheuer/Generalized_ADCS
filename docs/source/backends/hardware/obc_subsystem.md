@@ -45,6 +45,83 @@ list from a callback affects the next run only.
 The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
 goal timeline. It executes on ADCS ticks.
 
+## Pausing a simulation to send a command
+
+Use `SimulationSession` when the next command depends on what happens
+during the run. It runs the same solver once on a worker thread. Pausing
+keeps the filter history, random draws, pending inputs, timers and
+controller memory. Ordinary `simulate()` starts no session or worker.
+
+The example below uses the `START` transition defined above. Pass the
+satellite with that OBC installed and remove the example's scheduled
+`START` so the decision is made during the run. The solver must cover at
+least two seconds.
+
+```python
+from GenADCS import SimulationSession
+
+obc.timeline.clear()
+with SimulationSession(satellite, environment, dynamics, state, solver) as sim:
+    snapshot = sim.advance_to(1.1)
+    if snapshot.obc_mode == "idle":
+        sim.send_command("START")
+    result = sim.finish()
+```
+
+- `advance_to(t)` pauses immediately **before** the first OBC tick at or
+  after `t` seconds. With the clocks above, the call pauses at 2 s.
+  `advance_to(0)` permits commands before initialization of the first tick.
+  A second request for the current tick returns the same snapshot.
+  An earlier time or a request beyond the last OBC tick raises an error.
+- `sim.telemetry` is the returned snapshot. It contains `time_s`,
+  `obc_mode`, scalar-first quaternion `attitude`, body `rate` (rad/s),
+  inertial `position` (m) and `velocity` (m/s), and `wheel_momenta` (N m s).
+  These are read-only copies of simulation truth before the OBC decision.
+  Use care when modeling ground decisions with limited measurements.
+- `send_command("START")` schedules an arrival for the current tick.
+  `send_command("START", time_s=3.5)` queues a future arrival. Before the
+  first advance, the current time is zero. Commands must exist as triggers
+  in this mission. Define their goal and hardware masks in advance. The
+  command returns a sequence number. It does not force a mode switch.
+- `advance_to` and `finish` resume processing. Fault protection has priority
+  and can leave an arrival pending until another tick. At equal times the
+  mission schedule precedes the subsystem schedule, then live arrivals
+  follow in submission order. A command sent now follows already-due
+  arrivals even when the clock rounds slightly below a decimal timestamp.
+- `finish()` returns a normal simulation result. Leaving the context without
+  finishing cancels the run. Use the session from the creating thread.
+  Leave inputs unchanged while the session is open. It accepts decisions
+  at pauses only, with no wall-clock deadline or background network input.
+
+### Replay and command outcomes
+
+When commands were submitted, `result.configuration["live_commands"]`
+records satellite, sequence, name, submission and arrival times, handling
+time and status. An applied command matched a transition, an ignored one
+had no match in the active mode, and a pending one remained unprocessed
+at the end. Times are in simulated seconds. The normal replay timeline
+includes these arrivals after the original subsystem entries. The original
+count is `result.configuration["pre_run_command_count"]`. The input satellite
+is unchanged. For a rerunnable configuration, saving and reloading the
+result and calling `rerun()` reproduces the run without a live source.
+The usual restrictions for custom callbacks and model overrides apply.
+
+### Selecting a constellation member
+
+For a coupled RK4 constellation, select one recipient for the lifetime
+of the session. Other members retain their own command schedules, even
+if all members were built from the same satellite. Each snapshot is for
+the selected member. It is not a synchronized observation of the fleet.
+
+```python
+with SimulationSession.for_constellation(
+    satellites, environment, dynamics, states, solver, recipient="sat_001"
+) as sim:
+    sim.advance_to(1.1)
+    sim.send_command("START")
+    fleet_result = sim.finish()
+```
+
 ## Swath and timing
 
 Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h)$ lies within the off-nadir cone $\theta \le \theta_{\max}$:
@@ -89,6 +166,50 @@ epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
 seconds as tied. Two genuinely different deadlines can fall on the same tick
 and still be ordered by time.
 
+## Attitude estimator health
+
+By default, `simulate()` stops on a detected numerical failure. To model
+onboard recovery, set `estimator_failure` on an `OBCSubsystem` with a state
+machine. Define any transition to a backup mode in the mission.
+
+| `estimator_failure` | Detected numerical failure | Loss of a determination solution |
+| --- | --- | --- |
+| `"raise"` (default) | Stop the simulation with an error. | Request zero and retry on later samples. |
+| `"zero"` | Block the failed filter and request zero. | Request zero and retry. |
+| `"hold"` | Block the failed filter and hold briefly, then request zero. | Hold briefly, then request zero while retrying. |
+
+For `"hold"`, set `estimator_hold_ticks` to a positive integer. The first
+failed **ADCS** update counts as tick one. Leave it at zero for the other
+policies.
+A hold ends when the solution recovers, the controller changes or the
+tick limit expires. Hardware masks and actuator limits still apply.
+These rules cover wheel torque and magnetic dipole requests from controllers
+that use the estimate. B-dot and B-cross continue to use their sensor
+readings. During first acquisition there is no command to hold, so
+estimate-dependent requests are zero.
+
+- **Acquisition and loss.** QUEST, TRIAD and REQUEST can lack the geometry
+  for a solution. Their missing attitude covariance is an all-NaN $3 \times 3$
+  block. Before the first fix, `EstimatorValid()` and `EstimatorFailed()` are
+  both false. Losing a fix sets `EstimatorFailed()` until a usable solution
+  returns. A mode without an estimator still counts as valid for truth
+  feedback unless a previous fault is outstanding.
+- **Numerical failure.** The post-update checks reject a zero or non-finite
+  quaternion, non-finite rates or augmented states, non-finite entries in
+  the required covariance block and variances below $-10^{-12}$. A large
+  finite uncertainty alone is a separate condition for `CovarianceAbove`
+  or `CovarianceMonitor`. Configuration errors and arbitrary exceptions
+  from solvers or user callbacks can still stop the simulation.
+- **Recovery.** A blocked filter needs a different estimator or entry to an
+  ADCS mode with `reset_estimator=True`. The new estimator uses its own
+  prior. The fault clears on a successful update, so switching modes or
+  disabling estimation alone cannot clear it.
+
+The OBC observes the latest completed ADCS update. `HoldFor` measures
+seconds starting when the OBC first observes its condition. A fault that
+clears between OBC ticks can go unseen. See the
+{doc}`backup mode example </learning_genadcs/state_machines>`.
+
 ## API Reference
 
 ::::{tab-set}
@@ -125,9 +246,9 @@ and still be ordered by time.
 
    On-Board Computer executing the state machine and FDIR every N steps.
 
-   .. cpp:function:: OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr, std::shared_ptr<FDIR> fdir = nullptr, int N = 1, std::vector<TimelineEntry> timeline = {})
+   .. cpp:function:: OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr, std::shared_ptr<FDIR> fdir = nullptr, int N = 1, std::vector<TimelineEntry> timeline = {}, std::string estimator_failure = "raise", int estimator_hold_ticks = 0)
 
-      Construct an OBCSubsystem with optional state machine, FDIR, cadence N, and timeline.
+      Construct the OBC with its state machine, FDIR, cadence, timeline and estimator failure policy.
 
 .. cpp:class:: FDIRMonitor
 
@@ -164,6 +285,7 @@ and still be ordered by time.
    :field fdir: Optional ``FDIR`` supervisor.
    :field N: Execution cadence in steps.
    :field timeline: Telecommand timeline entries.
+   :field estimator_failure: ``EstimatorFailure::Raise`` (default), ``EstimatorFailure::Zero`` or ``EstimatorFailure::Hold(ticks)``.
 
 .. describe:: trait FDIRMonitor
 

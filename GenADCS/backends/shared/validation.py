@@ -16,55 +16,9 @@ from typing import Any
 
 import numpy as np
 
-_NATIVE_GOALS = frozenset({
-    "NoGoal",
-    "NadirGoal",
-    "ZenithGoal",
-    "AlongTrackGoal",
-    "CrossTrackGoal",
-    "VelocityGoal",
-    "SunGoal",
-    "QuaternionGoal",
-    "AngularRateGoal",
-    "VectorGoal",
-    "TwoVectorGoal",
-    "CoordinateGoal",
-    "CoordinateFMCGoal",
-    "BFieldGoal",
-    "AntiBFieldGoal",
-    "PerpBFieldGoal",
-})
-
-_NATIVE_CONTROLLERS = frozenset({
-    "NoController",
-    "BDot",
-    "BCross",
-    "Lovera",
-    "Wisniewski",
-    "MagSpin",
-    "AttitudeController",
-})
-
-_NATIVE_ALLOCATORS = frozenset({
-    "L2Allocator",
-    "LInfinityAllocator",
-    "LPAllocator",
-    "QPAllocator",
-})
-
-_NATIVE_FEEDBACKS = frozenset({
-    "MRPFeedbackLinearized",
-    "QuaternionPD",
-})
-
-_NATIVE_FEEDFORWARDS = frozenset({
-    "Passthrough",
-})
-
-_NATIVE_DESATURATIONS = frozenset({
-    "NoDesaturation",
-    "HoganSchaubManagement",
-})
+from .controller_records import validate_controller
+from .goal_records import goal_kind
+from .mission import trigger_kind
 
 
 def _type_name(obj: Any) -> str:
@@ -84,6 +38,20 @@ def _obc_modes(mission: Any) -> list[Any]:
         pending.extend(getattr(mode, "submodes", ()) or ())
         modes.append(mode)
     return modes
+
+
+def validate_estimator_failure(obc: Any) -> None:
+    """Validate again at setup because a mission definition can be edited."""
+    policy = getattr(obc, "estimator_failure", "raise")
+    ticks = getattr(obc, "estimator_hold_ticks", 0)
+    if policy not in ("raise", "zero", "hold"):
+        raise ValueError("estimator_failure must be 'raise', 'zero' or 'hold'")
+    if isinstance(ticks, bool) or not isinstance(ticks, int) or not 0 <= ticks <= 2**31 - 1:
+        raise ValueError("estimator_hold_ticks must be a nonnegative 32-bit integer")
+    if (policy == "hold") != (ticks > 0):
+        raise ValueError("estimator_hold_ticks must be positive for 'hold' and zero otherwise")
+    if policy != "raise" and getattr(obc, "state_machine", None) is None:
+        raise ValueError("estimator recovery requires an OBC state machine")
 
 
 def _warn_ignored_obc_bindings(obc: Any) -> None:
@@ -143,8 +111,23 @@ def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
             add(binding[1])
         elif not isinstance(binding, str):
             add(binding)
-    for transition in getattr(mission, "transitions", ()) or ():
-        add(getattr(getattr(transition, "trigger", None), "goal", None))
+    # Native conversion also visits InFOV inside boolean and timed conditions,
+    # even though only a top-level InFOV issues a goal command.
+    transitions = getattr(mission, "transitions", ()) or ()
+    triggers = [getattr(tr, "trigger", None) for tr in transitions]
+    # Keep native wrappers alive so a later child cannot reuse a visited id.
+    seen_triggers: dict[int, Any] = {}
+    while triggers:
+        trigger = triggers.pop()
+        if trigger is None or id(trigger) in seen_triggers:
+            continue
+        seen_triggers[id(trigger)] = trigger
+        trigger_kind(trigger)
+        add(getattr(trigger, "goal", None))
+        triggers.extend(getattr(trigger, "triggers", ()))  # And, Or
+        child = getattr(trigger, "trigger", None)  # Not, HoldFor
+        if child is not None:
+            triggers.append(child)
     for owner in (mission, obc):
         for entry in getattr(owner, "timeline", ()) or ():
             if len(entry) == 3:
@@ -241,83 +224,6 @@ def _validate_magnetorquers(adcs: Any, backend: str) -> None:
             )
 
 
-def _validate_native_controller(ctrl: Any, backend: str) -> None:
-    """Validate that a controller and its subcomponents are supported on C/Rust."""
-    cname = _type_name(ctrl)
-    if cname not in _NATIVE_CONTROLLERS:
-        raise NotImplementedError(
-            f"Controller {cname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_CONTROLLERS)})."
-        )
-    _validate_attitude_controller_stages(ctrl, backend)
-
-
-def _is_builtin_stage(stage: Any, supported: frozenset[str]) -> bool:
-    """Check exact exported types without importing optional native backends."""
-    name = _type_name(stage)
-    if name not in supported:
-        return False
-    return any(
-        getattr(sys.modules.get(module), name, None) is type(stage)
-        for module in (
-            "GenADCS.backends.python.hardware.ADCS_subsystem.controllers",
-            "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
-            "GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem",
-        )
-    )
-
-
-def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
-    """Reject a feedback, feedforward, allocator or desaturation stage the kernel lacks.
-
-    All three backends run the same four stages of an ``AttitudeController``.
-    The compiled kernel selects a stage by its ``kind`` and falls back to
-    L-infinity allocation, a zero feedback torque, no feedforward or no
-    desaturation for a ``kind`` it does not know, so a user-defined stage would
-    be run as something else without a message.
-    """
-    if not any(cls.__name__ == "AttitudeController" for cls in type(ctrl).__mro__):
-        return
-
-    fb = getattr(ctrl, "feedback", None)
-    if fb is not None and not _is_builtin_stage(fb, _NATIVE_FEEDBACKS):
-        raise NotImplementedError(
-            f"Feedback {_type_name(fb)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_FEEDBACKS)})."
-        )
-
-    ff = getattr(ctrl, "feedforward", None)
-    if ff is not None and not _is_builtin_stage(ff, _NATIVE_FEEDFORWARDS):
-        raise NotImplementedError(
-            f"Feedforward {_type_name(ff)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_FEEDFORWARDS)})."
-        )
-
-    alloc = getattr(ctrl, "allocator", None)
-    if alloc is not None and not _is_builtin_stage(alloc, _NATIVE_ALLOCATORS):
-        raise NotImplementedError(
-            f"Allocator {_type_name(alloc)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_ALLOCATORS)})."
-        )
-
-    desat = getattr(ctrl, "desaturation", None)
-    if desat is not None and not _is_builtin_stage(desat, _NATIVE_DESATURATIONS):
-        raise NotImplementedError(
-            f"Desaturation {_type_name(desat)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_DESATURATIONS)})."
-        )
-
-
-def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal is supported on C/Rust."""
-    gname = _type_name(goal)
-    if gname not in _NATIVE_GOALS:
-        raise NotImplementedError(
-            f"Goal {gname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_GOALS)})."
-        )
-
-
 def _same_model(left: Any, right: Any) -> bool:
     """Compare built-in model parameters exactly, including array shape and values."""
     if left is right:
@@ -330,7 +236,12 @@ def _same_model(left: Any, right: Any) -> bool:
         for backend in ("python", "cpp", "rust")
     ):
         a, b = vars(left), vars(right)
-        # Disturbance models consume the derived noise_factor, not the noise wrapper.
+        # Compare the effective noise settings, ignoring each wrapper's RNG state.
+        if "noise_factor" in a and "noise_factor" in b:
+            from ._body_disturbances import noise_profile
+
+            if not np.array_equal(noise_profile(a["noise"]), noise_profile(b["noise"])):
+                return False
         return a.keys() == b.keys() and all(
             a[key] is b[key] or np.array_equal(a[key], b[key])
             for key in a
@@ -424,10 +335,10 @@ def validate_simulation_config(
     _validate_initial_estimates(adcs)
     _validate_thrusters(adcs)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
+    validate_estimator_failure(getattr(satellite, "obc", None))
 
-    if backend == "Python":
-        for ctrl in _iter_controllers_from_adcs(adcs):
-            _validate_attitude_controller_stages(ctrl, backend)
+    for ctrl in _iter_controllers_from_adcs(adcs):
+        validate_controller(ctrl, backend)
 
     from GenADCS.backends.python.hardware import CustomEstimator
 
@@ -441,11 +352,10 @@ def validate_simulation_config(
     if backend in ("C", "Rust"):
         if isinstance(getattr(adcs, "estimator", None), CustomEstimator):
             raise NotImplementedError("CustomEstimator is supported only on the Python backend")
-        for ctrl in _iter_controllers_from_adcs(adcs):
-            _validate_native_controller(ctrl, backend)
-        obc = getattr(satellite, "obc", None)
-        for goal in _iter_goals_from_adcs(adcs, obc):
-            _validate_native_goal(goal, backend)
+
+    obc = getattr(satellite, "obc", None)
+    for goal in _iter_goals_from_adcs(adcs, obc):
+        goal_kind(goal)
 
 
 def _is_builtin_model(model: object, package: str, supported: Collection[str]) -> bool:

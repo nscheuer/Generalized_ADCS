@@ -44,6 +44,7 @@ import dataclasses
 import importlib
 import inspect
 import struct
+import warnings
 from functools import lru_cache
 from typing import Any
 
@@ -113,7 +114,8 @@ for _name in (
 ):
     _OVERRIDES[_name] = {"rename": {"boresight": "_boresight"}}
 
-_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg", "alt": "alt_km"}
+_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg"}
+_ALT_KM = frozenset({"CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"})
 _OVERRIDES["CoordinateGoal"] = {"rename": {**_COORDINATE, "boresight": "_boresight"}}
 _OVERRIDES["CoordinateFMCGoal"] = {"rename": dict(_COORDINATE)}
 _OVERRIDES["TwoVectorGoal"] = {
@@ -447,6 +449,9 @@ def encode_object(obj, ctx: _Context) -> dict:
             # A bundled catalogue whose arrays were changed keeps its label;
             # the arrays above are what the run used.
             config["source"] = encode_value(obj.source, ctx)
+        # Readers predating direction-aware callbacks reject unknown fields.
+        if name == "CustomController" and config.get("with_pointing") is False:
+            del config["with_pointing"]
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True
@@ -515,6 +520,9 @@ def decode_object(entry: dict, ctx: _Context):
         # Arrays plus the label of the bundled catalogue they were changed from.
         catalogue_source = source
         config = {key: value for key, value in config.items() if key != "source"}
+    # The altitude argument was called ``alt`` before its unit joined the name.
+    if name in _ALT_KM and "alt" in config:
+        config = {("alt_km" if key == "alt" else key): value for key, value in config.items()}
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)
@@ -531,6 +539,21 @@ def decode_object(entry: dict, ctx: _Context):
                  "AttitudeSequentialSRUKF", "AttitudeBatchedUKF"}
             and not {"propagation", "inertia", "disturbance_torques", "control_noise"}.intersection(config)):
         config = {**config, "propagation": "constant_rate"}
+    # Earlier augmented filters had no selectable process model.
+    if name in {"AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"} and (
+        "propagation" not in config
+    ):
+        physical = any(config.get(flag, False) for flag in (
+            "estimate_inertia", "estimate_residual_dipole", "estimate_external_torque"
+        ))
+        if physical:
+            warnings.warn(
+                "This run predates augmented prediction options. Replaying with the updated "
+                "dynamics model can change the estimate and covariance.",
+                UserWarning, stacklevel=2,
+            )
+        else:
+            config = {**config, "propagation": "constant_rate"}
     # Fine-sensor underweighting became the default later. A block without
     # the option was written when it was off.
     if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:

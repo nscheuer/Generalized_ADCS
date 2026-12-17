@@ -2,6 +2,7 @@
 #define GENADCS_HARDWARE_SENSORS_ACCELEROMETER_HPP
 
 #include "bias_model.hpp"
+#include "sensor_stream.hpp"
 
 #include <array>
 #include <cstdint>
@@ -27,7 +28,7 @@ struct Accelerometer {
   /// factor). A scalar model is repeated per axis; `bias` becomes its value.
   void set_bias_model(const omni::bias::Bias &model);
   /// Advance `bias` by the model over @p elapsed_seconds. A null draw uses
-  /// the model's own Philox stream.
+  /// the sensor's Philox bias stream.
   void advance_bias(double elapsed_seconds,
                     const std::vector<double> *standard_normal_draw = nullptr);
   M jacobian_relative_quaternion(const V &acceleration, const V &gravity,
@@ -50,7 +51,7 @@ struct Accelerometer {
   bool estimate_bias = false;
   // Philox counter word for the noise draw; simulate() sets it to the
   // sensor's list position.
-  std::uint32_t random_stream = 0x40000000U;
+  std::uint32_t random_stream = standalone::accelerometer;
   std::uint64_t seed = 0;
   std::uint64_t random_tick = 0;
   omni::bias::Bias bias_model;

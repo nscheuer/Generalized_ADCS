@@ -189,25 +189,75 @@ fn read_f64(bytes: &[u8], offset: usize, little: bool) -> Result<f64, String> {
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
 fn scale(a: [f64; 3], s: f64) -> [f64; 3] { [a[0]*s,a[1]*s,a[2]*s] }
+
+// Area cut from a unit disc by a chord subtending 2 * theta.
+fn segment_area(theta: f64) -> f64 {
+    // The direct expression loses its cubic leading term near tangency.
+    if theta < 0.01 {
+        let t2 = theta * theta;
+        return theta * t2 * (2.0 / 3.0 + t2 * (-2.0 / 15.0 + t2 * (4.0 / 315.0)));
+    }
+    theta - 0.5 * (2.0 * theta).sin()
+}
+
 // Conical umbra/penumbra model with the Sun and the occulting body as spheres:
 // Montenbruck and Gill, "Satellite Orbits", Springer, 2000, ch. 3,
 // doi:10.1007/978-3-642-58351-3. See docs/source/contributing/citations.rst.
-pub(crate) fn eclipse_calc(r: [f64; 3], sun: [f64; 3], body_radius: f64, sun_radius: f64) -> (f64, bool, bool) {
-    let s = sub(sun, r); let b = scale(r, -1.0);
-    let ds = dot(s, s).sqrt(); let db = dot(b, b).sqrt();
-    if ds <= sun_radius || db <= body_radius { return (0.0, true, false); }
-    let asun = (sun_radius / ds).clamp(-1.0, 1.0).asin();
-    let abody = (body_radius / db).clamp(-1.0, 1.0).asin();
-    let sep = (dot(s, b) / (ds * db)).clamp(-1.0, 1.0).acos();
-    if sep >= asun + abody { return (1.0, false, false); }
-    if abody >= asun && sep <= abody - asun { return (0.0, true, false); }
-    let area = if sep <= (abody - asun).abs() {
-        std::f64::consts::PI * abody.min(asun).powi(2)
+pub(crate) fn eclipse_calc(
+    r: [f64; 3],
+    sun: [f64; 3],
+    body_radius: f64,
+    sun_radius: f64,
+) -> (f64, bool, bool) {
+    use std::f64::consts::PI;
+    let s = sub(sun, r);
+    let b = scale(r, -1.0);
+    let ds = dot(s, s).sqrt();
+    let db = dot(b, b).sqrt();
+    if ds <= sun_radius || db <= body_radius {
+        return (0.0, true, false);
+    }
+    let sun_angle = (sun_radius / ds).clamp(-1.0, 1.0).asin();
+    let body_angle = (body_radius / db).clamp(-1.0, 1.0).asin();
+    let cross = [
+        s[1] * b[2] - s[2] * b[1],
+        s[2] * b[0] - s[0] * b[2],
+        s[0] * b[1] - s[1] * b[0],
+    ];
+    let separation = dot(cross, cross).sqrt().atan2(dot(s, b));
+    let outer = body_angle + sun_angle;
+    let difference = body_angle - sun_angle;
+    // Allow a few rounding errors in the three angles at exact contact.
+    let roundoff = 8.0 * f64::EPSILON;
+    if separation >= outer - roundoff {
+        return (1.0, false, false);
+    }
+    if separation <= difference.abs() + roundoff {
+        if difference >= -roundoff * outer {
+            return (0.0, true, false);
+        }
+        let annular = -difference * outer / (sun_angle * sun_angle);
+        return (annular.min(1.0), false, true);
+    }
+
+    // Triangle half-angle formulas retain the small gaps to both contacts.
+    let gap = outer - separation;
+    let span = outer + separation;
+    let left = separation - difference;
+    let right = separation + difference;
+    let sun_numerator = (right * gap).sqrt();
+    let sun_denominator = (left * span).sqrt();
+    let body_arc = 2.0 * (left * gap).sqrt().atan2((right * span).sqrt());
+    let ratio = body_angle / sun_angle;
+    let body_area = ratio * ratio * segment_area(body_arc);
+
+    // Use the visible solar segment directly near totality.
+    let illumination = if sun_numerator > sun_denominator {
+        let visible_arc = 2.0 * sun_denominator.atan2(sun_numerator);
+        (segment_area(visible_arc) - body_area) / PI
     } else {
-        let x = (sep*sep + asun*asun - abody*abody) / (2.0*sep*asun);
-        let y = (sep*sep + abody*abody - asun*asun) / (2.0*sep*abody);
-        let rad = ((-sep+asun+abody)*(sep+asun-abody)*(sep-asun+abody)*(sep+asun+abody)).max(0.0);
-        asun*asun*x.clamp(-1.0,1.0).acos() + abody*abody*y.clamp(-1.0,1.0).acos() - 0.5*rad.sqrt()
+        let covered_arc = 2.0 * sun_numerator.atan2(sun_denominator);
+        1.0 - (segment_area(covered_arc) + body_area) / PI
     };
-    ((1.0 - area / (std::f64::consts::PI*asun*asun)).clamp(0.0,1.0), false, true)
+    (illumination.clamp(0.0, 1.0), false, true)
 }

@@ -137,6 +137,9 @@ def test_thruster_switch(backend, solver, first, clock):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("kind", KIND_NAMES[1:])
+@pytest.mark.parametrize(
+    "kind",
+    KIND_NAMES[1:] + ("AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"),
+)
 def test_interior_thruster_pulse(backend, kind):
     _run(backend, "rk4", kind, "obc", False)

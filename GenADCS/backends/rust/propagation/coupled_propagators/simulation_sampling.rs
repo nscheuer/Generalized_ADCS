@@ -1,5 +1,9 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use super::estimator_health::Health;
+use obc_subsystem::EstimatorFailure;
+
+use super::augmented_process::AugmentedProcess;
 use super::process_model::{
     ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE, RESIDUAL_DIPOLE, SRP, THRUSTER,
 };
@@ -17,17 +21,6 @@ pub const SENSOR_NAMES: [&str; 8] = [
     "fine_earth_sensor",
     "gnss",
     "accelerometer",
-];
-
-pub const SENSOR_CLASSES: [&str; 8] = [
-    "Gyroscope",
-    "Magnetometer",
-    "AutonomousStarTracker",
-    "CoarseSunSensor",
-    "FineSunSensor",
-    "FineEarthSensor",
-    "GNSS",
-    "Accelerometer",
 ];
 
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
@@ -186,8 +179,8 @@ pub(super) fn advance_biases(
             bias_native::bias::BIAS_STREAM + index as u32,
             &mut draw,
         );
-        let advanced = bias_native::bias::advance_bias(
-            &s.bias,
+        bias_native::bias::advance_bias(
+            &mut s.bias,
             &s.bias_drift,
             &s.bias_std,
             &s.bias_lower,
@@ -195,7 +188,6 @@ pub(super) fn advance_biases(
             dt,
             &draw,
         )?;
-        s.bias.copy_from_slice(&advanced);
     }
     Ok(())
 }
@@ -316,7 +308,7 @@ impl ModelSatellite {
 }
 
 /// The measurement models an estimator uses, one per sensor in `specs`.
-fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
+pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
     let mut config = super::attitude_mekf::SensorConfig::default();
     let mut total_width = 0;
     for s in specs {
@@ -352,22 +344,59 @@ pub enum EstimateState {
 }
 
 impl EstimateState {
-    /// Advance only the prior at an intermediate thruster change. There is
-    /// no new sensor reading, controller tick or diagnostic row here.
+    /// Advance a prior without consuming measurements or reporting a row.
     fn predict_interval(
         &mut self,
         dt: f64,
         model: &ProcessModel,
-        inputs: &ProcessInputs,
+        mut inputs: ProcessInputs,
+        y: &[f64],
+        previous_wheels: &mut Vec<f64>,
     ) -> Result<(), &'static str> {
-        // The EKF propagates a 7x7 covariance, the other filters a 6x6 one.
-        // Keep each filter's own prediction, including square-root noise.
+        if let Some(&meta) = self.aug_meta() {
+            let count = model.wheel_axes.len();
+            if meta.n_bias < meta.n_aug && count > 0 {
+                // The measured wheel change includes rotor acceleration, so
+                // this model has zero rotor inertias. Starting at h0 with
+                // u = (h0 - h1) / dt gives the body the delivered impulse
+                // and lets RK4 sample h throughout this span, even at a stop.
+                let momenta = y
+                    .get(13..13 + count)
+                    .ok_or("missing wheel momenta in estimator state")?;
+                if dt > 0. && !previous_wheels.is_empty() {
+                    inputs.momentum.copy_from_slice(previous_wheels);
+                    for i in 0..count {
+                        inputs.commands[i] = (previous_wheels[i] - momenta[i]) / dt;
+                    }
+                } else {
+                    inputs.momentum.copy_from_slice(momenta);
+                    inputs.commands[..count].fill(0.);
+                }
+                previous_wheels.clear();
+                previous_wheels.extend_from_slice(momenta);
+            }
+            if dt == 0. {
+                return Ok(());
+            }
+            let process = AugmentedProcess::new(model, inputs, meta);
+            return match self {
+                Self::AugmentedMekf(s) => process.predict_mekf(s, dt),
+                Self::AugmentedUkf(s) => {
+                    process.predict_ukf(&mut s.base, dt, [s.alpha, s.beta, s.kappa], false)
+                }
+                Self::AugmentedSrukf(s) => {
+                    process.predict_ukf(&mut s.base, dt, [s.alpha, s.beta, s.kappa], true)
+                }
+                _ => unreachable!(),
+            };
+        }
+        // Plain filters keep their own prediction, including square-root noise.
         macro_rules! predict {
             ($module:ident, $state:expr $(, $parameter:expr)*) => {{
                 let state = &mut $state;
                 (state.quaternion, state.rate, state.covariance) = super::$module::predict_dynamics(
                     state.quaternion, state.rate, state.covariance, state.acceleration_psd,
-                    dt, $($parameter,)* model, inputs,
+                    dt, $($parameter,)* model, &inputs,
                 )?;
             }};
         }
@@ -377,7 +406,7 @@ impl EstimateState {
             Self::Ukf(s) => predict!(attitude_sequential_ukf, s.base, s.alpha, s.beta, s.kappa),
             Self::BatchedUkf(s) => predict!(attitude_batched_ukf, s.base, s.alpha, s.beta, s.kappa),
             Self::Srukf(s) => predict!(attitude_sequential_srukf, s.base, s.alpha, s.beta, s.kappa),
-            _ => return Err("a dynamics process model requires a plain attitude filter"),
+            _ => return Err("a dynamics process model requires an attitude filter"),
         }
         Ok(())
     }
@@ -619,11 +648,12 @@ impl EstimateState {
 /// ``w_true - w_est``; NaN when ``P6`` is not positive definite. The row holds
 /// the estimate in `[0:7]` and the 6x6 block in `[7:43]`.
 fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
-    use super::augmented_attitude_mekf::{conjugate, mul, quaternion_to_rotation_vector};
+    use math_native::{qconj, qmul, quat_to_rotvec};
+
     let q = [row[0], row[1], row[2], row[3]];
-    let rotation = quaternion_to_rotation_vector(mul(
+    let rotation = quat_to_rotvec(qmul(
         [truth[0], truth[1], truth[2], truth[3]],
-        conjugate(q),
+        qconj(q),
     ));
     let error = [
         rotation[0],
@@ -649,11 +679,16 @@ fn augmented_wheel_inputs(
     let mut torque = [0.0; 3];
     let mut momentum = [0.0; 3];
     for (i, &axis) in axes.iter().enumerate() {
-        momentum = super::add3(momentum, super::scale3(axis, momenta[i]));
-        if dt > 0.0 && !previous.is_empty() {
+        // The prediction without a process model holds one momentum
+        // throughout the span. Use the mean for a linear wheel ramp.
+        let held = if dt > 0.0 && !previous.is_empty() {
             let rate = (previous[i] - momenta[i]) / dt;
             torque = super::add3(torque, super::scale3(axis, rate));
-        }
+            0.5 * (previous[i] + momenta[i])
+        } else {
+            momenta[i]
+        };
+        momentum = super::add3(momentum, super::scale3(axis, held));
     }
     // Keep per-wheel values so an estimator switch projects both endpoints
     // through the new axes. The first sample only seeds the interval.
@@ -786,10 +821,11 @@ impl RecordLayout {
     }
 }
 
-/// Environment of the plain filters' process model at one tick, in the
+/// Environment of the filters' process model at one tick, in the
 /// layout documented in `process_model.rs`.
 pub(super) fn estimator_environment(
     r: &Runtime,
+    magnetic: Option<&magnetic_native::NativeMagneticField>,
     y: &[f64],
     jd: f64,
     flags: u32,
@@ -822,7 +858,7 @@ pub(super) fn estimator_environment(
     }
     env[6..9].copy_from_slice(&[f64::NAN; 3]);
     if !r.mtq_axes.is_empty() || flags & RESIDUAL_DIPOLE != 0 {
-        if let Some(magnetic) = r.magnetic.as_ref() {
+        if let Some(magnetic) = magnetic {
             let field = magnetic
                 .field_inertial_tesla(pos, jd)
                 .map_err(|e| e.to_string())?;
@@ -866,12 +902,13 @@ struct ThrusterInterval {
 fn process_inputs(
     model: &mut ProcessModel,
     r: &Runtime,
+    magnetic: Option<&magnetic_native::NativeMagneticField>,
     y: &[f64],
     jd: f64,
     interval: Option<ThrusterInterval>,
     requests: (&[f64], &[f64]),
 ) -> Result<ProcessInputs, String> {
-    let mut env = estimator_environment(r, y, jd, model.flags)?;
+    let mut env = estimator_environment(r, magnetic, y, jd, model.flags)?;
     let commands = if let Some(interval) = interval {
         env[14..17].copy_from_slice(&interval.torque);
         interval.commands
@@ -897,10 +934,12 @@ pub struct SimulationSampler {
     /// What the controllers assume, when it differs from the plant.
     pub controller_model: Option<ModelSatellite>,
     pub estimate: Option<EstimateState>,
-    /// Dynamics model of the live plain filter, set with the estimator by
+    /// Dynamics model of the live filter, set with the estimator by
     /// [`SimulationSampler::switch_estimator`]; `None` keeps constant-rate
     /// prediction.
     pub process: Option<ProcessModel>,
+    pub(super) estimator_failure: EstimatorFailure,
+    pub(super) health: Health,
     thruster_intervals: Vec<ThrusterInterval>,
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
@@ -999,6 +1038,15 @@ impl SimulationSampler {
             plant_config,
             estimator_model: None,
             controller_model: None,
+            health: if estimate
+                .as_ref()
+                .is_some_and(EstimateState::is_determination)
+            {
+                Health::Acquiring
+            } else {
+                Health::Valid
+            },
+            estimator_failure: EstimatorFailure::Raise,
             estimate,
             process,
             batched_workspace: None,
@@ -1133,8 +1181,8 @@ impl SimulationSampler {
         self.sample_with_requests(y, time, tick, r, None)
     }
 
-    /// Plain filters use requests even when the plant clips them. Augmented
-    /// filters use relative wheel momentum changes and requested dipoles.
+    /// Physical parameter estimators use the measured wheel impulse.
+    /// Other filters use wheel requests, including those the plant clips.
     pub(super) fn sample_with_requests(
         &mut self,
         y: &[f64],
@@ -1188,9 +1236,10 @@ impl SimulationSampler {
             visible = sunlit(pos, sp);
         }
         let moon = gate_moon(&self.star_gates, r, jd, pos)?;
-        let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta());
-        // An MTQ request needs a body field even without a magnetometer.
-        let need_aug_mag = augmented.is_some_and(|m| {
+        let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta()).copied();
+        // A process model evaluates its own field during prediction. Only
+        // the standalone torque path needs it here without a magnetometer.
+        let need_aug_mag = self.process.is_none() && augmented.is_some_and(|m| {
             m.estimate_residual_dipole || requests.1.iter().any(|&cmd| cmd != 0.0)
         });
         let field = if self.counts[1] > 0 {
@@ -1381,13 +1430,65 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
+        // Continue sampling during recovery, but never update a corrupted
+        // filter. A mode switch or reset installs a fresh prior.
+        if self.health != Health::Blocked {
+            let update = self.update_attitude(y, time, r, requests, jd, field, sun, earth, visible);
+            if let Some(est) = self.estimate.as_ref() {
+                self.health =
+                    self.health
+                        .after_step(est, update, self.estimator_failure, time, tick)?;
+            } else {
+                update?;
+            }
+        }
+        self.thruster_intervals.clear();
+        if self.health == Health::Blocked {
+            self.previous_time = time;
+            self.scratch_estimate.fill(f64::NAN);
+            // A restarted filter must see just the next wheel impulse,
+            // including when the failed update stopped between samples.
+            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+                let momenta = y
+                    .get(13..13 + r.wheel_axes.len())
+                    .ok_or("missing wheel momenta in estimator state")?;
+                self.previous_wheel_momenta.clear();
+                self.previous_wheel_momenta.extend_from_slice(momenta);
+            }
+        }
+        if self.health == Health::Valid && self.estimate.is_some() && self.expected_width > 0 {
+            self.update_expected_missing(sun, earth, visible);
+        } else {
+            self.expected_missing.fill(0.0);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_attitude(
+        &mut self,
+        y: &[f64],
+        time: f64,
+        r: &Runtime,
+        requests: (&[f64], &[f64]),
+        jd: f64,
+        field: [f64; 3],
+        sun: [f64; 3],
+        earth: [f64; 3],
+        visible: bool,
+    ) -> Result<(), String> {
+        let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta()).copied();
+        debug_assert!(augmented.is_none() || self.layout.aug_meta.is_some());
         // A mode without an estimator still advances the clock, so the next
         // estimator predicts over one sensor interval, as in Python.
         let mut start = self.previous_time;
         self.previous_time = time;
-        // Sample even in other modes so a switch uses just the last interval.
+        // Keep wheel samples across mode switches. A physical parameter
+        // filter consumes the impulse span by span in predict_interval.
+        let uses_impulse = self.process.is_some()
+            && augmented.is_some_and(|m| m.n_bias < m.n_aug);
         let (mut applied_torque, wheel_momentum) =
-            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+            if !uses_impulse && self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
                 let axes = self
                     .estimator_model
                     .as_ref()
@@ -1408,6 +1509,7 @@ impl SimulationSampler {
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
             (Some(model), Some(est)) => {
+                let magnetic = r.magnetic.as_ref().or(self.sampling_magnetic.as_ref());
                 let mut last = None;
                 if model.flags & THRUSTER != 0 {
                     for mut interval in self.thruster_intervals.drain(..) {
@@ -1420,21 +1522,34 @@ impl SimulationSampler {
                         let state = std::mem::take(&mut interval.state);
                         let end_jd = self.epoch_jd + end / 86400.0;
                         let inputs = process_inputs(
-                            model, r, &state, end_jd, Some(interval), requests,
+                            model, r, magnetic, &state, end_jd, Some(interval), requests,
                         )?;
-                        est.predict_interval(end - start, model, &inputs)?;
+                        est.predict_interval(
+                            end - start, model, inputs, &state, &mut self.previous_wheel_momenta,
+                        )?;
                         start = end;
                     }
                 }
-                Some(process_inputs(model, r, y, jd, last, requests)?)
+                let inputs = process_inputs(model, r, magnetic, y, jd, last, requests)?;
+                if est.aug_meta().is_some() {
+                    // Consume the final span before the single measurement
+                    // update. The update sees dt = 0, preventing a second prediction.
+                    est.predict_interval(
+                        time - start, model, inputs, y, &mut self.previous_wheel_momenta,
+                    )?;
+                    start = time;
+                    None
+                } else {
+                    Some(inputs)
+                }
             }
             _ => None,
         };
-        self.thruster_intervals.clear();
         let dt = time - start;
         let process = self.process.as_ref().zip(inputs.as_ref());
         if let Some(est) = self.estimate.as_mut() {
-            if est.aug_meta().is_some()
+            if self.process.is_none()
+                && est.aug_meta().is_some()
                 && !requests.1.is_empty()
                 && field.iter().all(|x| x.is_finite())
             {
@@ -1663,45 +1778,46 @@ impl SimulationSampler {
                 }
             }
         }
-        if self.expected_width > 0 && self.estimate.is_some() {
-            // The step above leaves the updated quaternion and its 3x3
-            // rotation-error covariance in the estimate row.
-            let e = &self.scratch_estimate;
-            let q_est = [e[0], e[1], e[2], e[3]];
-            let start = if self.is_ekf { 91 } else { 78 };
-            let covariance: k::Mat3 =
-                std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
-            let mut column = 0;
-            for (i, s) in self.specs.iter().enumerate() {
-                if s.kind != 4 && s.kind != 5 {
-                    continue;
-                }
-                // The estimate expects a reading through the estimator's
-                // own model of the sensor.
-                let expected = k::fine_direction_expected(
-                    if s.kind == 4 { sun } else { earth },
-                    q_est,
-                    self.estimator_config.orientation[i],
-                    self.estimator_config.misalignment[i],
-                    self.estimator_config.fov[i],
-                    covariance,
-                    EXPECTED_READING_MARGIN_SIGMA,
-                    s.enabled,
-                    s.kind == 5 || visible,
-                );
-                let off = self.estimator_config.offsets[i];
-                let arrived = self.scratch_readings_flat[off..off + 2]
-                    .iter()
-                    .all(|x| x.is_finite());
-                self.expected_missing[column] = if expected && !arrived {
-                    self.expected_missing[column] + 1.0
-                } else {
-                    0.0
-                };
-                column += 1;
-            }
-        }
         Ok(())
+    }
+
+    fn update_expected_missing(&mut self, sun: [f64; 3], earth: [f64; 3], visible: bool) {
+        // The step above leaves the updated quaternion and its 3x3
+        // rotation-error covariance in the estimate row.
+        let e = &self.scratch_estimate;
+        let q_est = [e[0], e[1], e[2], e[3]];
+        let start = if self.is_ekf { 91 } else { 78 };
+        let covariance: k::Mat3 =
+            std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
+        let mut column = 0;
+        for (i, s) in self.specs.iter().enumerate() {
+            if s.kind != 4 && s.kind != 5 {
+                continue;
+            }
+            // The estimate expects a reading through the estimator's
+            // own model of the sensor.
+            let expected = k::fine_direction_expected(
+                if s.kind == 4 { sun } else { earth },
+                q_est,
+                self.estimator_config.orientation[i],
+                self.estimator_config.misalignment[i],
+                self.estimator_config.fov[i],
+                covariance,
+                EXPECTED_READING_MARGIN_SIGMA,
+                s.enabled,
+                s.kind == 5 || visible,
+            );
+            let off = self.estimator_config.offsets[i];
+            let arrived = self.scratch_readings_flat[off..off + 2]
+                .iter()
+                .all(|x| x.is_finite());
+            self.expected_missing[column] = if expected && !arrived {
+                self.expected_missing[column] + 1.0
+            } else {
+                0.0
+            };
+            column += 1;
+        }
     }
 
     /// Check that `model` lists the plant's sensors and the actuators of `r`.
@@ -1830,20 +1946,22 @@ impl SimulationSampler {
         // slot's model remembers no inputs.
         self.process = process;
         let Some(mut next_est) = next else {
-            if let Some(ref prev) = self.estimate {
+            if self.health.failed() {
+                self.held_quaternion_and_rate = None;
+            } else if let Some(ref prev) = self.estimate {
                 let c = prev.to_carry();
                 self.held_quaternion_and_rate = Some((c.quaternion, c.rate));
             }
             self.estimate = None;
+            self.health = self.health.switched(false);
             self.is_ekf = false;
             return Ok(());
         };
         self.validate_estimator(&next_est)?;
-        if !reset {
-            let to_determination = matches!(
-                next_est,
-                EstimateState::Quest(_) | EstimateState::Triad(_) | EstimateState::Request(_)
-            );
+        // Acquiring determinations still carry their held mean. Only an
+        // actual loss or a corrupted state invalidates the handoff.
+        if !reset && !self.health.failed() {
+            let to_determination = next_est.is_determination();
             match self.estimate.as_ref() {
                 Some(prev) if !to_determination => {
                     let mut source = prev.to_carry();
@@ -1882,6 +2000,7 @@ impl SimulationSampler {
         }
         self.is_ekf = matches!(next_est, EstimateState::Ekf(_));
         self.scratch_estimate = vec![f64::NAN; next_est.natural_width()];
+        self.health = self.health.switched(next_est.is_determination());
         self.estimate = Some(next_est);
         Ok(())
     }
@@ -1900,7 +2019,10 @@ impl SimulationSampler {
         let Some(ref est) = self.estimate else {
             return f64::NAN;
         };
-        if self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
+        if self.health != Health::Valid
+            || self.scratch_estimate.is_empty()
+            || !self.scratch_estimate[0].is_finite()
+        {
             return f64::NAN;
         }
         est.covariance_trace()

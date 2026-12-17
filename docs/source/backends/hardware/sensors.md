@@ -20,6 +20,11 @@ radiation pressure, thrust and body-fixed forces divided by the mass. Central,
 zonal and Sun and Moon gravity are not sensed, so a satellite in free fall reads
 zero.
 
+`simulate()` accepts the built-in sensor classes of any backend and copies
+their settings once at the start. A subclass is rejected, because its methods
+would not run during the simulation. To implement a new sensor, see
+[Adding a sensor](../../contributing/adding_a_sensor.md).
+
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
 
@@ -73,15 +78,41 @@ noise helper takes a three-element array directly. GNSS takes a
 `[f64; 6]` draw and a `[[f64; 6]; 6]` Cholesky factor, also the new type
 of `GNSS::noise_cholesky`.
 
-Construct standalone Rust sensors with `new`. Each sensor owns a private
-Philox counter. Only noisy calls advance it. Cloning a sensor copies its
-current counter, then each copy advances independently. New sensors start
-with seed zero and tick zero, so two sensors using the same seed can
-produce identical standard-normal draws. Call `sensor.reset_noise_seed(37)`
-in Rust or its Python binding to restart that sensor at tick zero. Choose
-different seeds for independent streams. This affects standalone readings
-only. In `simulate()` the run seed, tick and sensor index still select each
-draw.
+Construct standalone Rust sensors with `new`. Cloning a sensor copies its
+current counter, then each copy advances independently. `FineSunSensor` and
+`FineEarthSensor` now use distinct Rust types so each can select its own
+noise stream. Keep the two heads in separate variables or a tuple if you
+previously stored them in a single typed array.
+
+(standalone-sensor-streams)=
+## Standalone measurement and bias streams
+
+On all three backends, direct sensor calls use a deterministic Philox
+stream for each instrument kind. A gyroscope and a magnetometer can share
+a seed without sharing errors. Two **gyroscopes** with the same seed
+replay the same standard-normal draws. Use the unsigned 64-bit seed as the
+device identifier within each kind. Assign distinct seeds before the first
+read and reuse the same device-to-seed mapping for replay.
+
+```python
+gyro_a.seed = 13
+gyro_b.seed = 14
+```
+
+The default seed is zero. Measurement noise and the random walk use
+separate counters starting at zero. Calling `advance_bias` with an explicit
+draw leaves the random counter unchanged. Assigning `.seed` selects a new
+key without resetting either counter. In native Rust or its Python binding,
+`sensor.reset_noise_seed(37)` selects the seed for both streams and restarts
+only the measurement counter. Construct a fresh sensor to replay both
+streams from the initial bias.
+
+For reproducibility, the Philox stream word is `0x40000100 + k` for a
+reading and `0xC0000100 + k` for a bias walk. Values of `k` from 0 to 7
+identify the gyroscope, magnetometer, star tracker, coarse Sun sensor,
+fine Sun sensor, fine Earth sensor, GNSS and accelerometer, in that order.
+This changes seeded standalone draws. In `simulate()` the run seed,
+subsystem tick and sensor list position still select each draw.
 
 ## Earthshine on coarse Sun sensors
 

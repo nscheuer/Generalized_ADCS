@@ -33,6 +33,8 @@ noise = Noise(1e-6 * np.eye(3), mean=[1e-3, 0.0, 0.0], bounds=(-5e-3, 5e-3))
 y = noise.apply(np.zeros(3), 0.1)
 ```
 
+For repeatable standalone draws, see the [seeding examples](index.md).
+
 ## API Reference
 
 ::::{tab-set}
@@ -91,9 +93,14 @@ y = noise.apply(np.zeros(3), 0.1)
 
       Per-axis (lower, upper) limits on the noise sample, if configured.
 
+   .. cpp:function:: void set_seed(std::uint64_t value)
+
+      Set the seed and rewind the standalone draw counter to zero.
+
    .. cpp:member:: std::uint64_t seed
 
-      Random seed for deterministic sampling.
+      Current seed. In native C++, call ``set_seed`` to restart sampling.
+      Writing the field directly leaves ``tick`` unchanged.
 
    .. cpp:member:: std::uint64_t tick
 

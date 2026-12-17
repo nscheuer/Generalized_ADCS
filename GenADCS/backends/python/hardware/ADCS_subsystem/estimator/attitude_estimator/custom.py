@@ -169,7 +169,7 @@ class CustomEstimatorRuntime(NamedTuple):
     validate_covariance: bool
 
 
-def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
+def prepare_custom_estimator(estimator: object) -> CustomEstimatorRuntime:
     """Keep one solver signature across user laws and built-ins, with fresh memory."""
     kernels = typed.List.empty_list(types.FunctionType(_signature))
     if not isinstance(estimator, CustomEstimator):
@@ -184,6 +184,9 @@ def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
             raise TypeError(
                 "CustomEstimator kernels must update in place and return None"
             )
+        # The typed list stores a borrowed pointer. Its Python wrapper must
+        # keep the dispatcher alive even if the estimator is released.
+        kernels._kernel_owner = kernel
     kernels.append(kernel)
     return CustomEstimatorRuntime(
         kernels,
@@ -195,18 +198,19 @@ def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
 
 @njit(cache=True)
 def step_custom_estimator(
-    runtime,
-    time_s,
-    dt,
-    readings,
-    sensor_config,
-    references,
-    q,
-    w,
-    covariance,
-    flags,
-    diagnostics,
-):
+    runtime: CustomEstimatorRuntime,
+    time_s: float,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    q: np.ndarray,
+    w: np.ndarray,
+    covariance: np.ndarray,
+    flags: int,
+    diagnostics: np.ndarray,
+    recover_invalid: bool = False,
+) -> None:
     """Expose copies of measurement data and validate the posterior before feedback."""
     offsets = sensor_config[9]
     inputs = EstimatorInput(
@@ -224,18 +228,33 @@ def step_custom_estimator(
         raise TypeError("CustomEstimator kernels must update in place and return None")
     norm = np.linalg.norm(q)
     if not np.isfinite(norm) or norm == 0.0:
+        if recover_invalid:
+            q[:] = np.nan
+            return
         raise ValueError("CustomEstimator quaternion must be finite and nonzero")
     q[:] /= norm
     if not np.all(np.isfinite(w)):
+        if recover_invalid:
+            q[:] = np.nan
+            return
         raise ValueError("CustomEstimator rate must be finite")
     if covariance.shape != (6, 6) or not np.all(np.isfinite(covariance)):
+        if recover_invalid:
+            q[:] = np.nan
+            return
         raise ValueError("CustomEstimator covariance must be a finite 6x6 matrix")
     if runtime.validate_covariance:
         if not np.allclose(
             covariance, covariance.T, rtol=_SYMMETRY_RTOL, atol=_SYMMETRY_ATOL
         ):
+            if recover_invalid:
+                q[:] = np.nan
+                return
             raise ValueError("CustomEstimator covariance must be symmetric")
         if np.linalg.eigvalsh(covariance)[0] < -1e-12:
+            if recover_invalid:
+                q[:] = np.nan
+                return
             raise ValueError("CustomEstimator covariance must be positive semidefinite")
     # The shared diagnostic view starts at column 43 of the estimates buffer.
     if flags & 4:
