@@ -45,9 +45,8 @@ Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt, con
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
   Vector result = normalized(input, runtime);
-  OrbitSample mid, end;
-  mid << mid_position, mid_velocity;
-  end << end_position, end_velocity;
+  const auto mid = orbit_sample(mid_position, mid_velocity);
+  const auto end = orbit_sample(end_position, end_velocity);
   // Both prescribed orbit models provide exact intermediate samples. The
   // standalone attitude step supplies three identical, frozen samples.
   const auto orbit = [&](double offset) -> OrbitSample {

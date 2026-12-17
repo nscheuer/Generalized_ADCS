@@ -217,9 +217,7 @@ SeparateTrajectory integrate_uncoupled(
       const auto sample = [&](double offset) {
         Eigen::Vector3d velocity;
         const auto position = orbit_after(state, step_start, offset, velocity);
-        OrbitSample value;
-        value << position, velocity;
-        return value;
+        return orbit_sample(position, velocity);
       };
       state = rk4_attitude_step_on_orbit(state, initial_julian_date + step_start / 86400.0, step_dt,
                                          *runtime, mid_position, mid_velocity, next_position,
@@ -342,9 +340,7 @@ SeparateTrajectory integrate_separate_rk4(
       Eigen::Vector3d velocity;
       const auto position = keplerian_position_velocity_step(
           state.segment<3>(7), state.segment<3>(10), mu, offset, velocity);
-      OrbitSample value;
-      value << position, velocity;
-      return value;
+      return orbit_sample(position, velocity);
     };
     state = rk4_attitude_step_on_orbit(
         state, initial_julian_date + static_cast<double>(step) * dt / 86400.0, step_dt, runtime,
