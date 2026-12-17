@@ -195,6 +195,41 @@ void batched_diagnostics_follow_the_active_sampler() {
   check_row(sampler, 2);
 }
 
+// Two gyro axes correlated to 1 - 1e-14 make the innovation covariance singular
+// when the prior rate is exactly known, so every update is skipped.
+void copied_samplers_count_their_own_skips() {
+  auto r = runtime();
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
+  state[0] = 1.0;
+  state[7] = 7e6;
+  state[11] = 7.5e3;
+  const double c = 1e-6 * (1.0 - 1e-14);
+  const sensors::Gyroscope gyro(
+      {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0}, 10.0,
+      {{{1e-6, c, 0.0}, {c, 1e-6, 0.0}, {0.0, 0.0, 1e-6}}}, {0.0, 0.0, 0.0});
+  est::Matrix6 p = est::Matrix6::Zero();
+  p.topLeftCorner<3, 3>() = 1e-4 * Eigen::Matrix3d::Identity();
+  const est::AttitudeMEKF mekf(state.head<4>(), Eigen::Vector3d::Zero(), p,
+                               Eigen::Matrix3d::Zero());
+  SimulationSampler sampler(r, {gyro}, &mekf, 2461000.5, 7,
+                            {"skipped_measurements"});
+  sampler.allocate(4);
+  auto count = [](SimulationSampler &run, int row) {
+    run.record(row);
+    return run.output.at("skipped_measurements")(row, 0);
+  };
+  sampler.sample(state, 0.0, 0);
+  check(count(sampler, 0) == 1.0, "the first skip must be counted");
+  auto copy = sampler;
+  copy.sample(state, 1.0, 1);
+  copy.sample(state, 2.0, 2);
+  check(count(copy, 2) == 3.0, "a copy must continue from the count it had");
+  check(count(sampler, 1) == 1.0, "a copy must not count for the original");
+  auto moved = std::move(copy);
+  moved.sample(state, 3.0, 3);
+  check(count(moved, 3) == 4.0, "a moved sampler must keep its count");
+}
+
 void estimator_uses_model_misalignment() {
   const double tilt = 1e-3;
   const std::array<double, 4> mis{std::cos(tilt / 2.0), 0.0, 0.0,
@@ -323,6 +358,7 @@ int main() {
   estimator_uses_model_misalignment();
   each_estimator_keeps_its_own_model();
   batched_diagnostics_follow_the_active_sampler();
+  copied_samplers_count_their_own_skips();
   model_must_list_the_same_devices();
   numerical_failure_requires_a_new_prior();
   bus_inertia_removes_rotor_spin_inertia();

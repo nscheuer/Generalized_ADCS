@@ -164,7 +164,6 @@ SimulationSampler::SimulationSampler(
       continue;
     entry.offset = total;
     entry.sensor_index = static_cast<int>(sensor_idx);
-    entry.skipped = &skipped_[sensor_idx];
     plant_devices_.push_back(entry);
     reading_layout_.push_back({field, offsets[field], width});
     offsets[field] += width;
@@ -198,7 +197,6 @@ SimulationSampler::SimulationSampler(
       const est::Sensor &plant = plant_devices_[modeled.size()];
       entry.offset = plant.offset;
       entry.sensor_index = plant.sensor_index;
-      entry.skipped = plant.skipped;
       entry.enabled = plant.enabled;
       modeled.push_back(entry);
     }
@@ -744,6 +742,8 @@ void SimulationSampler::check_solution() {
 }
 
 void SimulationSampler::update_attitude(const Vector &state, double time) {
+  for (auto &device : devices_)
+    device.skipped = &skipped_[static_cast<std::size_t>(device.sensor_index)];
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const Eigen::Vector3d pos = orbit_reference(state).head<3>();
   const double jd = epoch_ + time / 86400.0;
