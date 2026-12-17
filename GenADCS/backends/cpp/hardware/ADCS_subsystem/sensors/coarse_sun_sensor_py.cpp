@@ -71,7 +71,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
            py::arg("bias"), py::arg("fov_half_angle"),
            py::arg("estimate_bias") = false, py::kw_only(),
            py::arg("albedo") = 0.0,
-           py::arg("earth_radius") = native_sensors::EARTH_RADIUS_M)
+           py::arg("earth_radius") = native_sensors::EARTH_RADIUS_M,
+           "Create a photocell with body-frame position (m) and half-angle in radians.")
       .def_property_readonly("position",
                              [](const native_sensors::CoarseSunSensor &s) {
                                return vector_array(s.position);
@@ -112,7 +113,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                 native_sensors::kernels::read_quaternion(q, "attitude"),
                 read_position(position));
           },
-          py::arg("sun_inertial"), py::arg("attitude"), py::arg("position"))
+          py::arg("sun_inertial"), py::arg("attitude"), py::arg("position"),
+          "Return reflected sunlight for an inertial Sun vector and spacecraft position (m).")
       .def_readwrite("enabled", &native_sensors::CoarseSunSensor::enabled)
       .def_readwrite("estimate_bias", &native_sensors::CoarseSunSensor::estimate_bias)
       .def_readwrite("seed", &native_sensors::CoarseSunSensor::seed)
@@ -128,7 +130,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                        : s.noiseless_biasfree_measurement(sv, qv, read_position(position));
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("position") = py::none())
+          py::arg("position") = py::none(),
+          "Return the photocell output without noise or bias for an inertial Sun vector.")
       .def(
           "noiseless_biased_measurement",
           [](const CSS &s, py::handle sun, py::handle q, py::object position) {
@@ -141,7 +144,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                        : s.noiseless_biased_measurement(sv, qv, read_position(position));
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("position") = py::none())
+          py::arg("position") = py::none(),
+          "Return the photocell output with bias only for an inertial Sun vector.")
       .def(
           "noisy_biasfree_measurement",
           [](CSS &s, py::handle sun, py::handle q, py::object position) {
@@ -154,7 +158,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                        : s.noisy_biasfree_measurement(sv, qv, read_position(position));
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("position") = py::none())
+          py::arg("position") = py::none(),
+          "Return the photocell output with noise only for an inertial Sun vector.")
       .def(
           "noisy_biased_measurement",
           [](CSS &s, py::handle sun, py::handle q, py::object position) {
@@ -167,8 +172,10 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                        : s.noisy_biased_measurement(sv, qv, read_position(position));
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("position") = py::none())
-      .def("jacobian_bias", &native_sensors::CoarseSunSensor::jacobian_bias)
+          py::arg("position") = py::none(),
+          "Return the photocell output with noise and bias for an inertial Sun vector.")
+      .def("jacobian_bias", &native_sensors::CoarseSunSensor::jacobian_bias,
+           "Return the measurement Jacobian with respect to the sensor bias.")
       .def(
           "jacobian_relative_quaternion",
           [](const CSS &s, py::handle sun, py::handle q, py::handle d,
@@ -184,7 +191,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                     : s.jacobian_relative_quaternion(sv, qv, dv, read_position(position)));
           },
           py::arg("sun_inertial"), py::arg("attitude"), py::arg("delta_quaternion"),
-          py::arg("position") = py::none())
+          py::arg("position") = py::none(),
+          "Return the measurement Jacobian for the attitude error quaternion vector part.")
       .def(
           "jacobian_relative_mrp",
           [](const CSS &s, py::handle sun, py::handle q, py::handle d,
@@ -200,7 +208,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                     : s.jacobian_relative_mrp(sv, qv, dv, read_position(position)));
           },
           py::arg("sun_inertial"), py::arg("attitude"), py::arg("delta_mrp"),
-          py::arg("position") = py::none())
+          py::arg("position") = py::none(),
+          "Return the measurement Jacobian for a body attitude error in MRPs.")
       .def(
           "jacobian_relative_angle_vector",
           [](const CSS &s, py::handle sun, py::handle q, py::handle d,
@@ -216,7 +225,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                     : s.jacobian_relative_angle_vector(sv, qv, dv, read_position(position)));
           },
           py::arg("sun_inertial"), py::arg("attitude"), py::arg("delta_angle"),
-          py::arg("position") = py::none())
+          py::arg("position") = py::none(),
+          "Return the measurement Jacobian for a body rotation vector (rad).")
       .def(
           "availability",
           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
@@ -227,7 +237,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                 visible);
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("sun_visible") = true)
+          py::arg("sun_visible") = true,
+          "Check sensor enablement and any applicable visibility limits.")
       .def(
           "fisher_information_matrix",
           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
@@ -238,7 +249,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                 visible));
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("sun_visible") = true);
+          py::arg("sun_visible") = true,
+          "Return the Fisher information matrix for the body attitude error.");
   py::class_<native_sensors::CoarseSunSensor> sensor(
       module.attr("CoarseSunSensor"));
   native_sensors::sensor_bias::bind(sensor);

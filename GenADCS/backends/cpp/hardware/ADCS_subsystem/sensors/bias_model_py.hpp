@@ -114,7 +114,8 @@ template <typename Class> Class &bind(Class &cls) {
             }
           },
           py::arg("elapsed_seconds"),
-          py::arg("standard_normal_draw") = py::none());
+          py::arg("standard_normal_draw") = py::none(),
+          "Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.");
   return cls;
 }
 } // namespace omni::hardware::sensors::sensor_bias
