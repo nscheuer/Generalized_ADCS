@@ -436,6 +436,21 @@ def goal_pointing_axis(index: int, params: np.ndarray) -> tuple[float, float, fl
 
 
 @njit(cache=True, nogil=True)
+def pointing_roll(index: int, kinds: np.ndarray, params: np.ndarray) -> int:
+    """Return -1 for a goal without a sightline, 0 for free roll or 1 for fixed roll."""
+    if index <= 0 or index >= kinds.size:
+        return -1
+    kind = kinds[index]
+    if kind == GOAL_TWO_VECTOR:
+        return 1
+    if kind in (GOAL_VECTOR, GOAL_COORDINATE, GOAL_COORDINATE_FMC):
+        return int(params[index, 6])
+    if GOAL_NADIR <= kind <= GOAL_SUN or GOAL_BFIELD <= kind <= GOAL_PERP_BFIELD:
+        return int(params[index, 3])
+    return -1
+
+
+@njit(cache=True, nogil=True)
 def evaluate_goal(
     goal_idx: int,
     goal_kinds: np.ndarray,

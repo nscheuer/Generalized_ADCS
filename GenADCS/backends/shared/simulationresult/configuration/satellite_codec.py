@@ -447,6 +447,9 @@ def encode_object(obj, ctx: _Context) -> dict:
             # A bundled catalogue whose arrays were changed keeps its label;
             # the arrays above are what the run used.
             config["source"] = encode_value(obj.source, ctx)
+        # Readers predating direction-aware callbacks reject unknown fields.
+        if name == "CustomController" and config.get("with_pointing") is False:
+            del config["with_pointing"]
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True

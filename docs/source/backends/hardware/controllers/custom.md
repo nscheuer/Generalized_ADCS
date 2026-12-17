@@ -106,6 +106,64 @@ rejects non-finite commands and clips each channel to its effective limit.
 To inspect the commands, request `commanded_wheel_torque=True` or
 `commanded_magnetic_dipole=True` in `ResultsFormat`.
 
+## Reading a pointing direction
+
+Use `with_pointing=True` on `CustomController` or `CustomController.from_python`
+to receive a fifth argument, a `PointingReference`. Without the flag, existing
+four-argument callbacks keep their original inputs and saved configuration.
+
+For example, this regular Python callback steers a body +X instrument about
+the same +Z wheel used above. Positive wheel command means positive spacecraft
+torque. The example assumes that pointing errors are small and confined to
+the body's XY plane. It leaves roll free and only controls the Z component.
+
+```python
+import numpy as np
+from GenADCS import ADCSSubsystem, CustomController, Quaternion, VectorGoal
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+
+def track(inputs, state, wheel_torque, magnetic_dipole, pointing):
+    if not pointing.available:
+        return  # Both command arrays start at zero.
+    if not np.isfinite(pointing.derivative_i).all():
+        raise ValueError("This law needs a target rate")
+    attitude = Quaternion(inputs.attitude)
+    target_b = attitude.rotate(pointing.target_i)
+    error_b = np.cross(pointing.boresight_b, target_b)
+    turn_i = np.cross(pointing.target_i, pointing.derivative_i)
+    rate_error_b = attitude.rotate(turn_i) - inputs.rate
+    wheel_torque[0] = 0.01 * error_b[2] + 0.05 * rate_error_b[2]
+
+goal = VectorGoal((1.0, 0.05, 0.0), body_axis=(1.0, 0.0, 0.0))
+controller = CustomController.from_python(track, with_pointing=True)
+mode = ADCSMode("track", goal=goal, controller=controller)
+machine = ADCSStateMachine(initial="track", modes=[mode])
+adcs = ADCSSubsystem(reaction_wheels=[wheel], state_machine=machine, N=2)
+```
+
+For a Numba kernel, use `CustomController(kernel, with_pointing=True)` and
+Numba-compatible rotation functions. Both forms run on the Python backend.
+
+| Field | Meaning |
+|---|---|
+| `target_i` | Unit primary target direction in inertial axes. |
+| `derivative_i` | Inertial time derivative of that unit vector in s⁻¹, or NaNs when the rate is unknown. |
+| `boresight_b` | Unit body axis to align with the primary target. |
+| `constrain_roll` | True when a secondary pointing constraint fixes roll. Use `inputs.goal_attitude` and `inputs.goal_rate` for full attitude tracking. |
+| `available` | False for a quaternion, angular-rate or missing goal. All three vectors then contain NaNs. |
+
+For the inertial-to-goal rotation $C$, body axis $b$ and goal-frame rate
+$\omega$, the target is $C^T b$ and its derivative is $C^T (\omega \times b)$.
+A spin about $b$ contributes zero. In a two-vector goal, the first pair defines
+the primary target and boresight. The second fixes roll. The boresight can
+differ from the spin axis. `MagSpin` continues to steer angular momentum
+$H = J\omega$.
+
+The reference reflects the active goal on each control tick. A scheduled
+goal change can switch `available` even when the same controller stays active.
+Opted-in saved runs retain the flag and require a reader that understands it.
+Reattach the original controller or state machine before replay.
+
 ## How much does the Python call cost?
 
 In the single-wheel example the callback added about **4 µs per active tick**,
@@ -150,5 +208,5 @@ NUMBA_DISABLE_JIT=1 python "$script" --n 2 --pairs 3
 
 ```{eval-rst}
 .. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.custom
-   :members: CustomController, ControllerInput
+   :members: CustomController, ControllerInput, PointingReference
 ```

@@ -42,6 +42,7 @@ from .propagation._control_loop import (
     step_ctrl,
 )
 from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
+from .hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
 from .hardware.ADCS_subsystem.estimator.runtime import (
     inherited_estimator_init,
     new_estimator_work,
@@ -380,7 +381,8 @@ def simulate_constellation(
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
     lives, estimates_all, est_tables = [], [], []
     cov_starts = np.zeros(n_sats, dtype=np.int64)
-    ctrl_rts, adcs_sm_runtimes, obc_runtimes = [], [], []
+    ctrl_rts: list[ControllerRuntime] = []
+    adcs_sm_runtimes, obc_runtimes = [], []
     obc_works, adcs_works, ctrl_works = [], [], []
     default_ctrl_idxs = np.zeros(n_sats, dtype=np.int64)
     obc_everys = np.zeros(n_sats, dtype=np.int64)
@@ -594,6 +596,7 @@ def simulate_constellation(
     custom = {
         i for i in range(n_sats)
         if len(ctrl_rts[i].custom.kernels) or len(lives[i].custom.kernels)
+        or len(ctrl_rts[i].custom.pointing_kernels)
     }
     if len(custom) > 1:
         # An interval (start, end] this long contains at most one distinct

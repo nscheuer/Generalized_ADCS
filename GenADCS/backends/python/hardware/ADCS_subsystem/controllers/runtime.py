@@ -366,6 +366,7 @@ def step_controller(
     dipole_commands: np.ndarray,
     time_s: float = 0.0,
     goal_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    roll: int = -1,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Dispatch to the compiled control law for ``ctrl_idx``."""
     kind = ctrl_rt.kinds[ctrl_idx]
@@ -374,8 +375,22 @@ def step_controller(
 
     if kind == CTRL_CUSTOM:
         step_custom(
-            ctrl_idx, time_s, dt_ctrl, q, omega, q_goal, w_goal, wheel_momenta,
-            readings, sensor_config[9], ctrl_rt, ctrl_work, wheel_commands, dipole_commands,
+            ctrl_idx,
+            time_s,
+            dt_ctrl,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            readings,
+            sensor_config[9],
+            ctrl_rt,
+            ctrl_work,
+            wheel_commands,
+            dipole_commands,
+            goal_axis,
+            roll,
         )
         return nan_3, nan_q, nan_3, nan_3
 
