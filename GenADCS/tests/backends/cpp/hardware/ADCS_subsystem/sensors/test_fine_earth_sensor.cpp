@@ -14,19 +14,19 @@ namespace {
                                std::to_string(__LINE__) + " failed: " #x);     \
   } while (false)
 using V = FineEarthSensor::V;
-using Q = FineEarthSensor::Q;
+using QuatArray = FineEarthSensor::QuatArray;
 using V2 = FineEarthSensor::V2;
 using M2 = FineEarthSensor::M2;
-const Q identity{{1, 0, 0, 0}};
-Q axis_angle(V axis, double angle) {
+const QuatArray identity{{1, 0, 0, 0}};
+QuatArray axis_angle(V axis, double angle) {
   double n =
       std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
   double k = std::sin(angle / 2) / n;
   return {{std::cos(angle / 2), axis[0] * k, axis[1] * k, axis[2] * k}};
 }
-FineEarthSensor sensor(M2 noise = {{{{1e-6, 0}}, {{0, 2e-6}}}},
-                       V2 bias = {{0, 0}}, V2 fov = {{.6, .7}},
-                       Q orientation = identity, Q misalignment = identity) {
+FineEarthSensor sensor(M2 noise = {{{{1e-6, 0}}, {{0, 2e-6}}}}, V2 bias = {{0, 0}},
+                       V2 fov = {{.6, .7}}, QuatArray orientation = identity,
+                       QuatArray misalignment = identity) {
   if (noise[0][0] == 0)
     noise = {{{{1e-6, 0}}, {{0, 2e-6}}}};
   return FineEarthSensor(V{{0, 0, 0}}, orientation, misalignment, noise, bias,
@@ -36,7 +36,7 @@ void near(double a, double b, double tolerance = 1e-9) {
   CHECK(std::abs(a - b) <= tolerance);
 }
 void test_mounted_angles() {
-  Q om = axis_angle({{0, 1, 0}}, .2), mm = axis_angle({{1, 0, 0}}, -.1),
+  QuatArray om = axis_angle({{0, 1, 0}}, .2), mm = axis_angle({{1, 0, 0}}, -.1),
     att = axis_angle({{0, 0, 1}}, .3);
   V earth{{.2, -.1, .97}};
   double n = std::sqrt(.2 * .2 + .1 * .1 + .97 * .97);
@@ -80,7 +80,7 @@ void test_attitude_jacobians() {
       near(jm[i][j], 2 * jq[i][j]);
       near(ja[i][j], .5 * jq[i][j]);
     }
-  Q dq = axis_angle({{1, 2, 0}}, .1);
+  QuatArray dq = axis_angle({{1, 2, 0}}, .1);
   V delta{{.01, -.02, .03}};
   auto nq = s.jacobian_relative_quaternion(earth, identity, dq),
        nm = s.jacobian_relative_mrp(earth, identity, delta),
@@ -100,7 +100,7 @@ void test_availability() {
   CHECK(!s.availability({{0, std::sin(.4), std::cos(.4)}}, identity));
 }
 void test_fisher() {
-  Q mis = axis_angle({{1, 0, 0}}, .1);
+  QuatArray mis = axis_angle({{1, 0, 0}}, .1);
   FineEarthSensor s =
       sensor({{{{.01, 0}}, {{0, .02}}}}, {{0, 0}}, {{.6, .7}}, identity, mis);
   V earth{{.1, .2, .97}};

@@ -6,7 +6,7 @@
 namespace omni::hardware::sensors {
 // Earth and Sun use the same two-axis direction measurement model.
 struct FineEarthSensor : FineSunSensor {
-  FineEarthSensor(V position, Q orientation, Q misalignment, M2 noise, V2 bias,
+  FineEarthSensor(V position, QuatArray orientation, QuatArray misalignment, M2 noise, V2 bias,
                   V2 fov_half_angles, bool estimate_bias = false)
       : FineSunSensor(position, orientation, misalignment, noise, bias,
                       fov_half_angles, estimate_bias) {

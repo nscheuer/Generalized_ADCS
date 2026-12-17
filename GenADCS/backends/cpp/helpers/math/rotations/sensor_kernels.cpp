@@ -4,7 +4,7 @@
 #include <Eigen/Geometry>
 #include <cmath>
 namespace omni::hardware::sensors::kernels {
-Q normalize(Q q) {
+QuatArray normalize(QuatArray q) {
   double norm2 = 0.0;
   for (double x : q) {
     norm2 += x * x;
@@ -17,7 +17,7 @@ Q normalize(Q q) {
   }
   return q;
 }
-Q multiply(const Q &a, const Q &b) {
+QuatArray multiply(const QuatArray &a, const QuatArray &b) {
   return {{a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
            a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
            a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
@@ -38,7 +38,7 @@ V vector(const EV &v) {
   return r;
 }
 M identity() { return matrix(EM::Identity()); }
-M quaternion_matrix(const Q &q) {
+M quaternion_matrix(const QuatArray &q) {
   Eigen::Quaterniond rotation(q[0], q[1], q[2], q[3]);
   return matrix(rotation.toRotationMatrix());
 }
@@ -71,7 +71,7 @@ M inverse_from_cholesky(const M &l) {
   return matrix(EM(lower.transpose().triangularView<Eigen::Upper>().solve(
       lower.triangularView<Eigen::Lower>().solve(EM::Identity()))));
 }
-Q rotation_vector_quaternion(const V &v) {
+QuatArray rotation_vector_quaternion(const V &v) {
   const double angle = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
   if (angle == 0.0) {
     return {{1, 0, 0, 0}};
@@ -79,20 +79,20 @@ Q rotation_vector_quaternion(const V &v) {
   const double factor = std::sin(0.5 * angle) / angle;
   return {{std::cos(0.5 * angle), factor * v[0], factor * v[1], factor * v[2]}};
 }
-M mounting_dcm(const Q &orientation, const Q &misalignment) {
+M mounting_dcm(const QuatArray &orientation, const QuatArray &misalignment) {
   return quaternion_matrix(multiply(misalignment, orientation));
 }
-V rotate_inertial_to_sensor(const V &field, const Q &attitude,
-                            const Q &orientation, const Q &misalignment) {
+V rotate_inertial_to_sensor(const V &field, const QuatArray &attitude, const QuatArray &orientation,
+                            const QuatArray &misalignment) {
   return multiply(mounting_dcm(orientation, misalignment),
                   multiply(quaternion_matrix(normalize(attitude)), field));
 }
-V rotate_body_to_sensor(const V &body, const Q &orientation,
-                        const Q &misalignment) {
+V rotate_body_to_sensor(const V &body, const QuatArray &orientation,
+                        const QuatArray &misalignment) {
   return multiply(mounting_dcm(orientation, misalignment), body);
 }
-M attitude_vector_jacobian_quaternion(const V &vector, const Q &delta) {
-  const Q q = normalize(delta);
+M attitude_vector_jacobian_quaternion(const V &vector, const QuatArray &delta) {
+  const QuatArray q = normalize(delta);
   const V rotated = multiply(quaternion_matrix(q), vector);
   const V v{{q[1], q[2], q[3]}};
   return scale(-2.0,
@@ -104,8 +104,8 @@ M attitude_vector_jacobian_mrp(const V &vector, const V &delta) {
   const double square = delta[0] * delta[0] + delta[1] * delta[1] +
                         delta[2] * delta[2],
                den = 1.0 + square;
-  const Q q{{(1.0 - square) / den, 2 * delta[0] / den, 2 * delta[1] / den,
-             2 * delta[2] / den}};
+  const QuatArray q{
+      {(1.0 - square) / den, 2 * delta[0] / den, 2 * delta[1] / den, 2 * delta[2] / den}};
   const V rotated = multiply(quaternion_matrix(q), vector);
   const M term =
       add(scale(1.0 - square, identity()),
