@@ -94,47 +94,30 @@ Eigen::Vector3d mrp_feedback_linearized_step(
 }
 
 MRPFeedbackLinearized::MRPFeedbackLinearized(double kp, double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(double kp,
-                                             const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(double kp, const Eigen::Vector3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(double kp,
-                                             const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(double kp, const Eigen::Matrix3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp,
-                                             double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp, double kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp,
-                                             const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp,
-                                             const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp, const Eigen::Matrix3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp,
-                                             double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp, double kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp,
-                                             const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp, const Eigen::Vector3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp,
-                                             const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 } // namespace omni::hardware::controllers

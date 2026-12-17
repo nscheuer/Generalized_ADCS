@@ -44,7 +44,7 @@ lovera_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen:
 
 Lovera::Lovera(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, double epsilon,
                bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)), epsilon_(epsilon),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")), epsilon_(epsilon),
       gyro_compensation_(gyro_compensation) {
   if (!std::isfinite(epsilon_) || epsilon_ <= 0.0) {
     throw std::invalid_argument("Lovera epsilon must be finite and positive");
@@ -53,7 +53,7 @@ Lovera::Lovera(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, double epsi
 
 Lovera::Lovera(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, double epsilon,
                bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)), epsilon_(epsilon),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")), epsilon_(epsilon),
       gyro_compensation_(gyro_compensation) {
   if (!std::isfinite(epsilon_) || epsilon_ <= 0.0) {
     throw std::invalid_argument("Lovera epsilon must be finite and positive");
@@ -61,7 +61,7 @@ Lovera::Lovera(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, double epsi
 }
 
 Lovera::Lovera(double kp, double kd, double epsilon, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)), epsilon_(epsilon),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")), epsilon_(epsilon),
       gyro_compensation_(gyro_compensation) {
   if (!std::isfinite(epsilon_) || epsilon_ <= 0.0) {
     throw std::invalid_argument("Lovera epsilon must be finite and positive");

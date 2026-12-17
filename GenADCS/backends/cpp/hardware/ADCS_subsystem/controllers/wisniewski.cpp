@@ -46,15 +46,15 @@ Eigen::Vector3d wisniewski_step(const Eigen::Vector4d &q, const Eigen::Vector3d 
 }
 
 Wisniewski::Wisniewski(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")),
       gyro_compensation_(gyro_compensation) {}
 
 Wisniewski::Wisniewski(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")),
       gyro_compensation_(gyro_compensation) {}
 
 Wisniewski::Wisniewski(double kp, double kd, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")),
       gyro_compensation_(gyro_compensation) {}
 
 void Wisniewski::validate_sensors(
