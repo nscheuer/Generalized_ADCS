@@ -16,24 +16,7 @@ from typing import Any
 
 import numpy as np
 
-_NATIVE_GOALS = frozenset({
-    "NoGoal",
-    "NadirGoal",
-    "ZenithGoal",
-    "AlongTrackGoal",
-    "CrossTrackGoal",
-    "VelocityGoal",
-    "SunGoal",
-    "QuaternionGoal",
-    "AngularRateGoal",
-    "VectorGoal",
-    "TwoVectorGoal",
-    "CoordinateGoal",
-    "CoordinateFMCGoal",
-    "BFieldGoal",
-    "AntiBFieldGoal",
-    "PerpBFieldGoal",
-})
+from .goal_records import goal_kind
 
 _NATIVE_CONTROLLERS = frozenset({
     "NoController",
@@ -143,8 +126,22 @@ def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
             add(binding[1])
         elif not isinstance(binding, str):
             add(binding)
-    for transition in getattr(mission, "transitions", ()) or ():
-        add(getattr(getattr(transition, "trigger", None), "goal", None))
+    # Native conversion also visits InFOV inside boolean and timed conditions,
+    # even though only a top-level InFOV issues a goal command.
+    transitions = getattr(mission, "transitions", ()) or ()
+    triggers = [getattr(tr, "trigger", None) for tr in transitions]
+    # Keep native wrappers alive so a later child cannot reuse a visited id.
+    seen_triggers: dict[int, Any] = {}
+    while triggers:
+        trigger = triggers.pop()
+        if trigger is None or id(trigger) in seen_triggers:
+            continue
+        seen_triggers[id(trigger)] = trigger
+        add(getattr(trigger, "goal", None))
+        triggers.extend(getattr(trigger, "triggers", ()))  # And, Or
+        child = getattr(trigger, "trigger", None)  # Not, HoldFor
+        if child is not None:
+            triggers.append(child)
     for owner in (mission, obc):
         for entry in getattr(owner, "timeline", ()) or ():
             if len(entry) == 3:
@@ -308,16 +305,6 @@ def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
         )
 
 
-def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal is supported on C/Rust."""
-    gname = _type_name(goal)
-    if gname not in _NATIVE_GOALS:
-        raise NotImplementedError(
-            f"Goal {gname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_GOALS)})."
-        )
-
-
 def _same_model(left: Any, right: Any) -> bool:
     """Compare built-in model parameters exactly, including array shape and values."""
     if left is right:
@@ -448,9 +435,10 @@ def validate_simulation_config(
             raise NotImplementedError("CustomEstimator is supported only on the Python backend")
         for ctrl in _iter_controllers_from_adcs(adcs):
             _validate_native_controller(ctrl, backend)
-        obc = getattr(satellite, "obc", None)
-        for goal in _iter_goals_from_adcs(adcs, obc):
-            _validate_native_goal(goal, backend)
+
+    obc = getattr(satellite, "obc", None)
+    for goal in _iter_goals_from_adcs(adcs, obc):
+        goal_kind(goal)
 
 
 def _is_builtin_model(model: object, package: str, supported: Collection[str]) -> bool:
