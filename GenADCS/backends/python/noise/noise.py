@@ -149,7 +149,8 @@ class Noise:
         factor = getattr(self, "cholesky_factor", None)
         if factor is None:
             raise NotImplementedError(
-                "configure a covariance or use a concrete noise model"
+                f"{type(self).__name__}.apply() has no Gaussian covariance. "
+                "Use Noise(covariance=...) for direct sampling."
             )
         value = np.asarray(value, dtype=np.float64)
         if value.shape != (factor.shape[0],):

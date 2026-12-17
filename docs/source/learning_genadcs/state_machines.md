@@ -97,6 +97,13 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `FDIRTriggered(monitor)` | never on its own. It chooses where FDIR sends the satellite when a monitor trips in the source mode. |
 | `And(...)` / `Or(...)` / `Not(...)` | combine condition triggers with a logical AND, OR, or NOT. |
 
+Covariance and angular-rate thresholds use strict comparisons. Equality
+does not trigger a transition or a fault. If a mode has no estimator or
+the covariance trace is unavailable (NaN), neither covariance condition
+fires and the covariance monitor stays quiet. If the trace overflows to
+positive infinity, it exceeds every finite limit. Only the transitions
+and monitors you configure can act on that reading.
+
 Both visibility triggers use geodetic latitude and longitude in degrees.
 For a station 3,571 metres above the WGS84 ellipsoid, pass `alt_km=3.571`.
 The orbital altitude thresholds `AltitudeAbove` and `AltitudeBelow` instead

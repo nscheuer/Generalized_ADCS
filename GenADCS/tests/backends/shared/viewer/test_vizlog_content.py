@@ -218,12 +218,14 @@ def test_boresight_follows_the_active_goal(log):
 
 def test_timeline_boresights_follow_runtime_goal_ids(tmp_path):
     satellite = _satellite(goals=[QuaternionGoal((1.0, 0.0, 0.0, 0.0))])
-    machine = satellite.adcs.state_machine
-    machine.timeline = [
+    timeline = [
         (20.0, NadirGoal(boresight=(1.0, 0.0, 0.0))),
         (10.0, SunGoal(boresight=(0.0, 1.0, 0.0))),
         (30.0, "mode0"),
     ]
+    original = satellite.adcs.state_machine
+    machine = hardware.ADCSStateMachine(original.initial, original.modes, timeline)
+    satellite.adcs.state_machine = machine
     runtime = prepare_adcs_sm(machine)
     ids = [runtime.mode_default_goal[0], *runtime.tl_goals[:-1]]
     log = _vizlog(tmp_path, satellite, adcs_goal=np.asarray(ids, dtype=float)[:, None])

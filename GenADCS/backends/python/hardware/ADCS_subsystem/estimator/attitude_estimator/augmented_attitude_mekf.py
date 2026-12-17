@@ -469,8 +469,8 @@ def predict_augmented(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate nominal state, augmented parameters (random walk), and full covariance."""
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     n_total = p.shape[0]
     n_aug = aug_state.size
     if dt == 0.0:

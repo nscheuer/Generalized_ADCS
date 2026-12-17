@@ -17,7 +17,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     dcm_to_quaternion,
 )
 
-from ._orbital_kernels import _boresight_rotation
+from ._orbital_kernels import _boresight_rotation, _pointing_reference
 from .goal import Goal, validate_reference_state, validate_vector
 
 # Forward-motion compensation (CoordinateFMCGoal).
@@ -32,13 +32,19 @@ _FMC_RATE_STEP_S = 0.25
 
 
 @njit(cache=True, nogil=True)
-def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
+def _coordinate_line_of_sight(position, epoch_jd, target_ecef):
+    """Inertial unit vector from the spacecraft to the target."""
     target = ecef_to_gcrf_matrix(epoch_jd, epoch_jd) @ target_ecef
     relative = target - position
     distance = np.linalg.norm(relative)
     if distance == 0.0:
         raise ValueError("spacecraft position coincides with coordinate target")
-    z_axis = relative / distance
+    return relative / distance
+
+
+@njit(cache=True, nogil=True)
+def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
+    z_axis = _coordinate_line_of_sight(position, epoch_jd, target_ecef)
 
     x_raw = velocity - np.dot(velocity, z_axis) * z_axis
     x_norm = np.linalg.norm(x_raw)
@@ -267,21 +273,22 @@ def _fmc_line_of_sight(
 
 
 @njit(cache=True, nogil=True)
-def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight):
-    """Return full frame attitude and feed-forward body rate.
+def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight, constrain_roll):
+    """Return the reference attitude and feed-forward body rate.
 
-    The body +Z axis points from the spacecraft to the target. Body +X follows
-    projected velocity to resolve roll. A central difference of the complete
-    frame includes both line-of-sight motion and roll-frame motion. A
-    boresight other than +Z rotates that frame by the minimal rotation taking
-    +Z to the boresight, as the orbit-relative goals do.
+    The body +Z axis points from the spacecraft to the target. When
+    ``constrain_roll`` is True, body +X follows projected velocity to resolve
+    roll, and a central difference of the complete frame includes both
+    line-of-sight motion and roll-frame motion. A boresight other than +Z
+    rotates that frame by the minimal rotation taking +Z to the boresight, as
+    the orbit-relative goals do. When False, roll is free as in
+    :func:`_pointing_reference`, with the line-of-sight rate from the same
+    central difference.
     """
     position = state[7:10]
     velocity = state[10:13]
-    dcm = _coordinate_dcm(position, velocity, epoch_jd, target_ecef)
-    quaternion = dcm_to_quaternion(dcm)
 
-    # Differentiate the complete frame over a one-second centered interval.
+    # Differentiate over a one-second centered interval.
     # The central-body two-body acceleration provides the state derivative;
     # Earth rotation enters through the epoch-dependent ECEF/GCRF transform.
     radius = np.linalg.norm(position)
@@ -294,6 +301,23 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight):
     plus_velocity = velocity + step * acceleration
     minus_velocity = velocity - step * acceleration
     day_step = step / 86400.0
+    if not constrain_roll:
+        z_axis = _coordinate_line_of_sight(position, epoch_jd, target_ecef)
+        z_plus = _coordinate_line_of_sight(
+            plus_position, epoch_jd + day_step, target_ecef
+        )
+        z_minus = _coordinate_line_of_sight(
+            minus_position, epoch_jd - day_step, target_ecef
+        )
+        z_dot = (z_plus - z_minus) / (2.0 * step)
+        # Free roll uses no roll axis.
+        unused = np.zeros(3)
+        return _pointing_reference(
+            state, z_axis, z_dot, unused, unused, boresight, False
+        )
+
+    dcm = _coordinate_dcm(position, velocity, epoch_jd, target_ecef)
+    quaternion = dcm_to_quaternion(dcm)
     dcm_plus = _coordinate_dcm(
         plus_position, plus_velocity, epoch_jd + day_step, target_ecef
     )
@@ -318,7 +342,14 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight):
 
 @njit(cache=True, nogil=True)
 def _coordinate_fmc_rate(
-    state, epoch_jd, target_ground, mu, fmc_level, max_off_nadir_rad, height_m
+    state,
+    epoch_jd,
+    target_ground,
+    mu,
+    fmc_level,
+    max_off_nadir_rad,
+    height_m,
+    constrain_roll,
 ):
     """Return attitude/rate for forward-motion compensation over a target.
 
@@ -328,7 +359,9 @@ def _coordinate_fmc_rate(
     the ground track at ``1 / fmc_level`` of the ground speed and crosses the
     target at ``t_c``. Outside the pass window the reference is nadir
     pointing. The rate is a central difference of the same frame over
-    +/-0.25 s along the two-body orbit.
+    +/-0.25 s along the two-body orbit. When ``constrain_roll`` is False, roll
+    is free as in :func:`_pointing_reference` and the same central difference
+    gives the line-of-sight rate alone.
     """
     position_gcrf = state[7:10]
     velocity_gcrf = state[10:13]
@@ -384,6 +417,21 @@ def _coordinate_fmc_rate(
         z_plus = -plus_position / np.linalg.norm(plus_position)
         z_minus = -minus_position / np.linalg.norm(minus_position)
 
+    if not constrain_roll:
+        frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
+        z_dot = (z_plus - z_minus) / (2.0 * step)
+        # Free roll uses no roll axis.
+        unused = np.zeros(3)
+        return _pointing_reference(
+            state,
+            frame_to_gcrf @ np.ascontiguousarray(z_axis),
+            frame_to_gcrf @ np.ascontiguousarray(z_dot),
+            unused,
+            unused,
+            np.array([0.0, 0.0, 1.0]),
+            False,
+        )
+
     dcm = _line_of_sight_dcm(position, velocity, z_axis)
     dcm_plus = _line_of_sight_dcm(plus_position, plus_velocity, z_plus)
     dcm_minus = _line_of_sight_dcm(minus_position, minus_velocity, z_minus)
@@ -416,13 +464,29 @@ class CoordinateGoal(Goal):
         Body-frame axis to point at the coordinate (normalized; default
         ``[0, 0, 1]``). The pointing frame is rotated by the minimal rotation
         taking +Z to this axis, as in the orbit-relative goals.
+    constrain_roll : bool, optional
+        With ``False`` (default) the shortest-arc rotation from the current
+        attitude points the boresight at the coordinate and leaves roll free,
+        as in the orbit-relative goals. The reference rate is then the turn
+        rate of the line of sight, with no component along the boresight. With
+        ``True`` body +X (before the boresight rotation) follows the velocity
+        projected normal to the line of sight, and the rate is that of the
+        whole frame.
     """
 
     kernel = staticmethod(_coordinate_reference)
 
     def __init__(
-        self, lat: float, lon: float, alt_km: float = 0.0, boresight=None
+        self,
+        lat: float,
+        lon: float,
+        alt_km: float = 0.0,
+        boresight=None,
+        constrain_roll: bool = False,
     ) -> None:
+        if not isinstance(constrain_roll, bool):
+            raise TypeError("constrain_roll must be a bool")
+        self.constrain_roll = constrain_roll
         lat, lon, alt_km = float(lat), float(lon), float(alt_km)
         if not all(map(math.isfinite, (lat, lon, alt_km))):
             raise ValueError("latitude, longitude, and altitude must be finite")
@@ -469,7 +533,12 @@ class CoordinateGoal(Goal):
         if not math.isfinite(float(epoch_jd)):
             raise ValueError("epoch_jd must be finite")
         return self.kernel(
-            state, float(epoch_jd), self.target_ecef_m, runtime.mu, self._boresight
+            state,
+            float(epoch_jd),
+            self.target_ecef_m,
+            runtime.mu,
+            self._boresight,
+            self.constrain_roll,
         )
 
 

@@ -308,3 +308,56 @@ fn bus_inertia_removes_rotor_spin_inertia() {
         }
     }
 }
+
+#[test]
+fn covariance_trace_reads_the_live_diagonal_including_the_last_state() {
+    use crate::attitude_ekf::AttitudeEKF;
+    use crate::augmented_attitude_mekf::{AugmentedAttitudeMEKF, PsdSpec};
+
+    fn covariance<const N: usize>() -> [[f64; N]; N] {
+        let mut p = [[0.125; N]; N];
+        for (i, row) in p.iter_mut().enumerate() {
+            row[i] = (i + 1) as f64;
+        }
+        p
+    }
+
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let w = [0.0; 3];
+    let psd = [[0.0; 3]; 3];
+    let sampler = |estimate| SimulationSampler::new(vec![], [0; 8], estimate, 2_461_000.5, 7, false);
+    assert!(sampler(None).covariance_trace().is_nan());
+
+    let plain = AttitudeEstimator::new(q, w, covariance(), psd, vec![]).unwrap();
+    let mut live = sampler(Some(EstimateState::Mekf(plain)));
+    assert_eq!(live.covariance_trace(), 21.0);
+    // The seeded row still holds the original matrix. Only the live state changed.
+    for last in [12.0, f64::INFINITY, f64::NAN] {
+        let Some(EstimateState::Mekf(b)) = &mut live.estimate else {
+            unreachable!()
+        };
+        b.covariance[5][5] = last;
+        if last.is_nan() {
+            assert!(live.covariance_trace().is_nan());
+        } else {
+            assert_eq!(live.covariance_trace(), 15.0 + last);
+        }
+    }
+
+    let ekf = AttitudeEKF::new(q, w, covariance(), psd, vec![]).unwrap();
+    assert_eq!(sampler(Some(EstimateState::Ekf(ekf))).covariance_trace(), 28.0);
+
+    let augmented = AugmentedAttitudeMEKF::new(
+        q, w, covariance::<9>().map(|row| row.to_vec()).to_vec(), psd,
+        PsdSpec::Scalar(0.0), None,
+        false, None, PsdSpec::Scalar(0.0),
+        false, None, PsdSpec::Scalar(0.0),
+        true, None, PsdSpec::Scalar(0.0),
+        Some(runtime().inertia), vec![],
+    )
+    .unwrap()
+    .into_runtime_state(&[], None)
+    .unwrap();
+    let live = sampler(Some(EstimateState::AugmentedMekf(augmented)));
+    assert_eq!(live.covariance_trace(), 45.0);
+}

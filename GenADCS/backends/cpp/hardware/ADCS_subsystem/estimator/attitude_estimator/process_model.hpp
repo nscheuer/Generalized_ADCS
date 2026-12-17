@@ -73,7 +73,7 @@ public:
                Eigen::VectorXd drag_coefficients = Eigen::VectorXd(0),
                Eigen::MatrixXd optical_coefficients = Eigen::MatrixXd(0, 3),
                Eigen::Vector3d dipole = Eigen::Vector3d::Zero(),
-               double mu = 3.986004418e14);
+               double mu = 3.986004415e14);
   /// Inputs of the step ending now; remembers its end values. The first call
   /// uses the current values at both ends (exact for the zero-length first
   /// prediction).

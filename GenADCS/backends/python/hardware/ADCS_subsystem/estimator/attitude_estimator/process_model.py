@@ -73,6 +73,38 @@ def _owned(value, dtype=np.float64) -> np.ndarray:
     return np.array(value, dtype=dtype, order="C", copy=True)
 
 
+def _positive_definite(j: np.ndarray) -> bool:
+    if not np.isfinite(j).all():
+        return False
+    try:
+        factor = np.linalg.cholesky(j)
+    except np.linalg.LinAlgError:
+        return False
+    # A singular pivot can round upward. Use the covariance roundoff scale.
+    tol = 64 * 3 * np.finfo(np.float64).eps
+    return bool(np.all(np.diag(factor) ** 2 > tol * np.diag(j)))
+
+
+def _validated_inertia(value: np.ndarray) -> np.ndarray:
+    """Use the handoff relative Frobenius tolerance, then test the tensor we store."""
+    error = "inertia must be a finite symmetric positive definite 3x3 matrix"
+    j = _owned(value)
+    if j.shape != (3, 3) or not np.isfinite(j).all():
+        raise ValueError(error)
+    scale = np.max(np.abs(j))
+    if scale == 0.0:
+        raise ValueError(error)
+    scaled = j / scale
+    if np.linalg.norm(scaled - scaled.T) > 1e-8 * np.linalg.norm(scaled):
+        raise ValueError(error)
+    for i in range(3):
+        for k in range(i):
+            j[i, k] = j[k, i] = 0.5 * j[i, k] + 0.5 * j[k, i]
+    if not _positive_definite(j):
+        raise ValueError(error)
+    return j
+
+
 def disturbance_flags(names: tuple[str, ...]) -> int:
     """Return the bit mask for validated disturbance-torque names."""
     flags = 0
@@ -103,14 +135,14 @@ def process_model(
     angular-acceleration solve uses the inertia without the wheel rotors'
     spin-axis terms, matching the truth dynamics.
     """
-    inertia = _owned(inertia, dtype=np.float64)
+    inertia = _validated_inertia(inertia)
     wheel_axes = _owned(wheel_axes, dtype=np.float64).reshape((-1, 3))
     wheel_inertias = _owned(wheel_inertias, dtype=np.float64).reshape(-1)
     mtq_axes = _owned(mtq_axes, dtype=np.float64).reshape((-1, 3))
     bus = inertia.copy()
     for i in range(wheel_axes.shape[0]):
         bus -= wheel_inertias[i] * np.outer(wheel_axes[i], wheel_axes[i])
-    if mode == 1 and np.linalg.eigvalsh(bus).min() <= 0.0:
+    if mode == 1 and not _positive_definite(bus):
         raise ValueError("estimator inertia excluding wheel rotors must be positive definite")
     noise = _owned(control_noise, dtype=np.float64).reshape(-1)
     return (
@@ -332,12 +364,14 @@ def error_jacobians(q: np.ndarray, w: np.ndarray, model, inputs):
     for i in range(n_w):
         momentum += wheel_axes[i] * h[i]
     f[3:, 3:] = inverse_bus @ (skew(momentum) - skew(w) @ inertia)
-    for j in range(3):
-        d = np.zeros(3)
-        d[j] = _JACOBIAN_STEP
-        plus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(d), q)), model, inputs, 0.0)
-        minus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(-d), q)), model, inputs, 0.0)
-        f[3:, j] = inverse_bus @ ((plus - minus) / (2.0 * _JACOBIAN_STEP))
+    # With only body-fixed wheel torques, the attitude derivative is zero.
+    if model[0][1] != 0 or n_m > 0:
+        for j in range(3):
+            d = np.zeros(3)
+            d[j] = _JACOBIAN_STEP
+            plus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(d), q)), model, inputs, 0.0)
+            minus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(-d), q)), model, inputs, 0.0)
+            f[3:, j] = inverse_bus @ ((plus - minus) / (2.0 * _JACOBIAN_STEP))
     b = np.zeros((6, n_w + n_m))
     for i in range(n_w):
         b[3:, i] = inverse_bus @ wheel_axes[i]

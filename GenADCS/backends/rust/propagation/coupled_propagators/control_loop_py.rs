@@ -221,7 +221,8 @@ fn extract_goal(
             let boresight = extract_boresight(obj)?;
             let g = CoordinateGoal::new(lat, lon, Some(alt_km))
                 .and_then(|g| g.with_boresight(boresight))
-                .map_err(PyValueError::new_err)?;
+                .map_err(PyValueError::new_err)?
+                .with_constrain_roll(obj.getattr("constrain_roll")?.extract()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE,
@@ -236,7 +237,8 @@ fn extract_goal(
             let fmc: f64 = obj.getattr("fmc_level")?.extract()?;
             let max_off_nadir: f64 = obj.getattr("max_off_nadir_deg")?.extract()?;
             let g = CoordinateFMCGoal::new(lat, lon, Some(alt_km), Some(fmc), Some(max_off_nadir))
-                .map_err(PyValueError::new_err)?;
+                .map_err(PyValueError::new_err)?
+                .with_constrain_roll(obj.getattr("constrain_roll")?.extract()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE_FMC,

@@ -1,5 +1,6 @@
 #include "coordinate_fmc_goal.hpp"
 
+#include "_orbit_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 #include "propagation/orbital_propagators/keplerian_orbit_propagator.hpp"
 
@@ -180,8 +181,10 @@ LineOfSight fmc_line_of_sight(const Vector3 &position, const Vector3 &velocity,
 
 CoordinateFMCGoal::CoordinateFMCGoal(double lat, double lon, double alt_km,
                                      double fmc_level,
-                                     double max_off_nadir_deg)
-    : CoordinateGoal(lat, lon, alt_km), fmc_level_(fmc_level),
+                                     double max_off_nadir_deg,
+                                     bool constrain_roll)
+    : CoordinateGoal(lat, lon, alt_km, std::nullopt, constrain_roll),
+      fmc_level_(fmc_level),
       max_off_nadir_deg_(max_off_nadir_deg) {
   if (!std::isfinite(fmc_level) || fmc_level < 1.0) {
     throw std::invalid_argument(
@@ -256,6 +259,17 @@ GoalReference CoordinateFMCGoal::reference(
     z_axis = -position.normalized();
     z_plus = -plus_position.normalized();
     z_minus = -minus_position.normalized();
+  }
+
+  if (!constrain_roll()) {
+    const Eigen::Matrix3d frame_to_gcrf = gcrf_to_frame.transpose();
+    const Vector3 z_gcrf = frame_to_gcrf * z_axis;
+    const Vector3 z_dot_gcrf =
+        frame_to_gcrf * ((z_plus - z_minus) / (2.0 * step));
+    // Free roll uses no roll axis.
+    const Vector3 unused = Vector3::Zero();
+    return detail::pointing_reference(state, z_gcrf, z_dot_gcrf, unused, unused,
+                                      boresight(), false);
   }
 
   const Eigen::Matrix3d dcm = line_of_sight_dcm(position, velocity, z_axis);

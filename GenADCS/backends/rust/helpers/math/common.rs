@@ -27,6 +27,25 @@ pub fn qnormalize_native(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
         Ok(q.map(|value| value / norm))
     }
 }
+/// Normalize without checking: a zero norm divides silently, yielding NaN or
+/// infinite components, as the bare `q / |q|` sensors and filters did.
+pub fn qnormalize_unchecked(q: [f64; 4]) -> [f64; 4] {
+    let norm = qnorm(q);
+    q.map(|value| value / norm)
+}
+/// Normalize, rejecting a zero or non-finite norm.
+pub fn qnormalize_checked(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
+    let norm = qnorm(q);
+    if norm == 0.0 || !norm.is_finite() {
+        Err("quaternion must have nonzero finite norm")
+    } else {
+        Ok(q.map(|value| value / norm))
+    }
+}
+/// Normalize to the identity quaternion `[1, 0, 0, 0]` on zero norm.
+pub fn qnormalize_or_identity(q: [f64; 4]) -> [f64; 4] {
+    qnormalize_native(q).unwrap_or([1.0, 0.0, 0.0, 0.0])
+}
 pub fn qconj(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
@@ -71,6 +90,10 @@ pub fn tr(a: M) -> M {
 pub fn mv(a: M, b: [f64; 3]) -> [f64; 3] {
     let v = a * SVector::<f64, 3>::from_row_slice(&b);
     [v[0], v[1], v[2]]
+}
+/// Matrix-vector product for plain nested-array 3x3 matrices and vectors.
+pub fn mv3(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 pub fn proper_dcm(m: M) -> bool {
     (m.transpose() * m - M::identity()).norm() <= 1e-8 && (m.determinant() - 1.0).abs() <= 1e-8

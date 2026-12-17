@@ -13,7 +13,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
-    apply_hw_mask,
     compile_actuator_masks,
     compile_sensor_mask,
     compile_thruster_mask,
@@ -100,6 +99,7 @@ _COND_WHEEL_SAT_ABOVE = 23
 _COND_RATE_ERR_BELOW = 24
 _COND_RATE_ERR_ABOVE = 25
 _COND_EST_VALID = 26
+_CONDITION_STACK_SIZE = 32
 
 _OBC_WORK_BASE = 6
 _R_EARTH_M = 6378137.0
@@ -321,6 +321,147 @@ def _disabled_runtime() -> OBCRuntime:
     )
 
 
+def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
+    """Count live operands in evaluation order, including each immediate reduction."""
+    depth = 0
+    for index in range(start, end):
+        kind = ops[index]
+        if kind in (_COND_AND, _COND_OR):
+            depth -= 1
+        elif kind not in (_COND_NOT, _COND_HOLD_FOR):
+            depth += 1
+            if depth > _CONDITION_STACK_SIZE:
+                raise ValueError(
+                    f"OBC condition exceeds the limit of {_CONDITION_STACK_SIZE} simultaneous operands"
+                )
+
+
+class _ConditionCompiler:
+    """Build the postfix condition program before entering Numba.
+
+    Each operation has a kind, numeric argument and optional table index.
+    Composite conditions emit their children first. A clock belongs to the
+    transition that created it, even when several source modes share it.
+    """
+
+    def __init__(self, after_timers: list[tuple[float, int, int, list[int]]]) -> None:
+        self.after_timers = after_timers
+        self.op_kind: list[int] = []
+        self.op_param: list[float] = []
+        self.op_fov_idx: list[int] = []
+        self.fov_ecef: list[np.ndarray] = []
+        self.fov_cos: list[float] = []
+        self.fov_neg: list[bool] = []
+        self.sun_boresights: list[np.ndarray] = []
+        self.sun_cos: list[float] = []
+        self.hold_sources: list[list[int]] = []
+        self.has_ace_cond = False
+        self.has_eclipse_cond = False
+        self.has_sun_cond = False
+        self.has_rate_err_cond = False
+
+    def _emit(self, kind: int, parameter: float = 0.0, index: int = -1) -> None:
+        self.op_kind.append(kind)
+        self.op_param.append(parameter)
+        self.op_fov_idx.append(index)
+
+    def compile(self, trigger: object, sources: list[int]) -> tuple[int, int]:
+        """Return the half-open range of instructions for one transition."""
+        start = len(self.op_kind)
+        self._visit(trigger, sources)
+        end = len(self.op_kind)
+        _check_condition_stack(self.op_kind, start, end)
+        return start, end
+
+    def _visit(self, trig: object, sources: list[int]) -> None:
+        if isinstance(trig, (And, Or)):
+            operator = _COND_AND if isinstance(trig, And) else _COND_OR
+            self._visit(trig.triggers[0], sources)
+            for sub in trig.triggers[1:]:
+                self._visit(sub, sources)
+                self._emit(operator)
+        elif isinstance(trig, Not):
+            self._visit(trig.trigger, sources)
+            self._emit(_COND_NOT)
+        elif isinstance(trig, RateBelow):
+            self._emit(_COND_RATE_BELOW, float(trig.threshold))
+        elif isinstance(trig, RateAbove):
+            self._emit(_COND_RATE_ABOVE, float(trig.threshold))
+        elif isinstance(trig, ACEBelow):
+            self.has_ace_cond = True
+            self._emit(_COND_ACE_BELOW, float(trig.threshold))
+        elif isinstance(trig, ACEAbove):
+            self.has_ace_cond = True
+            self._emit(_COND_ACE_ABOVE, float(trig.threshold))
+        elif isinstance(trig, WheelAbove):
+            self._emit(_COND_WHEEL_ABOVE, float(trig.threshold))
+        elif isinstance(trig, WheelBelow):
+            self._emit(_COND_WHEEL_BELOW, float(trig.threshold))
+        elif isinstance(trig, CovarianceAbove):
+            self._emit(_COND_COV_ABOVE, float(trig.threshold))
+        elif isinstance(trig, CovarianceBelow):
+            self._emit(_COND_COV_BELOW, float(trig.threshold))
+        elif isinstance(trig, InEclipse):
+            self.has_eclipse_cond = True
+            self._emit(_COND_IN_ECLIPSE)
+            if trig.negate:
+                self._emit(_COND_NOT)
+        elif isinstance(trig, After):
+            self._emit(_COND_AFTER, float(trig.duration), index=len(self.after_timers))
+            self.after_timers.append((float(trig.duration), -1, 0, sources))
+        elif isinstance(trig, HoldFor):
+            self._visit(trig.trigger, sources)
+            hold_idx = len(self.hold_sources)
+            self.hold_sources.append(sources)
+            self._emit(_COND_HOLD_FOR, float(trig.duration), index=hold_idx)
+        elif isinstance(trig, MissionTimeAfter):
+            self._emit(_COND_MISSION_TIME_AFTER, float(trig.time_s))
+        elif isinstance(trig, InFOV):
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
+            fov_idx = len(self.fov_ecef)
+            self.fov_ecef.append(coord.target_ecef_m)
+            self.fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
+            self.fov_neg.append(bool(trig.negate))
+            self._emit(_COND_IN_FOV, index=fov_idx)
+        elif isinstance(trig, GroundStationElevationAbove):
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
+            gs_idx = len(self.fov_ecef)
+            self.fov_ecef.append(coord.target_ecef_m)
+            self.fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
+            self.fov_neg.append(bool(trig.negate))
+            self._emit(_COND_GS_ELEV_ABOVE, index=gs_idx)
+        elif isinstance(trig, (SunAngleBelow, SunAngleAbove)):
+            self.has_sun_cond = True
+            b = np.asarray(trig.boresight, dtype=np.float64)
+            b = b / np.linalg.norm(b)
+            s_idx = len(self.sun_boresights)
+            self.sun_boresights.append(b)
+            deg = trig.max_deg if isinstance(trig, SunAngleBelow) else trig.min_deg
+            self.sun_cos.append(math.cos(math.radians(deg)))
+            kind = _COND_SUN_ANGLE_BELOW if isinstance(trig, SunAngleBelow) else _COND_SUN_ANGLE_ABOVE
+            self._emit(kind, index=s_idx)
+        elif isinstance(trig, AltitudeBelow):
+            self._emit(_COND_ALT_BELOW, float(trig.alt_m))
+        elif isinstance(trig, AltitudeAbove):
+            self._emit(_COND_ALT_ABOVE, float(trig.alt_m))
+        elif isinstance(trig, WheelSaturationBelow):
+            self._emit(_COND_WHEEL_SAT_BELOW, float(trig.fraction))
+        elif isinstance(trig, WheelSaturationAbove):
+            self._emit(_COND_WHEEL_SAT_ABOVE, float(trig.fraction))
+        elif isinstance(trig, RateErrorBelow):
+            self.has_rate_err_cond = True
+            self._emit(_COND_RATE_ERR_BELOW, float(trig.threshold))
+        elif isinstance(trig, RateErrorAbove):
+            self.has_rate_err_cond = True
+            self._emit(_COND_RATE_ERR_ABOVE, float(trig.threshold))
+        elif isinstance(trig, EstimatorValid):
+            self._emit(_COND_EST_VALID)
+            if trig.negate:
+                self._emit(_COND_NOT)
+        else:
+            raise TypeError(f"unsupported condition trigger: {type(trig).__name__}")
+
+
 def prepare_obc(
     obc: OBCSubsystem | None,
     adcs_sm_runtime: ADCSSMRuntime | None = None,
@@ -482,169 +623,7 @@ def prepare_obc(
     per_state_fov: list[list[tuple[int, np.ndarray, float, bool, int, int]]] = [[] for _ in range(n_states)]
     per_state_fdir: list[list[tuple[int, int, int]]] = [[] for _ in range(n_states)]
     per_state_cond: list[list[tuple[int, int, int, int]]] = [[] for _ in range(n_states)]
-    flat_cond_op_kind: list[int] = []
-    flat_cond_op_param: list[float] = []
-    flat_cond_op_fov_idx: list[int] = []
-    flat_cond_fov_ecef: list[np.ndarray] = []
-    flat_cond_fov_cos: list[float] = []
-    flat_cond_fov_neg: list[bool] = []
-    flat_cond_sun_boresights: list[np.ndarray] = []
-    flat_cond_sun_cos: list[float] = []
-    n_hold_timers = 0
-    hold_sources: list[list[int]] = []
-    cond_sources: list[int] = []
-    has_ace_cond = False
-    has_eclipse_cond = False
-    has_sun_cond = False
-    has_rate_err_cond = False
-
-    def _compile_cond(trig: object) -> None:
-        nonlocal has_ace_cond, has_eclipse_cond, has_sun_cond, has_rate_err_cond, n_hold_timers
-        if isinstance(trig, And):
-            _compile_cond(trig.triggers[0])
-            for sub in trig.triggers[1:]:
-                _compile_cond(sub)
-                flat_cond_op_kind.append(_COND_AND)
-                flat_cond_op_param.append(0.0)
-                flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, Or):
-            _compile_cond(trig.triggers[0])
-            for sub in trig.triggers[1:]:
-                _compile_cond(sub)
-                flat_cond_op_kind.append(_COND_OR)
-                flat_cond_op_param.append(0.0)
-                flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, Not):
-            _compile_cond(trig.trigger)
-            flat_cond_op_kind.append(_COND_NOT)
-            flat_cond_op_param.append(0.0)
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, RateBelow):
-            flat_cond_op_kind.append(_COND_RATE_BELOW)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, RateAbove):
-            flat_cond_op_kind.append(_COND_RATE_ABOVE)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, ACEBelow):
-            has_ace_cond = True
-            flat_cond_op_kind.append(_COND_ACE_BELOW)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, ACEAbove):
-            has_ace_cond = True
-            flat_cond_op_kind.append(_COND_ACE_ABOVE)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, WheelAbove):
-            flat_cond_op_kind.append(_COND_WHEEL_ABOVE)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, WheelBelow):
-            flat_cond_op_kind.append(_COND_WHEEL_BELOW)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, CovarianceAbove):
-            flat_cond_op_kind.append(_COND_COV_ABOVE)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, CovarianceBelow):
-            flat_cond_op_kind.append(_COND_COV_BELOW)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, InEclipse):
-            has_eclipse_cond = True
-            flat_cond_op_kind.append(_COND_IN_ECLIPSE)
-            flat_cond_op_param.append(0.0)
-            flat_cond_op_fov_idx.append(-1)
-            if trig.negate:
-                flat_cond_op_kind.append(_COND_NOT)
-                flat_cond_op_param.append(0.0)
-                flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, After):
-            flat_cond_op_kind.append(_COND_AFTER)
-            flat_cond_op_param.append(float(trig.duration))
-            flat_cond_op_fov_idx.append(len(after_timers))
-            after_timers.append((float(trig.duration), -1, 0, list(cond_sources)))
-        elif isinstance(trig, HoldFor):
-            _compile_cond(trig.trigger)
-            hold_idx = n_hold_timers
-            n_hold_timers += 1
-            flat_cond_op_kind.append(_COND_HOLD_FOR)
-            flat_cond_op_param.append(float(trig.duration))
-            flat_cond_op_fov_idx.append(hold_idx)
-        elif isinstance(trig, MissionTimeAfter):
-            flat_cond_op_kind.append(_COND_MISSION_TIME_AFTER)
-            flat_cond_op_param.append(float(trig.time_s))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, InFOV):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
-            fov_idx = len(flat_cond_fov_ecef)
-            flat_cond_fov_ecef.append(coord.target_ecef_m)
-            flat_cond_fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
-            flat_cond_fov_neg.append(bool(trig.negate))
-            flat_cond_op_kind.append(_COND_IN_FOV)
-            flat_cond_op_param.append(0.0)
-            flat_cond_op_fov_idx.append(fov_idx)
-        elif isinstance(trig, GroundStationElevationAbove):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
-            gs_idx = len(flat_cond_fov_ecef)
-            flat_cond_fov_ecef.append(coord.target_ecef_m)
-            flat_cond_fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
-            flat_cond_fov_neg.append(bool(trig.negate))
-            flat_cond_op_kind.append(_COND_GS_ELEV_ABOVE)
-            flat_cond_op_param.append(0.0)
-            flat_cond_op_fov_idx.append(gs_idx)
-        elif isinstance(trig, (SunAngleBelow, SunAngleAbove)):
-            has_sun_cond = True
-            b = np.asarray(trig.boresight, dtype=np.float64)
-            b = b / np.linalg.norm(b)
-            s_idx = len(flat_cond_sun_boresights)
-            flat_cond_sun_boresights.append(b)
-            deg = trig.max_deg if isinstance(trig, SunAngleBelow) else trig.min_deg
-            flat_cond_sun_cos.append(math.cos(math.radians(deg)))
-            flat_cond_op_kind.append(
-                _COND_SUN_ANGLE_BELOW if isinstance(trig, SunAngleBelow) else _COND_SUN_ANGLE_ABOVE
-            )
-            flat_cond_op_param.append(0.0)
-            flat_cond_op_fov_idx.append(s_idx)
-        elif isinstance(trig, AltitudeBelow):
-            flat_cond_op_kind.append(_COND_ALT_BELOW)
-            flat_cond_op_param.append(float(trig.alt_m))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, AltitudeAbove):
-            flat_cond_op_kind.append(_COND_ALT_ABOVE)
-            flat_cond_op_param.append(float(trig.alt_m))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, WheelSaturationBelow):
-            flat_cond_op_kind.append(_COND_WHEEL_SAT_BELOW)
-            flat_cond_op_param.append(float(trig.fraction))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, WheelSaturationAbove):
-            flat_cond_op_kind.append(_COND_WHEEL_SAT_ABOVE)
-            flat_cond_op_param.append(float(trig.fraction))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, RateErrorBelow):
-            has_rate_err_cond = True
-            flat_cond_op_kind.append(_COND_RATE_ERR_BELOW)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, RateErrorAbove):
-            has_rate_err_cond = True
-            flat_cond_op_kind.append(_COND_RATE_ERR_ABOVE)
-            flat_cond_op_param.append(float(trig.threshold))
-            flat_cond_op_fov_idx.append(-1)
-        elif isinstance(trig, EstimatorValid):
-            flat_cond_op_kind.append(_COND_EST_VALID)
-            flat_cond_op_param.append(0.0)
-            flat_cond_op_fov_idx.append(-1)
-            if trig.negate:
-                flat_cond_op_kind.append(_COND_NOT)
-                flat_cond_op_param.append(0.0)
-                flat_cond_op_fov_idx.append(-1)
-        else:
-            raise TypeError(f"unsupported condition trigger: {type(trig).__name__}")
+    conditions = _ConditionCompiler(after_timers)
 
     for tr in sm.transitions:
         sources = _resolve_sources(tr.source, modes_by_name, leaf_names, leaf_ids)
@@ -715,14 +694,12 @@ def prepare_obc(
             for src in sources:
                 per_state_fdir[src].append((tr.priority, mon_idx, target_id))
         else:
-            op_start = len(flat_cond_op_kind)
-            hold_start = n_hold_timers
-            cond_sources = list(sources)
-            _compile_cond(tr.trigger)
-            op_end = len(flat_cond_op_kind)
-            hold_sources.extend([list(sources)] * (n_hold_timers - hold_start))
+            op_start, op_end = conditions.compile(tr.trigger, list(sources))
             for src in sources:
                 per_state_cond[src].append((tr.priority, op_start, op_end, target_id))
+
+    n_hold_timers = len(conditions.hold_sources)
+    has_ace_cond = conditions.has_ace_cond
 
     tc_trans_start = np.empty(n_states, dtype=np.int64)
     tc_trans_end = np.empty(n_states, dtype=np.int64)
@@ -811,13 +788,13 @@ def prepare_obc(
             cursor += 1
         cond_trans_end[s] = cursor
     cond_fov_ecef_arr = (
-        np.vstack(flat_cond_fov_ecef)
-        if flat_cond_fov_ecef
+        np.vstack(conditions.fov_ecef)
+        if conditions.fov_ecef
         else np.zeros((0, 3), dtype=np.float64)
     )
     cond_sun_boresights_arr = (
-        np.vstack(flat_cond_sun_boresights)
-        if flat_cond_sun_boresights
+        np.vstack(conditions.sun_boresights)
+        if conditions.sun_boresights
         else np.zeros((0, 3), dtype=np.float64)
     )
     rw_max_momentum_arr = np.asarray(
@@ -894,7 +871,7 @@ def prepare_obc(
         scope = np.zeros((0, 0), dtype=np.bool_)
 
     hold_src_mask = np.zeros((n_hold_timers, n_states), dtype=np.bool_)
-    for i, srcs in enumerate(hold_sources):
+    for i, srcs in enumerate(conditions.hold_sources):
         hold_src_mask[i, srcs] = True
 
     after_timers.extend(mode_auto_timers)
@@ -961,21 +938,21 @@ def prepare_obc(
         cond_trans_op_start=np.asarray(flat_cond_op_start, dtype=np.int64),
         cond_trans_op_end=np.asarray(flat_cond_op_end, dtype=np.int64),
         cond_trans_target=np.asarray(flat_cond_targets, dtype=np.int64),
-        cond_op_kind=np.asarray(flat_cond_op_kind, dtype=np.int64),
-        cond_op_param=np.asarray(flat_cond_op_param, dtype=np.float64),
-        cond_op_fov_idx=np.asarray(flat_cond_op_fov_idx, dtype=np.int64),
+        cond_op_kind=np.asarray(conditions.op_kind, dtype=np.int64),
+        cond_op_param=np.asarray(conditions.op_param, dtype=np.float64),
+        cond_op_fov_idx=np.asarray(conditions.op_fov_idx, dtype=np.int64),
         cond_fov_ecef=cond_fov_ecef_arr,
-        cond_fov_cos=np.asarray(flat_cond_fov_cos, dtype=np.float64),
-        cond_fov_negate=np.asarray(flat_cond_fov_neg, dtype=np.bool_),
+        cond_fov_cos=np.asarray(conditions.fov_cos, dtype=np.float64),
+        cond_fov_negate=np.asarray(conditions.fov_neg, dtype=np.bool_),
         cond_sun_boresights=cond_sun_boresights_arr,
-        cond_sun_cos=np.asarray(flat_cond_sun_cos, dtype=np.float64),
+        cond_sun_cos=np.asarray(conditions.sun_cos, dtype=np.float64),
         rw_max_momentum=rw_max_momentum_arr,
         n_hold_timers=n_hold_timers,
         hold_src_mask=hold_src_mask,
         has_ace_cond=has_ace_cond,
-        has_eclipse_cond=has_eclipse_cond,
-        has_sun_cond=has_sun_cond,
-        has_rate_err_cond=has_rate_err_cond,
+        has_eclipse_cond=conditions.has_eclipse_cond,
+        has_sun_cond=conditions.has_sun_cond,
+        has_rate_err_cond=conditions.has_rate_err_cond,
         mode_names=tuple(leaf_names),
     )
 
@@ -1087,6 +1064,12 @@ def _restart_fired_timers(
 
 
 @njit(cache=True, nogil=True, inline="always")
+def _rate_norm(x: float, y: float, z: float) -> float:
+    """Avoid overflow and underflow from squaring the components before comparison."""
+    return math.hypot(math.hypot(x, y), z)
+
+
+@njit(cache=True, nogil=True, inline="always")
 def _eval_cond_rpn(
     op_start: int,
     op_end: int,
@@ -1104,9 +1087,9 @@ def _eval_cond_rpn(
     sun_z: float,
     est_valid: bool,
 ) -> bool:
-    stack = np.zeros(32, dtype=np.bool_)
+    stack = np.zeros(_CONDITION_STACK_SIZE, dtype=np.bool_)
     sp = 0
-    rate_norm = np.sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6])
+    rate_norm = _rate_norm(y[4], y[5], y[6])
     w_sq = 0.0
     for j in range(13, y.size):
         w_sq += y[j] * y[j]
@@ -1156,11 +1139,12 @@ def _eval_cond_rpn(
         elif kind == _COND_WHEEL_BELOW:
             stack[sp] = (y.size > 13) and (wheel_norm < param)
             sp += 1
+        # NaN means unavailable. A positive overflow exceeds every finite threshold.
         elif kind == _COND_COV_ABOVE:
-            stack[sp] = (not np.isnan(cov_trace)) and (cov_trace > param)
+            stack[sp] = cov_trace > param
             sp += 1
         elif kind == _COND_COV_BELOW:
-            stack[sp] = (not np.isnan(cov_trace)) and (cov_trace < param)
+            stack[sp] = cov_trace < param
             sp += 1
         elif kind == _COND_IN_ECLIPSE:
             stack[sp] = in_eclipse
@@ -1260,10 +1244,10 @@ def _eval_cond_rpn(
             stack[sp] = has_sat and (max_sat > param)
             sp += 1
         elif kind == _COND_RATE_ERR_BELOW:
-            stack[sp] = (not np.isnan(rate_err)) and (rate_err < param)
+            stack[sp] = rate_err < param
             sp += 1
         elif kind == _COND_RATE_ERR_ABOVE:
-            stack[sp] = (not np.isnan(rate_err)) and (rate_err > param)
+            stack[sp] = rate_err > param
             sp += 1
         elif kind == _COND_EST_VALID:
             stack[sp] = est_valid
@@ -1366,8 +1350,7 @@ def _step_obc_core(
             limit = obc.fdir_monitor_thresholds[i]
             tripped = False
             if mkind == _FDIR_ANGULAR_RATE:
-                wx, wy, wz = y[4], y[5], y[6]
-                tripped = wx * wx + wy * wy + wz * wz > limit * limit
+                tripped = _rate_norm(y[4], y[5], y[6]) > limit
             elif mkind == _FDIR_WHEEL_SAT:
                 if y.size > 13 and obc.rw_max_momentum.size > 0:
                     n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
@@ -1397,7 +1380,7 @@ def _step_obc_core(
                     else:
                         tripped = above
             elif mkind == _FDIR_COV:
-                tripped = (not np.isnan(cov_trace)) and (cov_trace > limit)
+                tripped = cov_trace > limit
             if tripped:
                     work[3] = 1.0
                     fdir_target = obc.fdir_monitor_targets[i]

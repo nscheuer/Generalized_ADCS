@@ -1,5 +1,6 @@
 #include "coordinate_goal.hpp"
 
+#include "_orbit_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 
 #include <cmath>
@@ -11,8 +12,9 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegreesToRadians = kPi / 180.0;
 
-Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
-                               double epoch_jd, const Vector3 &target_ecef) {
+// Inertial unit vector from the spacecraft to the target.
+Vector3 coordinate_line_of_sight(const Vector3 &position, double epoch_jd,
+                                 const Vector3 &target_ecef) {
   const Vector3 target =
       omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd) * target_ecef;
   const Vector3 relative = target - position;
@@ -21,7 +23,13 @@ Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
     throw std::invalid_argument(
         "spacecraft position coincides with coordinate target");
   }
-  const Vector3 z_axis = relative / distance;
+  return relative / distance;
+}
+
+Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
+                               double epoch_jd, const Vector3 &target_ecef) {
+  const Vector3 z_axis =
+      coordinate_line_of_sight(position, epoch_jd, target_ecef);
 
   Vector3 x_raw = velocity - velocity.dot(z_axis) * z_axis;
   double x_norm = x_raw.norm();
@@ -38,6 +46,37 @@ Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
     throw std::invalid_argument("coordinate goal roll reference is degenerate");
   }
   return detail::build_triad_dcm(z_axis, x_raw / x_norm);
+}
+
+// Free roll: shortest arc to the line of sight, with the line-of-sight rate
+// from the same +/-1 s two-body central difference as the constrained frame.
+GoalReference
+free_roll_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
+                    double epoch_jd, double mu, const Vector3 &target_ecef,
+                    const Vector3 &boresight) {
+  const Vector3 position = state.segment<3>(7);
+  const Vector3 velocity = state.segment<3>(10);
+  const double radius = position.norm();
+  if (radius == 0.0) {
+    throw std::invalid_argument("coordinate goal is undefined at zero position");
+  }
+  const Vector3 acceleration = -mu * position / (radius * radius * radius);
+  constexpr double step = 1.0;
+  constexpr double day_step = step / 86400.0;
+  const Vector3 plus_position =
+      position + step * velocity + 0.5 * step * step * acceleration;
+  const Vector3 minus_position =
+      position - step * velocity + 0.5 * step * step * acceleration;
+  const Vector3 z = coordinate_line_of_sight(position, epoch_jd, target_ecef);
+  const Vector3 z_plus =
+      coordinate_line_of_sight(plus_position, epoch_jd + day_step, target_ecef);
+  const Vector3 z_minus = coordinate_line_of_sight(
+      minus_position, epoch_jd - day_step, target_ecef);
+  const Vector3 z_dot = (z_plus - z_minus) / (2.0 * step);
+  // Free roll uses no roll axis.
+  const Vector3 unused = Vector3::Zero();
+  return detail::pointing_reference(state, z, z_dot, unused, unused, boresight,
+                                    false);
 }
 
 // Minimal rotation taking +Z to the unit boresight (Rodrigues), with the
@@ -79,8 +118,10 @@ Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg,
 }
 
 CoordinateGoal::CoordinateGoal(double lat, double lon, double alt_km,
-                               std::optional<Vector3> boresight)
-    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt_km), boresight_(0.0, 0.0, 1.0) {
+                               std::optional<Vector3> boresight,
+                               bool constrain_roll)
+    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt_km), boresight_(0.0, 0.0, 1.0),
+      constrain_roll_(constrain_roll) {
   if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt_km)) {
     throw std::invalid_argument(
         "latitude, longitude, and altitude must be finite");
@@ -115,6 +156,10 @@ GoalReference CoordinateGoal::reference(
   validate_reference_state(state);
   if (!std::isfinite(epoch_jd)) {
     throw std::invalid_argument("epoch_jd must be finite");
+  }
+  if (!constrain_roll_) {
+    return free_roll_reference(state, epoch_jd, runtime.mu, target_ecef_m_,
+                               boresight_);
   }
   GoalReference ref = detail::central_difference_reference(
       state, epoch_jd, runtime.mu,

@@ -23,7 +23,10 @@ class CoordinateFMCGoal(CoordinateGoal):
 
     Level 1 tracks nadir for an on-track surface target. Large levels
     approach a fixed coordinate stare. Body +Z points at the aim point
-    and +X follows velocity projected normal to the line of sight.
+    and +X follows velocity projected normal to the line of sight, so the
+    footprint moves along body +X. With ``constrain_roll=False`` roll is free
+    as in :class:`CoordinateGoal`, and the direction of footprint motion in
+    the body frame is not controlled.
 
     The spacecraft must be above the target's local horizon and at least
     one degree above the aim point's horizon. Outside this window or beyond
@@ -40,6 +43,8 @@ class CoordinateFMCGoal(CoordinateGoal):
     :type fmc_level: float
     :param max_off_nadir_deg: Angle limit in degrees, strictly between 0 and 90.
     :type max_off_nadir_deg: float
+    :param constrain_roll: Fix roll as above (default), or leave it free.
+    :type constrain_roll: bool
 
     """
 
@@ -52,8 +57,9 @@ class CoordinateFMCGoal(CoordinateGoal):
         alt_km: float = 0.0,
         fmc_level: float = 1.0,
         max_off_nadir_deg: float = 45.0,
+        constrain_roll: bool = True,
     ) -> None:
-        super().__init__(lat, lon, alt_km)
+        super().__init__(lat, lon, alt_km, constrain_roll=constrain_roll)
         if isinstance(fmc_level, bool) or not isinstance(
             fmc_level, (int, float, np.integer, np.floating)
         ):
@@ -90,6 +96,7 @@ class CoordinateFMCGoal(CoordinateGoal):
             self.fmc_level,
             math.radians(self.max_off_nadir_deg),
             self.alt_km * 1000.0,
+            self.constrain_roll,
         )
 
 

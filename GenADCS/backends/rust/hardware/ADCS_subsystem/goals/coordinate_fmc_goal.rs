@@ -8,6 +8,7 @@ use super::goal::{
     GoalReference,
 };
 use super::kepler::keplerian_step_native;
+use super::orbit_goal_base::pointing_reference;
 
 /// Earth rotation rate relative to inertial space, as in the atmosphere model.
 const EARTH_RATE: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
@@ -198,7 +199,9 @@ fn fmc_line_of_sight(
 /// track at `1 / fmc_level` of the ground speed and crosses the target at
 /// `t_c`. Outside the pass window (target above the horizon, line of sight
 /// within `max_off_nadir_deg` of nadir and at least 1 degree inside the limb)
-/// the goal returns nadir pointing.
+/// the goal returns nadir pointing. Body +X follows the velocity projected
+/// normal to the line of sight; `with_constrain_roll(false)` leaves roll free,
+/// as in [`CoordinateGoal`].
 #[derive(Debug, Clone, Copy)]
 pub struct CoordinateFMCGoal {
     pub coordinate: CoordinateGoal,
@@ -207,6 +210,9 @@ pub struct CoordinateFMCGoal {
 }
 
 impl CoordinateFMCGoal {
+    /// Imagers need the footprint motion along a known body axis (+X).
+    pub const DEFAULT_CONSTRAIN_ROLL: bool = true;
+
     pub fn new(
         lat: f64,
         lon: f64,
@@ -214,7 +220,8 @@ impl CoordinateFMCGoal {
         fmc_level: Option<f64>,
         max_off_nadir_deg: Option<f64>,
     ) -> Result<Self, String> {
-        let coordinate = CoordinateGoal::new(lat, lon, alt_km)?;
+        let coordinate = CoordinateGoal::new(lat, lon, alt_km)?
+            .with_constrain_roll(Self::DEFAULT_CONSTRAIN_ROLL);
         let fmc_level = fmc_level.unwrap_or(1.0);
         if !fmc_level.is_finite() || fmc_level < 1.0 {
             return Err("fmc_level must be a finite number of at least 1".into());
@@ -228,6 +235,17 @@ impl CoordinateFMCGoal {
             fmc_level,
             max_off_nadir_deg,
         })
+    }
+
+    /// Fix roll with the projected velocity (`true`) or leave it free (`false`).
+    pub fn with_constrain_roll(mut self, constrain_roll: bool) -> Self {
+        self.coordinate = self.coordinate.with_constrain_roll(constrain_roll);
+        self
+    }
+
+    /// Whether the goal fixes roll.
+    pub fn constrain_roll(&self) -> bool {
+        self.coordinate.constrain_roll()
     }
 }
 
@@ -309,6 +327,24 @@ impl Goal for CoordinateFMCGoal {
             z_axis = vec_scale(unit(position), -1.0);
             z_plus = vec_scale(unit(plus_position), -1.0);
             z_minus = vec_scale(unit(minus_position), -1.0);
+        }
+
+        if !self.constrain_roll() {
+            let frame_to_gcrf = gcrf_to_frame.transpose();
+            let z = frame_to_gcrf * Vector3::from(z_axis);
+            let z_dot =
+                frame_to_gcrf * Vector3::from(vec_scale(vec_sub(z_plus, z_minus), 1.0 / (2.0 * step)));
+            // Free roll uses no roll axis.
+            let unused = [0.0; 3];
+            return pointing_reference(
+                state,
+                z.into(),
+                z_dot.into(),
+                unused,
+                unused,
+                self.coordinate.boresight(),
+                false,
+            );
         }
 
         let dcm = line_of_sight_dcm(position, velocity, z_axis)?;
