@@ -66,10 +66,10 @@ def read_first_sensor_body(
     sensor_config: SensorConfig,
 ) -> tuple[bool, np.ndarray]:
     """Read first enabled sensor of ``target_code`` (0=gyro, 1=mag) in body frame."""
-    code = sensor_config[0]
-    orientation = sensor_config[1]
-    enabled = sensor_config[8]
-    offsets = sensor_config[9]
+    code = sensor_config.code
+    orientation = sensor_config.orientation
+    enabled = sensor_config.enabled
+    offsets = sensor_config.offsets
     for i in range(code.size):
         if code[i] == target_code and enabled[i]:
             off = offsets[i]

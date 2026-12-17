@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 from numba import njit
@@ -26,6 +26,7 @@ from .controller import (
     Controller,
     NoController,
 )
+from ..sensors.sensor_config import SensorConfig
 from .custom import CustomController, CustomRuntime, prepare_custom, step_custom
 from .lovera import Lovera
 from .lovera import step as lovera_step
@@ -33,11 +34,6 @@ from .magspin import MagSpin
 from .magspin import step as magspin_step
 from .wisniewski import Wisniewski
 from .wisniewski import step as wisniewski_step
-
-if TYPE_CHECKING:
-    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-        SensorConfig,
-    )
 
 _CTRL_PARAM_WIDTH = 8
 _BUILTINS = {
@@ -399,7 +395,20 @@ def step_controller(
     # Only the mounting changes for the raw gyro and magnetometer reads.
     # Keep the plant's offsets, readings and live hardware mask.
     if ctrl_rt.sensor_orientation.size:
-        sensor_config = (sensor_config[0], ctrl_rt.sensor_orientation) + sensor_config[2:]
+        sensor_config = SensorConfig(
+            sensor_config.code,
+            ctrl_rt.sensor_orientation,
+            sensor_config.misalignment,
+            sensor_config.bias,
+            sensor_config.chol,
+            sensor_config.normal,
+            sensor_config.fov,
+            sensor_config.scalars,
+            sensor_config.enabled,
+            sensor_config.offsets,
+            sensor_config.counts,
+            sensor_config.starts,
+        )
 
     if kind == CTRL_BDOT:
         for i in range(wheel_commands.size):

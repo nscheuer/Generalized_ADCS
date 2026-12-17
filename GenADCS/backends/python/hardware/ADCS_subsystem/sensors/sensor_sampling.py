@@ -73,6 +73,8 @@ from GenADCS.backends.shared.sensor_records import (
     lower_sensors,
 )
 
+from .sensor_config import SensorConfig
+
 DEFAULT_SEED = np.uint64(0)
 # Philox stream of sensor ``i``'s bias random walk is ``BIAS_STREAM + i``;
 # measurement noise uses stream ``i``.
@@ -94,21 +96,6 @@ WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
 EXPECTED_READING_MARGIN_SIGMA = 3.0
 # Bit of the estimator flags that requests ``expected_reading_missing``.
 EXPECTED_READING_FLAG = 2048
-
-SensorConfig = tuple[
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-]
 
 
 def prepare_sensors(
@@ -162,7 +149,7 @@ def prepare_sensors(
     starts[1:] = np.cumsum(counts[:-1])
     for i in range(n):
         offsets[i] += starts[code[i]]
-    return (
+    return SensorConfig(
         code,
         orientation,
         misalignment,
@@ -618,7 +605,7 @@ def sample_sensors(
 
 def expected_reading_width(config: SensorConfig) -> int:
     """Number of fine Sun and fine Earth sensors, one diagnostic column each."""
-    return int(np.sum((config[0] == 4) | (config[0] == 5)))
+    return int(np.count_nonzero((config.code == 4) | (config.code == 5)))
 
 
 @njit(cache=True, nogil=True)
@@ -645,8 +632,8 @@ def count_missing_expected_readings(
     ``estimates[index]``. It restarts at zero whenever a reading arrives or
     none is expected. The estimate itself is not changed.
     """
-    code, orientation, misalignment = config[0], config[1], config[2]
-    fov, enabled, offsets = config[6], config[8], config[9]
+    code, orientation, misalignment = config.code, config.orientation, config.misalignment
+    fov, enabled, offsets = config.fov, config.enabled, config.offsets
     width = 0
     for i in range(code.size):
         if code[i] == 4 or code[i] == 5:
@@ -700,13 +687,15 @@ def count_missing_expected_readings(
 
 
 @njit(cache=True, nogil=True)
-def attitude_references(pos, jd, p, config):
+def attitude_references(
+    pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig
+) -> np.ndarray:
     """Inertial magnetic, Sun and Earth references at a measurement epoch.
 
     Row 3 holds the Sun illumination fraction in its first element: zero in
     eclipse, when the Sun sensors are not sampled.
     """
-    code = config[0]
+    code = config.code
     sun = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
