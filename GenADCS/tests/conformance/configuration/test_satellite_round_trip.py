@@ -528,6 +528,30 @@ def test_a_changed_bundled_catalogue_is_saved_as_arrays(tmp_path) -> None:
         assert restored.source == stars.source
 
 
+@pytest.mark.parametrize("physical", [False, True])
+def test_augmented_legacy_prediction_settings(api, physical):
+    module = module_of(api, "hardware.ADCS_subsystem.estimator.attitude_estimator")
+    estimator = module.AugmentedAttitudeMEKF(
+        IDENTITY, ZERO, np.eye(9), 0., estimate_external_torque=physical,
+        propagation="dynamics", control_noise=np.array([0.002]),
+        disturbance_torques=("gravity_gradient",),
+    )
+    entry = satellite_codec.encode_value(estimator, satellite_codec._Context(api.backend))
+    rebuilt = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+    assert rebuilt.propagation == "dynamics"
+    assert tuple(rebuilt.disturbance_torques) == ("gravity_gradient",)
+    np.testing.assert_array_equal(rebuilt.control_noise, [0.002])
+    for key in ("propagation", "control_noise", "disturbance_torques"):
+        del entry["config"][key]
+    if physical:
+        with pytest.warns(UserWarning, match="predates augmented"):
+            legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+        assert legacy.propagation == "dynamics"
+    else:
+        legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+        assert legacy.propagation == "constant_rate"
+
+
 def test_read_only_restore_requires_an_exact_match() -> None:
     class ReadOnly:
         @property

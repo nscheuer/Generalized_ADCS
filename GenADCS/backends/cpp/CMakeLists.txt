@@ -1117,6 +1117,7 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/base.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/censored_measurement.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/process_model.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_process.cpp
     helpers/math/matrix_exponential.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_ekf.cpp

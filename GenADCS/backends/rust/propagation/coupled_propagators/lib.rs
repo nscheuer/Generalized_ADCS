@@ -60,6 +60,8 @@ mod attitude_sequential_srukf;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.rs"]
 mod augmented_attitude_mekf;
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_process.rs"]
+mod augmented_process;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.rs"]
 mod augmented_attitude_ukf;

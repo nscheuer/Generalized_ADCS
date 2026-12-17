@@ -631,7 +631,7 @@ fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
 fn norm3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
 }
-fn inverse3(a: Mat3) -> Option<Mat3> {
+pub(super) fn inverse3(a: Mat3) -> Option<Mat3> {
     let c00 = a[1][1] * a[2][2] - a[1][2] * a[2][1];
     let c01 = a[1][2] * a[2][0] - a[1][0] * a[2][2];
     let c02 = a[1][0] * a[2][1] - a[1][1] * a[2][0];

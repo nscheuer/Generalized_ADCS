@@ -211,11 +211,16 @@ AugmentedAttitudeMEKF::AugmentedAttitudeMEKF(
     bool estimate_external_torque_in,
     std::optional<Eigen::Vector3d> initial_external_torque_in,
     Eigen::Vector3d external_torque_psd_in,
-    std::optional<Eigen::Matrix3d> inertia_in, std::set<std::string> record_in)
+    std::optional<Eigen::Matrix3d> inertia_in, std::set<std::string> record_in, const std::string &propagation,
+    std::vector<std::string> disturbance_torques,
+    std::optional<Eigen::VectorXd> control_noise)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
                         std::move(acceleration_psd_in), std::move(record_in),
-                        true),
+                        true, PropagationOptions::make(
+                                  propagation, inertia_in,
+                                  std::move(disturbance_torques),
+                                  std::move(control_noise))),
       sensor_bias_psd_is_scalar(sensor_bias_psd_is_scalar_in),
       sensor_bias_psd_scalar(sensor_bias_psd_scalar_in),
       sensor_bias_psd_vec(std::move(sensor_bias_psd_vec_in)),
@@ -224,6 +229,9 @@ AugmentedAttitudeMEKF::AugmentedAttitudeMEKF(
       estimate_residual_dipole(estimate_residual_dipole_in),
       estimate_external_torque(estimate_external_torque_in),
       inertia(std::move(inertia_in)) {
+  if (options.propagation == Propagation::constant_rate &&
+      (estimate_inertia || estimate_residual_dipole || estimate_external_torque))
+    throw std::invalid_argument("physical parameter estimation requires dynamics");
   if (sensor_bias_psd_is_scalar) {
     if (!std::isfinite(sensor_bias_psd_scalar) ||
         sensor_bias_psd_scalar < 0.0) {
@@ -422,7 +430,8 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     const Eigen::Matrix3d &nominal_inertia,
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt) {
+    double dt,
+    AugmentedProcess *process) {
   detail::validate_augmented_predict_inputs(
       q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
       applied_torque, wheel_momentum, dt);
@@ -434,6 +443,15 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
 
   const bool dynamic_mode =
       (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
+
+  if (process) {
+    auto [next_q, next_w] = process->predict(q, w, aug_state, dt);
+    Eigen::MatrixXd transition;
+    const auto noise = process->noise(q, w, aug_state, acceleration_psd,
+                                      aug_psd, dt, &transition);
+    const Eigen::MatrixXd next = transition * p * transition.transpose() + noise;
+    return {next_q, next_w, aug_state, 0.5 * (next + next.transpose())};
+  }
 
   Eigen::Vector4d q_next;
   Eigen::Vector3d w_next;
