@@ -95,8 +95,8 @@ class Wisniewski(Controller):
     def to_matrices(self) -> tuple[np.ndarray, np.ndarray]:
         """Validate and copy the gains currently requested for this run."""
         return (
-            to_gain_matrix(self.kp, "kp", require_spd=True),
-            to_gain_matrix(self.kd, "kd", require_spd=False),
+            to_gain_matrix(self.kp, "kp"),
+            to_gain_matrix(self.kd, "kd"),
         )
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:

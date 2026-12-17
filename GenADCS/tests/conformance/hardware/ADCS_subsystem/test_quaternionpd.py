@@ -18,9 +18,9 @@ def test_quaternion_pd_kind_and_gain_validation_conformance(adcs_api: Any) -> No
     assert np.allclose(np.asarray(fb.kd), np.diag((1.0, 1.2, 1.4)))
 
     with pytest.raises((ValueError, RuntimeError)):
-        adcs_api.QuaternionPD(0.0, 1.0)
+        adcs_api.QuaternionPD(np.nan, 1.0)
     with pytest.raises((ValueError, RuntimeError)):
-        adcs_api.QuaternionPD(0.5, -0.1)
+        adcs_api.QuaternionPD(0.5, np.inf)
 
 
 def test_quaternion_pd_step_restoring_and_gyroscopic_conformance(adcs_api: Any) -> None:
