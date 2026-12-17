@@ -245,3 +245,79 @@ def test_gain_of_another_shape_is_rejected(backend: str, law: type, kp: object) 
     """
     with pytest.raises(ValueError, match="kp must be a scalar, 3-vector, or 3x3"):
         _first_tick(backend, law(kp=kp, kd=5.0e-4))
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("law", ("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("strength", [25e-6, 50e-6])
+def test_gyroscopic_torque_projection_through_rate_goal(
+    backend: str, law: str, strength: float
+) -> None:
+    """Exercise both magnetic laws using a known torque encoded in the rate reference."""
+    from typing import cast
+
+    from GenADCS import ReactionWheel, WheelMomentumState
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor import Sensor
+
+    position = np.array([6_900_000.0, 0.0, 0.0])
+    epoch = 2_461_000.5
+    model = IGRF14()
+    # Force a known first reading through the magnetometer's fixed bias.
+    reading = np.array([0.0, 0.0, strength])
+    bias = reading - model.field_inertial_tesla(position, epoch)
+    sensor = Magnetometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-36 * np.eye(3), bias)
+    rate = np.array([0.01, 0.02, 0.03])
+    inertia = np.diag([0.02, 0.03, 0.04])
+    wheel = ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1e-5, 1e-3, 0.01)
+    if law == "Lovera":
+        controller = Lovera(kp=1e-6, kd=1e-4)
+        torque_per_rate = 1e-4
+        baseline = np.array([0.08, -0.04, 0.0]) * (25e-6 / strength)
+    else:
+        controller = Wisniewski(kp=1e-6, kd=10.0)
+        torque_per_rate = 10.0 * strength
+        baseline = np.array([0.2, -0.1, 0.0])
+
+    def command(reference: np.ndarray) -> np.ndarray:
+        mode = ADCSMode(
+            name="track", controller=controller, goal=QuaternionGoal(IDENTITY, reference)
+        )
+        adcs = ADCSSubsystem(
+            reaction_wheels=[wheel],
+            magnetorquers=[Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 1.0) for axis in np.eye(3)],
+            sensors=[cast(Sensor, sensor)],
+            state_machine=ADCSStateMachine(initial="track", modes=[mode]),
+        )
+        state = State(
+            AttitudeState(IDENTITY, rate),
+            OrbitalState.from_cartesian(position, (0.0, 7500.0, 0.0), epoch),
+            WheelMomentumState(wheel_momentum=[1e-4]),
+        )
+        result = simulate(
+            Satellite(SatelliteGeometry(mass=6.0, inertia=inertia), adcs),
+            Environment(planetary_body=Earth(), magnetic_field=model),
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(CoupledRK4Propagator(dt=DT), tf=DT, progress=False),
+            backend=backend,
+            resultsformat=ResultsFormat(
+                N=1, magnetometer_reading=True, commanded_magnetic_dipole=True
+            ),
+        ).satellites["sat_000"]
+        np.testing.assert_allclose(
+            result.fields["magnetometer_reading"][0].reshape(3), reading, atol=1e-14
+        )
+        return np.asarray(result.fields["commanded_magnetic_dipole"][0])
+
+    # H = I w + h_wheel = (2, 6, 13) × 10^-4 N m s. The three components
+    # of w × H are (26 - 18, 6 - 13, 6 - 4) micro N m.
+    normal = command(np.zeros(3))
+    np.testing.assert_allclose(normal, baseline, atol=1e-10, rtol=0.0)
+    # The existing controllers add no automatic compensation. A shifted rate
+    # goal supplies the exact extra request through their derivative gains.
+    shifted = command(np.array([8e-6, -7e-6, 2e-6]) / torque_per_rate)
+    delta = shifted - normal
+    np.testing.assert_allclose(
+        delta, np.array([0.28, 0.32, 0]) * 25e-6 / strength, atol=1e-10, rtol=0.0
+    )
+    np.testing.assert_allclose(np.cross(delta, reading), [8e-6, -7e-6, 0], atol=1e-14, rtol=0.0)
