@@ -68,6 +68,7 @@ public:
   Vector3 pointing_axis() const override { return boresight_; }
   const Vector3 &boresight() const { return boresight_; }
   bool constrain_roll() const { return constrain_roll_; }
+  bool rate_requires_attitude() const override { return !constrain_roll(); }
 
 protected:
   OrbitGoalMode mode() const { return mode_; }

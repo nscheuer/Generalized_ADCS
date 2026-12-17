@@ -12,6 +12,13 @@ namespace omni::propagation {
 
 namespace {
 
+bool can_compare_goal(const omni::hardware::ADCSSMRuntime &machine, int goal, bool attitude_valid) {
+  if (goal <= 0 || static_cast<std::size_t>(goal) >= machine.goal_objects.size())
+    return false;
+  return attitude_valid ||
+         !machine.goal_objects[static_cast<std::size_t>(goal)]->rate_requires_attitude();
+}
+
 Eigen::Vector3d
 controller_goal_axis(const omni::hardware::controllers::ControllerRuntime &controllers,
                      std::size_t controller, const omni::hardware::ADCSSMRuntime &machine,
@@ -223,7 +230,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     }
     double init_ace = std::numeric_limits<double>::quiet_NaN();
     double init_rate_err = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && init_goal > 0) {
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
+        can_compare_goal(adcs_sm_rt, init_goal, init_ev)) {
       // Free roll is defined relative to the same attitude as the comparison.
       Eigen::Matrix<double, 13, 1> goal_state = y.head<13>();
       if (init_ev)
@@ -415,7 +423,7 @@ bool ControlLoopContext::on_step_pre_record(
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
-        active_adcs_goal > 0) {
+        can_compare_goal(adcs_sm_rt, active_adcs_goal, sampler.estimator_valid())) {
       Eigen::Matrix<double, 13, 1> goal_state = y.head<13>();
       if (sampler.has_estimator() && sampler.estimator_valid())
         goal_state.head<4>() = sampler.estimate().quaternion;

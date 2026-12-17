@@ -63,7 +63,15 @@ fn compute_obc_cond_inputs(
     let est_valid = estimate.health == Health::Valid;
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;
-    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && has_adcs_sm && goal_idx > 0 {
+    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond)
+        && has_adcs_sm
+        && goal_idx > 0
+        && (est_valid
+            || adcs_sm_rt
+                .goal_objects
+                .get(goal_idx as usize)
+                .is_some_and(|goal| !goal.rate_requires_attitude()))
+    {
         // Resolve free roll from the same prior or live estimate used for ACE.
         let mut goal_state = [0.0; 13];
         goal_state.copy_from_slice(&y[..13]);
