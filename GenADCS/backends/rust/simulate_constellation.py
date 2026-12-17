@@ -109,7 +109,6 @@ def simulate_constellation(
         seed,
         model_satellites,
         expected="Rust",
-        label="Rust",
         integrate_rk4=_integrate_rk4,
         simulate=simulate,
     )

@@ -93,7 +93,6 @@ def simulate_constellation(
         seed,
         model_satellites,
         expected="C",
-        label="C",
         integrate_rk4=_integrate_rk4,
         simulate=simulate,
     )

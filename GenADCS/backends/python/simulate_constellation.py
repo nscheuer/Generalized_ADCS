@@ -5,30 +5,29 @@ from __future__ import annotations
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
-from dataclasses import replace
 import math
 from typing import Any, cast
 
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
 
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.montecarlo import _noise_seed
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
-from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    fleet_results_format,
+    with_orbit_record,
+)
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
 )
 
@@ -232,7 +231,7 @@ def simulate_constellation(
     allowed) is the hardware each spacecraft's controller and estimator
     assume, as ``model_satellite`` in :func:`simulate`.
     """
-    backend = normalize_backend(backend)
+    backend, seed = run_options(backend, seed)
     native_kwargs = (
         {} if model_satellites is None else {"model_satellites": model_satellites}
     )
@@ -293,8 +292,20 @@ def simulate_constellation(
         warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
         warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat, dyn in zip(sat_list, dyn_list, strict=True):
-        validate_simulation_config(sat, "Python", configured_solver, dyn)
+    resultsformat = fleet_results_format(resultsformat, sat_list)
+    entries_by_satellite: list[list[tuple[Any, Any]]] = []
+    for sat, dyn, model in zip(sat_list, dyn_list, model_list, strict=True):
+        entries_by_satellite.append(
+            prepare_run(
+                sat,
+                environment,
+                dyn,
+                configured_solver,
+                resultsformat,
+                backend,
+                model,
+            )
+        )
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
         if sat.adcs.state_machine is not None and any(
@@ -305,23 +316,13 @@ def simulate_constellation(
                 "simulations; give each satellite one subsystem estimator"
             )
 
-    if resultsformat is None:
-        resultsformat = ResultsFormat()
-    for sat in sat_list:
-        if sat.adcs.estimator is not None and sat.adcs.estimator.record:
-            resultsformat = replace(
-                resultsformat, **{name: True for name in sat.adcs.estimator.record}
-            )
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     if synchronous:
         for sat in sat_list:
             resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
-    # A per-member run applies the single-satellite hardware checks too.
-    for sat, dyn in zip(sat_list, dyn_list, strict=True):
-        check_requested_fields(resultsformat, sat, environment, dyn, hardware=not synchronous)
-    base_seed = int(validate_seed(seed))
+    base_seed = seed
     if solver.tf is None or not np.isfinite(solver.tf) or solver.tf < 0.0:
         raise ValueError("tf must be finite and nonnegative seconds")
     tf = float(solver.tf)
@@ -333,9 +334,6 @@ def simulate_constellation(
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
     seeds = np.empty(n_sats, dtype=np.uint64)
     prepared = []
-    entries_by_satellite = [
-        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
-    ]
     # Check the entire fleet before sampling or controlling its first member.
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list, strict=True)):
         rt = _prepare(sat, environment, dyn)

@@ -6,20 +6,17 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
 )
 
@@ -36,7 +33,6 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import GRID_RTOL
-from .helpers.random.philox import validate_seed
 from .propagation.attitude_propagators.rk4_attitude_propagator import (
     RK4AttitudePropagator,
 )
@@ -216,10 +212,16 @@ def simulate(
     is the truth satellite. The controllers always assume
     ``model_satellite``. With neither argument the result is unchanged.
     """
-    backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend, solver, dynamics)
-    entry_models = resolve_estimator_models(
-        satellite, model_satellite, estimator_models, backend
+    backend, seed = run_options(backend, seed)
+    entry_models = prepare_run(
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
     )
     if model_satellite is satellite:
         model_satellite = None
@@ -291,9 +293,7 @@ def simulate(
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
     # int64 specialization, while np.uint64 compiles a uint64 kernel.
-    seed = validate_seed(seed)
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
+    seed = np.uint64(seed)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, backend)
