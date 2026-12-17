@@ -4,7 +4,7 @@ use obc_subsystem::runtime::{ESTIMATOR_FAILED_SLOT, OBC_WORK_BASE};
 
 use adcs_subsystem::controllers::controller::{CTRL_BCROSS, CTRL_BDOT, CTRL_MAGSPIN, CTRL_NONE};
 use adcs_subsystem::controllers::runtime::{
-    init_controller_work, step_controller, sync_actuator_enable, ControllerRuntime,
+    init_controller_work, step_controller_with_goal_axis, sync_actuator_enable, ControllerRuntime,
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
@@ -865,7 +865,15 @@ impl ControlLoopContext {
             );
 
             let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
-            let (tau_ff, q_ff, w_ff, tau_ref) = step_controller(
+            let goal_axis = if self.ctrl_rt.kinds.get(ctrl_idx) == Some(&CTRL_MAGSPIN) {
+                self.adcs_sm_rt
+                    .goal_objects
+                    .get(self.active_adcs_goal as usize)
+                    .map_or([0.0, 0.0, 1.0], |goal| goal.pointing_axis())
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let (tau_ff, q_ff, w_ff, tau_ref) = step_controller_with_goal_axis(
                 ctrl_idx,
                 dt_step,
                 q_est,
@@ -879,6 +887,7 @@ impl ControlLoopContext {
                 &mut self.ctrl_work,
                 &mut self.wheel_commands,
                 &mut self.dipole_commands,
+                goal_axis,
             );
 
             if (self.ctrl_log_flags & 4) != 0 {

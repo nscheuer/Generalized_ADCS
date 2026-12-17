@@ -365,6 +365,7 @@ def step_controller(
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
     time_s: float = 0.0,
+    goal_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Dispatch to the compiled control law for ``ctrl_idx``."""
     kind = ctrl_rt.kinds[ctrl_idx]
@@ -490,6 +491,7 @@ def step_controller(
                 ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                goal_axis,
             )
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3

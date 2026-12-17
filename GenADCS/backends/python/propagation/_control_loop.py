@@ -57,6 +57,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     apply_hw_mask,
     enabled_bitmask,
     evaluate_goal,
+    goal_pointing_axis,
     init_adcs_work,
     prepare_adcs_sm,
     require_goal_field_model,
@@ -638,7 +639,14 @@ def apply_plant_limits(runtime: RuntimeParameters) -> None:
 
 
 @njit(cache=True, nogil=True)
-def controller_goal(kind, goal, machine, state, epoch_jd, runtime):
+def controller_goal(
+    kind: int,
+    goal: int,
+    machine: ADCSSMRuntime,
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: object,
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
     """Evaluate the active goal on every control tick, independent of recording."""
     if (
         kind == CTRL_MAGSPIN
@@ -648,9 +656,13 @@ def controller_goal(kind, goal, machine, state, epoch_jd, runtime):
         raise ValueError(
             "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
         )
-    return evaluate_goal(
+    q_goal, w_goal = evaluate_goal(
         goal, machine.goal_kinds, machine.goal_params, state, epoch_jd, runtime
     )
+    axis = (0.0, 0.0, 1.0)
+    if kind == CTRL_MAGSPIN:
+        axis = goal_pointing_axis(goal, machine.goal_params)
+    return q_goal, w_goal, axis
 
 
 @njit(cache=True, nogil=True)
@@ -718,7 +730,7 @@ def step_ctrl(
                 np.full(3, np.nan),
                 np.full(3, np.nan),
             )
-        q_g, w_g = controller_goal(
+        q_g, w_g, goal_axis = controller_goal(
             ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
             y if goal_y is None else goal_y, cur_jd, runtime,
         )
@@ -739,6 +751,7 @@ def step_ctrl(
             runtime.requested_wheel,
             runtime.requested_dipole,
             elapsed_s,
+            goal_axis,
         )
         apply_plant_limits(runtime)
     return (
