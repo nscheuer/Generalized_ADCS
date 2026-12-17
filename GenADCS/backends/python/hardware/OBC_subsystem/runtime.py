@@ -674,7 +674,7 @@ def _collect_transitions(
             row = (tr.priority, code, target, goal, *masks)
         elif isinstance(trigger, InFOV):
             per_state = table.fov
-            place = CoordinateGoal(trigger.lat, trigger.lon, trigger.alt)
+            place = CoordinateGoal(trigger.lat, trigger.lon, trigger.alt_km)
             cos_limit = math.cos(math.radians(trigger.max_off_nadir_deg))
             if trigger.goal is not None:
                 goal = goal_table.register(trigger.goal)
