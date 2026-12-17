@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 from numba import njit
+from numpy.typing import NDArray
 
 from GenADCS.backends.python.environment.ephemeris.ephemeris_model import planetary_state
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
@@ -25,29 +26,32 @@ def _unit_rate(vector, derivative):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def _boresight_rotation(boresight):
+def _boresight_rotation(boresight: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return the rotation matrix mapping +Z [0, 0, 1] to unit vector boresight."""
     bx, by, bz = boresight[0], boresight[1], boresight[2]
-    if bz > 1.0 - 1e-12:
-        return np.eye(3)
-    if bz < -1.0 + 1e-12:
+    scale = max(abs(bx), abs(by))
+    if scale == 0.0:
+        # Only exact -Z needs a choice of axis. Keep the half-turn about +X.
         rot = np.eye(3)
-        rot[1, 1] = -1.0
-        rot[2, 2] = -1.0
+        if bz < 0.0:
+            rot[1, 1] = -1.0
+            rot[2, 2] = -1.0
         return rot
-    # Rodrigues' formula for v = [0, 0, 1] x boresight = [-by, bx, 0]
-    vx, vy = -by, bx
-    inv_one_plus_c = 1.0 / (1.0 + bz)
+
+    # Rodrigues about (-by, bx, 0). Scale before squaring and use 1 - cos
+    # directly, since 1 + bz can round to zero for a tilted boresight.
+    x, y = bx / scale, by / scale
+    k = (1.0 - bz) / (x * x + y * y)
     rot = np.empty((3, 3))
-    rot[0, 0] = 1.0 - vy * vy * inv_one_plus_c
-    rot[0, 1] = vx * vy * inv_one_plus_c
-    rot[0, 2] = vy
-    rot[1, 0] = vx * vy * inv_one_plus_c
-    rot[1, 1] = 1.0 - vx * vx * inv_one_plus_c
-    rot[1, 2] = -vx
-    rot[2, 0] = -vy
-    rot[2, 1] = vx
-    rot[2, 2] = 1.0 - (vx * vx + vy * vy) * inv_one_plus_c
+    rot[0, 0] = 1.0 - k * x * x
+    rot[0, 1] = -k * x * y
+    rot[0, 2] = bx
+    rot[1, 0] = rot[0, 1]
+    rot[1, 1] = 1.0 - k * y * y
+    rot[1, 2] = by
+    rot[2, 0] = -bx
+    rot[2, 1] = -by
+    rot[2, 2] = bz
     return rot
 
 
@@ -102,7 +106,7 @@ def _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight):
     rate[0] = np.dot(body_y_dot, z)
     rate[1] = np.dot(z_dot, body_x)
     rate[2] = np.dot(body_x_dot, body_y)
-    if boresight[2] < 1.0 - 1e-12:
+    if boresight[0] != 0.0 or boresight[1] != 0.0 or boresight[2] < 0.0:
         rot = _boresight_rotation(boresight)
         dcm = rot @ dcm
         rate = rot @ rate

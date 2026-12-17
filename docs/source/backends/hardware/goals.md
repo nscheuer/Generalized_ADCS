@@ -14,6 +14,19 @@ Each controller forms its own error from the reference, and none of them rotates
 - `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
 
+## Mounting a boresight with fixed roll
+
+With `constrain_roll=True`, the orbit, Sun, magnetic-field and coordinate goals
+first build the reference frame for body +Z. A custom `boresight` rotates that
+frame and its reference rate through the shortest rotation from +Z to the
+specified body axis. Very small mounting tilts still count.
+
+At exactly −Z, many half-turns align the boresight. GenADCS uses a half-turn
+about body +X. Close to −Z the rotation axis depends on the azimuth of the
+mounting tilt, so two different approach directions can give different rolls
+even when their boresights nearly coincide. If the instrument points exactly
+along −Z, specify `[0, 0, -1]` to select the +X convention.
+
 ## Sun pointing and roll
 
 `SunGoal()` aligns the boresight with the Sun by the shortest rotation and leaves roll free. Use this default when only the pointing direction matters.
