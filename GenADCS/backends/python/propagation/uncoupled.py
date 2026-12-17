@@ -33,7 +33,6 @@ from GenADCS.backends.python.propagation.coupled_propagators._estimator_tick imp
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
     init_controller_work,
-    step_controller,
     sync_actuator_enable,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
@@ -483,6 +482,7 @@ def _simulate_uncoupled_loop(
                 base_wheel_max, base_mtq_max, ctrl_rt,
                 est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
+                est_work,
             )
         if sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0:
             tick = completed // sensor_every
@@ -524,39 +524,31 @@ def _simulate_uncoupled_loop(
                 orbit_record_width(orbit_rt), history_every,
             )
             if ctrl_rt.enabled:
-                ctrl_idx = (
-                    adcs_sm_runtime.mode_default_controller[active_adcs_mode]
-                    if adcs_sm_runtime.enabled
-                    else default_ctrl_idx
-                )
-                if ctrl_idx != prev_ctrl_idx:
-                    ctrl_work[:] = 0.0
-                    prev_ctrl_idx = ctrl_idx
-                q_g, w_g, goal_axis, roll = controller_goal(
-                    ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
-                    goal_state(y, orbit), jd_now, runtime,
-                )
-                ctrl_q = live.q if kind else y[0:4]
-                ctrl_w = live.w if kind else y[4:7]
-                ff_t, ff_q, ff_w, ref_t = step_controller(
-                    ctrl_idx,
-                    dt * sensor_every,
-                    ctrl_q,
-                    ctrl_w,
-                    q_g,
-                    w_g,
-                    y[13:],
-                    reading[index],
-                    sensor_config,
-                    ctrl_rt,
-                    ctrl_work,
-                    runtime.requested_wheel,
-                    runtime.requested_dipole,
+                prev_ctrl_idx, ff_t, ff_q, ff_w, ref_t = step_ctrl(
+                    y,
                     completed * dt,
-                    goal_axis,
-                    roll,
+                    jd_now,
+                    dt * sensor_every,
+                    True,
+                    runtime,
+                    sensor_config,
+                    reading[index],
+                    kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    prev_ctrl_idx,
+                    active_adcs_mode,
+                    active_adcs_goal,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                    goal_state(y, orbit),
                 )
-                apply_plant_limits(runtime)
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
                 last_ff_w[:] = ff_w
@@ -874,7 +866,7 @@ def simulate_uncoupled(
     )
     stages = _stage_runtime(runtime)
     live = est_table.allocate_live(runtime.wheel_commands.size)
-    est_work = new_estimator_work()
+    est_work = new_estimator_work(getattr(satellite, "obc", None))
     cov_start, estimates = allocate_estimates(
         sensor_rows, est_table, sensor_config,
         bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),

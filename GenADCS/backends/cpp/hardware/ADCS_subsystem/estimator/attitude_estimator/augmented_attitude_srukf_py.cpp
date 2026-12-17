@@ -154,7 +154,9 @@ void bind_estimator_augmented_srukf(py::module_ &m) {
                        py::object external_torque_psd,
                        std::optional<Eigen::Matrix3d> inertia,
                        double alpha, double beta, std::optional<double> kappa,
-                       py::object record_obj) {
+                       py::object record_obj, const std::string &propagation,
+                       std::vector<std::string> disturbance_torques,
+                       std::optional<Eigen::VectorXd> control_noise) {
              std::set<std::string> record;
              if (!record_obj.is_none()) {
                for (py::handle item : record_obj) {
@@ -199,7 +201,8 @@ void bind_estimator_augmented_srukf(py::module_ &m) {
                  initial_sensor_bias, estimate_inertia, init_j, j_psd,
                  estimate_residual_dipole, initial_residual_dipole, d_psd,
                  estimate_external_torque, initial_external_torque, t_psd,
-                 inertia, alpha, beta, kappa, record);
+                 inertia, alpha, beta, kappa, record, propagation,
+                 std::move(disturbance_torques), std::move(control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(),
@@ -218,7 +221,10 @@ void bind_estimator_augmented_srukf(py::module_ &m) {
            py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0,
            py::arg("kappa") = py::none(),
-           py::arg("record") = py::tuple())
+           py::arg("record") = py::tuple(),
+           py::arg("propagation") = "dynamics",
+           py::arg("disturbance_torques") = std::vector<std::string>{},
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeSRUKF &self) -> py::object {
                                if (self.sensor_bias_psd_is_scalar) {

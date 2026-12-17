@@ -10,7 +10,7 @@ dynamics = DynamicsConfig(forces=[BodyFixedForceModel([1e-4, 0, 0], point_b=[0, 
 
 ## Mathematical Model
 
-Over plant step $n$ the body force is held at $\mathbf{F}_n = \mathbf{F}_0 + L\,\mathbf{z}_n$, with $L$ and $\mathbf{z}_n$ as in the {doc}`constant torque model <constant_torque_model>`. With $\mathbf{p}$ the point of application and $\mathbf{c}$ the center of mass, both in the body frame, the model adds
+Over plant step $n$ the body force is held at $\mathbf{F}_n = \mathbf{F}_0 + \operatorname{clip}(\boldsymbol{\mu} + L\,\mathbf{z}_n, \ell, u)$, with the same noise settings as in the {doc}`constant torque model <constant_torque_model>`. With $\mathbf{p}$ the point of application and $\mathbf{c}$ the center of mass, both in the body frame, the model adds
 
 $$
 \ddot{\mathbf{r}}_i \mathrel{+}= \frac{1}{m} R_{b \leftarrow i}(\mathbf{q})^{T} \mathbf{F}_n,
@@ -46,7 +46,7 @@ With `point_b=None` the force acts through the center of mass and gives no torqu
 ```{eval-rst}
 .. cpp:namespace:: omni::dynamics
 
-.. cpp:function:: std::pair<V, V> body_fixed_force(const Q &q, const V &force, const V &arm, const M &noise_factor, std::uint64_t seed, std::uint64_t tick, std::uint32_t stream = disturbance_stream)
+.. cpp:function:: std::pair<V, V> body_fixed_force(const Q &q, const V &force, const V &arm, const M &noise_factor, std::uint64_t seed, std::uint64_t tick, std::uint32_t stream = disturbance_stream, const M *profile = nullptr)
 
    Return the inertial force [N] and the body torque ``arm x F`` [N m].
 ```

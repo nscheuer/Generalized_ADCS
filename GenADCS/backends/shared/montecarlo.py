@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.constellation import one_member_thread
 from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -168,6 +169,8 @@ _GEOMETRY_MODEL_FIELDS: dict[str, tuple[str, ...]] = {
     "StaticGravityGradientModel": ("inertia",),
     "ProjectedAreaDragForceModel": ("panels", "center_of_mass"),
     "ProjectedAreaDragTorqueModel": ("panels", "center_of_mass"),
+    "SentmanDragForceModel": ("panels", "center_of_mass"),
+    "SentmanDragTorqueModel": ("panels", "center_of_mass"),
     "ProjectedAreaSRPForceModel": ("center_of_mass",),
     "ProjectedAreaSRPTorqueModel": ("center_of_mass",),
     "LunisolarForceModel": ("mass",),
@@ -190,6 +193,14 @@ def _rebuild_geometry_model(
         return type(model)(geom, environment, model.degrees)
     if name == "LunisolarForceModel":
         return type(model)(geom, model.ephemeris)
+    if name in ("SentmanDragForceModel", "SentmanDragTorqueModel"):
+        return type(model)(
+            geom,
+            gas_temperature=model.gas_temperature,
+            wall_temperature=model.wall_temperature,
+            accommodation=model.accommodation,
+            molecular_mass_amu=model.molecular_mass_amu,
+        )
     return type(model)(geom)
 
 
@@ -568,6 +579,12 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
     )
 
 
+def _exec_mc_worker(case: tuple[Any, ...], context: _MCContext | None = None) -> SimulationResult:
+    """Run one case in a pool. The workers already fill the processor."""
+    with one_member_thread():
+        return _exec_mc_case(case, context)
+
+
 def _mute_progress(solver: Any) -> Any:
     """Return ``solver`` with per-run progress bars disabled.
 
@@ -808,7 +825,7 @@ def simulate_mc(
             shutdown_done = False
             try:
                 futures = {
-                    executor.submit(_exec_mc_case, cases[r], task_context): r
+                    executor.submit(_exec_mc_worker, cases[r], task_context): r
                     for r in range(start_idx, n_runs)
                     if cases[r][0] is not None
                 }

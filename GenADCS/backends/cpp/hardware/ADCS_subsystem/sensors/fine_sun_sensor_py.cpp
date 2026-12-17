@@ -5,6 +5,7 @@
 #include "coarse_sun_sensor.hpp"
 #include "fine_earth_sensor.hpp"
 #include "fine_sun_sensor.hpp"
+#include "fine_direction_py.hpp"
 #include "gyroscope.hpp"
 #include "magnetometer.hpp"
 
@@ -51,18 +52,6 @@ py::array_t<double> matrix_array_2x2(const Matrix &values) {
   return result;
 }
 
-template <typename Matrix>
-py::array_t<double> matrix_array_2x3(const Matrix &values) {
-  py::array_t<double> result({2, 3});
-  auto out = result.mutable_unchecked<2>();
-  for (py::ssize_t i = 0; i < 2; ++i) {
-    for (py::ssize_t j = 0; j < 3; ++j) {
-      out(i, j) = values[i][j];
-    }
-  }
-  return result;
-}
-
 template <std::size_t N>
 std::array<double, N> read_fixed(py::handle value, const char *name) {
   auto array =
@@ -80,10 +69,6 @@ std::array<double, N> read_fixed(py::handle value, const char *name) {
   return result;
 }
 
-template <typename Values>
-py::array_t<double> vector_array_2(const Values &values) {
-  return vector_array(values);
-}
 } // namespace
 
 void bind_sensors_fine_sun_sensor(py::module_ &module) {
@@ -122,7 +107,8 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
           }),
           py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
           py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"),
-          py::arg("estimate_bias") = false)
+          py::arg("estimate_bias") = false,
+          "Create a Sun sensor with body-frame position (m) and half-angles in radians.")
       .def_property_readonly("position",
                              [](const native_sensors::FineSunSensor &s) {
                                return vector_array(s.position);
@@ -142,61 +128,11 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
       .def_readonly("bias", &native_sensors::FineSunSensor::bias)
       .def_readonly("fov_half_angles",
                     &native_sensors::FineSunSensor::fov_half_angles)
-      .def("noiseless_biasfree_measurement",
-           [](const native_sensors::FineSunSensor &s, py::handle sun,
-              py::handle q) {
-             return vector_array_2(s.noiseless_biasfree_measurement(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
-      .def("noiseless_biased_measurement",
-           [](const native_sensors::FineSunSensor &s, py::handle sun,
-              py::handle q) {
-             return vector_array_2(s.noiseless_biased_measurement(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
-      .def("noisy_biasfree_measurement",
-           [](native_sensors::FineSunSensor &s, py::handle sun, py::handle q) {
-             return vector_array_2(s.noisy_biasfree_measurement(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
-      .def("noisy_biased_measurement",
-           [](native_sensors::FineSunSensor &s, py::handle sun, py::handle q) {
-             return vector_array_2(s.noisy_biased_measurement(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
       .def("jacobian_bias",
            [](const native_sensors::FineSunSensor &s) {
              return matrix_array_2x2(s.jacobian_bias());
-           })
-      .def("jacobian_relative_quaternion",
-           [](const native_sensors::FineSunSensor &s, py::handle sun,
-              py::handle q, py::handle d) {
-             return matrix_array_2x3(s.jacobian_relative_quaternion(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"),
-                 native_sensors::kernels::read_quaternion(d,
-                                                          "delta_quaternion")));
-           })
-      .def("jacobian_relative_mrp",
-           [](const native_sensors::FineSunSensor &s, py::handle sun,
-              py::handle q, py::handle d) {
-             return matrix_array_2x3(s.jacobian_relative_mrp(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"),
-                 native_sensors::kernels::read_vector3(d, "delta_mrp")));
-           })
-      .def("jacobian_relative_angle_vector",
-           [](const native_sensors::FineSunSensor &s, py::handle sun,
-              py::handle q, py::handle d) {
-             return matrix_array_2x3(s.jacobian_relative_angle_vector(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"),
-                 native_sensors::kernels::read_vector3(d, "delta_angle")));
-           })
+           },
+           "Return the measurement Jacobian with respect to the sensor bias.")
       .def(
           "availability",
           [](const native_sensors::FineSunSensor &s, py::handle sun,
@@ -207,7 +143,8 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
                 visible);
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("sun_visible") = true)
+          py::arg("sun_visible") = true,
+          "Check sensor enablement and any applicable visibility limits.")
       .def(
           "fisher_information_matrix",
           [](const native_sensors::FineSunSensor &s, py::handle sun,
@@ -218,8 +155,10 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
                 visible));
           },
           py::arg("sun_inertial"), py::arg("attitude"),
-          py::arg("sun_visible") = true);
+          py::arg("sun_visible") = true,
+          "Return the Fisher information matrix for the body attitude error.");
   py::class_<native_sensors::FineSunSensor> sensor(
       module.attr("FineSunSensor"));
+  native_sensors::bind_fine_measurements(sensor, "sun_inertial");
   native_sensors::sensor_bias::bind(sensor);
 }

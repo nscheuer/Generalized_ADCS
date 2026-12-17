@@ -436,6 +436,13 @@ def step_controller(
             )
         return nan_3, nan_q, nan_3, nan_3
 
+    gyro_torque = None
+    if kind in (CTRL_LOVERA, CTRL_WISNIEWSKI) and ctrl_rt.params[ctrl_idx, 1] != 0.0:
+        momentum = ctrl_rt.total_inertia @ omega
+        for w in range(ctrl_rt.wheel_axes.shape[0]):
+            momentum += ctrl_rt.wheel_axes[w] * wheel_momenta[w]
+        gyro_torque = np.cross(omega, momentum)
+
     if kind == CTRL_LOVERA:
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
@@ -453,6 +460,7 @@ def step_controller(
                 ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                gyro_torque,
             )
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3
@@ -473,6 +481,7 @@ def step_controller(
                 ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                gyro_torque,
             )
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3

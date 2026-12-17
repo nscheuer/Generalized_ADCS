@@ -7,11 +7,14 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import mounti
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import rate_measurement
-from .sensor import Sensor, advance_sensor_bias
+from .sensor import Sensor, StandaloneStream, advance_sensor_bias
 
 
 class Gyroscope:
     """Three-axis rate sensor with additive sensor-frame bias and covariance."""
+
+    _measurement_stream = StandaloneStream.GYROSCOPE
+    seed = 0
 
     def __init__(
         self,

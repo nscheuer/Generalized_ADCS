@@ -156,6 +156,7 @@ def _restore_augmented_mekf(
     initial_inertia, inertia_psd, estimate_residual_dipole,
     initial_residual_dipole, residual_dipole_psd, estimate_external_torque,
     initial_external_torque, external_torque_psd, inertia, record,
+    propagation="dynamics", disturbances=(), noise=None,
 ):
     return AugmentedAttitudeMEKF(
         q, w, p, a,
@@ -171,7 +172,8 @@ def _restore_augmented_mekf(
         initial_external_torque=initial_external_torque,
         external_torque_psd=external_torque_psd,
         inertia=inertia,
-        record=record,
+        record=record, propagation=propagation,
+        disturbance_torques=list(disturbances), control_noise=noise,
     )
 
 
@@ -192,7 +194,8 @@ def _reduce_augmented_mekf(value):
             value.initial_external_torque,
             value.external_torque_psd,
             value.inertia,
-            value.record,
+            value.record, value.propagation, tuple(value.disturbance_torques),
+            value.control_noise,
         ),
     )
 
@@ -202,7 +205,7 @@ def _restore_augmented_ukf(
     initial_inertia, inertia_psd, estimate_residual_dipole,
     initial_residual_dipole, residual_dipole_psd, estimate_external_torque,
     initial_external_torque, external_torque_psd, inertia, alpha, beta, kappa,
-    record,
+    record, propagation="dynamics", disturbances=(), noise=None,
 ):
     return cls(
         q, w, p, a,
@@ -221,7 +224,8 @@ def _restore_augmented_ukf(
         alpha=alpha,
         beta=beta,
         kappa=kappa,
-        record=record,
+        record=record, propagation=propagation,
+        disturbance_torques=list(disturbances), control_noise=noise,
     )
 
 
@@ -246,7 +250,8 @@ def _reduce_augmented_ukf(value):
             value.alpha,
             value.beta,
             value.kappa,
-            value.record,
+            value.record, value.propagation, tuple(value.disturbance_torques),
+            value.control_noise,
         ),
     )
 

@@ -183,7 +183,8 @@ impl PyAugmentedAttitudeMEKF {
             inner.acceleration_psd,
             Vec::new(),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_options(slf.as_ref().inner.options.clone());
         let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
             .add_subclass(Self { inner });
         handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
@@ -208,7 +209,10 @@ impl PyAugmentedAttitudeMEKF {
         estimate_external_torque=false,
         initial_external_torque=None,
         external_torque_psd=None,
+        propagation="dynamics",
         inertia=None,
+        disturbance_torques=None,
+        control_noise=None,
         record=None
     ))]
     fn new(
@@ -228,7 +232,10 @@ impl PyAugmentedAttitudeMEKF {
         estimate_external_torque: bool,
         initial_external_torque: Option<&PyAny>,
         external_torque_psd: Option<&PyAny>,
+        propagation: &str,
         inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
         record: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
@@ -255,10 +262,16 @@ impl PyAugmentedAttitudeMEKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let nom_j = match inertia {
-            Some(v) if !v.is_none() => Some(matrix::<3, 3>(py, v, "inertia")?),
-            _ => None,
-        };
+        let options = super::base_py::propagation_options(
+            py, propagation, inertia, disturbance_torques, control_noise,
+        )?;
+        if options.propagation == super::process_model::Propagation::ConstantRate
+            && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
+        {
+            return Err(PyValueError::new_err(
+                "estimating inertia, dipole or external torque requires dynamics propagation",
+            ));
+        }
         let rec = match record {
             Some(v) if !v.is_none() => v.extract::<Vec<String>>()?,
             _ => Vec::new(),
@@ -280,13 +293,14 @@ impl PyAugmentedAttitudeMEKF {
             estimate_external_torque,
             init_t,
             t_psd,
-            nom_j,
+            options.inertia,
             rec,
         )
         .map_err(PyValueError::new_err)?;
 
         let base = AttitudeEstimator::new(q, w, [[0.0; 6]; 6], acc_psd, Vec::new())
-            .map_err(PyValueError::new_err)?;
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
     }
 

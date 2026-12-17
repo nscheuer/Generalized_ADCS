@@ -22,7 +22,7 @@ public:
   /// normal to the line of sight. With false, the shortest-arc rotation from
   /// the current attitude leaves roll free and the rate is that of the line
   /// of sight alone (detail::pointing_reference).
-  CoordinateGoal(double lat, double lon, double alt = 0.0,
+  CoordinateGoal(double lat, double lon, double alt_km = 0.0,
                  std::optional<Vector3> boresight = std::nullopt,
                  bool constrain_roll = kDefaultConstrainRoll);
 

@@ -14,11 +14,12 @@ dynamics = DynamicsConfig(torques=[ConstantTorqueModel([1e-6, 0, 0], noise=Gauss
 Over plant step $n$, from $t_n = n\,\Delta t$ to $t_{n+1}$, the body torque is held at
 
 $$
-\boldsymbol{\tau}_n = \boldsymbol{\tau}_0 + L\,\mathbf{z}_n,
+\boldsymbol{\tau}_n = \boldsymbol{\tau}_0 + \operatorname{clip}(\boldsymbol{\mu} + L\,\mathbf{z}_n, \ell, u),
 \qquad \mathbf{z}_n \sim \mathcal{N}(\mathbf{0}, I_3),
 $$
 
-and enters Euler's equation $J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times J\boldsymbol{\omega}$ (Markley and Crassidis 2014, Ch. 3). $L$ is $\sigma I$ for `GaussianWhiteNoise(sigma)`, the Cholesky factor of `Noise(covariance)` for a 3x3 covariance, and zero for `noise=None`. Other noise classes raise `TypeError`. `Noise` needs a positive-definite covariance, so noise on one axis only needs a tiny variance on the other axes (0.2.2 allowed a zero standard deviation per axis). 0.2.2's bounds clip and fixed noise offset are not kept; a fixed offset is part of `torque_b`.
+and enters Euler's equation $J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times J\boldsymbol{\omega}$ (Markley and Crassidis 2014, Ch. 3). $L$ is $\sigma I$ for `GaussianWhiteNoise(sigma)`, the Cholesky factor of `Noise(covariance)` for a 3x3 covariance, and zero for `noise=None`. Other noise classes raise `TypeError`. `Noise` needs a positive-definite covariance, so noise on one axis only needs a tiny variance on the other axes (0.2.2 allowed a zero standard deviation per axis).
+With `Noise(covariance, mean, bounds)`, the offset $\boldsymbol{\mu}$ defaults to zero and the limits $(\ell, u)$ default to $(-\infty, +\infty)$. Each can be a scalar or a value per axis. The limits apply to the perturbation after adding the mean. For example, `bounds=(0.0, 0.0)` leaves the nominal torque unchanged. Clipping can change the effective mean and covariance.
 
 - **Per step.** Every Runge-Kutta stage of a step sees the same draw. `CoupledDOP853Propagator` stops at every multiple of `dt` when a model has noise, so its draws match the fixed-step solvers. Without noise it steps as before.
 - **Scaling.** The covariance is per plant step, so the attitude effect of the noise depends on `dt`.
@@ -48,7 +49,7 @@ and enters Euler's equation $J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \b
 ```{eval-rst}
 .. cpp:namespace:: omni::dynamics
 
-.. cpp:function:: V constant_torque(const V &torque, const M &noise_factor, std::uint64_t seed, std::uint64_t tick, std::uint32_t stream = disturbance_stream)
+.. cpp:function:: V constant_torque(const V &torque, const M &noise_factor, std::uint64_t seed, std::uint64_t tick, std::uint32_t stream = disturbance_stream, const M *profile = nullptr)
 
    Return the constant torque plus its noise, held over plant step ``tick`` [N m].
 ```
