@@ -12,6 +12,13 @@ namespace omni::propagation {
 
 namespace {
 
+bool can_compare_goal(const omni::hardware::ADCSSMRuntime &machine, int goal, bool attitude_valid) {
+  if (goal <= 0 || static_cast<std::size_t>(goal) >= machine.goal_objects.size())
+    return false;
+  return attitude_valid ||
+         !machine.goal_objects[static_cast<std::size_t>(goal)]->rate_requires_attitude();
+}
+
 Eigen::Vector3d
 controller_goal_axis(const omni::hardware::controllers::ControllerRuntime &controllers,
                      std::size_t controller, const omni::hardware::ADCSSMRuntime &machine,
@@ -195,27 +202,44 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                           mtq_enabled, thruster_enabled);
     // t=0 runs the same order as every later tick: the OBC (and its masks),
     // then the ADCS state machine (and its masks), then the sensors and the
-    // controller. The t=0 conditions see the goal the ADCS tracks once it
-    // takes the OBC's initial command: a dry run of the ADCS state machine on
-    // a copy of its work.
+    // controller. Preview the goal and estimator together, without loading a
+    // filter that the first OBC decision may replace before any sampling.
+    int init_mode = active_adcs_mode;
     int init_goal = active_adcs_goal;
     if (adcs_sm_every > 0) {
       auto probe = adcs_work;
-      init_goal = omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe,
-                                               pending_cmd_mode,
-                                               pending_cmd_goal)
-                      .second;
+      std::tie(init_mode, init_goal) =
+          omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe, pending_cmd_mode, pending_cmd_goal);
+    }
+    bool init_ev = sampler.estimator_valid();
+    Eigen::Vector4d init_q =
+        sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
+    double init_cov = sampler.has_estimator() && init_ev ? sampler.estimate().covariance.trace()
+                                                         : std::numeric_limits<double>::quiet_NaN();
+    if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty()) {
+      namespace est = omni::hardware::estimator;
+      const auto *prior =
+          adcs_sm_rt.mode_default_estimator.at(static_cast<std::size_t>(init_mode)).get();
+      // Determinations need their first solution before either guard is usable.
+      init_ev = !dynamic_cast<const est::AttitudeQUEST *>(prior) &&
+                !dynamic_cast<const est::AttitudeTRIAD *>(prior) &&
+                !dynamic_cast<const est::AttitudeREQUEST *>(prior);
+      init_q = prior ? prior->quaternion : Eigen::Vector4d(y.head<4>());
+      init_cov =
+          prior && init_ev ? prior->covariance.trace() : std::numeric_limits<double>::quiet_NaN();
     }
     double init_ace = std::numeric_limits<double>::quiet_NaN();
     double init_rate_err = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && init_goal > 0) {
-      const auto [gq, gw] = omni::hardware::evaluate_goal(
-          init_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
-      if (obc_rt.has_ace_cond && sampler.estimator_valid() && std::isfinite(gq[0])) {
-        const Eigen::Vector4d cq =
-            sampler.has_estimator() ? sampler.estimate().quaternion
-                                    : Eigen::Vector4d(y.head<4>());
-        const double dq = std::min(1.0, std::abs(cq.dot(gq)));
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
+        can_compare_goal(adcs_sm_rt, init_goal, init_ev)) {
+      // Free roll is defined relative to the same attitude as the comparison.
+      Eigen::Matrix<double, 13, 1> goal_state = y.head<13>();
+      if (init_ev)
+        goal_state.head<4>() = init_q;
+      const auto [gq, gw] = omni::hardware::evaluate_goal(init_goal, adcs_sm_rt, goal_state,
+                                                          initial_jd, goal_runtime);
+      if (obc_rt.has_ace_cond && init_ev && std::isfinite(gq[0])) {
+        const double dq = std::min(1.0, std::abs(init_q.dot(gq)));
         init_ace = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
@@ -223,9 +247,6 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
             y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
       }
     }
-    const double init_cov = sampler.has_estimator() && sampler.estimator_valid()
-                                ? sampler.estimate().covariance.trace()
-                                : std::numeric_limits<double>::quiet_NaN();
     bool init_ecl = false;
     double init_sx = std::numeric_limits<double>::quiet_NaN();
     double init_sy = std::numeric_limits<double>::quiet_NaN();
@@ -245,7 +266,6 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       }
     }
     obc_work[omni::hardware::obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
-    const bool init_ev = sampler.estimator_valid();
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
                                            obc_rt, obc_work, init_ace, init_cov,
@@ -327,8 +347,6 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
     throw std::invalid_argument(
         "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
   }
-  const auto [gq, gw] = omni::hardware::evaluate_goal(active_adcs_goal, adcs_sm_rt,
-                                                      sampler.goal_state(y), epoch, goal_runtime);
   const bool changed = static_cast<int>(ctrl_idx) != prev_ctrl_idx;
   if (changed) {
     ctrl_work.setZero();
@@ -365,6 +383,13 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
       sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
   const Eigen::Vector3d w_est =
       sampler.has_estimator() ? sampler.estimate().rate : Eigen::Vector3d(y.segment<3>(4));
+  // Choose the orbit as before, but resolve free roll from the feedback
+  // attitude. The independent goal log still evaluates the plant state.
+  auto goal_state = sampler.goal_state(y);
+  if (sampler.estimator_valid())
+    goal_state.head<4>() = q_est;
+  const auto [gq, gw] =
+      omni::hardware::evaluate_goal(active_adcs_goal, adcs_sm_rt, goal_state, epoch, goal_runtime);
   const Eigen::VectorXd h_wheels =
       (y.size() > 13) ? Eigen::VectorXd(y.tail(y.size() - 13)) : Eigen::VectorXd::Zero(0);
   std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
@@ -398,14 +423,14 @@ bool ControlLoopContext::on_step_pre_record(
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
-        active_adcs_goal > 0) {
-      const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
+        can_compare_goal(adcs_sm_rt, active_adcs_goal, sampler.estimator_valid())) {
+      Eigen::Matrix<double, 13, 1> goal_state = y.head<13>();
+      if (sampler.has_estimator() && sampler.estimator_valid())
+        goal_state.head<4>() = sampler.estimate().quaternion;
+      const auto [gq, gw] = omni::hardware::evaluate_goal(active_adcs_goal, adcs_sm_rt, goal_state,
+                                                          epoch_now, goal_runtime);
       if (obc_rt.has_ace_cond && sampler.estimator_valid() && std::isfinite(gq[0])) {
-        const Eigen::Vector4d cq =
-            sampler.has_estimator() ? sampler.estimate().quaternion
-                                    : Eigen::Vector4d(y.head<4>());
-        const double dq = std::min(1.0, std::abs(cq.dot(gq)));
+        const double dq = std::min(1.0, std::abs(goal_state.head<4>().dot(gq)));
         ace_rad = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {

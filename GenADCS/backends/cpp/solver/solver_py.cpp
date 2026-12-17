@@ -44,11 +44,17 @@ void bind_solver(py::module_ &m) {
                dynamics = py::module_::import("GenADCS.backends.cpp.config")
                               .attr("DynamicsConfig")();
              }
-             return PythonSolver(std::move(dynamics), optional_object(orbital),
+             PythonSolver solver(std::move(dynamics), optional_object(orbital),
                                  optional_object(attitude), optional_object(coupled),
                                  optional_time(tf), progress,
                                  static_cast<int>(progress_chunk_steps),
                                  ignore_thruster_force);
+             if (solver.coupled.has_value()) {
+               py::module_::import("GenADCS.backends.shared.solver_settings")
+                   .attr("check_coupled_settings")(*solver.coupled, solver.tf, progress,
+                                                   progress_chunk_steps);
+             }
+             return solver;
            }),
            py::arg("dynamics") = py::none(), py::arg("orbital") = py::none(),
            py::arg("attitude") = py::none(), py::arg("coupled") = py::none(),

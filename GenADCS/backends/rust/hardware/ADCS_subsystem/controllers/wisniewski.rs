@@ -4,7 +4,7 @@ use super::controller::{
     allocate_dipoles, cross3, magnetic_attitude_error, mat3_vec, read_first_sensor_body,
     Controller, SensorConfig, CTRL_WISNIEWSKI,
 };
-use super::feedback::{to_gain_matrix, GainInput, Mat3};
+use super::feedback::{finite_gain_matrix, GainInput, Mat3};
 
 #[allow(clippy::too_many_arguments)]
 pub fn step(
@@ -67,19 +67,20 @@ pub(super) fn step_with_gyro(
     let (e_q, w_e) = magnetic_attitude_error(q, omega, q_goal, w_goal);
     let kp_eq = mat3_vec(kp, e_q);
     let kd_we = mat3_vec(kd, w_e);
-    let mut tau_des = [
+    let mut feedback = [
         -kp_eq[0] - kd_we[0],
         -kp_eq[1] - kd_we[1],
         -kp_eq[2] - kd_we[2],
     ];
     if let Some(torque) = gyro_torque {
-        for (value, increment) in tau_des.iter_mut().zip(torque) {
+        for (value, increment) in feedback.iter_mut().zip(torque) {
             *value += increment / b_norm;
         }
     }
-    let dipole_body = cross3(b_hat, tau_des);
+    let dipole_body = cross3(b_hat, feedback);
     allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
-    tau_des
+    // The unit-field cross product takes A m². Report the full request in N m.
+    feedback.map(|value| b_norm * value)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,8 +92,8 @@ pub struct Wisniewski {
 
 impl Wisniewski {
     pub fn new(kp: GainInput, kd: GainInput) -> Result<Self, String> {
-        let kp_mat = to_gain_matrix(kp, "kp", true)?;
-        let kd_mat = to_gain_matrix(kd, "kd", false)?;
+        let kp_mat = finite_gain_matrix(kp, "kp")?;
+        let kd_mat = finite_gain_matrix(kd, "kd")?;
         Ok(Self {
             kp: kp_mat,
             kd: kd_mat,

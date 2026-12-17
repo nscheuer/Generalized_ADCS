@@ -101,7 +101,7 @@ def test_rejects_two_sources_of_orbit_epoch(setup_mc: _Setup) -> None:
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_nested_coupled_duration(setup_mc: _Setup, backend: str) -> None:
     sat, env, dyn, state, coupled = setup_mc
-    solver = g.Solver(dynamics=dyn, coupled=coupled, progress=False)
+    solver = g.Solver(dynamics=dyn, coupled=coupled, tf=coupled.tf)
     res = g.simulate_mc(
         sat, env, dyn, state, solver, g.MCConfig(dt=0.25, tf=1.0),
         n_runs=1, backend=backend,

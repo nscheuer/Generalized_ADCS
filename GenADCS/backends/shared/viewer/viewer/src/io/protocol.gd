@@ -1,6 +1,6 @@
 extends RefCounted
 ## Client for the ADCS visualization stream, protocol v1.
-## GDScript port of ADCS/viz/client.py; see docs/source/viz/protocol_v1.rst.
+## GDScript port of GenADCS/backends/shared/viewer/client.py; see docs/source/viz/protocol_v1.rst.
 ## Started from the Phase 0 prototype (viewer_proto/src/viz_stream.gd).
 
 const MAGIC := "ADVZ"

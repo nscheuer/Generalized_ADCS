@@ -469,6 +469,7 @@ def step(
     sun_lit: bool = False,
     model=None,
     inputs=None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings in square-root form.
 
@@ -478,6 +479,10 @@ def step(
     to False: a caller that leaves it out turns off the update of the fine Sun
     sensor only (the conservative direction); the fine Earth sensor still gets
     it.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
     """
     s_mat = _cholesky_psd(p)
     if model is not None and model[0][0] == 1:
@@ -565,7 +570,12 @@ def step(
             residual = observed - z_mean
             correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
             if correction is None:
-                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -591,7 +601,12 @@ def step(
             )
             correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
             if correction is None:
-                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -646,7 +661,12 @@ def step(
                 residual = observed - z_mean
             correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
             if correction is None:
-                print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:

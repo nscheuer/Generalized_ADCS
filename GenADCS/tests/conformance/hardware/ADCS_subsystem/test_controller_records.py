@@ -7,7 +7,7 @@ import pytest
 
 from GenADCS.backends.python.hardware.ADCS_subsystem import controllers as laws
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import ControllerTable
-from GenADCS.backends.shared.controller_records import lower_controller
+from GenADCS.backends.shared.controller_records import WheelControl, lower_controller
 
 
 @pytest.mark.parametrize("source", ("python", "cpp", "rust"))
@@ -93,3 +93,28 @@ def test_table_keeps_its_own_gains_and_wheel_targets() -> None:
     saved = table.objects[index]
     assert isinstance(saved, laws.AttitudeController)
     np.testing.assert_array_equal(saved.desaturation.target_vector(2), [0.2, -0.1])
+
+
+@pytest.mark.parametrize("law", (laws.QuaternionPD, laws.MRPFeedbackLinearized))
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+def test_setup_rechecks_edited_gains(backend: str, law: type) -> None:
+    feedback = law(2.0, 0.0)
+    ctrl = laws.AttitudeController(feedback)
+    feedback.kp[0, 1] = -0.25
+    expected = [[2, -0.25, 0], [0, 2, 0], [0, 0, 2]]
+
+    if backend == "Python":
+        table = ControllerTable()
+        index = table.register(ctrl)
+        np.testing.assert_array_equal(table.kp[index], expected)
+    else:
+        record = lower_controller(ctrl, backend)
+        assert isinstance(record, WheelControl)
+        np.testing.assert_array_equal(record.kp, expected)
+
+    feedback.kd[2, 0] = np.nan
+    with pytest.raises(ValueError, match="kd must be finite"):
+        if backend == "Python":
+            ControllerTable().register(ctrl)
+        else:
+            lower_controller(ctrl, backend)

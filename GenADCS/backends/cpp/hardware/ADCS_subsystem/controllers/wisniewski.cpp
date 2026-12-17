@@ -35,25 +35,26 @@ Eigen::Vector3d wisniewski_step(const Eigen::Vector4d &q, const Eigen::Vector3d 
 
   const Eigen::Vector3d b_hat = b_body / b_norm;
   const auto [e_q, w_e] = magnetic_attitude_error(q, omega, q_goal, w_goal);
-  Eigen::Vector3d tau_des = -(kp * e_q) - (kd * w_e);
+  Eigen::Vector3d feedback = -(kp * e_q) - (kd * w_e);
   if (gyro_torque != nullptr) {
-    tau_des += *gyro_torque / b_norm;
+    feedback += *gyro_torque / b_norm;
   }
-  const Eigen::Vector3d dipole_body = b_hat.cross(tau_des);
+  const Eigen::Vector3d dipole_body = b_hat.cross(feedback);
   allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
-  return tau_des;
+  // The unit-field cross product takes A m². Report the full request in N m.
+  return b_norm * feedback;
 }
 
 Wisniewski::Wisniewski(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")),
       gyro_compensation_(gyro_compensation) {}
 
 Wisniewski::Wisniewski(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")),
       gyro_compensation_(gyro_compensation) {}
 
 Wisniewski::Wisniewski(double kp, double kd, bool gyro_compensation)
-    : kp_(to_gain_matrix(kp, "kp", true)), kd_(to_gain_matrix(kd, "kd", false)),
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")),
       gyro_compensation_(gyro_compensation) {}
 
 void Wisniewski::validate_sensors(

@@ -168,9 +168,10 @@ def step(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
-    model=None,
-    inputs=None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
@@ -181,6 +182,9 @@ def step(
     estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped. Without a
     dynamics ``model`` (see ``process_model``) the prediction is constant rate.
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
@@ -206,7 +210,7 @@ def step(
         kind = code[i]
         if kind == 1 or kind == 3 or kind == 4 or kind == 5:
             q, w, p = update_direction(
-                q, w, p, readings, sensor_config, references, False, i
+                q, w, p, readings, sensor_config, references, False, i, skipped=skipped
             )
             continue
         if kind != 0 and kind != 2:
@@ -231,12 +235,20 @@ def step(
                     q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
                 )
             except Exception:
-                print("WARNING: MEKF gyro update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print("WARNING: MEKF gyro update skipped (innovation covariance is singular)")
         else:
             try:
                 q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
             except Exception:
-                print("WARNING: MEKF star tracker update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: MEKF star tracker update skipped (innovation covariance is singular)"
+                    )
     return q, w, p
 
 
@@ -252,10 +264,11 @@ def step_with_diagnostics(
     flags: int,
     truth_q: np.ndarray,
     truth_w: np.ndarray,
-    diagnostics: np.ndarray,
-    references=None,
-    model=None,
-    inputs=None,
+    diagnostics: np.ndarray | None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compiled update; diagnostics describe the last valid measurement at a tick.
 
@@ -285,7 +298,7 @@ def step_with_diagnostics(
         kind = code[i]
         if enabled[i] and (kind == 1 or kind == 3 or kind == 4 or kind == 5):
             q, w, p = update_direction(
-                q, w, p, readings, sensor_config, references, False, i, flags, diagnostics
+                q, w, p, readings, sensor_config, references, False, i, flags, diagnostics, skipped
             )
             continue
         if not enabled[i] or (kind != 0 and kind != 2):
@@ -315,7 +328,12 @@ def step_with_diagnostics(
         s = h @ p @ h.T + r
         solved, ok = innovation_solve(s, h @ p)
         if not ok:
-            print("WARNING: MEKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print(
+                    "WARNING: MEKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
         gain = solved.T
         delta = gain @ residual
@@ -332,7 +350,10 @@ def step_with_diagnostics(
         try:
             q, w, p = correct(q, w, p, residual, h, r)
         except Exception:
-            print("WARNING: MEKF correction failed (singular innovation); skipping measurement")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: MEKF correction failed (singular innovation); skipping measurement")
             continue
     if flags & 4:
         diagnostics[35:44] = p[:3, :3].ravel()

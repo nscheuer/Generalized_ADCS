@@ -1,7 +1,7 @@
 extends Node
 ## Generalized ADCS viewer.
 ##
-##   <viewer> -- --connect HOST:PORT --token T [--assets DIR]     (from python -m ADCS.viz view)
+##   <viewer> -- --connect HOST:PORT --token T [--assets DIR]     (from python -m GenADCS.backends.shared.viewer view)
 ##   <viewer> -- --log RUN.vizlog [--run ID] [--assets DIR]       (read a vizlog from disk)
 ##
 ## Options: --res WxH (fixed render size), --mode orbit|earth, --frame lvlh|inertial|body,
@@ -76,7 +76,7 @@ func _ready() -> void:
 		elif opts.has("render"):
 			Renderer.new(self)._finish(String(opts.get("out", OS.get_user_data_dir())), {"error": msg})
 		else:
-			hud.status.text = "Cannot open data: %s\n\nRun from Python: python -m ADCS.viz view run.vizlog" % msg
+			hud.status.text = "Cannot open data: %s\n\nRun from Python: python -m GenADCS.backends.shared.viewer view run.vizlog" % msg
 			set_process(false)
 		_signal_asset_ready()
 		return

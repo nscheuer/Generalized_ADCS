@@ -316,6 +316,10 @@ macro_rules! define_orbit_goal {
         }
 
         impl super::goal::Goal for $name {
+            fn rate_requires_attitude(&self) -> bool {
+                !self.constrain_roll()
+            }
+
             fn pointing_axis(&self) -> [f64; 3] {
                 self.boresight()
             }
