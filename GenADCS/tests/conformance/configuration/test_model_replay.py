@@ -1,5 +1,8 @@
 """Check the assumed hardware independently of the plant after HDF5 replay."""
 
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -16,7 +19,7 @@ from .conftest import (
 )
 
 
-def _case(api):
+def _case(api: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
     plant, _, dynamics, state, solver, fmt = rk4_run(api)
     env = api.env.Environment(magnetic_field=api.env.IGRF14())
     geometry = api.hardware.SatelliteGeometry(4.0, np.diag([0.04, 0.03, 0.02]))
@@ -100,6 +103,25 @@ def test_incomplete_model_is_never_replaced_by_truth(source, tmp_path):
     assert not loaded.rerunnable
     for method in (loaded.to_inputs, loaded.rerun):
         with pytest.raises(NotStoredError, match="model satellite"):
+            method()
+
+
+def test_model_with_custom_geometry_cannot_silently_lose_its_frame(tmp_path: Path) -> None:
+    api = load_backend("python")
+    plant, model, env, dynamics, state, solver, fmt = _case(api)
+
+    class TaggedGeometry(api.hardware.SatelliteGeometry):
+        frame_id = "payload"
+
+    model.geometry = TaggedGeometry(4.0, np.diag([0.04, 0.03, 0.02]))
+    plant.adcs.estimator = make_estimator(api, "AttitudeMEKF")
+    result = api.simulate(
+        plant, env, dynamics, state, solver, resultsformat=fmt, model_satellite=model
+    )
+    loaded = SimulationResult.load(result.save(tmp_path / "geometry.h5"))
+    assert not loaded.rerunnable
+    for method in (loaded.to_inputs, loaded.rerun):
+        with pytest.raises(NotStoredError, match="model satellite.*geometry"):
             method()
 
 

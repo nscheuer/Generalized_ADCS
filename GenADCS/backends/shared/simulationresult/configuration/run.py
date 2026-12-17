@@ -239,8 +239,12 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
     callback = _needs_reattachment(blocks) or _needs_reattachment(models)
     if callback:
         return not_rerunnable(
-            run, f"the {callback} law is Python code, which a result does not hold; attach the original "
-                 f"{callback} to the satellite that to_inputs() rebuilds and pass the inputs to simulate()"), blocks
+            run,
+            f"the {callback} law is Python code, which a result does not hold; attach the original "
+            f"{callback} to its owner in the inputs rebuilt by to_inputs(). If an estimator "
+            "is replaced, reconnect its estimator_models entries to the new instance "
+            "before calling simulate()",
+        ), blocks
     return run, blocks
 
 

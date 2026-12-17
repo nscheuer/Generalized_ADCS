@@ -596,6 +596,15 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
             unsaved.append(f"{label} ({exc})")
             return None
 
+    # Geometry is also needed by the viewer. Keep its built-in fields for
+    # partial loads, but never promise to reconstruct an unknown subtype.
+    if unsaved is not None:
+        if _builtin_backend(satellite.geometry) is None:
+            unsaved.append(f"geometry ({type(satellite.geometry).__name__})")
+        for i, panel in enumerate(satellite.geometry.panels):
+            if _builtin_backend(panel) is None:
+                unsaved.append(f"geometry.panels[{i}] ({type(panel).__name__})")
+
     block = {
         "version": SATELLITE_VERSION,
         "object_backend": backend,

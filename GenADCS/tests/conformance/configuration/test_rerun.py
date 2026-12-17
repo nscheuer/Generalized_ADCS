@@ -326,6 +326,12 @@ def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     with h5py.File(path, "r+") as file:
         file["configuration"].attrs["version"] = 3
     loaded = SimulationResult.load(path)
+    # The writer allowed replay. The reader cannot reconstruct this version.
+    assert loaded.configuration is not None
+    assert loaded.configuration["rerunnable"]
+    assert not loaded.rerunnable
+    with pytest.raises(ValueError, match="Unsupported run configuration version"):
+        loaded.to_inputs()
     with pytest.raises(ValueError, match="Unsupported run configuration version 3; this GenADCS reads versions 1 and 2"):
         loaded.rerun()
     with h5py.File(path, "r+") as file:

@@ -195,7 +195,7 @@ class SimulationResult:
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
-    configuration: dict | None = None
+    configuration: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -215,10 +215,16 @@ class SimulationResult:
 
     @property
     def rerunnable(self) -> bool:
-        """Whether :meth:`rerun` can make the call again from what this result holds."""
-        return isinstance(self.configuration, dict) and bool(self.configuration.get("rerunnable", False))
+        """Whether this reader supports the saved run header and the writer allowed replay."""
+        from .configuration import run
 
-    def to_inputs(self, backend: str | None = None) -> dict:
+        try:
+            header = run.check(self.configuration)
+        except ValueError:
+            return False
+        return bool(header.get("rerunnable", False))
+
+    def to_inputs(self, backend: str | None = None) -> dict[str, Any]:
         """Rebuild the keyword arguments of the call that made this result.
 
         The dictionary holds ``satellite``, ``environment``, ``dynamics``,
@@ -241,8 +247,9 @@ class SimulationResult:
         """Make the call that made this result again and return the new result.
 
         On the same backend, GenADCS version and machine, the new samples
-        equal the saved ones bit for bit. Raises ``NotStoredError`` with the
-        reason when :attr:`rerunnable` is false.
+        equal the saved ones bit for bit. A missing or unsupported header
+        raises ``ValueError``. A supported but incomplete run raises
+        ``NotStoredError`` with the reason recorded by the writer.
         """
         from .configuration import run
 
