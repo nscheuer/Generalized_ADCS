@@ -25,6 +25,18 @@ C++ and Rust) with the same behavior. The conformance and differential tests
 compare the backends only for the models and cases written into them, so add
 your model there.
 
+Actuator inputs
+---------------
+
+When an actuator needs a new dynamics input, define it in the public
+constructors and the corresponding record in
+``GenADCS/backends/shared/actuator_records.py``. Register new built-in classes
+there by their exported names. All three propagation adapters use
+``prepare_actuators`` to pack the resolved fields into arrays once at setup.
+Keep controller limits, device masks and native equations in sync separately.
+Add an independent physical check to ``test_actuator_records.py`` and exercise
+each supported combination of source class and simulator.
+
 Development setup
 -----------------
 
