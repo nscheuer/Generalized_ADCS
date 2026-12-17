@@ -555,10 +555,6 @@ def decode_object(entry: dict, ctx: _Context):
     # the option was written when it was off.
     if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
         config = {**config, "fine_sensor_underweighting": False}
-    # Gyroscopic compensation was added later and is on by default. A block
-    # without the option was written by a law that did not have it.
-    if name in {"Lovera", "Wisniewski"} and "gyro_compensation" not in config:
-        config = {**config, "gyro_compensation": False}
     inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
     saved = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
              for key, _ in fields if key in config}

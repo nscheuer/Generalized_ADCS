@@ -10,10 +10,13 @@ zero goal rate, the quaternion vector error is ``e_q = (-1/2, 0, 0)`` (the
 convention fixed in ``test_quaternionpd.py``) and the rate error is the body
 rate ``w``. The laws are
 
-- Lovera: ``tau = -(eps^2 Kp e_q + eps Kd w) + w x (J w)``, ``m = (B x tau) / |B|^2``;
+- Lovera: ``tau = -(eps^2 Kp e_q + eps Kd w)``, ``m = (B x tau) / |B|^2``;
   the magnetic torque ``m x B`` is ``tau`` minus its part along ``B``.
-- Wisniewski: ``tau = -(Kp e_q + Kd w) + w x (J w) / |B|``, ``m = (B / |B|) x tau``; the
+- Wisniewski: ``tau = -(Kp e_q + Kd w)``, ``m = (B / |B|) x tau``; the
   magnetic torque ``m x B`` is ``|B|`` times ``tau`` minus its part along ``B``.
+
+With ``gyro_compensation``, Lovera adds ``w x (J w)`` to ``tau`` and Wisniewski
+adds ``w x (J w) / |B|``.
 
 ``B`` is the magnetometer reading that the same run records at the first tick
 (identity mounting, noise 1e-9 T).
@@ -21,6 +24,7 @@ rate ``w``. The laws are
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 from GenADCS import (
     ADCSSubsystem,
@@ -174,6 +178,7 @@ def _perpendicular(tau: np.ndarray, field: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
 @pytest.mark.parametrize("law", ("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("compensate", (False, True))
 @pytest.mark.parametrize(
     ("kp", "kd", "kp_matrix", "kd_matrix"),
     [case[1:] for case in GAIN_CASES],
@@ -182,22 +187,23 @@ def _perpendicular(tau: np.ndarray, field: np.ndarray) -> np.ndarray:
 def test_gain_form_gives_hand_computed_command(
     backend: str,
     law: str,
-    kp: object,
-    kd: object,
+    compensate: bool,
+    kp: float | ArrayLike,
+    kd: float | ArrayLike,
     kp_matrix: list[list[float]],
     kd_matrix: list[list[float]],
 ) -> None:
     if law == "Lovera":
-        controller = Lovera(kp=kp, kd=kd, epsilon=EPSILON)
+        controller = Lovera(kp=kp, kd=kd, epsilon=EPSILON, gyro_compensation=compensate)
     else:
-        controller = Wisniewski(kp=kp, kd=kd)
+        controller = Wisniewski(kp=kp, kd=kd, gyro_compensation=compensate)
     field, dipole = _first_tick(backend, controller)
 
     b_norm = float(np.linalg.norm(field))
     assert 1.0e-5 < b_norm < 7.0e-5  # LEO field strength [T]
     kp_m = np.array(kp_matrix)
     kd_m = np.array(kd_matrix)
-    gyroscopic = np.cross(RATE, INERTIA @ RATE)
+    gyroscopic = compensate * np.cross(RATE, INERTIA @ RATE)
     if law == "Lovera":
         tau = -(EPSILON**2 * (kp_m @ E_Q) + EPSILON * (kd_m @ RATE)) + gyroscopic
         expected_dipole = np.cross(field, tau) / b_norm**2
@@ -358,11 +364,10 @@ def test_gyro_compensation_settings(backend: str, name: str) -> None:
 
     cls = codec.resolve(backend, name)
     assert cls is not None
-    assert cls(1.0, 1.0).gyro_compensation is True
+    assert cls(1.0, 1.0).gyro_compensation is False
     with pytest.raises(TypeError):
         cls(1.0, 1.0, gyro_compensation="False")
-    assert cls(1.0, 1.0, gyro_compensation=False).gyro_compensation is False
-    enabled = cls(1.0, 1.0)
+    enabled = cls(1.0, 1.0, gyro_compensation=True)
     ctx = codec._Context(backend)
     saved = codec.encode_value(enabled, ctx)
     assert codec.decode_value(saved, ctx).gyro_compensation is True

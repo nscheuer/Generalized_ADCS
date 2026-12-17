@@ -553,7 +553,7 @@ pub struct PyLovera {
 #[pymethods]
 impl PyLovera {
     #[new]
-    #[pyo3(signature = (kp, kd, epsilon=1.0, gyro_compensation=true))]
+    #[pyo3(signature = (kp, kd, epsilon=1.0, gyro_compensation=false))]
     fn new(
         py: Python<'_>,
         kp: &PyAny,
@@ -615,7 +615,7 @@ pub struct PyWisniewski {
 #[pymethods]
 impl PyWisniewski {
     #[new]
-    #[pyo3(signature = (kp, kd, gyro_compensation=true))]
+    #[pyo3(signature = (kp, kd, gyro_compensation=false))]
     fn new(
         py: Python<'_>,
         kp: &PyAny,

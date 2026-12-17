@@ -51,13 +51,15 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 ## Magnetic controllers
 
-`Lovera` and `Wisniewski` cancel the gyroscopic torque by default, as in 0.2.
-Earlier 3.0 development versions did not. Pass `gyro_compensation=False` to
-leave it out. Saved configurations without the option load with it off, because
-they were written without it. Both laws use the body and wheel angular momentum.
-Only the component of the requested torque perpendicular to the magnetic field
-is achievable, and the dipole limits still apply. There is no feedforward for
-a changing reference rate.
+Version 0.2 always added the gyroscopic torque in these two laws. `Lovera` and
+`Wisniewski` now leave it out by default. Magnetorquers can only produce the
+part perpendicular to the magnetic field, and that part can slow down settling
+or, with stored wheel momentum, worsen the pointing. Pass
+`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+larger wheel momentum, so compare both. Saved configurations without the option
+load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
+gyroscopic torque. The option does not add feedforward for a changing
+reference rate.
 
 ## The simulation call
 
