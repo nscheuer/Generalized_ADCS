@@ -44,9 +44,13 @@ def read_metadata(raw, project):
     return sorted(info.get_all("Requires-Dist", []))
 
 
+LEAP_TABLE = "GenADCS/backends/shared/leap_seconds.inc"
+
+
 def payload(name):
     return name.startswith("GenADCS/") and (
         name.endswith(".py")
+        or name == LEAP_TABLE
         or name.startswith(("GenADCS/kernels/", "GenADCS/backends/shared/viewer/"))
     )
 
@@ -207,6 +211,14 @@ def audit(directory, metadata):
     require(len(artifacts) == len(wheels) + 1, "Unexpected files in distribution directory")
     require(parse_sdist_filename(archives[0].name) == identity, "Wrong sdist name or version")
     source = read_source(archives[0], project)
+    # Python reads this file at import. Native builds embed the same data.
+    # Checking the wheels against the sdist alone misses a broken sdist.
+    table = metadata.parent / LEAP_TABLE
+    if table.is_file() or LEAP_TABLE in source[1]:
+        require(
+            table.is_file() and source[1].get(LEAP_TABLE) == digest(table.read_bytes()),
+            f"Source archive differs from checkout for {LEAP_TABLE}",
+        )
     expected = list(TARGETS)
     found = []
     errors = []

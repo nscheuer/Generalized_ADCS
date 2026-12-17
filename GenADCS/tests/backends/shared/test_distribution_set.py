@@ -25,6 +25,8 @@ license = "MIT"
 """
 METADATA = b"Name: GenADCS\nVersion: 1.0.0\nRequires-Python: >=3.10\nLicense-Expression: MIT\n"
 INIT = "GenADCS/__init__.py"
+LEAPS = "GenADCS/backends/shared/leap_seconds.inc"
+TABLE = b"{2441317.5, 10.0},\n"
 MODULES = ["GenADCS/backends/cpp/_state", "GenADCS/backends/rust/_simulate"]
 LINUX = "manylinux_2_28_x86_64.manylinux_2_34_x86_64"
 WIN = "win_amd64"
@@ -35,6 +37,9 @@ MAC = "macosx_14_0_arm64"
 def candidate(tmp_path: Path) -> Candidate:
     project = tmp_path / "pyproject.toml"
     project.write_text(PROJECT, encoding="utf8")
+    table = tmp_path / LEAPS
+    table.parent.mkdir(parents=True)
+    table.write_bytes(TABLE)
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "dist-source").mkdir()
@@ -42,6 +47,7 @@ def candidate(tmp_path: Path) -> Candidate:
         "pyproject.toml": PROJECT.encode(),
         "PKG-INFO": METADATA,
         INIT: b"source",
+        LEAPS: TABLE,
         "GenADCS/backends/cpp/CMakeLists.txt": b"pybind11_add_module(_state file.cpp)",
         "GenADCS/backends/rust/Cargo.toml": b'[lib]\nname="_simulate"\ncrate-type=["cdylib"]',
     }
@@ -61,6 +67,7 @@ def wheel(
     abi: str = "cp312",
     metadata: bytes = METADATA,
     code: bytes = b"source",
+    leaps: bytes | None = TABLE,
     repaired: bool = False,
     modules: list[str] = MODULES,
 ) -> None:
@@ -75,6 +82,8 @@ def wheel(
         if repaired:
             archive.writestr(prefix + "DELVEWHEEL", b"Version: 1.13.4\n")
         archive.writestr(INIT, code)
+        if leaps is not None:
+            archive.writestr(LEAPS, leaps)
         suffix = {WIN: ".cp312-win_amd64.pyd", LINUX: ".cpython-312-x86_64-linux-gnu.so"}
         for name in modules:
             archive.writestr(name + suffix.get(target, ".cpython-312-darwin.so"), b"fixture")
@@ -92,6 +101,8 @@ def test_complete_set(candidate: Candidate) -> None:
     [
         (MAC, {"tag": WIN}, "tags and filename"),
         (MAC, {"code": b"changed"}, "payload drift"),
+        (MAC, {"leaps": None}, "leap_seconds.inc"),
+        (MAC, {"leaps": b"wrong"}, "leap_seconds.inc"),
         (MAC, {"metadata": METADATA.replace(b"1.0.0", b"0.3.0")}, "Version differs"),
         (MAC, {"metadata": METADATA.replace(b"3.10", b"3.11")}, "Requires-Python differs"),
         (MAC, {"metadata": METADATA + b"Requires-Dist: fake\n"}, "Dependency drift"),
@@ -187,4 +198,30 @@ def test_windows_repair_cannot_hide_other_changes(candidate: Candidate) -> None:
         repaired=True,
     )
     with pytest.raises(ValueError, match="Unexpected Windows DLL bootstrap"):
+        audit(dist, project)
+
+
+def test_source_and_wheels_share_stale_table(candidate: Candidate) -> None:
+    dist, project = candidate
+    for target in (WIN, LINUX, MAC):
+        wheel(dist, target)
+    (project.parent / LEAPS).write_bytes(TABLE + b"{2441499.5, 11.0},\n")
+    with pytest.raises(ValueError, match="leap_seconds.inc"):
+        audit(dist, project)
+
+
+def test_source_and_wheels_both_omit_table(candidate: Candidate) -> None:
+    dist, project = candidate
+    for target in (WIN, LINUX, MAC):
+        wheel(dist, target, leaps=None)
+    path = next((dist / "dist-source").glob("*.tar.gz"))
+    with (
+        tarfile.open(path, "r:gz") as source,
+        tarfile.open(path.with_suffix(".tmp"), "w:gz") as out,
+    ):
+        for member in source:
+            if not member.name.endswith(LEAPS):
+                out.addfile(member, source.extractfile(member))
+    path.with_suffix(".tmp").replace(path)
+    with pytest.raises(ValueError, match="leap_seconds.inc"):
         audit(dist, project)
