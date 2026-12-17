@@ -1,3 +1,5 @@
+// Scalar-first Hamilton quaternions. Rotation vectors are in radians.
+// See docs/source/CONVENTIONS.md for composition and frame direction.
 pub fn rotation_vector_to_quaternion_native(v: [f64; 3]) -> Result<[f64; 4], &'static str> {
     let angle = dot(&v, &v).sqrt();
     if angle < 1e-12 {

@@ -1,3 +1,5 @@
+// Attitude kinematics. The scalar-first quaternion maps GCRF to body and the
+// rate is in body axes. See docs/source/CONVENTIONS.md.
 /// Compute the time derivative of the attitude quaternion `[w, x, y, z]`.
 pub fn quaternion_derivative_native(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
     [

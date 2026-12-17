@@ -1,1 +1,1 @@
-"""C++ ADCS Omni helper implementations."""
+"""C++ GenADCS helper implementations."""
