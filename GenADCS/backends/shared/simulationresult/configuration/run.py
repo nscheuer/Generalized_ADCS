@@ -18,6 +18,7 @@ import functools
 import inspect
 import threading
 import warnings
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from GenADCS.backends.shared.backend_names import normalize_backend
@@ -37,10 +38,8 @@ class ConfigurationWarning(UserWarning):
 
 def _version() -> str:
     try:
-        from importlib.metadata import version
-
         return version("GenADCS")
-    except Exception:  # noqa: BLE001 - informational only
+    except PackageNotFoundError:
         return "unknown"
 
 

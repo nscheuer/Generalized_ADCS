@@ -39,7 +39,7 @@ impl FineEarthSensor {
         let l = cholesky(noise)?;
         for angle in fov_half_angles {
             if !(angle > 0.0 && angle <= std::f64::consts::FRAC_PI_2) {
-                return Err("FOV half-angles must be positive and <= pi/2");
+                return Err("fov_half_angles must be positive and <= pi/2");
             }
         }
         Ok(Self {

@@ -61,14 +61,20 @@ impl CoarseSunSensor {
         fov_half_angle: f64,
     ) -> Result<Self, &'static str> {
         let norm = normal.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm == 0. || sensitivity <= 0. || saturation_value <= 0. {
-            return Err("normal must be nonzero; sensitivity and saturation positive");
+        if norm == 0. {
+            return Err("normal must be nonzero");
         }
-        if noise_variance <= 0.
-            || fov_half_angle <= 0.
-            || fov_half_angle > std::f64::consts::FRAC_PI_2
-        {
-            return Err("noise variance and FOV must be positive; FOV <= pi/2");
+        if sensitivity <= 0. {
+            return Err("sensitivity must be positive");
+        }
+        if saturation_value <= 0. {
+            return Err("saturation_value must be positive");
+        }
+        if noise_variance <= 0. {
+            return Err("noise_variance must be positive");
+        }
+        if fov_half_angle <= 0. || fov_half_angle > std::f64::consts::FRAC_PI_2 {
+            return Err("fov_half_angle must be in (0, pi/2]");
         }
         Ok(Self {
             noise_stream: NoiseStream::default(),

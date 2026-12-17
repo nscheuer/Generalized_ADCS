@@ -163,11 +163,8 @@ def _package_of(cls) -> str | None:
     # PyO3 classes report the module ``builtins``: find them by identity.
     if module == "builtins":
         for package in ("rust", "cpp"):
-            try:
-                if resolve(_BACKENDS[package], cls.__name__) is cls:
-                    return package
-            except Exception:  # noqa: BLE001 - backend not built
-                continue
+            if resolve(_BACKENDS[package], cls.__name__) is cls:
+                return package
     return None
 
 
@@ -993,7 +990,7 @@ def _walk(a, b, path: str, depth: int, out: list, first: bool) -> None:
             continue
         try:
             y = getattr(b, name)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the copy lost this property
             out.append(f"{path}.{name}")
             continue
         _walk(x, y, f"{path}.{name}", depth + 1, out, first)
