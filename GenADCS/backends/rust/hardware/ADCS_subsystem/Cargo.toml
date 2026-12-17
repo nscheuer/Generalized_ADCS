@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
 nalgebra = "0.32"
+smallvec = { version = "1", features = ["const_generics"] }
 numpy = { version = "0.20", features = ["nalgebra"] }
 philox_native = { package = "adcs-omni-rust-random", path = "../../helpers/random", default-features = false }
 bias_native = { package = "adcs-omni-rust-bias", path = "../../bias", default-features = false }
