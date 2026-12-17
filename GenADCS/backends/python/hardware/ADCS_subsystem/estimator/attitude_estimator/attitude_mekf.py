@@ -233,7 +233,7 @@ def step(
                 q, w, p = correct_gyro(
                     q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
@@ -241,7 +241,7 @@ def step(
         else:
             try:
                 q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
@@ -348,7 +348,7 @@ def step_with_diagnostics(
             diagnostics[17:35] = gain.ravel()
         try:
             q, w, p = correct(q, w, p, residual, h, r)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:

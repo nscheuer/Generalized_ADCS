@@ -264,7 +264,7 @@ def step(
         delta = gain @ residual
         try:
             q_next, w_next, p_next = correct(q, w, p, residual, h, r)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:

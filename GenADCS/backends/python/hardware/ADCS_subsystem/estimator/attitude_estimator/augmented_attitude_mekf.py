@@ -786,7 +786,7 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, r_update, h_update, noise
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
@@ -855,7 +855,7 @@ def _step_augmented(
                 for k in range(3):
                     if aug_state[idx_j + k] < 1e-5:
                         aug_state[idx_j + k] = 1e-5
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:

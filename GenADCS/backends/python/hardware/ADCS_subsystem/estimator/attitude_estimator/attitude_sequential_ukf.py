@@ -230,7 +230,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
             for j in range(i + 1):
                 l_c[i, j] *= d[i]
         return l_c
-    except Exception:
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; one ValueError
         raise ValueError("UKF covariance factorization failed after correlation repair")
 
 
@@ -704,7 +704,7 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
@@ -737,7 +737,7 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
@@ -798,7 +798,7 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
