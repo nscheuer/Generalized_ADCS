@@ -10,16 +10,16 @@
 
 namespace omni::hardware::controllers {
 
-Eigen::Vector3d magspin_step(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
-    const Eigen::Vector4d &q_goal, const Eigen::Matrix3d &inertia,
-    const Eigen::Vector3d &axis, double target_momentum, double tol_ss,
-    double tol_p, double k, double max_dipole,
-    const Eigen::Ref<const Eigen::VectorXd> &readings,
-    const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
-    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
-    Eigen::Ref<Eigen::VectorXd> dipole_commands);
+Eigen::Vector3d magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
+                             const Eigen::Vector4d &q_goal, const Eigen::Matrix3d &inertia,
+                             const Eigen::Vector3d &axis, double target_momentum, double tol_ss,
+                             double tol_p, double k, double max_dipole,
+                             const Eigen::Ref<const Eigen::VectorXd> &readings,
+                             const SensorConfig &sensor_config,
+                             const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
+                             const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
+                             Eigen::Ref<Eigen::VectorXd> dipole_commands,
+                             const Eigen::Vector3d &goal_axis = Eigen::Vector3d::UnitZ());
 
 class MagSpin final : public Controller {
 public:

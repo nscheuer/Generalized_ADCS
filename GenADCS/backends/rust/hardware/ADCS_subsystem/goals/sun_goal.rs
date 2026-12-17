@@ -104,6 +104,10 @@ impl SunGoal {
 }
 
 impl Goal for SunGoal {
+    fn pointing_axis(&self) -> [f64; 3] {
+        self.boresight()
+    }
+
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
         orbit_reference(
             state,
