@@ -58,6 +58,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     enabled_bitmask,
     evaluate_goal,
     goal_pointing_axis,
+    pointing_roll,
     init_adcs_work,
     prepare_adcs_sm,
     require_goal_field_model,
@@ -646,7 +647,7 @@ def controller_goal(
     state: np.ndarray,
     epoch_jd: float,
     runtime: object,
-) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float], int]:
     """Evaluate the active goal on every control tick, independent of recording."""
     if (
         kind == CTRL_MAGSPIN
@@ -660,9 +661,12 @@ def controller_goal(
         goal, machine.goal_kinds, machine.goal_params, state, epoch_jd, runtime
     )
     axis = (0.0, 0.0, 1.0)
-    if kind == CTRL_MAGSPIN:
+    roll = -1
+    if kind == CTRL_MAGSPIN or kind == CTRL_CUSTOM:
         axis = goal_pointing_axis(goal, machine.goal_params)
-    return q_goal, w_goal, axis
+    if kind == CTRL_CUSTOM:
+        roll = pointing_roll(goal, machine.goal_kinds, machine.goal_params)
+    return q_goal, w_goal, axis, roll
 
 
 @njit(cache=True, nogil=True)
@@ -730,7 +734,7 @@ def step_ctrl(
                 np.full(3, np.nan),
                 np.full(3, np.nan),
             )
-        q_g, w_g, goal_axis = controller_goal(
+        q_g, w_g, goal_axis, roll = controller_goal(
             ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
             y if goal_y is None else goal_y, cur_jd, runtime,
         )
@@ -752,6 +756,7 @@ def step_ctrl(
             runtime.requested_dipole,
             elapsed_s,
             goal_axis,
+            roll,
         )
         apply_plant_limits(runtime)
     return (

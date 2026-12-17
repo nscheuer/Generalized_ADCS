@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any, ClassVar, NamedTuple
+from enum import IntEnum
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import numpy as np
 from numba import config, njit, objmode, typed, types
 from numba.extending import is_jitted
 
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
+
 from .controller import CTRL_CUSTOM, Controller
+
+if TYPE_CHECKING:
+    from .runtime import ControllerRuntime
 
 
 class ControllerInput(NamedTuple):
@@ -31,7 +39,63 @@ class ControllerInput(NamedTuple):
     params: np.ndarray
 
 
-# A common signature lets different user laws share the same compiled integrator,
+class PointingKind(IntEnum):
+    """The primary constraint specified by a goal."""
+
+    NONE = 0
+    ATTITUDE = 1
+    DIRECTION = 2
+
+
+class PointingReference(NamedTuple):
+    """Goal at one ADCS tick. A direction goal also supplies an attitude.
+
+    The quaternion maps inertial axes to goal axes. Rates are in rad/s in
+    the goal frame. Missing quantities are NaN. Treat all arrays as read-only.
+    """
+
+    kind: PointingKind
+    goal_attitude: np.ndarray
+    goal_rate: np.ndarray
+    target_i: np.ndarray
+    derivative_i: np.ndarray
+    boresight_b: np.ndarray
+    constrain_roll: bool
+
+
+@njit(cache=True)
+def pointing_reference(
+    q_goal: np.ndarray, w_goal: np.ndarray, goal_axis: tuple[float, float, float], roll: int
+) -> PointingReference:
+    """Attach a sightline only when the goal specifies a primary body axis."""
+    has_attitude = np.all(np.isfinite(q_goal))
+    if roll < 0 or not has_attitude:
+        return PointingReference(
+            PointingKind.ATTITUDE if has_attitude else PointingKind.NONE,
+            q_goal,
+            w_goal,
+            np.full(3, np.nan),
+            np.full(3, np.nan),
+            np.full(3, np.nan),
+            False,
+        )
+    axis = np.asarray(goal_axis)
+    to_inertial = quaternion_to_dcm(q_goal).T
+    derivative = np.full(3, np.nan)
+    if np.all(np.isfinite(w_goal)):
+        derivative = to_inertial @ np.cross(w_goal, axis)
+    return PointingReference(
+        PointingKind.DIRECTION, q_goal, w_goal, to_inertial @ axis, derivative, axis, roll == 1
+    )
+
+
+_ControllerLaw = Callable[[ControllerInput, np.ndarray, np.ndarray, np.ndarray], None]
+_PointingLaw = Callable[
+    [ControllerInput, np.ndarray, np.ndarray, np.ndarray, PointingReference], None
+]
+
+
+# A signature per callback form lets different laws share the compiled integrator,
 # including when a mode switch selects another law during a simulation.
 _vector = types.float64[::1]
 _axes = types.float64[:, ::1]
@@ -55,6 +119,19 @@ _inputs = types.NamedTuple(
     ControllerInput,
 )
 _signature = types.void(_inputs, _vector, _vector, _vector)
+_reference = types.NamedTuple(
+    (
+        types.IntEnumMember(PointingKind, types.int64),
+        _vector,
+        _vector,
+        _vector,
+        _vector,
+        _vector,
+        types.boolean,
+    ),
+    PointingReference,
+)
+_pointing_signature = types.void(_inputs, _vector, _vector, _vector, _reference)
 
 
 class CustomController(Controller):
@@ -69,6 +146,8 @@ class CustomController(Controller):
     starts at zero on each run and each controller change. Inputs include the
     estimated attitude and rate when an estimator is configured, otherwise truth.
     Missing goals are NaNs. Commands are clipped to the enabled actuator limits.
+    Set ``with_pointing=True`` to receive a fifth argument, a ``PointingReference``
+    with the active attitude, rate and any primary direction.
     """
 
     kind: ClassVar[int] = CTRL_CUSTOM
@@ -80,9 +159,11 @@ class CustomController(Controller):
 
     def __init__(
         self,
-        kernel: Callable[[ControllerInput, np.ndarray, np.ndarray, np.ndarray], None],
+        kernel: _ControllerLaw | _PointingLaw,
         params: Sequence[float] | np.ndarray = (),
         state_size: int = 0,
+        *,
+        with_pointing: bool = False,
     ):
         if not callable(kernel):
             raise TypeError("CustomController requires a callable kernel")
@@ -92,6 +173,9 @@ class CustomController(Controller):
             or state_size < 0
         ):
             raise ValueError("state_size must be a non-negative integer")
+        if type(with_pointing) is not bool:
+            raise TypeError("with_pointing must be a bool")
+        self.with_pointing = with_pointing
         self.state_size = int(state_size)
         self.params = np.array(params, dtype=np.float64, copy=True)
         if self.params.ndim != 1 or not np.all(np.isfinite(self.params)):
@@ -101,9 +185,11 @@ class CustomController(Controller):
     @classmethod
     def from_python(
         cls,
-        callback: Callable[[ControllerInput, np.ndarray, np.ndarray, np.ndarray], None],
+        callback: _ControllerLaw | _PointingLaw,
         params: Sequence[float] | np.ndarray = (),
         state_size: int = 0,
+        *,
+        with_pointing: bool = False,
     ) -> CustomController:
         """Call a regular Python function, bound method or callable object.
 
@@ -114,8 +200,8 @@ class CustomController(Controller):
         if not callable(callback):
             raise TypeError("CustomController.from_python requires a callable")
 
-        def invoke(inputs, state, wheel_torque, magnetic_dipole):
-            if callback(inputs, state, wheel_torque, magnetic_dipole) is not None:
+        def invoke(*args: Any) -> None:
+            if callback(*args) is not None:
                 raise TypeError(
                     "CustomController callbacks must write commands in place and return None"
                 )
@@ -123,11 +209,32 @@ class CustomController(Controller):
         # Each wrapper captures one callable. Do not cache or share it across laws.
         # The compiled dispatcher and built-ins never enter this block themselves.
         @njit
-        def bridge(inputs, state, wheel_torque, magnetic_dipole):
+        def bridge(
+            inputs: ControllerInput,
+            state: np.ndarray,
+            wheel_torque: np.ndarray,
+            magnetic_dipole: np.ndarray,
+        ) -> None:
             with objmode():
                 invoke(inputs, state, wheel_torque, magnetic_dipole)
 
-        return cls(bridge, params=params, state_size=state_size)
+        @njit
+        def pointing_bridge(
+            inputs: ControllerInput,
+            state: np.ndarray,
+            wheel_torque: np.ndarray,
+            magnetic_dipole: np.ndarray,
+            reference: PointingReference,
+        ) -> None:
+            with objmode():
+                invoke(inputs, state, wheel_torque, magnetic_dipole, reference)
+
+        return cls(
+            pointing_bridge if with_pointing else bridge,
+            params=params,
+            state_size=state_size,
+            with_pointing=with_pointing,
+        )
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         """Override to enforce sensor requirements before propagation."""
@@ -137,7 +244,9 @@ class CustomController(Controller):
 
 
 class CustomRuntime(NamedTuple):
-    kernels: typed.List
+    kernels: list[_ControllerLaw]
+    pointing_kernels: list[_PointingLaw]
+    with_pointing: np.ndarray
     indices: np.ndarray
     param_sizes: np.ndarray
     state_sizes: np.ndarray
@@ -146,32 +255,41 @@ class CustomRuntime(NamedTuple):
 def prepare_custom(controllers: Sequence[Controller]) -> CustomRuntime:
     """Compile once per law, retaining a numeric lookup from controller index."""
     kernels = typed.List.empty_list(types.FunctionType(_signature))
+    pointing_kernels = typed.List.empty_list(types.FunctionType(_pointing_signature))
     owners: list[Any] = []
+    pointing_owners: list[Any] = []
+    with_pointing = np.zeros(len(controllers), dtype=np.bool_)
     indices = np.full(len(controllers), -1, dtype=np.int64)
     param_sizes = np.zeros(len(controllers), dtype=np.int64)
     state_sizes = np.zeros(len(controllers), dtype=np.int64)
     for i, controller in enumerate(controllers):
         if isinstance(controller, CustomController):
-            kernel = controller.kernel
+            kernel: Any = controller.kernel
             if kernel is CustomController._detached_kernel:
                 raise ValueError("Reattach the original CustomController before replay")
+            with_pointing[i] = controller.with_pointing
+            laws = pointing_kernels if controller.with_pointing else kernels
+            signature: Any = _pointing_signature if controller.with_pointing else _signature
             if not config.DISABLE_JIT:
-                if _signature.args not in kernel.signatures:
-                    kernel.compile(_signature.args)
-                if _signature not in kernel.nopython_signatures:
+                if signature.args not in kernel.signatures:
+                    kernel.compile(signature.args)
+                if signature not in kernel.nopython_signatures:
                     raise TypeError(
                         "CustomController kernels must write commands in place and return None"
                     )
-                owners.append(kernel)
-            indices[i] = len(kernels)
-            kernels.append(kernel)
+                (pointing_owners if controller.with_pointing else owners).append(kernel)
+            indices[i] = len(laws)
+            laws.append(kernel)
             param_sizes[i] = controller.params.size
             state_sizes[i] = controller.state_size
-    # Numba stores borrowed function pointers. Keep the dispatchers on the
-    # Python wrapper for the run, outside the compiled runtime signature.
+    # Keep the dispatchers alive as long as their borrowed callback pointers.
     if owners:
         kernels._kernel_owners = owners
-    return CustomRuntime(kernels, indices, param_sizes, state_sizes)
+    if pointing_owners:
+        pointing_kernels._kernel_owners = pointing_owners
+    return CustomRuntime(
+        kernels, pointing_kernels, with_pointing, indices, param_sizes, state_sizes
+    )
 
 
 @njit(cache=True)
@@ -184,23 +302,25 @@ def _limit_commands(commands: np.ndarray, limits: np.ndarray) -> None:
 
 @njit(cache=True)
 def step_custom(
-    idx,
+    idx: int,
     time_s,
     dt,
     q,
     omega,
-    q_goal,
-    w_goal,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
     wheel_momenta,
     readings,
     sensor_offsets,
-    runtime,
-    work,
-    wheel_commands,
-    dipole_commands,
+    runtime: ControllerRuntime,
+    work: np.ndarray,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
+    goal_axis: tuple[float, float, float],
+    roll: int,
 ):
     """Keep user writes isolated from the plant, sensor logs and hardware limits."""
-    custom = runtime.custom
+    custom: CustomRuntime = runtime.custom
     inputs = ControllerInput(
         float(time_s),
         float(dt),
@@ -220,9 +340,15 @@ def step_custom(
     wheel_commands[:] = 0.0
     dipole_commands[:] = 0.0
     state = work[: custom.state_sizes[idx]]
-    result = custom.kernels[custom.indices[idx]](
-        inputs, state, wheel_commands, dipole_commands
-    )
+    law = int(custom.indices[idx])
+    if custom.with_pointing[idx]:
+        # Reuse the detached inputs so a callback never receives the live goal arrays.
+        reference = pointing_reference(inputs.goal_attitude, inputs.goal_rate, goal_axis, roll)
+        result = custom.pointing_kernels[law](
+            inputs, state, wheel_commands, dipole_commands, reference
+        )
+    else:
+        result = custom.kernels[law](inputs, state, wheel_commands, dipole_commands)
     if result is not None:  # Also enforce the signature with NUMBA_DISABLE_JIT=1.
         raise TypeError(
             "CustomController kernels must write commands in place and return None"
