@@ -21,15 +21,5 @@ pub fn constant_torque(
     tick: u64,
     stream: u32,
 ) -> [f64; 3] {
-    if noise_factor_b.iter().flatten().all(|v| *v == 0.0) {
-        return torque_b;
-    }
-    let z = philox_native::philox::standard_normals(seed, tick, stream, 3);
-    let mut torque = torque_b;
-    for (row, value) in torque.iter_mut().enumerate() {
-        *value += noise_factor_b[row][0] * z[0]
-            + noise_factor_b[row][1] * z[1]
-            + noise_factor_b[row][2] * z[2];
-    }
-    torque
+    crate::body_disturbances::body_load(torque_b, noise_factor_b, seed, tick, stream, None)
 }

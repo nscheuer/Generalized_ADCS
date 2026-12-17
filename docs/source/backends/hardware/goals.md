@@ -2,6 +2,12 @@
 
 ADCS pointing goals compute the reference attitude quaternion $\mathbf{q}_{\text{ref}}$ and the reference angular velocity $\boldsymbol{\omega}_{\text{ref}}$ at each control step. The quaternion is scalar-first and takes inertial coordinates to body coordinates, the same convention as the attitude state $\mathbf{q}$. The angular velocity is in the body frame. A goal returns NaN for a part it does not set.
 
+At setup, all three backends read the same goal fields into immutable
+records. Use an exported goal class when configuring a simulation. A subclass
+that overrides `reference()` raises `NotImplementedError` during setup because
+the compiled loop cannot execute that override. See
+[Adding a goal](../../contributing/adding_a_goal.md) to implement a new law.
+
 Each controller forms its own error from the reference, and none of them rotates $\boldsymbol{\omega}_{\text{ref}}$:
 
 - `Lovera` and `Wisniewski` use $\mathbf{q}_{\text{err}} = \mathbf{q} \otimes \mathbf{q}_{\text{ref}}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
@@ -32,7 +38,7 @@ Roll follows the `constrain_roll` flag of the orbit goals. With
 from the current attitude that puts the boresight on the pointing direction
 $\hat{\mathbf{z}}$, and the reference rate is
 $\hat{\mathbf{z}}\times\dot{\hat{\mathbf{z}}}$ in body axes. With
-`constrain_roll=True` the `SunGoal` rule fixes roll: body +X lies along the
+`constrain_roll=True` the default constrained `SunGoal` rule fixes roll: body +X lies along the
 along-track direction projected normal to the pointing axis, or along the
 radial direction when the two are parallel, and the reference rate is the
 exact body rate of this frame. In both cases
@@ -50,6 +56,29 @@ makes the controller lag a target that turns at about twice the orbital rate.
 `constrain_roll=True` is new. The boresight is a body vector rather than a
 named boresight.
 
+## Choosing a Sun roll reference
+
+`SunGoal()` points the boresight toward the Sun by the shortest rotation
+and leaves roll free. To fix roll, choose a secondary direction that stays
+well separated from the Sun line over the planned orbit.
+
+- `SunGoal(constrain_roll=True)` projects the along-track direction
+  (`roll_reference="along_track"`). At low solar beta angles the Sun lies
+  near the orbital plane and can pass close to this direction or its opposite.
+- `SunGoal(constrain_roll=True, roll_reference="orbit_normal")` projects
+  the unit vector along $\mathbf r\times\mathbf v$. It stays well defined
+  at low beta, including when the Sun crosses the along-track direction.
+  It can become singular near $|\beta| = 90^\circ$ when the Sun lies along
+  the orbit normal or its opposite. This option requires constrained roll.
+
+For the default boresight, body +Z points toward the Sun and +X follows
+the projected unit direction. The reference rate includes the derivative
+of that projection under two-body motion. Either choice can demand rapid
+roll near alignment. Below a projected length of $10^{-10}$ the goal falls
+back to the radial direction. This keeps the frame defined at alignment
+but does not guarantee a continuous roll. Check `goal_rate` through the
+crossings before selecting a reference.
+
 ## Forward-motion compensation
 
 At level $n$ (`fmc_level`, at least 1), `CoordinateFMCGoal` advances an imaging footprint along the ground track using a clock slowed by a factor of $n$. This reduces image smear during exposure.
@@ -65,7 +94,7 @@ Apply the shortest rotation from the direction of $P(t_c)$ to that of $P(\tau)$ 
 - For an on-track surface target, $n=1$ gives nadir pointing. At higher levels the footprint speed is the ground speed at $\tau$ divided by $n$.
 - For an off-track target, the rotation carries its offset along the track. The speed reduction is approximate.
 - Large $n$ approaches `CoordinateGoal` staring at the target.
-- Body $+X$ follows the velocity projected normal to the line of sight, as in `CoordinateGoal`.
+- Body $+X$ follows the velocity projected normal to the line of sight, so the footprint moves along body $+X$. `constrain_roll=False` leaves roll free instead. See "Coordinate goals and roll" below.
 - Near nadir the pitch rate is larger than the nadir-pointing rate by about $(v_\text{ground}/h)(1 - 1/n)$, for ground speed $v_\text{ground}$ and height $h$. The reference rate is the derivative of the reference attitude.
 
 **Pass window.** The goal tracks the footprint while all three conditions hold.
@@ -84,12 +113,31 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateFMCG
 
 # Image Zurich with the footprint slowed to a fifth of the ground speed,
 # out to 30 deg off nadir.
-goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt=0.4, fmc_level=5, max_off_nadir_deg=30.0)
+goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt_km=0.4, fmc_level=5, max_off_nadir_deg=30.0)
 state_machine = ADCSStateMachine(
     initial="image",
     modes=[ADCSMode("image", goal=goal, controller=controller)],
 )
 ```
+
+## Coordinate goals and roll
+
+`CoordinateGoal` and `CoordinateFMCGoal` take the `constrain_roll` flag of the other pointing goals as their last argument.
+
+| `constrain_roll` | Attitude | Reference rate |
+| --- | --- | --- |
+| `False` (default of `CoordinateGoal`) | the shortest-arc rotation from the current attitude that puts the boresight on the line of sight $\hat{\mathbf{z}}$ | $\hat{\mathbf{z}}\times\dot{\hat{\mathbf{z}}}$ in body axes, with no component along the boresight |
+| `True` (default of `CoordinateFMCGoal`) | boresight on the line of sight and body $+X$ along the inertial velocity projected normal to it | the rate of this frame, including its roll |
+
+A custom `CoordinateGoal` boresight rotates the fixed-roll frame by the minimal rotation that takes $+Z$ to it.
+
+$\dot{\hat{\mathbf{z}}}$ is a central difference along the two-body orbit and includes the Earth's rotation. Outside its pass window `CoordinateFMCGoal` uses the nadir direction for $\hat{\mathbf{z}}$ in both cases.
+
+Fixed roll is undefined when both the velocity and the radial direction are parallel to the line of sight, and the goal then raises `ValueError`. Free roll does not have this limit. `CoordinateFMCGoal` fixes roll by default because an imager needs the footprint to move along a known detector axis.
+
+An `InFOV` trigger without a `goal` points at its ground point with the default `CoordinateGoal`, so roll is free. Pass `goal=CoordinateGoal(lat, lon, alt, constrain_roll=True)` to fix it.
+
+A saved configuration written before this option existed loads its coordinate goals with `constrain_roll=True`.
 
 ## API Reference
 
@@ -244,14 +292,15 @@ state_machine = ADCSStateMachine(
 .. cpp:class:: CoordinateGoal
 
    Point a body axis toward a WGS84 geodetic target. The optional
-   ``boresight`` constructor argument picks the body axis (default +Z).
+   ``boresight`` constructor argument picks the body axis (default +Z), and
+   ``constrain_roll`` fixes roll (default ``false``).
 
 .. cpp:class:: CoordinateFMCGoal
 
    Forward-motion compensation over a WGS84 geodetic target: the boresight
    footprint follows the ground track at ``1 / fmc_level`` of the ground speed
    and crosses the target at closest ground-track approach.
-   ``CoordinateFMCGoal(lat, lon, alt = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0)``.
+   ``CoordinateFMCGoal(lat, lon, alt_km = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0, constrain_roll = true)``.
 
 .. cpp:class:: VectorGoal
 
@@ -323,14 +372,16 @@ state_machine = ADCSStateMachine(
 .. describe:: struct CoordinateGoal
 
    Point a body axis toward a WGS84 geodetic target. ``with_boresight(Some(b))``
-   picks the body axis (default +Z).
+   picks the body axis (default +Z), and ``with_constrain_roll(true)`` fixes
+   roll (free by default).
 
 .. describe:: struct CoordinateFMCGoal
 
    Forward-motion compensation over a WGS84 geodetic target: the boresight
    footprint follows the ground track at ``1 / fmc_level`` of the ground speed
    and crosses the target at closest ground-track approach.
-   ``CoordinateFMCGoal::new(lat, lon, alt, fmc_level, max_off_nadir_deg)``.
+   ``CoordinateFMCGoal::new(lat, lon, alt_km, fmc_level, max_off_nadir_deg)``.
+   ``with_constrain_roll(false)`` leaves roll free (fixed by default).
 
 .. describe:: struct VectorGoal
 

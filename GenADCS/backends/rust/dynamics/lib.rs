@@ -9,7 +9,7 @@ pub mod srp_model {
     #[path = "projected_area.rs"]
     mod projected_area;
     pub use projected_area::{
-        projected_area_srp_force, projected_area_srp_torque, Quaternion, Vector3,
+        projected_area_srp, projected_area_srp_force, projected_area_srp_torque, Quaternion, Vector3,
     };
 }
 include!("srp_model/projected_area_py.rs");
@@ -19,6 +19,8 @@ pub mod residual_dipole_model {
     pub use static_model::static_residual_dipole_torque;
 }
 include!("residual_dipole_model/static_py.rs");
+#[path = "_body_disturbances.rs"]
+mod body_disturbances;
 pub mod constant_torque_model {
     #[path = "constant.rs"]
     mod constant;
@@ -29,6 +31,7 @@ pub mod body_fixed_force_model {
     #[path = "body_fixed.rs"]
     mod body_fixed;
     pub use body_fixed::{body_fixed_force, body_fixed_force_body};
+    pub(crate) use body_fixed::force_and_torque;
 }
 include!("body_fixed_force_model/body_fixed_py.rs");
 include!("third_body_model/lunisolar.rs");
@@ -87,6 +90,8 @@ fn _dynamics(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
         gravity_gradient_model::static_gravity_gradient_torque,
         m
     )?)?;
+    m.add("SUN_MU_M3_S2", SUN_MU_M3_S2)?;
+    m.add("MOON_MU_M3_S2", MOON_MU_M3_S2)?;
     m.add_function(wrap_pyfunction!(lunisolar_acceleration, m)?)?;
     m.add_function(wrap_pyfunction!(zonal_gravity_force, m)?)?;
     m.add_function(wrap_pyfunction!(constant_torque, m)?)?;

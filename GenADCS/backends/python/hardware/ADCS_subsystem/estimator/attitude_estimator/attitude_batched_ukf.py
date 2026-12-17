@@ -37,7 +37,7 @@ from .direction_updates import (
     latent_measurement,
     ungated_measurement,
 )
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -194,10 +194,7 @@ def step(
     Fine Sun and fine Earth sensors (codes 4 and 5) are applied one at a time
     after the stacked update of the other sensors; see ``AttitudeBatchedUKF``.
     """
-    # Avoid creating spurious attitude variance from roundoff at zero dt.
-    if dt == 0.0:
-        q, w, p = normalize_quaternion(q), w.copy(), p.copy()
-    elif model is not None and model[0][0] == 1:
+    if dt != 0.0 and model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
             q, w, p, acceleration_psd, dt, model, inputs, alpha, beta, kappa
         )
@@ -442,9 +439,6 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(p, error)
 
     return q, w, p

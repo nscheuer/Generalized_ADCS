@@ -11,14 +11,49 @@
 
 pub(crate) const INNOVATION_PIVOT_TOLERANCE: f64 = 1e-12;
 
+/// Only an unusable innovation can be skipped. A failed state covariance
+/// downdate must still reach the estimator failure policy.
+pub(crate) fn srukf_correction<T>(
+    result: Result<T, &'static str>,
+) -> Result<Option<T>, &'static str> {
+    match result {
+        Ok(correction) => Ok(Some(correction)),
+        Err("innovation covariance is singular") => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+
 /// Solve `S X = B` for the `n x n` matrix `S` and the `n x cols` matrix `B` (both row-major).
 /// `B` is overwritten with `X`. Returns `None` (leaving `B` unspecified) when `S` fails the
 /// shared singularity test.
 pub(crate) fn innovation_solve(s: &[f64], n: usize, b: &mut [f64], cols: usize) -> Option<()> {
+    innovation_solve_buffered(s, n, b, cols, &mut Vec::new())
+}
+
+/// Reuse the factor and solve vectors for variable-size sensor stacks. Small solves
+/// (one sensor or the six-state prior) need at most 6*6 + 3*6 scratch entries.
+pub(crate) fn innovation_solve_buffered(
+    s: &[f64],
+    n: usize,
+    b: &mut [f64],
+    cols: usize,
+    storage: &mut Vec<f64>,
+) -> Option<()> {
     if s[..n * n].iter().any(|x| !x.is_finite()) {
         return None;
     }
-    let mut scale = vec![0.0; n];
+    let mut small = [0.0; 54];
+    let scratch = if n <= 6 {
+        &mut small[..]
+    } else {
+        storage.resize(n * n + 3 * n, 0.0);
+        storage.as_mut_slice()
+    };
+    // Only the lower triangle is used. Every entry is written before it is read.
+    let (lower, vectors) = scratch.split_at_mut(n * n);
+    let (scale, rest) = vectors.split_at_mut(n);
+    let (y, x) = rest.split_at_mut(n);
+
     for i in 0..n {
         let d = s[i * n + i];
         if !(d > 0.0) {
@@ -26,7 +61,6 @@ pub(crate) fn innovation_solve(s: &[f64], n: usize, b: &mut [f64], cols: usize) 
         }
         scale[i] = 1.0 / d.sqrt();
     }
-    let mut lower = vec![0.0; n * n];
     for j in 0..n {
         let mut pivot = 1.0;
         for k in 0..j {
@@ -44,8 +78,6 @@ pub(crate) fn innovation_solve(s: &[f64], n: usize, b: &mut [f64], cols: usize) 
             lower[i * n + j] = value / lower[j * n + j];
         }
     }
-    let mut y = vec![0.0; n];
-    let mut x = vec![0.0; n];
     for c in 0..cols {
         for i in 0..n {
             let mut value = scale[i] * b[i * cols + c];
@@ -87,8 +119,11 @@ pub(crate) fn inverse_submatrix(a: [[f64; 3]; 3], width: usize) -> Option<[[f64;
 /// `x^T S^-1 x` over the leading `width x width` block of `S`, or `None` when it fails the
 /// shared singularity test.
 pub(crate) fn innovation_nis(a: [[f64; 3]; 3], width: usize, x: [f64; 3]) -> Option<f64> {
-    let s: Vec<f64> = (0..width * width).map(|k| a[k / width][k % width]).collect();
-    let mut y = x[..width].to_vec();
+    let mut s = [0.0; 9];
+    for i in 0..width {
+        s[i * width..(i + 1) * width].copy_from_slice(&a[i][..width]);
+    }
+    let mut y = x;
     innovation_solve(&s, width, &mut y, 1)?;
     Some((0..width).map(|i| x[i] * y[i]).sum())
 }
@@ -114,4 +149,35 @@ pub(crate) fn sqrt_factor_singular(s_z: &[f64], m: usize) -> bool {
         }
     }
     false
+}
+
+/// Six-state NEES. Test relative pivots as for innovations, then whiten once.
+pub(crate) fn attitude_nees(p: &[[f64; 6]; 6], error: &[f64; 6]) -> f64 {
+    let mut lower = [[0.0; 6]; 6];
+    let mut z = [0.0; 6];
+    let mut score = 0.0;
+    for i in 0..6 {
+        if !p[i][i].is_finite() || p[i][i] <= 0.0 {
+            return f64::NAN;
+        }
+        let mut value = error[i];
+        for j in 0..=i {
+            let mut pivot = if i == j { p[i][i] } else { 0.5 * p[i][j] + 0.5 * p[j][i] };
+            for k in 0..j {
+                pivot -= lower[i][k] * lower[j][k];
+            }
+            if i == j {
+                if !(pivot / p[i][i] > INNOVATION_PIVOT_TOLERANCE) {
+                    return f64::NAN;
+                }
+                lower[i][i] = pivot.sqrt();
+            } else {
+                lower[i][j] = pivot / lower[j][j];
+                value -= lower[i][j] * z[j];
+            }
+        }
+        z[i] = value / lower[i][i];
+        score += z[i] * z[i];
+    }
+    score
 }

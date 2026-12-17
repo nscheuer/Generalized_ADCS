@@ -1,4 +1,34 @@
-/// Compute the time derivative of reaction wheel angular momenta.
+// Rotational dynamics in body axes: rad/s, N·m, kg·m² and N·m·s.
+// See docs/source/CONVENTIONS.md.
+/// Relative spin momentum rate for each wheel. Motor torque acts on the
+/// rotor, opposite to the reaction torque command on the body.
+pub fn relative_wheel_momentum_derivative_native(
+    motor_torque: &[f64],
+    alpha: [f64; 3],
+    axes: &[[f64; 3]],
+    wheel_inertias: &[f64],
+) -> Result<Vec<f64>, &'static str> {
+    if motor_torque.len() != axes.len() || wheel_inertias.len() != axes.len() {
+        return Err("expected one torque, axis and inertia per wheel");
+    }
+    if motor_torque
+        .iter()
+        .chain(&alpha)
+        .chain(axes.iter().flatten())
+        .any(|v| !v.is_finite())
+        || wheel_inertias.iter().any(|v| !v.is_finite() || *v <= 0.0)
+    {
+        return Err("wheel inputs must be finite and wheel inertias positive");
+    }
+    Ok(motor_torque
+        .iter()
+        .zip(axes)
+        .zip(wheel_inertias)
+        .map(|((tau, axis), inertia)| tau - inertia * dot(axis, &alpha))
+        .collect())
+}
+
+/// Deprecated unit-inertia form. Use relative_wheel_momentum_derivative_native.
 pub fn wheel_momentum_derivative_native(
     torque: &[f64],
     alpha: [f64; 3],
@@ -36,7 +66,8 @@ pub fn rigid_body_angular_acceleration_native(
     solve3_native(inertia, (torque - rhs).into())
 }
 
-/// Compute spacecraft bus angular acceleration coupled with reaction wheels.
+/// Supply absolute axial rotor momenta, effective bus inertia and the sum
+/// of external torque and wheel reaction torque on the body.
 pub fn wheel_coupled_angular_acceleration_native(
     w: [f64; 3],
     h: &[f64],

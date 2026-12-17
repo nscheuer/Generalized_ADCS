@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.constellation import one_member_thread
 from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -168,6 +169,8 @@ _GEOMETRY_MODEL_FIELDS: dict[str, tuple[str, ...]] = {
     "StaticGravityGradientModel": ("inertia",),
     "ProjectedAreaDragForceModel": ("panels", "center_of_mass"),
     "ProjectedAreaDragTorqueModel": ("panels", "center_of_mass"),
+    "SentmanDragForceModel": ("panels", "center_of_mass"),
+    "SentmanDragTorqueModel": ("panels", "center_of_mass"),
     "ProjectedAreaSRPForceModel": ("center_of_mass",),
     "ProjectedAreaSRPTorqueModel": ("center_of_mass",),
     "LunisolarForceModel": ("mass",),
@@ -190,6 +193,14 @@ def _rebuild_geometry_model(
         return type(model)(geom, environment, model.degrees)
     if name == "LunisolarForceModel":
         return type(model)(geom, model.ephemeris)
+    if name in ("SentmanDragForceModel", "SentmanDragTorqueModel"):
+        return type(model)(
+            geom,
+            gas_temperature=model.gas_temperature,
+            wall_temperature=model.wall_temperature,
+            accommodation=model.accommodation,
+            molecular_mass_amu=model.molecular_mass_amu,
+        )
     return type(model)(geom)
 
 
@@ -440,8 +451,13 @@ def _apply_mc_config(
     return new_sat, new_dyn, new_state, recorded
 
 
-def _run_seed(base_seed: int, run_idx: int) -> int:
-    return (base_seed + run_idx * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+def _noise_seed(base_seed: int, slot: int) -> int:
+    """Advance by ``slot`` noise streams, wrapping in unsigned 64-bit arithmetic.
+
+    The odd stride permutes all 2**64 seeds. Run r starts at slot r*S for
+    S satellites, so adding member offset i selects the unique slot r*S + i.
+    """
+    return (base_seed + slot * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
 
 
 def _copy_propagator_with_dt(propagator: Any, dt: float) -> Any:
@@ -563,6 +579,12 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
     )
 
 
+def _exec_mc_worker(case: tuple[Any, ...], context: _MCContext | None = None) -> SimulationResult:
+    """Run one case in a pool. The workers already fill the processor."""
+    with one_member_thread():
+        return _exec_mc_case(case, context)
+
+
 def _mute_progress(solver: Any) -> Any:
     """Return ``solver`` with per-run progress bars disabled.
 
@@ -656,8 +678,12 @@ def simulate_mc(
         else:
             cfg_list = [mc_config] * n_sats
     else:
+        n_sats = 1
         if isinstance(mc_config, Sequence):
             raise TypeError("mc_config sequence is only valid for constellation simulations")
+
+    if n_runs * n_sats > 2**64:
+        raise ValueError("n_runs * n_sats must not exceed 2**64 distinct noise seeds")
 
     # Each timing field is shared across the constellation. The first config
     # that specifies a field supplies it, even if dt and tf come from different configs.
@@ -676,7 +702,7 @@ def simulate_mc(
     cases: list[tuple[Any, ...]] = []
     config_failures: list[tuple[int, BaseException]] = []
     for r in range(n_runs):
-        r_seed = _run_seed(base_seed, r)
+        r_seed = _noise_seed(base_seed, r * n_sats)
         rng = np.random.default_rng(np.random.SeedSequence([base_seed, r]))
         if is_constellation:
             r_sats, r_dyns, r_states = [], [], []
@@ -799,7 +825,7 @@ def simulate_mc(
             shutdown_done = False
             try:
                 futures = {
-                    executor.submit(_exec_mc_case, cases[r], task_context): r
+                    executor.submit(_exec_mc_worker, cases[r], task_context): r
                     for r in range(start_idx, n_runs)
                     if cases[r][0] is not None
                 }

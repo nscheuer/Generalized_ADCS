@@ -183,7 +183,8 @@ impl PyAugmentedAttitudeMEKF {
             inner.acceleration_psd,
             Vec::new(),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_options(slf.as_ref().inner.options.clone());
         let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
             .add_subclass(Self { inner });
         handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
@@ -208,7 +209,10 @@ impl PyAugmentedAttitudeMEKF {
         estimate_external_torque=false,
         initial_external_torque=None,
         external_torque_psd=None,
+        propagation="dynamics",
         inertia=None,
+        disturbance_torques=None,
+        control_noise=None,
         record=None
     ))]
     fn new(
@@ -228,7 +232,10 @@ impl PyAugmentedAttitudeMEKF {
         estimate_external_torque: bool,
         initial_external_torque: Option<&PyAny>,
         external_torque_psd: Option<&PyAny>,
+        propagation: &str,
         inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
         record: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
@@ -255,10 +262,16 @@ impl PyAugmentedAttitudeMEKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let nom_j = match inertia {
-            Some(v) if !v.is_none() => Some(matrix::<3, 3>(py, v, "inertia")?),
-            _ => None,
-        };
+        let options = super::base_py::propagation_options(
+            py, propagation, inertia, disturbance_torques, control_noise,
+        )?;
+        if options.propagation == super::process_model::Propagation::ConstantRate
+            && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
+        {
+            return Err(PyValueError::new_err(
+                "estimating inertia, dipole or external torque requires dynamics propagation",
+            ));
+        }
         let rec = match record {
             Some(v) if !v.is_none() => v.extract::<Vec<String>>()?,
             _ => Vec::new(),
@@ -280,13 +293,14 @@ impl PyAugmentedAttitudeMEKF {
             estimate_external_torque,
             init_t,
             t_psd,
-            nom_j,
+            options.inertia,
             rec,
         )
         .map_err(PyValueError::new_err)?;
 
         let base = AttitudeEstimator::new(q, w, [[0.0; 6]; 6], acc_psd, Vec::new())
-            .map_err(PyValueError::new_err)?;
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
     }
 
@@ -477,7 +491,53 @@ impl PyAugmentedAttitudeMEKF {
     }
 }
 
-pub(crate) fn parse_meta(py: Python<'_>, value: &PyAny) -> PyResult<AugmentedMeta> {
+pub(crate) fn parse_bias_map(
+    py: Python<'_>,
+    value: &PyAny,
+    codes: &[i64],
+    n_bias: usize,
+) -> PyResult<Vec<[isize; 2]>> {
+    let array = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "int64"))?;
+    let shape = array.getattr("shape")?.extract::<(usize, usize)>().ok();
+    if !matches!(shape, Some((rows, 2)) if rows <= codes.len()) {
+        return Err(PyValueError::new_err(
+            "sensor_bias_map must have two columns and at most one row per sensor",
+        ));
+    }
+    let rows: Vec<[isize; 2]> = array.call_method0("tolist")?.extract()?;
+    for (i, (&[offset, width], code)) in rows.iter().zip(codes).enumerate() {
+        if offset == -1 && width == -1 {
+            continue;
+        }
+        let expected = match *code {
+            0 | 1 => 3,
+            3 => 1,
+            4 | 5 => 2,
+            _ => 0,
+        };
+        if expected == 0 || width != expected || offset < 0 || offset > n_bias as isize - width {
+            return Err(PyValueError::new_err(
+                "sensor_bias_map entry outside the configured bias block",
+            ));
+        }
+        for &[other, size] in &rows[..i] {
+            if other >= 0 && offset < other + size && other < offset + width {
+                return Err(PyValueError::new_err("overlapping sensor_bias_map rows"));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+pub(crate) fn parse_meta(
+    py: Python<'_>,
+    value: &PyAny,
+    n: usize,
+    n_total: usize,
+    psd_size: usize,
+) -> PyResult<AugmentedMeta> {
     let arr: Vec<i64> = py
         .import("numpy")?
         .call_method1("asarray", (value, "int64"))?
@@ -485,6 +545,34 @@ pub(crate) fn parse_meta(py: Python<'_>, value: &PyAny) -> PyResult<AugmentedMet
         .extract()?;
     if arr.len() != 8 {
         return Err(PyValueError::new_err("aug_meta must have length 8"));
+    }
+    if n_total != 6 + n || psd_size != n {
+        return Err(PyValueError::new_err(
+            "augmented state, covariance and PSD dimensions must agree",
+        ));
+    }
+    if arr[7] != n as i64 || arr[0] < 0 || arr[0] > n as i64 {
+        return Err(PyValueError::new_err("invalid aug_meta dimensions"));
+    }
+    for i in [1, 3, 5] {
+        let width = if i == 1 { 6 } else { 3 };
+        if arr[i] == 0 {
+            continue;
+        }
+        let start = arr[i + 1];
+        if arr[i] != 1 || start < arr[0] || start > n as i64 - width {
+            return Err(PyValueError::new_err("invalid aug_meta block layout"));
+        }
+        // Biases occupy the prefix. Other active blocks may occur in any order.
+        for j in (1..i).step_by(2) {
+            if arr[j] == 1 {
+                let other = arr[j + 1];
+                let other_width = if j == 1 { 6 } else { 3 };
+                if start < other + other_width && other < start + width {
+                    return Err(PyValueError::new_err("overlapping aug_meta blocks"));
+                }
+            }
+        }
     }
     Ok(AugmentedMeta {
         n_bias: arr[0] as usize,
@@ -531,7 +619,7 @@ fn predict_augmented(
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
-    let meta = parse_meta(py, aug_meta)?;
+    let meta = parse_meta(py, aug_meta, aug_v.len(), n_total, apsd_v.len())?;
     let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
     let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
     let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
@@ -573,6 +661,9 @@ fn correct_augmented(
         .call_method1("asarray", (h, "float64"))?
         .call_method0("tolist")?
         .extract()?;
+    if h_rows.len() != res_v.len() || h_rows.iter().any(|row| row.len() != n_total) {
+        return Err(PyValueError::new_err("invalid measurement Jacobian shape"));
+    }
     let mut h_flat = Vec::with_capacity(res_v.len() * n_total);
     for r in h_rows {
         h_flat.extend_from_slice(&r);
@@ -621,16 +712,7 @@ fn step_augmented(
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
-    let meta = parse_meta(py, aug_meta)?;
-    let sbm_rows: Vec<Vec<i64>> = py
-        .import("numpy")?
-        .call_method1("asarray", (sensor_bias_map, "int64"))?
-        .call_method0("tolist")?
-        .extract()?;
-    let sbm: Vec<[isize; 2]> = sbm_rows
-        .into_iter()
-        .map(|r| [r[0] as isize, r[1] as isize])
-        .collect();
+    let meta = parse_meta(py, aug_meta, aug_v.len(), n_total, apsd_v.len())?;
     let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
     let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
     let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
@@ -640,6 +722,7 @@ fn step_augmented(
         .call_method0("ravel")?
         .extract()?;
     let cfg = parse_sensor_config(py, sensor_config, references)?;
+    let sbm = parse_bias_map(py, sensor_bias_map, &cfg.code, meta.n_bias)?;
 
     let (qn, wn, an, pn) = augmented_attitude_mekf::step_augmented(
         q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h, dt,

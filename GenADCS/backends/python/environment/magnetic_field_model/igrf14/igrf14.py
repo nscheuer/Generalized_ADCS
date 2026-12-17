@@ -7,6 +7,7 @@ from numba import njit
 
 from ....helpers.math.time.conversions import calendar_to_jd
 from ..magnetic_field_model import (
+    _check_field_inputs,
     MagneticFieldModel,
     _field_kernel,
     read_shc,
@@ -52,8 +53,10 @@ class IGRF14(MagneticFieldModel):
     def field_inertial_tesla(
         self, position_inertial_m: np.ndarray, epoch_jd: float
     ) -> np.ndarray:
+        position = np.asarray(position_inertial_m, dtype=np.float64)
+        _check_field_inputs(position, float(epoch_jd))
         return igrf14_field_inertial_tesla(
-            np.asarray(position_inertial_m, dtype=np.float64),
+            position,
             float(epoch_jd),
             self._epochs,
             self._g,

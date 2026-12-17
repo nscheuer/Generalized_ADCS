@@ -747,6 +747,7 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     rate_noise = np.ascontiguousarray(memory[38:47]).reshape(3, 3)
     cross = np.ascontiguousarray(memory[47:56]).reshape(3, 3)
     if memory[0] > 0.0 and dt > 0.0:
+        # The profile maps inertial to body, so a body rate w turns it by -w * dt.
         turn = _body_turn(-w * dt)
         back = np.ascontiguousarray(turn.T)
         profile = turn @ profile
@@ -820,6 +821,23 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     return q_new, w, covariance
 
 
+def _validated_weights(weights: np.ndarray | None) -> np.ndarray | None:
+    """Return ``weights`` as a contiguous 1-D array of positive values."""
+    if weights is None:
+        return None
+    w = np.asarray(weights, dtype=np.float64)
+    if (
+        w.ndim != 1
+        or w.size < 2
+        or not np.all(np.isfinite(w))
+        or np.any(w <= 0.0)
+    ):
+        raise ValueError(
+            "weights must be a finite 1-D array of at least 2 positive values"
+        )
+    return np.ascontiguousarray(w)
+
+
 class AttitudeQUEST(AttitudeEstimator):
     """Non-recursive QUEST attitude determination (Shuster-Oh 1981).
 
@@ -854,20 +872,7 @@ class AttitudeQUEST(AttitudeEstimator):
             0.0,
             record=record,
         )
-        if weights is None:
-            self.weights: np.ndarray | None = None
-        else:
-            w = np.asarray(weights, dtype=np.float64)
-            if (
-                w.ndim != 1
-                or w.size < 2
-                or not np.all(np.isfinite(w))
-                or np.any(w <= 0.0)
-            ):
-                raise ValueError(
-                    "weights must be a finite 1-D array of at least 2 positive values"
-                )
-            self.weights = np.ascontiguousarray(w)
+        self.weights: np.ndarray | None = _validated_weights(weights)
 
     def resolve(
         self, bodies: np.ndarray, references: np.ndarray
@@ -1032,20 +1037,7 @@ class AttitudeREQUEST(AttitudeEstimator):
         if not np.isfinite(fading) or fading <= 0.0 or fading > 1.0:
             raise ValueError("rho must be in (0, 1]")
         self.rho = fading
-        if weights is None:
-            self.weights: np.ndarray | None = None
-        else:
-            w = np.asarray(weights, dtype=np.float64)
-            if (
-                w.ndim != 1
-                or w.size < 2
-                or not np.all(np.isfinite(w))
-                or np.any(w <= 0.0)
-            ):
-                raise ValueError(
-                    "weights must be a finite 1-D array of at least 2 positive values"
-                )
-            self.weights = np.ascontiguousarray(w)
+        self.weights: np.ndarray | None = _validated_weights(weights)
 
 
 def determination_sensor_weights(

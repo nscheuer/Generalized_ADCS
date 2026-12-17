@@ -52,6 +52,7 @@ _OBC_NAMES = {
     "WheelSaturationAbove",
     "RateErrorBelow",
     "RateErrorAbove",
+    "EstimatorFailed",
     "EstimatorValid",
     "And",
     "Or",

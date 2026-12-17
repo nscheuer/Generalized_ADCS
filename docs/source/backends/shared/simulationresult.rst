@@ -42,6 +42,38 @@ set by ``ADCSSubsystem.N``.
   Choose a recording interval divisible by ``ADCSSubsystem.N`` to align
   every row with a sensor tick.
 
+Field descriptions in HDF5
+--------------------------
+
+Each sample dataset carries text attributes for ``unit`` and ``frame``.
+For example, ``satellite_position`` has unit ``m`` and frame ``GCRF``.
+Quaternion datasets also give ``quaternion_order``. A spacecraft attitude
+maps inertial coordinates to body axes. A star tracker maps them to its
+own mounted axes. Both use scalar-first Hamilton order.
+
+.. code-block:: python
+
+   import h5py
+
+   result.save("orbit.h5")
+   with h5py.File("orbit.h5") as file:
+       for name in ("times_s", "satellite_position", "satellite_attitude"):
+           print(name, dict(file["sat_000"][name].attrs))
+
+The unit ``1`` means dimensionless and the frame ``none`` means no spatial
+axes apply. Fields combining several quantities describe their components
+or how the units depend on the measurement. The tables below give the
+column order. For example, each GNSS receiver records three positions
+in metres and three velocities in metres per second.
+
+Monte Carlo files use the same attributes under each run, for example
+``run_000/sat_000/satellite_rate``. Older files without these attributes
+still load. In Python, ``ResultsFormat.field_specs["satellite_rate"].unit``
+gives ``"rad/s"`` even before a run. The read-only table lives in
+``GenADCS/backends/shared/simulationresult/field_specs.py``. When adding
+a field, include its description there and append its Boolean option to
+``ResultsFormat`` to preserve existing positional calls.
+
 State and environment
 ---------------------
 
@@ -69,7 +101,11 @@ unless stated otherwise.
        inertial axes (m). Their lengths give the distances.
    * - ``eclipse_state``
      - Visible fraction of the solar disc, from 0 in umbra to 1 in full
-       sunlight. Partial eclipse gives a value between them.
+       sunlight. At outer contact the discs just touch and the Sun is
+       fully visible. At inner contact the larger disc contains the smaller
+       one. This gives umbra when the body covers the Sun and an annular
+       eclipse when a ring of sunlight remains. The OBC treats both
+       annular and partially overlapping discs as penumbra.
    * - ``atmospheric_density``
      - Local mass density (kg/m³).
    * - ``relative_atmospheric_velocity``
@@ -197,6 +233,9 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
      - Consecutive missed ADCS ticks for each fine Sun or Earth sensor
        when the estimate predicts a reading. Resets to zero on receipt
        or when the sensor is no longer expected to see the target.
+       A tick without an active estimator ends the streak. After
+       re-enabling estimation, the first missed reading counts as one
+       even if no output row was saved during the gap.
 
 Modes and commands
 ------------------
@@ -224,6 +263,37 @@ Modes and commands
 
 API reference
 -------------
+
+Augmented attitude filter diagnostics
+-------------------------------------
+
+For an augmented MEKF, UKF or square-root UKF (SRUKF), request the following fields with
+``ResultsFormat``. Each recorded estimator tick reports its last successful
+sensor correction. The MEKF processes direction sensors first, then gyros
+and trackers. The unscented filters follow sensor order. A skipped reading
+leaves the last accepted correction on that tick intact. With no accepted
+correction the measurement fields remain NaN.
+
+* ``measurement_innovation`` is the pre-fit error used for the update.
+  ``measurement_innovation_covariance`` is its covariance.
+* ``normalized_innovation_squared`` is the squared Mahalanobis distance
+  in the active measurement coordinates. It describes one correction.
+  For a fixed-bias magnetometer the three-axis score includes the radial
+  component. A zero radial variance leaves that score undefined.
+* ``measurement_residual`` is the post-fit error. The MEKF subtracts the
+  linearized effect of the full state correction. The unscented filters
+  evaluate the measurement model at the updated estimate.
+* ``kalman_gain`` contains the six attitude-error and angular-rate rows.
+  The update itself also uses the gain rows for the augmented states.
+
+The innovation and residual have three slots each. Reshape covariance to
+3 by 3 and gain to 6 by 3 in row-major order. Unused rows or columns are
+NaN. A fine sensor uses two coordinates and a coarse Sun sensor uses one.
+A star tracker uses three rotation coordinates even though the input is a
+quaternion.
+
+Result classes
+--------------
 
 .. autoclass:: GenADCS.backends.shared.simulationresult.SimulationResult
    :members:
@@ -328,11 +398,11 @@ field of zeros.
      - Body
      - N m
    * - ``magnetorquer_torque``
-     - :math:`\mathbf m \times \mathbf B`, with :math:`\mathbf m` the sum of the commanded dipoles along the magnetorquer axes.
+     - :math:`\mathbf m \times \mathbf B`, with :math:`\mathbf m` the sum of the delivered dipoles along the physical magnetorquer axes.
      - Body
      - N m
    * - ``reaction_wheel_torque``
-     - Motor torque of the wheels on the body: the sum of ``axis * commanded_wheel_torque``. A wheel held at its momentum limit applies none.
+     - Sum of the delivered motor torques along the physical wheel axes. A wheel held at its momentum limit applies none.
      - Body
      - N m
    * - ``AOCS_torque``
@@ -370,9 +440,13 @@ Notes:
   inertias. The gyroscopic term of the stored wheel momentum is not part of
   ``reaction_wheel_torque``. Momentum that the saturation clip moves from a
   wheel to the body between steps is an impulse and is not in it either.
-* The actuator fields use the commands and thruster enable flags held over
-  the step that starts at each sample, like ``commanded_wheel_torque`` and
-  ``commanded_magnetic_dipole``. ``thruster_enabled`` records the flags, one
+* ``commanded_wheel_torque`` and ``commanded_magnetic_dipole`` record the
+  controller's request for each device over the step starting at that
+  sample. The plant clips each request to the device's actual rating.
+  For example, if the controller model allows 20 µN m and the physical
+  wheel can deliver only 10 µN m, a 20 µN m request contributes at most
+  10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
+* ``thruster_enabled`` records the flags held over the same step, one
   column per thruster (1 firing, 0 off).
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``

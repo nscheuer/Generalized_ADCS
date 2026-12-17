@@ -32,6 +32,7 @@ def step(
     """Compute B-dot magnetorquer commands: ``m = -gain * dB_body / dt``."""
     ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
     if not ok_mag:
+        ctrl_work[3] = 0.0
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return

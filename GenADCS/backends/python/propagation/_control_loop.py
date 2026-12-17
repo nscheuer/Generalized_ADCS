@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+
 import numpy as np
 from numba import njit
 
@@ -12,6 +14,7 @@ from GenADCS.backends.python.environment.ephemeris import (
     eclipse_state,
     ephemeris_position,
 )
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
@@ -31,6 +34,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     validate_desaturation_targets,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_QUEST,
+    EST_TRIAD,
+    EST_REQUEST,
+    FAULT_AGE,
+    HOLD_COMMAND,
+    UNAVAILABLE,
     build_estimator_table,
     end_thruster_interval,
     snapshot_thrusters,
@@ -38,14 +47,18 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
+    prepare_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_QUATERNION,
     GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
     enabled_bitmask,
     evaluate_goal,
+    goal_pointing_axis,
+    pointing_roll,
     init_adcs_work,
     prepare_adcs_sm,
     require_goal_field_model,
@@ -54,14 +67,59 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
+    OBC_EST_FAILED,
+    _rate_norm,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
-    SECONDS_PER_DAY,
+    RuntimeParameters,
+    prepare_runtime,
 )
+
+# A model satellite only describes hardware: its own dynamics models are not
+# prepared, so they are not checked against its geometry.
+_NO_DYNAMICS = SimpleNamespace(forces=(), torques=())
+
+
+def prepare_model(satellite, model_satellite, runtime, sensor_config, environment):
+    """Return the runtime and sensor arrays one model satellite describes.
+
+    Without a model satellite these are the truth ``runtime`` and
+    ``sensor_config`` objects themselves. With one, the inertia, wheel and
+    magnetorquer geometry and limits, and every sensor parameter come from
+    the model. The views share the environment and sensor enable flags.
+    The controller allocates against its model before the plant enforces
+    its own actuator limits.
+    """
+    if model_satellite is None or model_satellite is satellite:
+        return runtime, sensor_config
+    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS, is_model=True)
+    model_runtime = runtime._replace(
+        inertia=hardware.inertia,
+        inverse_inertia=hardware.inverse_inertia,
+        wheel_axes=hardware.wheel_axes,
+        wheel_inertias=hardware.wheel_inertias,
+        wheel_max_torque=hardware.wheel_max_torque,
+        inverse_bus_inertia=hardware.inverse_bus_inertia,
+        wheel_max_momentum=hardware.wheel_max_momentum,
+        mtq_axes=hardware.mtq_axes,
+        mtq_max_dipole=hardware.mtq_max_dipole,
+    )
+    model_config = prepare_sensors(
+        model_satellite.adcs.sensors if sensor_config[0].size else [], environment
+    )
+    model_config = (*model_config[:8], sensor_config[8], *model_config[9:])
+    return model_runtime, model_config
+
+
+def model_bus_inertia(model_runtime) -> np.ndarray:
+    """Inertia without the wheel rotors' spin-axis inertia."""
+    return bus_inertia_excluding_rotors(
+        model_runtime.inertia, model_runtime.wheel_axes, model_runtime.wheel_inertias
+    )
 
 
 def prepare_control_loop(
@@ -69,18 +127,60 @@ def prepare_control_loop(
     runtime,
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
+    sensor_config: SensorConfig | None = None,
+    environment=None,
+    model_satellite: Satellite | None = None,
+    estimator_models=None,
+    member=0,
 ):
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
     The last two entries are the estimator table's index of the subsystem
     estimator and the ``EstimatorTable`` itself (for the live buffers and the
     recorded layout).
+
+    ``model_satellite`` is the hardware the controllers assume (``None``: the
+    satellite, with the given ``wheel_torque_limits`` and ``bus_inertia``).
+    ``estimator_models`` holds one ``(estimator, model satellite or None)``
+    pair per estimator (``resolve_estimator_models``): each estimator-table
+    row gets its own sensor models, inertia and actuator axes from its pair.
+    Both need the truth ``sensor_config`` and the ``environment``.
     """
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
+    if sensor_config is None:
+        if model_satellite is not None or estimator_models is not None:
+            raise ValueError("a model satellite needs the truth sensor configuration")
+        sensor_config = prepare_sensors([], environment) if environment is not None else None
+    # What the controllers assume.
+    ctrl_runtime = runtime
+    ctrl_sensors = satellite.adcs.sensors
+    ctrl_orientation = None
+    if model_satellite is not None and model_satellite is not satellite:
+        ctrl_runtime, ctrl_config = prepare_model(
+            satellite, model_satellite, runtime, sensor_config, environment
+        )
+        ctrl_sensors = model_satellite.adcs.sensors
+        ctrl_orientation = ctrl_config[1]
+        wheel_torque_limits = ctrl_runtime.wheel_max_torque
+        if np.any(wheel_torque_limits > runtime.wheel_max_torque) or np.any(
+            ctrl_runtime.mtq_max_dipole > runtime.mtq_max_dipole
+        ):
+            runtime = runtime._replace(
+                requested_wheel=runtime.wheel_commands.copy(),
+                requested_dipole=runtime.dipole_commands.copy(),
+                limit_commands=True,
+            )
+        # Preserve the solver's own rounding when the bus is unchanged.
+        # Split propagation recovers J_bus from its precomputed inverse.
+        if not np.array_equal(ctrl_runtime.inverse_bus_inertia, runtime.inverse_bus_inertia):
+            bus_inertia = model_bus_inertia(ctrl_runtime)
     # One table row per estimator (subsystem and modes), each with its own
-    # covariance size; prepare_adcs_sm looks the mode estimators up again.
-    est_table, est_inherit = build_estimator_table(satellite.adcs, runtime.inertia)
+    # covariance size and its own model satellite; prepare_adcs_sm looks the
+    # mode estimators up again.
+    est_table, est_inherit = build_estimator_table(
+        satellite.adcs, runtime.inertia, estimator_models
+    )
     adcs_sm_runtime = prepare_adcs_sm(
         satellite.adcs.state_machine,
         goal_table,
@@ -99,15 +199,17 @@ def prepare_control_loop(
     )
     ctrl_rt = prepare_controllers(
         (),
-        satellite.adcs.sensors,
-        runtime.mtq_axes,
-        runtime.mtq_max_dipole,
+        ctrl_sensors,
+        ctrl_runtime.mtq_axes,
+        ctrl_runtime.mtq_max_dipole,
         ctrl_table,
-        wheel_axes=runtime.wheel_axes,
+        wheel_axes=ctrl_runtime.wheel_axes,
         wheel_max_torque=wheel_torque_limits,
-        total_inertia=runtime.inertia,
+        total_inertia=ctrl_runtime.inertia,
         bus_inertia=bus_inertia,
+        sensor_orientation=ctrl_orientation,
     )
+    # The targets are checked against the real wheels' capacity.
     validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
     obc_runtime = prepare_obc(
         satellite.obc,
@@ -118,6 +220,11 @@ def prepare_control_loop(
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
     )
+    if obc_runtime.enabled:
+        from GenADCS.backends.shared.session import _claim_session
+
+        if _claim_session(member) is not None:
+            obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
@@ -157,8 +264,6 @@ def prepare_control_loop(
     adcs_sm_every = (
         int(satellite.adcs.N) if (adcs_sm_runtime.enabled or obc_every > 0) else 0
     )
-    models = est_table.build_models(satellite, runtime)
-    changes = thruster_history(models, runtime, satellite.adcs.N, obc_every)
     return (
         ctrl_rt,
         adcs_sm_runtime,
@@ -170,11 +275,59 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
-        est_table.to_runtime(models, changes),
+        _estimator_runtime(est_table, satellite, runtime, sensor_config, environment, obc_every),
         est_inherit,
         est_table,
         runtime,
     )
+
+
+def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment, obc_every):
+    """Flatten the estimator table with each row's own model satellite.
+
+    A row without a model holds the truth runtime's actuator axes and the
+    truth sensor configuration object itself, so its results do not change.
+    """
+    views = {}
+    model_runtimes = []
+    sensor_models = []
+    for model in est_table.model_satellites:
+        if model is None or sensor_config is None:
+            model_runtimes.append(None)
+            sensor_models.append(sensor_config)
+            continue
+        if id(model) not in views:
+            views[id(model)] = prepare_model(
+                satellite, model, runtime, sensor_config, environment
+            )
+        model_runtimes.append(views[id(model)][0])
+        sensor_models.append(views[id(model)][1])
+    models = est_table.build_models(satellite, runtime, model_runtimes)
+    return est_table.to_runtime(
+        models,
+        thruster_changes=thruster_history(models, runtime, satellite.adcs.N, obc_every),
+        sensor_models=None if sensor_config is None else tuple(sensor_models),
+        wheel_axes=np.stack(
+            [(runtime if m is None else m).wheel_axes for m in model_runtimes]
+        ),
+        mtq_axes=np.stack(
+            [(runtime if m is None else m).mtq_axes for m in model_runtimes]
+        ),
+    )
+
+
+@njit(cache=True, nogil=True)
+def _obc_sun_position_km(cur_jd, segments, times, data):
+    """Report the failing OBC tick even in a compiled propagation loop."""
+    try:
+        return ephemeris_position(
+            BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
+        )
+    except Exception:
+        # Numba only catches Exception and must leave the handler before
+        # raising a new exception with the dynamic Julian date.
+        pass
+    raise ValueError("OBC Sun position unavailable at UTC JD", cur_jd)
 
 
 @njit(cache=True, nogil=True)
@@ -212,23 +365,19 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and not np.isnan(w_g_ref[0]):
+        if obc_runtime.has_rate_err_cond and np.isfinite(w_g_ref[0]):
             dw0 = y[4] - w_g_ref[0]
             dw1 = y[5] - w_g_ref[1]
             dw2 = y[6] - w_g_ref[2]
-            rate_err = math.sqrt(dw0 * dw0 + dw1 * dw1 + dw2 * dw2)
+            rate_err = _rate_norm(dw0, dw1, dw2)
     cov_trace = np.trace(estimate_p) if estimator_kind else np.nan
     in_eclipse = False
     sun_x = np.nan
     sun_y = np.nan
     sun_z = np.nan
-    if (
-        (obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond)
-        and runtime.ephemeris_segments.shape[0] > 0
-    ):
-        sun_pos = 1000.0 * ephemeris_position(
-            BODY_SUN,
-            utc_jd_to_tdb_jd(cur_jd),
+    if obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond:
+        sun_pos = 1000.0 * _obc_sun_position_km(
+            cur_jd,
             runtime.ephemeris_segments,
             runtime.ephemeris_times,
             runtime.ephemeris_data,
@@ -239,7 +388,14 @@ def compute_obc_cond_inputs(
         if obc_runtime.has_eclipse_cond:
             _, in_u, in_p = eclipse_state(y[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
-    est_valid = True if not estimator_kind else (not np.isnan(estimate_q[0]))
+    est_valid = not estimator_kind or (
+        np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)
+    )
+    if estimate_p.size and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
+        # At initialization a determination has a placeholder, not a fix.
+        est_valid = False
+        ace_rad = np.nan
+        cov_trace = np.nan
     return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
 
 
@@ -336,9 +492,10 @@ def init_control_loop_state(
         base_wheel_max,
         base_mtq_max,
         ctrl_rt,
-        runtime.wheel_commands,
-        runtime.dipole_commands,
+        runtime.requested_wheel,
+        runtime.requested_dipole,
     )
+    apply_plant_limits(runtime)
     return (
         obc_work,
         adcs_work,
@@ -379,6 +536,7 @@ def step_obc_and_sm(
     ctrl_rt: ControllerRuntime,
     thruster_changes: np.ndarray,
     cov_trace: float = -1.0,
+    est_work: np.ndarray | None = None,
 ):
     """Step the OBC clock, the ADCS state machine, and the hardware masks.
 
@@ -403,6 +561,12 @@ def step_obc_and_sm(
             estimate_q,
             np.empty((0, 0)),
         )
+        if est_work is not None:
+            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            if est_work[UNAVAILABLE]:
+                est_valid = False
+                ace_rad = np.nan
+                cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
             y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
             ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
@@ -447,9 +611,10 @@ def step_obc_and_sm(
             base_wheel_max,
             base_mtq_max,
             ctrl_rt,
-            runtime.wheel_commands,
-            runtime.dipole_commands,
+            runtime.requested_wheel,
+            runtime.requested_dipole,
         )
+        apply_plant_limits(runtime)
 
     return (
         active_obc_mode,
@@ -460,6 +625,50 @@ def step_obc_and_sm(
     )
 
 
+@njit(cache=True, nogil=True, inline="always")
+def apply_plant_limits(runtime: RuntimeParameters) -> None:
+    """Limit the held physical inputs without changing the flight software's requests."""
+    if runtime.limit_commands:
+        applied_wheel = runtime.wheel_commands
+        applied_dipole = runtime.dipole_commands
+        for i in range(applied_wheel.size):
+            limit = runtime.wheel_max_torque[i]
+            applied_wheel[i] = min(max(runtime.requested_wheel[i], -limit), limit)
+        for i in range(applied_dipole.size):
+            limit = runtime.mtq_max_dipole[i]
+            applied_dipole[i] = min(max(runtime.requested_dipole[i], -limit), limit)
+
+
+@njit(cache=True, nogil=True)
+def controller_goal(
+    kind: int,
+    goal: int,
+    machine: ADCSSMRuntime,
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: object,
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float], int]:
+    """Evaluate the active goal on every control tick, independent of recording."""
+    if (
+        kind == CTRL_MAGSPIN
+        and 0 <= goal < machine.goal_kinds.size
+        and machine.goal_kinds[goal] == GOAL_QUATERNION
+    ):
+        raise ValueError(
+            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+        )
+    q_goal, w_goal = evaluate_goal(
+        goal, machine.goal_kinds, machine.goal_params, state, epoch_jd, runtime
+    )
+    axis = (0.0, 0.0, 1.0)
+    roll = -1
+    if kind == CTRL_MAGSPIN or kind == CTRL_CUSTOM:
+        axis = goal_pointing_axis(goal, machine.goal_params)
+    if kind == CTRL_CUSTOM:
+        roll = pointing_roll(goal, machine.goal_kinds, machine.goal_params)
+    return q_goal, w_goal, axis, roll
+
+
 @njit(cache=True, nogil=True)
 def step_ctrl(
     y: np.ndarray,
@@ -467,7 +676,7 @@ def step_ctrl(
     cur_jd: float,
     dt_ctrl: float,
     on_ctrl: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     reading_row: np.ndarray,
     estimator_kind: int,
@@ -502,38 +711,33 @@ def step_ctrl(
             if adcs_sm_runtime.enabled
             else default_ctrl_idx
         )
-        if ctrl_idx != prev_ctrl_idx:
+        changed = ctrl_idx != prev_ctrl_idx
+        if changed:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
-        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
-            if (
-                ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
-                and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
-            ):
-                raise ValueError(
-                    "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
-                )
-            if goal_y is None:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    y,
-                    cur_jd,
-                    runtime,
-                )
-            else:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    goal_y,
-                    cur_jd,
-                    runtime,
-                )
-        else:
-            q_g = np.full(4, np.nan, dtype=np.float64)
-            w_g = np.full(3, np.nan, dtype=np.float64)
+        if estimator_kind < 0 and ctrl_rt.kinds[ctrl_idx] in (
+            CTRL_ATTITUDE,
+            CTRL_LOVERA,
+            CTRL_WISNIEWSKI,
+            CTRL_MAGSPIN,
+            CTRL_CUSTOM,
+        ):
+            # Keep applying plant limits and masks during a bounded hold.
+            if changed or estimator_kind != HOLD_COMMAND:
+                runtime.requested_wheel[:] = 0.0
+                runtime.requested_dipole[:] = 0.0
+            apply_plant_limits(runtime)
+            return (
+                prev_ctrl_idx,
+                np.full(3, np.nan),
+                np.full(4, np.nan),
+                np.full(3, np.nan),
+                np.full(3, np.nan),
+            )
+        q_g, w_g, goal_axis, roll = controller_goal(
+            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
+            y if goal_y is None else goal_y, cur_jd, runtime,
+        )
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
         last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
@@ -548,10 +752,13 @@ def step_ctrl(
             sensor_config,
             ctrl_rt,
             ctrl_work,
-            runtime.wheel_commands,
-            runtime.dipole_commands,
+            runtime.requested_wheel,
+            runtime.requested_dipole,
             elapsed_s,
+            goal_axis,
+            roll,
         )
+        apply_plant_limits(runtime)
     return (
         prev_ctrl_idx,
         last_ff_torque,
@@ -611,7 +818,7 @@ def record_control_row(
             ctrl_log[rec_idx, 14:17] = last_ff_w
         if ctrl_log_flags & 16:
             ctrl_log[rec_idx, 17:20] = last_ref_torque
-        if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-            cmd_wheel_log[rec_idx, :] = runtime.wheel_commands
-        if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-            cmd_dipole_log[rec_idx, :] = runtime.dipole_commands
+        if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+            cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
+        if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+            cmd_dipole_log[rec_idx, :] = runtime.requested_dipole

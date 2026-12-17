@@ -78,6 +78,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     CovarianceAbove,
     CovarianceBelow,
     RateAbove,
+    RateErrorAbove,
 )
 
 BACKENDS = ("Python", "C", "Rust")
@@ -338,6 +339,57 @@ def test_t0_covariance_condition_uses_the_initial_covariance(backend: str, path:
     obc_mode, _, _, _ = _run(backend, path, adcs, obc, rate=np.zeros(3))
 
     assert obc_mode[0] == 1
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_uses_last_estimate_before_a_mode_switch(backend: str, path: str) -> None:
+    # Truth spins at 0.13 rad/s, the initial estimates are all at rest.
+    # The OBC sees the subsystem prior first, then the last sampled attitude
+    # and covariance. Rate error still compares the actual rate to the goal.
+    goal = QuaternionGoal(IDENTITY)
+    offset = np.array([np.cos(0.3), 0.0, 0.0, np.sin(0.3)])
+    coarse = AttitudeMEKF(offset, np.zeros(3), 1e-2 * np.eye(6), 1e-12)
+    fine = AttitudeMEKF(IDENTITY, np.zeros(3), 1e-6 * np.eye(6), 1e-12)
+    adcs = ADCSSubsystem(
+        sensors=_sensors(gyro_noise=1e-8, magnetometer_noise=1e-12),
+        N=1,
+        estimator=_estimator(),
+        state_machine=ADCSStateMachine(
+            initial="coarse",
+            modes=[
+                ADCSMode("coarse", goal=goal, estimator=coarse, sensors={"*": False}),
+                ADCSMode("fine", goal=goal, estimator=fine, reset_estimator=True),
+                ADCSMode("measure", goal=goal, estimator=fine, sensors={"*": True}),
+            ],
+        ),
+    )
+    rate = RateErrorAbove(0.1)
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="init",
+            modes=[
+                Mode("init", bindings={"adcs": "coarse"}),
+                Mode("coast", bindings={"adcs": "coarse"}),
+                Mode("track", bindings={"adcs": "fine"}),
+                Mode("read", bindings={"adcs": "measure"}),
+            ],
+            transitions=[
+                Transition("init", "coast", rate & ACEBelow(0.1) & CovarianceBelow(1e-3)),
+                Transition("coast", "track", rate & ACEAbove(0.5) & CovarianceAbove(1e-2)),
+                Transition("track", "read", rate & ACEBelow(0.1) & CovarianceBelow(1e-4)),
+            ],
+        ),
+    )
+    obc_mode, adcs_mode, _, field, cov = _run(backend, path, adcs, obc, covariance=True)
+    # Startup trace 6e-4, coarse trace 6e-2, fine trace (6 + 3 dt^2) 1e-6.
+    np.testing.assert_array_equal(obc_mode[:3], [1, 2, 3])
+    np.testing.assert_array_equal(adcs_mode[:3], [0, 1, 2])
+    np.testing.assert_allclose(np.trace(cov[0].reshape(6, 6)), 6e-2, atol=1e-12)
+    np.testing.assert_allclose(np.trace(cov[1].reshape(6, 6)), (6 + 3 * DT**2) * 1e-6, atol=1e-12)
+    assert np.isnan(field[:2]).all()
+    assert np.isfinite(field[2]).all()
 
 
 def _covariance_case(estimator, trace_p0: float):

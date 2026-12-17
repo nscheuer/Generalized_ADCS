@@ -316,6 +316,35 @@ def test_obc_mode_thruster_switch_at_t0_keeps_the_thruster_off(
     np.testing.assert_allclose(_rate_z(_run(backend, path, adcs, obc)), 0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_misspelled_actuator_binding_warns_and_leaves_thruster_on(backend: str) -> None:
+    mode = Mode("coast", bindings={"actuator": {"main": False}, "payload": {"camera": False}})
+    mission = OBCStateMachine(initial="coast", modes=[mode], transitions=[])
+    obc = OBCSubsystem(N=1, state_machine=mission)
+    adcs = ADCSSubsystem(thrusters=[_thruster()], N=1)
+    for _ in range(2):
+        with pytest.warns(UserWarning, match="coast.*'actuator'.*'actuators'") as seen:
+            sat = _run(backend, "coupled_rk4", adcs, obc)
+        assert sum("ignores binding" in str(item.message) for item in seen) == 1
+        np.testing.assert_allclose(_rate_z(sat)[-1], TORQUE_Z / INERTIA * TF, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_submode_inherits_parent_mask_while_setting_goal(backend: str) -> None:
+    child = Mode("point", bindings={"adcs": QuaternionGoal(tuple(GOAL_A))})
+    parent = Mode(
+        "coast",
+        submodes=[child],
+        initial_submode="point",
+        bindings={"actuators": {"main": False}},
+    )
+    mission = OBCStateMachine(initial="coast", modes=[parent], transitions=[])
+    adcs = ADCSSubsystem(thrusters=[_thruster()], N=1, controller=_controller())
+    sat = _run(backend, "coupled_rk4", adcs, OBCSubsystem(N=1, state_machine=mission))
+    np.testing.assert_allclose(_rate_z(sat), 0.0, atol=1e-12)
+    np.testing.assert_allclose(_goal_rows(sat)[0], GOAL_A, atol=1e-12)
+
+
 @pytest.mark.parametrize("enable", [False, True], ids=["inherit-off", "explicit-on"])
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("backend", BACKENDS)

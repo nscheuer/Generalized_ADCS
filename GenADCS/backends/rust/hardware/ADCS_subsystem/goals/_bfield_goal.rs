@@ -2,7 +2,7 @@
 //!
 //! Body +Z (or a custom boresight) points along `B_hat`, `-B_hat` or
 //! `unit(B_hat x v_hat)` (falling back to `B_hat x e_x`, then `B_hat x e_y`,
-//! below `PERP_FALLBACK_TOLERANCE`, as in v0.2.2). Body +X follows the
+//! below `PERP_FALLBACK_TOLERANCE`). Body +X follows the
 //! along-track direction projected normal to the pointing axis, or the radial
 //! direction when they are parallel (the SunGoal rule). The reference rate is
 //! the exact body rate of that frame, with `dB/dt` from a central difference of
@@ -291,6 +291,10 @@ macro_rules! define_magnetic_field_goal {
         }
 
         impl super::goal::Goal for $name {
+            fn pointing_axis(&self) -> [f64; 3] {
+                self.base.boresight()
+            }
+
             fn reference(
                 &self,
                 state: &[f64],

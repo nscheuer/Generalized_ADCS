@@ -11,7 +11,7 @@ pub fn projected_area_srp_force(
     optical_coefficients: &[Vector3],
     illumination: f64,
 ) -> Result<Vector3, &'static str> {
-    srp_eval(
+    projected_area_srp(
         position_i,
         sun_position_i,
         q_b_from_i,
@@ -20,8 +20,8 @@ pub fn projected_area_srp_force(
         areas,
         optical_coefficients,
         illumination,
-        false,
     )
+    .map(|(force, _)| force)
 }
 
 /// Compute projected-area solar radiation pressure torque in body coordinates.
@@ -35,7 +35,7 @@ pub fn projected_area_srp_torque(
     optical_coefficients: &[Vector3],
     illumination: f64,
 ) -> Result<Vector3, &'static str> {
-    srp_eval(
+    projected_area_srp(
         position_i,
         sun_position_i,
         q_b_from_i,
@@ -44,11 +44,13 @@ pub fn projected_area_srp_torque(
         areas,
         optical_coefficients,
         illumination,
-        true,
     )
+    .map(|(_, torque)| torque)
 }
 
-fn srp_eval(
+/// Return inertial force and body torque in one panel pass. Omitting the
+/// moment arms skips the torque calculation and returns zero torque.
+pub fn projected_area_srp(
     position: Vector3,
     sun: Vector3,
     q: Quaternion,
@@ -57,8 +59,7 @@ fn srp_eval(
     areas: &[f64],
     optical: &[Vector3],
     illumination: f64,
-    torque: bool,
-) -> Result<Vector3, &'static str> {
+) -> Result<(Vector3, Vector3), &'static str> {
     if position.iter().any(|value| !value.is_finite()) {
         return Err("position_i must be a finite 3-vector");
     }
@@ -90,7 +91,7 @@ fn srp_eval(
     }
     if normals.len() != areas.len()
         || optical.len() != areas.len()
-        || (torque && arms.map_or(0, |values| values.len()) != areas.len())
+        || arms.is_some_and(|values| values.len() != areas.len())
     {
         return Err("panel arrays must have matching row counts");
     }
@@ -110,7 +111,8 @@ fn srp_eval(
     // (Prsa et al., Astron. J. 152, 41, 2016, doi:10.3847/0004-6256/152/2/41). See
     // docs/source/contributing/citations.rst.
     let pressure = (1361.0 / 299_792_458.0) * (149_597_870_700.0 / distance).powi(2) * illumination;
-    let mut total = [0.; 3];
+    let mut force_b = [0.; 3];
+    let mut torque_b = [0.; 3];
     for i in 0..areas.len() {
         let normal = normals[i];
         let cosine = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2];
@@ -121,25 +123,18 @@ fn srp_eval(
                 scale(normal, 2. * specular * cosine + 2. * diffuse / 3.),
             );
             let force = scale(term, -pressure * areas[i] * cosine);
-            total = add(
-                total,
-                if torque {
-                    cross(arms.expect("arms are required for torque")[i], force)
-                } else {
-                    force
-                },
-            );
+            force_b = add(force_b, force);
+            if let Some(arms) = arms {
+                torque_b = add(torque_b, cross(arms[i], force));
+            }
         }
     }
-    if torque {
-        Ok(total)
-    } else {
-        Ok([
-            rotation[0][0] * total[0] + rotation[1][0] * total[1] + rotation[2][0] * total[2],
-            rotation[0][1] * total[0] + rotation[1][1] * total[1] + rotation[2][1] * total[2],
-            rotation[0][2] * total[0] + rotation[1][2] * total[1] + rotation[2][2] * total[2],
-        ])
-    }
+    let force_i = [
+        rotation[0][0] * force_b[0] + rotation[1][0] * force_b[1] + rotation[2][0] * force_b[2],
+        rotation[0][1] * force_b[0] + rotation[1][1] * force_b[1] + rotation[2][1] * force_b[2],
+        rotation[0][2] * force_b[0] + rotation[1][2] * force_b[1] + rotation[2][2] * force_b[2],
+    ];
+    Ok((force_i, torque_b))
 }
 
 fn rotation(q: Quaternion) -> [[f64; 3]; 3] {

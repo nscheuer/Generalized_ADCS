@@ -1,5 +1,8 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
+from collections import namedtuple
+from dataclasses import replace
+from operator import attrgetter
 from typing import NamedTuple, cast
 
 import numpy as np
@@ -73,6 +76,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer impo
     magnetorquer_axis,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
     reaction_wheel_axis,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
@@ -82,9 +86,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
-from GenADCS.backends.python.helpers.random.philox import standard_normals
+from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
 # Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
@@ -145,7 +151,13 @@ class _Runtime(NamedTuple):
     wheel_axes: np.ndarray
     wheel_inertias: np.ndarray
     inverse_bus_inertia: np.ndarray
+    # The derivative consumes the commands delivered by the hardware.
+    # Requests alias those arrays unless the controller can exceed a limit.
     wheel_commands: np.ndarray
+    requested_wheel: np.ndarray
+    requested_dipole: np.ndarray
+    wheel_max_torque: np.ndarray
+    limit_commands: bool
     wheel_max_momentum: np.ndarray
     mtq_axes: np.ndarray
     mtq_max_dipole: np.ndarray
@@ -159,12 +171,47 @@ class _Runtime(NamedTuple):
     disturbance_torque_nominal: np.ndarray
     disturbance_force_nominal: np.ndarray
     disturbance_factors: np.ndarray
+    disturbance_profiles: np.ndarray
     disturbance_arms: np.ndarray
     disturbance_is_force: np.ndarray
     disturbance_streams: np.ndarray
     disturbance_torque_b: np.ndarray
     disturbance_force_b: np.ndarray
     body_fixed_force: bool
+
+
+def dynamics_only(satellite: Satellite) -> Satellite:
+    """The same bodies and actuators without sensors, estimators, controllers or modes."""
+    system = satellite.adcs
+    obc = satellite.obc
+    if (
+        system.sensors
+        or system.controller is not None
+        or system.estimator is not None
+        or system.orbit_estimator is not None
+        or system.state_machine is not None
+        or (
+            obc is not None
+            and (obc.state_machine is not None or obc.fdir is not None or obc.timeline)
+        )
+    ):
+        import warnings
+
+        warnings.warn(
+            "Direct coupled integration runs dynamics only. Use simulate() for sensors, "
+            "estimators, controllers and mode changes.",
+            FutureWarning,
+            stacklevel=3,
+        )
+    adcs = replace(
+        satellite.adcs,
+        sensors=[],
+        estimator=None,
+        state_machine=None,
+        controller=None,
+        orbit_estimator=None,
+    )
+    return replace(satellite, adcs=adcs, obc=None)
 
 
 @njit(cache=True, nogil=True)
@@ -180,8 +227,9 @@ def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     torque = p.disturbance_torque_nominal.copy()
     force = p.disturbance_force_nominal.copy()
     for k in range(p.disturbance_factors.shape[0]):
-        draw = p.disturbance_factors[k] @ standard_normals(
-            seed, tick, p.disturbance_streams[k], 3
+        profile = p.disturbance_profiles[k] if p.disturbance_profiles.shape[0] else None
+        draw = disturbance_draw(
+            p.disturbance_factors[k], seed, tick, p.disturbance_streams[k], profile
         )
         if p.disturbance_is_force[k]:
             force += draw
@@ -205,6 +253,67 @@ def environment_requirements(p: _Runtime) -> tuple[bool, bool, bool, bool]:
         p.third_body,
         p.residual_dipole or p.dipole_commands.size > 0,
     )
+
+
+# Numba passes each member of a namedtuple by value, including the array
+# descriptors. Keep noise generation and controller limits out of the four
+# derivative calls. The held values and commands still share their arrays
+# with the full runtime, so each update is visible to the next stage.
+_STEP_ONLY = {
+    "disturbance_torque_nominal",
+    "disturbance_force_nominal",
+    "disturbance_factors",
+    "disturbance_profiles",
+    "disturbance_arms",
+    "disturbance_is_force",
+    "disturbance_streams",
+    "mtq_max_dipole",
+    "requested_wheel",
+    "requested_dipole",
+    "wheel_max_torque",
+    "limit_commands",
+}
+_StageRuntime = namedtuple(
+    "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
+)
+_stage_values = attrgetter(*_StageRuntime._fields)
+
+
+# Only _environment_conditions reads these fields at a derivative stage.
+# Keep one more Numba signature for runs that never need those lookups.
+_ENVIRONMENT_TABLES = {
+    "sw_start_jd",
+    "sw_f107",
+    "sw_f107a",
+    "sw_ap",
+    "sw_pinned",
+    "sw_fallback",
+    "atmosphere_kind",
+    "atmosphere_altitude_km",
+    "atmosphere_log_density",
+    "ephemeris_segments",
+    "ephemeris_times",
+    "ephemeris_data",
+    "magnetic_kind",
+    "magnetic_times",
+    "magnetic_g",
+    "magnetic_h",
+    "magnetic_static_g",
+    "magnetic_static_h",
+    "magnetic_include_static",
+}
+_LocalStageRuntime = namedtuple(
+    "_LocalStageRuntime",
+    [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
+)
+_local_stage_values = attrgetter(*_LocalStageRuntime._fields)
+
+
+def _stage_runtime(runtime: _Runtime):
+    """Select once per integration. Sensors and control keep the full runtime."""
+    if any(environment_requirements(runtime)):
+        return _StageRuntime._make(_stage_values(runtime))
+    return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -390,16 +499,18 @@ def _body_torque(
         torque += thruster_body_torque(
             p.thruster_axes, p.thruster_arms, p.thruster_thrust, p.thruster_enabled
         )
-    if p.residual_dipole or p.dipole_commands.size > 0:
+    applied_wheel = p.wheel_commands
+    applied_dipole = p.dipole_commands
+    if p.residual_dipole or applied_dipole.size > 0:
         if p.residual_dipole:
             torque += static_residual_dipole_torque(p.dipole, field, q)
-        if p.dipole_commands.size > 0:
+        if applied_dipole.size > 0:
             mtq_dipole_body = np.zeros(3)
-            for mtq in range(p.dipole_commands.size):
-                mtq_dipole_body += p.mtq_axes[mtq] * p.dipole_commands[mtq]
+            for mtq in range(applied_dipole.size):
+                mtq_dipole_body += p.mtq_axes[mtq] * applied_dipole[mtq]
             torque += static_residual_dipole_torque(mtq_dipole_body, field, q)
-    for wheel in range(p.wheel_commands.size):
-        torque += p.wheel_axes[wheel] * p.wheel_commands[wheel]
+    for wheel in range(applied_wheel.size):
+        torque += p.wheel_axes[wheel] * applied_wheel[wheel]
     torque += p.disturbance_torque_b
     return torque
 
@@ -422,8 +533,9 @@ def _internal_derivative(
     ADCS wheel convention: storage torque opposes body torque. Additional
     internal-state providers can fill later slices of this derivative.
     """
-    for wheel in range(p.wheel_commands.size):
-        dy[13 + wheel] = -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * np.dot(
+    applied_wheel = p.wheel_commands
+    for wheel in range(applied_wheel.size):
+        dy[13 + wheel] = -applied_wheel[wheel] - p.wheel_inertias[wheel] * np.dot(
             p.wheel_axes[wheel], omega_dot
         )
 
@@ -469,7 +581,8 @@ def _wheel_derivative(
     replaces the angular acceleration in ``dy[4:7]``. Shared by the coupled
     and the attitude-only derivatives.
     """
-    n_wheels = p.wheel_commands.size
+    applied_wheel = p.wheel_commands
+    n_wheels = applied_wheel.size
     any_at_limit = False
     for wheel in range(n_wheels):
         if abs(y[13 + wheel]) >= p.wheel_max_momentum[wheel]:
@@ -483,7 +596,7 @@ def _wheel_derivative(
             for wheel in range(n_wheels):
                 if not active[wheel]:
                     continue
-                rate = -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * np.dot(
+                rate = -applied_wheel[wheel] - p.wheel_inertias[wheel] * np.dot(
                     p.wheel_axes[wheel], angular_acceleration
                 )
                 momentum = y[13 + wheel]
@@ -492,7 +605,7 @@ def _wheel_derivative(
                     momentum <= -limit and rate < 0.0
                 ):
                     active[wheel] = False
-                    eff_torque -= p.wheel_axes[wheel] * p.wheel_commands[wheel]
+                    eff_torque -= p.wheel_axes[wheel] * applied_wheel[wheel]
                     changed = True
             if not changed:
                 break
@@ -507,7 +620,7 @@ def _wheel_derivative(
         dy[4:7] = angular_acceleration
         for wheel in range(n_wheels):
             dy[13 + wheel] = (
-                -p.wheel_commands[wheel]
+                -applied_wheel[wheel]
                 - p.wheel_inertias[wheel] * np.dot(p.wheel_axes[wheel], angular_acceleration)
                 if active[wheel]
                 else 0.0
@@ -528,27 +641,27 @@ def _wheel_derivative(
 
 
 @njit(cache=True, nogil=True)
-def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
+def _derivative(y: np.ndarray, epoch_jd: float, plant: _Runtime) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
     omega = y[4:7]
     position = y[7:10]
     velocity = y[10:13]
-    conditions = _environment_conditions(position, velocity, epoch_jd, p)
-    acceleration = _force_acceleration(position, q, epoch_jd, p, conditions)
-    torque = _body_torque(position, q, p, conditions)
+    conditions = _environment_conditions(position, velocity, epoch_jd, plant)
+    acceleration = _force_acceleration(position, q, epoch_jd, plant, conditions)
+    torque = _body_torque(position, q, plant, conditions)
 
     # ADCS/Satellite uses total inertia in H and inertia excluding rotor spin
     # axes in the angular-acceleration solve.
-    angular_momentum = p.inertia @ omega
-    if p.wheel_axes.shape[0] == 0:
-        angular_acceleration = p.inverse_inertia @ (
+    angular_momentum = plant.inertia @ omega
+    if plant.wheel_axes.shape[0] == 0:
+        angular_acceleration = plant.inverse_inertia @ (
             torque - np.cross(omega, angular_momentum)
         )
     else:
-        for wheel in range(p.wheel_axes.shape[0]):
-            angular_momentum += p.wheel_axes[wheel] * y[13 + wheel]
-        angular_acceleration = p.inverse_bus_inertia @ (
+        for wheel in range(plant.wheel_axes.shape[0]):
+            angular_momentum += plant.wheel_axes[wheel] * y[13 + wheel]
+        angular_acceleration = plant.inverse_bus_inertia @ (
             torque - np.cross(omega, angular_momentum)
         )
     dy = np.empty(y.size)
@@ -556,7 +669,7 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     dy[4:7] = angular_acceleration
     dy[7:10] = velocity
     dy[10:13] = acceleration
-    if p.wheel_axes.shape[0] != 0:
+    if plant.wheel_axes.shape[0] != 0:
         _wheel_derivative(
             dy,
             y,
@@ -569,13 +682,13 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
             torque,
             angular_momentum,
             angular_acceleration,
-            p,
+            plant,
         )
     return dy
 
 
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
-    satellite: Satellite, environment: Environment, dynamics: DynamicsConfig
+    satellite: Satellite, environment: Environment, dynamics: DynamicsConfig, *, is_model: bool = False
 ) -> _Runtime:
     from GenADCS.backends.python.dynamics import (
         BodyFixedForceModel,
@@ -689,18 +802,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
 
     geometry = satellite.geometry
     mass = float(geometry.mass)
-    inertia = np.ascontiguousarray(geometry.inertia, dtype=np.float64)
-    if (
-        not np.isfinite(mass)
-        or mass <= 0
-        or inertia.shape != (3, 3)
-        or not np.all(np.isfinite(inertia))
-    ):
-        raise ValueError(
-            "geometry requires positive finite mass and finite 3x3 inertia"
-        )
-    if not np.allclose(inertia, inertia.T) or np.linalg.eigvalsh(inertia).min() <= 0:
-        raise ValueError("geometry.inertia must be symmetric positive definite")
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("geometry.mass must be finite and positive")
+    inertia = symmetric_geometry_inertia(geometry.inertia)
+    if np.linalg.eigvalsh(inertia).min() <= 0:
+        raise ValueError("geometry.inertia must be positive definite")
     # ADCS wheel axes, rotor inertias, momentum and torque sign conventions.
     wheels = satellite.adcs.reaction_wheels
     if any(
@@ -708,13 +814,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for wheel in cast(list[object], wheels)
     ):
         raise TypeError("reaction wheels must be ReactionWheel instances")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
 
     validate_wheel_misalignment(wheels)
-    if any(wheel.bias != 0.0 or wheel.noise != 0.0 for wheel in wheels):
-        raise NotImplementedError(
-            "compiled wheel torque bias and noise are not yet supported"
-        )
+    validate_wheel_torque(wheels, is_model=is_model)
     wheel_axes = np.ascontiguousarray(
         np.array(
             [reaction_wheel_axis(wheel.orientation) for wheel in wheels], dtype=np.float64
@@ -723,9 +826,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     wheel_inertias = np.ascontiguousarray(
         np.array([wheel.rotational_inertia for wheel in wheels], dtype=np.float64)
     )
-    wheel_torque_limits = np.asarray(
-        [wheel.max_torque for wheel in wheels], dtype=np.float64
-    )
+    wheel_torque_limits = max_torque_limits(wheels)
     wheel_max_momentum = np.asarray(
         [wheel.max_momentum for wheel in wheels], dtype=np.float64
     )
@@ -739,14 +840,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         or np.any(wheel_max_momentum <= 0.0)
     ):
         raise ValueError("wheel axes, inertias and limits must be finite and valid")
-    # The ADCS controller interface is not connected yet. Wheels are passive
-    # for now, and every Runge-Kutta stage sees a zero motor torque.
+    # Before the first control update all motor torques are zero.
     commands = np.zeros(len(wheels), dtype=np.float64)
-    bus_inertia = inertia.copy()
-    for wheel in range(len(wheels)):
-        bus_inertia -= wheel_inertias[wheel] * np.outer(
-            wheel_axes[wheel], wheel_axes[wheel]
-        )
+    bus_inertia = bus_inertia_excluding_rotors(inertia, wheel_axes, wheel_inertias)
     if np.linalg.eigvalsh(bus_inertia).min() <= 0:
         raise ValueError("inertia excluding wheel rotors must be positive definite")
     body = environment.planetary_body
@@ -1028,6 +1124,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         wheel_inertias,
         np.ascontiguousarray(np.linalg.inv(bus_inertia)),
         commands,
+        commands,
+        dipole_commands,
+        wheel_torque_limits,
+        False,
         np.ascontiguousarray(wheel_max_momentum),
         mtq_axes,
         mtq_max_dipole,
@@ -1039,6 +1139,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         disturbances["disturbance_torque_nominal"],
         disturbances["disturbance_force_nominal"],
         disturbances["disturbance_factors"],
+        disturbances["disturbance_profiles"],
         disturbances["disturbance_arms"],
         disturbances["disturbance_is_force"],
         disturbances["disturbance_streams"],

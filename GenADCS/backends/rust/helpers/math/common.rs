@@ -27,6 +27,25 @@ pub fn qnormalize_native(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
         Ok(q.map(|value| value / norm))
     }
 }
+/// Normalize without checking: a zero norm divides silently, yielding NaN or
+/// infinite components, as the bare `q / |q|` sensors and filters did.
+pub fn qnormalize_unchecked(q: [f64; 4]) -> [f64; 4] {
+    let norm = qnorm(q);
+    q.map(|value| value / norm)
+}
+/// Normalize, rejecting a zero or non-finite norm.
+pub fn qnormalize_checked(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
+    let norm = qnorm(q);
+    if norm == 0.0 || !norm.is_finite() {
+        Err("quaternion must have nonzero finite norm")
+    } else {
+        Ok(q.map(|value| value / norm))
+    }
+}
+/// Normalize to the identity quaternion `[1, 0, 0, 0]` on zero norm.
+pub fn qnormalize_or_identity(q: [f64; 4]) -> [f64; 4] {
+    qnormalize_native(q).unwrap_or([1.0, 0.0, 0.0, 0.0])
+}
 pub fn qconj(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
@@ -72,6 +91,99 @@ pub fn mv(a: M, b: [f64; 3]) -> [f64; 3] {
     let v = a * SVector::<f64, 3>::from_row_slice(&b);
     [v[0], v[1], v[2]]
 }
+/// Matrix-vector product for plain nested-array 3x3 matrices and vectors.
+pub fn mv3(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
+}
 pub fn proper_dcm(m: M) -> bool {
     (m.transpose() * m - M::identity()).norm() <= 1e-8 && (m.determinant() - 1.0).abs() <= 1e-8
+}
+
+// Plain-array helpers for the filters, sensors and propagators. Quaternions are
+// scalar-first Hamilton; an attitude maps GCRF to body (docs/source/CONVENTIONS.md).
+#[inline]
+pub fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+#[inline]
+pub fn matmul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+#[inline]
+pub fn transpose3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
+}
+/// Cross-product matrix: `skew3(a) b = a x b`.
+#[inline]
+pub fn skew3(v: [f64; 3]) -> [[f64; 3]; 3] {
+    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
+}
+/// Rotation matrix of `q`, which is normalized first.
+#[inline]
+pub fn quat_to_mat3(q: [f64; 4]) -> [[f64; 3]; 3] {
+    let [w, x, y, z] = qnormalize_unchecked(q);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+/// Unit quaternion of a rotation vector in radians.
+#[inline]
+pub fn rotvec_to_quat(v: [f64; 3]) -> [f64; 4] {
+    let angle = dot3(v, v).sqrt();
+    if angle < 1e-12 {
+        return qnormalize_unchecked([
+            1.0 - angle * angle / 8.0,
+            v[0] * 0.5,
+            v[1] * 0.5,
+            v[2] * 0.5,
+        ]);
+    }
+    let scale = (angle * 0.5).sin() / angle;
+    [(angle * 0.5).cos(), v[0] * scale, v[1] * scale, v[2] * scale]
+}
+/// Rotation vector of `q` in radians, at most pi long.
+#[inline]
+pub fn quat_to_rotvec(q: [f64; 4]) -> [f64; 3] {
+    let mut q = qnormalize_unchecked(q);
+    if q[0] < 0.0 {
+        q = q.map(|x| -x);
+    }
+    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n < 1e-12 {
+        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
+    }
+    let k = 2.0 * n.atan2(q[0]) / n;
+    [q[1] * k, q[2] * k, q[3] * k]
+}
+/// SO(3) left Jacobian `I + a [v x] + b [v x]^2` with `a = (1 - cos t) / t^2`,
+/// `b = (t - sin t) / t^3` and `t = |v|`. Below 1e-5 rad the series is used:
+/// its error is under 1e-22, while `1 - cos t` would keep only about six
+/// correct digits.
+#[inline]
+pub fn so3_left_jacobian(v: [f64; 3]) -> [[f64; 3]; 3] {
+    let t = dot3(v, v).sqrt();
+    let (a, b) = if t < 1e-5 {
+        (0.5 - t * t / 24.0, 1.0 / 6.0 - t * t / 120.0)
+    } else {
+        ((1.0 - t.cos()) / (t * t), (t - t.sin()) / (t * t * t))
+    };
+    let k = skew3(v);
+    let k2 = matmul3(k, k);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 }) + a * k[i][j] + b * k2[i][j])
+    })
 }

@@ -20,7 +20,6 @@ and a hand-built transition matrix, never from GenADCS estimator code:
 If the process model belonged to the run instead of to the table entry, the
 dynamics mode would predict at constant rate (the subsystem model) or the
 constant-rate mode would turn the rate, and every check below would fail.
-Python runs per-mode estimators in the coupled solvers only.
 """
 
 import numpy as np
@@ -56,6 +55,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 RUNS = (
+    ("Python", "split"),
     ("Python", "rk4"),
     ("Python", "dop853"),
     ("C", "split"),

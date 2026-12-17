@@ -510,8 +510,10 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     # The pinned values below are for alpha = 1, beta = 2, kappa = 0 (the weights of
     # the numpy filter that produced them), so the tuning is passed explicitly.
     tuning = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
+    # Underweighting off: the plain unscented update.
     q1, w1, p1 = step(
-        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs, **tuning
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs,
+        fine_sensor_underweighting=False, **tuning,
     )
     np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
@@ -542,3 +544,12 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     q_pred, _, p_pred = predict(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
     np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
     np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
+
+
+def test_unrepresentable_correlation_does_not_drop_the_off_diagonals():
+    # A deliberately broken internal covariance has finite entries, but
+    # P_01 / sqrt(P_00 P_11) exceeds the range of a double.
+    p = np.eye(6) * 1e-300
+    p[0, 1] = p[1, 0] = 1e100
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="correlation"):
+        predict(IDENTITY, np.zeros(3), p, np.zeros((3, 3)), 1.0)

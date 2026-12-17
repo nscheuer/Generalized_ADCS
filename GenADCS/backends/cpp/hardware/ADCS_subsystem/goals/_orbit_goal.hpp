@@ -56,6 +56,7 @@ enum class OrbitGoalMode {
   CrossTrack = 3,
   Velocity = 4,
   Sun = 5,
+  SunOrbitNormal = 6,
 };
 
 class OrbitGoal : public Goal {
@@ -64,10 +65,13 @@ public:
                           double epoch_jd,
                           const GoalRuntime &runtime = {}) const override;
 
+  Vector3 pointing_axis() const override { return boresight_; }
   const Vector3 &boresight() const { return boresight_; }
   bool constrain_roll() const { return constrain_roll_; }
 
 protected:
+  OrbitGoalMode mode() const { return mode_; }
+
   explicit OrbitGoal(OrbitGoalMode mode,
                      std::optional<Vector3> boresight = std::nullopt,
                      bool constrain_roll = false);
