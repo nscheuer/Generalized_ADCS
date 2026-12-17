@@ -4,6 +4,14 @@ ADCS sensors model noisy, biased, and misaligned measurements. For a vector sens
 
 $$\tilde{\mathbf{y}} = \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \boldsymbol{\Sigma}).$$
 
+`Gyroscope.jacobian_angular_velocity()` returns the body-to-sensor rotation
+$\mathbf{R}_{\mathcal S \leftarrow \mathcal B}$, including misalignment.
+It describes the ideal rate before scale-factor error and saturation.
+The additive bias is already in sensor axes, so `jacobian_bias()` is the identity.
+
+`FineSunSensor` and `FineEarthSensor` take two `fov_half_angles` in radians,
+one for each sensor plane (XZ and YZ). Each must satisfy $0 < \theta \le \pi/2$.
+
 `GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
 attitude estimators do not use them.
 
@@ -39,6 +47,67 @@ Rust backends.
   A plain filter has no bias states.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
+
+## Noise draws for direct kernel calls
+
+Sensor classes and `simulate()` manage their own draws. When calling the
+Rust measurement kernels through Python, pass `noise_draw` whenever
+`with_noise=True`. The draw contains independent standard normal samples.
+Use a scalar for a coarse Sun sensor, two components for a fine Sun or
+Earth sensor, three for a gyroscope, accelerometer, magnetometer or star
+tracker, and six for GNSS. The rotation-noise quaternion helper always
+requires a three-component draw. A missing required draw raises `ValueError`.
+
+For the Python kernels, always supply a draw to avoid repeating a fixed
+sample. The C++ vector and rate kernels skip the noise term when given a
+null draw pointer.
+
+### Migrating native Rust calls
+
+In `sensors::kernels`, replace the final `with_noise, draw` pair by
+`MeasurementNoise::Off` for a clean reading or
+`MeasurementNoise::Draw(z)` for a noisy reading. A draw is now part of the
+noisy variant, so the compiler checks its presence and width. For example,
+a gyroscope uses `MeasurementNoise::Draw([0.5, -1.0, 0.25])`. The rotation
+noise helper takes a three-element array directly. GNSS takes a
+`[f64; 6]` draw and a `[[f64; 6]; 6]` Cholesky factor, also the new type
+of `GNSS::noise_cholesky`.
+
+Construct standalone Rust sensors with `new`. Cloning a sensor copies its
+current counter, then each copy advances independently. `FineSunSensor` and
+`FineEarthSensor` now use distinct Rust types so each can select its own
+noise stream. Keep the two heads in separate variables or a tuple if you
+previously stored them in a single typed array.
+
+(standalone-sensor-streams)=
+## Standalone measurement and bias streams
+
+On all three backends, direct sensor calls use a deterministic Philox
+stream for each instrument kind. A gyroscope and a magnetometer can share
+a seed without sharing errors. Two **gyroscopes** with the same seed
+replay the same standard-normal draws. Use the unsigned 64-bit seed as the
+device identifier within each kind. Assign distinct seeds before the first
+read and reuse the same device-to-seed mapping for replay.
+
+```python
+gyro_a.seed = 13
+gyro_b.seed = 14
+```
+
+The default seed is zero. Measurement noise and the random walk use
+separate counters starting at zero. Calling `advance_bias` with an explicit
+draw leaves the random counter unchanged. Assigning `.seed` selects a new
+key without resetting either counter. In native Rust or its Python binding,
+`sensor.reset_noise_seed(37)` selects the seed for both streams and restarts
+only the measurement counter. Construct a fresh sensor to replay both
+streams from the initial bias.
+
+For reproducibility, the Philox stream word is `0x40000100 + k` for a
+reading and `0xC0000100 + k` for a bias walk. Values of `k` from 0 to 7
+identify the gyroscope, magnetometer, star tracker, coarse Sun sensor,
+fine Sun sensor, fine Earth sensor, GNSS and accelerometer, in that order.
+This changes seeded standalone draws. In `simulate()` the run seed,
+subsystem tick and sensor list position still select each draw.
 
 ## Earthshine on coarse Sun sensors
 

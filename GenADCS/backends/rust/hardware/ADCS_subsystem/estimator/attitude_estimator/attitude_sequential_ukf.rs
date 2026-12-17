@@ -3,7 +3,6 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use super::direction_correction::{
@@ -11,6 +10,9 @@ use super::direction_correction::{
     latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -181,9 +183,8 @@ fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_CO
 
 /// Returns the alpha that keeps every sigma point below the chart limit.
 ///
-/// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
-/// `UKF._weights` did), so the weights for the returned alpha still reproduce
-/// `factor * factor^T` exactly.
+/// Shrinks the whole sigma set instead of clipping single points so the weights
+/// for the returned alpha reproduce `factor * factor^T` exactly.
 pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 {
     let largest = (0..COVARIANCE_SIZE)
         .map(|i| {
@@ -472,8 +473,8 @@ pub fn predict(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
@@ -537,8 +538,8 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
@@ -548,7 +549,7 @@ pub fn predict_dynamics(
     let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
     let mut w_mean = [0.0; 3];
     for k in 0..SIGMA_COUNT {
-        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt)?;
         q_prop[k] = qk;
         w_prop[k] = wk;
         for i in 0..3 {
@@ -642,10 +643,14 @@ pub(crate) fn correct_unscented(
     }
 
     // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
-    let a_zz: Vec<f64> = (0..width * width)
-        .map(|k| p_zz[k / width][k % width])
-        .collect();
-    let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
+    let mut a_zz = [0.0; 9];
+    let mut gain_t = [0.0; 18];
+    for i in 0..width {
+        a_zz[i * width..(i + 1) * width].copy_from_slice(&p_zz[i][..width]);
+        for j in 0..6 {
+            gain_t[i * 6 + j] = p_xz[j][i];
+        }
+    }
     innovation_solve(&a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
@@ -1338,85 +1343,15 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky6(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential UKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: sequential UKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.base.quaternion = q;
     state.base.rate = w;
     state.base.covariance = p;
     Ok(out)
-}
-
-pub(crate) fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-pub(crate) fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 pub(crate) fn identity6() -> Mat6 {

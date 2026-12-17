@@ -35,6 +35,13 @@ struct Runtime {
   Eigen::VectorXd zonals, areas, drag_coefficients, wheel_inertias,
       wheel_commands, wheel_max_momentum, mtq_max_dipole, dipole_commands,
       thruster_thrust;
+  // Keep the existing command storage for native callers. Telemetry and
+  // the estimator read the controller requests before plant limits.
+  Vector &requested_wheel() { return wheel_commands; }
+  const Vector &requested_wheel() const { return wheel_commands; }
+  Vector &requested_dipole() { return dipole_commands; }
+  const Vector &requested_dipole() const { return dipole_commands; }
+
   // Held physical inputs when a model requests more than the plant can
   // deliver. Empty vectors mean the requests can be used directly.
   Eigen::VectorXd applied_wheel, applied_dipole;
@@ -61,6 +68,8 @@ struct Runtime {
   Eigen::Vector3d disturbance_torque_nominal = Eigen::Vector3d::Zero(),
                   disturbance_force_nominal = Eigen::Vector3d::Zero();
   std::vector<Eigen::Matrix3d> disturbance_factors;
+  // Empty for covariance-only disturbances. Rows are mean, lower and upper.
+  std::vector<Eigen::Matrix3d> disturbance_profiles;
   std::vector<Eigen::Vector3d> disturbance_arms;
   std::vector<bool> disturbance_is_force;
   std::vector<std::uint32_t> disturbance_streams;
@@ -80,6 +89,9 @@ struct Runtime {
   void initialize_models();
 };
 Vector derivative(const Vector &y, double jd, const Runtime &runtime);
+/// Write the state derivative into @p dy, which must not be @p y. Does not
+/// allocate once @p dy has the size of the state.
+void derivative(const Vector &y, double jd, const Runtime &runtime, Vector &dy);
 void project(Vector &y, const Runtime &runtime);
 /// Draw the constant-torque and body-fixed force noise for plant step @p tick
 /// with the runtime's disturbance_seed. The held values stay fixed until the

@@ -145,7 +145,7 @@ def _gcrf_to_ecef(jd_ut1: float, jd_tt: float, xp: float, yp: float) -> np.ndarr
 def gcrf_to_lvlh_matrix(
     position_gcrf: np.ndarray, velocity_gcrf: np.ndarray
 ) -> np.ndarray:
-    """Return GCRF-to-LVLH rotation; axes are radial, along-track, normal."""
+    """Return the GCRF-to-LVLH (RSW) rotation. See docs/source/CONVENTIONS.md."""
     r = np.asarray(position_gcrf, dtype=np.float64)
     v = np.asarray(velocity_gcrf, dtype=np.float64)
     if r.shape != (3,) or v.shape != (3,):
@@ -326,8 +326,9 @@ def ecef_to_geodetic(position_ecef_m: np.ndarray) -> tuple[float, float, float]:
             prime_vertical_radius = a / np.sqrt(1.0 - e2 * sin_lat * sin_lat)
             lat = np.arctan2(z + e2 * prime_vertical_radius * sin_lat, p)
         sin_lat = np.sin(lat)
-        prime_vertical_radius = a / np.sqrt(1.0 - e2 * sin_lat * sin_lat)
-        altitude = p / np.cos(lat) - prime_vertical_radius
+        # Project onto the ellipsoid normal. Dividing by cos(lat) amplifies
+        # tiny horizontal residuals from frame rotations near either pole.
+        altitude = p * np.cos(lat) + z * sin_lat - a * np.sqrt(1.0 - e2 * sin_lat * sin_lat)
     return np.rad2deg(lat), np.rad2deg(lon), altitude / 1000.0
 
 

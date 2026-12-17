@@ -3,6 +3,8 @@
 
 #include "../../../environment/star_catalogue/star_catalogue.hpp"
 
+#include "sensor_stream.hpp"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -68,7 +70,7 @@ struct AutonomousStarTracker {
   bool estimate_bias = false;
   // Philox counter word for the noise draw; simulate() sets it to the
   // sensor's list position.
-  std::uint32_t random_stream = 0x40000000U;
+  std::uint32_t random_stream = standalone::autonomous_star_tracker;
   std::uint64_t seed = 0, random_tick = 0;
 };
 } // namespace omni::hardware::sensors

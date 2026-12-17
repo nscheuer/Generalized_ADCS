@@ -33,6 +33,7 @@ from .attitude_sequential_ukf import (
     _ukf_weights,
     _wrap_angles,
 )
+from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
@@ -97,12 +98,12 @@ class _AugmentedUKFBase(AttitudeFilter):
         external_torque_psd: Random-walk spectral density of the torque
             [(N m)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose diagonal
             is used. Default 0.
-        inertia: Known inertia matrix [kg m^2], a symmetric 3x3 matrix, used
-            in Euler's equations when an inertia, dipole or torque block is
-            enabled and the inertia itself is not estimated. Default None:
-            the simulation passes the spacecraft's own inertia (the identity
-            if none is given). Unused when no dynamics block is enabled,
-            because the rate is then propagated as constant.
+        propagation, inertia, disturbance_torques, control_noise: Simulation
+            process model as in ``AttitudeEstimator``. The default is
+            ``"dynamics"``. Use ``"constant_rate"`` for the previous bias-only
+            prediction. Estimating inertia, dipole or torque requires dynamics.
+            Estimated inertia and dipole replace their fixed model values.
+            Estimated external torque adds to the specified disturbances.
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
         beta: Prior-distribution parameter of the scaled unscented transform
@@ -150,7 +151,10 @@ class _AugmentedUKFBase(AttitudeFilter):
         estimate_external_torque: bool = False,
         initial_external_torque: np.ndarray | None = None,
         external_torque_psd: float | np.ndarray = 0.0,
+        propagation: str = "dynamics",
         inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float | None = None,
@@ -162,6 +166,10 @@ class _AugmentedUKFBase(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -213,13 +221,10 @@ class _AugmentedUKFBase(AttitudeFilter):
             self.initial_external_torque = np.zeros(3, dtype=np.float64)
             self.external_torque_psd = np.zeros(3, dtype=np.float64)
 
-        if inertia is not None:
-            j = np.asarray(inertia, dtype=np.float64)
-            if j.shape != (3, 3) or not np.all(np.isfinite(j)) or not np.allclose(j, j.T):
-                raise ValueError("inertia must be a finite symmetric 3x3 matrix")
-            self.inertia: np.ndarray | None = np.ascontiguousarray(j)
-        else:
-            self.inertia = None
+        if propagation == "constant_rate" and (
+            self.estimate_inertia or self.estimate_residual_dipole or self.estimate_external_torque
+        ):
+            raise ValueError("estimating inertia, dipole or external torque requires dynamics propagation")
 
         min_aug = (
             (6 if self.estimate_inertia else 0)
@@ -511,6 +516,7 @@ def _propagate_sigma_points_augmented(
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
     dt: float,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     count = q_pts.shape[0]
     n_aug = aug_pts.shape[1]
@@ -525,7 +531,11 @@ def _propagate_sigma_points_augmented(
             for m in range(3):
                 if aug_prop[k, idx_j + m] < 1.0e-5:
                     aug_prop[k, idx_j + m] = 1.0e-5
-        if not dynamic_mode:
+        if dynamics is not None:
+            q_prop[k], w_prop[k] = augmented_process.propagate_point(
+                q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
+            )
+        elif not dynamic_mode:
             increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
             q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
             w_prop[k] = w_pts[k]
@@ -585,6 +595,7 @@ def predict_augmented_ukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points and add process noise."""
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
@@ -592,8 +603,8 @@ def predict_augmented_ukf(
         kappa_n = 3.0 - p.shape[0]
     else:
         kappa_n = kappa
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         if not np.all(np.isfinite(p)):
             raise ValueError("UKF covariance must be finite")
@@ -614,8 +625,14 @@ def predict_augmented_ukf(
         wheel_momentum,
         mag_field_i,
         dt,
+        dynamics,
     )
-    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    if dynamics is None:
+        noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    else:
+        _, noise = augmented_process.process_noise(
+            q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
+        )
     p_pred = (deviations.T * w_c) @ deviations + noise
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
 

@@ -30,6 +30,8 @@
 
 ## Start here
 
+[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md)
+
 <table>
   <tr>
     <td><a href="https://nscheuer.github.io/Generalized_ADCS/installation/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-installation-dark.svg"><img src="assets/tile-installation-light.svg" width="400" alt="Installation: set up a checkout and build the backends"></picture></a></td>
@@ -98,14 +100,15 @@ its own final state. The GenADCS 2.x position error in this run is about
     </td>
     <td valign="top">
       <b>Design attitude controllers</b><br>
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller built from MRP feedback, L2 or L∞ allocation and Hogan–Schaub momentum desaturation.<br>
+      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller with MRP feedback linearization or quaternion PD, L2, L∞, LP or QP allocation and optional Hogan–Schaub momentum management.<br>
+      <a href="docs/source/backends/hardware/goals.md">Goals</a> include nadir, zenith, along-track, cross-track, velocity, Sun, parallel, antiparallel or perpendicular magnetic field, ground coordinates with or without forward motion compensation, one or two vectors, quaternion, angular rate and no goal.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers/index.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
     </td>
   </tr>
   <tr>
     <td valign="top">
       <b>Estimate attitude</b><br>
-      EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
+      TRIAD, QUEST and REQUEST attitude determination, EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF. Augmented MEKF, UKF and square-root UKF models can also estimate sensor bias, residual dipole, external torque or inertia. For orbit estimation, use OrbitGNSS or OrbitEKF.<br>
       Bring a regular Python estimator with <code>CustomEstimator.from_python(fn, ...)</code> or compile your update with <code>CustomEstimator(fn, ...)</code>.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="docs/source/backends/hardware/custom_estimator.md">Custom estimator guide</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py">Gyro example</a>
     </td>
@@ -138,17 +141,17 @@ its own final state. The GenADCS 2.x position error in this run is about
 | Area | Included | In C++ and Rust |
 |---|---|:-:|
 | **Sensors** | gyroscope, magnetometer, accelerometer, star tracker, coarse and fine sun sensors, fine Earth sensor, GNSS | ✅ |
-| **Actuators** | reaction wheels, magnetorquers | ✅ |
-| **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF | ✅ |
+| **Actuators** | reaction wheels, magnetorquers, on/off thrusters | ✅ |
+| **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF, augmented MEKF, UKF and square-root UKF, TRIAD, QUEST, REQUEST, orbit EKF and GNSS orbit fix | ✅ |
 | **Custom estimators** | User-defined Numba updates and ordinary Python callbacks | Python backend only |
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
-| **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
+| **Propagation** | coupled RK4 and DOP853, Keplerian and SGP4 orbits | ✅ |
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
 | **Noise** | zero-mean Gaussian white noise on every sensor, set by a covariance matrix (Gauss-Markov, flicker, quantization and uniform noise are not simulated in any backend) | ✅ |
-| **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
+| **Control** | B-dot, B-cross, MagSpin, Lovera, Wisniewski, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
 | **Custom control** | User-defined Numba laws and ordinary Python callbacks | Python backend only |
-| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |
+| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, magnetic field, ground coordinate, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 
 </details>

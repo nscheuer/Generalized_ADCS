@@ -11,12 +11,18 @@
 //! plain cosine law.
 
 use super::bias_model;
+use super::kernels::MeasurementNoise;
 use super::kernels::{self, Mat3, Vec3};
+use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
 use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
+use math_native::{
+    matmul3 as matmul, skew3 as skew, so3_left_jacobian as left_jacobian, transpose3 as transpose,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoarseSunSensor {
+    pub(super) noise_stream: NoiseStream,
     pub position: Vec3,
     pub orientation: [f64; 4],
     pub misalignment: [f64; 4],
@@ -40,6 +46,12 @@ pub struct CoarseSunSensor {
 pub const EARTH_RADIUS_M: f64 = 6378137.0;
 
 impl CoarseSunSensor {
+    /// Select the device seed and restart only the measurement counter.
+    /// Use distinct seeds for independent streams. Simulation draws are unaffected.
+    pub fn reset_noise_seed(&mut self, seed: u64) {
+        self.noise_stream.reset(seed);
+    }
+
     pub fn new(
         position: Vec3,
         orientation: [f64; 4],
@@ -62,6 +74,7 @@ impl CoarseSunSensor {
             return Err("noise variance and FOV must be positive; FOV <= pi/2");
         }
         Ok(Self {
+            noise_stream: NoiseStream::new(super::noise_stream::COARSE_SUN_SENSOR),
             position,
             orientation: normalize(orientation),
             misalignment: normalize(misalignment),
@@ -136,7 +149,7 @@ impl CoarseSunSensor {
         position: Vec3,
     ) -> Result<f64, &'static str> {
         let e = self.earthshine_measurement(sun, attitude, position)?;
-        Ok(self.measure_with(sun, attitude, false, false, None, e))
+        Ok(self.measure_with(sun, attitude, false, MeasurementNoise::Off, e))
     }
     pub fn noiseless_biased_measurement_at(
         &self,
@@ -145,7 +158,7 @@ impl CoarseSunSensor {
         position: Vec3,
     ) -> Result<f64, &'static str> {
         let e = self.earthshine_measurement(sun, attitude, position)?;
-        Ok(self.measure_with(sun, attitude, true, false, None, e))
+        Ok(self.measure_with(sun, attitude, true, MeasurementNoise::Off, e))
     }
     pub fn noisy_biasfree_measurement_at(
         &self,
@@ -154,7 +167,13 @@ impl CoarseSunSensor {
         position: Vec3,
     ) -> Result<f64, &'static str> {
         let e = self.earthshine_measurement(sun, attitude, position)?;
-        Ok(self.measure_with(sun, attitude, false, true, Some(next_noise()), e))
+        Ok(self.measure_with(
+            sun,
+            attitude,
+            false,
+            MeasurementNoise::Draw(self.noise_stream.next::<1>()[0]),
+            e,
+        ))
     }
     pub fn noisy_biased_measurement_at(
         &self,
@@ -163,7 +182,13 @@ impl CoarseSunSensor {
         position: Vec3,
     ) -> Result<f64, &'static str> {
         let e = self.earthshine_measurement(sun, attitude, position)?;
-        Ok(self.measure_with(sun, attitude, true, true, Some(next_noise()), e))
+        Ok(self.measure_with(
+            sun,
+            attitude,
+            true,
+            MeasurementNoise::Draw(self.noise_stream.next::<1>()[0]),
+            e,
+        ))
     }
     pub fn jacobian_relative_quaternion_at(
         &self,
@@ -241,51 +266,60 @@ impl CoarseSunSensor {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = [self.bias];
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias[0];
         Ok(())
     }
     pub fn noiseless_biasfree_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {
-        self.measure(sun, attitude, false, false, None)
+        self.measure(sun, attitude, false, MeasurementNoise::Off)
     }
     pub fn noiseless_biased_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {
-        self.measure(sun, attitude, true, false, None)
+        self.measure(sun, attitude, true, MeasurementNoise::Off)
     }
     pub fn noisy_biasfree_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {
-        self.measure(sun, attitude, false, true, Some(next_noise()))
+        self.measure(
+            sun,
+            attitude,
+            false,
+            MeasurementNoise::Draw(self.noise_stream.next::<1>()[0]),
+        )
     }
     pub fn noisy_biased_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {
-        self.measure(sun, attitude, true, true, Some(next_noise()))
+        self.measure(
+            sun,
+            attitude,
+            true,
+            MeasurementNoise::Draw(self.noise_stream.next::<1>()[0]),
+        )
     }
     fn measure(
         &self,
         sun: Vec3,
         attitude: [f64; 4],
         bias: bool,
-        noise: bool,
-        draw: Option<f64>,
+        noise: MeasurementNoise<f64>,
     ) -> f64 {
-        self.measure_with(sun, attitude, bias, noise, draw, 0.)
+        self.measure_with(sun, attitude, bias, noise, 0.)
     }
     fn measure_with(
         &self,
         sun: Vec3,
         attitude: [f64; 4],
         bias: bool,
-        noise: bool,
-        draw: Option<f64>,
+        noise: MeasurementNoise<f64>,
         earthshine: f64,
     ) -> f64 {
         let applied = if bias {
@@ -301,8 +335,7 @@ impl CoarseSunSensor {
                     self.noise_std,
                     f64::INFINITY,
                     false,
-                    false,
-                    None,
+                    MeasurementNoise::Off,
                     earthshine,
                 )]
             })[0]
@@ -321,7 +354,6 @@ impl CoarseSunSensor {
             self.saturation_value,
             bias,
             noise,
-            draw,
             earthshine,
         )
     }
@@ -408,12 +440,7 @@ enum Parameter {
     Mrp(Vec3),
     Angle(Vec3),
 }
-fn next_noise() -> f64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static TICK: AtomicU64 = AtomicU64::new(0);
-    let tick = TICK.fetch_add(1, Ordering::Relaxed);
-    philox_native::philox::standard_normals(0, tick, 0, 1)[0]
-}
+
 /// Attitude Jacobian of `kernels::earthshine_measurement`: the factor times
 /// the cosine-law Jacobian towards nadir (only the nadir direction depends on
 /// attitude); zero unless the sensor faces the Earth.
@@ -521,12 +548,6 @@ fn coarse_attitude_jacobian(
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
-fn transpose(a: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn matmul(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
 fn add3(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
 }
@@ -538,22 +559,4 @@ fn identity() -> Mat3 {
 }
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i] * b[j]))
-}
-fn skew(v: Vec3) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn left_jacobian(d: Vec3) -> Mat3 {
-    let t = dot(d, d).sqrt();
-    let a = if t < 1e-5 {
-        0.5 - t * t / 24.
-    } else {
-        (1. - t.cos()) / (t * t)
-    };
-    let b = if t < 1e-5 {
-        1. / 6. - t * t / 120.
-    } else {
-        (t - t.sin()) / (t * t * t)
-    };
-    let x = skew(d);
-    add3(identity(), add3(scale(x, a), scale(matmul(x, x), b)))
 }

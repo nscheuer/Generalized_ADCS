@@ -19,6 +19,23 @@ it. Assigning a custom estimator directly to a mode raises `NotImplementedError`
 Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
 controller or estimator, then pass the rebuilt arguments to `simulate()`.
 
+(solver-backend-support)=
+### Choosing an execution path
+
+| Solver and configuration | Python | C++ and Rust |
+|---|---|---|
+| One satellite, coupled RK4 or DOP853 | Custom controller and subsystem estimator | Built-in laws only |
+| One satellite, Keplerian orbit and RK4 attitude | Custom controller and subsystem estimator | Built-in laws only |
+| Constellation, coupled RK4 | Keep callback memory per satellite. Use one subsystem estimator per satellite. | Built-in laws only |
+| Constellation, DOP853 or split | Run one member at a time. Use one subsystem estimator per satellite. | Built-in laws only |
+| Split attitude with `AdaptiveRK45AttitudePropagator` | Unimplemented | Unavailable |
+
+For a controller that uses attitude feedback, set an estimator explicitly.
+When there is no estimator the controller can receive simulated truth. Check
+the first active command, held command, reset after a mode change and actuator
+limits against independently calculated values. Test replay with the law
+reattached, including any initial state it needs.
+
 ## Built-in models on all three backends
 
 The four stages of an [attitude controller](hardware/controllers/index.md)
@@ -33,6 +50,9 @@ wrap the whole control law in `CustomController` on Python.
 | Allocation | `L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator` |
 | Desaturation | `NoDesaturation`, `HoganSchaubManagement` |
 
+- **[Augmented attitude filters](hardware/estimator.md).** Constant-rate
+  propagation supports sensor biases only. Select dynamics to estimate
+  inertia, residual dipole or external torque.
 - **Goals and sensors.** Use the built-in types. A subclass can be
   rejected at setup or processed as its base type. For example, a
   `QuaternionGoal` subclass can use its stored quaternion and rate
@@ -43,13 +63,44 @@ wrap the whole control law in `CustomController` on Python.
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
   no bias.
+- **Noise classes.** All three backends export `Noise`. The C++ package
+  does not export `FlickerNoise`, `GaussMarkovNoise`, `GaussianWhiteNoise`,
+  `QuantizationNoise` or `UniformNoise`. For portable sensor configurations
+  use the sensor's covariance or variance argument.
+- **Reaction wheels.** Keep `bias` and `noise` at zero on the simulated
+  satellite. Nonzero values raise `NotImplementedError` during setup.
+  To model command uncertainty in a dynamics-based attitude filter, set
+  its `control_noise` or set wheel `noise` on a separate
+  [model satellite](hardware/satellite.md). Explicit `control_noise` takes
+  precedence. These settings affect filter covariance only. Wheel `bias`
+  must also be zero on the model.
 - **Magnetorquers.** Keep `noise` and `bias` at zero and `misalignment` at
   `(0, 0, 0)`. Nonzero values raise `NotImplementedError`.
 - **Forces and torques.** Pass built-in models in the `dynamics` argument of
   `simulate()`. Subclasses raise `TypeError` during dynamics preparation.
   If `Solver.dynamics` also lists models, the lists must match.
+- **Thrusters.** Set `noise=0.0` on both the simulated and model satellite.
+  Nonzero noise raises `NotImplementedError` at setup. Positive specific
+  impulse (`isp`, seconds) is stored for reference. Mass stays constant
+  and the simulation does not track propellant consumption.
+- **Standalone noise.** Use `Noise(covariance=...)` for direct Gaussian
+  samples in Python. The flicker, Gauss–Markov, quantization, uniform and
+  white-noise parameter objects do not implement standalone sampling.
+  Disturbance models that accept `GaussianWhiteNoise` still use its
+  standard deviation.
 - **Orbit propagation.** Use a [coupled solver](solver/index.md) to integrate
   orbital forces or thrust. A split solver advances the orbit separately
   using two-body Keplerian propagation or SGP4. To apply only the torque of
   a thruster with nonzero thrust, set `Solver(ignore_thruster_force=True)`.
   The simulator warns that the orbit omits the thruster force.
+
+## Hardware and estimator constraints
+
+- **Wheel mounting, all backends.** Set `ReactionWheel.orientation` to the
+  actual spin axis in body coordinates. Leave `misalignment=(0, 0, 0)`.
+  Simulation setup rejects a nonzero offset with `NotImplementedError`
+  ([#638](https://github.com/nscheuer/Generalized_ADCS/issues/638)).
+- **Rust standalone attitude propagation.** Pass `RK4AttitudePropagator`
+  to the split solver. Its Rust wrapper has no standalone `step()` method.
+  The Python and C++ wrappers expose that method
+  ([#638](https://github.com/nscheuer/Generalized_ADCS/issues/638)).

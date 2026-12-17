@@ -23,6 +23,43 @@ fn covariance_values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<Vec<f64>>> {
 #[pyclass(name = "Noise")]
 pub struct Noise {
     inner: NativeNoise,
+    pub(crate) own_stream: OwnStream,
+}
+
+/// Seed and draw count of one noise object. Without a seed, objects of one
+/// class share a counter and the numbers depend on the order of all calls.
+#[derive(Default)]
+pub(crate) struct OwnStream(Option<(u64, u64)>);
+
+impl OwnStream {
+    pub(crate) fn seed(&self) -> Option<u64> {
+        self.0.map(|(seed, _)| seed)
+    }
+    pub(crate) fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
+        const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
+        let Some(value) = seed else {
+            self.0 = None;
+            return Ok(());
+        };
+        if value.is_instance_of::<pyo3::types::PyBool>()
+            || !(value.is_instance_of::<pyo3::types::PyInt>()
+                || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
+        {
+            return Err(PyValueError::new_err(MESSAGE));
+        }
+        let seed = value
+            .extract::<u64>()
+            .map_err(|_| PyValueError::new_err(MESSAGE))?;
+        self.0 = Some((seed, 0));
+        Ok(())
+    }
+    /// The next standard normals, the same as Python for the same seed.
+    pub(crate) fn next(&mut self, count: usize) -> Option<Vec<f64>> {
+        let (seed, tick) = self.0.as_mut()?;
+        let draw = philox_native::philox::standard_normals(*seed, *tick, 0x4000_0000, count);
+        *tick += 1;
+        Some(draw)
+    }
 }
 #[pymethods]
 impl Noise {
@@ -54,7 +91,17 @@ impl Noise {
             inner: NativeNoise::new(c)
                 .and_then(|n| n.with_mean_and_bounds(m, b))
                 .map_err(PyValueError::new_err)?,
+            own_stream: OwnStream::default(),
         })
+    }
+    /// Give this object its own repeatable draws. Setting the seed restarts them.
+    #[getter]
+    fn seed(&self) -> Option<u64> {
+        self.own_stream.seed()
+    }
+    #[setter]
+    fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
+        self.own_stream.set_seed(seed)
     }
     #[getter]
     fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -92,28 +139,28 @@ impl Noise {
     }
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
-        &self,
+        &mut self,
         py: Python<'_>,
         value: &PyAny,
         dt: f64,
         rng: Option<&PyAny>,
     ) -> PyResult<PyObject> {
         let v = values(py, value)?;
+        self.inner.check_value(&v).map_err(|error| {
+            if self.inner.cholesky_factor.is_none() {
+                PyNotImplementedError::new_err(error)
+            } else {
+                PyValueError::new_err(error)
+            }
+        })?;
         let output = if let Some(rng) = rng {
             let draw: Vec<f64> = rng.call_method1("standard_normal", (v.len(),))?.extract()?;
+            self.inner.apply_with_draw(&v, &draw)
+        } else if let Some(draw) = self.own_stream.next(v.len()) {
             self.inner.apply_with_draw(&v, &draw)
         } else {
             self.inner.apply(&v, dt)
         };
-        result(
-            py,
-            output.map_err(|e| {
-                if e.starts_with("configure") {
-                    PyNotImplementedError::new_err(e)
-                } else {
-                    PyValueError::new_err(e)
-                }
-            })?,
-        )
+        result(py, output.map_err(PyValueError::new_err)?)
     }
 }

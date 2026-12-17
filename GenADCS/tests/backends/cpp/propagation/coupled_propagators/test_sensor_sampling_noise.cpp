@@ -147,15 +147,16 @@ void test_consecutive_seeds_do_not_share_noise() {
   }
 }
 
-// A sensor used on its own keeps its own stream word 0x40000000.
-void test_standalone_sensor_stream_is_unchanged() {
+// Standalone gyroscopes have an instrument-specific stream, independent of list position.
+void test_standalone_gyroscope_stream() {
   auto gyro = gyroscope(1.0);
   gyro.seed = SEED;
   gyro.random_tick = 2;
   const auto reading = gyro.noisy_biased_measurement({{0, 0, 0}});
-  CHECK(close(reading[0], -1.6756898206121456));
-  CHECK(close(reading[1], -1.1170456914440172));
-  CHECK(close(reading[2], -1.1951878637084914));
+  // Independent Philox reference in test_sensor_noise_keying.py, stream 0x40000100.
+  CHECK(close(reading[0], -0.7288215413772559));
+  CHECK(close(reading[1], -0.183460718222592));
+  CHECK(close(reading[2], 0.24011485364746052));
 }
 } // namespace
 
@@ -163,5 +164,5 @@ int main() {
   test_noise_is_keyed_by_seed_tick_and_list_index();
   test_disabled_sensor_keeps_list_index();
   test_consecutive_seeds_do_not_share_noise();
-  test_standalone_sensor_stream_is_unchanged();
+  test_standalone_gyroscope_stream();
 }

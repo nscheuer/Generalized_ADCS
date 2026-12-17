@@ -17,6 +17,7 @@ pub mod kernels;
 mod kernels_py;
 mod magnetometer;
 mod magnetometer_py;
+mod noise_stream;
 mod sensor;
 mod sensor_py;
 

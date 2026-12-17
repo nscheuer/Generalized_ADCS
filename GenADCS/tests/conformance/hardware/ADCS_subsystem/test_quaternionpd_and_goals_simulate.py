@@ -67,6 +67,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
     QuaternionGoal,
     VelocityGoal,
 )
+from GenADCS.tests.conformance._oracles import import_oracle
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "split")
@@ -384,7 +385,7 @@ TARGET_GCRS_M = np.array(
 
 def test_target_table_matches_skyfield() -> None:
     """Regenerate the independent target positions when Skyfield is installed."""
-    api = pytest.importorskip("skyfield.api")
+    api = import_oracle("skyfield.api")
     timescale = api.load.timescale(builtin=True)
     target = api.wgs84.latlon(
         TARGET_LAT_DEG, TARGET_LON_DEG, elevation_m=1e3 * TARGET_ALT_KM

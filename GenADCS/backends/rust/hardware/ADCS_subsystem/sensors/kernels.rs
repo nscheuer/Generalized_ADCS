@@ -1,11 +1,34 @@
 //! Rust implementations of the shared sensor measurement and estimation kernels.
 
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    cross3 as cross, matmul3 as matmul, qconj as conj, quat_to_mat3 as dcm, skew3 as skew,
+    transpose3 as transpose,
+};
 
 pub type Vec3 = [f64; 3];
 pub type Mat3 = [[f64; 3]; 3];
 pub type Vec2 = [f64; 2];
 pub type Mat2 = [[f64; 2]; 2];
+
+/// A deterministic measurement, or one perturbed by an explicit standard-normal draw.
+/// The draw width follows from the sensor. There is no implicit random stream here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeasurementNoise<T> {
+    Off,
+    Draw(T),
+}
+
+impl<T> MeasurementNoise<T> {
+    /// Select between the clean and noisy readings of the same sample.
+    pub fn when(enabled: bool, draw: T) -> Self {
+        if enabled {
+            Self::Draw(draw)
+        } else {
+            Self::Off
+        }
+    }
+}
 
 pub fn cholesky3(a: Mat3) -> Option<Mat3> {
     let mut l = [[0.0; 3]; 3];
@@ -37,15 +60,14 @@ pub fn vector_measurement(
     l: Mat3,
     saturation: f64,
     with_bias: bool,
-    with_noise: bool,
-    draw: Option<Vec3>,
+    noise: MeasurementNoise<Vec3>,
 ) -> Vec3 {
     let mut out = mul3v(mounting(orientation, misalignment), rotate(attitude, v));
     if with_bias {
         out = add3(out, bias);
     }
-    if with_noise {
-        out = add3(out, mul3v(l, draw.unwrap_or_else(|| normals3(0, 0))));
+    if let MeasurementNoise::Draw(draw) = noise {
+        out = add3(out, mul3v(l, draw));
     }
     out.map(|x| x.max(-saturation).min(saturation))
 }
@@ -58,15 +80,14 @@ pub fn rate_measurement(
     l: Mat3,
     saturation: f64,
     with_bias: bool,
-    with_noise: bool,
-    draw: Option<Vec3>,
+    noise: MeasurementNoise<Vec3>,
 ) -> Vec3 {
     let mut out = mul3v(mounting(orientation, misalignment), rate);
     if with_bias {
         out = add3(out, bias)
     }
-    if with_noise {
-        out = add3(out, mul3v(l, draw.unwrap_or_else(|| normals3(0, 0))))
+    if let MeasurementNoise::Draw(draw) = noise {
+        out = add3(out, mul3v(l, draw))
     }
     out.map(|x| x.max(-saturation).min(saturation))
 }
@@ -82,8 +103,7 @@ pub fn scalar_sun_measurement(
     noise_std: f64,
     saturation: f64,
     with_bias: bool,
-    with_noise: bool,
-    draw: Option<f64>,
+    noise: MeasurementNoise<f64>,
 ) -> f64 {
     scalar_sun_measurement_with_earthshine(
         sun,
@@ -96,8 +116,7 @@ pub fn scalar_sun_measurement(
         noise_std,
         saturation,
         with_bias,
-        with_noise,
-        draw,
+        noise,
         0.,
     )
 }
@@ -116,8 +135,7 @@ pub fn scalar_sun_measurement_with_earthshine(
     noise_std: f64,
     saturation: f64,
     with_bias: bool,
-    with_noise: bool,
-    draw: Option<f64>,
+    noise: MeasurementNoise<f64>,
     earthshine: f64,
 ) -> f64 {
     let sun_norm = dot(sun, sun).sqrt();
@@ -135,8 +153,8 @@ pub fn scalar_sun_measurement_with_earthshine(
     if with_bias {
         out += bias
     }
-    if with_noise {
-        out += noise_std * draw.unwrap_or_else(|| normals3(0, 0)[0])
+    if let MeasurementNoise::Draw(draw) = noise {
+        out += noise_std * draw
     }
     out.max(0.).min(saturation)
 }
@@ -149,8 +167,7 @@ pub fn fine_direction_measurement(
     bias: Vec2,
     l: Mat2,
     with_bias: bool,
-    with_noise: bool,
-    draw: Option<Vec2>,
+    noise: MeasurementNoise<Vec2>,
 ) -> Vec2 {
     let s = mul3v(
         mounting(orientation, misalignment),
@@ -160,14 +177,8 @@ pub fn fine_direction_measurement(
     if with_bias {
         out = add2(out, bias)
     }
-    if with_noise {
-        out = add2(
-            out,
-            mul2v(
-                l,
-                draw.unwrap_or_else(|| [normals3(0, 0)[0], normals3(0, 0)[1]]),
-            ),
-        )
+    if let MeasurementNoise::Draw(draw) = noise {
+        out = add2(out, mul2v(l, draw));
     }
     out
 }
@@ -176,10 +187,9 @@ pub fn gnss_measurement(
     position: [f64; 3],
     velocity: [f64; 3],
     bias: Vec<f64>,
-    l: Vec<Vec<f64>>,
+    l: [[f64; 6]; 6],
     with_bias: bool,
-    with_noise: bool,
-    draw: Option<Vec<f64>>,
+    noise: MeasurementNoise<[f64; 6]>,
 ) -> Vec<f64> {
     let mut out = position.into_iter().chain(velocity).collect::<Vec<_>>();
     if with_bias {
@@ -187,11 +197,10 @@ pub fn gnss_measurement(
             *x += b
         }
     }
-    if with_noise {
-        let z = draw.unwrap_or_else(|| normals(0, 0, out.len()));
+    if let MeasurementNoise::Draw(draw) = noise {
         for i in 0..out.len() {
             for j in 0..=i {
-                out[i] += l[i][j] * z[j]
+                out[i] += l[i][j] * draw[j]
             }
         }
     }
@@ -240,19 +249,18 @@ pub fn star_tracker_measurement(
     orientation: [f64; 4],
     misalignment: [f64; 4],
     l: Mat3,
-    with_noise: bool,
-    draw: Option<Vec3>,
+    noise: MeasurementNoise<Vec3>,
 ) -> [f64; 4] {
     let mut q = normalize(mul(misalignment, mul(orientation, attitude)));
-    if with_noise {
-        let eta = mul3v(l, draw.unwrap_or_else(|| normals3(0, 0)));
+    if let MeasurementNoise::Draw(draw) = noise {
+        let eta = mul3v(l, draw);
         let dq = normalize([1., 0.5 * eta[0], 0.5 * eta[1], 0.5 * eta[2]]);
         q = normalize(mul(dq, q));
     }
     q
 }
-pub fn small_rotation_noise_quaternion_from_cholesky(l: Mat3, draw: Option<Vec3>) -> [f64; 4] {
-    let eta = mul3v(l, draw.unwrap_or_else(|| normals3(0, 0)));
+pub fn small_rotation_noise_quaternion_from_cholesky(l: Mat3, draw: Vec3) -> [f64; 4] {
+    let eta = mul3v(l, draw);
     normalize([1., 0.5 * eta[0], 0.5 * eta[1], 0.5 * eta[2]])
 }
 pub fn star_tracker_residual(measured: [f64; 4], estimated: [f64; 4]) -> Vec3 {
@@ -347,8 +355,7 @@ pub fn earthshine_measurement(
             0.,
             f64::INFINITY,
             false,
-            false,
-            None,
+            MeasurementNoise::Off,
         )
 }
 pub fn coarse_sun_available(
@@ -474,6 +481,7 @@ pub fn fine_direction_expected(
         && s[1].atan2(s[2]).abs() + margin_sigma * sigma[1] <= fov[1]
 }
 
+/// Apply the scalar-first Hamilton rotation to v. For attitude q, v goes from GCRF to body.
 pub fn rotate(q: [f64; 4], v: Vec3) -> Vec3 {
     mul3v(dcm(q), v)
 }
@@ -567,30 +575,6 @@ pub fn rotate_inertial_to_sensor(
 pub fn rotate_body_to_sensor(v: Vec3, orientation: [f64; 4], misalignment: [f64; 4]) -> Vec3 {
     mul3v(mounting(orientation, misalignment), v)
 }
-pub fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1. - 2. * (y * y + z * z),
-            2. * (x * y - w * z),
-            2. * (x * z + w * y),
-        ],
-        [
-            2. * (x * y + w * z),
-            1. - 2. * (x * x + z * z),
-            2. * (y * z - w * x),
-        ],
-        [
-            2. * (x * z - w * y),
-            2. * (y * z + w * x),
-            1. - 2. * (x * x + y * y),
-        ],
-    ]
-}
-fn conj(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
 fn add3(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] + b[i])
 }
@@ -603,24 +587,8 @@ fn mul2v(a: Mat2, v: Vec2) -> Vec2 {
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn transpose(a: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn matmul(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
 fn addm(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
-}
-fn skew(v: Vec3) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
 }
 fn solve3(a: Mat3, b: Mat3) -> Mat3 {
     matmul(inverse3(a), b)
@@ -647,11 +615,4 @@ fn inverse3(a: Mat3) -> Mat3 {
         ],
     ]
     .map(|r| r.map(|x| x / det))
-}
-fn normals3(seed: u64, tick: u64) -> Vec3 {
-    let v = philox_native::philox::standard_normals(seed, tick, 0, 3);
-    [v[0], v[1], v[2]]
-}
-fn normals(seed: u64, tick: u64, n: usize) -> Vec<f64> {
-    philox_native::philox::standard_normals(seed, tick, 0, n)
 }

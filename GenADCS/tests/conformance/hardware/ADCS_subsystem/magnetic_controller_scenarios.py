@@ -63,12 +63,12 @@ WISNIEWSKI_KP = np.diag((0.2, 0.3, 0.4))
 WISNIEWSKI_KD = np.diag((4.0, 5.0, 6.0))
 
 
-def _controller(law: str) -> Any:
+def _controller(law: str, compensate: bool) -> Any:
     if law == "bcross":
         return BCross(gain=BCROSS_GAIN)
     if law == "lovera":
-        return Lovera(kp=LOVERA_KP, kd=LOVERA_KD, epsilon=EPSILON)
-    return Wisniewski(kp=WISNIEWSKI_KP, kd=WISNIEWSKI_KD)
+        return Lovera(kp=LOVERA_KP, kd=LOVERA_KD, epsilon=EPSILON, gyro_compensation=compensate)
+    return Wisniewski(kp=WISNIEWSKI_KP, kd=WISNIEWSKI_KD, gyro_compensation=compensate)
 
 
 def _solver(name: str) -> CoupledSolver | Solver:
@@ -85,7 +85,7 @@ def _solver(name: str) -> CoupledSolver | Solver:
 
 @cache
 def run_magnetic_controller(
-    law: str, solver_name: str, backend: str
+    law: str, solver_name: str, backend: str, compensate: bool = False
 ) -> dict[str, np.ndarray]:
     sensors = [
         Magnetometer(
@@ -101,7 +101,7 @@ def run_magnetic_controller(
             ADCSMode(
                 name="control",
                 goal=QuaternionGoal(tuple(GOAL)),
-                controller=_controller(law),
+                controller=_controller(law, compensate),
             )
         ],
     )
