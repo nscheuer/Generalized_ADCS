@@ -1,12 +1,8 @@
 #![allow(non_local_definitions)]
 use pyo3::prelude::*;
 
-#[allow(dead_code)]
-#[path = "../../dynamics/constant_torque_model/constant.rs"]
-mod constant_torque_kernel;
-#[allow(dead_code)]
-#[path = "../../dynamics/body_fixed_force_model/body_fixed.rs"]
-mod body_fixed_force_kernel;
+#[path = "../../dynamics/_body_disturbances.rs"]
+mod body_disturbances;
 
 include!("_coupled_dynamics.rs");
 include!("_dop853_coefficients.rs");
@@ -130,6 +126,9 @@ mod test_reference_attitude_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_rk4_propagator.rs"]
 mod test_coupled_rk4_propagator;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_step_storage.rs"]
+mod test_coupled_step_storage;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_wheel_saturation.rs"]
 mod test_coupled_dop853_wheel_saturation;

@@ -61,6 +61,8 @@ struct Runtime {
   Eigen::Vector3d disturbance_torque_nominal = Eigen::Vector3d::Zero(),
                   disturbance_force_nominal = Eigen::Vector3d::Zero();
   std::vector<Eigen::Matrix3d> disturbance_factors;
+  // Empty for covariance-only disturbances. Rows are mean, lower and upper.
+  std::vector<Eigen::Matrix3d> disturbance_profiles;
   std::vector<Eigen::Vector3d> disturbance_arms;
   std::vector<bool> disturbance_is_force;
   std::vector<std::uint32_t> disturbance_streams;

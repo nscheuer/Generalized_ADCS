@@ -1,6 +1,10 @@
 //! Rust implementations of the shared sensor measurement and estimation kernels.
 
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    cross3 as cross, matmul3 as matmul, qconj as conj, quat_to_mat3 as dcm, skew3 as skew,
+    transpose3 as transpose,
+};
 
 pub type Vec3 = [f64; 3];
 pub type Mat3 = [[f64; 3]; 3];
@@ -571,30 +575,6 @@ pub fn rotate_inertial_to_sensor(
 pub fn rotate_body_to_sensor(v: Vec3, orientation: [f64; 4], misalignment: [f64; 4]) -> Vec3 {
     mul3v(mounting(orientation, misalignment), v)
 }
-pub fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1. - 2. * (y * y + z * z),
-            2. * (x * y - w * z),
-            2. * (x * z + w * y),
-        ],
-        [
-            2. * (x * y + w * z),
-            1. - 2. * (x * x + z * z),
-            2. * (y * z - w * x),
-        ],
-        [
-            2. * (x * z - w * y),
-            2. * (y * z + w * x),
-            1. - 2. * (x * x + y * y),
-        ],
-    ]
-}
-fn conj(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
 fn add3(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] + b[i])
 }
@@ -607,24 +587,8 @@ fn mul2v(a: Mat2, v: Vec2) -> Vec2 {
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn transpose(a: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn matmul(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
 fn addm(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
-}
-fn skew(v: Vec3) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
 }
 fn solve3(a: Mat3, b: Mat3) -> Mat3 {
     matmul(inverse3(a), b)

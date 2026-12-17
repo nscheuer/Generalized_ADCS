@@ -73,7 +73,7 @@ void CoarseSunSensor::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
   std::array<double, 1> value{bias};
   sensor_bias::advance(bias_model, value, elapsed_seconds, standard_normal_draw,
-                       seed);
+                       seed, random_stream);
   bias = value[0];
 }
 

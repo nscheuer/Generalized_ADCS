@@ -19,6 +19,8 @@ pub mod residual_dipole_model {
     pub use static_model::static_residual_dipole_torque;
 }
 include!("residual_dipole_model/static_py.rs");
+#[path = "_body_disturbances.rs"]
+mod body_disturbances;
 pub mod constant_torque_model {
     #[path = "constant.rs"]
     mod constant;
@@ -29,6 +31,7 @@ pub mod body_fixed_force_model {
     #[path = "body_fixed.rs"]
     mod body_fixed;
     pub use body_fixed::{body_fixed_force, body_fixed_force_body};
+    pub(crate) use body_fixed::force_and_torque;
 }
 include!("body_fixed_force_model/body_fixed_py.rs");
 include!("third_body_model/lunisolar.rs");

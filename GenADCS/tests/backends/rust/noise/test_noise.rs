@@ -143,3 +143,43 @@ fn mean_and_bounds_reject_invalid_inputs() {
     // No mean and no bounds leaves the model unchanged.
     assert_eq!(eye().with_mean_and_bounds(None, None).unwrap(), eye());
 }
+
+#[test]
+fn covariance_draw_uses_the_whole_tick_and_advances_across_blocks() {
+    let mut cov = vec![vec![0.; 6]; 6];
+    for (i, row) in cov.iter_mut().enumerate() {
+        row[i] = 1.;
+    }
+    let model = Noise::new(Some(cov)).unwrap();
+    // Independent integer Philox4x32-10 with counter [0, 1, 0x40000000, block],
+    // key [91, 0]. Map each word u to (u + 0.5) / 2^32 before Box-Muller.
+    let expected = [
+        0.348145970474588,
+        0.5045148292766323,
+        -0.3314737672278344,
+        -0.463506851437215,
+        -0.8871506791963609,
+        -1.181249336839083,
+    ];
+    let draw = model.gaussian_sample(91, 1_u64 << 32).unwrap();
+    assert_eq!(draw.len(), expected.len());
+    for (actual, target) in draw.iter().zip(expected) {
+        assert!((actual - target).abs() < 1e-14);
+    }
+    for tick in 0..64 {
+        let a = model.gaussian_sample(0, tick).unwrap();
+        let b = model.gaussian_sample(0, tick + 2).unwrap();
+        assert_ne!(a[2], b[0]);
+        assert_ne!(a[2..], b[..4]);
+    }
+}
+
+#[test]
+fn white_noise_does_not_reuse_previous_axes() {
+    let model = GaussianWhiteNoise::new(1.).unwrap();
+    let rows: Vec<_> = (0..64).map(|_| model.apply(&[0.; 6], 1.)).collect();
+    for w in rows.windows(3) {
+        assert_ne!(w[0][2], w[2][0]);
+        assert_ne!(w[0][2..], w[2][..4]);
+    }
+}

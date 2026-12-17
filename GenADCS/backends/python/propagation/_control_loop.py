@@ -115,6 +115,7 @@ def prepare_control_loop(
     environment=None,
     model_satellite: Satellite | None = None,
     estimator_models=None,
+    member=0,
 ):
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
@@ -203,6 +204,11 @@ def prepare_control_loop(
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
     )
+    if obc_runtime.enabled:
+        from GenADCS.backends.shared.session import _claim_session
+
+        if _claim_session(member) is not None:
+            obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
@@ -295,6 +301,20 @@ def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment
 
 
 @njit(cache=True, nogil=True)
+def _obc_sun_position_km(cur_jd, segments, times, data):
+    """Report the failing OBC tick even in a compiled propagation loop."""
+    try:
+        return ephemeris_position(
+            BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
+        )
+    except Exception:
+        # Numba only catches Exception and must leave the handler before
+        # raising a new exception with the dynamic Julian date.
+        pass
+    raise ValueError("OBC Sun position unavailable at UTC JD", cur_jd)
+
+
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
     obc_runtime,
     adcs_sm_runtime,
@@ -339,13 +359,9 @@ def compute_obc_cond_inputs(
     sun_x = np.nan
     sun_y = np.nan
     sun_z = np.nan
-    if (
-        (obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond)
-        and runtime.ephemeris_segments.shape[0] > 0
-    ):
-        sun_pos = 1000.0 * ephemeris_position(
-            BODY_SUN,
-            utc_jd_to_tdb_jd(cur_jd),
+    if obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond:
+        sun_pos = 1000.0 * _obc_sun_position_km(
+            cur_jd,
             runtime.ephemeris_segments,
             runtime.ephemeris_times,
             runtime.ephemeris_data,

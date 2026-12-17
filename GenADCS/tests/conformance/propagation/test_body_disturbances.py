@@ -12,6 +12,7 @@ Every expected value comes from a closed form, not from a backend:
   T_n computed here from the separately tested Philox helper.
 """
 
+from importlib import import_module
 from typing import Any
 
 import numpy as np
@@ -41,7 +42,7 @@ from GenADCS import (
 from GenADCS.backends.python.dynamics import BodyFixedForceModel, ConstantTorqueModel
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.helpers.random.philox import standard_normals
-from GenADCS.backends.python.noise import GaussianWhiteNoise
+from GenADCS.backends.python.noise import GaussianWhiteNoise, Noise
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("coupled_rk4", "coupled_dop853", "split")
@@ -254,3 +255,61 @@ def test_constellation_records_the_draw_each_satellite_flies(backend: str) -> No
         np.testing.assert_allclose(np.diff(momentum, axis=0) / dt, sat.fields["disturbance_torque"][:-1],
                                    rtol=0, atol=1e-15)
     assert not np.array_equal(sats[0].fields["disturbance_torque"], sats[1].fields["disturbance_torque"])
+
+
+@pytest.mark.parametrize("backend", ("python", "cpp", "rust"))
+def test_standalone_clips_noise_before_adding_nominal(backend: str) -> None:
+    dynamics = import_module(f"GenADCS.backends.{backend}.dynamics")
+    noise = import_module(f"GenADCS.backends.{backend}.noise").Noise
+    nominal = np.array([3e-6, -2e-6, 1e-6])
+    arm = np.array([0.0, 0.1, 0.0])
+    covariance = 1e-12 * np.eye(3)
+    fixed = noise(covariance, mean=1e-6, bounds=(0.0, 0.0))
+    np.testing.assert_array_equal(dynamics.ConstantTorqueModel(nominal, fixed).evaluate(), nominal)
+    force, torque = dynamics.BodyFixedForceModel(nominal, arm, fixed).evaluate(IDENTITY)
+    np.testing.assert_array_equal(force, nominal)
+    np.testing.assert_array_equal(torque, np.cross(arm, nominal))
+
+    # With identical streams and no clipping, the random terms cancel.
+    offset = np.array([1e-6, -3e-6, 2e-6])
+    base = dynamics.ConstantTorqueModel(nominal, noise(covariance))
+    shifted = dynamics.ConstantTorqueModel(nominal, noise(covariance, mean=offset))
+    np.testing.assert_allclose(shifted.evaluate() - base.evaluate(), offset, rtol=0, atol=1e-20)
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_shifted_and_clipped_torque_matches_impulse_and_history(backend: str, kind: str) -> None:
+    j, sigma, dt, seed = 0.2, 1e-6, 0.5, 11
+    nominal = np.array([3e-6, -2e-6, 1e-6])
+    offset = np.array([1e-6, 2e-6, -1e-6])
+    lower = np.array([0.0, -np.inf, -2e-6])
+    upper = np.array([0.0, np.inf, 1e-6])
+    noise = Noise(sigma**2 * np.eye(3), mean=offset, bounds=(lower, upper))
+    out = _run(backend, kind, inertia=j * np.eye(3), dt=dt, tf=4.0, seed=seed,
+               torques=[ConstantTorqueModel(nominal, noise)])
+    draws = _held_draws(seed, sigma, len(out["t"]))
+    held = nominal + np.clip(offset + draws, lower, upper)
+    np.testing.assert_allclose(out["disturbance_torque"], held, rtol=0, atol=1e-20)
+    momentum = j * np.diff(out["satellite_rate"], axis=0)
+    np.testing.assert_allclose(momentum, dt * held[:-1], rtol=0, atol=1e-17)
+
+
+@pytest.mark.parametrize("kind", ("coupled_rk4", "coupled_dop853"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_bounded_leak_uses_one_draw_for_force_and_moment(backend: str, kind: str) -> None:
+    j, dt, sigma = 0.2, 0.5, 1e-6
+    arm = np.array([0.0, 0.1, 0.0])
+    nominal = np.array([3e-6, -2e-6, 1e-6])
+    fixed = np.array([-1e-6, 2e-6, 1e-6])
+    noise = Noise(sigma**2 * np.eye(3), bounds=(fixed, fixed))
+    # A covariance-only torque alongside the leak keeps its own stream and limits.
+    out = _run(backend, kind, inertia=j * np.eye(3), dt=dt, tf=dt,
+               forces=[BodyFixedForceModel(nominal, arm, noise)],
+               torques=[ConstantTorqueModel(np.zeros(3), GaussianWhiteNoise(sigma))])
+    moment = np.cross(arm, nominal + fixed)
+    torque = _held_draws(0, sigma, 1, STREAM + 1)[0]
+    np.testing.assert_allclose(out["body_fixed_force"][0], nominal + fixed, rtol=0, atol=1e-20)
+    np.testing.assert_allclose(out["body_fixed_torque"][0], moment, rtol=0, atol=1e-20)
+    np.testing.assert_allclose(j * out["satellite_rate"][-1], dt * (moment + torque),
+                               rtol=0, atol=1e-17)
