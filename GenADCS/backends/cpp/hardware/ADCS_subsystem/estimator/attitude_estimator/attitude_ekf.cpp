@@ -29,6 +29,7 @@ using Vector7d = Eigen::Matrix<double, 7, 1>;
 
 Eigen::Vector4d propagate_quaternion(const Eigen::Vector4d &q,
                                      const Eigen::Vector3d &w, double dt) {
+  // q maps inertial to body, so a body rate w turns it by -w * dt.
   return vec(expmap(-w * dt) * quat(q));
 }
 Vector7d transition(const Vector7d &x, double dt) {

@@ -100,10 +100,6 @@ wrap the whole control law in `CustomController` on Python.
   actual spin axis in body coordinates. Leave `misalignment=(0, 0, 0)`.
   Simulation setup rejects a nonzero offset with `NotImplementedError`
   ([#638](https://github.com/nscheuer/Generalized_ADCS/issues/638)).
-- **Augmented filters, all backends.** The augmented MEKF, UKF and square-root
-  UKF use their own process models. The plain-filter options `propagation`,
-  `disturbance_torques` and `control_noise` do not configure them
-  ([#616](https://github.com/nscheuer/Generalized_ADCS/issues/616)).
 - **Rust standalone attitude propagation.** Pass `RK4AttitudePropagator`
   to the split solver. Its Rust wrapper has no standalone `step()` method.
   The Python and C++ wrappers expose that method
