@@ -1,5 +1,5 @@
 extends RefCounted
-## Data source: a session from ADCS.viz.VizServer (playback or live).
+## Data source: a session from GenADCS.backends.shared.viewer.VizServer (playback or live).
 
 const Protocol := preload("res://src/io/protocol.gd")
 const FrameStore := preload("res://src/core/frame_store.gd")

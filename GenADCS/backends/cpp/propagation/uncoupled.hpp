@@ -5,17 +5,28 @@
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
 #include "orbital_propagators/sgp4_orbit_propagator.hpp"
-#include <tuple>
 #include <Eigen/Dense>
+#include <functional>
+#include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
-#include <functional>
 
 namespace omni::propagation {
 /// Trajectory pair of elapsed times (s) and state matrix (rows x state_dim).
 using SeparateTrajectory = std::pair<std::vector<double>, Eigen::MatrixXd>;
 /// Progress callback invoked with completed step count.
 using SeparateProgress = std::function<void(std::size_t)>;
+
+/// Function that writes progress text.
+using ProgressWriter = void (*)(const std::string &);
+/// Set where progress text goes. The Python module sends it to sys.stderr.
+void set_progress_writer(ProgressWriter writer);
+/// Write progress text, to the process's stderr unless a writer is set.
+void write_progress(const std::string &text);
+/// Write a progress line over the previous one.
+void write_progress_line(const std::string &label, std::size_t completed, std::size_t total,
+                         double seconds);
 
 /// Throw std::invalid_argument if the runtime holds zonal gravity terms, a drag,
 /// SRP or third-body force, or a thruster with non-zero thrust. The split

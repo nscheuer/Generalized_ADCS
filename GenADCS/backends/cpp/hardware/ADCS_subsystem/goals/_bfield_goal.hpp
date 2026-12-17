@@ -56,6 +56,7 @@ public:
   const Vector3 &boresight() const { return boresight_; }
   MagneticFieldGoalMode mode() const { return mode_; }
   bool constrain_roll() const { return constrain_roll_; }
+  bool rate_requires_attitude() const override { return !constrain_roll(); }
 
 protected:
   explicit MagneticFieldGoal(MagneticFieldGoalMode mode,

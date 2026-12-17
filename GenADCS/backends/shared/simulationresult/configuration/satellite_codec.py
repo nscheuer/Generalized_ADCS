@@ -446,6 +446,9 @@ def encode_object(obj, ctx: _Context) -> dict:
             # A bundled catalogue whose arrays were changed keeps its label;
             # the arrays above are what the run used.
             config["source"] = encode_value(obj.source, ctx)
+        # A distinct key prevents old readers from silently narrowing wide Sun cones.
+        if name == "AutonomousStarTracker" and obj.fov_half_angle > np.pi / 2:
+            config["sun_exclusion_half_angle"] = config.pop("fov_half_angle")
         # Readers predating direction-aware callbacks reject unknown fields.
         if name == "CustomController" and config.get("with_pointing") is False:
             del config["with_pointing"]
@@ -520,6 +523,18 @@ def decode_object(entry: dict, ctx: _Context):
     # The altitude argument was called ``alt`` before its unit joined the name.
     if name in _ALT_KM and "alt" in config:
         config = {("alt_km" if key == "alt" else key): value for key, value in config.items()}
+    if name == "AutonomousStarTracker":
+        config = dict(config)
+        if "sun_exclusion_half_angle" in config:
+            if "fov_half_angle" in config:
+                raise CodecError("conflicting star tracker Sun exclusion angles")
+            config["fov_half_angle"] = config.pop("sun_exclusion_half_angle")
+        else:
+            # Legacy Sun tests first rejected every direction behind the camera.
+            # An omitted angle or the old default pi therefore meant pi/2.
+            angle = plain(config.get("fov_half_angle", np.pi))
+            if isinstance(angle, (float, int)) and np.pi / 2 < angle <= np.pi:
+                config["fov_half_angle"] = np.pi / 2
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)
@@ -734,7 +749,9 @@ def _with_environment_catalogue(entry, catalogue):
     return entry
 
 
-def encode_satellite(satellite, backend: str | None = None, check: bool = True) -> dict:
+def encode_satellite(
+    satellite: Any, backend: str | None = None, check: bool = True
+) -> dict[str, Any]:
     r"""
     Encode satellite settings, excluding callback code. A failed round trip raises
     ``NotStoredError``.
@@ -798,8 +815,13 @@ def check_block(block, partial: bool = False) -> dict:
     return block
 
 
-def decode_satellite(block: dict, backend: str | None = None, partial: bool = False,
-                     default_backend: str | None = None, environment_catalogue: bool = False):
+def decode_satellite(
+    block: dict[str, Any],
+    backend: str | None = None,
+    partial: bool = False,
+    default_backend: str | None = None,
+    environment_catalogue: bool = False,
+) -> Any:
     r"""
     Rebuild the satellite. Reattach any custom callbacks before simulation.
 

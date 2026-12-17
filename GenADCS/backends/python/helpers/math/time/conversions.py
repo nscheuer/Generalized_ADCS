@@ -3,6 +3,8 @@
 All scale conversion functions take and return Julian Date values in the named
 scale. Calendar conversion uses the proleptic Gregorian calendar. The UTC/TAI
 mapping is supported from 1972-01-01, when integral leap seconds began.
+
+See docs/source/CONVENTIONS.md.
 """
 
 from pathlib import Path

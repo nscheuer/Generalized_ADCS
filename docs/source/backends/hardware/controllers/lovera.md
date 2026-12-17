@@ -4,11 +4,14 @@
 
 ## Mathematical Model
 
-By default the law uses rate error without gyroscopic or reference-acceleration feedforward. Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$, derivative gain $K_D \succeq 0$, and time-scale parameter $\epsilon > 0$ is:
+By default the law uses rate error without gyroscopic or reference-acceleration feedforward. Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P$, derivative gain $K_D$, and time-scale parameter $\epsilon > 0$ is:
 
 $$
 \boldsymbol{\tau}_{\text{des}} = -\epsilon^2 K_P \mathbf{e}_q - \epsilon K_D \boldsymbol{\omega}_e
 $$
+
+Both gains follow the {ref}`gain input rules <controller-gain-inputs>`.
+The time-scale parameter `epsilon` must be finite and strictly positive.
 
 Using the measured body magnetic field $\mathbf{B}_b$ (when $\|\mathbf{B}_b\|_2^2 > 10^{-18}$), the desired torque is projected onto the plane orthogonal to $\mathbf{B}_b$:
 
