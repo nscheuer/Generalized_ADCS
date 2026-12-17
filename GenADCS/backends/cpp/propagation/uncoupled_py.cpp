@@ -205,11 +205,6 @@ goal_field_model(const std::vector<int> &goal_kinds,
                         "environment.magnetic_field (IGRF14, CHAOS8 or WMM)");
 }
 
-// Gain attribute of a Python controller or feedback object as a 3x3 matrix.
-// A scalar k means k * I, a 3-vector means diag(v), a 3x3 matrix is used as
-// given: the same rule as the Python ``to_gain_matrix`` and the Rust
-// ``gain_input_from_py``. The native constructors then validate the matrix
-// (finite, symmetric, definiteness).
 std::shared_ptr<hardware::controllers::Controller>
 extract_controller(const py::handle &input) {
   namespace c = hardware::controllers;
@@ -226,11 +221,11 @@ extract_controller(const py::handle &input) {
     return std::make_shared<c::BCross>(obj.attr("gain").cast<double>());
   if (tname == "Lovera")
     return std::make_shared<c::Lovera>(
-        extract_gain_matrix(obj, "kp"), extract_gain_matrix(obj, "kd"),
+        obj.attr("kp").cast<Eigen::Matrix3d>(), obj.attr("kd").cast<Eigen::Matrix3d>(),
         obj.attr("epsilon").cast<double>(), obj.attr("gyro_compensation").cast<bool>());
   if (tname == "Wisniewski")
-    return std::make_shared<c::Wisniewski>(extract_gain_matrix(obj, "kp"),
-                                           extract_gain_matrix(obj, "kd"),
+    return std::make_shared<c::Wisniewski>(obj.attr("kp").cast<Eigen::Matrix3d>(),
+                                           obj.attr("kd").cast<Eigen::Matrix3d>(),
                                            obj.attr("gyro_compensation").cast<bool>());
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
