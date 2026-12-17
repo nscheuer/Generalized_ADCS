@@ -254,6 +254,21 @@ def test_gain_of_another_shape_is_rejected(backend: str, law: type, kp: object) 
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("law", (Lovera, Wisniewski))
+def test_gain_edits_before_simulation_reach_the_first_command(backend: str, law: type) -> None:
+    """A parameter sweep can assign kp and edit the original kd vector in place."""
+    damping = np.zeros(3)
+    controller = law(kp=1.0e-6, kd=damping)
+    controller.kp = 4.0e-6
+    damping[:] = (2.0e-4, 3.0e-4, 4.0e-4)
+    field, dipole = _first_tick(backend, controller)
+    torque = -(4.0e-6 * E_Q + damping * RATE)
+    norm = np.linalg.norm(field)
+    divisor = norm**2 if law is Lovera else norm
+    np.testing.assert_allclose(dipole, np.cross(field, torque) / divisor, rtol=1e-9)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
 @pytest.mark.parametrize("law", ("Lovera", "Wisniewski"))
 @pytest.mark.parametrize("strength", [25e-6, 50e-6])
 def test_gyroscopic_torque_projection_through_rate_goal(

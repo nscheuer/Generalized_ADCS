@@ -12,6 +12,23 @@ namespace omni::propagation {
 
 namespace {
 
+Eigen::Vector3d
+controller_goal_axis(const omni::hardware::controllers::ControllerRuntime &controllers,
+                     std::size_t controller, const omni::hardware::ADCSSMRuntime &machine,
+                     int goal) {
+  if (controller >= controllers.kinds.size() ||
+      controllers.kinds[controller] != omni::hardware::controllers::CTRL_MAGSPIN || goal <= 0 ||
+      static_cast<std::size_t>(goal) >= machine.goal_objects.size()) {
+    return Eigen::Vector3d::UnitZ();
+  }
+  const auto index = static_cast<std::size_t>(goal);
+  if (machine.goal_kinds[index] == omni::hardware::GOAL_QUATERNION) {
+    throw std::invalid_argument(
+        "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
+  }
+  return machine.goal_objects[index]->pointing_axis();
+}
+
 Eigen::Vector3d obc_sun_position_m(
     const omni::hardware::goals::GoalRuntime &runtime, double utc_jd) {
   try {
@@ -353,7 +370,8 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
       omni::hardware::controllers::step_controller(
           ctrl_idx, dt_adcs, q_est, w_est, gq, gw, h_wheels, sampler.readings(), ctrl_sensor_config,
-          ctrl_rt, ctrl_work, runtime.wheel_commands, runtime.dipole_commands);
+          ctrl_rt, ctrl_work, runtime.wheel_commands, runtime.dipole_commands,
+          controller_goal_axis(ctrl_rt, ctrl_idx, adcs_sm_rt, active_adcs_goal));
   apply_plant_limits(runtime);
 }
 
