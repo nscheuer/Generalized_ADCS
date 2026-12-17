@@ -37,3 +37,10 @@ jobs:
         # Compare the checked-out merge against its own first parent, even
         # when the target branch has advanced since the event was created.
         run: python .github/scripts/check_changes.py HEAD^1
+      # Clippy covers the whole workspace, so a warning fails CI wherever it is.
+      - name: Clippy with warnings denied
+        env:
+          PYO3_PYTHON: python
+        run: >-
+          cargo clippy --manifest-path GenADCS/backends/rust/Cargo.toml
+          --workspace --all-targets --locked -- -D warnings

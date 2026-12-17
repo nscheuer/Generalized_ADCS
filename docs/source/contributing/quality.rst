@@ -9,6 +9,8 @@ Clippy and rustfmt components installed.
 
    python -m pip install -r .github/scripts/style-requirements.txt -e .
    python .github/scripts/check_changes.py "$(git merge-base HEAD origin/3_0/playground)"
+   PYO3_PYTHON=python cargo clippy --manifest-path GenADCS/backends/rust/Cargo.toml \
+       --workspace --all-targets --locked -- -D warnings
 
 Use the target branch for your change. Stage new files so Git includes them.
 The command reads tracked files as they are on disk and never reformats them.
@@ -21,14 +23,20 @@ What blocks a change
   configured Python backend and test directories.
 * clang-format checks C++ layout. The native build still treats compiler
   warnings as errors.
-* rustfmt checks Rust layout. A Rust source edit runs Clippy on the locked
-  workspace, including tests. CI collects lints at warning level so that
-  older deny-by-default lints do not stop analysis of later crates.
-* A lint diagnostic whose primary location starts on an added or replaced
-  line fails the check. A formatter edit that overlaps such a line also
-  fails. New files and renames are checked in full. Compiler failures and
-  checker errors always fail. Changes that only delete lines do not trigger
-  a source check.
+* rustfmt checks Rust layout.
+* Clippy checks the whole locked Rust workspace, including tests, on every
+  pull request, and any warning fails. Workspace-wide exceptions live in
+  ``[workspace.lints.clippy]`` of ``GenADCS/backends/rust/Cargo.toml``, and
+  every crate inherits them with ``[lints] workspace = true``. Allow any
+  other lint on the smallest item that needs it, with a comment that gives
+  the reason. Keep floating-point results unchanged: for example
+  ``!(x > 0.0)`` also rejects NaN, and ``x.max(0.0).min(1.0)`` maps NaN to
+  0 where ``clamp`` keeps it.
+* A Ruff, Pyright or clang-format diagnostic whose primary location starts
+  on an added or replaced line fails the check. A formatter edit that
+  overlaps such a line also fails. New files and renames are checked in
+  full. Compiler failures and checker errors always fail. Changes that only
+  delete lines do not trigger a source check.
 
 Keep unrelated formatting out of your patch. Review a file with
 ``ruff format --diff path.py``, ``clang-format --dry-run --Werror path.cpp``
