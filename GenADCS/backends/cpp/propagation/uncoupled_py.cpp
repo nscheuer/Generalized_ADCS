@@ -1006,6 +1006,12 @@ omni::propagation::ControlLoopContext build_control_context(
     const omni::propagation::ModelSatellite *model = nullptr, std::size_t member = 0) {
   check_model_devices(model, runtime, sensors);
   omni::propagation::ControlLoopContext ctx;
+  if (model) {
+    for (const auto &sensor : model->sensors) {
+      if (const auto *receiver = std::get_if<hardware::sensors::GNSS>(&sensor))
+        ctx.gnss_model.push_back(receiver->noise_cholesky);
+    }
+  }
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
   const bool has_obc = !obc_obj.is_none() && !obc_obj.attr("state_machine").is_none();

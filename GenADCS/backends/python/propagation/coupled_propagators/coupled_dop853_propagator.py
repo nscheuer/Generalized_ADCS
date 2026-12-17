@@ -854,7 +854,7 @@ class CoupledDOP853Propagator:
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
-            satellite.adcs.sensors,
+            (model_satellite if model_satellite is not None else satellite).adcs.sensors,
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows, est_table, sensor_config,

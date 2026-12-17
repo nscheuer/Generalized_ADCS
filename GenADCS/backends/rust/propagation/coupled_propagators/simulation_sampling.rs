@@ -727,8 +727,8 @@ pub struct OrbitSampler {
 impl OrbitSampler {
     fn new(estimator: OrbitEstimator, use_estimated: bool, specs: &[SensorSpec]) -> Self {
         let estimate = estimator.prepare();
-        // The plant's GNSS order and Cholesky factors are fixed throughout
-        // a run. Only readings and enable flags change between samples.
+        // Receiver order and assumed noise stay fixed. Readings and masks
+        // come from the plant at each sample.
         let measurements = specs
             .iter()
             .filter(|s| s.kind == 6)
@@ -1110,7 +1110,13 @@ impl SimulationSampler {
         if self.counts[6] == 0 {
             return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
         }
-        self.orbit = Some(OrbitSampler::new(estimator, use_estimated, &self.specs));
+        // Orbit estimation uses the shared onboard model independently of
+        // attitude-filter overrides and mode changes.
+        let specs = self
+            .controller_model
+            .as_ref()
+            .map_or(&self.specs, |model| &model.specs);
+        self.orbit = Some(OrbitSampler::new(estimator, use_estimated, specs));
         Ok(())
     }
 

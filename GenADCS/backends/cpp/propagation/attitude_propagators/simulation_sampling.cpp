@@ -120,13 +120,13 @@ void SimulationSampler::load_devices(const est::AttitudeEstimator *candidate) {
     next[i].enabled = devices_[i].enabled;
   devices_ = std::move(next);
 }
-SimulationSampler::SimulationSampler(
-    Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
-    const est::AttitudeEstimator *estimator, double epoch, std::uint64_t seed,
-    std::set<std::string> fields,
-    std::vector<const est::AttitudeEstimator *> mode_estimators,
-    const est::orbit::OrbitEstimator *orbit_estimator,
-    bool use_estimated_orbit, const EstimatorModels *models)
+SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
+                                     const est::AttitudeEstimator *estimator, double epoch,
+                                     std::uint64_t seed, std::set<std::string> fields,
+                                     std::vector<const est::AttitudeEstimator *> mode_estimators,
+                                     const est::orbit::OrbitEstimator *orbit_estimator,
+                                     bool use_estimated_orbit, const EstimatorModels *models,
+                                     const GNSSNoiseFactors *gnss_model)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
       estimator_(nullptr), scratch_(sensors_.allocate(1)),
       sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
@@ -143,10 +143,14 @@ SimulationSampler::SimulationSampler(
             std::get_if<omni::hardware::sensors::GNSS>(&sensor)) {
       GNSSDevice gnss{static_cast<int>(sensor_idx), gnss_offset,
                       device->enabled, est::orbit::Matrix6::Zero()};
+      // The plant supplies readings and enable flags. The orbit filter
+      // uses the onboard noise model even without an attitude estimator.
+      const auto &factor = gnss_model && !gnss_model->empty() ? gnss_model->at(gnss_devices_.size())
+                                                              : device->noise_cholesky;
       est::orbit::Matrix6 chol;
       for (int i = 0; i < 6; ++i)
         for (int j = 0; j < 6; ++j)
-          chol(i, j) = device->noise_cholesky[i][j];
+          chol(i, j) = factor[i][j];
       gnss.noise = chol * chol.transpose();
       gnss_devices_.push_back(gnss);
       gnss_offset += 6;

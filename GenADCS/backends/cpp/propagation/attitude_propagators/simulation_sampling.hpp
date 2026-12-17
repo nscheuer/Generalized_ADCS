@@ -45,6 +45,9 @@ using EstimatorModels =
     std::map<const omni::hardware::estimator::AttitudeEstimator *,
              ModelSatellite>;
 
+// One assumed noise factor per GNSS receiver in plant order.
+using GNSSNoiseFactors = std::vector<omni::hardware::sensors::GNSS::M6>;
+
 // Owned by one simulation. No Python objects or callbacks enter this runtime.
 /// Per-simulation sensor sampler and attitude estimator runner.
 class SimulationSampler {
@@ -55,14 +58,12 @@ public:
   // inertia and actuator axes. The plant sensors always sample the truth.
   SimulationSampler(
       Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
-      const omni::hardware::estimator::AttitudeEstimator *estimator,
-      double epoch, std::uint64_t seed, std::set<std::string> fields,
-      std::vector<const omni::hardware::estimator::AttitudeEstimator *>
-          mode_estimators = {},
-      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
-          nullptr,
-      bool use_estimated_orbit = true,
-      const EstimatorModels *models = nullptr);
+      const omni::hardware::estimator::AttitudeEstimator *estimator, double epoch,
+      std::uint64_t seed, std::set<std::string> fields,
+      std::vector<const omni::hardware::estimator::AttitudeEstimator *> mode_estimators = {},
+      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator = nullptr,
+      bool use_estimated_orbit = true, const EstimatorModels *models = nullptr,
+      const GNSSNoiseFactors *gnss_model = nullptr);
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
