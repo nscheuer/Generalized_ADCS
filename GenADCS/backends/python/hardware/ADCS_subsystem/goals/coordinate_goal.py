@@ -16,6 +16,7 @@ from GenADCS.backends.python.helpers.math.kepler import keplerian_step
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     dcm_to_quaternion,
 )
+from GenADCS.backends.shared.renamed import accept_alt
 
 from ._orbital_kernels import _boresight_rotation, _pointing_reference
 from .goal import Goal, validate_reference_state, validate_vector
@@ -448,6 +449,7 @@ def _coordinate_fmc_rate(
     return quaternion, body_rate
 
 
+@accept_alt
 class CoordinateGoal(Goal):
     """Track a fixed WGS84 latitude/longitude/altitude coordinate.
 

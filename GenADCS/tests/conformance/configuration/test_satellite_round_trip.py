@@ -411,6 +411,16 @@ def test_altitude_saved_as_alt_loads_as_alt_km(api, name) -> None:
     assert tree.canonical(satellite_codec.encode_value(rebuilt, context)) == tree.canonical(entry)
 
 
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_alt_still_works_with_a_warning(api, name) -> None:
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    cls = getattr(goals if name.startswith("Coordinate") else api.hardware, name)
+    with pytest.warns(DeprecationWarning, match="alt is now called alt_km"):
+        assert cls(42.36, -71.09, alt=3.571).alt_km == 3.571
+    with pytest.raises(TypeError):
+        cls(42.36, -71.09, alt_km=1.0, alt=3.571)
+
+
 class _Payload:
     ran = False
 

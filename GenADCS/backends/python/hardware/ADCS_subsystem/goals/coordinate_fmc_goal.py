@@ -5,12 +5,15 @@ from typing import Any
 
 import numpy as np
 
+from GenADCS.backends.shared.renamed import accept_alt
+
 from .coordinate_goal import CoordinateGoal, _coordinate_fmc_rate
 from .goal import validate_reference_state
 
 __all__ = ["CoordinateFMCGoal", "coordinatefmcgoal"]
 
 
+@accept_alt
 class CoordinateFMCGoal(CoordinateGoal):
     r"""Slow an imaging footprint along the ground track.
 

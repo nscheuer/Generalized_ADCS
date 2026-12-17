@@ -1,6 +1,7 @@
 #include "goals.hpp"
 
 #include "environment/native_models.hpp"
+#include "hardware/renamed_alt_py.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -70,6 +71,18 @@ bool to_constrain_roll(const py::handle &value) {
     throw py::type_error("constrain_roll must be a bool");
   }
   return value.ptr() == Py_True;
+}
+
+double fmc_number(const py::handle &value) {
+  if (PyBool_Check(value.ptr()) ||
+      py::isinstance(value, py::module_::import("numpy").attr("bool_"))) {
+    throw std::invalid_argument("FMC parameters cannot be booleans");
+  }
+  const double result = PyFloat_AsDouble(value.ptr());
+  if (PyErr_Occurred()) {
+    throw py::error_already_set();
+  }
+  return result;
 }
 
 goals::GoalRuntime to_runtime(const py::handle &runtime) {
@@ -370,6 +383,17 @@ void bind_goals(py::module_ &module) {
            py::arg("boresight") = std::nullopt,
            py::arg("constrain_roll") =
                goals::CoordinateGoal::kDefaultConstrainRoll)
+      .def(py::init([](double lat, double lon, double alt,
+                       std::optional<Eigen::Vector3d> boresight,
+                       py::object constrain_roll) {
+             return goals::CoordinateGoal(
+                 lat, lon, omni::hardware::renamed_alt(alt), boresight,
+                 to_constrain_roll(constrain_roll));
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") =
+               goals::CoordinateGoal::kDefaultConstrainRoll)
       .def_property_readonly("constrain_roll",
                              &goals::CoordinateGoal::constrain_roll)
       .def_property_readonly("_boresight",
@@ -390,22 +414,24 @@ void bind_goals(py::module_ &module) {
       .def(py::init([](double lat, double lon, double alt_km,
                        py::object fmc_level, py::object max_off_nadir_deg,
                        py::object constrain_roll) {
-             const auto number = [](const py::handle &value) {
-               if (PyBool_Check(value.ptr()) ||
-                   py::isinstance(value, py::module_::import("numpy").attr("bool_"))) {
-                 throw std::invalid_argument("FMC parameters cannot be booleans");
-               }
-               const double result = PyFloat_AsDouble(value.ptr());
-               if (PyErr_Occurred()) {
-                 throw py::error_already_set();
-               }
-               return result;
-             };
              return goals::CoordinateFMCGoal(
-                 lat, lon, alt_km, number(fmc_level), number(max_off_nadir_deg),
+                 lat, lon, alt_km, fmc_number(fmc_level),
+                 fmc_number(max_off_nadir_deg),
                  to_constrain_roll(constrain_roll));
            }),
            py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
+           py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0,
+           py::arg("constrain_roll") =
+               goals::CoordinateFMCGoal::kDefaultConstrainRoll)
+      .def(py::init([](double lat, double lon, double alt, py::object fmc_level,
+                       py::object max_off_nadir_deg,
+                       py::object constrain_roll) {
+             return goals::CoordinateFMCGoal(
+                 lat, lon, omni::hardware::renamed_alt(alt),
+                 fmc_number(fmc_level), fmc_number(max_off_nadir_deg),
+                 to_constrain_roll(constrain_roll));
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
            py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0,
            py::arg("constrain_roll") =
                goals::CoordinateFMCGoal::kDefaultConstrainRoll)

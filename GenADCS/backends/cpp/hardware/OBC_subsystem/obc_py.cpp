@@ -3,6 +3,8 @@
 #include "runtime.hpp"
 #include "state_machine.hpp"
 
+#include "hardware/renamed_alt_py.hpp"
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -231,6 +233,15 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
            py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
            py::arg("goal") = nullptr)
+      .def(py::init([](double lat, double lon, double alt,
+                       double max_off_nadir_deg, bool negate,
+                       std::shared_ptr<goals::Goal> goal) {
+             return obc::InFOV(lat, lon, omni::hardware::renamed_alt(alt),
+                               max_off_nadir_deg, negate, std::move(goal));
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
+           py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
+           py::arg("goal") = nullptr)
       .def("__invert__", &obc::InFOV::inverted)
       .def_property_readonly("lat", &obc::InFOV::lat)
       .def_property_readonly("lon", &obc::InFOV::lon)
@@ -343,6 +354,14 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def(py::init<double, double, double, double, bool>(), py::arg("lat"),
            py::arg("lon"), py::arg("alt_km") = 0.0, py::arg("min_el_deg") = 5.0,
            py::arg("negate") = false)
+      .def(py::init([](double lat, double lon, double alt, double min_el_deg,
+                       bool negate) {
+             return obc::GroundStationElevationAbove(
+                 lat, lon, omni::hardware::renamed_alt(alt), min_el_deg,
+                 negate);
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
+           py::arg("min_el_deg") = 5.0, py::arg("negate") = false)
       .def("__invert__", &obc::GroundStationElevationAbove::inverted)
       .def_property_readonly("lat", &obc::GroundStationElevationAbove::lat)
       .def_property_readonly("lon", &obc::GroundStationElevationAbove::lon)

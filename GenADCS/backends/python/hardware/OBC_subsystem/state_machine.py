@@ -10,6 +10,7 @@ from typing import Any
 
 from GenADCS.backends.shared.mission import Command, command_timeline, freeze_mapping, freeze_mask
 from GenADCS.backends.shared.obc_puml import export_state_machine_puml, state_machine_to_puml
+from GenADCS.backends.shared.renamed import accept_alt
 
 
 def _check_condition_trigger(trigger: Any) -> Trigger:
@@ -109,6 +110,7 @@ class Telecommand(Trigger):
         object.__setattr__(self, "actuators", freeze_mask(self.actuators))
 
 
+@accept_alt
 @dataclass(frozen=True, slots=True)
 class InFOV(Trigger):
     """Test a ground point against the off-nadir cone.
@@ -301,6 +303,7 @@ class MissionTimeAfter(Trigger):
             raise ValueError("time_s must be finite and nonnegative seconds")
 
 
+@accept_alt
 @dataclass(frozen=True, slots=True)
 class GroundStationElevationAbove(Trigger):
     """Test whether spacecraft elevation reaches min_el_deg.

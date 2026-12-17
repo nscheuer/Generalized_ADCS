@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use adcs_subsystem::goals::goals_py::altitude_km;
 use adcs_subsystem::goals::{Goal, NoGoal};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -433,7 +434,8 @@ pub struct PyInFOV {
 #[pymethods]
 impl PyInFOV {
     #[new]
-    #[pyo3(signature = (lat, lon, alt_km=0.0, max_off_nadir_deg=45.0, negate=false, goal=None))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, max_off_nadir_deg=45.0, negate=false, goal=None, *, alt=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         lat: f64,
@@ -442,7 +444,9 @@ impl PyInFOV {
         max_off_nadir_deg: f64,
         negate: bool,
         goal: Option<Py<PyAny>>,
+        alt: Option<f64>,
     ) -> PyResult<(Self, PyTrigger)> {
+        let alt_km = altitude_km(py, alt_km, alt)?;
         let g_native = parse_goal_placeholder(goal.as_ref().map(|g| g.clone_ref(py)));
         let inner = NativeInFOV::new(lat, lon, alt_km, max_off_nadir_deg, negate, g_native)
             .map_err(PyValueError::new_err)?;
@@ -909,14 +913,17 @@ pub struct PyGroundStationElevationAbove {
 #[pymethods]
 impl PyGroundStationElevationAbove {
     #[new]
-    #[pyo3(signature = (lat, lon, alt_km=0.0, min_el_deg=5.0, negate=false))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, min_el_deg=5.0, negate=false, *, alt=None))]
     fn new(
+        py: Python<'_>,
         lat: f64,
         lon: f64,
         alt_km: f64,
         min_el_deg: f64,
         negate: bool,
+        alt: Option<f64>,
     ) -> PyResult<(Self, PyTrigger)> {
+        let alt_km = altitude_km(py, alt_km, alt)?;
         let inner = NativeGroundStationElevationAbove::new(lat, lon, alt_km, min_el_deg, negate)
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyTrigger))
