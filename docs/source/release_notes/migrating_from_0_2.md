@@ -73,6 +73,12 @@ from GenADCS import simulate
 result = simulate(satellite, environment, dynamics, state, solver, backend="Python")
 ```
 
+Use `simulate()` for the complete control loop. If an earlier Python script
+relied on a coupled propagator’s `integrate()` call to run the controller,
+replace that call with the example above. Direct integration propagates
+the dynamics alone. Compare the first actuator command and mode transition
+as well as the final orbit.
+
 | Concern | 0.2.2 | 3.0 |
 | --- | --- | --- |
 | Hardware | a `Satellite` plus a separate controller, estimator and orbit estimator passed to `simulate` | `Satellite(geometry=..., adcs=ADCSSubsystem(...), obc=...)`. Sensors, estimator, orbit estimator, controller and ADCS state machine live in `satellite.adcs`. |
@@ -124,6 +130,26 @@ The 3.0 filters, sensors and models are new implementations. The table gives the
 
 ## Comparing outputs from earlier 3.0 builds
 
+### Porting configuration inputs
+
+For `CoordinateGoal`, `CoordinateFMCGoal`, `InFOV` and
+`GroundStationElevationAbove`, change `alt=1.25` to `alt_km=1.25`.
+Both denote 1,250 metres above the reference ellipsoid. Leave the spherical
+orbit thresholds `AltitudeBelow` and `AltitudeAbove` in metres (`alt_m`).
+
+Pass flat three-element vectors and four-element scalar-first quaternions.
+For a standalone scalar bias model shared across several axes, explicitly
+expand it with `model = model.broadcast_to(n)`. Check ADCS binding keys
+when constructing a mode.
+
+For `MagSpin`, set the goal’s body boresight to the instrument axis and
+choose the momentum axis independently. The goal supplies the target
+direction. The controller steers angular momentum `H = Jω` towards it.
+An offset instrument can sweep around that direction. A two-vector goal
+supplies its first direction, and MagSpin leaves roll uncontrolled.
+
+### Forces and recording
+
 To recover the former force total, request both `gravity_force` and
 `environmental_force` and add them. Use `environmental_torque` for the former
 torque total. If you use the new totals, remove any separate addition of
@@ -133,6 +159,16 @@ actuator effort to avoid counting it twice. Use keyword arguments for
 Use a pair such as `("reaction_wheel", 0)` to select one actuator in a
 device mask. A bare integer can index a sensor but cannot identify which
 actuator list to use. Put a broad setting first and individual exceptions last.
+
+### Estimation
+
+Augmented MEKF, UKF and square-root UKF simulations also default to dynamics
+prediction. A bias-only model can opt into constant rate. Estimating physical
+parameters requires dynamics. Check which hardware model each estimator
+uses before requesting bias fields. In a mixed fleet, one augmented filter
+can have zero bias columns while another has three. Read each satellite’s
+array separately. A member without an eligible filter cannot supply an
+augmented diagnostic.
 
 When recreating an earlier 3.0 run in code, set `propagation="constant_rate"`
 on each `AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`,
@@ -171,6 +207,14 @@ A file from an earlier 3.0 build can have the same schema number and contain
 only the recorded samples and hardware metadata. Check `result.rerunnable`
 before calling `result.rerun()`. When it is true, `result.to_inputs()` gives
 you the arguments to change for a new run.
+
+A run with a separate controller or estimator satellite uses version 2 of
+the saved run configuration. The results schema has its own version.
+An earlier reader may display the history and still be unable to reconstruct
+the inputs, even if it reports that the run is replayable. Use a reader
+that supports version 2 and check each assumed model before rerunning.
+When replacing a callback estimator, reconnect any hardware override to
+the new estimator object.
 
 A saved [custom controller](../backends/hardware/controllers/custom.md) or
 [custom estimator](../backends/hardware/custom_estimator.md) keeps its settings
