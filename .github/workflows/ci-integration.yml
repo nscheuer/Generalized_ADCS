@@ -85,6 +85,8 @@ jobs:
         run: |
           python -c "from numba import config; assert not config.DISABLE_JIT"
           python -m pytest -v \
+            GenADCS/tests/backends/python/propagation/test_compiled_simulate.py \
+            GenADCS/tests/backends/python/hardware/ADCS_subsystem/estimators/attitude_estimators/test_augmented_without_references.py \
             GenADCS/tests/differential/helpers/math/frames/test_frames.py \
             GenADCS/tests/differential/dynamics/third_body_model/test_lunisolar_differential.py \
             GenADCS/tests/differential/hardware/ADCS_subsystem/test_attitude_mekf.py \
