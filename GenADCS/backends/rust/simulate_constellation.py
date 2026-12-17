@@ -29,6 +29,7 @@ from GenADCS.backends.shared.validation import (
     validate_model_satellite,
     validate_simulation_config,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .simulate import _prepare_model, simulate as _rust_simulate
@@ -110,6 +111,7 @@ def simulate_constellation(
             zip(sat_list, dyn_list, state_list, model_list)
         ):
             rust_st = st if isinstance(st, RustState) else RustState.from_python(st)
+            warn_if_mekf_step_unreliable(sat, coupled_solver)
             rt = _prepare(sat, environment, dyn)
             ys.append(pack_state(rust_st, len(rt.wheel_commands)))
             adcs = sat.adcs

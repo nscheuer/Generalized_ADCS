@@ -24,6 +24,7 @@ from GenADCS.backends.shared.validation import (
     resolve_estimator_models,
     validate_simulation_config,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 
@@ -396,6 +397,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     validate_simulation_config(satellite, backend, solver, dynamics)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 

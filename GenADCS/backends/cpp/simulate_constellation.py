@@ -30,6 +30,7 @@ from GenADCS.backends.shared.validation import (
     validate_model_satellite,
     validate_simulation_config,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .simulate import _as_cpp_adcs, _check_adcs_estimators, _prepare_model, simulate as _cpp_simulate
@@ -104,6 +105,7 @@ def simulate_constellation(
         for i, (sat, dyn, st, model_sat) in enumerate(
             zip(sat_list, dyn_list, state_list, model_list)
         ):
+            warn_if_mekf_step_unreliable(sat, coupled_solver)
             rt = _prepare(sat, environment, dyn)
             initials.append(pack_state(st, rt.wheel_commands.size))
             runtimes.append(rt)

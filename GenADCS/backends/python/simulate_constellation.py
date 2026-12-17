@@ -27,6 +27,7 @@ from GenADCS.backends.shared.validation import (
     resolve_estimator_models,
     validate_simulation_config,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -256,6 +257,9 @@ def simulate_constellation(
 
     for sat, dyn in zip(sat_list, dyn_list, strict=True):
         validate_simulation_config(sat, "Python", configured_solver, dyn)
+        # Other solvers delegate to simulate(), which issues its own warning.
+        if synchronous:
+            warn_if_mekf_step_unreliable(sat, configured_solver)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
         if sat.adcs.state_machine is not None and any(
