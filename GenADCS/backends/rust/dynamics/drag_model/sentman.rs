@@ -207,6 +207,9 @@ pub fn sentman_reemission_ratio(
     accommodation: f64,
     molecular_mass_amu: f64,
 ) -> f64 {
+    if speed <= 0.0 {
+        return 0.0;
+    }
     let mass = molecular_mass_amu * ATOMIC_MASS_KG;
     let thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed);
     (0.5 * (1.0 + accommodation * (thermal - 1.0))).sqrt()

@@ -33,6 +33,9 @@ double sentman_speed_ratio(double speed, double gas_temperature,
 double sentman_reemission_ratio(double speed, double wall_temperature,
                                 double accommodation,
                                 double molecular_mass_amu) {
+  if (speed <= 0.0) {
+    return 0.0;
+  }
   const double mass = molecular_mass_amu * kAtomicMass;
   const double thermal =
       4.0 * kBoltzmann * wall_temperature / (mass * speed * speed);
