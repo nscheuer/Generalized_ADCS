@@ -1,9 +1,11 @@
 use super::gaussian_white_noise::GaussianWhiteNoise as NativeGaussianWhiteNoise;
+use super::noise_py::OwnStream;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 #[pyclass(name = "GaussianWhiteNoise")]
 pub struct GaussianWhiteNoise {
     inner: NativeGaussianWhiteNoise,
+    own_stream: OwnStream,
 }
 #[pymethods]
 impl GaussianWhiteNoise {
@@ -12,7 +14,17 @@ impl GaussianWhiteNoise {
         Ok(Self {
             inner: NativeGaussianWhiteNoise::new(standard_deviation)
                 .map_err(PyValueError::new_err)?,
+            own_stream: OwnStream::default(),
         })
+    }
+    /// Give this object its own repeatable draws. Setting the seed restarts them.
+    #[getter]
+    fn seed(&self) -> Option<u64> {
+        self.own_stream.seed()
+    }
+    #[setter]
+    fn set_seed(&mut self, seed: Option<u64>) {
+        self.own_stream.set_seed(seed);
     }
     #[getter]
     fn standard_deviation(&self) -> f64 {
@@ -25,7 +37,7 @@ impl GaussianWhiteNoise {
     }
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
-        &self,
+        &mut self,
         py: Python<'_>,
         value: &PyAny,
         dt: f64,
@@ -40,6 +52,10 @@ impl GaussianWhiteNoise {
             let z: Vec<f64> = rng
                 .call_method1("standard_normal", (values.len(),))?
                 .extract()?;
+            self.inner
+                .apply_with_draw(&values, &z)
+                .map_err(PyValueError::new_err)?
+        } else if let Some(z) = self.own_stream.next(values.len()) {
             self.inner
                 .apply_with_draw(&values, &z)
                 .map_err(PyValueError::new_err)?

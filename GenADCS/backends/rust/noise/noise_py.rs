@@ -23,6 +23,28 @@ fn covariance_values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<Vec<f64>>> {
 #[pyclass(name = "Noise")]
 pub struct Noise {
     inner: NativeNoise,
+    pub(crate) own_stream: OwnStream,
+}
+
+/// Seed and draw count of one noise object. Without a seed, objects of one
+/// class share a counter and the numbers depend on the order of all calls.
+#[derive(Default)]
+pub(crate) struct OwnStream(Option<(u64, u64)>);
+
+impl OwnStream {
+    pub(crate) fn seed(&self) -> Option<u64> {
+        self.0.map(|(seed, _)| seed)
+    }
+    pub(crate) fn set_seed(&mut self, seed: Option<u64>) {
+        self.0 = seed.map(|seed| (seed, 0));
+    }
+    /// The next standard normals, the same as Python for the same seed.
+    pub(crate) fn next(&mut self, count: usize) -> Option<Vec<f64>> {
+        let (seed, tick) = self.0.as_mut()?;
+        let draw = philox_native::philox::standard_normals(*seed, *tick, 0x4000_0000, count);
+        *tick += 1;
+        Some(draw)
+    }
 }
 #[pymethods]
 impl Noise {
@@ -54,7 +76,17 @@ impl Noise {
             inner: NativeNoise::new(c)
                 .and_then(|n| n.with_mean_and_bounds(m, b))
                 .map_err(PyValueError::new_err)?,
+            own_stream: OwnStream::default(),
         })
+    }
+    /// Give this object its own repeatable draws. Setting the seed restarts them.
+    #[getter]
+    fn seed(&self) -> Option<u64> {
+        self.own_stream.seed()
+    }
+    #[setter]
+    fn set_seed(&mut self, seed: Option<u64>) {
+        self.own_stream.set_seed(seed);
     }
     #[getter]
     fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -92,7 +124,7 @@ impl Noise {
     }
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
-        &self,
+        &mut self,
         py: Python<'_>,
         value: &PyAny,
         dt: f64,
@@ -101,6 +133,8 @@ impl Noise {
         let v = values(py, value)?;
         let output = if let Some(rng) = rng {
             let draw: Vec<f64> = rng.call_method1("standard_normal", (v.len(),))?.extract()?;
+            self.inner.apply_with_draw(&v, &draw)
+        } else if let Some(draw) = self.own_stream.next(v.len()) {
             self.inner.apply_with_draw(&v, &draw)
         } else {
             self.inner.apply(&v, dt)

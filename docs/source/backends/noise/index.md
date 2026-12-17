@@ -9,7 +9,11 @@ Only two of them take part in a simulation. `Noise` (covariance noise) and `Gaus
 The Rust bindings for `Noise.apply` and `GaussianWhiteNoise.apply` use
 separate Philox streams. Each class shares a call counter across instances.
 The default draws have changed to eliminate repeated values across calls.
-For repeatable experiments that interleave instruments, give each one a
+To give an object its own repeatable draws, set its seed, for example
+`noise.seed = 7`. Other objects then do not change its numbers. They
+match Python's `Noise` with the same covariance and seed. Setting the seed
+again restarts them.
+Use a different seed for each instrument, or give each one a
 persistent generator. For example, these two calls continue the same stream.
 
 ```python
