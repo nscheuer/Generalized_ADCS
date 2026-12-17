@@ -12,6 +12,7 @@ mrp_feedback_linearization
 
 A `Feedback` law takes the estimated state $(\mathbf{q}, \boldsymbol{\omega})$, feedforward reference $(\mathbf{q}_d, \boldsymbol{\omega}_d, \dot{\boldsymbol{\omega}}_d, \boldsymbol{\tau}_{\text{ff}})$, and reaction-wheel angular momenta $\mathbf{h}_w$, and outputs a desired body torque $\boldsymbol{\tau}_c \in \mathbb{R}^3$.
 
+(controller-gain-inputs)=
 ## Gain inputs
 
 `QuaternionPD`, `MRPFeedbackLinearized`, `Lovera` and `Wisniewski` each take
@@ -35,6 +36,24 @@ The controllers use the supplied entries exactly, including asymmetric,
 zero and negative gains. Earlier versions could reject these inputs.
 Check closed-loop stability for your design. For example, negative damping
 can amplify a rate error. The constructor checks shape and finiteness only.
+
+For direct damping $\boldsymbol\tau=-K_D\boldsymbol\omega$,
+only the symmetric part of $K_D$ contributes to instantaneous power,
+
+$$
+\boldsymbol\omega^T\boldsymbol\tau
+= -\boldsymbol\omega^T \frac{K_D+K_D^T}{2} \boldsymbol\omega.
+$$
+
+A skew component can still change the torque direction. For magnetic
+control, compute power from the **applied** torque after field projection
+and actuator limits. For example, a Lovera run starting at the goal with
+$\boldsymbol\omega=(0.1,-0.1,0)$ rad/s and $\epsilon=1$ gave −19.95 pW
+with $K_D=10^{-9} I_3$. Setting just the first row's second entry to
+$9\times 10^{-9}$ gave +71.17 pW. This example uses IGRF14 at UTC JD
+2461000.5, position $(7000,0,0)$ km, identity attitude and three
+unsaturated orthogonal rods. Positive power at one instant describes
+energy entering the rotation. Stability depends on the full trajectory.
 
 ## API Reference
 

@@ -10,7 +10,7 @@ $$
 \boldsymbol{\tau}_{\text{des}} = -\epsilon^2 K_P \mathbf{e}_q - \epsilon K_D \boldsymbol{\omega}_e
 $$
 
-Both gains follow the [gain input rules](feedback/index.md#gain-inputs).
+Both gains follow the {ref}`gain input rules <controller-gain-inputs>`.
 The time-scale parameter `epsilon` must be finite and strictly positive.
 
 Using the measured body magnetic field $\mathbf{B}_b$ (when $\|\mathbf{B}_b\|_2^2 > 10^{-18}$), the desired torque is projected onto the plane orthogonal to $\mathbf{B}_b$:
