@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_submatrix};
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
@@ -572,20 +573,6 @@ pub fn correct_direction<const N: usize>(
     }))
 }
 
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
 fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
     let angle = dot3(v, v).sqrt();
     if angle < 1e-12 {
@@ -634,10 +621,6 @@ fn unit3(v: [f64; 3]) -> [f64; 3] {
     } else {
         v
     }
-}
-
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 
 fn skew(v: [f64; 3]) -> Mat3 {

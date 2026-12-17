@@ -12,6 +12,7 @@ use super::direction_correction::{
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -493,8 +494,8 @@ fn predict_sqrt(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
@@ -591,8 +592,8 @@ fn predict_sqrt_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         return predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa);
@@ -602,7 +603,7 @@ fn predict_sqrt_dynamics(
     let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
     let mut w_mean = [0.0; 3];
     for k in 0..SIGMA_COUNT {
-        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt)?;
         q_prop[k] = qk;
         w_prop[k] = wk;
         for i in 0..3 {
@@ -1478,22 +1479,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky_n(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential SRUKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: sequential SRUKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.base.quaternion = q;
@@ -1549,20 +1537,6 @@ fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
     [q[1] * k, q[2] * k, q[3] * k]
 }
 
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
 fn conjugate(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
@@ -1591,10 +1565,6 @@ fn dcm(q: [f64; 4]) -> Mat3 {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
 }
 
 fn identity6() -> Mat6 {

@@ -1,5 +1,5 @@
 #pragma once
-#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_batched_ukf.hpp"
+#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/batched_ukf_diagnostics.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_srukf.hpp"
@@ -158,6 +158,20 @@ private:
   std::vector<Reading> reading_layout_;
   Eigen::VectorXd readings_;
   SampleRows scratch_;
+  // A copied sampler has its own scratch matrices. Bind to those on first use.
+  struct BatchedDiagnosticsCache {
+    std::optional<omni::hardware::estimator::detail::BatchedUKFDiagnostics> view;
+    BatchedDiagnosticsCache() = default;
+    BatchedDiagnosticsCache(const BatchedDiagnosticsCache &) noexcept {}
+    BatchedDiagnosticsCache(BatchedDiagnosticsCache &&other) noexcept {
+      other.view.reset();
+    }
+    // Assignment by value also clears the source view on a move.
+    BatchedDiagnosticsCache &operator=(BatchedDiagnosticsCache) noexcept {
+      view.reset();
+      return *this;
+    }
+  } batched_diagnostics_;
   std::size_t sensor_count_ = 0;
   // Whether an estimator state has been loaded; it survives switches to
   // modes without an estimator.

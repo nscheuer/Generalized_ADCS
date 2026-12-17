@@ -13,28 +13,22 @@ namespace hardware = omni::hardware;
 namespace {
 struct BoundADCSSubsystem {
   hardware::ADCSSubsystem native;
-  py::list reaction_wheels;
-  py::list magnetorquers;
-  py::list thrusters;
-  py::list sensors;
+  py::tuple reaction_wheels;
+  py::tuple magnetorquers;
+  py::tuple thrusters;
+  py::tuple sensors;
   py::object estimator = py::none();
   py::object state_machine = py::none();
   py::object controller = py::none();
   py::object orbit_estimator = py::none();
 
-  BoundADCSSubsystem(py::list wheels, py::list torquers, py::list thr)
+  BoundADCSSubsystem(py::tuple wheels, py::tuple torquers, py::tuple thr)
       : native(), reaction_wheels(std::move(wheels)),
         magnetorquers(std::move(torquers)), thrusters(std::move(thr)) {}
 };
 
-py::list as_list(const py::object &value) {
-  if (value.is_none()) {
-    return py::list();
-  }
-  if (PyList_Check(value.ptr()) != 0) {
-    return py::reinterpret_borrow<py::list>(value);
-  }
-  return py::list(value);
+py::tuple as_tuple(const py::object &value) {
+  return value.is_none() ? py::tuple() : py::tuple(value);
 }
 
 // Construct the variant directly: pybind11's generic variant caster requires
@@ -78,7 +72,7 @@ hardware::Sensor as_sensor(py::handle value) {
   throw py::type_error("sensors must contain native C++ sensor objects");
 }
 
-std::vector<hardware::Sensor> as_native_sensors(const py::list &values) {
+std::vector<hardware::Sensor> as_native_sensors(const py::tuple &values) {
   std::vector<hardware::Sensor> result;
   result.reserve(values.size());
   for (py::handle value : values) {
@@ -89,16 +83,12 @@ std::vector<hardware::Sensor> as_native_sensors(const py::list &values) {
 
 BoundADCSSubsystem make_subsystem(py::object wheels, py::object torquers,
                                   py::object thrusters) {
-  auto wheel_list = as_list(wheels);
-  auto torquer_list = as_list(torquers);
-  auto thruster_list = as_list(thrusters);
-  BoundADCSSubsystem result(std::move(wheel_list), std::move(torquer_list),
-                            std::move(thruster_list));
-  return result;
+  return BoundADCSSubsystem(as_tuple(wheels), as_tuple(torquers),
+                            as_tuple(thrusters));
 }
 
 void validate_orbit_estimator(const py::object &orbit_estimator,
-                              const py::list &sensors) {
+                              const py::tuple &sensors) {
   if (orbit_estimator.is_none())
     return;
   auto type = py::module_::import("GenADCS.backends.cpp.hardware.ADCS_"
@@ -134,7 +124,7 @@ void bind_adcs_subsystem(py::module_ &module) {
              auto result = make_subsystem(std::move(wheels), std::move(torquers),
                                           std::move(thrusters));
              result.native.N = N.cast<int>();
-             result.sensors = as_list(sensors);
+             result.sensors = as_tuple(sensors);
              result.native.sensors = as_native_sensors(result.sensors);
              if (!estimator.is_none()) {
                auto type =
@@ -164,7 +154,7 @@ void bind_adcs_subsystem(py::module_ &module) {
       .def_property(
           "sensors", [](BoundADCSSubsystem &self) { return self.sensors; },
           [](BoundADCSSubsystem &self, py::object value) {
-            auto devices = as_list(value);
+            auto devices = as_tuple(value);
             auto native_devices = as_native_sensors(devices);
             self.native.sensors = std::move(native_devices);
             self.sensors = std::move(devices);
@@ -204,21 +194,21 @@ void bind_adcs_subsystem(py::module_ &module) {
           "reaction_wheels",
           [](BoundADCSSubsystem &self) { return self.reaction_wheels; },
           [](BoundADCSSubsystem &self, py::object value) {
-            auto devices = as_list(value);
+            auto devices = as_tuple(value);
             self.reaction_wheels = std::move(devices);
           })
       .def_property(
           "magnetorquers",
           [](BoundADCSSubsystem &self) { return self.magnetorquers; },
           [](BoundADCSSubsystem &self, py::object value) {
-            auto devices = as_list(value);
+            auto devices = as_tuple(value);
             self.magnetorquers = std::move(devices);
           })
       .def_property(
           "thrusters",
           [](BoundADCSSubsystem &self) { return self.thrusters; },
           [](BoundADCSSubsystem &self, py::object value) {
-            auto devices = as_list(value);
+            auto devices = as_tuple(value);
             self.thrusters = std::move(devices);
           })
       .def("__eq__",

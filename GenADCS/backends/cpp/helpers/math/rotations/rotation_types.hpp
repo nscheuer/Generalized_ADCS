@@ -1,3 +1,5 @@
+// Scalar-first Hamilton quaternions. Attitude maps GCRF to body.
+// See docs/source/CONVENTIONS.md for composition and frame direction.
 #ifndef ADCS_OMNI_HELPERS_ROTATIONS_HPP
 #define ADCS_OMNI_HELPERS_ROTATIONS_HPP
 

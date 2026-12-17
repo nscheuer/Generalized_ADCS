@@ -25,7 +25,16 @@ impl PySatellite {
                 .call0()?
                 .into_py(py),
         };
-        let state_machine = state_machine.unwrap_or_else(|| py.None());
+        // Match the Python and C++ wrappers, which default to a minimal
+        // StateMachine instance rather than None.
+        let state_machine = match state_machine {
+            Some(value) if !value.is_none(py) => value,
+            _ => py
+                .import("GenADCS.backends.python.hardware.state_machine")?
+                .getattr("StateMachine")?
+                .call0()?
+                .into_py(py),
+        };
         let obc = obc.unwrap_or_else(|| py.None());
         Ok(Self {
             inner: NativeSatellite::new(geometry, adcs, state_machine),

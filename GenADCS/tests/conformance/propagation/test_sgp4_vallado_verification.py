@@ -15,12 +15,14 @@ SGP4 reports an error, and report the same error codes as the reference
 """
 
 from importlib import import_module
+from importlib.resources import files
 
 import numpy as np
 import pytest
 
-sgp4_package = pytest.importorskip("sgp4")
-from importlib.resources import files  # noqa: E402
+from GenADCS.tests.conformance._oracles import import_oracle
+
+import_oracle("sgp4")
 
 # tcppver.out prints km to 1e-8 and km/s to 1e-9; a faithful port agrees with
 # the paper's code to round-off amplified over the longest deep-space runs.
