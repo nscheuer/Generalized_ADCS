@@ -26,7 +26,7 @@ const CONDITION_STACK_SIZE: usize = 32;
 fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
     let mut depth = 0_usize;
     for &kind in ops {
-        if !(COND_AND..=COND_EST_FAILED).contains(&kind) {
+        if !(CONDITION_CODE_MIN..=CONDITION_CODE_MAX).contains(&kind) {
             return Err("unknown OBC condition opcode".into());
         }
         match kind {

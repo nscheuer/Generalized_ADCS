@@ -11,6 +11,8 @@ from numba import njit
 
 from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M as _R_EARTH_M
 from GenADCS.backends.shared._runtime_spec import (
+    CONDITION_CODE_MIN,
+    CONDITION_CODE_MAX,
     _FDIR_ANGULAR_RATE,
     _FDIR_WHEEL_SAT,
     _FDIR_ACE,
@@ -329,7 +331,7 @@ def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
     depth = 0
     for index in range(start, end):
         kind = ops[index]
-        if not _COND_AND <= kind <= _COND_EST_FAILED:
+        if not CONDITION_CODE_MIN <= kind <= CONDITION_CODE_MAX:
             raise ValueError("unknown OBC condition opcode")
         if kind in (_COND_AND, _COND_OR):
             depth -= 1
