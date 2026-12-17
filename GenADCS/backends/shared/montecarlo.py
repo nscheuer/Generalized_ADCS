@@ -597,7 +597,7 @@ def _mute_progress(solver: Any) -> Any:
         try:
             quiet = copy.copy(quiet)
             quiet.progress = False
-        except Exception:
+        except (AttributeError, TypeError):  # cannot be copied, or progress is read-only
             pass
     inner = getattr(quiet, "coupled", None)
     if inner is not None and getattr(inner, "progress", False):
@@ -607,7 +607,7 @@ def _mute_progress(solver: Any) -> Any:
             inner = copy.copy(inner)
             inner.progress = False
             quiet.coupled = inner
-        except Exception:
+        except (AttributeError, TypeError):
             pass
     return quiet
 

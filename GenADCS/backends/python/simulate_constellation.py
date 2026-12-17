@@ -51,7 +51,7 @@ from .hardware.ADCS_subsystem.estimator.runtime import (
     switch_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
+    SensorConfig,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
@@ -334,7 +334,7 @@ def simulate_constellation(
 
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
     seeds = np.empty(n_sats, dtype=np.uint64)
-    prepared = []
+    prepared: list[tuple[np.ndarray, int, SensorConfig, Any, Any, Any]] = []
     # Check the entire fleet before sampling or controlling its first member.
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list, strict=True)):
         rt = _prepare(sat, environment, dyn)
@@ -462,8 +462,11 @@ def simulate_constellation(
         est_inherits[i] = est_inherit
         live = est_table.allocate_live(rt.wheel_commands.size)
         cov_start, estimates = allocate_estimates(
-            s_rows, est_table, s_cfg,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            s_rows,
+            est_table,
+            s_cfg,
+            estimator_flags,
+            orbit_record_width(orbit_rt),
         )
         cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].

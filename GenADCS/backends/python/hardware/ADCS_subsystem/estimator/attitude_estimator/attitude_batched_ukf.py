@@ -68,7 +68,7 @@ class AttitudeBatchedUKF(AttitudeFilter):
 
     A sensor with a finite reading that cannot be used (its predicted
     measurement is not finite, or its innovation covariance is singular) is
-    skipped with a printed warning.
+    skipped, and counted in ``skipped_measurements`` by a simulation.
 
     Diagnostics (innovation, its covariance, NIS, residual, gain) describe the
     last update of the tick: the last fine sensor applied, or the first three
@@ -148,9 +148,17 @@ def _select(matrix, rows, cols):
 
 
 @njit(cache=True, nogil=True)
-def _nonsingular_rows(p_zz, block_sensor, block_start, block_width, n_blocks):
+def _nonsingular_rows(
+    p_zz: np.ndarray,
+    block_sensor: np.ndarray,
+    block_start: np.ndarray,
+    block_width: np.ndarray,
+    n_blocks: int,
+    skipped: np.ndarray | None,
+) -> np.ndarray:
     """Rows of the sensor blocks kept after dropping each block that makes
-    the stacked innovation covariance fail the shared singular test."""
+    the stacked innovation covariance fail the shared singular test. Each
+    dropped sensor is counted in ``skipped`` or, without it, reported."""
     rows = np.empty(p_zz.shape[0], dtype=np.int64)
     kept = 0
     for b in range(n_blocks):
@@ -161,11 +169,14 @@ def _nonsingular_rows(p_zz, block_sensor, block_start, block_width, n_blocks):
         if ok:
             kept += block_width[b]
         else:
-            print(
-                "WARNING: batched UKF sensor",
-                block_sensor[b],
-                "update skipped (innovation covariance is singular)",
-            )
+            if skipped is not None:
+                skipped[block_sensor[b]] += 1.0
+            else:
+                print(
+                    "WARNING: batched UKF sensor",
+                    block_sensor[b],
+                    "update skipped (innovation covariance is singular)",
+                )
     return rows[:kept].copy()
 
 
@@ -188,11 +199,16 @@ def step(
     kappa: float = 0.0,
     model=None,
     inputs=None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings at one tick.
 
     Fine Sun and fine Earth sensors (codes 4 and 5) are applied one at a time
     after the stacked update of the other sensors; see ``AttitudeBatchedUKF``.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
     """
     if dt != 0.0 and model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -290,11 +306,14 @@ def step(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: batched UKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: batched UKF sensor",
+                        i,
+                        "update skipped (predicted measurement is not finite)",
+                    )
                 continue
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
@@ -331,7 +350,7 @@ def step(
             # Drop only the offending sensors: keep each block, in sensor
             # order, while the kept rows still pass the shared singular test.
             rows = _nonsingular_rows(
-                p_zz, block_sensor, block_start, block_width, n_blocks
+                p_zz, block_sensor, block_start, block_width, n_blocks, skipped
             )
             if rows.size > 0:
                 p_zz = _select(p_zz, rows, rows)
@@ -397,11 +416,14 @@ def step(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: batched UKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: batched UKF sensor",
+                        i,
+                        "update skipped (predicted measurement is not finite)",
+                    )
                 continue
             dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
             # A known attitude gives a constant bearing even when the rate varies.
@@ -413,11 +435,14 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r_i, residual
                 )
             except Exception:
-                print(
-                    "WARNING: batched UKF sensor",
-                    i,
-                    "update skipped (innovation covariance is singular)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: batched UKF sensor",
+                        i,
+                        "update skipped (innovation covariance is singular)",
+                    )
                 continue
             if diagnostics is not None:
                 post_pred = ungated_measurement(q_next, i, sensor_config, references)
