@@ -144,6 +144,7 @@ def run_magnetic_controller(
                 magnetometer_reading=True,
                 gyroscope_reading=True,
                 commanded_magnetic_dipole=True,
+                reference_torque=True,
             ),
         )
         .satellites["sat_000"]
