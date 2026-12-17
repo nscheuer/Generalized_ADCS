@@ -46,7 +46,7 @@ from .propagation._control_loop import (
 from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
 from .hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
 from .hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
+    EstimatorRuntime,
     new_estimator_work,
     switch_estimator,
 )
@@ -471,10 +471,6 @@ def simulate_constellation(
         est_works.append(est_work)
         est_tables.append(est_table)
 
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
-        )
-
         (
             obc_work,
             adcs_work,
@@ -499,9 +495,8 @@ def simulate_constellation(
             mtq_en,
             base_w_max,
             base_m_max,
-            init_kind,
-            init_q,
-            init_p,
+            cast(EstimatorRuntime, est_rt),
+            cast(int, est_inherit),
         )
         sm_scalars = np.array(
             [-1, act_obc_mode, act_adcs_mode, act_adcs_goal, pend_cmd_mode, pend_cmd_goal],

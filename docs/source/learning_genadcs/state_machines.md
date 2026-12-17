@@ -241,6 +241,15 @@ that tick. The ADCS applies any pending OBC command, then its own timeline
 and hardware masks. It samples sensors and updates the estimator before
 running the controller.
 
+At the first tick there is no previous ADCS update. The OBC evaluates
+attitude error and covariance using the estimator selected by the initial
+ADCS mode, including the initial OBC binding and any ADCS timeline entry
+due at zero. A mode-specific prior takes precedence over the subsystem
+default. QUEST, TRIAD and REQUEST have no solution yet, so their placeholder
+attitude cannot trigger an attitude-error check. This preview does not
+consume a command or sensor reading. If the OBC selects another mode, that
+mode processes the first sample.
+
 ```{image} /_static/diagrams/state_machine_step-light.svg
 :class: only-light
 :alt: Activity diagram. Every obc.N steps the OBC checks FDIR first, then telecommands, then Completion and After, then InFOV, then switches the new mode's hardware and the telecommand's, and passes the new mode's ADCS binding on. Every adcs.N steps the ADCS applies the OBC command, then its own timeline, then the new ADCS mode's hardware switches if the mode changed. Then the active controller runs.

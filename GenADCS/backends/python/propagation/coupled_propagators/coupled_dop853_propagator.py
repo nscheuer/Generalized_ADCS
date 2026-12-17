@@ -30,7 +30,6 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -860,9 +859,6 @@ class CoupledDOP853Propagator:
             sensor_rows, est_table, sensor_config,
             bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
-        )
         (
             obc_work,
             adcs_work,
@@ -887,9 +883,8 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            init_kind,
-            init_q,
-            init_p,
+            est_rt,
+            est_inherit,
         )
         sm_scalars = np.array(
             [
