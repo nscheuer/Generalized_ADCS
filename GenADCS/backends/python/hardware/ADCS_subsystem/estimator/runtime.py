@@ -360,25 +360,32 @@ def end_thruster_interval(history, old, elapsed, y, runtime):
 
 
 @njit(cache=True, nogil=True)
-def _predict_augmented_span(kind, q, w, cov, psd, params, model, inputs, dt, y, augmented):
+def _predict_augmented_span(
+    kind: int,
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...],
+    dt: float,
+    y: np.ndarray,
+    augmented: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> None:
     """Advance one span with the wheel impulse already delivered in it."""
     state, aug_psd, meta, previous = augmented
     if meta[1] or meta[3] or meta[5]:
-        # A mechanical parameter is estimated. Keep full inertia and
-        # the measured impulse even when a motor saturated mid-interval.
-        # Treat the reaction as held torque, with no second wheel command.
-        n_w = previous.size
-        if n_w:
-            flags = model[0].copy()
-            flags[1] |= THRUSTER
-            model = (flags,) + model[1:]
-            for i in range(n_w):
-                momentum = y[13 + i]
-                if dt > 0.0:
-                    inputs[3][14:17] += model[3][i] * ((previous[i] - momentum) / dt)
-                previous[i] = momentum
-                inputs[0][i] = 0.0
-                inputs[1][i] = momentum
+        # The measured change includes rotor acceleration and any saturation.
+        # This model uses full inertia and zero rotor terms. With u = -Δh / dt
+        # the RK4 stages follow the ramp from h_start to h_end, applying the
+        # delivered impulse exactly once through the estimator's wheel axes.
+        for i in range(previous.size):
+            momentum = y[13 + i]
+            if dt > 0.0:
+                inputs[0][i] = (previous[i] - momentum) / dt
+                inputs[1][i] = previous[i]
+            previous[i] = momentum
     if dt <= 0.0:
         return
     if kind == EST_AUGMENTED_MEKF:

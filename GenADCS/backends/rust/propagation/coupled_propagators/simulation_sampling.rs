@@ -367,19 +367,24 @@ impl EstimateState {
         if let Some(&meta) = self.aug_meta() {
             let count = model.wheel_axes.len();
             if meta.n_bias < meta.n_aug && count > 0 {
-                // With full inertia use the observed impulse, even when a
-                // wheel saturates. Retain the axes for the noise Jacobian.
+                // The measured wheel change includes rotor acceleration, so
+                // this model has zero rotor inertias. Starting at h0 with
+                // u = (h0 - h1) / dt gives the body the delivered impulse
+                // and lets RK4 sample h throughout this span, even at a stop.
                 let momenta = y
                     .get(13..13 + count)
                     .ok_or("missing wheel momenta in estimator state")?;
-                let (torque, _) = augmented_wheel_inputs(
-                    &model.wheel_axes, momenta, previous_wheels, dt,
-                );
-                inputs.commands[..count].fill(0.);
-                inputs.momentum.copy_from_slice(momenta);
-                for i in 0..3 {
-                    inputs.end[14 + i] += torque[i];
+                if dt > 0. && !previous_wheels.is_empty() {
+                    inputs.momentum.copy_from_slice(previous_wheels);
+                    for i in 0..count {
+                        inputs.commands[i] = (previous_wheels[i] - momenta[i]) / dt;
+                    }
+                } else {
+                    inputs.momentum.copy_from_slice(momenta);
+                    inputs.commands[..count].fill(0.);
                 }
+                previous_wheels.clear();
+                previous_wheels.extend_from_slice(momenta);
             }
             if dt == 0. {
                 return Ok(());
@@ -685,11 +690,16 @@ fn augmented_wheel_inputs(
     let mut torque = [0.0; 3];
     let mut momentum = [0.0; 3];
     for (i, &axis) in axes.iter().enumerate() {
-        momentum = super::add3(momentum, super::scale3(axis, momenta[i]));
-        if dt > 0.0 && !previous.is_empty() {
+        // The prediction without a process model holds one momentum
+        // throughout the span. Use the mean for a linear wheel ramp.
+        let held = if dt > 0.0 && !previous.is_empty() {
             let rate = (previous[i] - momenta[i]) / dt;
             torque = super::add3(torque, super::scale3(axis, rate));
-        }
+            0.5 * (previous[i] + momenta[i])
+        } else {
+            momenta[i]
+        };
+        momentum = super::add3(momentum, super::scale3(axis, held));
     }
     // Keep per-wheel values so an estimator switch projects both endpoints
     // through the new axes. The first sample only seeds the interval.

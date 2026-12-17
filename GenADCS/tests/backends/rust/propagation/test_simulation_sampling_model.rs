@@ -461,3 +461,89 @@ fn covariance_trace_reads_the_live_diagonal_including_the_last_state() {
     let live = sampler(Some(EstimateState::AugmentedMekf(augmented)));
     assert_eq!(live.covariance_trace(), 45.0);
 }
+
+#[test]
+fn augmented_wheel_ramp_preserves_inertial_momentum() {
+    use crate::augmented_attitude_mekf::{AugmentedAttitudeMEKF, PsdSpec};
+    use crate::process_model::ProcessModel;
+
+    let mut r = runtime();
+    r.inertia = [[0.04, 0., 0.], [0., 0.04, 0.], [0., 0., 0.04]];
+    r.wheel_commands[2] = 0.004;
+    r.wheel_max_momentum[2] = 0.002;
+    let model = ProcessModel::new(
+        0,
+        r.inertia,
+        r.wheel_axes.clone(),
+        vec![0.; 3],
+        vec![],
+        &[0.; 3],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        [0.; 3],
+        r.mu,
+    )
+    .unwrap();
+    let base = AugmentedAttitudeMEKF::new(
+        [1., 0., 0., 0.],
+        [0.15, 0., 0.],
+        vec![vec![0.; 12]; 12],
+        [[0.; 3]; 3],
+        PsdSpec::Scalar(0.),
+        None,
+        true,
+        Some([0.04, 0.04, 0.04, 0., 0., 0.]),
+        PsdSpec::Scalar(0.),
+        false,
+        None,
+        PsdSpec::Scalar(0.),
+        false,
+        None,
+        PsdSpec::Scalar(0.),
+        Some(r.inertia),
+        vec![],
+    )
+    .unwrap()
+    .into_runtime_state(&[], None)
+    .unwrap();
+
+    for process in [Some(model), None] {
+        let dynamics = process.is_some();
+        let mut sampler = SimulationSampler::with_process(
+            vec![],
+            [0; 8],
+            Some(EstimateState::AugmentedMekf(base.clone())),
+            process,
+            2461000.5,
+            1,
+            false,
+        );
+        let mut y = vec![0.; 16];
+        y[0] = 1.;
+        y[7] = 7e6;
+        y[15] = 0.002;
+        sampler.sample(&y, 0., 0, &r).unwrap();
+        y[15] = -0.002;
+        sampler.sample(&y, 1., 1, &r).unwrap();
+        // For a spherical body, wx + i wy rotates by integral(hz / J) = 0.
+        // The wheel delivers 0.004 N m s to the body across the full ramp.
+        let out = sampler.estimate_slice();
+        assert!(out[5].abs() < 1e-7, "wy = {}", out[5]);
+        assert!((out[6] - 0.1).abs() < 1e-12);
+        if dynamics {
+            // C(t) = Rz(integral(hz / J)) exp(-[H_inertial / J]x t).
+            // The rotation axis ends in the xz plane. Holding h at zero
+            // throughout the interval would instead leave a y component.
+            assert!(out[2].abs() < 1e-7, "qy = {}", out[2]);
+        }
+        // The same request now does nothing at the stop. Precession
+        // continues at hz / J = -0.05 rad/s without another axial impulse.
+        sampler.sample(&y, 2., 2, &r).unwrap();
+        let out = sampler.estimate_slice();
+        assert!((out[5] + 0.15 * 0.05_f64.sin()).abs() < 1e-7);
+        assert!((out[6] - 0.1).abs() < 1e-12);
+    }
+}
