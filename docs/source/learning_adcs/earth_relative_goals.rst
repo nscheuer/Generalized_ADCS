@@ -55,7 +55,7 @@ with the spacecraft along its orbit.
    :start-at: # Pick the ground target
    :end-before: def boresight_error_deg
 
-``CoordinateGoal`` takes ``lat``, ``lon`` and ``alt``: geodetic latitude and
+``CoordinateGoal`` takes ``lat``, ``lon`` and ``alt_km``: geodetic latitude and
 longitude in degrees and altitude in kilometers. Its target rotates with
 Earth, so the line of sight changes as both Earth and the spacecraft move.
 The nadir goal uses the spacecraft's current position, so its target

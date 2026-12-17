@@ -168,6 +168,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       obc_work = omni::hardware::obc::init_obc_work(obc_rt);
     }
     active_obc_mode = static_cast<int>(obc_work[0]);
+    if (obc_rt.session) obc_rt.pause_for_commands(0.0, y, obc_work);
     const int init_state = active_obc_mode;
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
@@ -349,6 +350,7 @@ bool ControlLoopContext::on_step_pre_record(
 
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
+    if (obc_rt.session) obc_rt.pause_for_commands(elapsed_now, y, obc_work);
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&

@@ -1,3 +1,5 @@
+// Julian dates in the named time scale (UTC, TAI, TT, TDB, UT1).
+// See docs/source/CONVENTIONS.md.
 const SECS: f64 = 86400.0;
 
 /// UTC Julian date and TAI-UTC seconds per row, from the table all backends share.

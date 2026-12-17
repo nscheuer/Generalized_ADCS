@@ -46,7 +46,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::control_loop::ControlLoopContext;
+use super::control_loop::{CommandSession, ControlLoopContext, SessionUpdate};
 use super::process_model::ProcessModel;
 use super::sensor_sampling::{estimate_state_from_py, estimator_model_for, process_model_for};
 use super::simulation_sampling::ModelSatellite;
@@ -217,32 +217,32 @@ fn extract_goal(
         "CoordinateGoal" => {
             let lat: f64 = obj.getattr("lat_deg")?.extract()?;
             let lon: f64 = obj.getattr("lon_deg")?.extract()?;
-            let alt: f64 = obj.getattr("alt_km")?.extract()?;
+            let alt_km: f64 = obj.getattr("alt_km")?.extract()?;
             let boresight = extract_boresight(obj)?;
-            let g = CoordinateGoal::new(lat, lon, Some(alt))
+            let g = CoordinateGoal::new(lat, lon, Some(alt_km))
                 .and_then(|g| g.with_boresight(boresight))
                 .map_err(PyValueError::new_err)?
                 .with_constrain_roll(obj.getattr("constrain_roll")?.extract()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE,
-                [lat, lon, alt, 0.0],
+                [lat, lon, alt_km, 0.0],
                 "CoordinateGoal".to_string(),
             ))
         }
         "CoordinateFMCGoal" => {
             let lat: f64 = obj.getattr("lat_deg")?.extract()?;
             let lon: f64 = obj.getattr("lon_deg")?.extract()?;
-            let alt: f64 = obj.getattr("alt_km")?.extract()?;
+            let alt_km: f64 = obj.getattr("alt_km")?.extract()?;
             let fmc: f64 = obj.getattr("fmc_level")?.extract()?;
             let max_off_nadir: f64 = obj.getattr("max_off_nadir_deg")?.extract()?;
-            let g = CoordinateFMCGoal::new(lat, lon, Some(alt), Some(fmc), Some(max_off_nadir))
+            let g = CoordinateFMCGoal::new(lat, lon, Some(alt_km), Some(fmc), Some(max_off_nadir))
                 .map_err(PyValueError::new_err)?
                 .with_constrain_roll(obj.getattr("constrain_roll")?.extract()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE_FMC,
-                [lat, lon, alt, fmc],
+                [lat, lon, alt_km, fmc],
                 "CoordinateFMCGoal".to_string(),
             ))
         }
@@ -761,7 +761,7 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
         "InFOV" => {
             let lat: f64 = trig_obj.getattr("lat")?.extract()?;
             let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-            let alt: f64 = trig_obj.getattr("alt")?.extract()?;
+            let alt_km: f64 = trig_obj.getattr("alt_km")?.extract()?;
             let max_off: f64 = trig_obj.getattr("max_off_nadir_deg")?.extract()?;
             let negate: bool = trig_obj.getattr("negate")?.extract()?;
             let g_obj = trig_obj.getattr("goal")?;
@@ -771,7 +771,7 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
                 Some(extract_goal(g_obj, eph)?.0)
             };
             Ok(Trigger::InFOV(
-                InFOV::new(lat, lon, alt, max_off, negate, goal)
+                InFOV::new(lat, lon, alt_km, max_off, negate, goal)
                     .map_err(PyValueError::new_err)?,
             ))
         }
@@ -854,11 +854,11 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
         "GroundStationElevationAbove" => {
             let lat: f64 = trig_obj.getattr("lat")?.extract()?;
             let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-            let alt: f64 = trig_obj.getattr("alt")?.extract()?;
+            let alt_km: f64 = trig_obj.getattr("alt_km")?.extract()?;
             let min_el_deg: f64 = trig_obj.getattr("min_el_deg")?.extract()?;
             let negate: bool = trig_obj.getattr("negate")?.extract()?;
             Ok(Trigger::GroundStationElevationAbove(
-                GroundStationElevationAbove::new(lat, lon, alt, min_el_deg, negate)
+                GroundStationElevationAbove::new(lat, lon, alt_km, min_el_deg, negate)
                     .map_err(PyValueError::new_err)?,
             ))
         }
@@ -1022,6 +1022,28 @@ pub(super) fn goal_magnetic_source(runtime_py: &PyAny) -> PyResult<(i32, bool)> 
     Ok((kind, include_static))
 }
 
+struct PythonSession(PyObject);
+
+impl CommandSession for PythonSession {
+    fn pause(&self, t: f64, y: &[f64], mode: usize) -> Result<SessionUpdate, String> {
+        Python::with_gil(|py| {
+            self.0
+                .call_method1(py, "_pause", (t, y.to_vec(), mode))
+                .and_then(|reply| reply.extract(py))
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    fn handled(&self, sequence: i64, t: f64, matched: bool) -> Result<(), String> {
+        Python::with_gil(|py| {
+            self.0
+                .call_method1(py, "_handled", (sequence, t, matched))
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+    }
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &mut SimulationSampler,
@@ -1036,6 +1058,7 @@ pub(super) fn build_control_loop_context(
     runtime_py: &PyAny,
     estimator_models: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
+    member: usize,
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
@@ -1358,6 +1381,14 @@ pub(super) fn build_control_loop_context(
     .with_plant_limits(plant_wheel_max, &runtime.mtq_max_dipole);
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         ctx.ephemeris = Some(eph.load()?);
+    }
+    if ctx.has_obc {
+        let session = _py
+            .import("GenADCS.backends.shared.session")?
+            .call_method1("_claim_session", (member,))?;
+        if !session.is_none() {
+            ctx.attach_session(Box::new(PythonSession(session.into_py(_py))));
+        }
     }
     Ok(Some(ctx))
 }

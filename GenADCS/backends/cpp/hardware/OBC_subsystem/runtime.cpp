@@ -633,7 +633,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.cond_op_fov_idx.push_back(-1);
     } else if (const auto *fv = dynamic_cast<const InFOV *>(trig)) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
-          fv->lat(), fv->lon(), fv->alt());
+          fv->lat(), fv->lon(), fv->alt_km());
       const int fidx = static_cast<int>(rt.cond_fov_ecef.size());
       rt.cond_fov_ecef.push_back(coord->target_ecef_m());
       const double pi = std::acos(-1.0);
@@ -645,7 +645,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     } else if (const auto *gs =
                    dynamic_cast<const GroundStationElevationAbove *>(trig)) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
-          gs->lat(), gs->lon(), gs->alt());
+          gs->lat(), gs->lon(), gs->alt_km());
       const int gs_idx = static_cast<int>(rt.cond_fov_ecef.size());
       rt.cond_fov_ecef.push_back(coord->target_ecef_m());
       const double pi = std::acos(-1.0);
@@ -753,7 +753,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       }
     } else if (const auto *fov = dynamic_cast<const InFOV *>(tr.trigger.get())) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
-          fov->lat(), fov->lon(), fov->alt());
+          fov->lat(), fov->lon(), fov->alt_km());
       const double pi = std::acos(-1.0);
       const double cos_limit = std::cos(fov->max_off_nadir_deg() * pi / 180.0);
       int g_idx = -1;
@@ -1008,6 +1008,29 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   }
 
   return rt;
+}
+
+void OBCRuntime::pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
+                                    const std::vector<double> &work) {
+  if (!session || !time_reached(elapsed_s, session->next_pause_s)) return;
+  const auto [next, arrivals] =
+      session->pause(elapsed_s, y, static_cast<int>(work[0]));
+  session->next_pause_s = next;
+
+  auto &sequences = session->sequences;
+  if (sequences.empty()) sequences.assign(tc_times.size(), -1);
+  const auto cursor = static_cast<std::size_t>(work[1]);
+  for (const auto &[time, code, sequence] : arrivals) {
+    // Keep the consumed prefix untouched. A tie follows all pending commands
+    // at that time, including earlier submissions, before the +inf sentinel.
+    const auto pos = std::upper_bound(tc_times.begin() + cursor,
+                                      tc_times.end() - 1, time);
+    const auto i = pos - tc_times.begin();
+    tc_times.insert(pos, time);
+    tc_codes.insert(tc_codes.begin() + i, code);
+    tc_goals.insert(tc_goals.begin() + i, -1);
+    sequences.insert(sequences.begin() + i, sequence);
+  }
 }
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime) {
@@ -1359,6 +1382,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     while (time_reached(elapsed_s, obc.tc_times[tc_idx])) {
       const int cmd = obc.tc_codes[tc_idx];
       const int tl_goal = obc.tc_goals[tc_idx];
+      bool matched = false;
       ++tc_idx;
       work[1] = static_cast<double>(tc_idx);
       const int start = obc.tc_trans_start[static_cast<std::size_t>(state)];
@@ -1377,9 +1401,14 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           state = st;
           entered_state = state;
           fired_tc_idx = k;
+          matched = true;
           merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
           break;
         }
+      }
+      if (obc.session) {
+        const int sequence = obc.session->sequences[tc_idx - 1];
+        if (sequence >= 0) obc.session->handled(sequence, elapsed_s, matched);
       }
     }
 

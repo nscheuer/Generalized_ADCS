@@ -115,6 +115,7 @@ def prepare_control_loop(
     environment=None,
     model_satellite: Satellite | None = None,
     estimator_models=None,
+    member=0,
 ):
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
@@ -203,6 +204,11 @@ def prepare_control_loop(
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
     )
+    if obc_runtime.enabled:
+        from GenADCS.backends.shared.session import _claim_session
+
+        if _claim_session(member) is not None:
+            obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
