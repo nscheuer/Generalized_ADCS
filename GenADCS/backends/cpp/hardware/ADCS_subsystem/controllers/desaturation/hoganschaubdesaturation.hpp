@@ -25,6 +25,21 @@ void hogan_schaub_mtq_dump(
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> dipole_commands);
 
+// Dump wheel momentum with the capacity an LP or QP allocation left over.
+// Adds equal and opposite wheel and magnetorquer torques to the commands, with
+// one factor in [0, 1] that keeps every actuator within its limit. One or two
+// wheels generally cannot cancel the magnetic torque and leave a net torque.
+void add_leftover_mtq_dump(Eigen::Ref<Eigen::VectorXd> wheel_commands,
+                           Eigen::Ref<Eigen::VectorXd> dipole_commands,
+                           const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,
+                           const Eigen::Ref<const Eigen::MatrixXd> &wheel_axes,
+                           const Eigen::Ref<const Eigen::MatrixXd> &a_pinv, double mtq_gain,
+                           const Eigen::Ref<const Eigen::VectorXd> &target_momenta,
+                           const Eigen::Vector3d &b_body,
+                           const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+                           const Eigen::Ref<const Eigen::VectorXd> &wheel_max_torque,
+                           const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole);
+
 class HoganSchaubManagement final : public Desaturation {
 public:
   // Scalar target, broadcast to every wheel.
