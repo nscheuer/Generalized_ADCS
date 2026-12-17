@@ -33,6 +33,7 @@ jobs:
         run: python -m pip install -r .github/scripts/style-requirements.txt -e .
       - name: Check changed lines against the target branch
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
           PYO3_PYTHON: python
-        run: python .github/scripts/check_changes.py "$BASE"
+        # Compare the checked-out merge against its own first parent, even
+        # when the target branch has advanced since the event was created.
+        run: python .github/scripts/check_changes.py HEAD^1
