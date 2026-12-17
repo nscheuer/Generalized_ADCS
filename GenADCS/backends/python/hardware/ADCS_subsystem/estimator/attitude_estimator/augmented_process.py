@@ -29,7 +29,12 @@ def _build_inertia(j6: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
-def _at_parameters(state, meta, model, inputs):
+def _at_parameters(
+    state: np.ndarray,
+    meta: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...],
+) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
     """Substitute the estimated parameters without mutating the row model."""
     inertia, inverse = model[1], model[2]
     if meta[1]:
