@@ -2,6 +2,7 @@ import math
 from dataclasses import dataclass, field
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
+from GenADCS.backends.shared.solver_settings import check_coupled_settings
 
 from .attitude_solver import AttitudeSolver
 from .coupled_solver import CoupledSolver
@@ -27,8 +28,8 @@ class Solver:
     :type coupled: CoupledSolver | None
     :param tf: Final simulation time in seconds (required for split mode). With
         ``coupled`` the ``CoupledSolver``'s own ``tf``, ``progress`` and
-        ``progress_chunk_steps`` are used. Giving a different value here raises
-        ``ValueError``.
+        ``progress_chunk_steps`` are used. A different ``tf`` here raises
+        ``ValueError``; different progress settings give a warning.
     :type tf: float | None
     :param progress: Whether to display progress updates.
     :type progress: bool
@@ -69,14 +70,9 @@ class Solver:
                 "a CoupledSolver applies the thruster force"
             )
         if self.coupled is not None:
-            # A default cannot be told apart from a value the caller left out.
-            for name, default in (("tf", None), ("progress", True), ("progress_chunk_steps", 500)):
-                value, used = getattr(self, name), getattr(self.coupled, name)
-                if value != default and value != used:
-                    raise ValueError(
-                        f"{name}={value!r} differs from the CoupledSolver's {used!r}, "
-                        "which is the one used; set it on the CoupledSolver"
-                    )
+            check_coupled_settings(
+                self.coupled, self.tf, self.progress, self.progress_chunk_steps, stacklevel=4
+            )
         if self.coupled is None:
             if self.tf is None or not math.isfinite(float(self.tf)) or self.tf < 0:
                 raise ValueError("separate solvers require a finite nonnegative tf")

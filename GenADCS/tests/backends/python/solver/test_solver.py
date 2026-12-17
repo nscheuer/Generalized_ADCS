@@ -1,6 +1,4 @@
 import math
-from typing import Any
-
 import pytest
 
 from GenADCS.backends.python.config import DynamicsConfig
@@ -57,20 +55,6 @@ def test_split_and_coupled_solver_construction() -> None:
 def test_solver_rejects_ambiguous_or_incomplete_composition(kwargs: dict) -> None:
     with pytest.raises(ValueError, match="coupled solver or both"):
         Solver(**kwargs)
-
-
-@pytest.mark.parametrize("setting", [{"tf": 5.0}, {"progress": False}, {"progress_chunk_steps": 7}])
-def test_coupled_settings_that_would_be_ignored_are_rejected(setting: dict[str, Any]) -> None:
-    inner = CoupledSolver(CoupledRK4Propagator(0.5), tf=10.0)
-    with pytest.raises(ValueError, match=f"^{next(iter(setting))}=.*set it on the CoupledSolver"):
-        Solver(coupled=inner, **setting)
-
-
-def test_coupled_settings_that_agree_are_accepted() -> None:
-    inner = CoupledSolver(
-        CoupledRK4Propagator(0.5), tf=10.0, progress=False, progress_chunk_steps=7
-    )
-    Solver(coupled=inner, tf=10.0, progress=False, progress_chunk_steps=7)
 
 
 def test_split_solver_validates_tf_dt_and_chunk_steps() -> None:
