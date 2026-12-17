@@ -19,6 +19,7 @@ pub const DIAGNOSTIC_FIELDS: &[&str] = &[
     "measurement_residual",
     "kalman_gain",
     "expected_reading_missing",
+    "skipped_measurements",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

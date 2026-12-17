@@ -20,6 +20,15 @@ def test_mrp_roundtrip_shadow_and_rotation(rotations: Any) -> None:
     )
 
 
+def test_mrp_explicit_shadow_preserves_nonprimary_components(rotations: Any) -> None:
+    primary = rotations.Modified_Rodriguez_Parameters([0.1, 0.0, 0.0])
+    shadow = primary.switch_shadow_set()
+    # A rotation comparison alone cannot detect an unintended second switch.
+    np.testing.assert_allclose(shadow.components, [-10.0, 0.0, 0.0], rtol=1e-14)
+    np.testing.assert_allclose(primary.components, [0.1, 0.0, 0.0])
+    np.testing.assert_allclose(shadow.switch_shadow_set().components, primary.components)
+
+
 def test_mrp_invalid_and_identity_shadow(rotations: Any) -> None:
     with pytest.raises((ValueError, TypeError)):
         rotations.Modified_Rodriguez_Parameters([np.nan, 0, 0])

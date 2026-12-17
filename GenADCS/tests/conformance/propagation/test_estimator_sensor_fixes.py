@@ -274,6 +274,88 @@ def test_enabling_filter_does_not_replay_wheel_impulse(backend: str) -> None:
     np.testing.assert_allclose(fields["estimated_rate"][200], ZERO, rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("solver", ["rk4", "split", "dop853"])
+@pytest.mark.parametrize(
+    "cls", [AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF]
+)
+def test_augmented_filter_precession_during_a_wheel_ramp(
+    backend: str, solver: str, cls: type
+) -> None:
+    """A z wheel on a spherical body turns the transverse rate through integral(h / J)."""
+    dt, inertia, rotor, limit, h0 = 0.25, 0.5, 0.01, 0.02, 0.02
+    rate = np.array([0.3, 0.0, 0.0])
+    tensor = inertia * np.eye(3)
+    estimator = cls(
+        IDENTITY,
+        rate,
+        1e-12 * np.eye(12),
+        0.0,
+        estimate_inertia=True,
+        initial_inertia=tensor,
+    )
+    controller = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=1.0, kd=0.2),
+        feedforward=Passthrough(),
+        allocator=L2Allocator(),
+    )
+    goal = QuaternionGoal((np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4)))
+    mode = ADCSMode("slew", goal=goal, controller=controller)
+    wheel = ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), rotor, limit, 1.0)
+    adcs = ADCSSubsystem(
+        N=1,
+        estimator=estimator,
+        reaction_wheels=[wheel],
+        state_machine=ADCSStateMachine(initial="slew", modes=[mode]),
+    )
+    state = State(
+        AttitudeState(IDENTITY, rate),
+        _orbit(),
+        WheelMomentumState(wheel_momentum=[h0]),
+    )
+    from GenADCS import (
+        AttitudeSolver,
+        CoupledDOP853Propagator,
+        KeplerianOrbitalPropagator,
+        OrbitalSolver,
+        RK4AttitudePropagator,
+    )
+
+    if solver == "split":
+        run = Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt)),
+            tf=dt,
+            progress=False,
+        )
+    else:
+        prop = CoupledRK4Propagator(dt) if solver == "rk4" else CoupledDOP853Propagator(dt)
+        run = CoupledSolver(prop, tf=dt, progress=False)
+    result = simulate(
+        Satellite(SatelliteGeometry(4.0, tensor), adcs=adcs),
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        run,
+        backend=backend,
+        resultsformat=ResultsFormat(estimated_rate=True, commanded_wheel_torque=True),
+    ).satellites["sat_000"]
+
+    # Motor torque is capped throughout the first interval, with no momentum
+    # saturation. The rotor contributes to the measured relative momentum.
+    wz = -limit * dt / (inertia - rotor)
+    h1 = h0 - inertia * wz
+    # Euler's equation gives d(wx + i wy)/dt = i h(t) (wx + i wy) / J.
+    angle = (h0 + h1) * dt / (2.0 * inertia)
+    expected = [rate[0] * np.cos(angle), rate[0] * np.sin(angle), wz]
+    assert result.commanded_wheel_torque is not None
+    assert result.satellite_wheel_momenta is not None
+    assert result.estimated_rate is not None
+    np.testing.assert_allclose(result.commanded_wheel_torque[0, 0], -limit, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.satellite_wheel_momenta[1, 0], h1, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.estimated_rate[1], expected, rtol=0, atol=1e-9)
+
+
 # --- NEES of the augmented filters -------------------------------------------
 
 

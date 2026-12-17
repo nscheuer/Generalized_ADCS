@@ -189,9 +189,9 @@ impl CoordinateGoal {
     /// Leave roll free unless asked, as the orbit-relative goals do.
     pub const DEFAULT_CONSTRAIN_ROLL: bool = false;
 
-    pub fn new(lat: f64, lon: f64, alt: Option<f64>) -> Result<Self, String> {
-        let alt = alt.unwrap_or(0.0);
-        if !lat.is_finite() || !lon.is_finite() || !alt.is_finite() {
+    pub fn new(lat: f64, lon: f64, alt_km: Option<f64>) -> Result<Self, String> {
+        let alt_km = alt_km.unwrap_or(0.0);
+        if !lat.is_finite() || !lon.is_finite() || !alt_km.is_finite() {
             return Err("latitude, longitude, and altitude must be finite".into());
         }
         if !(-90.0..=90.0).contains(&lat) {
@@ -200,14 +200,14 @@ impl CoordinateGoal {
         if !(-180.0..=180.0).contains(&lon) {
             return Err("longitude must be between -180 and 180 degrees".into());
         }
-        if alt < -6378.137 {
+        if alt_km < -6378.137 {
             return Err("altitude is below the WGS84 ellipsoid center".into());
         }
-        let target_ecef_m = Self::geodetic_to_ecef(lat, lon, alt);
+        let target_ecef_m = Self::geodetic_to_ecef(lat, lon, alt_km);
         Ok(Self {
             lat_deg: lat,
             lon_deg: lon,
-            alt_km: alt,
+            alt_km,
             target_ecef_m,
             boresight: [0.0, 0.0, 1.0],
             constrain_roll: Self::DEFAULT_CONSTRAIN_ROLL,
@@ -257,6 +257,10 @@ impl CoordinateGoal {
 }
 
 impl Goal for CoordinateGoal {
+    fn pointing_axis(&self) -> [f64; 3] {
+        self.boresight()
+    }
+
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
         validate_reference_state(state)?;
         if !epoch_jd.is_finite() {

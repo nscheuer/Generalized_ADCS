@@ -9,9 +9,10 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
+from GenADCS.backends.shared.validation import check_shape
 
 from .kernels import fine_direction_available, fine_direction_measurement
-from .sensor import advance_sensor_bias, validate_fine_sensor_fov
+from .sensor import StandaloneStream, advance_sensor_bias, validate_fine_sensor_fov
 
 
 class FineEarthSensor:
@@ -23,6 +24,9 @@ class FineEarthSensor:
     center on the boresight. Angles and FOV limits are in radians.
     """
 
+    _measurement_stream = StandaloneStream.FINE_EARTH_SENSOR
+    seed = 0
+
     def __init__(
         self,
         position: np.ndarray,
@@ -33,18 +37,13 @@ class FineEarthSensor:
         fov_half_angles: np.ndarray,
         estimate_bias: bool = False,
     ) -> None:
-        if (
-            position.shape != (3,)
-            or orientation.shape != (4,)
-            or misalignment.shape != (4,)
-        ):
-            raise ValueError("position must be a 3-vector and orientations quaternions")
-        if (
-            noise.shape != (2, 2)
-            or (not isinstance(bias, Bias) and bias.shape != (2,))
-            or fov_half_angles.shape != (2,)
-        ):
-            raise ValueError("noise must be 2x2; bias and FOV must be 2-vectors")
+        check_shape("position", position, (3,))
+        check_shape("orientation", orientation, (4,))
+        check_shape("misalignment", misalignment, (4,))
+        check_shape("noise", noise, (2, 2))
+        if not isinstance(bias, Bias):
+            check_shape("bias", bias, (2,))
+        check_shape("fov_half_angles", fov_half_angles, (2,))
         validate_fine_sensor_fov(fov_half_angles)
         self.position = position
         self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))

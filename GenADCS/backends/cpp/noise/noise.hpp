@@ -21,6 +21,11 @@ public:
   explicit Noise(std::optional<Eigen::MatrixXd> covariance = std::nullopt,
                  std::optional<Eigen::VectorXd> mean = std::nullopt,
                  std::optional<Bounds> bounds = std::nullopt);
+  /// @brief Set the seed and restart standalone sampling at tick zero.
+  void set_seed(std::uint64_t value) {
+    seed = value;
+    tick = 0;
+  }
   /// @brief Apply additive correlated Gaussian noise to a vector.
   /// @param value Nominal input vector.
   /// @param dt Time step in seconds.

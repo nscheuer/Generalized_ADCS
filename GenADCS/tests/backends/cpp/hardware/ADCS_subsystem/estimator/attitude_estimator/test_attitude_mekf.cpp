@@ -110,8 +110,8 @@ int main() {
     rejected = true;
   }
   CHECK(rejected);
-  AttitudeMEKF estimator(state.quaternion, state.rate, state.covariance,
-                         Eigen::Matrix3d::Zero(), {"estimated_covariance"});
+  AttitudeMEKF estimator(state.quaternion, state.rate, state.covariance, Eigen::Matrix3d::Zero(),
+                         {"estimated_covariance"});
   Eigen::VectorXd times(3);
   times << 0, 0.5, 1;
   Eigen::MatrixXd truth = Eigen::MatrixXd::Zero(3, 7);
@@ -121,8 +121,8 @@ int main() {
   samples.row(2).setConstant(std::numeric_limits<double>::quiet_NaN());
   // Standalone sampling uses its explicit fields. The constructor selection
   // is for simulate(). With unit gyro noise and prior variance, Pww = I/2.
-  const auto full = AttitudeMEKF::sample(
-      estimator, times, truth, samples, {sensor}, 1, {"estimated_covariance"});
+  const auto full =
+      AttitudeMEKF::sample(estimator, times, truth, samples, {sensor}, 1, {"estimated_covariance"});
   CHECK(full.size() == 1);
   CHECK(full.at("estimated_covariance").cols() == 36);
   CHECK(std::abs(full.at("estimated_covariance")(0, 3 * 6 + 3) - 0.5) < 1e-12);

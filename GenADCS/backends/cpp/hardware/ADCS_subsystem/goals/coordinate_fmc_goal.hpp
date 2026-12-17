@@ -21,7 +21,7 @@ public:
   /// Imagers need the footprint motion along a known body axis (+X).
   static constexpr bool kDefaultConstrainRoll = true;
 
-  CoordinateFMCGoal(double lat, double lon, double alt = 0.0,
+  CoordinateFMCGoal(double lat, double lon, double alt_km = 0.0,
                     double fmc_level = 1.0, double max_off_nadir_deg = 45.0,
                     bool constrain_roll = kDefaultConstrainRoll);
 

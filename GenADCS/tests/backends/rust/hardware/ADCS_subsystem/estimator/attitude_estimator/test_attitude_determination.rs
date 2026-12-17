@@ -118,6 +118,7 @@ fn step_determination_resolves_and_holds_in_eclipse() {
         enabled: vec![true; 3],
         offsets: vec![0, 3, 6],
         reference: vec![[0.0; 3]; 3],
+        ..SensorConfig::default()
     };
     // The Sun lies along the coarse Sun normal, so the reading is the full
     // sensitivity: a shorter reading would mean an unseen Sun component.
@@ -208,6 +209,7 @@ fn request_resolves_from_a_magnetometer_once_the_field_has_turned() {
         enabled: vec![true; 2],
         offsets: vec![0, 3],
         reference: vec![[0.0; 3]; 2],
+        ..SensorConfig::default()
     };
     let rate = [0.02, -0.01, 0.015];
     let axis_norm = (0.3f64 * 0.3 + 0.9 * 0.9 + 0.2 * 0.2).sqrt();
@@ -313,6 +315,7 @@ fn noisy_gyro_magnetometer() -> SensorConfig {
         enabled: vec![true; 2],
         offsets: vec![0, 3],
         reference: vec![[0.0; 3]; 2],
+        ..SensorConfig::default()
     }
 }
 

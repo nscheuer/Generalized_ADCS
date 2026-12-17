@@ -35,7 +35,10 @@ ModifiedRodriguesParameters::from_dcm(const Matrix3 &matrix) {
 }
 ModifiedRodriguesParameters
 ModifiedRodriguesParameters::switch_shadow_set() const {
-  return ModifiedRodriguesParameters(mrp_shadow_set(parameters_));
+  // The public constructor would switch a large shadow back to the primary set.
+  auto shadow = *this;
+  shadow.parameters_ = mrp_shadow_set(parameters_);
+  return shadow;
 }
 ModifiedRodriguesParameters ModifiedRodriguesParameters::normalized() const {
   return ModifiedRodriguesParameters(parameters_);

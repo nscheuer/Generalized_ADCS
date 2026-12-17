@@ -77,11 +77,11 @@ Eigen::VectorXd Noise::sample(std::uint64_t seed_value,
     throw std::logic_error(
         "configure a covariance or use a concrete noise model");
   }
+  // Standalone covariance draws use their own stream. Stream 0 belongs
+  // to the first sensor in a simulation.
   auto values = omni::helpers::random::standard_normals(
-      seed_value, tick_value, 0,
-      static_cast<std::uint32_t>(cholesky_factor->rows()));
-  return *cholesky_factor *
-         Eigen::Map<Eigen::VectorXd>(values.data(), values.size());
+      seed_value, tick_value, 0x40000000U, static_cast<std::uint32_t>(cholesky_factor->rows()));
+  return *cholesky_factor * Eigen::Map<Eigen::VectorXd>(values.data(), values.size());
 }
 Eigen::VectorXd Noise::apply(const Eigen::VectorXd &value, double) {
   if (!cholesky_factor) {

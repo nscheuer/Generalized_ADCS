@@ -7,7 +7,6 @@ import pytest
 
 import GenADCS as g
 
-
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 PRIOR = np.diag([0.1, 0.2, 0.3, 0.01, 0.02, 0.03])
 PRIOR[0, 3] = PRIOR[3, 0] = 0.005
@@ -16,7 +15,9 @@ PRIOR[0, 3] = PRIOR[3, 0] = 0.005
 @pytest.mark.parametrize("source", ("constructor", "format", "neither"))
 def test_mekf_record_selects_full_covariance(adcs_api: ModuleType, source: str) -> None:
     backend = {"python": "Python", "cpp": "C", "rust": "Rust"}[adcs_api.__name__.split(".")[2]]
-    record = ("estimated_covariance",) if source == "constructor" else ("estimated_rate_covariance",)
+    record = (
+        ("estimated_covariance",) if source == "constructor" else ("estimated_rate_covariance",)
+    )
     estimator = adcs_api.AttitudeMEKF(IDENTITY, np.zeros(3), PRIOR.copy(), 0.0, record=record)
     assert set(estimator.record) == set(record)
     satellite = g.Satellite(
@@ -28,11 +29,16 @@ def test_mekf_record_selects_full_covariance(adcs_api: ModuleType, source: str) 
         g.OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 7_612.6, 0.0), 2_461_000.5),
     )
     result = g.simulate(
-        satellite, g.Environment(), g.DynamicsConfig(forces=[], torques=[]), state,
+        satellite,
+        g.Environment(),
+        g.DynamicsConfig(forces=[], torques=[]),
+        state,
         g.CoupledSolver(g.CoupledRK4Propagator(0.5), tf=0.5, progress=False),
         backend=backend,
         resultsformat=g.ResultsFormat(
-            N=1, estimated_covariance=source == "format", estimated_attitude_covariance=True,
+            N=1,
+            estimated_covariance=source == "format",
+            estimated_attitude_covariance=True,
         ),
     )
     fields = result.satellites["sat_000"].fields
@@ -52,7 +58,9 @@ def test_mekf_record_selects_full_covariance(adcs_api: ModuleType, source: str) 
 
 
 def test_mekf_record_set_and_invalid_field(adcs_api: ModuleType) -> None:
-    estimator = adcs_api.AttitudeMEKF(IDENTITY, np.zeros(3), PRIOR, 0.0, record={"estimated_covariance"})
+    estimator = adcs_api.AttitudeMEKF(
+        IDENTITY, np.zeros(3), PRIOR, 0.0, record={"estimated_covariance"}
+    )
     assert set(estimator.record) == {"estimated_covariance"}
     with pytest.raises(ValueError, match="diagnostic"):
         adcs_api.AttitudeMEKF(IDENTITY, np.zeros(3), PRIOR, 0.0, record=("estimated_inertia",))

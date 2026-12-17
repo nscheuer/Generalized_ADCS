@@ -5,13 +5,17 @@
 namespace py = pybind11;
 using namespace omni::propagation;
 void bind__coupled_dynamics(py::module_ &m) {
-  m.def("derivative", [](Vector y, double jd, py::object p) {
-    auto r = runtime_from_python(p);
+  m.def("derivative", [](Vector y, double jd, py::object runtime) {
+    auto r = runtime_from_python(runtime);
     return derivative(y, jd, r);
-  });
-  m.def("project", [](Vector y, py::object p) {
-    auto r = runtime_from_python(p);
+  },
+        py::arg("y"), py::arg("jd"), py::arg("runtime"),
+        "Return coupled state rates per second at UTC Julian date jd.");
+  m.def("project", [](Vector y, py::object runtime) {
+    auto r = runtime_from_python(runtime);
     project(y, r);
     return y;
-  });
+  },
+        py::arg("y"), py::arg("runtime"),
+        "Enforce wheel momentum limits (N m s) and adjust the body rate (rad/s).");
 }

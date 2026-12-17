@@ -46,7 +46,11 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, MagSpin
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import VectorGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    NadirGoal,
+    TwoVectorGoal,
+    VectorGoal,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 
 BACKENDS = ("Python", "C", "Rust")
@@ -88,15 +92,29 @@ def _solver(name: str) -> CoupledSolver | Solver:
 
 @lru_cache(maxsize=None)
 def _run(start: str, solver_name: str, backend: str) -> dict[str, np.ndarray]:
+    return _simulate(start, solver_name, backend, VectorGoal(tuple(TARGET)))
+
+
+def _simulate(
+    start: str,
+    solver_name: str,
+    backend: str,
+    goal: VectorGoal | TwoVectorGoal | NadirGoal,
+    *,
+    initial_momentum: np.ndarray | None = None,
+    spin_axis: np.ndarray = AXIS,
+) -> dict[str, np.ndarray]:
     attitude, rate, _ = START[start]
+    if initial_momentum is not None:
+        rate = tuple(np.linalg.solve(INERTIA, initial_momentum))
     machine = ADCSStateMachine(
         initial="spin",
         modes=[
             ADCSMode(
                 "spin",
-                goal=VectorGoal(tuple(TARGET)),
+                goal=goal,
                 controller=MagSpin(
-                    axis=tuple(AXIS),
+                    axis=tuple(spin_axis),
                     target_momentum=TARGET_MOMENTUM,
                     tol_ss=TOL_SS,
                     tol_p=TOL_P,
@@ -129,22 +147,27 @@ def _run(start: str, solver_name: str, backend: str) -> dict[str, np.ndarray]:
             julian_date=2_461_000.5,
         ),
     )
-    return simulate(
-        satellite,
-        environment,
-        DynamicsConfig(forces=[], torques=[]),
-        state,
-        _solver(solver_name),
-        backend=backend,
-        seed=4,
-        resultsformat=ResultsFormat(
-            N=EVERY,
-            satellite_attitude=True,
-            satellite_rate=True,
-            magnetometer_reading=True,
-            commanded_magnetic_dipole=True,
-        ),
-    ).satellites["sat_000"].fields
+    return (
+        simulate(
+            satellite,
+            environment,
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            _solver(solver_name),
+            backend=backend,
+            seed=4,
+            resultsformat=ResultsFormat(
+                N=EVERY,
+                satellite_attitude=True,
+                satellite_rate=True,
+                goal_attitude=True,
+                magnetometer_reading=True,
+                commanded_magnetic_dipole=True,
+            ),
+        )
+        .satellites["sat_000"]
+        .fields
+    )
 
 
 def _body_from_inertial(q: np.ndarray) -> np.ndarray:
@@ -222,3 +245,117 @@ def test_spin_up_moves_the_momentum_toward_the_target_spin(
     momentum = np.asarray(fields["satellite_rate"], dtype=np.float64) @ INERTIA.T
     error = np.linalg.norm(TARGET_MOMENTUM * AXIS - momentum, axis=1)
     assert np.all(np.diff(error) < 0.0)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("solver_name", SOLVERS)
+@pytest.mark.parametrize(
+    "axis,locked",
+    [
+        ((1.0, 0.0, 0.0), False),
+        ((0.0, 1.0, 0.0), True),
+        ((0.0, 0.0, -1.0), False),
+        ((1.0, -2.0, 3.0), True),
+    ],
+)
+def test_magspin_uses_the_goal_boresight_independently_of_spin_axis(
+    backend: str, solver_name: str, axis: tuple[float, float, float], locked: bool
+) -> None:
+    goal = VectorGoal(TARGET, body_axis=axis, constrain_roll=locked)
+    fields = _simulate("pointing", solver_name, backend, goal)
+    expected, branches = _expected(fields)
+    assert set(branches) == {"pointing"}
+    np.testing.assert_allclose(
+        fields["commanded_magnetic_dipole"], expected, rtol=1e-9, atol=1e-13
+    )
+    # The recorded goal retains the requested attitude, including roll.
+    bore = np.asarray(axis) / np.linalg.norm(axis)
+    dcm = _body_from_inertial(fields["goal_attitude"])
+    np.testing.assert_allclose(
+        dcm @ TARGET, np.broadcast_to(bore, (len(dcm), 3)), atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_magspin_tracks_the_primary_two_vector_correspondence(backend: str) -> None:
+    goal = TwoVectorGoal((TARGET, (1.0, 0.0, 0.0)), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+    fields = _simulate("pointing", "rk4", backend, goal)
+    expected, _ = _expected(fields)
+    np.testing.assert_allclose(
+        fields["commanded_magnetic_dipole"], expected, rtol=1e-9, atol=1e-13
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_magspin_nadir_uses_the_direction_to_the_body(backend: str) -> None:
+    # At t=0 the satellite is on the inertial +X axis with identity attitude.
+    # The -X boresight already sees nadir, but the +Z spin momentum must turn.
+    goal = NadirGoal(boresight=(-1.0, 0.0, 0.0))
+    fields = _simulate("pointing", "rk4", backend, goal)
+    field = fields["magnetometer_reading"][0]
+    raw = np.cross(field, np.array([-1.0, 0.0, -1.0]))
+    size = np.linalg.norm(raw)
+    expected = MAX_DIPOLE * np.tanh(GAIN * size) * raw / size
+    assert np.linalg.norm(expected) > 1e-3
+    np.testing.assert_allclose(
+        fields["commanded_magnetic_dipole"][0], expected, rtol=1e-9, atol=1e-13
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("solver_name", SOLVERS)
+@pytest.mark.parametrize("target_angle,pointing", [(0.14, False), (0.43, True)])
+def test_magspin_points_angular_momentum_even_when_rate_points_elsewhere(
+    backend: str, solver_name: str, target_angle: float, pointing: bool
+) -> None:
+    # The three directions play distinct roles. Body +Z is the target
+    # momentum axis, +Y is the goal boresight, and H is tilted in the XZ plane.
+    # With J = diag(2, 2, 3) * 1e-3, H and omega tilt 12.53 and 18.43 degrees.
+    h = TARGET_MOMENTUM * np.array([0.2, 0.0, 0.9])
+    target = np.array([np.sin(target_angle), 0.0, np.cos(target_angle)])
+    goal = VectorGoal(target, body_axis=(0.0, 1.0, 0.0))
+    fields = _simulate("pointing", solver_name, backend, goal, initial_momentum=h)
+    rate = np.asarray(fields["satellite_rate"][0], dtype=np.float64)
+    np.testing.assert_allclose(INERTIA @ rate, h, atol=1e-15)
+    assert np.linalg.norm(AXIS - h / TARGET_MOMENTUM) < TOL_SS
+    size = np.linalg.norm(h)
+    assert bool(np.linalg.norm(target - h / size) > TOL_P) is pointing
+    assert (
+        bool(np.linalg.norm(target - rate / np.linalg.norm(rate)) > TOL_P)
+        is not pointing
+    )
+    command = fields["commanded_magnetic_dipole"][0]
+    if not pointing:
+        np.testing.assert_array_equal(command, np.zeros(3))
+        return
+
+    # Use the actual momentum magnitude, which differs both from h* and
+    # the component of H along the target spin axis.
+    raw = np.cross(fields["magnetometer_reading"][0], size * target - h)
+    norm = np.linalg.norm(raw)
+    expected = MAX_DIPOLE * np.tanh(GAIN * norm / TARGET_MOMENTUM) * raw / norm
+    assert np.linalg.norm(expected) > 1e-3
+    np.testing.assert_allclose(command, expected, rtol=1e-9, atol=1e-13)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_magspin_corrects_transverse_momentum_at_target_axial_momentum(
+    backend: str,
+) -> None:
+    # The spin axis is +X. Its momentum component is already correct, and
+    # H points at the inertial target. Transverse H still requires spin control.
+    axis = np.array([1.0, 0.0, 0.0])
+    h = TARGET_MOMENTUM * np.array([1.0, 0.0, 0.4])
+    goal = VectorGoal(h / np.linalg.norm(h))
+    fields = _simulate(
+        "pointing", "rk4", backend, goal, initial_momentum=h, spin_axis=axis
+    )
+    assert np.dot(axis, h) == TARGET_MOMENTUM
+    assert np.linalg.norm(axis - h / TARGET_MOMENTUM) > TOL_SS
+    raw = np.cross(fields["magnetometer_reading"][0], TARGET_MOMENTUM * axis - h)
+    norm = np.linalg.norm(raw)
+    expected = MAX_DIPOLE * np.tanh(GAIN * norm / TARGET_MOMENTUM) * raw / norm
+    assert np.linalg.norm(expected) > 1e-3
+    np.testing.assert_allclose(
+        fields["commanded_magnetic_dipole"][0], expected, rtol=1e-9, atol=1e-13
+    )

@@ -321,6 +321,10 @@ macro_rules! define_orbit_goal {
         }
 
         impl super::goal::Goal for $name {
+            fn pointing_axis(&self) -> [f64; 3] {
+                self.boresight()
+            }
+
             fn reference(
                 &self,
                 state: &[f64],

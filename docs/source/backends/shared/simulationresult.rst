@@ -101,7 +101,11 @@ unless stated otherwise.
        inertial axes (m). Their lengths give the distances.
    * - ``eclipse_state``
      - Visible fraction of the solar disc, from 0 in umbra to 1 in full
-       sunlight. Partial eclipse gives a value between them.
+       sunlight. At outer contact the discs just touch and the Sun is
+       fully visible. At inner contact the larger disc contains the smaller
+       one. This gives umbra when the body covers the Sun and an annular
+       eclipse when a ring of sunlight remains. The OBC treats both
+       annular and partially overlapping discs as penumbra.
    * - ``atmospheric_density``
      - Local mass density (kg/m³).
    * - ``relative_atmospheric_velocity``
@@ -232,6 +236,13 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        A tick without an active estimator ends the streak. After
        re-enabling estimation, the first missed reading counts as one
        even if no output row was saved during the gap.
+   * - ``skipped_measurements``
+     - Running count, per sensor in ``satellite.adcs.sensors`` order, of
+       finite readings that the attitude filter could not use because the
+       innovation covariance was singular or the prediction was not finite.
+       The count includes ticks between saved rows and continues when the
+       estimator changes. NaN without a valid estimator update. One warning
+       is printed at the first skip, whether or not this field is recorded.
 
 Modes and commands
 ------------------
@@ -263,7 +274,7 @@ API reference
 Augmented attitude filter diagnostics
 -------------------------------------
 
-For an augmented MEKF, UKF or SRUKF, request the following fields with
+For an augmented MEKF, UKF or square-root UKF (SRUKF), request the following fields with
 ``ResultsFormat``. Each recorded estimator tick reports its last successful
 sensor correction. The MEKF processes direction sensors first, then gyros
 and trackers. The unscented filters follow sensor order. A skipped reading
