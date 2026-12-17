@@ -718,3 +718,40 @@ def test_solver_progress_chunk_steps_validation(bad_chunk) -> None:
             tf=1.0,
             progress_chunk_steps=bad_chunk,
         )
+
+
+def test_custom_runtimes_retain_compiled_callbacks_after_configuration_release() -> None:
+    """Detect dangling function pointers before attempting to invoke a dead callback."""
+    import gc
+
+    from GenADCS import ControllerInput, EstimatorInput
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.custom import (
+        prepare_custom,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+        prepare_custom_estimator,
+    )
+
+    def control(
+        inputs: ControllerInput, memory: np.ndarray, wheel: np.ndarray, dipole: np.ndarray
+    ) -> None:
+        wheel[0] = inputs.time_s
+
+    def estimate(
+        inputs: EstimatorInput, memory: np.ndarray, q: np.ndarray, w: np.ndarray, p: np.ndarray
+    ) -> None:
+        w[0] = inputs.time_s
+
+    controller = CustomController.from_python(control)
+    estimator = CustomEstimator.from_python(
+        estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+    )
+    control_ref = weakref.ref(controller.kernel)
+    estimate_ref = weakref.ref(estimator.kernel)
+    controls = prepare_custom([controller])
+    estimates = prepare_custom_estimator(estimator)
+    del controller, estimator
+    gc.collect()
+    assert control_ref() is not None
+    assert estimate_ref() is not None
+    del controls, estimates

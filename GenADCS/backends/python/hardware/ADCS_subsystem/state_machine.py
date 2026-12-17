@@ -13,6 +13,25 @@ from numba import njit
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.shared import goal_records as records
 from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
+# Re-export the existing goal constants for callers of the state-machine module.
+from GenADCS.backends.shared.goal_records import (
+    GOAL_ALONG_TRACK as GOAL_ALONG_TRACK,
+    GOAL_ANGULAR_RATE,
+    GOAL_ANTI_BFIELD as GOAL_ANTI_BFIELD,
+    GOAL_BFIELD,
+    GOAL_COORDINATE,
+    GOAL_COORDINATE_FMC,
+    GOAL_CROSS_TRACK as GOAL_CROSS_TRACK,
+    GOAL_NADIR,
+    GOAL_NONE,
+    GOAL_PERP_BFIELD,
+    GOAL_QUATERNION,
+    GOAL_SUN,
+    GOAL_TWO_VECTOR,
+    GOAL_VECTOR,
+    GOAL_VELOCITY as GOAL_VELOCITY,
+    GOAL_ZENITH as GOAL_ZENITH,
+)
 from GenADCS.backends.shared.mission import adcs_timeline, freeze_mapping
 
 from .controllers import Controller, NoController
