@@ -8,7 +8,7 @@ path="lib.rs"
 crate-type=["cdylib","rlib"]
 [dependencies]
 numpy = "0.20"
-pyo3={version="0.20",features=["auto-initialize"]}
+pyo3 = { version = "0.20" }
 
 [profile.release]
 lto = "thin"
@@ -33,3 +33,6 @@ default-members = [
 
 [features]
 python-extension = ["pyo3/extension-module"]
+
+[dev-dependencies]
+pyo3 = { version = "0.20", features = ["auto-initialize"] }
