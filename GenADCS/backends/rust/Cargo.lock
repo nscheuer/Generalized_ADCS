@@ -51,6 +51,7 @@ dependencies = [
  "adcs-omni-rust-adcs-subsystem",
  "adcs-omni-rust-atmosphere",
  "adcs-omni-rust-bias",
+ "adcs-omni-rust-dynamics",
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-frames",
  "adcs-omni-rust-gravity",

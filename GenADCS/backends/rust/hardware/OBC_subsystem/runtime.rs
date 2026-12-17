@@ -658,12 +658,12 @@ impl ConditionCompiler {
                 self.hold_sources.push(sources.to_vec());
             }
             Trigger::InFOV(t) => {
-                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt))?;
+                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
                 let limit = t.max_off_nadir_deg.to_radians().cos();
                 emit_place(rt, COND_IN_FOV, &place, limit, t.negate);
             }
             Trigger::GroundStationElevationAbove(t) => {
-                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt))?;
+                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
                 let limit = t.min_el_deg.to_radians().sin();
                 emit_place(rt, COND_GS_ELEV_ABOVE, &place, limit, t.negate);
             }
@@ -881,7 +881,7 @@ fn collect_transitions(
                 table.telecommand.add(&sources, tr.priority, row);
             }
             Trigger::InFOV(t) => {
-                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt))?;
+                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
                 let ecef = place.target_ecef_m;
                 let goal = match &t.goal {
                     Some(goal) => register_goal(goals, goal),
