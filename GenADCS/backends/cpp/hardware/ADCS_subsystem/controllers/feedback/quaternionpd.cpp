@@ -1,4 +1,5 @@
 #include "quaternionpd.hpp"
+#include "../controller.hpp"
 
 #include <Eigen/Geometry>
 #include <cmath>
@@ -41,7 +42,9 @@ Eigen::Vector3d quaternion_pd_step(
   if (q_err[0] < 0.0) {
     q_err = -q_err;
   }
-  const Eigen::Vector3d q_e = q_err.tail<3>();
+  Eigen::Vector3d q_e = q_err.tail<3>();
+  if (q_err[0] == 0.0)
+    q_e = half_turn_axis(q_e);
   const Eigen::Vector3d omega_e = omega - omega_d;
 
   Eigen::Vector3d angular_momentum = total_inertia * omega;

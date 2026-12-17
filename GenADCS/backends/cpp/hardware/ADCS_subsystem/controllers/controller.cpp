@@ -21,6 +21,8 @@ magnetic_attitude_error(const Eigen::Vector4d &q,
       q_err = -q_err;
     }
     e_q = -q_err.tail<3>();
+    if (q_err[0] == 0.0)
+      e_q = half_turn_axis(e_q);
   }
 
   Eigen::Vector3d w_e;

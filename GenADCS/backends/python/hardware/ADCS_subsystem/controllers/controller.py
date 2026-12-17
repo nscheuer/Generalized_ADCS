@@ -33,6 +33,16 @@ CTRL_CUSTOM = 7
 
 
 @njit(cache=True, nogil=True, inline="always")
+def half_turn_axis(axis: np.ndarray) -> np.ndarray:
+    """At a half-turn choose the largest component positive, breaking ties X, Y, Z."""
+    pivot = 0
+    for i in range(1, 3):
+        if abs(axis[i]) > abs(axis[pivot]):
+            pivot = i
+    return -axis if axis[pivot] < 0.0 else axis
+
+
+@njit(cache=True, nogil=True, inline="always")
 def magnetic_attitude_error(
     q: np.ndarray,
     omega: np.ndarray,
@@ -52,6 +62,8 @@ def magnetic_attitude_error(
         if q_err[0] < 0.0:
             q_err = -q_err
         e_q = -q_err[1:4]
+        if q_err[0] == 0.0:
+            e_q = half_turn_axis(e_q)
     if np.isnan(w_goal[0]) or np.isnan(w_goal[1]) or np.isnan(w_goal[2]):
         w_e = omega.copy()
     else:

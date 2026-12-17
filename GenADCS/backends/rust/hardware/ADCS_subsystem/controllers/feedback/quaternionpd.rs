@@ -27,7 +27,10 @@ pub fn quaternion_pd_step(
     if q_err[0] < 0.0 {
         q_err = [-q_err[0], -q_err[1], -q_err[2], -q_err[3]];
     }
-    let q_e = [q_err[1], q_err[2], q_err[3]];
+    let mut q_e = [q_err[1], q_err[2], q_err[3]];
+    if q_err[0] == 0.0 {
+        q_e = super::super::controller::half_turn_axis(q_e);
+    }
     let omega_e = [
         omega[0] - omega_d[0],
         omega[1] - omega_d[1],

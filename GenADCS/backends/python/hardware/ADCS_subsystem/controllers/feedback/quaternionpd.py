@@ -14,6 +14,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     normalize_quaternion,
 )
 
+from ..controller import half_turn_axis
 from .feedback import FB_QUATERNION_PD, Feedback, to_gain_matrix
 
 
@@ -38,6 +39,8 @@ def quaternion_pd_step(
     if q_err[0] < 0.0:
         q_err = -q_err
     q_e = q_err[1:4]
+    if q_err[0] == 0.0:
+        q_e = half_turn_axis(q_e)
     omega_e = omega - omega_d
 
     angular_momentum = total_inertia @ omega

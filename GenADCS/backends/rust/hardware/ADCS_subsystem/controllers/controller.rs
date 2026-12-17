@@ -27,6 +27,21 @@ pub(super) fn mat3_vec(m: &super::feedback::Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// At a half-turn choose the largest component positive, breaking ties X, Y, Z.
+pub(super) fn half_turn_axis(axis: [f64; 3]) -> [f64; 3] {
+    let mut pivot = 0;
+    for i in 1..3 {
+        if axis[i].abs() > axis[pivot].abs() {
+            pivot = i;
+        }
+    }
+    if axis[pivot] < 0.0 {
+        axis.map(|x| -x)
+    } else {
+        axis
+    }
+}
+
 pub fn magnetic_attitude_error(
     q: [f64; 4],
     omega: [f64; 3],
@@ -40,7 +55,12 @@ pub fn magnetic_attitude_error(
         if q_err[0] < 0.0 {
             q_err = [-q_err[0], -q_err[1], -q_err[2], -q_err[3]];
         }
-        [-q_err[1], -q_err[2], -q_err[3]]
+        let axis = [-q_err[1], -q_err[2], -q_err[3]];
+        if q_err[0] == 0.0 {
+            half_turn_axis(axis)
+        } else {
+            axis
+        }
     };
     let w_e = if w_goal.iter().any(|v| v.is_nan()) {
         omega
