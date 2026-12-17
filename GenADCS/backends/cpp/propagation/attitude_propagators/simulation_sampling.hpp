@@ -30,6 +30,12 @@ struct ModelSatellite {
   /// Magnetorquer axes (one row each) and dipole limits.
   Eigen::MatrixXd mtq_axes;
   Eigen::VectorXd mtq_max_dipole;
+  /// Panel geometry and optical and drag coefficients used in prediction.
+  Eigen::MatrixXd normals, arms, optical_coefficients;
+  Eigen::VectorXd areas, drag_coefficients;
+  std::optional<Eigen::Vector3d> residual_dipole;
+  Eigen::MatrixXd thruster_axes, thruster_arms;
+  Eigen::VectorXd thruster_thrust;
   /// Inertia without the wheel rotors' spin-axis inertia.
   Eigen::Matrix3d bus_inertia() const;
 };
@@ -127,7 +133,7 @@ private:
     double time;
     Vector state;
     Vector commands;
-    Eigen::Vector3d torque;
+    std::vector<bool> enabled;
   };
   // Only changes since the last estimator tick. The filter selected at the
   // next tick decides whether to replay these prediction intervals.

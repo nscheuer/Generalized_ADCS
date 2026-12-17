@@ -7,6 +7,8 @@ of the rerun must have exactly the same bytes. No other backend is involved.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -346,6 +348,49 @@ def test_unexpected_recording_error_warns_and_is_kept_as_the_reason(api, monkeyp
         result.rerun()
 
 
+def test_unrecordable_model_does_not_replay_with_the_plant(tmp_path: Path) -> None:
+    api = load_backend("python")
+
+    class CustomGeometry(api.hardware.SatelliteGeometry):
+        pass
+
+    model = satellite(api, sensors=False)
+    model.geometry = CustomGeometry(4.0, np.eye(3))
+    result = api.simulate(*split_run(api)[:5], model_satellite=model)
+    loaded = SimulationResult.load(result.save(tmp_path / "unrecordable.h5"))
+    assert not loaded.rerunnable
+    with pytest.raises(NotStoredError, match="model satellite.*CustomGeometry"):
+        loaded.rerun()
+
+
+def test_incomplete_model_block_cannot_replay_as_the_plant(api: SimpleNamespace) -> None:
+    model = satellite(api, sensors=False)
+    run = api.simulate(*split_run(api)[:5], backend=api.backend, model_satellite=model)
+    assert run.configuration["version"] == 2
+    del run.configuration["model_satellite"]
+    with pytest.raises(NotStoredError, match="model satellite"):
+        run.rerun()
+
+
+def test_model_dipole_survives_replay(api: SimpleNamespace, tmp_path: Path) -> None:
+    from GenADCS.backends.shared.montecarlo_model import with_model_dipole
+
+    plant = satellite(api, sensors=False)
+    expected = np.array([0.004, -0.01, 0.003])
+    model = with_model_dipole(plant, expected)
+    run = api.simulate(*split_run(api)[:5], backend=api.backend, model_satellite=model)
+    model.model_residual_dipole[:] = 0.0
+    import h5py  # pyright: ignore[reportMissingTypeStubs]
+
+    path = run.save(tmp_path / "dipole.h5")
+    replay = SimulationResult.load(path).rerun()
+    assert_identical(run, replay)
+    with h5py.File(replay.save(tmp_path / "replay.h5"), "r") as file:
+        moment = file["configuration/model_satellite/model_residual_dipole"]
+        assert isinstance(moment, h5py.Dataset)
+        np.testing.assert_array_equal(np.asarray(moment), expected)
+
+
 def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     import h5py
 
@@ -353,9 +398,9 @@ def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results)
     path = result.save(tmp_path / "result.h5")
     with h5py.File(path, "r+") as file:
-        file["configuration"].attrs["version"] = 2
+        file["configuration"].attrs["version"] = 3
     loaded = SimulationResult.load(path)
-    with pytest.raises(ValueError, match="Unsupported run configuration version 2; this GenADCS reads version 1"):
+    with pytest.raises(ValueError, match="Unsupported run configuration version 3"):
         loaded.rerun()
     with h5py.File(path, "r+") as file:
         file["configuration"].attrs["version"] = 1

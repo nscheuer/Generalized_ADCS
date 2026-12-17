@@ -410,6 +410,23 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.mtq_axes = model_runtime.attr("mtq_axes").cast<Eigen::MatrixXd>();
   model.mtq_max_dipole =
       model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
+  model.normals = model_runtime.attr("normals").cast<Eigen::MatrixXd>();
+  model.arms = model_runtime.attr("arms").cast<Eigen::MatrixXd>();
+  model.areas = model_runtime.attr("areas").cast<Eigen::VectorXd>();
+  model.drag_coefficients =
+      model_runtime.attr("drag_coefficients").cast<Eigen::VectorXd>();
+  model.optical_coefficients =
+      model_runtime.attr("optical_coefficients").cast<Eigen::MatrixXd>();
+  const auto dipole =
+      py::getattr(model_runtime, "model_residual_dipole", py::none());
+  if (!dipole.is_none())
+    model.residual_dipole.emplace(dipole.cast<Eigen::Vector3d>());
+  model.thruster_axes =
+      model_runtime.attr("thruster_axes").cast<Eigen::MatrixXd>();
+  model.thruster_arms =
+      model_runtime.attr("thruster_arms").cast<Eigen::MatrixXd>();
+  model.thruster_thrust =
+      model_runtime.attr("thruster_thrust").cast<Eigen::VectorXd>();
   return model;
 }
 

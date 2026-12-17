@@ -4,7 +4,7 @@ A run is the argument set of ``simulate()`` (or ``simulate_constellation()``).
 Its configuration has two parts, both configuration trees (:mod:`.tree`):
 
 * the run part, ``SimulationResult.configuration``: environment, dynamics,
-  initial states, solver, results format, backend and seed;
+  initial states, solver, results format, backend, seed and optional hardware models;
 * one satellite block per satellite, ``SatelliteResult.satellite_config``:
   geometry, actuators, sensors, estimators, controller, state machines, OBC.
 
@@ -27,7 +27,10 @@ from .codecs import NotStoredError
 
 __all__ = ["ConfigurationWarning", "NotStoredError", "inputs", "records_configuration", "rerun"]
 
+# A v1 reader must reject a run with a separate hardware model. Otherwise it
+# would silently substitute the plant while replaying it.
 VERSION = 1
+MODEL_VERSION = 2
 PARTS = ("environment", "dynamics", "states", "solver", "resultsformat")
 
 
@@ -113,12 +116,77 @@ def check(configuration: Any) -> dict:
     if not isinstance(configuration, dict):
         raise ValueError("this result holds no run configuration: it was not made by simulate(), "
                          "or its file was saved without one")
-    if configuration.get("version") != VERSION:
+    if configuration.get("version") not in (VERSION, MODEL_VERSION):
         raise ValueError(
             f"Unsupported run configuration version {configuration.get('version')!r}; "
-            f"this GenADCS reads version {VERSION}"
+            f"this GenADCS reads versions {VERSION} and {MODEL_VERSION}"
         )
     return configuration
+
+
+def _encode_models(models, plants, backend: str):
+    """Preserve broadcasts, uncalibrated members and explicit references to the plant."""
+    indices = {id(plant): i for i, plant in enumerate(_as_list(plants))}
+
+    def encode(model):
+        if model is None:
+            return None
+        if id(model) in indices:
+            return {"plant_index": indices[id(model)]}
+        dipole = getattr(model, "model_residual_dipole", None)
+        if dipole is not None:
+            from GenADCS.backends.shared.montecarlo_model import with_model_dipole
+
+            design = model.design_satellite
+            return {
+                "design_satellite": encode(design),
+                "model_residual_dipole": with_model_dipole(design, dipole).model_residual_dipole,
+            }
+        try:
+            return satellite_codec.encode_satellite(model, backend)
+        except NotStoredError as exc:
+            raise NotStoredError(f"cannot save model satellite: {exc}") from exc
+
+    if isinstance(models, (list, tuple)):
+        return [encode(model) for model in models]
+    if not hasattr(models, "adcs"):
+        # Recording must never consume a one-shot iterable needed by the solver.
+        raise NotStoredError("model satellites must be a list or tuple to record each member")
+    return encode(models)
+
+
+def _restore_models(configuration, satellites, target, common) -> None:
+    """Add the original model argument to the rebuilt call, including legacy calibration."""
+    fleet = configuration["constellation"]
+    name = "model_satellites" if fleet else "model_satellite"
+    if configuration["version"] == VERSION:
+        # Before the flag existed, a run always knew its plant's sensor calibration.
+        if configuration.get("model_is_satellite", True):
+            common[name] = satellites[0] if len(satellites) == 1 else satellites
+        return
+
+    def decode(entry):
+        if not isinstance(entry, dict):
+            raise NotStoredError("invalid model satellite configuration")
+        if "design_satellite" in entry:
+            from GenADCS.backends.shared.montecarlo_model import with_model_dipole
+
+            design = decode(entry["design_satellite"])
+            return with_model_dipole(design, entry.get("model_residual_dipole"))
+        if "plant_index" in entry:
+            index = entry["plant_index"]
+            if type(index) is not int or not 0 <= index < len(satellites):
+                raise NotStoredError("invalid model satellite reference")
+            return satellites[index]
+        return satellite_codec.decode_satellite(entry, target, default_backend=target)
+
+    models = configuration.get(name)
+    if fleet and isinstance(models, list):
+        if len(models) != len(configuration["states"]):
+            raise NotStoredError("missing model satellite entries for the constellation")
+        common[name] = [None if entry is None else decode(entry) for entry in models]
+    else:
+        common[name] = decode(models)
 
 
 def inputs(result, backend: str | None = None) -> dict:
@@ -155,9 +223,8 @@ def inputs(result, backend: str | None = None) -> dict:
     common = {"environment": environment, "solver": solver, "backend": run_backend,
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
+    _restore_models(configuration, satellites, target, common)
     if not configuration["constellation"]:
-        if configuration.get("model_is_satellite", False):
-            common["model_satellite"] = satellites[0]
         return {"satellite": satellites[0], "dynamics": dynamics[0], "state": states[0], **common}
     return {
         "satellites": satellites[0] if len(satellites) == 1 else satellites,
@@ -238,26 +305,26 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
     header = _header(backend, object_backend(environment, backend), constellation, 0)
     try:
         header["seed"] = int(arguments["seed"])
+        # Do not consume a one-shot iterator of per-estimator overrides.
+        if arguments.get("estimator_models") is not None:
+            return not_rerunnable(header, "per-estimator model satellites were not stored"), blocks
         run = encode_run(
             environment, arguments["dynamics"], arguments["states" if constellation else "state"],
             arguments["solver"], backend, arguments["resultsformat"], arguments["seed"], constellation,
             one_satellite=not isinstance(given, (list, tuple)) or len(given) == 1,
             model_is_satellite=arguments.get("model_satellite") is given,
         )
+        name = "model_satellites" if constellation else "model_satellite"
+        models = arguments.get(name)
+        if models is not None and not run["model_is_satellite"]:
+            run[name] = _encode_models(models, given, backend)
+            run["version"] = MODEL_VERSION
     except NotStoredError as exc:
         return not_rerunnable(header, str(exc)), blocks
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
         # Python's default warning filter shows each message once per call site.
         warnings.warn(f"simulate() did not record its configuration: {exc}", ConfigurationWarning, stacklevel=4)
         return not_rerunnable(header, f"unexpected error while recording: {exc}"), blocks
-    # Version 1 stores the plant only. Keep the satellite blocks for inspection
-    # but omit the run inputs so to_inputs() cannot rebuild the wrong model.
-    # Do not consume a one-shot iterator of estimator overrides here.
-    model = arguments.get("model_satellite")
-    if ((model is not None and model is not given)
-            or arguments.get("model_satellites") is not None
-            or arguments.get("estimator_models") is not None):
-        return not_rerunnable(header, "the model satellite inputs were not stored"), blocks
     if blocks is None:
         return not_rerunnable(run, "the satellite configuration could not be recorded"), blocks
     unsaved = [block["unsaved"] for block in blocks if "unsaved" in block]

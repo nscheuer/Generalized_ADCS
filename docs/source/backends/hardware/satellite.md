@@ -21,7 +21,13 @@ $$
 
 `simulate(..., model_satellite=...)` (and `simulate_constellation(..., model_satellites=...)`) gives the flight software its own description of the hardware, as the estimated satellite did in GenADCS 0.2.2. It is an ordinary `Satellite` of the same backend. The plant always integrates the truth `satellite`, and its sensors sample the truth. Each attitude estimator can use a different model.
 
-The saved configuration contains the plant hardware only. If you supply a separate model satellite, `model_satellites` or `estimator_models`, keep the original inputs to repeat the run. You can save and inspect the result, but `rerun()` and `to_inputs()` raise `NotStoredError` to prevent silently using the plant in place of the model.
+The saved configuration keeps a separate model alongside the plant.
+`rerun()` and `to_inputs()` restore the original hardware assumptions,
+including a shared model or a mixture of models and `None` in a constellation.
+These runs use version 2 of the run configuration so older readers refuse to
+replay them with different assumptions. The result file layout is unchanged.
+Per-estimator overrides (`estimator_models`) still require the original inputs.
+For those runs, both methods raise `NotStoredError`.
 
 - **Hardware assumptions** include total inertia, wheel axes and rotor inertias, wheel torque and magnetorquer dipole limits, and magnetorquer axes. Magnetic control laws use the model's mounting to interpret raw gyro and magnetometer readings.
 - **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records keep those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.
@@ -51,7 +57,7 @@ Without either argument, flight software uses the plant parameters, except that 
 | `simulate(satellite, ..., model_satellite=satellite)` | The true values (bias at the start of the run) |
 | `simulate(satellite, ..., model_satellite=model)` | The values configured on `model`, such as a calibration result |
 
-For one filter only, use `estimator_models={filter: None}` for the true values or `{filter: model}` for your own. A saved run repeats either of the first two choices.
+For one filter only, use `estimator_models={filter: None}` for the true values or `{filter: model}` for your own. A saved run without per-filter overrides repeats any of the three choices in the table.
 
 To study a 10% total inertia error in the Python backend, copy the plant and change only its inertia. The feedback-linearised controller uses the resulting bus inertia $\mathbf{J}_{\text{bus}}$ from the equation above. With fixed rotor inertias, the bus inertia need not scale by exactly 1.1.
 

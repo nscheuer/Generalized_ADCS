@@ -104,7 +104,17 @@ def prepare_model(
     if model_satellite is None or model_satellite is satellite:
         return runtime, sensor_config
     hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS, is_model=True)
+    dipole = getattr(model_satellite, "model_residual_dipole", None)
     model_runtime = runtime._replace(
+        normals=hardware.normals,
+        arms=hardware.arms,
+        areas=hardware.areas,
+        drag_coefficients=hardware.drag_coefficients,
+        optical_coefficients=hardware.optical_coefficients,
+        dipole=runtime.dipole if dipole is None else dipole,
+        thruster_axes=hardware.thruster_axes,
+        thruster_arms=hardware.thruster_arms,
+        thruster_thrust=hardware.thruster_thrust,
         inertia=hardware.inertia,
         inverse_inertia=hardware.inverse_inertia,
         wheel_axes=hardware.wheel_axes,
@@ -522,7 +532,7 @@ def step_obc_and_sm(
     dt_obc: float,
     on_obc: bool,
     on_adcs_sm: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime: OBCRuntime,
@@ -553,7 +563,7 @@ def step_obc_and_sm(
     """
     if cov_trace < 0.0:
         cov_trace = np.nan
-    old_torque = snapshot_thrusters(thruster_changes, runtime)
+    old_thrusters = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
         ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
@@ -610,7 +620,7 @@ def step_obc_and_sm(
             hw_dirty = True
 
     if hw_dirty:
-        end_thruster_interval(thruster_changes, old_torque, elapsed_s, y, runtime)
+        end_thruster_interval(thruster_changes, old_thrusters, elapsed_s, y, runtime)
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,

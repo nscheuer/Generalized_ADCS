@@ -290,6 +290,21 @@ pub struct ModelSatellite {
     /// Magnetorquer axes and dipole limits.
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
+    pub disturbances: ModelDisturbances,
+}
+
+/// Panel geometry and thruster parameters known to the selected estimator.
+#[derive(Clone, Debug, Default)]
+pub struct ModelDisturbances {
+    pub normals: Vec<[f64; 3]>,
+    pub arms: Vec<[f64; 3]>,
+    pub areas: Vec<f64>,
+    pub drag_coefficients: Vec<f64>,
+    pub optical_coefficients: Vec<[f64; 3]>,
+    pub residual_dipole: Option<[f64; 3]>,
+    pub thruster_axes: Vec<[f64; 3]>,
+    pub thruster_arms: Vec<[f64; 3]>,
+    pub thruster_thrust: Vec<f64>,
 }
 
 impl ModelSatellite {
@@ -865,18 +880,22 @@ pub(super) fn estimator_environment(
             env[6..9].copy_from_slice(&field);
         }
     }
-    if flags & THRUSTER != 0 {
-        env[14..17].copy_from_slice(&thruster_torque(r, &r.thruster_enabled));
-    }
     Ok(env)
 }
 
-fn thruster_torque(r: &Runtime, enabled: &[bool]) -> [f64; 3] {
+fn thruster_torque(r: &Runtime, hardware: Option<&ModelSatellite>, enabled: &[bool]) -> [f64; 3] {
+    let (axes, arms, thrust) = match hardware {
+        Some(model) => {
+            let d = &model.disturbances;
+            (&d.thruster_axes, &d.thruster_arms, &d.thruster_thrust)
+        }
+        None => (&r.thruster_axes, &r.thruster_arms, &r.thruster_thrust),
+    };
     let mut torque = [0.0; 3];
-    for i in 0..r.thruster_axes.len() {
-        if enabled.get(i).copied().unwrap_or(r.thruster_enabled[i]) && r.thruster_thrust[i] > 0.0 {
-            let force = super::scale3(r.thruster_axes[i], r.thruster_thrust[i]);
-            torque = super::add3(torque, super::cross3(r.thruster_arms[i], force));
+    for (i, &magnitude) in thrust.iter().enumerate() {
+        if enabled[i] && magnitude > 0.0 {
+            let force = super::scale3(axes[i], magnitude);
+            torque = super::add3(torque, super::cross3(arms[i], force));
         }
     }
     torque
@@ -893,14 +912,16 @@ fn held_commands((wheels, dipoles): (&[f64], &[f64])) -> Vec<f64> {
 struct ThrusterInterval {
     time: f64,
     state: Vec<f64>,
-    torque: [f64; 3],
+    enabled: Vec<bool>,
     commands: Vec<f64>,
 }
 
 /// Advance the process model to this tick: commands held since the last
 /// control update, the simulated (true) wheel momentum and the environment.
+#[allow(clippy::too_many_arguments)]
 fn process_inputs(
     model: &mut ProcessModel,
+    hardware: Option<&ModelSatellite>,
     r: &Runtime,
     magnetic: Option<&magnetic_native::NativeMagneticField>,
     y: &[f64],
@@ -909,8 +930,13 @@ fn process_inputs(
     requests: (&[f64], &[f64]),
 ) -> Result<ProcessInputs, String> {
     let mut env = estimator_environment(r, magnetic, y, jd, model.flags)?;
+    if model.flags & THRUSTER != 0 {
+        let enabled = interval
+            .as_ref()
+            .map_or(&r.thruster_enabled, |i| &i.enabled);
+        env[14..17].copy_from_slice(&thruster_torque(r, hardware, enabled));
+    }
     let commands = if let Some(interval) = interval {
-        env[14..17].copy_from_slice(&interval.torque);
         interval.commands
     } else {
         held_commands(requests)
@@ -1158,14 +1184,15 @@ impl SimulationSampler {
         next_enabled: &[bool],
         requests: Option<(&[f64], &[f64])>,
     ) {
-        let torque = thruster_torque(r, &r.thruster_enabled);
-        if torque == thruster_torque(r, next_enabled) {
+        // Store the active commands. The filter selected at the next tick
+        // supplies the thrust and lever arms, even if plant torques coincide.
+        if r.thruster_enabled == next_enabled {
             return;
         }
         self.thruster_intervals.push(ThrusterInterval {
             time,
             state: y.to_vec(),
-            torque,
+            enabled: r.thruster_enabled.clone(),
             commands: held_commands(requests.unwrap_or((&r.wheel_commands, &r.dipole_commands))),
         });
     }
@@ -1510,6 +1537,7 @@ impl SimulationSampler {
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
             (Some(model), Some(est)) => {
                 let magnetic = r.magnetic.as_ref().or(self.sampling_magnetic.as_ref());
+                let hardware = self.estimator_model.as_ref();
                 let mut last = None;
                 if model.flags & THRUSTER != 0 {
                     for mut interval in self.thruster_intervals.drain(..) {
@@ -1522,7 +1550,14 @@ impl SimulationSampler {
                         let state = std::mem::take(&mut interval.state);
                         let end_jd = self.epoch_jd + end / 86400.0;
                         let inputs = process_inputs(
-                            model, r, magnetic, &state, end_jd, Some(interval), requests,
+                            model,
+                            hardware,
+                            r,
+                            magnetic,
+                            &state,
+                            end_jd,
+                            Some(interval),
+                            requests,
                         )?;
                         est.predict_interval(
                             end - start, model, inputs, &state, &mut self.previous_wheel_momenta,
@@ -1530,7 +1565,7 @@ impl SimulationSampler {
                         start = end;
                     }
                 }
-                let inputs = process_inputs(model, r, magnetic, y, jd, last, requests)?;
+                let inputs = process_inputs(model, hardware, r, magnetic, y, jd, last, requests)?;
                 if est.aug_meta().is_some() {
                     // Consume the final span before the single measurement
                     // update. The update sees dt = 0, preventing a second prediction.
