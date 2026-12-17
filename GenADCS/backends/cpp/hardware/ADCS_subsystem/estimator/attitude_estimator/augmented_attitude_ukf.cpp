@@ -70,11 +70,16 @@ AugmentedAttitudeUKF::AugmentedAttitudeUKF(
     Eigen::Vector3d external_torque_psd_in,
     std::optional<Eigen::Matrix3d> inertia_in, double alpha_in,
     double beta_in, std::optional<double> kappa_in,
-    std::set<std::string> record_in)
+    std::set<std::string> record_in, const std::string &propagation,
+    std::vector<std::string> disturbance_torques,
+    std::optional<Eigen::VectorXd> control_noise)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
                         std::move(acceleration_psd_in), std::move(record_in),
-                        true),
+                        true, PropagationOptions::make(
+                                  propagation, inertia_in,
+                                  std::move(disturbance_torques),
+                                  std::move(control_noise))),
       sensor_bias_psd_is_scalar(sensor_bias_psd_is_scalar_in),
       sensor_bias_psd_scalar(sensor_bias_psd_scalar_in),
       sensor_bias_psd_vec(std::move(sensor_bias_psd_vec_in)),
@@ -85,6 +90,9 @@ AugmentedAttitudeUKF::AugmentedAttitudeUKF(
       inertia(std::move(inertia_in)), alpha(alpha_in), beta(beta_in),
       kappa(detail::resolve_kappa(kappa_in, covariance.rows())),
       ukf_params(alpha_in, beta_in, kappa) {
+  if (options.propagation == Propagation::constant_rate &&
+      (estimate_inertia || estimate_residual_dipole || estimate_external_torque))
+    throw std::invalid_argument("physical parameter estimation requires dynamics");
   if (sensor_bias_psd_is_scalar) {
     if (!std::isfinite(sensor_bias_psd_scalar) ||
         sensor_bias_psd_scalar < 0.0) {
@@ -195,7 +203,8 @@ AugmentedState AugmentedAttitudeUKF::predict_augmented_ukf(
     const Eigen::Matrix3d &nominal_inertia,
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, double alpha, double beta, std::optional<double> kappa_in) {
+    double dt, double alpha, double beta, std::optional<double> kappa_in,
+    AugmentedProcess *process) {
   const double kappa = detail::resolve_kappa(kappa_in, p.rows());
   detail::validate_augmented_predict_inputs(
       q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
@@ -219,10 +228,12 @@ AugmentedState AugmentedAttitudeUKF::predict_augmented_ukf(
   Eigen::MatrixXd deviations;
   detail::propagate_sigma_points_augmented(
       q_pts, w_pts, aug_pts, w_m, aug_meta, nominal_inertia, applied_torque,
-      wheel_momentum, mag_field_i, dt, q_mean, w_mean, aug_mean, deviations);
+      wheel_momentum, mag_field_i, dt, q_mean, w_mean, aug_mean, deviations,
+      process);
 
   const Eigen::MatrixXd noise =
-      detail::build_process_noise_augmented(acceleration_psd, aug_psd, dt);
+      process ? process->noise(q, w, aug_state, acceleration_psd, aug_psd, dt)
+              : detail::build_process_noise_augmented(acceleration_psd, aug_psd, dt);
   const Eigen::MatrixXd p_pred =
       deviations.transpose() * w_c.asDiagonal() * deviations + noise;
   return {detail::vec(q_mean), w_mean, std::move(aug_mean),
@@ -406,7 +417,9 @@ AugmentedState step_impl(
       st = correct_unscented_augmented(
           st.quaternion, st.rate, st.aug_state, st.covariance, dx_pts, dz_pts,
           w_c, r, residual, aug_meta, log ? &measurement : nullptr);
-    } catch (const std::exception &e) {
+    } catch (const EstimatorFailure &) {
+      throw;
+    } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented UKF measurement update skipped (" << e.what()
                 << ")\n";
       continue;

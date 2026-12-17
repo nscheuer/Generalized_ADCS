@@ -1,4 +1,4 @@
-"""C++ implementations of ADCS Omni components."""
+"""C++ implementations of GenADCS components."""
 from functools import partial
 
 from GenADCS.backends.shared.montecarlo import MCConfig, MonteCarloConfig, simulate_mc as _simulate_mc

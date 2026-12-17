@@ -95,7 +95,7 @@ fn standalone_noise_streams_follow_their_own_seed_and_tick() {
     second.reset_noise_seed(41);
     for tick in 0..5 {
         for (gyro, seed) in [(&first, 17), (&second, 41)] {
-            let expected = philox_native::philox::standard_normals(seed, tick, 0, 3);
+            let expected = philox_native::philox::standard_normals(seed, tick, 0x4000_0100, 3);
             let measured = gyro.noisy_biasfree_measurement([0.; 3]);
             for i in 0..3 {
                 assert!((measured[i] - 1e-4 * expected[i]).abs() < 1e-18);

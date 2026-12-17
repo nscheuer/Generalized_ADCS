@@ -17,7 +17,13 @@ from GenADCS.backends.python.environment.ephemeris import (
 from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import CTRL_MAGSPIN
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
+    CTRL_ATTITUDE,
+    CTRL_CUSTOM,
+    CTRL_LOVERA,
+    CTRL_MAGSPIN,
+    CTRL_WISNIEWSKI,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
     ControllerTable,
@@ -28,6 +34,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     validate_desaturation_targets,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_QUEST,
+    EST_TRIAD,
+    EST_REQUEST,
+    FAULT_AGE,
+    HOLD_COMMAND,
+    UNAVAILABLE,
     build_estimator_table,
     end_thruster_interval,
     snapshot_thrusters,
@@ -53,6 +65,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
+    OBC_EST_FAILED,
     _rate_norm,
     _step_obc_core,
     init_obc_work,
@@ -60,6 +73,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+    RuntimeParameters,
     prepare_runtime,
 )
 
@@ -115,6 +129,7 @@ def prepare_control_loop(
     environment=None,
     model_satellite: Satellite | None = None,
     estimator_models=None,
+    member=0,
 ):
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
@@ -203,6 +218,11 @@ def prepare_control_loop(
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
     )
+    if obc_runtime.enabled:
+        from GenADCS.backends.shared.session import _claim_session
+
+        if _claim_session(member) is not None:
+            obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
@@ -295,6 +315,20 @@ def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment
 
 
 @njit(cache=True, nogil=True)
+def _obc_sun_position_km(cur_jd, segments, times, data):
+    """Report the failing OBC tick even in a compiled propagation loop."""
+    try:
+        return ephemeris_position(
+            BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
+        )
+    except Exception:
+        # Numba only catches Exception and must leave the handler before
+        # raising a new exception with the dynamic Julian date.
+        pass
+    raise ValueError("OBC Sun position unavailable at UTC JD", cur_jd)
+
+
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
     obc_runtime,
     adcs_sm_runtime,
@@ -339,13 +373,9 @@ def compute_obc_cond_inputs(
     sun_x = np.nan
     sun_y = np.nan
     sun_z = np.nan
-    if (
-        (obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond)
-        and runtime.ephemeris_segments.shape[0] > 0
-    ):
-        sun_pos = 1000.0 * ephemeris_position(
-            BODY_SUN,
-            utc_jd_to_tdb_jd(cur_jd),
+    if obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond:
+        sun_pos = 1000.0 * _obc_sun_position_km(
+            cur_jd,
             runtime.ephemeris_segments,
             runtime.ephemeris_times,
             runtime.ephemeris_data,
@@ -356,7 +386,14 @@ def compute_obc_cond_inputs(
         if obc_runtime.has_eclipse_cond:
             _, in_u, in_p = eclipse_state(y[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
-    est_valid = True if not estimator_kind else (not np.isnan(estimate_q[0]))
+    est_valid = not estimator_kind or (
+        np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)
+    )
+    if estimate_p.size and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
+        # At initialization a determination has a placeholder, not a fix.
+        est_valid = False
+        ace_rad = np.nan
+        cov_trace = np.nan
     return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
 
 
@@ -497,6 +534,7 @@ def step_obc_and_sm(
     ctrl_rt: ControllerRuntime,
     thruster_changes: np.ndarray,
     cov_trace: float = -1.0,
+    est_work: np.ndarray | None = None,
 ):
     """Step the OBC clock, the ADCS state machine, and the hardware masks.
 
@@ -521,6 +559,12 @@ def step_obc_and_sm(
             estimate_q,
             np.empty((0, 0)),
         )
+        if est_work is not None:
+            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            if est_work[UNAVAILABLE]:
+                est_valid = False
+                ace_rad = np.nan
+                cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
             y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
             ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
@@ -580,15 +624,17 @@ def step_obc_and_sm(
 
 
 @njit(cache=True, nogil=True, inline="always")
-def apply_plant_limits(runtime):
+def apply_plant_limits(runtime: RuntimeParameters) -> None:
     """Limit the held physical inputs without changing the flight software's requests."""
     if runtime.limit_commands:
-        for i in range(runtime.wheel_commands.size):
+        applied_wheel = runtime.wheel_commands
+        applied_dipole = runtime.dipole_commands
+        for i in range(applied_wheel.size):
             limit = runtime.wheel_max_torque[i]
-            runtime.wheel_commands[i] = min(max(runtime.requested_wheel[i], -limit), limit)
-        for i in range(runtime.dipole_commands.size):
+            applied_wheel[i] = min(max(runtime.requested_wheel[i], -limit), limit)
+        for i in range(applied_dipole.size):
             limit = runtime.mtq_max_dipole[i]
-            runtime.dipole_commands[i] = min(max(runtime.requested_dipole[i], -limit), limit)
+            applied_dipole[i] = min(max(runtime.requested_dipole[i], -limit), limit)
 
 
 @njit(cache=True, nogil=True)
@@ -614,7 +660,7 @@ def step_ctrl(
     cur_jd: float,
     dt_ctrl: float,
     on_ctrl: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     reading_row: np.ndarray,
     estimator_kind: int,
@@ -649,9 +695,29 @@ def step_ctrl(
             if adcs_sm_runtime.enabled
             else default_ctrl_idx
         )
-        if ctrl_idx != prev_ctrl_idx:
+        changed = ctrl_idx != prev_ctrl_idx
+        if changed:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
+        if estimator_kind < 0 and ctrl_rt.kinds[ctrl_idx] in (
+            CTRL_ATTITUDE,
+            CTRL_LOVERA,
+            CTRL_WISNIEWSKI,
+            CTRL_MAGSPIN,
+            CTRL_CUSTOM,
+        ):
+            # Keep applying plant limits and masks during a bounded hold.
+            if changed or estimator_kind != HOLD_COMMAND:
+                runtime.requested_wheel[:] = 0.0
+                runtime.requested_dipole[:] = 0.0
+            apply_plant_limits(runtime)
+            return (
+                prev_ctrl_idx,
+                np.full(3, np.nan),
+                np.full(4, np.nan),
+                np.full(3, np.nan),
+                np.full(3, np.nan),
+            )
         q_g, w_g = controller_goal(
             ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
             y if goal_y is None else goal_y, cur_jd, runtime,

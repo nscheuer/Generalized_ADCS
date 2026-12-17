@@ -29,12 +29,22 @@ def fixed_attitude(
 
 
 @njit(cache=True, nogil=True)
-def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inertial_roll, body_roll):
+def _vector_reference(
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: object,
+    inertial_axis: np.ndarray,
+    body_axis: np.ndarray,
+    inertial_roll: np.ndarray,
+    body_roll: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     return fixed_attitude(inertial_axis, body_axis, inertial_roll, body_roll), np.zeros(3)
 
 
 @njit(cache=True, nogil=True)
-def _vector_boresight_reference(state, inertial_axis, body_axis):
+def _vector_boresight_reference(
+    state: np.ndarray, inertial_axis: np.ndarray, body_axis: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Align ``body_axis`` to ``inertial_axis`` via shortest-arc rotation (2-DOF)."""
     return shortest_arc_goal_quaternion(state[:4], inertial_axis, body_axis), np.zeros(3)
 

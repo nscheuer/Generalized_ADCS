@@ -42,6 +42,23 @@ fn default_ephemeris(py: Python<'_>) -> PyResult<Arc<NativeEphemeris>> {
     Ok(eph)
 }
 
+/// The altitude in kilometres, also when it is given as `alt`, the old name of `alt_km`.
+pub fn altitude_km(py: Python<'_>, alt_km: f64, alt: Option<f64>) -> PyResult<f64> {
+    let Some(alt) = alt else {
+        return Ok(alt_km);
+    };
+    if alt_km != 0.0 {
+        return Err(PyTypeError::new_err("give alt_km only, not also alt"));
+    }
+    PyErr::warn(
+        py,
+        py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
+        "alt is now called alt_km (still in kilometres); alt will be removed later",
+        1,
+    )?;
+    Ok(alt)
+}
+
 fn extract_mu(runtime: Option<&PyAny>) -> PyResult<f64> {
     match runtime {
         None => Ok(DEFAULT_MU),
@@ -70,9 +87,12 @@ fn extract_vec<const N: usize>(
     let readonly = array
         .extract::<PyReadonlyArray1<f64>>()
         .map_err(|_| PyValueError::new_err(err_msg.to_string()))?;
-    let vec = readonly.to_vec()?;
-    vec.try_into()
-        .map_err(|_| PyValueError::new_err(err_msg.to_string()))
+    let view = readonly.as_array();
+    if view.len() != N {
+        return Err(PyValueError::new_err(err_msg.to_string()));
+    }
+    // Index the view in logical order, including reversed or strided columns.
+    Ok(std::array::from_fn(|i| view[i]))
 }
 
 fn extract_mat2x3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 2]> {
@@ -668,15 +688,17 @@ pub struct PyCoordinateGoal {
 #[pymethods]
 impl PyCoordinateGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, boresight=None, constrain_roll=NativeCoordinateGoal::DEFAULT_CONSTRAIN_ROLL))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, boresight=None, constrain_roll=NativeCoordinateGoal::DEFAULT_CONSTRAIN_ROLL, *, alt=None))]
     fn new(
         py: Python<'_>,
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         boresight: Option<&PyAny>,
         #[pyo3(from_py_with = "constrain_roll_flag")] constrain_roll: bool,
+        alt: Option<f64>,
     ) -> PyResult<(Self, PyGoal)> {
+        let alt_km = altitude_km(py, alt_km, alt)?;
         let b = match boresight {
             Some(val) => Some(extract_vec::<3>(
                 py,
@@ -685,7 +707,7 @@ impl PyCoordinateGoal {
             )?),
             None => None,
         };
-        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt))
+        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt_km))
             .and_then(|g| g.with_boresight(b))
             .map_err(PyValueError::new_err)?
             .with_constrain_roll(constrain_roll);
@@ -762,17 +784,21 @@ fn fmc_number(value: &PyAny) -> PyResult<f64> {
 #[pymethods]
 impl PyCoordinateFMCGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=1.0, max_off_nadir_deg=45.0, constrain_roll=NativeCoordinateFMCGoal::DEFAULT_CONSTRAIN_ROLL))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, fmc_level=1.0, max_off_nadir_deg=45.0, constrain_roll=NativeCoordinateFMCGoal::DEFAULT_CONSTRAIN_ROLL, *, alt=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         #[pyo3(from_py_with = "fmc_number")] fmc_level: f64,
         #[pyo3(from_py_with = "fmc_number")] max_off_nadir_deg: f64,
         #[pyo3(from_py_with = "constrain_roll_flag")] constrain_roll: bool,
+        alt: Option<f64>,
     ) -> PyResult<(Self, PyGoal)> {
+        let alt_km = altitude_km(py, alt_km, alt)?;
         let inner = NativeCoordinateFMCGoal::new(
-            lat, lon, Some(alt), Some(fmc_level), Some(max_off_nadir_deg),
+            lat, lon, Some(alt_km), Some(fmc_level), Some(max_off_nadir_deg),
         )
         .map_err(PyValueError::new_err)?
         .with_constrain_roll(constrain_roll);

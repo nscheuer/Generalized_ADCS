@@ -58,8 +58,9 @@ fn named_models_fill_the_record() {
 #[test]
 fn advance_is_drift_plus_scaled_draw_then_clamp() {
     // 1 + 0.25*4 + 0.5*2*1 = 3; -2 + 2*2*(-1) = -6 -> clamped to -3; 0.5 - 4 = -3.5.
-    let advanced = advance_bias(
-        &[1.0, -2.0, 0.5],
+    let mut advanced = [1.0, -2.0, 0.5];
+    advance_bias(
+        &mut advanced,
         &[0.25, 0.0, -1.0],
         &[0.5, 2.0, 0.0],
         &[-10.0, -3.0, -10.0],
@@ -71,8 +72,8 @@ fn advance_is_drift_plus_scaled_draw_then_clamp() {
     assert!((advanced[0] - 3.0).abs() < 1e-15);
     assert_eq!(advanced[1], -3.0);
     assert!((advanced[2] + 3.5).abs() < 1e-15);
-    assert!(advance_bias(&[0.0], &[0.0], &[0.0], &[0.0], &[0.0], -1.0, &[0.0]).is_err());
-    assert!(advance_bias(&[0.0], &[0.0], &[0.0], &[0.0], &[0.0], 1.0, &[]).is_err());
+    assert!(advance_bias(&mut [0.0], &[0.0], &[0.0], &[0.0], &[0.0], -1.0, &[0.0]).is_err());
+    assert!(advance_bias(&mut [0.0], &[0.0], &[0.0], &[0.0], &[0.0], 1.0, &[]).is_err());
 }
 
 #[test]

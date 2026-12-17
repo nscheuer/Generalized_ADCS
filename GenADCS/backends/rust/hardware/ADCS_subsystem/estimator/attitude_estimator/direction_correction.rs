@@ -9,6 +9,7 @@ pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_sub
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
 };
+use math_native::{dot3, quat_to_mat3 as dcm, rotvec_to_quat as rotation_to_q, skew3 as skew};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -313,6 +314,38 @@ fn predict_direction(
     }
 }
 
+/// Pivoted square root for nearly exact scalar directions, including zero pivots.
+fn direction_factor<const N: usize>(mut p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
+    let mut l = [[0.0; N]; N];
+    let tol = 64.0 * f64::EPSILON * (0..N).map(|i| p[i][i].abs()).fold(0.0, f64::max);
+    for k in 0..N {
+        let mut pivot = 0;
+        for i in 1..N {
+            if p[i][i] > p[pivot][pivot] {
+                pivot = i;
+            }
+        }
+        let d = p[pivot][pivot];
+        if d <= 0.0 {
+            if p.iter().flatten().any(|x| x.abs() > tol) {
+                return Err("direction covariance is indefinite");
+            }
+            break;
+        }
+        for i in 0..N {
+            l[i][k] = p[i][pivot] / d.sqrt();
+        }
+        for i in 0..N {
+            for j in 0..N {
+                p[i][j] -= l[i][k] * l[j][k];
+            }
+            p[i][pivot] = 0.0;
+        }
+        p[pivot].fill(0.0);
+    }
+    Ok(l)
+}
+
 /// Apply a direction-sensor measurement update to a 6-state MEKF or 7-state EKF state.
 ///
 /// Returns `Ok(None)` when the predicted measurement is unavailable (outside FOV) or when
@@ -472,10 +505,18 @@ pub fn correct_direction<const N: usize>(
     }
 
     // Joseph form: P_next = A * P * A^T + K * R * K^T
+    // Apply A to a square root when R is below sqrt(eps) times
+    // the projected attitude variance. This leaves the given R intact.
+    let factored = code == 3
+        && coarse_sun_noise
+            < f64::EPSILON.sqrt()
+                * h[0].iter().map(|x| x * x).sum::<f64>()
+                * (0..cols).map(|i| p[i][i]).fold(0.0, f64::max);
+    let prior = if factored { direction_factor(p)? } else { p };
     let mut ap = [[0.0; N]; N];
     for i in 0..N {
         for j in 0..N {
-            ap[i][j] = (0..N).map(|k| a_mat[i][k] * p[k][j]).sum();
+            ap[i][j] = (0..N).map(|k| a_mat[i][k] * prior[k][j]).sum();
         }
     }
     let mut kr = [[0.0; 3]; N];
@@ -487,7 +528,8 @@ pub fn correct_direction<const N: usize>(
     let mut joseph = [[0.0; N]; N];
     for i in 0..N {
         for j in 0..N {
-            let ap_at: f64 = (0..N).map(|k| ap[i][k] * a_mat[j][k]).sum();
+            let right = if factored { &ap[j] } else { &a_mat[j] };
+            let ap_at: f64 = (0..N).map(|k| ap[i][k] * right[k]).sum();
             let kr_kt: f64 = (0..width).map(|k| kr[i][k] * gain[j][k]).sum();
             joseph[i][j] = ap_at + kr_kt;
         }
@@ -573,46 +615,6 @@ pub fn correct_direction<const N: usize>(
     }))
 }
 
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 /// Unit vector along `v`; a zero vector is returned unchanged.
 fn unit3(v: [f64; 3]) -> [f64; 3] {
     let n = dot3(v, v).sqrt();
@@ -623,6 +625,3 @@ fn unit3(v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}

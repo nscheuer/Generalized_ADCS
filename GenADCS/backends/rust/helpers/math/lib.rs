@@ -134,6 +134,9 @@ mod test_rotation_dcm;
 #[path = "../../../../tests/backends/rust/helpers/math/rotations/mrp/test_mrp.rs"]
 mod test_rotation_mrp;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/helpers/math/rotations/test_rotation_vector.rs"]
+mod test_rotation_vector;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/helpers/math/rotations/quaternion/test_quaternion.rs"]
 mod test_rotation_quaternion;
 #[cfg(test)]

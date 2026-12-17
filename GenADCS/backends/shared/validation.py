@@ -40,6 +40,20 @@ def _obc_modes(mission: Any) -> list[Any]:
     return modes
 
 
+def validate_estimator_failure(obc: Any) -> None:
+    """Validate again at setup because a mission definition can be edited."""
+    policy = getattr(obc, "estimator_failure", "raise")
+    ticks = getattr(obc, "estimator_hold_ticks", 0)
+    if policy not in ("raise", "zero", "hold"):
+        raise ValueError("estimator_failure must be 'raise', 'zero' or 'hold'")
+    if isinstance(ticks, bool) or not isinstance(ticks, int) or not 0 <= ticks <= 2**31 - 1:
+        raise ValueError("estimator_hold_ticks must be a nonnegative 32-bit integer")
+    if (policy == "hold") != (ticks > 0):
+        raise ValueError("estimator_hold_ticks must be positive for 'hold' and zero otherwise")
+    if policy != "raise" and getattr(obc, "state_machine", None) is None:
+        raise ValueError("estimator recovery requires an OBC state machine")
+
+
 def _warn_ignored_obc_bindings(obc: Any) -> None:
     """Flag likely mistakes once per mission without rewriting application metadata."""
     mission = getattr(obc, "state_machine", None)
@@ -222,7 +236,12 @@ def _same_model(left: Any, right: Any) -> bool:
         for backend in ("python", "cpp", "rust")
     ):
         a, b = vars(left), vars(right)
-        # Disturbance models consume the derived noise_factor, not the noise wrapper.
+        # Compare the effective noise settings, ignoring each wrapper's RNG state.
+        if "noise_factor" in a and "noise_factor" in b:
+            from ._body_disturbances import noise_profile
+
+            if not np.array_equal(noise_profile(a["noise"]), noise_profile(b["noise"])):
+                return False
         return a.keys() == b.keys() and all(
             a[key] is b[key] or np.array_equal(a[key], b[key])
             for key in a
@@ -316,6 +335,7 @@ def validate_simulation_config(
     _validate_initial_estimates(adcs)
     _validate_thrusters(adcs)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
+    validate_estimator_failure(getattr(satellite, "obc", None))
 
     for ctrl in _iter_controllers_from_adcs(adcs):
         validate_controller(ctrl, backend)
