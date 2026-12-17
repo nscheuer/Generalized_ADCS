@@ -145,21 +145,35 @@ def custom_inputs(satellite: Any, dynamics: Any, state: Any) -> tuple[Any, Any, 
     except TypeError:
         # Some pybind11/PyO3 devices cannot be deep-copied. Use the checked
         # configuration tree in memory only for satellites that need it.
-        from GenADCS.backends.shared.simulationresult.configuration import satellite_codec
-        from GenADCS.backends.shared.simulationresult.configuration.run import _needs_reattachment
-
         try:
             plant = copy.deepcopy(satellite)
         except TypeError:
-            block = satellite_codec.encode_satellite(satellite)
-            callback = _needs_reattachment(block)
-            if callback:
-                raise TypeError(
-                    f"cannot copy a native satellite with a {callback} callback"
-                ) from None
-            plant = satellite_codec.decode_satellite(block)
+            plant = _copy_native_satellite(satellite)
 
         forces, torques, initial = copy.deepcopy(
             (list(dynamics.forces), list(dynamics.torques), state)
         )
         return plant, type(dynamics)(forces=forces, torques=torques), initial
+
+
+def _copy_native_satellite(satellite: Any) -> Any:
+    """Copy devices and numeric settings while retaining the live Python laws."""
+    from GenADCS.backends.python.hardware.ADCS_subsystem import CustomController, CustomEstimator
+    from GenADCS.backends.shared.simulationresult.configuration import satellite_codec
+
+    plant = satellite_codec.decode_satellite(satellite_codec.encode_satellite(satellite))
+
+    # The saved format deliberately omits executable code. Only this in-memory
+    # copy has the original kernels at hand. Each run still owns its state.
+    def attach(original: Any, copied: Any) -> None:
+        if isinstance(original.controller, CustomController):
+            copied.controller.kernel = original.controller.kernel
+        if isinstance(original.estimator, CustomEstimator):
+            copied.estimator.kernel = original.estimator.kernel
+
+    attach(satellite.adcs, plant.adcs)
+    machine = satellite.adcs.state_machine
+    if machine is not None:
+        for src, dst in zip(machine.modes, plant.adcs.state_machine.modes, strict=True):
+            attach(src, dst)
+    return plant

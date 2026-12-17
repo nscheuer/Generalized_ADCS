@@ -67,6 +67,11 @@ For fleets, ``model_satellites`` takes one choice to broadcast or one
 per member. For instance, ``model_satellites=[None, "as_built"]`` leaves
 the first member on its own design and calibrates the second to its draw.
 Each run keeps its sampled initial state, estimator prior, goals and timing.
+The physical GNSS receiver generates the observations. With a prior variance
+of 100 m² and a design measurement variance of 1 m², the first direct
+position update in ``OrbitEKF`` gives about 0.99 m². A draw with 25 m²
+measurement variance gives 20 m² only if the filter also assumes 25 m²,
+for instance with ``model_satellite="as_built"``.
 
 The allocator plans with the expected motor limit. The plant clips to its
 physical limit and applies torque about the actual wheel axes. A wheel
@@ -80,7 +85,12 @@ static residual magnetic dipole changes the plant. Its prediction uses
 the original dynamics setting unless the trial uses ``"as_built"``.
 The environment and the filter's choice of prediction terms stay shared.
 
-Custom callbacks receive isolated trial inputs. A callback that changes
+An ``MCConfig.custom`` sampler receives an independent copy of each trial's
+hardware, dynamics and initial state. A Python controller or estimator
+keeps its callable, including any captured objects. Use the callback's
+state vector for memory that should reset between runs. For Python callbacks
+that cannot be sent to a worker process, use ``max_workers=1``.
+A callback that changes
 the device layout must supply compatible hardware or use the as-built
 choice. Saved results retain separate hardware models for replay when
 their components can be stored. Check ``rerunnable`` before replaying a

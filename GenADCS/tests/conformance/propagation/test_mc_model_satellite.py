@@ -255,3 +255,47 @@ def test_python_workers_only_receive_the_model_hardware(monkeypatch: pytest.Monk
     assert len(result.runs) == 2
     for sat in result.satellite():
         assert sat.fields["commanded_wheel_torque"][0, 0] == pytest.approx(_request(0.06))
+
+
+@pytest.mark.parametrize("package", ["cpp", "rust"])
+@pytest.mark.parametrize("per_mode", [False, True])
+def test_custom_draw_keeps_python_callback_with_native_gyro(package: str, per_mode: bool) -> None:
+    from importlib import import_module
+
+    sensors = import_module(f"GenADCS.backends.{package}.hardware.ADCS_subsystem.sensors")
+    design = _design()
+    design.adcs.sensors = [
+        sensors.Gyroscope(np.zeros(3), UNIT, UNIT, 10.0, 1e-8 * np.eye(3), np.zeros(3))
+    ]
+
+    def command(inputs: Any, _state: Any, torque: Any, _dipole: Any) -> None:
+        torque[0] = inputs.params[0]
+
+    def estimate(_inputs: Any, _state: Any, _q: Any, rate: Any, _cov: Any) -> None:
+        rate[1] = 0.0123
+
+    controller = g.CustomController.from_python(command, params=[LIMIT])
+    design.adcs.estimator = g.CustomEstimator.from_python(
+        estimate, START, np.zeros(3), 1e-4 * np.eye(6)
+    )
+    if per_mode:
+        mode = ADCSMode("point", goal=g.QuaternionGoal(UNIT), controller=controller)
+        design.adcs.state_machine = ADCSStateMachine("point", [mode])
+    else:
+        design.adcs.state_machine = None
+        design.adcs.controller = controller
+
+    def draw(
+        _rng: np.random.Generator, plant: g.Satellite, dyn: g.DynamicsConfig, state: g.State
+    ) -> tuple[g.Satellite, g.DynamicsConfig, g.State]:
+        assert type(plant.adcs.sensors[0]) is sensors.Gyroscope
+        machine = plant.adcs.state_machine
+        law = machine.modes[0].controller if machine else plant.adcs.controller
+        assert isinstance(law, g.CustomController)
+        law.params[0] *= 2
+        return plant, dyn, state
+
+    fields = _run("Python", design, g.MCConfig(custom=draw))["sat_000"]
+    assert fields["commanded_wheel_torque"][0, 0] == pytest.approx(2 * LIMIT)
+    assert fields["estimated_rate"][0, 1] == pytest.approx(0.0123)
+    assert controller.params[0] == LIMIT
