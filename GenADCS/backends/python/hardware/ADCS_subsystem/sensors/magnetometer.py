@@ -10,7 +10,7 @@ from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import magnetometer_information, vector_measurement
-from .sensor import Sensor, advance_sensor_bias
+from .sensor import Sensor, StandaloneStream, advance_sensor_bias
 
 
 @njit(cache=True, nogil=True)
@@ -19,7 +19,15 @@ def _saturate(value: np.ndarray, limit: float) -> np.ndarray:
 
 
 class Magnetometer:
-    """Body-to-sensor mounting with componentwise saturation and Gaussian noise."""
+    """Body-to-sensor mounting with componentwise saturation and Gaussian noise.
+
+    ``noise`` is the 3 x 3 covariance of one reading in T². ``bias`` is three
+    values or a bias model, and ``saturation_value`` is the largest reading per
+    axis, both in tesla and in sensor axes.
+    """
+
+    _measurement_stream = StandaloneStream.MAGNETOMETER
+    seed = 0
 
     def __init__(
         self,

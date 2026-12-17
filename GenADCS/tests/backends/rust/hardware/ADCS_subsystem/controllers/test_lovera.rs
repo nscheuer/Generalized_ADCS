@@ -22,8 +22,13 @@ fn attitude_angle(q: [f64; 4]) -> f64 {
 
 #[test]
 fn test_lovera_validation_and_requires_magnetometer() {
-    assert!(Lovera::new(GainInput::Scalar(-1.0), GainInput::Scalar(1.0), 1.0).is_err());
-    assert!(Lovera::new(GainInput::Scalar(1.0), GainInput::Scalar(-1.0), 1.0).is_err());
+    assert!(Lovera::new(GainInput::Scalar(f64::NAN), GainInput::Scalar(1.0), 1.0).is_err());
+    assert!(Lovera::new(
+        GainInput::Scalar(1.0),
+        GainInput::Scalar(f64::INFINITY),
+        1.0
+    )
+    .is_err());
     assert!(Lovera::new(GainInput::Scalar(1.0), GainInput::Scalar(1.0), 0.0).is_err());
     assert!(Lovera::new(GainInput::Scalar(1.0), GainInput::Scalar(1.0), f64::NAN).is_err());
 

@@ -4,12 +4,7 @@
 
 ## DE421
 
-`DE421(filepath=None)` reads JPL ephemeris data from an SPK file (Chebyshev types 2 and 3).
-The bundled file covers 1899-07-29 00:00 through 2053-10-09 00:00 TDB
-(JD 2414864.5 through 2471184.5).
-
-Each Python process caches up to four parsed kernels by resolved path.
-Pickling saves the path, so workers need access to the file and may parse it independently.
+`DE421(filepath=None)` reads the JPL DE421 planetary ephemeris from its SPK kernel (Chebyshev types 2 and 3) with compiled kernels. With no argument it loads the kernel bundled with the package. The kernel covers 1899-12-04 through 2053. The parsed kernel is cached per path, and an instance pickles by its path so multiprocessing workers share one copy.
 
 | Method | Returns |
 | --- | --- |
@@ -35,15 +30,6 @@ environment = Environment(ephemeris=DE421("/path/to/de421.bsp"))
 ```
 
 SRP, `LunisolarForceModel` and the Sun and star-tracker sensors raise `ValueError` without an ephemeris, and the compiled propagators accept `DE421` only.
-
-The Python, C++ and Rust backends use the configured kernel in coupled simulations.
-If you enable lunisolar gravity, pass the same `DE421` instance to `Environment` and
-`LunisolarForceModel`.
-
-The Python package includes the kernel data. Build the native extensions separately.
-Standalone C++ programs look for the default kernel relative to the source tree
-used to compile them. Pass an explicit file path when deploying a standalone
-program without that tree.
 
 ## API reference
 

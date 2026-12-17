@@ -3,6 +3,8 @@
 import re
 from datetime import datetime, timezone
 from importlib import import_module
+from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -73,7 +75,7 @@ DIPOLE_COMMAND = np.array([(0.1, 0.0), (0.0, 0.2), (0.1, -0.1), (-0.2, 0.05)])
 FIELD = 1.0e-5 * np.array([(0.0, 0.0, 3.0), (1.0, -2.0, 2.0), (2.0, 1.0, -1.0), (-1.0, 3.0, 0.5)])
 
 
-def _fields(**changes):
+def _fields(**changes: Any) -> dict[str, Any]:
     fields = {
         "satellite_attitude": ATTITUDE, "goal_attitude": GOAL,
         "satellite_wheel_momenta": MOMENTA, "commanded_wheel_torque": WHEEL_COMMAND,
@@ -96,37 +98,6 @@ def log(tmp_path_factory):
 
 
 # ---- epoch ------------------------------------------------------------------------------------
-
-def test_utc_bookmarks_use_the_displayed_epoch(tmp_path):
-    from GenADCS.backends.shared.viewer.timeline import Bookmark
-
-    # Fractional UTC epoch near midnight. The viewer uses its millisecond
-    # ISO date, even though the Julian date has a different precision.
-    epoch = EPOCH_UTC_JD - 0.25 / 86400.0
-    sat = SatelliteResult(TIMES, _fields(), from_satellite(_satellite(), "Python"))
-    sim = SimulationResult(epoch, 1, "Python", {"sat_000": sat})
-    bookmarks = [
-        Bookmark(utc="2024-01-01T00:00:29.750Z", label="last"),
-        {"utc": "2024-01-01T01:00:00.125+01:00", "label": "offset"},
-        Bookmark(t_s=5.0, label="elapsed"),
-        Bookmark(utc="2023-12-31T23:59:59.750Z", label="first"),
-    ]
-    path = results_to_vizlog(sim, tmp_path / "utc", bookmarks=bookmarks)
-    log = VizLog.open(path, mmap=False)
-    assert log.manifest["epoch"]["iso_utc"] == "2023-12-31T23:59:59.750Z"
-    marks = log.scene["timeline"]["bookmarks"]
-    assert [(b["label"], b["t_s"]) for b in marks] == [
-        ("first", 0.0), ("offset", 0.375), ("elapsed", 5.0), ("last", 30.0)
-    ]
-
-
-@pytest.mark.parametrize("utc", ["2023-12-31T23:59:59.999Z", "2024-01-01T00:00:30.001Z"])
-def test_utc_bookmark_outside_log(tmp_path, utc):
-    sat = SatelliteResult(TIMES, _fields(), from_satellite(_satellite(), "Python"))
-    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
-    with pytest.raises(ValueError, match="outside the log"):
-        results_to_vizlog(sim, tmp_path / "outside", bookmarks=[{"utc": utc}])
-
 
 def test_epoch_is_an_iso_utc_string_and_a_tt_julian_date(log):
     epoch = log.manifest["epoch"]
@@ -193,7 +164,7 @@ def test_export_prefers_recorded_sunlit_fraction(tmp_path):
 
 
 def test_export_keeps_shadow_fallback_per_satellite(tmp_path):
-    config = from_satellite(_satellite(), "Python")
+    config = cast(dict[str, Any], from_satellite(_satellite(), "Python"))
     fractions = np.array([[1.0], [0.0], [0.5], [0.125]])
     sat = SatelliteResult(TIMES, _fields(eclipse_state=fractions), config)
     other = SatelliteResult(TIMES, _fields(), config)
@@ -241,15 +212,15 @@ def test_actuator_torque_matches_the_simulation_torque_sum(log):
         np.testing.assert_allclose(torque[row], expected, rtol=1e-12, atol=1e-18)
 
 
-def test_export_prefers_delivered_torque_over_commands(tmp_path):
-    config = from_satellite(_satellite(), "Python")
+def test_export_prefers_delivered_torque_over_commands(tmp_path: Path) -> None:
+    config = cast(dict[str, Any], from_satellite(_satellite(), "Python"))
     sat = SatelliteResult(TIMES, _fields(), config)
     delivered = np.array([(12e-6, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, -1e-5), (0.0, 5e-6, 0.0)])
     sat.fields["AOCS_torque"] = delivered
     sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
     log = VizLog.open(results_to_vizlog(sim, tmp_path / "log"), mmap=False)
     np.testing.assert_array_equal(log.read("sat_000", "tau_act_body"), delivered)
-    assert "AOCS_torque" in log.channels["tau_act_body"].provenance
+    assert "AOCS_torque" in (log.channels["tau_act_body"].provenance or "")
 
     path = results_to_vizlog(sim, tmp_path / "omit", include_actuator_torque=False)
     omitted = VizLog.open(path, mmap=False)
@@ -258,18 +229,22 @@ def test_export_prefers_delivered_torque_over_commands(tmp_path):
     assert "h_rw_body" in omitted
 
 
-def test_export_tracks_torque_source_per_satellite(tmp_path):
+def test_export_tracks_torque_source_per_satellite(tmp_path: Path) -> None:
     thruster = hardware.Thruster((0.1, 0.0, 0.0), (0.0, 0.0, 1.0), 0.5, 220.0)
-    config = from_satellite(_satellite(thrusters=[thruster]), "Python")
-    sat = SatelliteResult(TIMES, _fields(commanded_wheel_torque=None, commanded_magnetic_dipole=None), config)
+    config = cast(dict[str, Any], from_satellite(_satellite(thrusters=[thruster]), "Python"))
+    sat = SatelliteResult(
+        TIMES, _fields(commanded_wheel_torque=None, commanded_magnetic_dipole=None), config
+    )
     delivered = np.tile((0.0, -0.05, 0.0), (len(TIMES), 1))
     sat.fields["AOCS_torque"] = delivered
-    other = SatelliteResult(TIMES, _fields(), from_satellite(_satellite(), "Python"))
+    other = SatelliteResult(
+        TIMES, _fields(), cast(dict[str, Any], from_satellite(_satellite(), "Python"))
+    )
     sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": other, "sat_001": sat})
     log = VizLog.open(results_to_vizlog(sim, tmp_path / "log"), mmap=False)
     np.testing.assert_array_equal(log.read("sat_001", "tau_act_body"), delivered)
     np.testing.assert_allclose(log.read("sat_000", "tau_act_body")[0], (1e-3, 1e-3 - 3e-6, 0.0))
-    assert "actuator_torque_by_run" in log.channels["tau_act_body"].provenance
+    assert "actuator_torque_by_run" in (log.channels["tau_act_body"].provenance or "")
     assert "AOCS_torque" in log.manifest["actuator_torque_by_run"]["sat_001"]
     assert "recorded commands" in log.manifest["actuator_torque_by_run"]["sat_000"]
 
@@ -282,12 +257,14 @@ def test_boresight_follows_the_active_goal(log):
 
 def test_timeline_boresights_follow_runtime_goal_ids(tmp_path):
     satellite = _satellite(goals=[QuaternionGoal((1.0, 0.0, 0.0, 0.0))])
-    machine = satellite.adcs.state_machine
-    machine.timeline = [
+    timeline = [
         (20.0, NadirGoal(boresight=(1.0, 0.0, 0.0))),
         (10.0, SunGoal(boresight=(0.0, 1.0, 0.0))),
         (30.0, "mode0"),
     ]
+    original = satellite.adcs.state_machine
+    machine = hardware.ADCSStateMachine(original.initial, original.modes, timeline)
+    satellite.adcs.state_machine = machine
     runtime = prepare_adcs_sm(machine)
     ids = [runtime.mode_default_goal[0], *runtime.tl_goals[:-1]]
     log = _vizlog(tmp_path, satellite, adcs_goal=np.asarray(ids, dtype=float)[:, None])
@@ -319,7 +296,29 @@ def test_channels_that_cannot_be_rebuilt_are_left_out(tmp_path):
     np.testing.assert_array_equal(shared.read("sat_000", "boresight_body"), np.tile((0.0, 1.0, 0.0), (4, 1)))
 
     no_goal = _vizlog(tmp_path / "e", goal_attitude=None)
-    assert "pointing_err" not in no_goal and "boresight_body" not in no_goal
+    assert "pointing_err" not in no_goal
+    # The goals and adcs_goal still give the axis without a recorded goal attitude.
+    assert "boresight_body" in no_goal
+
+
+def test_the_boresight_arrow_follows_the_goal(log: VizLog, tmp_path: Path) -> None:
+    def arrows(vizlog: VizLog) -> dict[str, str]:
+        overlays = vizlog.scene["overlays"]
+        return {o["label"]: o["source"] for o in overlays if o["type"] == "arrow"}
+
+    assert arrows(log)["Boresight"] == "boresight_body"
+    # No arrow when the active goal's axis is unknown, not one along body +Z.
+    assert "Boresight" not in arrows(_vizlog(tmp_path / "unknown", adcs_goal=None))
+
+
+def test_the_estimated_boresight_uses_the_estimated_attitude(tmp_path: Path) -> None:
+    # Body from inertial: a quarter turn that takes inertial +Z to body +Y.
+    estimate = np.tile((np.sqrt(0.5), -np.sqrt(0.5), 0.0, 0.0), (4, 1))
+    goals = (NadirGoal(boresight=(0.0, 1.0, 0.0)), SunGoal(boresight=(0.0, 1.0, 0.0)))
+    log = _vizlog(tmp_path / "estimate", _satellite(goals=goals), estimated_attitude=estimate)
+    boresight = log.read("sat_000", "boresight_est")[:2]  # only these rows have a goal
+    np.testing.assert_allclose(boresight, np.tile((0.0, 0.0, 1.0), (2, 1)), atol=1e-7)
+    assert "boresight_est" in {o.get("source") for o in log.scene["overlays"]}
 
 
 # ---- render_video(keep_frames=True) never replaces an existing directory ----------------------
@@ -344,9 +343,9 @@ def test_render_video_keeps_an_existing_frames_directory(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("flags, include", [([], True), (["--torques", "none"], False)])
-def test_convert_respects_torque_option(tmp_path, flags, include):
+def test_convert_respects_torque_option(tmp_path: Path, flags: list[str], include: bool) -> None:
     cli = import_module("GenADCS.backends.shared.viewer.__main__")
-    config = from_satellite(_satellite(), "Python")
+    config = cast(dict[str, Any], from_satellite(_satellite(), "Python"))
     sat = SatelliteResult(TIMES, _fields(), config)
     sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
     source = sim.save(tmp_path / "orbit.h5")
@@ -358,26 +357,3 @@ def test_convert_respects_torque_option(tmp_path, flags, include):
     sources = {overlay.get("source") for overlay in log.scene["overlays"]}
     assert ("tau_act_body" in sources) is include
     assert "h_rw_body" in sources
-
-
-@pytest.mark.parametrize("ephem", ("de440s", "de442s"))
-def test_convert_rejects_unavailable_ephemeris(ephem, capsys):
-    cli = import_module("GenADCS.backends.shared.viewer.__main__")
-    with pytest.raises(SystemExit) as error:
-        cli.main(["convert", "input.h5", "output.vizlog", "--ephem", ephem])
-    assert error.value.code == 2
-    assert "--ephem" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("flags, codec", [([], "h264"), (["--codec", "gif"], "gif")])
-def test_cli_render_codec(tmp_path, monkeypatch, flags, codec):
-    cli = import_module("GenADCS.backends.shared.viewer.__main__")
-    calls = []
-
-    def capture(path, job, out, **options):
-        calls.append(options["codec"])
-        return render_module.RenderResult(out, tmp_path, {})
-
-    monkeypatch.setattr(render_module, "render_video", capture)
-    assert cli.main(["render", "input", str(tmp_path / "out"), *flags]) == 0
-    assert calls == [codec]

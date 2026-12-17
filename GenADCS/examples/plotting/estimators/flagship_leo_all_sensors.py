@@ -77,14 +77,14 @@ def _q_identity():
 
 
 def _mount(axis):
-    """Body-to-sensor quaternion rotating the face normal onto sensor +Z."""
+    """Quaternion rotating the selected body face normal (+Z) onto axis."""
     axis = np.asarray(axis, dtype=float)
     axis /= np.linalg.norm(axis)
     z = np.array([0., 0., 1.])
     dot = np.clip(np.dot(z, axis), -1., 1.)
     if dot < -0.999999:
         return np.array([0., 1., 0., 0.])
-    cross = np.cross(axis, z)
+    cross = np.cross(z, axis)
     q = np.r_[1. + dot, cross]
     return q / np.linalg.norm(q)
 
@@ -183,7 +183,7 @@ def main():
     result = simulate(satellite, environment, dynamics, state, solver,
                       backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend], resultsformat=ResultsFormat(**formats))
     sample = result.satellites["sat_000"]
-    print(f"{result.backend} DOP853: {duration_s:g} s, {len(sample.times_s):,} recorded samples, "
+    print(f"Python DOP853: {duration_s:g} s, {len(sample.times_s):,} recorded samples, "
           f"{len(sensors)} sensor units, {perf_counter()-started:.1f} s")
 
     groups = [

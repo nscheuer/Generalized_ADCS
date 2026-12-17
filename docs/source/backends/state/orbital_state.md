@@ -4,11 +4,6 @@
 
 $$\mathbf{r} \in \mathbb{R}^3 \quad [\mathrm{m}], \qquad \mathbf{v} \in \mathbb{R}^3 \quad [\mathrm{m/s}]$$
 
-In Python, use `OrbitalState.from_cartesian(position, velocity, julian_date)`
-and read the `position` and `velocity` properties. For
-`OrbitalState.from_keplerian`, supply the semi-major axis in meters and the
-angles in radians.
-
 Optionally, the orbit may be specified via classical Keplerian elements $(a, e, i, \Omega, \omega, \nu)$, which map to perifocal coordinates via:
 
 $$p = a(1 - e^2), \qquad r = \frac{p}{1 + e\cos\nu}$$

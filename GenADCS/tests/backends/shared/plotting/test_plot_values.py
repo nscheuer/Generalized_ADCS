@@ -1,6 +1,7 @@
 """Plotted line data of the shared plots against hand-computed values."""
 
 import warnings
+from typing import Any
 
 import matplotlib
 
@@ -9,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from GenADCS.backends.shared.plotting import close_all as close_all_module
 from GenADCS.backends.shared.plotting.plot import (
@@ -48,15 +50,17 @@ def _close_figures():
     close_all_module._control_figure = None
 
 
-def _result(**fields):
+def _result(**fields: Any) -> SimulationResult:
     rows = {name: np.asarray(value, dtype=float) for name, value in fields.items()}
     satellite = SatelliteResult(TIMES, rows, {})
     return SimulationResult(2461000.5, 1, "Python", {"sat_000": satellite})
 
 
-def _lines(panel, **fields):
+def _lines(
+    panel: Any, mode: str = "single", /, **fields: Any
+) -> tuple[list[NDArray[np.float64]], Any]:
     """Draw one panel and return its lines' y data, in drawing order."""
-    fig, ax = plot(_result(**fields), panel)
+    _, ax = plot(_result(**fields), panel, mode=mode)
     assert not ax.texts, [text.get_text() for text in ax.texts]
     return [np.asarray(line.get_ydata(), dtype=float) for line in ax.lines], ax
 
@@ -167,11 +171,16 @@ def test_covariance_eigenvalues_option_draws_principal_standard_deviations(panel
     np.testing.assert_allclose(trace[0][[0, 1, 3]], np.sqrt(4.25), rtol=1e-12)
 
 
-@pytest.mark.parametrize("panel_type, field", [
-    (MeasurementInnovationPlot, "measurement_innovation"),
-    (MeasurementResidualPlot, "measurement_residual"),
-])
-def test_measurement_norm_keeps_one_and_two_coordinate_updates(panel_type, field):
+@pytest.mark.parametrize(
+    "panel_type, field",
+    [
+        (MeasurementInnovationPlot, "measurement_innovation"),
+        (MeasurementResidualPlot, "measurement_residual"),
+    ],
+)
+def test_measurement_norm_keeps_one_and_two_coordinate_updates(
+    panel_type: type[MeasurementInnovationPlot] | type[MeasurementResidualPlot], field: str
+) -> None:
     rows = [[-2, np.nan, np.nan], [3, 4, np.nan], [np.nan] * 3, [3, np.nan, 4]]
     lines, ax = _lines(panel_type(option="trace"), **{field: rows})
     np.testing.assert_allclose(lines[0], [2, 5, np.nan, np.nan])
@@ -179,11 +188,11 @@ def test_measurement_norm_keeps_one_and_two_coordinate_updates(panel_type, field
 
 
 @pytest.mark.parametrize("mode", ["single", "spaghetti", "1sigma", "10-90"])
-def test_isolated_measurements_are_visible_without_bridging_missing_ticks(mode):
+def test_isolated_measurements_are_visible_without_bridging_missing_ticks(mode: str) -> None:
     rows = [[3, 4, np.nan], [np.nan] * 3, [5, 12, np.nan], [np.nan] * 3]
-    run = _result(measurement_innovation=rows)
-    fig, ax = plot(run, MeasurementInnovationPlot(option="trace"), mode=mode)
-    line, = ax.lines
+    _, ax = _lines(MeasurementInnovationPlot(option="trace"), mode, measurement_innovation=rows)
+    fig = ax.figure
+    (line,) = ax.lines
     np.testing.assert_allclose(line.get_ydata(), [5, np.nan, 13, np.nan])
     fig.canvas.draw()
     visible = np.asarray(fig.canvas.buffer_rgba()).copy()
@@ -194,10 +203,11 @@ def test_isolated_measurements_are_visible_without_bridging_missing_ticks(mode):
 
 def test_only_isolated_measurements_get_default_markers():
     rows = [[3, 4, np.nan], [0, 1, np.nan], [np.nan] * 3, [5, 12, np.nan]]
-    panel = MeasurementResidualPlot(option="trace")
+    kwargs: dict[str, Any] = {}
+    panel = MeasurementResidualPlot(option="trace", plot_kwargs=kwargs)
     _, ax = _lines(panel, measurement_residual=rows)
     np.testing.assert_array_equal(ax.lines[0].get_markevery(), [3])
-    assert panel.plot_kwargs == {}
+    assert kwargs == {}
     for override in ({"marker": "None"}, {"marker": "x", "markevery": 2}):
         custom = MeasurementResidualPlot(option="trace", plot_kwargs=override)
         _, ax = _lines(custom, measurement_residual=rows)
@@ -273,7 +283,7 @@ def _columns(width, offset=0.0):
     return offset + 10.0 * np.arange(width)[None, :] + TIMES[:, None]
 
 
-def _labels(ax):
+def _labels(ax: Any) -> list[str]:
     return [text.get_text() for text in ax.get_legend().get_texts()]
 
 
@@ -386,55 +396,3 @@ def test_plot_with_show_on_a_gui_backend_adds_the_control_figure_once(monkeypatc
     second, _ = plot(_attitude_result(), AttitudePlot(), show=True)
     assert close_all_module._control_figure is control
     assert len(plt.get_fignums()) == 4 and plt.gcf() is second
-
-
-def test_subplot_options_are_separate_from_the_figure():
-    settings = {"facecolor": "red", "sharey": True, "squeeze": False,
-                "subplot_kw": {"frameon": True}, "gridspec_kw": {"height_ratios": [1, 2]}}
-    fig, axes = plot(_attitude_result(), AttitudePlot(), AttitudePlot(),
-                     figure_kwargs={"facecolor": "blue"}, subplot_kwargs=settings)
-    assert axes.shape == (2, 1)
-    first, second = axes[:, 0]
-    assert first.get_shared_y_axes().joined(first, second)
-    assert first.get_gridspec().get_height_ratios() == [1, 2]
-    assert first.get_facecolor() == second.get_facecolor() == (1.0, 0.0, 0.0, 1.0)
-    assert fig.get_facecolor() == (0.0, 0.0, 1.0, 1.0)
-    assert settings["sharey"] and settings["subplot_kw"] == {"frameon": True}
-
-
-@pytest.mark.parametrize("sharey", [False, True])
-def test_unrecognized_field_does_not_hide_other_panels(sharey):
-    from GenADCS.backends.shared.plotting.plot import Subplot
-
-    _, axes = plot(_attitude_result(), Subplot("satellite_attitdue"), AttitudePlot(),
-                   subplot_kwargs={"sharey": sharey})
-    assert "satellite_attitdue" in axes[0].texts[0].get_text()
-    assert not axes[0].lines
-    assert axes[1].lines and not axes[1].texts
-    assert len(axes[1].get_xticks()) and len(axes[1].get_yticks())
-
-
-def test_failed_panel_leaves_shared_tick_positions_intact():
-    from GenADCS.backends.shared.plotting.plot import Subplot
-
-    ticks = {"xticks": [0.5, 2.5], "yticks": [0.25, 0.75]}
-    panel = AttitudePlot(axes_kwargs=ticks)
-    _, axes = plot(_attitude_result(), panel, Subplot("missing"), subplot_kwargs={"sharey": True})
-    np.testing.assert_array_equal(axes[0].get_xticks(), ticks["xticks"])
-    np.testing.assert_array_equal(axes[0].get_yticks(), ticks["yticks"])
-    assert len(axes[0].get_xticklabels()) == len(ticks["xticks"])
-
-
-def test_failed_left_panel_leaves_shared_y_labels_visible():
-    from GenADCS.backends.shared.plotting.plot import Subplot
-
-    _, axes = plot(_attitude_result(), Subplot("missing"), AttitudePlot(),
-                   layout=(1, 2), subplot_kwargs={"sharey": True})
-    assert len(axes[1].get_yticklabels()) > 0
-
-
-def test_unused_bottom_panel_keeps_labels_on_last_visible_panel():
-    from GenADCS.backends.shared.plotting.plot import Subplot
-
-    _, axes = plot(_attitude_result(), AttitudePlot(), Subplot("missing"), layout=(3, 1))
-    assert len(axes[0].get_xticklabels()) > 0

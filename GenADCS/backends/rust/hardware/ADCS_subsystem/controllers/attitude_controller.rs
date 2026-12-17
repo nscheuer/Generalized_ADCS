@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, DMatrixView, Dyn, Matrix, Storage};
 
+use super::allocator::l2allocator::allocate_l2_control;
 use super::allocator::{
     allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, desaturate_nullspace, Allocator,
     L2Allocator, ALLOC_L2, ALLOC_LP, ALLOC_QP,
 };
 use super::controller::{cross3, read_first_sensor_body, Controller, SensorConfig, CTRL_ATTITUDE};
 use super::desaturation::{
-    hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, NoDesaturation, DESAT_HOGAN_SCHAUB,
+    add_leftover_mtq_dump, hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, NoDesaturation,
+    DESAT_HOGAN_SCHAUB,
 };
 use super::feedback::{
     mrp_feedback_linearized_step, quaternion_pd_step, Feedback, Mat3, FB_MRP_FEEDBACK_LINEARIZED,
@@ -28,7 +30,7 @@ pub fn step(
     wheel_axes: &[[f64; 3]],
     wheel_max_torque: &[f64],
     a_pinv: &DMatrix<f64>,
-    null_basis: &DMatrix<f64>,
+    null_basis: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     null_proj: &DMatrix<f64>,
     ff_kind: i32,
     fb_kind: i32,
@@ -94,11 +96,13 @@ pub fn step(
         return (ff_torque, q_d, w_d, tau_c);
     }
 
+    // LP and QP point with the magnetorquers first and dump afterwards.
+    let pointing_first = alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP;
     let u_0 = if desat_kind == DESAT_HOGAN_SCHAUB {
         hogan_schaub_mtq_dump(
             wheel_momenta,
             wheel_axes,
-            desat_mtq_gain,
+            if pointing_first { 0.0 } else { desat_mtq_gain },
             desat_target,
             readings,
             sensor_config,
@@ -109,7 +113,8 @@ pub fn step(
         hogan_schaub_u0(wheel_momenta, desat_gain, desat_target)
     } else {
         dipole_commands.fill(0.0);
-        vec![0.0; wheel_commands.len()]
+        // No null-space request. An empty vector needs no heap storage.
+        Vec::new()
     };
 
     let mtq_dump_active =
@@ -139,21 +144,17 @@ pub fn step(
     };
 
     if alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP {
-        let a_rw = DMatrix::from_fn(3, wheel_axes.len(), |r, c| wheel_axes[c][r]);
-        let a_mtq = if mtq_dump_active {
-            DMatrix::zeros(3, 0)
-        } else {
-            DMatrix::from_fn(3, mtq_axes.len(), |r, c| mtq_axes[c][r])
-        };
-        let mtq_max_alloc: &[f64] = if mtq_dump_active { &[] } else { mtq_max_dipole };
-        let (u_rw_raw, u_mtq) = if alloc_kind == ALLOC_LP {
+        // Each contiguous axis triple is one column of a 3-by-N matrix.
+        let a_rw = DMatrixView::from_slice(wheel_axes.as_flattened(), 3, wheel_axes.len());
+        let a_mtq = DMatrixView::from_slice(mtq_axes.as_flattened(), 3, mtq_axes.len());
+        let (mut u_rw, mut u_mtq) = if alloc_kind == ALLOC_LP {
             allocate_lp(
                 tau_rw_req,
                 &a_rw,
                 &a_mtq,
                 b_body,
                 wheel_max_torque,
-                mtq_max_alloc,
+                mtq_max_dipole,
             )
         } else {
             allocate_qp(
@@ -162,22 +163,33 @@ pub fn step(
                 &a_mtq,
                 b_body,
                 wheel_max_torque,
-                mtq_max_alloc,
+                mtq_max_dipole,
             )
         };
-        let u_rw = if desat_kind == DESAT_HOGAN_SCHAUB {
-            desaturate_nullspace(u_rw_raw, null_basis, null_proj, &u_0, wheel_max_torque)
-        } else {
-            u_rw_raw
-        };
+        if desat_kind == DESAT_HOGAN_SCHAUB {
+            add_leftover_mtq_dump(
+                &mut u_rw,
+                &mut u_mtq,
+                wheel_momenta,
+                wheel_axes,
+                a_pinv,
+                desat_mtq_gain,
+                desat_target,
+                b_body,
+                mtq_axes,
+                wheel_max_torque,
+                mtq_max_dipole,
+            );
+            u_rw = desaturate_nullspace(u_rw, null_basis, null_proj, &u_0, wheel_max_torque);
+        }
         for (dst, &src) in wheel_commands.iter_mut().zip(u_rw.iter()) {
             *dst = src;
         }
-        if !mtq_dump_active {
-            for (dst, &src) in dipole_commands.iter_mut().zip(u_mtq.iter()) {
-                *dst = src;
-            }
+        for (dst, &src) in dipole_commands.iter_mut().zip(u_mtq.iter()) {
+            *dst = src;
         }
+    } else if alloc_kind == ALLOC_L2 && u_0.is_empty() {
+        allocate_l2_control(tau_rw_req, a_pinv, wheel_max_torque, wheel_commands);
     } else if alloc_kind == ALLOC_L2 {
         let u_rw = allocate_l2(tau_rw_req, a_pinv, null_proj, &u_0, wheel_max_torque);
         wheel_commands.copy_from_slice(&u_rw);

@@ -91,8 +91,13 @@ def _backend_name(adcs_api: Any) -> str:
     return adcs_api.__name__.split(".")[2]
 
 
-def _step(adcs_api: Any, filter_name: str, reference: np.ndarray, noise: float, bias: Any) -> Any:
-    """``step(q, w, p, dt, reading) -> (q, w, p)`` for one fine Sun sensor on the boresight."""
+def _step(
+    adcs_api: Any, filter_name: str, reference: np.ndarray, noise: float, bias: Any, **options: Any
+) -> Any:
+    """``step(q, w, p, dt, reading) -> (q, w, p)`` for one fine Sun sensor on the boresight.
+
+    ``options`` are extra keyword arguments of the sequential filters' step.
+    """
     name = _backend_name(adcs_api)
     base = f"{adcs_api.__name__}.estimator.attitude_estimator"
     bias = np.asarray(bias, float)
@@ -164,8 +169,8 @@ def _step(adcs_api: Any, filter_name: str, reference: np.ndarray, noise: float, 
 
     def sequential(q: Any, w: Any, p: Any, dt: float, reading: Any) -> Any:
         if name == "rust":
-            return kernel(q, w, p, PSD, dt, reading, sensors, kwargs["references"])
-        return kernel(q, w, p, PSD, dt, reading, sensors, **kwargs)
+            return kernel(q, w, p, PSD, dt, reading, sensors, kwargs["references"], **options)
+        return kernel(q, w, p, PSD, dt, reading, sensors, **kwargs, **options)
 
     return sequential
 
@@ -268,9 +273,12 @@ def test_ambiguous_sigma_angle_keeps_its_variance(adcs_api: Any, filter_name: st
     moment. The two angle channels are uncorrelated by reflection symmetry.
     Each off-centre point has weight 1/(2 a^2). The x rate couples only
     to the x rotation. Its covariance is unaffected by the attitude reset.
+    The closed form is that of the plain update, so the sequential filters run
+    with their underweighting (on by default) switched off.
     """
     direction = _unit(0.45, 0.0)
-    step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0))
+    options = {"fine_sensor_underweighting": False} if filter_name.startswith("sequential") else {}
+    step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0), **options)
     prior = np.diag([1.0] * 3 + [1e-4] * 3)
     cross = 0.002
     prior[0, 3] = prior[3, 0] = cross

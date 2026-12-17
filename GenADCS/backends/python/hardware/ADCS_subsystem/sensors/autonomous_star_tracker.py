@@ -25,14 +25,16 @@ from .kernels import (
     star_tracker_residual,
     star_tracker_sun_excluded,
 )
-from .sensor import Sensor
+from .sensor import Sensor, StandaloneStream
 
 
 class AutonomousStarTracker:
     """Attitude sensor with Sun and Earth limb exclusions on its +Z boresight.
 
-    Readings are unavailable while the Sun lies within ``fov_half_angle`` of
-    the boresight, or while the boresight is within ``earth_limb_margin``
+    The Sun blocks a reading when its angle from the boresight is strictly
+    less than ``fov_half_angle`` (radians, default pi/6 or 30 degrees).
+    Angles above 90 degrees extend behind the sensor. A reading is also
+    unavailable while the boresight is within ``earth_limb_margin``
     radians of Earth's apparent disk (spherical Earth, tangency included).
     ``earth_inertial`` must point from spacecraft to Earth center in metres.
     Noise covariance is in the tracker frame. The tracker applies no bias: a
@@ -56,6 +58,9 @@ class AutonomousStarTracker:
     # Older pickled trackers have no limb setting.
     _earth_limb_margin: float = 0.0
 
+    _measurement_stream = StandaloneStream.AUTONOMOUS_STAR_TRACKER
+    seed = 0
+
     def __init__(
         self,
         position: np.ndarray,
@@ -64,7 +69,7 @@ class AutonomousStarTracker:
         saturation_value: float,
         noise: np.ndarray,
         bias: np.ndarray,
-        fov_half_angle: float = np.pi,
+        fov_half_angle: float = np.pi / 6.0,
         estimate_bias: bool = False,
         earth_limb_margin: float = 0.0,
         *,

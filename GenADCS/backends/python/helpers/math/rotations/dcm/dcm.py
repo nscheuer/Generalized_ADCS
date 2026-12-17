@@ -1,3 +1,7 @@
+"""Attitude matrices map GCRF columns to body axes. The transpose maps back.
+See docs/source/CONVENTIONS.md.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING

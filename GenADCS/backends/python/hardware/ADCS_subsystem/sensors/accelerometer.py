@@ -9,7 +9,7 @@ from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import vector_measurement
-from .sensor import Sensor, advance_sensor_bias
+from .sensor import Sensor, StandaloneStream, advance_sensor_bias
 
 
 class Accelerometer:
@@ -17,7 +17,14 @@ class Accelerometer:
 
     Inputs ``acceleration_inertial`` and ``gravity_inertial`` are combined as
     ``a - g`` (specific force), then transformed using the shared mounting.
+
+    ``noise`` is the 3 x 3 covariance of one reading in (m/s²)². ``bias`` is three
+    values or a bias model, and ``saturation_value`` is the largest reading per
+    axis, both in m/s² and in sensor axes.
     """
+
+    _measurement_stream = StandaloneStream.ACCELEROMETER
+    seed = 0
 
     def __init__(
         self,

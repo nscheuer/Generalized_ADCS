@@ -21,7 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -51,7 +51,7 @@ class AttitudeSequentialUKF(AttitudeFilter):
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
 
-    ``fine_sensor_underweighting=True`` (default off) underweights such an
+    ``fine_sensor_underweighting`` (on by default) underweights such an
     update from a wide prior: it adds to the sensor noise ``R`` the covariance
     of the angle curvature that the sigma points cannot see, computed from the
     prior by ``_second_order_noise``. The added term scales with the fourth
@@ -84,7 +84,8 @@ class AttitudeSequentialUKF(AttitudeFilter):
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
         fine_sensor_underweighting: Add the computed second-order covariance
-            to the noise of fine Sun/Earth updates (see above). Default False.
+            to the noise of fine Sun/Earth updates (see above). Default True. Pass
+            False for the plain unscented update.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
             as a non-detection update (see above). Default False.
         propagation, inertia, disturbance_torques, control_noise: The
@@ -105,7 +106,7 @@ class AttitudeSequentialUKF(AttitudeFilter):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float = 0.0,
-        fine_sensor_underweighting: bool = False,
+        fine_sensor_underweighting: bool = True,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
         propagation: str = "dynamics",
@@ -178,7 +179,7 @@ def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> floa
 
     Shrinks the spread of the whole sigma set instead of clipping single
     points, so the weights from ``_ukf_weights`` still reproduce
-    ``factor @ factor.T`` exactly (as v0.2.2 ``UKF._weights`` did).
+    ``factor @ factor.T`` exactly.
     """
     dimension = factor.shape[1]
     largest = 0.0
@@ -212,6 +213,8 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
             for j in range(i + 1, n):
                 if d[j] > 0.0:
                     val = p_sym[i, j] / (d[i] * d[j])
+                    if not np.isfinite(val):
+                        raise ValueError("UKF covariance correlation must be finite")
                     c_mat[i, j] = val
                     c_mat[j, i] = val
     try:
@@ -228,8 +231,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
                 l_c[i, j] *= d[i]
         return l_c
     except Exception:
-        print("WARNING: Cholesky decomposition failed; using diagonal fallback")
-        return np.diag(d)
+        raise ValueError("UKF covariance factorization failed after correlation repair")
 
 
 @njit(cache=True, nogil=True)
@@ -310,8 +312,8 @@ def predict(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate sigma points and add continuous white angular-acceleration noise."""
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         # No elapsed time. Avoid inventing spread by recombining sigma points.
         _ukf_weights(alpha, beta, kappa)
@@ -357,8 +359,8 @@ def predict_dynamics(
     The additive noise is the Van Loan ``Qd`` of the error-state Jacobian at
     the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
@@ -607,11 +609,12 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
-    fine_sensor_underweighting: bool = False,
+    fine_sensor_underweighting: bool = True,
     no_reading_update: bool = False,
     sun_lit: bool = False,
     model=None,
     inputs=None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings at one sensor tick.
 
@@ -621,6 +624,10 @@ def step(
     to False: a caller that leaves it out turns off the update of the fine Sun
     sensor only (the conservative direction); the fine Earth sensor still gets
     it.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -698,7 +705,12 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential UKF gyro update skipped (innovation covariance is singular)"
+                    )
                 continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
@@ -726,7 +738,12 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)"
+                    )
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -782,7 +799,12 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF direction update skipped (innovation covariance is singular)")
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: sequential UKF direction update skipped (innovation covariance is singular)"
+                    )
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
@@ -806,9 +828,6 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(p, error)
 
     return q, w, p

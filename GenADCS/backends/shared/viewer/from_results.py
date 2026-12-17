@@ -20,6 +20,10 @@ from GenADCS.backends.python.helpers.math.time.conversions import (
     utc_jd_to_tt_jd,
 )
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.satellite_configuration import (
+    UNREADABLE_CONFIGURATION,
+    saved_part,
+)
 from GenADCS.backends.shared.viewer.derive import derive_environment
 from GenADCS.backends.shared.viewer.fov import sensor_fov
 from GenADCS.backends.shared.viewer.interp import quat_continuity
@@ -206,11 +210,9 @@ def _mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bool]]
     if not encoded or "adcs_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
-
         sm = saved_part(sat_res.satellite_config, "adcs_state_machine")
         return [dict(getattr(m, "sensors", None) or {}) for m in sm.modes]
-    except Exception:
+    except UNREADABLE_CONFIGURATION:
         return None
 
 
@@ -220,8 +222,6 @@ def _obc_mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bo
     if not encoded or "obc_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
-
         obc = saved_part(sat_res.satellite_config, "obc")
         sm = getattr(obc, "state_machine", None)
         if sm is None:
@@ -244,7 +244,7 @@ def _obc_mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bo
 
         _walk(sm.modes, {})
         return modes_flat
-    except Exception:
+    except UNREADABLE_CONFIGURATION:
         return None
 
 
@@ -429,7 +429,11 @@ def _sat_columns(
     tau_act = _actuator_torque(fields, adcs, n) if include_actuator_torque else None
     if tau_act is not None:
         cols["tau_act_body"] = tau_act
-        source = "delivered torque from recorded AOCS_torque" if "AOCS_torque" in fields else _COMMAND_TORQUE_PROVENANCE
+        source = (
+            "delivered torque from recorded AOCS_torque"
+            if "AOCS_torque" in fields
+            else _COMMAND_TORQUE_PROVENANCE
+        )
         specs["tau_act_body"] = channel_spec("tau_act_body", provenance=source)
 
     if "commanded_magnetic_dipole" in fields and fields["commanded_magnetic_dipole"].shape[1] > 0:
@@ -445,14 +449,20 @@ def _sat_columns(
         if "satellite_attitude" in fields:
             cols["pointing_err"] = _pointing_error(fields["satellite_attitude"], fields["goal_attitude"])
             specs["pointing_err"] = channel_spec("pointing_err")
-        boresight = _boresight_columns(sat_res, n)
-        if boresight is not None:
-            cols["boresight_body"] = boresight
-            specs["boresight_body"] = channel_spec("boresight_body")
+    boresight = _boresight_columns(sat_res, n)
+    if boresight is not None:
+        cols["boresight_body"] = boresight
+        specs["boresight_body"] = channel_spec("boresight_body")
 
     if "estimated_attitude" in fields:
         cols["q_est"] = quat_continuity(_quat_conjugate(fields["estimated_attitude"]))
         specs["q_est"] = channel_spec("q_est")
+        if boresight is not None:
+            # Where the estimate says the boresight points, to draw next to the true one.
+            cols["boresight_est"] = _inertial_to_body(
+                _quat_conjugate(fields["estimated_attitude"]), boresight
+            )
+            specs["boresight_est"] = channel_spec("boresight_est")
 
     if "estimated_rate" in fields:
         cols["w_est"] = np.asarray(fields["estimated_rate"], dtype=float)
@@ -495,8 +505,6 @@ def _obc_mode_actuator_map(sat_res: SatelliteResult) -> Optional[list[dict[objec
     if not encoded or "obc_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
-
         obc = saved_part(sat_res.satellite_config, "obc")
         sm = getattr(obc, "state_machine", None)
         if sm is None:
@@ -519,7 +527,7 @@ def _obc_mode_actuator_map(sat_res: SatelliteResult) -> Optional[list[dict[objec
 
         _walk(sm.modes, {})
         return modes_flat
-    except Exception:
+    except UNREADABLE_CONFIGURATION:
         return None
 
 
@@ -568,11 +576,9 @@ def _extract_mode_names(sat_res: SatelliteResult, goals: Optional[List[Any]] = N
     out: Dict[str, List[str]] = {"obc": [], "adcs": [], "goal": ["NoGoal"]}
     cfg = sat_res.satellite_config or {}
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
-
         adcs_sm = saved_part(cfg, "adcs_state_machine") if cfg.get("adcs_state_machine") else None
         obc = saved_part(cfg, "obc") if cfg.get("obc") else None
-    except Exception:
+    except UNREADABLE_CONFIGURATION:
         adcs_sm = None
         obc = None
 
@@ -645,8 +651,13 @@ def results_to_vizlog(
     sat_items = list(sim.satellites.items())
     first_sat = sat_items[0][1].to_satellite(partial=True)
     per_run = [
-        _sat_columns(sat_res, sat_res.to_satellite(partial=True), sim.epoch_jd, ephem,
-                     include_actuator_torque=include_actuator_torque)
+        _sat_columns(
+            sat_res,
+            sat_res.to_satellite(partial=True),
+            sim.epoch_jd,
+            ephem,
+            include_actuator_torque=include_actuator_torque,
+        )
         for _, sat_res in sat_items
     ]
 
@@ -679,7 +690,9 @@ def results_to_vizlog(
     }
     mixed_torque = len(set(torque_sources.values())) > 1
     if mixed_torque:
-        specs["tau_act_body"] = channel_spec("tau_act_body", provenance="see actuator_torque_by_run in the manifest")
+        specs["tau_act_body"] = channel_spec(
+            "tau_act_body", provenance="see actuator_torque_by_run in the manifest"
+        )
 
     required = [n for n in REQUIRED_CHANNELS if n != "t_s"]
     ordered = required + [n for n in specs if n not in REQUIRED_CHANNELS]
@@ -730,13 +743,7 @@ def results_to_vizlog(
         from GenADCS.backends.shared.viewer.timeline import validate_timeline
 
         t_last = max(float(c["t_s"][-1, 0]) for c, _, _ in per_run)
-        # Match the viewer's UTC clock in time_fmt.gd. It uses the manifest's
-        # millisecond ISO epoch and ignores leap seconds during the run.
-        epoch = datetime.fromisoformat(epoch_iso.replace("Z", "+00:00"))
-        scene["timeline"] = validate_timeline(
-            bookmarks, sites, t_range=(0.0, t_last),
-            utc_to_t_s=lambda moment: (moment - epoch).total_seconds(),
-        )
+        scene["timeline"] = validate_timeline(bookmarks, sites, t_range=(0.0, t_last))
 
     metadata = manifest_metadata(ephem)
     if mixed_torque:

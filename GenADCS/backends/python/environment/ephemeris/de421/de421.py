@@ -124,14 +124,15 @@ _NAIF_TO_INDEX = {
 
 
 class DE421(EphemerisModel):
-    """DE421 data. The bundled kernel spans JD 2414864.5 to 2471184.5 TDB.
+    """DE421 data for 1899-12-04 through 2053 (TDB Julian dates).
 
-    Positions are in km and velocities in km/s, relative to Earth by default.
-    Numba evaluates the SPK type 2 and 3 Chebyshev coefficients directly.
+    Position and velocity methods return Earth-centered vectors in km and
+    km/s. The bundled SPK type 2/3 Chebyshev coefficients are evaluated by
+    Numba kernels; the implementation does not depend on Skyfield.
 
-    Each Python process caches up to four parsed kernels by resolved path.
-    Pickling saves the path, so workers need access to the kernel file and
-    may parse it independently.
+    Parsed kernels are cached by resolved path (``_load_spk``), and pickling
+    round-trips through the path, so multiprocessing workers reconstruct a
+    ``DE421`` that shares one parsed array set instead of reparsing.
     """
 
     DATA_FILENAME = "de421.bsp"

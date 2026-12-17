@@ -41,23 +41,23 @@ void validate_psd(const Matrix &value, const char *name) {
     invalid();
 }
 std::set<std::string> validate_record(std::set<std::string> record) {
-  static const std::set<std::string> allowed = {
-      "estimated_attitude",
-      "estimated_rate",
-      "estimated_covariance",
-      "estimated_attitude_covariance",
-      "estimated_rate_covariance",
-      "measurement_innovation",
-      "measurement_innovation_covariance",
-      "normalized_innovation_squared",
-      "normalized_estimation_error_squared",
-      "measurement_residual",
-      "kalman_gain",
-      "expected_reading_missing",
-      "estimated_sensor_biases",
-      "estimated_inertia",
-      "estimated_residual_dipole",
-      "estimated_external_torque"};
+  static const std::set<std::string> allowed = {"estimated_attitude",
+                                                "estimated_rate",
+                                                "estimated_covariance",
+                                                "estimated_attitude_covariance",
+                                                "estimated_rate_covariance",
+                                                "measurement_innovation",
+                                                "measurement_innovation_covariance",
+                                                "normalized_innovation_squared",
+                                                "normalized_estimation_error_squared",
+                                                "measurement_residual",
+                                                "kalman_gain",
+                                                "expected_reading_missing",
+                                                "skipped_measurements",
+                                                "estimated_sensor_biases",
+                                                "estimated_inertia",
+                                                "estimated_residual_dipole",
+                                                "estimated_external_torque"};
   for (const auto &field : record) {
     if (!allowed.count(field)) {
       throw std::invalid_argument("unknown estimator diagnostic field: " +

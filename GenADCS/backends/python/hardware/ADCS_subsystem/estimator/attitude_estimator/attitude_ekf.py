@@ -13,7 +13,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -28,13 +28,20 @@ class AttitudeEKF(AttitudeFilter):
 
 @njit(cache=True, nogil=True)
 def _propagate(q, w, dt):
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     return normalize_quaternion(multiply(rotation_vector_to_quaternion(-w * dt), q))
 
 
 @njit(cache=True, nogil=True)
-def predict(q, w, p, acceleration_psd, dt):
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+def predict(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     x = np.empty(7)
     x[:4], x[4:] = q, w
     xp = np.empty(7)
@@ -74,16 +81,24 @@ def predict(q, w, p, acceleration_psd, dt):
 
 
 @njit(cache=True, nogil=True)
-def predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs):
-    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+def predict_dynamics(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate with the rigid-body process model.
 
     The transition is the central difference of the RK4 step in the full
     seven-state, as in the constant-rate :func:`predict`. The process noise is
     the Van Loan error-state ``Qd`` plus the held actuator-noise term, lifted
     to the quaternion tangent space.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     x = np.empty(7)
     x[:4], x[4:] = q, w
     # Fixed substep count so the central differences see one smooth map.
@@ -131,7 +146,14 @@ def _tangent_covariance(q, p):
 
 
 @njit(cache=True, nogil=True)
-def correct(q, w, p, residual, h, covariance):
+def correct(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    residual: np.ndarray,
+    h: np.ndarray,
+    covariance: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     s = h @ p @ h.T + covariance
     solved, ok = innovation_solve(s, h @ p)
     if not ok:
@@ -165,10 +187,29 @@ def _state_error_jacobian(q):
 
 
 @njit(cache=True, nogil=True)
-def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
-         flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None,
-         model=None, inputs=None):
-    """Predict, then apply valid sensor readings one at a time in sensor-list order."""
+def step(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    flags: int = 0,
+    truth_q: np.ndarray | None = None,
+    truth_w: np.ndarray | None = None,
+    diagnostics: np.ndarray | None = None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Predict, then apply valid sensor readings one at a time in sensor-list order.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    prints a warning.
+    """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
     else:
@@ -178,7 +219,7 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
     for i in range(code.size):
         if enabled[i] and (code[i] == 1 or code[i] == 3 or code[i] == 4 or code[i] == 5):
             q, w, p = update_direction(
-                q, w, p, readings, sensor_config, references, True, i, flags, diagnostics
+                q, w, p, readings, sensor_config, references, True, i, flags, diagnostics, skipped
             )
             continue
         if not enabled[i] or (code[i] != 0 and code[i] != 2):
@@ -214,14 +255,20 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
         innovation = h @ p @ h.T + r
         solved, ok = innovation_solve(innovation, h @ p)
         if not ok:
-            print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
             continue
         gain = solved.T
         delta = gain @ residual
         try:
             q_next, w_next, p_next = correct(q, w, p, residual, h, r)
         except Exception:
-            print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
             continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain
@@ -248,8 +295,5 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             error[3:] = truth_w - w
             jacobian = _state_error_jacobian(q)
             covariance6 = jacobian @ p @ jacobian.T
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(covariance6, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(covariance6, error)
     return q, w, p

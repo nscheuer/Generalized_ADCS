@@ -307,9 +307,13 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - R\. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *IEEE International Conference on Acoustics, Speech, and Signal Processing (ICASSP)*, 2001, pp. 3461-3464.
      - `doi:10.1109/ICASSP.2001.940586 <https://doi.org/10.1109/ICASSP.2001.940586>`__
    * - Unscented filtering for spacecraft attitude
-     - All UKF and SRUKF classes
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
      - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
      - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
+   * - Related work on unscented filtering with quaternions and on manifolds
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
+     - E\. Kraft, "A Quaternion-Based Unscented Kalman Filter for Orientation Tracking," *Sixth International Conference of Information Fusion*, 2003, pp. 47-54. C. Hertzberg, R. Wagner, U. Frese and L. Schröder, "Integrating Generic Sensor Fusion Algorithms with Sound State Representations through Encapsulation of Manifolds," *Information Fusion*, Vol. 14, No. 1, 2013, pp. 57-77.
+     - `doi:10.1109/ICIF.2003.177425 <https://doi.org/10.1109/ICIF.2003.177425>`__; `doi:10.1016/j.inffus.2011.08.003 <https://doi.org/10.1016/j.inffus.2011.08.003>`__
    * - Rigid-body process model and left-error state transition of the plain filters (``propagation="dynamics"``)
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AttitudeSequentialSRUKF``
      - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014.

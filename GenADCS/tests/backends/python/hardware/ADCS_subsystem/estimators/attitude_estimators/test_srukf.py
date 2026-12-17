@@ -374,8 +374,10 @@ def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     # The pinned values below are for alpha = 1, beta = 2, kappa = 0 (the weights of
     # the numpy filter that produced them), so the tuning is passed explicitly.
     tuning = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
+    # Underweighting off: the plain unscented update.
     q1, w1, p1 = step(
-        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs, **tuning
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs,
+        fine_sensor_underweighting=False, **tuning,
     )
     np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
@@ -406,3 +408,53 @@ def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     q_pred, _, p_pred = predict(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
     np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
     np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
+
+
+@pytest.mark.parametrize("augmented", [False, True])
+def test_state_downdate_failure_is_not_a_skipped_reading(
+    monkeypatch: pytest.MonkeyPatch, augmented: bool
+) -> None:
+    from importlib import import_module
+
+    package = "GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator"
+
+    # Force the correction function to fail as it would on an unrecoverable
+    # state factor. Use the Python entry points to isolate the injected fault
+    # even when Numba is enabled. Actual singular innovations have their own tests.
+    def failed_downdate(*args: object) -> None:
+        raise ValueError("state covariance downdate failed")
+
+    zero = np.zeros(3)
+    psd = np.zeros((3, 3))
+    gyro = Gyroscope(zero, IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-6, zero)
+    config = prepare_sensors([gyro], Environment())
+    args: tuple[object, ...]
+    if augmented:
+        aug = import_module(package + ".augmented_attitude_srukf")
+        monkeypatch.setattr(aug, "_correct_srukf_augmented", failed_downdate)
+        run = aug._step_augmented_srukf
+        monkeypatch.setattr(aug, "_step_augmented_srukf", getattr(run, "py_func", run))
+        update = getattr(aug.step_augmented_srukf, "py_func", aug.step_augmented_srukf)
+        args = (
+            IDENTITY,
+            zero,
+            zero,
+            np.eye(9),
+            psd,
+            zero,
+            np.array([3, 0, 3, 0, 3, 0, 3, 3]),
+            np.array([[0, 3]]),
+            np.eye(3),
+            zero,
+            zero,
+            0.0,
+            zero,
+            config,
+        )
+    else:
+        plain = import_module(package + ".attitude_sequential_srukf")
+        monkeypatch.setattr(plain, "_correct_srukf", failed_downdate)
+        update = getattr(plain.step, "py_func", plain.step)
+        args = (IDENTITY, zero, np.eye(6), psd, 0.0, zero, config)
+    with pytest.raises(ValueError, match="state covariance downdate failed"):
+        update(*args)

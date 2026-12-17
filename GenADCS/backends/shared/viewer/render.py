@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -269,8 +270,19 @@ def find_ffmpeg() -> Optional[str]:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def ffmpeg_command(ffmpeg: str, frames_dir: Path, fps: float, out: Path, codec: str, crf: int) -> List[str]:
-    cmd = [ffmpeg, "-n", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "%06d.png")]
+def ffmpeg_command(
+    ffmpeg: str, frames_dir: Path, fps: float, out: Path, codec: str, crf: int
+) -> list[str]:
+    cmd = [
+        ffmpeg,
+        "-n",
+        "-loglevel",
+        "error",
+        "-framerate",
+        f"{fps:g}",
+        "-i",
+        str(frames_dir / "%06d.png"),
+    ]
     if codec == "gif":
         palette = (
             "fps=10,scale=640:-1:flags=lanczos,split[s0][s1];"
@@ -301,10 +313,22 @@ def _require_unused(path: Path) -> None:
         raise FileExistsError(f"{path} already exists. Please choose another output name.")
 
 
-def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binary: Optional[str | Path] = None,
-                 project: Optional[str | Path] = None, assets: Optional[str | Path] = None, codec: str = "h264",
-                 crf: int = 16, keep_frames: bool = False, run_id: Optional[str] = None,
-                 timeout_s: float = 7200.0, keep_work: bool = False, log=print) -> RenderResult:
+def render_video(
+    log_path: str | Path,
+    job: RenderJob,
+    out: str | Path,
+    *,
+    binary: str | Path | None = None,
+    project: str | Path | None = None,
+    assets: str | Path | None = None,
+    codec: str = "h264",
+    crf: int = 16,
+    keep_frames: bool = False,
+    run_id: str | None = None,
+    timeout_s: float = 7200.0,
+    keep_work: bool = False,
+    log: Callable[[str], object] = print,
+) -> RenderResult:
     r"""
     Render a vizlog to a video.
 
@@ -370,30 +394,53 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     try:
         raw = work / "raw"
         raw.mkdir(parents=True)
-        rate = (plan[-1]["t"] - plan[0]["t"]) / max(plan[-1]["u"] - plan[0]["u"], 1e-9) if len(plan) > 1 else 1.0
-        (work / "job.json").write_text(json.dumps({**job.to_json(), "samples": plan, "playback_rate": rate}))
+        rate = (
+            (plan[-1]["t"] - plan[0]["t"]) / max(plan[-1]["u"] - plan[0]["u"], 1e-9)
+            if len(plan) > 1
+            else 1.0
+        )
+        (work / "job.json").write_text(
+            json.dumps({**job.to_json(), "samples": plan, "playback_rate": rate})
+        )
         asset_dir = Path(assets) if assets is not None else _default_assets()
         if job.model is not None:
             from GenADCS.backends.shared.viewer.assets.spacecraft import ensure_model
+
             if asset_dir is None or ensure_model(job.model, root=asset_dir) is None:
-                raise RuntimeError(f"NASA model {job.model!r} is not available; download it first with "
-                                   f"`python -m GenADCS.backends.shared.viewer.assets.spacecraft {job.model}`")
-        res =f"{job.width * job.supersample}x{job.height * job.supersample}"
-        args = ["--render", _host_path(work / "job.json", exe), "--out", _host_path(raw, exe), "--res", res,
-                "--quality", job.quality, "--run", str(rid)]
+                raise RuntimeError(
+                    f"NASA model {job.model!r} is not available; download it first with "
+                    f"`python -m GenADCS.backends.shared.viewer.assets.spacecraft {job.model}`"
+                )
+        res = f"{job.width * job.supersample}x{job.height * job.supersample}"
+        args = [
+            "--render",
+            _host_path(work / "job.json", exe),
+            "--out",
+            _host_path(raw, exe),
+            "--res",
+            res,
+            "--quality",
+            job.quality,
+            "--run",
+            str(rid),
+        ]
         log(f"[render] {job.n_frames} frames x {job.motion_blur} sub-frames at {res} -> {out}")
         t_wall = time.perf_counter()
         with VizServer() as server:
             server.serve_log(vlog)
             h, p = server.address
-            proc = launch_viewer(exe, h, p, server.token, args, viewer_project(exe, project), asset_dir)
+            proc = launch_viewer(
+                exe, h, p, server.token, args, viewer_project(exe, project), asset_dir
+            )
             try:
                 proc.wait(timeout=timeout_s)
             finally:
                 _stop(proc)
         meta_path = raw / "render.json"
         if not meta_path.exists():
-            raise RuntimeError(f"the viewer did not finish rendering (exit {proc.returncode}); see its console output")
+            raise RuntimeError(
+                f"the viewer did not finish rendering (exit {proc.returncode}); see its console output"
+            )
         viewer_meta = json.loads(meta_path.read_text())
         if viewer_meta.get("error"):
             raise RuntimeError(f"viewer: {viewer_meta['error']}")
@@ -403,16 +450,20 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
         frames_dir = out if codec == "none" else work / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
         simple = job.motion_blur == 1 and job.supersample == 1
+
+        def img(frame_index: int, j: int) -> np.ndarray:
+            with Image.open(raw / f"{frame_index:06d}_{j:02d}.png") as source:
+                return np.asarray(source.convert("RGB"))
+
         for i in range(job.n_frames):
-            img = lambda j: np.asarray(Image.open(raw / f"{i:06d}_{j:02d}.png").convert("RGB"))
             m = job.motion_blur
             frame = frames_dir / f"{i:06d}.png"
             if simple:
                 with (raw / f"{i:06d}_00.png").open("rb") as src, frame.open("xb") as dst:
                     shutil.copyfileobj(src, dst)
             else:
-                sharp = (img(m), img(m + 1)) if m > 1 else None
-                pixels = average_linear([img(j) for j in range(m)], job.supersample, sharp=sharp)
+                sharp = (img(i, m), img(i, m + 1)) if m > 1 else None
+                pixels = average_linear([img(i, j) for j in range(m)], job.supersample, sharp=sharp)
                 with frame.open("xb") as dst:
                     Image.fromarray(pixels).save(dst, format="PNG")
         video = None
@@ -420,20 +471,36 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
         if codec != "none":
             out.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(ffmpeg_command(ffmpeg, frames_dir, job.fps, out, codec, crf), check=True)
-            ffmpeg_version = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True,
-                                            check=False).stdout.splitlines()[0]
+            ffmpeg_version = subprocess.run(
+                [ffmpeg, "-version"], capture_output=True, text=True, check=False
+            ).stdout.splitlines()[0]
             video = out
             if keep_frames:
                 kept = out.with_name(out.stem + "_frames")
-                shutil.copytree(frames_dir, kept)  # raises if it appeared during the render; never replaced
+                shutil.copytree(
+                    frames_dir, kept
+                )  # raises if it appeared during the render; never replaced
                 frames_dir = kept
-        meta = {"format": "adcs-viz-render", "version": 1, "log": str(Path(log_path).resolve()), "run": rid,
-                "log_epoch": vlog.manifest.get("epoch"), "job": job.to_json(), "job_sha256_16": job_hash,
-                "frames": job.n_frames, "sub_frames": len(plan), "render_size": res,
-                "output_size": f"{job.width}x{job.height}", "codec": codec, "crf": crf if codec in ("h264", "h265") else None,
-                "ffmpeg": ffmpeg_version, "viewer": viewer_meta, "render_wall_s": t_render,
-                "work_dir": str(work) if keep_work else None,
-                "total_wall_s": time.perf_counter() - t_wall}
+        meta = {
+            "format": "adcs-viz-render",
+            "version": 1,
+            "log": str(Path(log_path).resolve()),
+            "run": rid,
+            "log_epoch": vlog.manifest.get("epoch"),
+            "job": job.to_json(),
+            "job_sha256_16": job_hash,
+            "frames": job.n_frames,
+            "sub_frames": len(plan),
+            "render_size": res,
+            "output_size": f"{job.width}x{job.height}",
+            "codec": codec,
+            "crf": crf if codec in ("h264", "h265") else None,
+            "ffmpeg": ffmpeg_version,
+            "viewer": viewer_meta,
+            "render_wall_s": t_render,
+            "work_dir": str(work) if keep_work else None,
+            "total_wall_s": time.perf_counter() - t_wall,
+        }
         with side.open("x", encoding="utf-8") as stream:
             json.dump(meta, stream, indent=1, default=str)
     finally:

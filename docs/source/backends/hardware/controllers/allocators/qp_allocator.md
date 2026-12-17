@@ -60,7 +60,7 @@ The effort term makes the achieved torque slightly smaller than the exact box-co
 
 .. cpp:class:: QPAllocator
 
-   Quadratic-programming combined RW + MTQ torque allocator.
+   Quadratic-programming combined reaction wheel and magnetorquer torque allocator.
 ```
 
 :::
@@ -71,7 +71,7 @@ The effort term makes the achieved torque slightly smaller than the exact box-co
 ```{eval-rst}
 .. describe:: struct QPAllocator
 
-   Quadratic-programming combined RW + MTQ torque allocator.
+   Quadratic-programming combined reaction wheel and magnetorquer torque allocator.
 ```
 
 :::

@@ -21,13 +21,18 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .attitude_sequential_srukf import _cholupdate, _noise_sqrt_plus, _sensor_noise_sqrt
+from .attitude_sequential_srukf import srukf_gain
 from .attitude_sequential_ukf import (
     _cholesky_psd,
     _fine_deviations,
     _record_measurement_diagnostics,
     _ukf_scale,
 )
-from .augmented_attitude_mekf import _direction_measurement
+from . import augmented_process
+from .augmented_attitude_mekf import (
+    _check_augmented_layout,
+    _check_bias_map,
+)
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _augmented_post_residual,
@@ -38,7 +43,6 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
-from .innovation import sqrt_factor_singular
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -91,9 +95,10 @@ def _predict_sqrt_augmented(
     alpha: float,
     beta: float,
     kappa: float,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
@@ -113,8 +118,14 @@ def _predict_sqrt_augmented(
         wheel_momentum,
         mag_field_i,
         dt,
+        dynamics,
     )
-    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    if dynamics is None:
+        noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    else:
+        _, noise = augmented_process.process_noise(
+            q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
+        )
 
     has_noise = dt > 0.0 and np.max(np.abs(noise)) > 0.0
     rows = (count - 1) + (n_total if has_noise else 0)
@@ -152,8 +163,10 @@ def predict_augmented_srukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -175,6 +188,7 @@ def predict_augmented_srukf(
         alpha,
         beta,
         kappa_n,
+        dynamics,
     )
     p_pred = s_pred @ s_pred.T
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
@@ -192,28 +206,13 @@ def _correct_srukf_augmented(
     s_r: np.ndarray,
     residual: np.ndarray,
     aug_meta: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    count = dz_pts.shape[0]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     m = dz_pts.shape[1]
     n_total = s_mat.shape[0]
-    compound = np.empty((count - 1 + m, m))
-    for k in range(1, count):
-        compound[k - 1] = np.sqrt(w_c[k]) * dz_pts[k]
-    compound[count - 1 :] = s_r.T
-    _, r_z = np.linalg.qr(compound)
-    s_z = r_z.T
-    for i in range(m):
-        if s_z[i, i] < 0.0:
-            s_z[:, i] = -s_z[:, i]
-
-    sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
-    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
-
-    p_xz = (dx_pts.T * w_c) @ dz_pts
-    if sqrt_factor_singular(s_z):
-        raise ValueError("innovation covariance is singular")
-    y_solve = np.linalg.solve(s_z, p_xz.T)
-    gain = np.linalg.solve(s_z.T, y_solve).T
+    solution = srukf_gain(dx_pts, dz_pts, w_c, s_r)
+    if solution is None:
+        return None
+    s_z, gain = solution
     delta = gain @ residual
 
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
@@ -256,25 +255,66 @@ def step_augmented_srukf(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_srukf(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, alpha, beta, kappa, 0, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        alpha,
+        beta,
+        kappa,
+        0,
+        None,
+        None,
     )
 
 
 @njit(cache=True, nogil=True)
 def _step_augmented_srukf(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, alpha, beta, kappa, flags, diagnostics,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    alpha: float,
+    beta: float,
+    kappa: float | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -385,11 +425,14 @@ def _step_augmented_srukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: augmented SRUKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    print(
+                        "WARNING: augmented SRUKF sensor",
+                        i,
+                        "update skipped (predicted measurement is not finite)",
+                    )
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -400,13 +443,18 @@ def _step_augmented_srukf(
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
 
-        try:
-            q, w, aug_state, s_mat, s_z, gain = _correct_srukf_augmented(
-                q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
-            )
-        except Exception:
-            print("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)")
+        correction = _correct_srukf_augmented(
+            q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
+        )
+        if correction is None:
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print(
+                    "WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
+        q, w, aug_state, s_mat, s_z, gain = correction
         if diagnostics is not None and flags & 0x370:
             post = residual
             if flags & 256:

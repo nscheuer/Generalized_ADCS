@@ -17,6 +17,7 @@ pub struct SunGoal {
     ephemeris: Arc<NativeEphemeris>,
     boresight: [f64; 3],
     constrain_roll: bool,
+    orbit_normal_roll: bool,
 }
 
 impl SunGoal {
@@ -30,6 +31,7 @@ impl SunGoal {
             ephemeris,
             boresight: [0.0, 0.0, 1.0],
             constrain_roll: false,
+            orbit_normal_roll: false,
         })
     }
 
@@ -38,6 +40,7 @@ impl SunGoal {
             ephemeris,
             boresight: [0.0, 0.0, 1.0],
             constrain_roll: false,
+            orbit_normal_roll: false,
         }
     }
 
@@ -57,6 +60,7 @@ impl SunGoal {
             ephemeris,
             boresight: validate_boresight(boresight)?,
             constrain_roll,
+            orbit_normal_roll: false,
         })
     }
 
@@ -72,6 +76,24 @@ impl SunGoal {
         Self::from_ephemeris_with_options(ephemeris, boresight, constrain_roll)
     }
 
+    pub fn with_roll_reference(mut self, reference: &str) -> Result<Self, String> {
+        self.orbit_normal_roll = match reference {
+            "along_track" => false,
+            "orbit_normal" if self.constrain_roll => true,
+            "orbit_normal" => return Err("orbit_normal requires constrain_roll=True".into()),
+            _ => return Err("roll_reference must be 'along_track' or 'orbit_normal'".into()),
+        };
+        Ok(self)
+    }
+
+    pub fn roll_reference(&self) -> &'static str {
+        if self.orbit_normal_roll {
+            "orbit_normal"
+        } else {
+            "along_track"
+        }
+    }
+
     pub fn boresight(&self) -> [f64; 3] {
         self.boresight
     }
@@ -82,12 +104,22 @@ impl SunGoal {
 }
 
 impl Goal for SunGoal {
+    fn rate_requires_attitude(&self) -> bool {
+        !self.constrain_roll()
+    }
+
+    fn pointing_axis(&self) -> [f64; 3] {
+        self.boresight()
+    }
+
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
         orbit_reference(
             state,
             epoch_jd,
             mu,
-            OrbitMode::Sun,
+            OrbitMode::Sun {
+                orbit_normal_roll: self.orbit_normal_roll,
+            },
             Some(&self.ephemeris),
             self.boresight,
             self.constrain_roll,

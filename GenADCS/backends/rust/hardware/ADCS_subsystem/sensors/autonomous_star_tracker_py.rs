@@ -23,6 +23,21 @@ pub struct PyAutonomousStarTracker {
 }
 #[pymethods]
 impl PyAutonomousStarTracker {
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.noise_stream.seed
+    }
+
+    #[setter]
+    fn set_seed(&mut self, seed: u64) {
+        self.inner.noise_stream.seed = seed;
+    }
+
+    /// Select the device seed and restart only the measurement counter.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false,earth_limb_margin=0.0,*,min_stars=0,star_fov_half_angle=0.17453292519943295,star_catalogue=None,moon_exclusion_half_angle=0.0))]
     fn new(
@@ -72,7 +87,7 @@ impl PyAutonomousStarTracker {
             } else {
                 arr::<3>(py, bias, "bias")?
             },
-            fov_half_angle.unwrap_or(std::f64::consts::PI),
+            fov_half_angle.unwrap_or(std::f64::consts::PI / 6.0),
         )
         .map_err(PyValueError::new_err)?
         .with_earth_limb_margin(earth_limb_margin)
