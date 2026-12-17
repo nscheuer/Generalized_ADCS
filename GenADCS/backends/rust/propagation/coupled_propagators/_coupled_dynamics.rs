@@ -58,6 +58,8 @@ pub struct BodyDisturbances {
     pub torque_nominal: [f64; 3],
     pub force_nominal: [f64; 3],
     pub factors: Vec<[[f64; 3]; 3]>,
+    /// Empty for covariance-only disturbances.
+    pub profiles: Vec<body_disturbances::Profile>,
     pub arms: Vec<[f64; 3]>,
     pub is_force: Vec<bool>,
     pub streams: Vec<u32>,
@@ -78,25 +80,18 @@ impl BodyDisturbances {
         let mut torque = self.torque_nominal;
         let mut force = self.force_nominal;
         for k in 0..self.factors.len() {
-            // The model kernels with a zero nominal value return the noise alone.
+            let draw = body_disturbances::body_load(
+                [0.; 3],
+                self.factors[k],
+                self.seed,
+                tick,
+                self.streams[k],
+                self.profiles.get(k),
+            );
             if self.is_force[k] {
-                let draw = body_fixed_force_kernel::body_fixed_force_body(
-                    [0.; 3],
-                    self.factors[k],
-                    self.seed,
-                    tick,
-                    self.streams[k],
-                );
                 force = add3(force, draw);
                 torque = add3(torque, cross3(self.arms[k], draw));
             } else {
-                let draw = constant_torque_kernel::constant_torque(
-                    [0.; 3],
-                    self.factors[k],
-                    self.seed,
-                    tick,
-                    self.streams[k],
-                );
                 torque = add3(torque, draw);
             }
         }
