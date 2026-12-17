@@ -1,3 +1,6 @@
+// For a unit Hamilton quaternion [w, v] with w >= 0, the MRP is v / (1 + w).
+// See docs/source/CONVENTIONS.md.
+
 #include "modified_rodrigues_parameters.hpp"
 #include "../_parameter_base.hpp"
 #include "kernels.hpp"

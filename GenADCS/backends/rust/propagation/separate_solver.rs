@@ -212,6 +212,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
     } else {
         None
     };
+    let mut workspace = super::Rk4Workspace::new(y.len());
     for row in 0..total {
         if row % progress_chunk_steps.max(1) == 0 && !poll() {
             return Err("simulation interrupted".into());
@@ -220,23 +221,20 @@ pub(super) fn integrate_uncoupled_on_orbit(
         let step_dt = if row == full { remainder } else { dt };
         let epoch = jd + elapsed / 86400.0;
         runtime.body_disturbances.refresh(row as u64);
-        let (position, velocity) = orbit_after(&y, elapsed, step_dt, runtime.mu)?;
         if reference_mode < 0 {
-            // Each attitude RK4 stage sees the orbit at its own stage time.
-            let (mid_position, mid_velocity) = orbit_after(&y, elapsed, step_dt * 0.5, runtime.mu)?;
-            y = super::attitude_propagators::rk4_attitude_propagator::attitude_rk4_on_orbit(
-                &y,
+            super::rk4_with_orbit(
+                &mut y,
                 epoch,
                 step_dt,
                 runtime,
-                mid_position,
-                mid_velocity,
-                position,
-                velocity,
+                &mut workspace,
+                |initial, offset| orbit_after(initial, elapsed, offset, runtime.mu).map(Some),
             )?;
+        } else {
+            let (position, velocity) = orbit_after(&y, elapsed, step_dt, runtime.mu)?;
+            y[7..10].copy_from_slice(&position);
+            y[10..13].copy_from_slice(&velocity);
         }
-        y[7..10].copy_from_slice(&position);
-        y[10..13].copy_from_slice(&velocity);
         let t_after = if row + 1 == total { tf } else { ((row + 1) as f64 * dt).min(tf) };
         super::check_integration_state(&y, runtime.radius, t_after)?;
         if reference_mode >= 0 {

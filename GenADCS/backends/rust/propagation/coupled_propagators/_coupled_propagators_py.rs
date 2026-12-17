@@ -9,6 +9,7 @@ use super::control_loop_py::{
 };
 use super::dynamics_py::{numbers, py_array};
 use super::member_threads::run_members;
+use super::progress_output::write_progress;
 use super::sensor_sampling::{
     attach_orbit_estimator, build_sampler_and_runtime, run_estimators, sampler_to_pydict,
 };
@@ -629,20 +630,20 @@ pub(super) fn simulate_constellation_coupled(
                     && (completed - reported >= progress_chunk_steps || completed == total_steps)
                 {
                     let secs = started.elapsed().as_secs_f64().max(1e-9);
-                    eprint!(
+                    write_progress(&format!(
                         "\rRunning Rust constellation ({} sats): {}/{} steps ({:.0} step/s)",
                         n_sats,
                         completed,
                         total_steps,
                         completed as f64 / secs
-                    );
+                    ));
                     reported = completed;
                 }
                 Ok(())
             },
         )?;
         if progress {
-            eprintln!();
+            write_progress("\n");
         }
         if let Some(last) = times.last_mut() {
             *last = tf;

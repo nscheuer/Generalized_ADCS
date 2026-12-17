@@ -92,6 +92,7 @@ fn fine_sensor(code: i64, fov: [f64; 2]) -> SensorConfig {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     }
 }
 

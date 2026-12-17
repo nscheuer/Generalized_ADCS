@@ -1,6 +1,6 @@
 use math_native::{cross3, qconj, qmul, qnormalize_native};
 
-use super::feedback::{to_gain_matrix, Feedback, GainInput, Mat3, FB_QUATERNION_PD};
+use super::feedback::{finite_gain_matrix, Feedback, GainInput, Mat3, FB_QUATERNION_PD};
 
 fn mat3_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     [
@@ -58,8 +58,8 @@ pub struct QuaternionPD {
 
 impl QuaternionPD {
     pub fn new(kp: impl Into<GainInput>, kd: impl Into<GainInput>) -> Result<Self, String> {
-        let kp_mat = to_gain_matrix(kp.into(), "kp", true)?;
-        let kd_mat = to_gain_matrix(kd.into(), "kd", false)?;
+        let kp_mat = finite_gain_matrix(kp.into(), "kp")?;
+        let kd_mat = finite_gain_matrix(kd.into(), "kd")?;
         Ok(Self {
             kp: kp_mat,
             kd: kd_mat,

@@ -80,6 +80,7 @@ fn star_tracker_config(sigma: f64) -> SensorConfig {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0; 3]],
+        ..SensorConfig::default()
     }
 }
 
@@ -182,6 +183,7 @@ fn ukf_step_consumes_all_six_sensor_types_and_skips_nan() {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0],
         ],
+        ..SensorConfig::default()
     };
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let w_init = [0.1, -0.1, 0.05];
@@ -267,6 +269,7 @@ fn ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
             [0.282216260515, 0.188144173677, 0.940720868384],
             [0.960030721475, -0.240007680369, 0.144004608221],
         ],
+        ..SensorConfig::default()
     };
     let q0 = [
         0.986159102054,
@@ -413,6 +416,7 @@ fn ukf_step_diagnostics_populates_96_element_layout_and_nees() {
         enabled: vec![true; 2],
         offsets: vec![0, 3],
         reference: vec![[0.0; 3], [0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let mut ukf = AttitudeSequentialUKF::new(make_base(), 0.5, 2.0, 0.0).unwrap();
     let truth = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -501,6 +505,7 @@ pub(super) fn star_trackers(sigmas: &[f64]) -> SensorConfig {
         enabled: vec![true; n],
         offsets: (0..n).map(|i| 4 * i).collect(),
         reference: vec![[0.0; 3]; n],
+        ..SensorConfig::default()
     }
 }
 

@@ -116,7 +116,7 @@ impl NativeProgress {
                 1.
             };
             let filled = (fraction.clamp(0., 1.) * self.width as f64).round() as usize;
-            eprint!(
+            write_progress(&format!(
                 "\x1b[2K\r{}: [{}{}] {:>3.0}% ({}/{}) [{:.0} step/s]",
                 self.label,
                 "=".repeat(filled),
@@ -125,11 +125,11 @@ impl NativeProgress {
                 self.steps,
                 total,
                 rate
-            );
+            ));
         } else if let Some(total) = self.simulation_total {
             let fraction = (self.simulation_elapsed / total).clamp(0., 1.);
             let filled = (fraction * self.width as f64).round() as usize;
-            eprint!(
+            write_progress(&format!(
                 "\x1b[2K\r{}: [{}{}] {:>3.0}% ({:.1}/{:.1} sim s, {} steps) [{:.0} step/s]",
                 self.label,
                 "=".repeat(filled),
@@ -139,10 +139,10 @@ impl NativeProgress {
                 total,
                 self.steps,
                 rate
-            );
+            ));
         }
         if done {
-            eprintln!();
+            write_progress("\n");
         }
     }
 }

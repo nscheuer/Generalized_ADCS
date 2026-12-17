@@ -107,6 +107,12 @@ impl GoalTable {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PlaceEcef {
+    pub position_m: Vector3<f64>,
+    pub up: Vector3<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct OBCRuntime {
     pub enabled: bool,
@@ -119,8 +125,8 @@ pub struct OBCRuntime {
     pub tc_trans_goal: Vec<i64>,
     pub fov_trans_start: Vec<usize>,
     pub fov_trans_end: Vec<usize>,
-    pub fov_ecef: Vec<[f64; 3]>,
-    pub fov_cos_limit: Vec<f64>,
+    pub fov_ecef: Vec<PlaceEcef>,
+    pub fov_limit_rad: Vec<f64>,
     pub fov_negate: Vec<bool>,
     pub fov_target: Vec<usize>,
     pub fov_goal: Vec<i64>,
@@ -177,8 +183,8 @@ pub struct OBCRuntime {
     pub cond_op_kind: Vec<i64>,
     pub cond_op_param: Vec<f64>,
     pub cond_op_fov_idx: Vec<i64>,
-    pub cond_fov_ecef: Vec<[f64; 3]>,
-    pub cond_fov_cos: Vec<f64>,
+    pub cond_fov_ecef: Vec<PlaceEcef>,
+    pub cond_fov_limit_rad: Vec<f64>,
     pub cond_fov_negate: Vec<bool>,
     pub cond_sun_boresights: Vec<[f64; 3]>,
     pub cond_sun_cos: Vec<f64>,
@@ -209,7 +215,7 @@ fn disabled_runtime() -> OBCRuntime {
         fov_trans_start: Vec::new(),
         fov_trans_end: Vec::new(),
         fov_ecef: Vec::new(),
-        fov_cos_limit: Vec::new(),
+        fov_limit_rad: Vec::new(),
         fov_negate: Vec::new(),
         fov_target: Vec::new(),
         fov_goal: Vec::new(),
@@ -254,7 +260,7 @@ fn disabled_runtime() -> OBCRuntime {
         cond_op_param: Vec::new(),
         cond_op_fov_idx: Vec::new(),
         cond_fov_ecef: Vec::new(),
-        cond_fov_cos: Vec::new(),
+        cond_fov_limit_rad: Vec::new(),
         cond_fov_negate: Vec::new(),
         cond_sun_boresights: Vec::new(),
         cond_sun_cos: Vec::new(),
@@ -661,12 +667,12 @@ impl ConditionCompiler {
             }
             Trigger::InFOV(t) => {
                 let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
-                let limit = t.max_off_nadir_deg.to_radians().cos();
+                let limit = t.max_off_nadir_deg.to_radians();
                 emit_place(rt, COND_IN_FOV, &place, limit, t.negate);
             }
             Trigger::GroundStationElevationAbove(t) => {
                 let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
-                let limit = t.min_el_deg.to_radians().sin();
+                let limit = t.min_el_deg.to_radians();
                 emit_place(rt, COND_GS_ELEV_ABOVE, &place, limit, t.negate);
             }
             Trigger::SunAngleBelow(t) => {
@@ -728,11 +734,23 @@ fn emit_flag(rt: &mut OBCRuntime, kind: i64, negate: bool) {
     }
 }
 
+impl From<&CoordinateGoal> for PlaceEcef {
+    fn from(place: &CoordinateGoal) -> Self {
+        // The local vertical depends on geodetic latitude, independent of height.
+        let (sin_lat, cos_lat) = place.lat_deg.to_radians().sin_cos();
+        let (sin_lon, cos_lon) = place.lon_deg.to_radians().sin_cos();
+        Self {
+            position_m: place.target_ecef_m.into(),
+            up: Vector3::new(cos_lat * cos_lon, cos_lat * sin_lon, sin_lat),
+        }
+    }
+}
+
 /// InFOV and GroundStationElevationAbove share one table of places.
 fn emit_place(rt: &mut OBCRuntime, kind: i64, place: &CoordinateGoal, limit: f64, negate: bool) {
     emit(rt, kind, 0.0, rt.cond_fov_ecef.len() as i64);
-    rt.cond_fov_ecef.push(place.target_ecef_m);
-    rt.cond_fov_cos.push(limit);
+    rt.cond_fov_ecef.push(place.into());
+    rt.cond_fov_limit_rad.push(limit);
     rt.cond_fov_negate.push(negate);
 }
 
@@ -756,8 +774,8 @@ struct TelecommandRow {
 
 #[derive(Clone)]
 struct FovRow {
-    ecef: [f64; 3],
-    cos_limit: f64,
+    ecef: PlaceEcef,
+    limit_rad: f64,
     negate: bool,
     target: usize,
     goal: i64,
@@ -884,7 +902,7 @@ fn collect_transitions(
             }
             Trigger::InFOV(t) => {
                 let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
-                let ecef = place.target_ecef_m;
+                let ecef = PlaceEcef::from(&place);
                 let goal = match &t.goal {
                     Some(goal) => register_goal(goals, goal),
                     None if t.negate => -1,
@@ -892,7 +910,7 @@ fn collect_transitions(
                 };
                 let row = FovRow {
                     ecef,
-                    cos_limit: t.max_off_nadir_deg.to_radians().cos(),
+                    limit_rad: t.max_off_nadir_deg.to_radians(),
                     negate: t.negate,
                     target,
                     goal,
@@ -934,7 +952,7 @@ fn set_transitions(table: Transitions, rt: &mut OBCRuntime) {
     });
     (rt.fov_trans_start, rt.fov_trans_end) = table.fov.flatten(|row| {
         rt.fov_ecef.push(row.ecef);
-        rt.fov_cos_limit.push(row.cos_limit);
+        rt.fov_limit_rad.push(row.limit_rad);
         rt.fov_negate.push(row.negate);
         rt.fov_target.push(row.target);
         rt.fov_goal.push(row.goal);
@@ -1117,7 +1135,7 @@ pub fn prepare_obc_with_rw_limits(
 /// next_fov_t, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
 /// time of timed transition `i` (-1 while its source set is not occupied);
 /// `next_timed_t` is the earliest deadline among the ones that can fire in the
-/// current state.
+/// current state. `next_fov_t` is reserved for layout compatibility.
 pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     let n_ace = runtime.fdir_monitor_ace_slot.iter().filter(|&&s| s >= 0).count();
     let after_base = OBC_WORK_BASE + runtime.n_hold_timers;
@@ -1126,7 +1144,7 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     work[1] = 0.0;
     work[2] = f64::INFINITY;
     work[3] = 0.0;
-    work[4] = 0.0;
+    work[4] = 0.0; // Retain the work array layout for existing callers.
     work[ESTIMATOR_FAILED_SLOT] = 0.0;
     for i in 0..runtime.n_after_timers {
         if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
@@ -1208,7 +1226,6 @@ fn enter_state(
 ) -> (usize, i64, i64) {
     let prev = work[0] as usize;
     work[0] = target as f64;
-    work[4] = elapsed_s;
     // Entering a state restarts the HoldFor timers of its transitions. A timer
     // whose transition is active in both the old and the new state (a
     // parent-level HoldFor across a submode switch) keeps running.
@@ -1255,6 +1272,23 @@ fn enter_state(
 #[inline]
 pub fn rate_norm(x: f64, y: f64, z: f64) -> f64 {
     x.hypot(y).hypot(z)
+}
+
+/// Test the station elevation mask or the local horizon plus off-nadir cone.
+fn visible(sat: Vector3<f64>, place: &PlaceEcef, limit: f64, kind: i64) -> bool {
+    let rel = sat - place.position_m;
+    let distance = rel.norm();
+    let radius = sat.norm();
+    let tol = 32.0 * f64::EPSILON;
+    if distance <= tol * radius || radius == 0.0 {
+        return false;
+    }
+    // atan2 retains angular resolution near zenith and in very narrow cones.
+    let vertical = rel.dot(&place.up);
+    if kind == COND_GS_ELEV_ABOVE {
+        return vertical.atan2(rel.cross(&place.up).norm()) + tol >= limit;
+    }
+    vertical >= -tol * distance && rel.cross(&sat).norm().atan2(rel.dot(&sat)) <= limit + tol
 }
 
 fn eval_cond_rpn(
@@ -1379,53 +1413,20 @@ fn eval_cond_rpn(
                 stack[sp] = time_reached(elapsed_s, param);
                 sp += 1;
             }
-            COND_IN_FOV => {
-                let fidx = obc.cond_op_fov_idx[idx] as usize;
-                let t_ecef = obc.cond_fov_ecef[fidx];
+            COND_IN_FOV | COND_GS_ELEV_ABOVE => {
+                let site = obc.cond_op_fov_idx[idx] as usize;
                 let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-                let t_eci = rot * Vector3::new(t_ecef[0], t_ecef[1], t_ecef[2]);
-                let dx = t_eci[0] - y[7];
-                let dy = t_eci[1] - y[8];
-                let dz = t_eci[2] - y[9];
-                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                let rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2];
-                let r_horizon = (r_norm * r_norm - rt_sq).max(0.0).sqrt();
-                let in_cone = if dist <= r_horizon {
-                    let cos_off = -(dx * y[7] + dy * y[8] + dz * y[9]) / (dist * r_norm);
-                    cos_off >= obc.cond_fov_cos[fidx]
+                let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
+                let seen = visible(
+                    sat_ecef,
+                    &obc.cond_fov_ecef[site],
+                    obc.cond_fov_limit_rad[site],
+                    obc.cond_op_kind[idx],
+                );
+                stack[sp] = if obc.cond_fov_negate[site] {
+                    !seen
                 } else {
-                    false
-                };
-                stack[sp] = if obc.cond_fov_negate[fidx] {
-                    !in_cone
-                } else {
-                    in_cone
-                };
-                sp += 1;
-            }
-            COND_GS_ELEV_ABOVE => {
-                let gs_idx = obc.cond_op_fov_idx[idx] as usize;
-                let gs_ecef = obc.cond_fov_ecef[gs_idx];
-                let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-                let gs_eci = rot * Vector3::new(gs_ecef[0], gs_ecef[1], gs_ecef[2]);
-                let rx = y[7] - gs_eci[0];
-                let ry = y[8] - gs_eci[1];
-                let rz = y[9] - gs_eci[2];
-                let dist = (rx * rx + ry * ry + rz * rz).sqrt();
-                let gs_norm =
-                    (gs_eci[0] * gs_eci[0] + gs_eci[1] * gs_eci[1] + gs_eci[2] * gs_eci[2])
-                        .sqrt();
-                let in_el = if dist > 0.0 && gs_norm > 0.0 {
-                    let sin_el =
-                        (rx * gs_eci[0] + ry * gs_eci[1] + rz * gs_eci[2]) / (dist * gs_norm);
-                    sin_el >= obc.cond_fov_cos[gs_idx]
-                } else {
-                    false
-                };
-                stack[sp] = if obc.cond_fov_negate[gs_idx] {
-                    !in_el
-                } else {
-                    in_el
+                    seen
                 };
                 sp += 1;
             }
@@ -1580,7 +1581,7 @@ pub fn step_obc_with_matches(
     y: &[f64],
     elapsed_s: f64,
     epoch_jd: f64,
-    dt_obc: f64,
+    _dt_obc: f64,
     obc: &OBCRuntime,
     work: &mut [f64],
     ace_rad: f64,
@@ -1755,39 +1756,19 @@ pub fn step_obc_with_matches(
         }
     }
 
+    // Check each OBC tick. As the spacecraft climbs the horizon moves too.
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && time_reached(elapsed_s, work[4]) {
-        let r_sat = [y[7], y[8], y[9]];
-        let v_sat = [y[10], y[11], y[12]];
-        let r_norm = (r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2]).sqrt();
-        let v_norm = (v_sat[0] * v_sat[0] + v_sat[1] * v_sat[1] + v_sat[2] * v_sat[2]).sqrt();
+    if fov_start < fov_end {
         let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-        let mut min_skip = f64::INFINITY;
-
+        let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
         for k in fov_start..fov_end {
-            let t_ecef = obc.fov_ecef[k];
-            let t_eci = rot * Vector3::new(t_ecef[0], t_ecef[1], t_ecef[2]);
-            let dx = t_eci[0] - r_sat[0];
-            let dy = t_eci[1] - r_sat[1];
-            let dz = t_eci[2] - r_sat[2];
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2];
-            let r_horizon = (r_norm * r_norm - rt_sq).max(0.0).sqrt();
-
-            let in_cone = if dist > r_horizon {
-                let v_max = v_norm + OMEGA_EARTH * rt_sq.sqrt();
-                let dt_skip = (dist - r_horizon) / v_max.max(1.0);
-                if 0.9 * dt_skip < min_skip {
-                    min_skip = 0.9 * dt_skip;
-                }
-                false
-            } else {
-                let cos_off_nadir = -(dx * r_sat[0] + dy * r_sat[1] + dz * r_sat[2]) / (dist * r_norm);
-                min_skip = 0.0;
-                cos_off_nadir >= obc.fov_cos_limit[k]
-            };
-
+            let in_cone = visible(
+                sat_ecef,
+                &obc.fov_ecef[k],
+                obc.fov_limit_rad[k],
+                COND_IN_FOV,
+            );
             let triggered = if obc.fov_negate[k] { !in_cone } else { in_cone };
             if triggered {
                 let fov_target = obc.fov_target[k];
@@ -1804,12 +1785,6 @@ pub fn step_obc_with_matches(
                 );
                 return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
             }
-        }
-
-        if min_skip > dt_obc && min_skip.is_finite() {
-            work[4] = elapsed_s + min_skip;
-        } else {
-            work[4] = elapsed_s + dt_obc;
         }
     }
 

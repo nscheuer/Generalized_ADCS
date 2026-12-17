@@ -25,8 +25,8 @@ fn attitude_angle(q: [f64; 4]) -> f64 {
 
 #[test]
 fn test_wisniewski_validation_and_requires_magnetometer() {
-    assert!(Wisniewski::new(GainInput::Scalar(-1.0), GainInput::Scalar(1.0)).is_err());
-    assert!(Wisniewski::new(GainInput::Scalar(1.0), GainInput::Scalar(-1.0)).is_err());
+    assert!(Wisniewski::new(GainInput::Scalar(f64::NAN), GainInput::Scalar(1.0)).is_err());
+    assert!(Wisniewski::new(GainInput::Scalar(1.0), GainInput::Scalar(f64::INFINITY)).is_err());
 
     let wis = Wisniewski::new(GainInput::Scalar(100.0), GainInput::Scalar(500.0)).unwrap();
     assert!(wis.validate_sensors(&[]).is_err());

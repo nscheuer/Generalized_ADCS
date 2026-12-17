@@ -6,7 +6,7 @@ use math_native::qnorm as norm4;
 pub type Mat6 = [[f64; 6]; 6];
 pub type Mat3 = [[f64; 3]; 3];
 
-pub const DIAGNOSTIC_FIELDS: [&str; 11] = [
+pub const DIAGNOSTIC_FIELDS: [&str; 12] = [
     "estimated_attitude",
     "estimated_rate",
     "estimated_attitude_covariance",
@@ -18,6 +18,7 @@ pub const DIAGNOSTIC_FIELDS: [&str; 11] = [
     "measurement_residual",
     "kalman_gain",
     "expected_reading_missing",
+    "skipped_measurements",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

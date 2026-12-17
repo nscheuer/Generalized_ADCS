@@ -1,3 +1,7 @@
+"""For a Hamilton quaternion [w, v], Rodrigues parameters v / w have a pole at a half turn.
+See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 
 from .._parameter_base import RotationParameter

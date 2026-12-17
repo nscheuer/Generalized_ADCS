@@ -27,9 +27,9 @@ use super::desaturation::{
 };
 use super::feedback::{
     mrp_feedback_linearized_step as native_mrp_feedback_linearized_step,
-    quaternion_pd_step as native_quaternion_pd_step, to_gain_matrix,
-    Feedback as NativeFeedbackTrait, GainInput, MRPFeedbackLinearized as NativeMRPFeedbackLinearized,
-    Mat3, QuaternionPD as NativeQuaternionPD, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
+    quaternion_pd_step as native_quaternion_pd_step, Feedback as NativeFeedbackTrait, GainInput,
+    MRPFeedbackLinearized as NativeMRPFeedbackLinearized, Mat3, QuaternionPD as NativeQuaternionPD,
+    FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
 };
 use super::feedforward::{
     passthrough_step as native_passthrough_step, Feedforward as NativeFeedforwardTrait,
@@ -50,7 +50,7 @@ fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<Gai
     }
     if ndim == 1 {
         let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
-        let sl = ro.as_slice()?;
+        let sl = ro.as_array();
         if sl.len() == 3 {
             return Ok(GainInput::Vector([sl[0], sl[1], sl[2]]));
         }
@@ -169,17 +169,9 @@ impl PyMRPFeedbackLinearized {
     fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let kp_mat = to_gain_matrix(kp_in, "kp", true).map_err(PyValueError::new_err)?;
-        let kd_mat = to_gain_matrix(kd_in, "kd", false).map_err(PyValueError::new_err)?;
-        Ok((
-            Self {
-                inner: NativeMRPFeedbackLinearized {
-                    kp: kp_mat,
-                    kd: kd_mat,
-                },
-            },
-            PyFeedback,
-        ))
+        let inner =
+            NativeMRPFeedbackLinearized::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFeedback))
     }
 
     #[getter]
@@ -217,17 +209,8 @@ impl PyQuaternionPD {
     fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let kp_mat = to_gain_matrix(kp_in, "kp", true).map_err(PyValueError::new_err)?;
-        let kd_mat = to_gain_matrix(kd_in, "kd", false).map_err(PyValueError::new_err)?;
-        Ok((
-            Self {
-                inner: NativeQuaternionPD {
-                    kp: kp_mat,
-                    kd: kd_mat,
-                },
-            },
-            PyFeedback,
-        ))
+        let inner = NativeQuaternionPD::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFeedback))
     }
 
     #[getter]

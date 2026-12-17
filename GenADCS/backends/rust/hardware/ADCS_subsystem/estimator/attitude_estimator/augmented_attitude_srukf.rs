@@ -590,8 +590,10 @@ fn step_impl(
             sensor_config,
             sensor_bias_map,
         ) else {
-            eprintln!(
-                "WARNING: augmented SRUKF sensor {i} update skipped (predicted measurement is not finite)"
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented SRUKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         };
@@ -645,7 +647,11 @@ fn step_impl(
             }
             (q, w, aug_state, s_mat) = corr.next;
         } else {
-            eprintln!("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented SRUKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

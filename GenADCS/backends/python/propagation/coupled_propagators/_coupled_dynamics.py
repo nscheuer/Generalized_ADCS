@@ -1,6 +1,7 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
 from collections import namedtuple
+from collections.abc import Callable
 from dataclasses import replace
 from operator import attrgetter
 from typing import NamedTuple, cast
@@ -573,19 +574,23 @@ def _wheel_derivative(
     angular_momentum: np.ndarray,
     angular_acceleration: np.ndarray,
     p: _Runtime,
+    step_start: np.ndarray,
 ) -> None:
     """Fill the wheel momentum rates, holding wheels at their momentum limit.
 
     A wheel at its limit that would be pushed further out is held
     (``hdot = 0``) and none of its command reaches the body, which also
     replaces the angular acceleration in ``dy[4:7]``. Shared by the coupled
-    and the attitude-only derivatives.
+    and the attitude-only derivatives. During RK4, a stage estimate can
+    reach a new stop before the accepted state does. Only hold wheels
+    already at that stop when the substep began. The angular momentum
+    in the gyroscopic term always uses the actual stage state.
     """
     applied_wheel = p.wheel_commands
     n_wheels = applied_wheel.size
     any_at_limit = False
     for wheel in range(n_wheels):
-        if abs(y[13 + wheel]) >= p.wheel_max_momentum[wheel]:
+        if abs(step_start[13 + wheel]) >= p.wheel_max_momentum[wheel]:
             any_at_limit = True
             break
     if any_at_limit:
@@ -601,8 +606,9 @@ def _wheel_derivative(
                 )
                 momentum = y[13 + wheel]
                 limit = p.wheel_max_momentum[wheel]
-                if (momentum >= limit and rate > 0.0) or (
-                    momentum <= -limit and rate < 0.0
+                before = step_start[13 + wheel]
+                if (before >= limit and momentum >= limit and rate > 0.0) or (
+                    before <= -limit and momentum <= -limit and rate < 0.0
                 ):
                     active[wheel] = False
                     eff_torque -= p.wheel_axes[wheel] * applied_wheel[wheel]
@@ -641,7 +647,9 @@ def _wheel_derivative(
 
 
 @njit(cache=True, nogil=True)
-def _derivative(y: np.ndarray, epoch_jd: float, plant: _Runtime) -> np.ndarray:
+def _derivative(
+    y: np.ndarray, epoch_jd: float, plant: _Runtime, step_start: np.ndarray | None = None
+) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
     omega = y[4:7]
@@ -683,8 +691,103 @@ def _derivative(y: np.ndarray, epoch_jd: float, plant: _Runtime) -> np.ndarray:
             angular_momentum,
             angular_acceleration,
             plant,
+            y if step_start is None else step_start,
         )
     return dy
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _wheel_step_fraction(start: np.ndarray, trial: np.ndarray, p: _Runtime) -> float:
+    """Estimate the earliest crossing, transferring roundoff at a stop to the body."""
+    fraction = 1.0
+    correction = np.zeros(3)
+    for i in range(p.wheel_commands.size):
+        before, after = start[13 + i], trial[13 + i]
+        if not np.isfinite(after):
+            raise ValueError("RK4 produced non-finite wheel momentum")
+        limit = p.wheel_max_momentum[i]
+        if not np.isfinite(limit):
+            continue
+        tol = 32.0 * np.finfo(np.float64).eps * max(limit, abs(after))
+        stop = np.copysign(limit, after)
+        excess = abs(after) - limit
+        crossing = before < stop if stop > 0.0 else before > stop
+        approaching = after > before if stop > 0.0 else after < before
+        if excess > tol and crossing:
+            fraction = min(fraction, (stop - before) / (after - before))
+        elif excess > 0.0 or (excess >= -tol and approaching):
+            correction += p.wheel_axes[i] * (after - stop)
+            trial[13 + i] = stop
+    if correction[0] != 0.0 or correction[1] != 0.0 or correction[2] != 0.0:
+        trial[4:7] += p.inverse_inertia @ correction
+    return fraction
+
+
+@njit(cache=True, nogil=True, inline="always")
+def rk4_with_wheel_events(
+    y: np.ndarray,
+    epoch_jd: float,
+    dt: float,
+    p: _Runtime,
+    rates: Callable[[np.ndarray, float, _Runtime, np.ndarray], np.ndarray],
+    orbit_after: Callable[..., tuple[np.ndarray, np.ndarray]] | None = None,
+    orbit_data: tuple[float, np.ndarray, float, float] | None = None,
+) -> np.ndarray:
+    """Resolve wheel stops within one command interval.
+
+    The coupled and frozen-orbit kernels supply their own derivatives. The
+    split solver also samples its independent orbit at offsets from the
+    original step, including on retries. All callbacks compile with Numba.
+    """
+    start = y
+    elapsed = 0.0
+    h = dt
+    for _ in range(64 * (1 + p.wheel_commands.size)):
+        end = dt if h == dt - elapsed else elapsed + h
+        if not np.isfinite(end) or end <= elapsed:
+            raise ValueError("RK4 wheel saturation event made no progress")
+        epoch = epoch_jd + elapsed / SECONDS_PER_DAY
+        mid_jd = epoch + 0.5 * h / SECONDS_PER_DAY
+        midpoint = endpoint = None
+        if orbit_after is not None and orbit_data is not None:
+            mu, record, initial_jd, orbit_elapsed = orbit_data
+            midpoint = orbit_after(y, mu, record, initial_jd, orbit_elapsed, elapsed + 0.5 * h)
+            endpoint = orbit_after(y, mu, record, initial_jd, orbit_elapsed, end)
+
+        k1 = rates(start, epoch, p, start)
+        stage = start + 0.5 * h * k1
+        if midpoint is not None:
+            stage[7:10], stage[10:13] = midpoint
+        k2 = rates(stage, mid_jd, p, start)
+        stage = start + 0.5 * h * k2
+        if midpoint is not None:
+            stage[7:10], stage[10:13] = midpoint
+        k3 = rates(stage, mid_jd, p, start)
+        stage = start + h * k3
+        if endpoint is not None:
+            stage[7:10], stage[10:13] = endpoint
+        k4 = rates(stage, epoch + h / SECONDS_PER_DAY, p, start)
+        trial = start + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        if endpoint is not None:
+            trial[7:10], trial[10:13] = endpoint
+
+        # Retry from the same accepted state. Nonconstant wheel rates
+        # can take more than one trial to locate the first stop.
+        if p.wheel_commands.size:
+            fraction = _wheel_step_fraction(start, trial, p)
+            if fraction < 1.0:
+                shorter = h * fraction
+                if shorter <= 0.0 or shorter >= h or elapsed + shorter == elapsed:
+                    raise ValueError("RK4 wheel saturation event made no progress")
+                h = shorter
+                continue
+        trial[:4] /= np.sqrt(np.dot(trial[:4], trial[:4]))
+        if end == dt:
+            return trial
+        start = trial
+        elapsed = end
+        h = dt - elapsed
+    raise ValueError("RK4 wheel saturation events did not converge within one step")
 
 
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.

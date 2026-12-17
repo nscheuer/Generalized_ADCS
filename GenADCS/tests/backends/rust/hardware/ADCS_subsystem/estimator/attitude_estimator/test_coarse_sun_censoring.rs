@@ -95,6 +95,7 @@ fn run(filter: &str, incidence: f64, reading: f64, saturation: f64) -> (f64, f64
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let q0 = [(0.5 * incidence).cos(), (0.5 * incidence).sin(), 0.0, 0.0];
     let w0 = [0.0; 3];
@@ -305,6 +306,7 @@ fn wide_prior_loop(filter: &str, error: [f64; 3]) -> f64 {
         enabled: vec![true; 7],
         offsets: vec![0, 3, 4, 5, 6, 7, 8],
         reference: vec![[0.0, 0.0, 1.0]; 7],
+        ..SensorConfig::default()
     };
     let mut q_true = identity;
     let mut q = qmul(qexp(error), q_true);

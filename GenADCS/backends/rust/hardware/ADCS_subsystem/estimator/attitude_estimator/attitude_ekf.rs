@@ -439,7 +439,7 @@ pub fn step_process(
                     p = corr.covariance;
                 }
                 Ok(None) => {}
-                Err(msg) => eprintln!("WARNING: EKF direction update skipped ({msg})"),
+                Err(msg) => config.report_skipped(i, "EKF direction", msg),
             }
             continue;
         }
@@ -476,7 +476,7 @@ pub fn step_process(
                 w = wn;
                 p = pn;
             }
-            Err(msg) => eprintln!("WARNING: EKF measurement update skipped ({msg})"),
+            Err(msg) => config.report_skipped(i, "EKF measurement", msg),
         }
     }
     Ok((q, w, p))
@@ -551,7 +551,7 @@ pub fn step_diagnostics_process(
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
                 Err(msg) => {
-                    eprintln!("WARNING: EKF direction update skipped ({msg})");
+                    config.report_skipped(i, "EKF direction", msg);
                     continue;
                 }
             };
@@ -578,7 +578,6 @@ pub fn step_diagnostics_process(
                 }
                 out[68] = nis;
             } else {
-                eprintln!("WARNING: EKF direction innovation covariance is singular; NIS set to NaN");
                 out[68] = f64::NAN;
             }
             let err_j = state_error_jacobian(q);
@@ -636,7 +635,7 @@ pub fn step_diagnostics_process(
         let corr = match correct_detailed(q, w, p, residual, h, r) {
             Ok(corr) => corr,
             Err(msg) => {
-                eprintln!("WARNING: EKF measurement update skipped ({msg})");
+                config.report_skipped(i, "EKF measurement", msg);
                 continue;
             }
         };
@@ -649,7 +648,6 @@ pub fn step_diagnostics_process(
         if let Some(sinv) = inverse_submatrix(corr.s, 3) {
             out[68] = dot3(residual, mul3v(sinv, residual));
         } else {
-            eprintln!("WARNING: EKF innovation covariance is singular; NIS set to NaN");
             out[68] = f64::NAN;
         }
         out[70..73].copy_from_slice(&corr.post_residual);
@@ -704,9 +702,6 @@ pub fn step_diagnostics_process(
             truth[6] - w[2],
         ];
         out[69] = super::innovation::attitude_nees(&err_cov, &error);
-        if out[69].is_nan() {
-            eprintln!("WARNING: EKF NEES skipped (estimator covariance is singular)");
-        }
     }
     state.quaternion = q;
     state.rate = w;

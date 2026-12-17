@@ -1,3 +1,6 @@
+// The body-to-sensor rotation applies orientation first, then misalignment.
+// See docs/source/CONVENTIONS.md.
+
 #ifndef GENADCS_MATH_ROTATIONS_SENSOR_KERNELS_HPP
 #define GENADCS_MATH_ROTATIONS_SENSOR_KERNELS_HPP
 #include <array>

@@ -1,3 +1,6 @@
+// For attitude, a scalar-first Hamilton quaternion maps GCRF to body axes.
+// See docs/source/CONVENTIONS.md.
+
 pub fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -99,8 +102,6 @@ pub fn proper_dcm(m: M) -> bool {
     (m.transpose() * m - M::identity()).norm() <= 1e-8 && (m.determinant() - 1.0).abs() <= 1e-8
 }
 
-// Plain-array helpers for the filters, sensors and propagators. Quaternions are
-// scalar-first Hamilton; an attitude maps GCRF to body (docs/source/CONVENTIONS.md).
 #[inline]
 pub fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
