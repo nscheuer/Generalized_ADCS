@@ -176,8 +176,8 @@ def _gcrf_to_frame_matrix(
 ) -> np.ndarray:
     if frame == "GCRF":
         return np.eye(3)
-    if frame in ("ECEF", "TEME") and jd_ut1 is None:
-        raise ValueError(f"jd_ut1 is required for {frame} conversions")
+    if frame == "ECEF" and jd_ut1 is None:
+        raise ValueError("jd_ut1 is required for ECEF conversions")
     if frame in ("ECEF", "TEME") and jd_tt is None:
         raise ValueError(f"jd_tt is required for {frame} conversions")
     if frame == "ECEF":
@@ -217,8 +217,8 @@ def frame_rotation(
 ) -> np.ndarray:
     """Return a 3x3 source-to-target rotation between supported frames.
 
-    ``jd_ut1`` and ``jd_tt`` are required when either frame is ECEF or TEME.
-    Polar motion ``xp`` and ``yp`` are in radians. ``position_gcrf`` and
+    ``jd_ut1`` is required when either frame is ECEF; ``jd_tt`` is required
+    when either frame is ECEF or TEME. Polar motion ``xp`` and ``yp`` are in radians. ``position_gcrf`` and
     ``velocity_gcrf`` define LVLH; ``q_body_from_gcrf`` defines Body.
     """
     source = str(source).upper()

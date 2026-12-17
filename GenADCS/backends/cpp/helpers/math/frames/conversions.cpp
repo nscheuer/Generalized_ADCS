@@ -130,15 +130,13 @@ Matrix3 gcrf_to_frame_matrix(Frame frame, const FrameContext &context) {
   if (frame == Frame::Gcrf) {
     return Matrix3::Identity();
   }
-  if ((frame == Frame::Ecef) || (frame == Frame::Teme)) {
-    if (!context.jd_ut1.has_value()) {
-      throw std::invalid_argument(
-          "jd_ut1 is required for ECEF or TEME conversions");
-    }
-    if (!context.jd_tt.has_value()) {
-      throw std::invalid_argument(
-          "jd_tt is required for ECEF or TEME conversions");
-    }
+  if ((frame == Frame::Ecef) && !context.jd_ut1.has_value()) {
+    throw std::invalid_argument("jd_ut1 is required for ECEF conversions");
+  }
+  if (((frame == Frame::Ecef) || (frame == Frame::Teme)) &&
+      !context.jd_tt.has_value()) {
+    throw std::invalid_argument(
+        "jd_tt is required for ECEF or TEME conversions");
   }
   if (frame == Frame::Ecef) {
     return gcrf_to_ecef_matrix(context.jd_ut1.value(), context.jd_tt.value(),
