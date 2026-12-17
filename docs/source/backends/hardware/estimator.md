@@ -10,7 +10,7 @@ $$\dot{\mathbf{q}} = -\frac{1}{2} \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{
 
 The rate is a filter state and the gyroscope is a measurement of it, like any other sensor; there is no gyro-driven propagation.
 
-Between sensor samples the plain filters (`AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF`) propagate with one of two models, chosen by the `propagation` argument:
+Between sensor samples the plain and augmented filters (`AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and their augmented variants) propagate with one of two models, chosen by the `propagation` argument:
 
 - `"dynamics"` (default, as in v0.2.2) integrates Euler's equations with normalized RK4,
 
@@ -19,38 +19,85 @@ Between sensor samples the plain filters (`AttitudeEKF`, `AttitudeMEKF`, `Attitu
   where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the simulated satellite's nominal parameters. The covariance uses the left-error Jacobian $\mathbf{F}$ at the prior mean, discretized with Van Loan's method from $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$, $\boldsymbol{\Gamma} = \int_0^{\Delta t} e^{\mathbf{F}s}\mathbf{B}\,ds$, with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`).
 - `"constant_rate"` assumes a constant body rate with white angular acceleration of spectral density `acceleration_psd`, so the nominal state propagates as $\hat{\mathbf{q}}_{k+1} = \operatorname{Exp}(-\hat{\boldsymbol{\omega}}\,\Delta t) \otimes \hat{\mathbf{q}}_k$.
 
-For the plain filters, `"constant_rate"` approximates the **added process noise**
-using a nonrotating body frame. The nominal attitude still rotates. For
-example, a torque-free sphere spinning at $\pi/2$ rad/s about $+z$ turns
-90° between one-second updates. With isotropic angular acceleration noise
-of spectral density $10^{-4}$ rad²/s³ per axis, the dynamics predictor adds
-$2.95\times10^{-5}$ rad² to the variance of the $x$ attitude error and
-$-2.31\times10^{-5}$ rad²/s to its covariance with the $y$ rate error.
-The constant-rate predictor adds $3.33\times10^{-5}$ rad² and zero,
-respectively. Use `"dynamics"` when the body turns substantially between
-updates or applied torque changes the rate.
+By default the estimator inherits the simulated satellite's inertia. For
+each satellite, simulation preparation checks that the two triangles of
+`geometry.inertia` agree within `numpy.allclose` tolerance and averages
+each mirrored pair. Both the plant and a filter inheriting its inertia use
+that symmetric tensor. The input geometry stays unchanged.
+
+To study model error, supply a separate `model_satellite` or select a
+satellite for one filter with `estimator_models`. Its inertia is prepared
+independently. For example, the simulated satellite can have
+$J_{xx}=0.10$ kg m² while the filter assumes $0.12$ kg m². An explicit
+`inertia=` on the filter takes priority over its satellite.
+
+For an explicit `inertia=`, the plain filters accept a finite $3\times3$ inertia tensor in kg m² when
+$\|J-J^T\|_F \le 10^{-8}\|J\|_F$. They average the two triangles and require
+the resulting tensor to be positive definite. To reject singular matrices
+despite roundoff, each squared Cholesky diagonal must exceed
+$192\epsilon$ times the corresponding inertia diagonal, where $\epsilon$
+is double-precision machine epsilon. The stored `inertia` and the
+dynamics use that same symmetric tensor. The bus inertia after subtracting
+the wheel rotors' spin-axis terms must also be positive definite.
 
 For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **next** interval. For example, a thruster enabled at 1 s and disabled at 2 s contributes one second of torque to a prediction from 0 to 4 s. The filter predicts up to each change with the previous torque. Only the 4 s reading updates the estimate. The OBC sees the last sampled estimate between ticks.
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
-The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
+With `"gravity_gradient"` enabled, each evaluated position must have a
+nonzero radius. The estimator linearly interpolates position between ticks,
+so an RK4 stage can sample the centre even when both endpoints are valid.
+This raises `ValueError` in Python. Omit the term from `disturbance_torques`
+when no position is available.
 
-For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$ relative to the body, the augmented filters use the full inertia with average reaction torque
+**Migration for direct Rust callers.** In the attitude estimator's
+`process_model` module, `body_torque`, `rates`, `rk4_step`, `propagate`,
+`propagate_steps` and `error_jacobians` now return `Result<T, &'static str>`.
+Handle the error or propagate it before unpacking the original value,
+for example `let (q, w) = propagate(q, w, &model, &inputs, dt)?;`.
+The filters already return a `Result` and keep their signatures.
+
+All three augmented filters accept the same `propagation`, `inertia`,
+`disturbance_torques` and `control_noise` settings in `simulate()`. Adding
+a sensor bias alone preserves the rigid-body prediction by default.
+Use `propagation="constant_rate"` to match the earlier bias-only model.
+
+Estimating inertia, residual dipole or external torque requires `"dynamics"`.
+Each estimated inertia or residual dipole replaces the corresponding fixed
+value, including when `"residual_dipole"` is also listed. An external torque
+state represents the remaining body torque **after** the selected disturbances.
+The MEKF includes derivatives with respect to these parameters in its transition
+matrix. The UKF and SRUKF use each sigma point's own parameters. The random
+walks add their independent variances at the end of each prediction span.
+
+When estimating any of those three quantities, the filter uses the observed
+wheel impulse so a motor at a limit cannot masquerade as an unknown disturbance.
+For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$
+relative to the body, it uses full inertia with average reaction torque
 $-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
 This torque includes the effect of body acceleration on relative wheel speed. The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
 
+Saved configurations that predate these options restore bias-only filters
+with constant rate. For earlier physical-parameter estimates, replay warns
+that the updated dynamics and covariance can change the result. Low-level
+standalone helpers continue to accept caller-supplied torque and momentum.
+
 The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual describe the last accepted measurement at that update. Without an accepted measurement these fields remain NaN.
+
+For the Kalman filters, NEES is the squared length of the whitened six-component
+attitude and rate error. The EKF first projects its quaternion covariance into
+the three attitude error coordinates. A singular covariance in the six physical
+coordinates makes the score unavailable (NaN). As in the innovation solve, each
+Cholesky pivot before taking its square root must exceed $10^{-12}$ times the
+corresponding original variance. This relative test allows very small, well
+conditioned variances. Recording NEES leaves the filter state and covariance
+unchanged.
 
 The process model belongs to the estimator, not to the run: every estimator, including each ADCS mode's, carries its own propagation mode, inertia, disturbance torques and control noise, and its covariance prediction uses that model. When the state machine switches to another estimator, the new estimator's model takes over and starts without remembered inputs, so its first prediction uses the current inputs at both ends of the step.
 
 - `AttitudeEKF` estimates the quaternion directly, with a 7×7 covariance over `[q, ω]`.
 - `AttitudeMEKF` keeps a 6×6 covariance over a left (body-frame) attitude error $\delta\boldsymbol{\theta}$ and the rate error. Each update uses the Joseph form $\mathbf{P}^+ = (\mathbf{I} - \mathbf{K}\mathbf{H})\mathbf{P}(\mathbf{I} - \mathbf{K}\mathbf{H})^T + \mathbf{K}\mathbf{R}\mathbf{K}^T$, folds the error into the quaternion, $\hat{\mathbf{q}} \leftarrow \operatorname{Exp}(\delta\boldsymbol{\theta}) \otimes \hat{\mathbf{q}}$, and resets the covariance with $\boldsymbol{\Gamma} = \mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$ on the attitude block. The equations are in the {doc}`Extended Kalman Filter lesson <../../learning_adcs/extended_kalman_filter>`.
 - `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF` append optional blocks to that state, in this order: sensor biases (for each sensor with `estimate_bias=True`), the six inertia parameters, a body-frame residual magnetic dipole, and a body-frame external torque. Each block is a random walk with its own spectral density.
-
-The augmented inertia examples drive the body rate toward zero. The rate
-can settle before the maneuver has constrained all six inertia parameters.
-Compare the estimated matrix with `true_inertia` before judging convergence.
 
 The position and velocity used by the reference models (magnetic field, Sun and Earth vectors) are the true orbit, or the orbit estimate when an {doc}`orbit estimator <orbit_estimator>` is set with `use_estimated_orbit=True`.
 
@@ -77,20 +124,23 @@ sigma points do not describe the two angles over that range, and the
 covariance after such an update is too small before any reset is applied.
 The reset changes coordinates only after the correction. The first-order
 form enlarged the covariance after a large correction and so hid part of
-this. The exact reset removes that inflation. `fine_sensor_underweighting=True` reduces the
-gain of those updates.
+this. The exact reset removes that inflation. The sequential UKF and SRUKF
+therefore underweight fine-sensor updates by default
+(`fine_sensor_underweighting=True`), which reduces the gain of those updates.
+Pass `fine_sensor_underweighting=False` for the plain unscented update.
 
 The Python sequential UKF regression test covers 20 runs from a 1 rad prior with
-gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. By
-default 17 runs are below 1° within 5 ticks and the others after 57, 88 and
-254 ticks. With underweighting it is 17 within 6 ticks, then 16, 46 and 214.
-In a separate run that starts 160° off (seed 58), the sequential UKF and
-SRUKF first get below 1° at tick 105 by default and tick 4 with
-underweighting. At tick 30 the default attitude error is 39.7° and the
-six-state normalized estimation error squared (NEES) is about 6.2 million.
-With underweighting those values are 0.096° and 12.2. The default error
-falls to 0.13° by tick 150. These measurements apply to this sensor
-geometry, noise sequence and initial covariance.
+gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. With
+underweighting (the default) 17 runs are below 1° within 6 ticks and the
+others after 16, 46 and 214 ticks. Without it 17 are below 1° within 5 ticks,
+then 57, 88 and 254. In a separate run that starts 160° off (seed 58), the
+sequential UKF and SRUKF first get below 1° at tick 4 by default and at tick
+105 without underweighting. At tick 30 the default attitude error is 0.096°
+and the six-state normalized estimation error squared (NEES) is 12.2.
+Without underweighting those values are 39.7° and about 6.2 million, and the
+error falls to 0.13° by tick 150. These measurements apply to this sensor
+geometry, noise sequence and initial covariance. Underweighting does not
+remove the slow tail.
 
 Direct initialization from a quaternion and covariance remains supported.
 With two reliable, well-separated directions, consider QUEST or TRIAD for
@@ -155,34 +205,11 @@ covariance. Together they reproduce $P$, including correlations with
 the other states. Shortening only individual rotations while keeping the
 original weights would shrink the prior before any observation.
 
-- The **sequential** UKF draws fresh sigma points around each corrected estimate. Changing sensor order can change the result, especially during acquisition.
-- The **batched** UKF jointly updates on gyroscopes, magnetometers, star trackers and coarse Sun sensors. Reordering a fixed, nonsingular stack gives the same joint correction up to roundoff. If the stack is singular, order can affect which sensor blocks survive. For $m$ stacked components the innovation covariance has $m^2$ entries. Doubling the number of simultaneous gyros quadruples its storage.
-- The batched filter then applies fine Sun and fine Earth readings one at a time in sensor order. It draws new sigma points before each reading because these angles can be highly nonlinear over a wide prior.
-- The **sequential square-root** UKF uses QR and rank-one updates and downdates within a tick. It returns a full covariance and factors that covariance again at the next tick. This can improve conditioning but does not guarantee positive definiteness.
+- The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The cost grows with the number of sensors. The result depends on the sensor order. The effect is small once the attitude is known: with a fine Sun sensor and an attitude uncertainty of 0.02 rad, changing the order moved the estimate by about 0.4 standard deviations. At 0.2 rad it was about 4, and more than 30 in the worst of 60 trials. List the magnetometer before the fine Sun sensor, which kept the covariance consistent in these tests. With a large initial uncertainty, start from TRIAD or QUEST instead of relying on the order.
+- The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one update. The innovation covariance has $m$ rows and $m$ columns for $m$ accepted measurement components. When it is singular, sensor order can affect which blocks are kept. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
+- The **square-root** UKF is sequential, but propagates and updates the Cholesky factor directly (QR decompositions and rank-1 updates), which keeps the covariance positive definite in poorly conditioned cases.
 
-Even when a gyroscope measures rate linearly, a prior that correlates
-attitude and rate lets a gyro update change the attitude too. Several
-sequential corrections then reset the attitude covariance several times,
-while the joint correction resets it once.
-
-### Reading the six-state UKF diagnostics
-
-The recorded measurements describe the last successful update of the tick.
-Two gyros alone give a three-component conditional innovation in the
-sequential filters and a six-component joint innovation in the batched
-filter. The batched `normalized_innovation_squared` uses the full joint
-innovation even though the output stores at most three innovation and
-residual entries, the corresponding covariance block and three gain
-columns. A later successful fine-sensor update replaces these diagnostics
-with its own two-component result.
-
-For the joint update, `measurement_residual` uses the linear approximation
-$r-P_{xz}^{T}P^{-1}\delta$ with innovation $r$, prior error covariance $P$,
-state–measurement cross covariance $P_{xz}$ and correction $\delta$. A
-singular prior can leave this diagnostic unavailable. A sequential
-magnetometer update instead evaluates the measurement at the corrected
-attitude. Even a single magnetometer can therefore produce different
-reported residuals for the same state correction.
+The six-state batched UKF in Rust no longer has a 256-component limit. During a simulation each sampler reuses its own storage, which grows with the largest stack it has seen. Memory for the dense innovation covariance and its factor grows quadratically with the number of components, and factoring it takes cubic time. For many simultaneous sensors, consider the sequential UKF. The stacked normalized innovation squared (NIS) uses all accepted components, while the diagnostic vectors show only the first three. If a fine sensor updates afterwards, the diagnostics describe the last update.
 
 The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator is given each sensor's true mounting and its true bias at the start of the run as a known calibration.
 
@@ -190,11 +217,11 @@ All filters skip readings that are unavailable: a NaN reading (for example a Sun
 
 A star tracker reading of `[0, 0, 0, 0]` has no attitude. The Kalman filters skip that reading and still process the other sensors at the same tick. A zero scalar component alone is valid for a half turn.
 
-A fine Sun or fine Earth sensor reading that is finite is always used by the UKFs (sequential, batched, square-root and augmented): the reading is the gate, and their sigma points are not tested against the field of view. A sensor with a finite reading that still cannot be used (a predicted measurement that is not finite, or a singular innovation covariance) is skipped with a warning.
+A fine Sun or fine Earth sensor reading that is finite is always used by the UKFs (sequential, batched, square-root and augmented): the reading is the gate, and their sigma points are not tested against the field of view. A sensor with a finite reading that still cannot be used (a predicted measurement that is not finite, or a singular innovation covariance) is skipped and counted (see below).
 
 ## Singular innovation covariance
 
-Every filter and backend uses one test before it solves with an innovation covariance $\mathbf{S}$. $\mathbf{S}$ is first scaled to a unit diagonal, $\hat{\mathbf{S}} = \mathbf{D}\mathbf{S}\mathbf{D}$ with $\mathbf{D} = \operatorname{diag}(\mathbf{S})^{-1/2}$, so the test does not depend on the units of the readings. $\mathbf{S}$ counts as singular when it is not finite, has a non-positive diagonal entry, or has a Cholesky pivot of $\hat{\mathbf{S}}$ at or below $10^{-12}$ (about 4500 machine epsilons). A sequential filter then skips that reading, and every backend prints a warning that ends in `update skipped (innovation covariance is singular)`. The batched UKF keeps the sensor blocks in sensor order while the kept rows pass the test, and drops only the blocks that fail, with the warning `batched UKF sensor <index> update skipped (innovation covariance is singular)`. The square-root filters apply the same test to their factor: $S_{z,ii}^2 / \sum_j S_{z,ij}^2$ is the same scaled pivot.
+Every filter and backend uses one test before it solves with an innovation covariance $\mathbf{S}$. $\mathbf{S}$ is first scaled to a unit diagonal, $\hat{\mathbf{S}} = \mathbf{D}\mathbf{S}\mathbf{D}$ with $\mathbf{D} = \operatorname{diag}(\mathbf{S})^{-1/2}$, so the test does not depend on the units of the readings. $\mathbf{S}$ counts as singular when it is not finite, has a non-positive diagonal entry, or has a Cholesky pivot of $\hat{\mathbf{S}}$ at or below $10^{-12}$ (about 4500 machine epsilons). A sequential filter then skips that reading. The batched UKF keeps the sensor blocks in sensor order while the kept rows pass the test, and drops only the blocks that fail. A simulation counts the skipped readings of each sensor in the result field `skipped_measurements` and prints one warning at the first. A direct call to a filter step prints a warning for each, ending in `update skipped (innovation covariance is singular)`. The square-root filters apply the same test to their factor: $S_{z,ii}^2 / \sum_j S_{z,ij}^2$ is the same scaled pivot.
 
 ### Raw three-axis magnetometer readings
 
@@ -488,7 +515,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. cpp:class:: AttitudeSequentialUKF
 
    Sequential Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
@@ -499,7 +526,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. cpp:class:: AttitudeSequentialSRUKF
 
    Sequential Square-Root Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
@@ -568,7 +595,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. describe:: struct AttitudeSequentialUKF
 
    Sequential Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
@@ -579,7 +606,7 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. describe:: struct AttitudeSequentialSRUKF
 
    Sequential Square-Root Unscented Kalman Filter for attitude estimation.
-   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   With ``fine_sensor_underweighting`` on (the default), a fine Sun or Earth
    sensor update adds to its noise covariance ``R`` the covariance of the
    angle curvature that the sigma points cannot see, computed from the prior
    (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth

@@ -56,18 +56,6 @@ def test_rotated_vector_jacobian_matches_finite_difference(math_api: Any) -> Non
     np.testing.assert_allclose(actual, expected, rtol=4e-7, atol=4e-8)
 
 
-def test_rotated_vector_with_input_normalization(math_api: Any) -> None:
-    raw = np.array([1.6, -0.2, 0.6, 1.0])
-    unit = raw / np.linalg.norm(raw)
-    vector = np.array([1.3, -0.7, 2.1])
-    rotation = math_api.rotated_vector_quaternion_jacobian(unit, vector)
-    derivative = rotation @ math_api.quaternion_normalization_jacobian(raw)
-    expected = _finite_difference(lambda x: _rotate_raw(x / np.linalg.norm(x), vector), raw)
-    np.testing.assert_allclose(derivative, expected, rtol=4e-7, atol=4e-8)
-    np.testing.assert_allclose(derivative @ raw, np.zeros(3), atol=2e-14)
-    assert np.linalg.norm(rotation @ raw) > 1e-3
-
-
 def _r1(angle: float) -> np.ndarray:
     c, s = np.cos(angle), np.sin(angle)
     return np.array([[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]])

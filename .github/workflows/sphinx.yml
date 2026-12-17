@@ -19,8 +19,8 @@ jobs:
       with:
         python-version: "3.12"
     - name: Install project and documentation tools
-      # requirements.txt carries runtime dependencies (such as SciPy) that the
-      # pyproject dependency list does not, so install it first, as INSTALL.md does.
+      # Install the pinned development environment before the editable package.
+      # The extra documentation plugins are listed in docs/requirements.txt.
       run: |
         pip install --upgrade pip
         pip install -r requirements.txt

@@ -74,6 +74,19 @@ int main() {
                                  2.0, 0.0, {"unknown_field"});
   });
 
+  // Simulate an irrecoverable state passed in by a preceding update.
+  // All entries are finite, but scaling the correlation would require
+  // 1e100 / 1e-300. Returning the diagonal would hide a broken solve.
+  Matrix6 corrupt = Matrix6::Identity() * 1e-300;
+  corrupt(0, 1) = corrupt(1, 0) = 1e100;
+  bool failed = false;
+  try {
+    (void)AttitudeSequentialUKF::predict({identity, zero, corrupt}, psd, 1.0);
+  } catch (const EstimatorFailure &) {
+    failed = true;
+  }
+  CHECK(failed);
+
   // 2. Prediction checks (small-angle regime matches linearized F P F^T + Q).
   const State state{identity, zero, Matrix6::Identity()};
   const State small_state{identity, zero, Matrix6::Identity() * 1e-4};
@@ -268,7 +281,7 @@ int main() {
   const Eigen::Matrix3d wide_psd = Eigen::Matrix3d::Identity() * 1e-8;
   const State wide_fused = AttitudeSequentialUKF::step(
       wide_fov_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes}, 1.0,
-      2.0, 0.0); // the pinned values are for alpha = 1, beta = 2, kappa = 0
+      2.0, 0.0, false); // pinned for alpha = 1, beta = 2, kappa = 0, no underweighting
   Matrix6 wide_p_ref;
   wide_p_ref <<
       0.0659937892881, -0.00140022725783, 0.0134183954085,
@@ -334,7 +347,7 @@ int main() {
       0.0, true);
   const State small_plain = AttitudeSequentialUKF::step(
       small_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes}, 1.0, 2.0,
-      0.0);
+      0.0, false);
   Matrix6 small_under_p_ref;
   small_under_p_ref <<
       1.32042408631e-06, 4.12128421959e-07, 1.28899741611e-06,
@@ -358,12 +371,12 @@ int main() {
   CHECK((small_under.covariance - small_under_p_ref).norm() < 1e-11);
   CHECK((small_plain.quaternion - small_under_q_ref).norm() > 1e-6);
 
-  // The switch is off by default and stored on the estimator.
-  CHECK(!AttitudeSequentialUKF(identity, zero, Matrix6::Identity(),
+  // The switch is on by default and stored on the estimator.
+  CHECK(AttitudeSequentialUKF(identity, zero, Matrix6::Identity(),
                Eigen::Matrix3d::Identity())
              .fine_sensor_underweighting);
-  CHECK(AttitudeSequentialUKF(identity, zero, Matrix6::Identity(),
-              Eigen::Matrix3d::Identity(), 1.0, 2.0, 0.0, {}, true)
+  CHECK(!AttitudeSequentialUKF(identity, zero, Matrix6::Identity(),
+              Eigen::Matrix3d::Identity(), 1.0, 2.0, 0.0, {}, false)
             .fine_sensor_underweighting);
 
   // The reading is the gate: without fine readings the step is a prediction.

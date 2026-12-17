@@ -2,8 +2,6 @@
 
 Two aerodynamic models compute the drag force and torque on a faceted spacecraft geometry: the projected-area model, with a drag coefficient per panel, and the Sentman free-molecular model, which computes the coefficients from the gas and surface temperatures.
 
-Each panel sees the same incident flow. Neither model checks whether one panel shelters another. Projected-area drag acts opposite the relative velocity. The Sentman model can also produce lift.
-
 ## Mathematical Model
 
 Let $\mathbf{v}_{\text{rel}, b} = R_{b \leftarrow i}(\mathbf{q}) \mathbf{v}_{\text{rel}, i}$ be the spacecraft velocity relative to the local atmosphere in body coordinates, with speed $v = \|\mathbf{v}_{\text{rel}, b}\|_2$. For each panel $k$ with outward unit normal $\hat{\mathbf{n}}_{b,k}$, area $A_k$, drag coefficient $C_{d,k}$, and moment arm $\mathbf{r}_{b,k}$ from the center of mass, the incidence cosine is $c_k = \hat{\mathbf{n}}_{b,k} \cdot \mathbf{v}_{\text{rel}, b} / v$. Panels facing the flow ($c_k > 0$) experience a force:

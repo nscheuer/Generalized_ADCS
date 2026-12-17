@@ -5,8 +5,11 @@ J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and
 Control*, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 """
 import numpy as np
-from .._dynamics import DISTURBANCE_STREAM, body_fixed_force
+
+from GenADCS.backends.shared._body_disturbances import noise_profile
+
 from .._body_disturbances import finite_vector, noise_factor
+from .._dynamics import DISTURBANCE_STREAM, body_fixed_force
 
 
 class BodyFixedForceModel:
@@ -19,7 +22,7 @@ class BodyFixedForceModel:
 
     :param force_b: Nominal force in body coordinates [N].
     :param point_b: Point of application in body coordinates [m], or ``None``.
-    :param noise: ``None``, ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance)`` [N].
+    :param noise: ``None``, ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance, mean, bounds)`` [N].
     """
 
     def __init__(self, force_b, point_b=None, noise=None):
@@ -31,8 +34,10 @@ class BodyFixedForceModel:
     def evaluate(self, q_b_from_i, center_of_mass=(0.0, 0.0, 0.0), seed=0, tick=0, stream=DISTURBANCE_STREAM):
         """Evaluate the inertial force [N] and body torque [N m] held over ``tick``."""
         arm = np.zeros(3) if self.point_b is None else self.point_b - finite_vector(center_of_mass, "center_of_mass")
-        force_i, torque_b = body_fixed_force(np.asarray(q_b_from_i, dtype=np.float64), self.force_b, arm,
-                                             self.noise_factor, int(seed), int(tick), int(stream))
+        force_i, torque_b = body_fixed_force(
+            np.asarray(q_b_from_i, dtype=np.float64), self.force_b, arm,
+            self.noise_factor, int(seed), int(tick), int(stream), noise_profile(self.noise),
+        )
         return np.asarray(force_i), np.asarray(torque_b)
 
 __all__ = ["BodyFixedForceModel", "body_fixed_force"]

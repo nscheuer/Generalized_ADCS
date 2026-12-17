@@ -2,9 +2,7 @@
 
 Coupled 6-DOF propagators integrate the full translational and rotational state simultaneously—including gravitational, aerodynamic, solar radiation pressure, and magnetic perturbations—using either fixed-step RK4 or adaptive 8th-order Dormand-Prince (DOP853).
 
-## Offline Rust sensor sampling
-
-The Rust extension's `sample_sensors()` helper samples a supplied trajectory. For augmented attitude filters it passes zero applied torque and zero wheel momentum to the prediction at every sample. It has no command-history input. Use `simulate()` when the estimator needs actuator torque or stored wheel momentum. Reusing the same positions, attitudes and sensor seed alone cannot reproduce that prediction on an actuated spacecraft.
+`integrate()` and `step()` run the dynamics only, on every backend. Sensors, estimators, controllers and operating modes run in `simulate()`.
 
 ## Mathematical Model
 
@@ -47,6 +45,13 @@ When both sums vanish, the error is zero. The solver accepts a trial
 when $\mathrm{err}\leq 1$. This is a local test over the whole state.
 Individual components and the final trajectory can exceed their tolerance
 scales.
+
+Each coupled DOP853 integration allows up to 2,147,483,647 trial steps.
+Both accepted and rejected steps count. Recording a result, updating a
+controller or refreshing the progress bar leaves the remaining count
+unchanged. A further attempt raises `ValueError` with the message
+`DOP853 exceeded maximum trials`. Each new integration starts with the
+full allowance.
 
 A wheel reaching its momentum limit is an event. The solver shortens the
 step to approach the predicted crossing, moves the wheel onto its limit

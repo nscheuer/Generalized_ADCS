@@ -4,9 +4,10 @@ import numpy as np
 
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
+from GenADCS.backends.shared.validation import check_shape
 
 from .kernels import gnss_measurement
-from .sensor import advance_sensor_bias
+from .sensor import StandaloneStream, advance_sensor_bias
 
 
 class GNSS:
@@ -16,11 +17,15 @@ class GNSS:
     (m), then velocity (m/s). Measurement output follows the same ordering.
     """
 
+    _measurement_stream = StandaloneStream.GNSS
+    seed = 0
+
     def __init__(
         self, noise: np.ndarray, bias: np.ndarray | Bias, estimate_bias: bool = False
     ) -> None:
-        if noise.shape != (6, 6) or (not isinstance(bias, Bias) and bias.shape != (6,)):
-            raise ValueError("noise must be 6x6 and bias must have 6 components")
+        check_shape("noise", noise, (6, 6))
+        if not isinstance(bias, Bias):
+            check_shape("bias", bias, (6,))
         self.noise = noise
         self.noise_cholesky = np.linalg.cholesky(noise)
         self.bias_model, self.bias = as_bias_model(bias, 6, "GNSS")

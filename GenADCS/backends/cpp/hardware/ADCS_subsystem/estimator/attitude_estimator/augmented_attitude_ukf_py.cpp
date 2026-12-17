@@ -1,4 +1,5 @@
 #include "augmented_attitude_ukf.hpp"
+#include "augmented_inputs_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -153,7 +154,9 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
                        py::object external_torque_psd,
                        std::optional<Eigen::Matrix3d> inertia,
                        double alpha, double beta, std::optional<double> kappa,
-                       py::object record_obj) {
+                       py::object record_obj, const std::string &propagation,
+                       std::vector<std::string> disturbance_torques,
+                       std::optional<Eigen::VectorXd> control_noise) {
              std::set<std::string> record;
              if (!record_obj.is_none()) {
                for (py::handle item : record_obj) {
@@ -198,7 +201,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
                  initial_sensor_bias, estimate_inertia, init_j, j_psd,
                  estimate_residual_dipole, initial_residual_dipole, d_psd,
                  estimate_external_torque, initial_external_torque, t_psd,
-                 inertia, alpha, beta, kappa, record);
+                 inertia, alpha, beta, kappa, record, propagation,
+                 std::move(disturbance_torques), std::move(control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(),
@@ -217,7 +221,10 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
            py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0,
            py::arg("kappa") = py::none(),
-           py::arg("record") = py::tuple())
+           py::arg("record") = py::tuple(),
+           py::arg("propagation") = "dynamics",
+           py::arg("disturbance_torques") = std::vector<std::string>{},
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeUKF &self) -> py::object {
                                if (self.sensor_bias_psd_is_scalar) {
@@ -287,12 +294,13 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
         [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state,
            Eigen::MatrixXd p, Eigen::Matrix3d acceleration_psd,
            Eigen::VectorXd aug_psd, std::array<Eigen::Index, 8> aug_meta,
-           Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> sensor_bias_map,
+           Eigen::Matrix<Eigen::Index, Eigen::Dynamic, Eigen::Dynamic> sensor_bias_map,
            Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
            Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
            std::vector<Sensor> sensors,
            std::optional<Eigen::Vector3d> mag_field_i,
            double alpha, double beta, std::optional<double> kappa) {
+          check_bias_map(sensor_bias_map, sensors, aug_meta[0]);
           auto s = AugmentedAttitudeUKF::step_augmented_ukf(
               q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta,
               sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,

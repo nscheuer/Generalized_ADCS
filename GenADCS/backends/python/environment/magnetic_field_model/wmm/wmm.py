@@ -9,7 +9,7 @@ from numba import njit
 
 from ....helpers.math.time.conversions import calendar_to_jd
 from .._spherical_harmonics import schmidt_table
-from ..magnetic_field_model import MagneticFieldModel, _field_kernel
+from ..magnetic_field_model import MagneticFieldModel, _check_field_inputs, _field_kernel
 
 _KERNEL_DIR = (
     Path(__file__).resolve().parents[5]
@@ -93,8 +93,10 @@ class WMM(MagneticFieldModel):
     def field_inertial_tesla(
         self, position_inertial_m: np.ndarray, epoch_jd: float
     ) -> np.ndarray:
+        position = np.asarray(position_inertial_m, dtype=np.float64)
+        _check_field_inputs(position, float(epoch_jd))
         return wmm_field_inertial_tesla(
-            np.asarray(position_inertial_m, dtype=np.float64),
+            position,
             float(epoch_jd),
             self._epochs[0],
             self._g,

@@ -3,6 +3,8 @@
 
 #include "../../../environment/star_catalogue/star_catalogue.hpp"
 
+#include "sensor_stream.hpp"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -14,11 +16,10 @@ struct AutonomousStarTracker {
   using Q = std::array<double, 4>;
   using M = std::array<std::array<double, 3>, 3>;
 
-  AutonomousStarTracker(V position, Q orientation, Q misalignment,
-                        double saturation_value, M noise, V bias,
-                        double fov_half_angle = 3.14159265358979323846,
-                        bool estimate_bias = false,
-                        double earth_limb_margin = 0.0);
+  static constexpr double kDefaultSunExclusionRad = 3.14159265358979323846 / 6.0;
+  AutonomousStarTracker(V position, Q orientation, Q misalignment, double saturation_value, M noise,
+                        V bias, double fov_half_angle = kDefaultSunExclusionRad,
+                        bool estimate_bias = false, double earth_limb_margin = 0.0);
   /// Star-field gates (all off by default): a Moon exclusion cone around
   /// +Z, and at least `min_stars` catalogue stars within
   /// `star_fov_half_angle` of +Z and outside the Earth and Moon discs. A
@@ -68,7 +69,7 @@ struct AutonomousStarTracker {
   bool estimate_bias = false;
   // Philox counter word for the noise draw; simulate() sets it to the
   // sensor's list position.
-  std::uint32_t random_stream = 0x40000000U;
+  std::uint32_t random_stream = standalone::autonomous_star_tracker;
   std::uint64_t seed = 0, random_tick = 0;
 };
 } // namespace omni::hardware::sensors

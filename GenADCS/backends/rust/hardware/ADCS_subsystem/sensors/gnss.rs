@@ -1,25 +1,32 @@
 //! Rust-native six-channel inertial GNSS model.
 use super::bias_model;
 use super::kernels;
+use super::kernels::MeasurementNoise;
+use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct GNSS {
+    pub(super) noise_stream: NoiseStream,
     pub noise: Vec<Vec<f64>>,
-    pub noise_cholesky: Vec<Vec<f64>>,
+    pub noise_cholesky: [[f64; 6]; 6],
     pub bias: [f64; 6],
     pub bias_model: Bias,
     pub enabled: bool,
     pub estimate_bias: bool,
-    tick: AtomicU64,
 }
 
 impl GNSS {
+    /// Select the device seed and restart only the measurement counter.
+    /// Use distinct seeds for independent streams. Simulation draws are unaffected.
+    pub fn reset_noise_seed(&mut self, seed: u64) {
+        self.noise_stream.reset(seed);
+    }
+
     pub fn new(noise: &[Vec<f64>], bias: &[f64]) -> Result<Self, &'static str> {
         if noise.len() != 6 || noise.iter().any(|r| r.len() != 6) || bias.len() != 6 {
             return Err("noise must be 6x6 and bias must have 6 components");
         }
-        let mut l = vec![vec![0.; 6]; 6];
+        let mut l = [[0.; 6]; 6];
         for i in 0..6 {
             for j in 0..=i {
                 let mut x = noise[i][j];
@@ -38,13 +45,13 @@ impl GNSS {
         }
         let bias: [f64; 6] = std::array::from_fn(|i| bias[i]);
         Ok(Self {
+            noise_stream: NoiseStream::new(super::noise_stream::GNSS),
             noise: noise.to_vec(),
             noise_cholesky: l,
             bias,
             bias_model: bias_model::constant(bias),
             enabled: true,
             estimate_bias: false,
-            tick: AtomicU64::new(0),
         })
     }
     /// Replace the constant bias by a model (drift, random walk, bounds, scale
@@ -56,18 +63,19 @@ impl GNSS {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = self.bias;
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias;
         Ok(())
@@ -80,40 +88,36 @@ impl GNSS {
         .to_vec()
     }
     pub fn noiseless_biasfree_measurement(&self, p: [f64; 3], v: [f64; 3]) -> [f64; 6] {
-        self.measure(p, v, false, false)
+        self.measure(p, v, false, MeasurementNoise::Off)
     }
     pub fn noiseless_biased_measurement(&self, p: [f64; 3], v: [f64; 3]) -> [f64; 6] {
-        self.measure(p, v, true, false)
+        self.measure(p, v, true, MeasurementNoise::Off)
     }
     pub fn noisy_biasfree_measurement(&self, p: [f64; 3], v: [f64; 3]) -> [f64; 6] {
-        self.noisy_measure(p, v, false)
+        self.measure(
+            p,
+            v,
+            false,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     pub fn noisy_biased_measurement(&self, p: [f64; 3], v: [f64; 3]) -> [f64; 6] {
-        self.noisy_measure(p, v, true)
+        self.measure(p, v, true, MeasurementNoise::Draw(self.noise_stream.next()))
     }
-    fn measure(&self, p: [f64; 3], v: [f64; 3], bias: bool, noise: bool) -> [f64; 6] {
+    fn measure(
+        &self,
+        p: [f64; 3],
+        v: [f64; 3],
+        bias: bool,
+        noise: MeasurementNoise<[f64; 6]>,
+    ) -> [f64; 6] {
         let out = kernels::gnss_measurement(
             p,
             v,
             self.effective_bias(p, v),
-            self.noise_cholesky.clone(),
+            self.noise_cholesky,
             bias,
             noise,
-            None,
-        );
-        std::array::from_fn(|i| out[i])
-    }
-    fn noisy_measure(&self, p: [f64; 3], v: [f64; 3], bias: bool) -> [f64; 6] {
-        let tick = self.tick.fetch_add(1, Ordering::Relaxed);
-        let z = philox_native::philox::standard_normals(0, tick, 0, 6);
-        let out = kernels::gnss_measurement(
-            p,
-            v,
-            self.effective_bias(p, v),
-            self.noise_cholesky.clone(),
-            bias,
-            true,
-            Some(z),
         );
         std::array::from_fn(|i| out[i])
     }

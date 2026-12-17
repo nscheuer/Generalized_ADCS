@@ -7,6 +7,7 @@
 use std::f64::consts::PI;
 
 use super::sgp4_orbital_propagator::{sgp4_error_message, sgp4_gcrf_tsince, sgp4_init, Sgp4Elements, Sgp4Record};
+use math_native::{cross3 as cross};
 
 const TWO_PI: f64 = 2.0 * PI;
 const XPDOTP: f64 = 1440.0 / TWO_PI;
@@ -292,9 +293,6 @@ pub fn format_tle(
     Ok((line1, line2))
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -431,6 +429,9 @@ pub fn average_bstar(areas: &[f64], drag_coefficients: &[f64], mass: f64) -> Res
 }
 
 /// Fixed-point fit of SGP4 mean elements to a GCRF state (0.2.2 `_fit_tle`).
+/// The Python binding calls [`fit_tle_from_epoch`] directly, so this
+/// convenience wrapper exists for the in-crate tests only.
+#[cfg(test)]
 pub fn fit_tle(
     position: [f64; 3],
     velocity: [f64; 3],

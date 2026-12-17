@@ -6,10 +6,6 @@ $$\text{mode} = \begin{cases} \text{Coupled} & \text{if } \texttt{coupled} \neq 
 
 In split mode, both propagators must share the same time step $\Delta t_{\text{orb}} = \Delta t_{\text{att}}$ and the final time must satisfy $0 \le t_f < \infty$.
 
-## Choosing a fixed RK4 step
-
-Compare runs at a step, half that step and a quarter step over the same duration. Keep the control and sensor periods fixed and compare states at matching times. For torque-free motion, check the inertial angular momentum vector. For a two-body orbit, check orbital energy and position. A unit quaternion alone does not show that an integration step resolves the motion. Reduce the step until the differences are small enough for your application.
-
 ## Thrusters on the split solver
 
 The split orbit is two-body only (see {doc}`/backends/solver/orbital_solver`), so by default `simulate()` raises a `ValueError` when a split solver meets a thruster with non-zero thrust. Thrusters used for attitude control can be run anyway with the opt-in `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`, which has the same name and default (`False`) in the Python, C++ and Rust backends:

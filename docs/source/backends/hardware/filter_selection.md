@@ -13,28 +13,6 @@ missing absolute orientation. Keep uncertainty around that axis until another
 direction or a change in geometry supplies information. Direct initialization
 from a known attitude is also supported.
 
-:::{warning}
-A recursive filter can report a small uncertainty about an unobservable
-axis after a large correction. For example, let the inertial Sun direction
-be $+z$. The two inertial-to-body rotations $R_y(0.8)$ and
-$R_y(0.8)R_z(1)$, with angles in radians, map that direction to the same
-body vector. Both give the same stationary gyro reading.
-
-In a constant-rate kernel check, the prior was the identity attitude and
-zero rate with independent standard deviations of 1 rad and 0.002 rad/s
-per axis. At each of 30 one-second steps, a body-aligned gyro read zero
-and a body-aligned fine Sun sensor read $(0.8,0)$ rad. The gyro and bearing
-noise standard deviations were $10^{-4}$ rad/s and $10^{-3}$ rad per axis.
-The angular acceleration spectral density was $10^{-10}$ rad²/s³ per axis.
-The MEKF reported a final standard deviation of 0.00275 rad about the
-estimated Sun direction. The sequential, batched and square-root UKFs
-reported about 0.00305 rad. For a unit estimated body direction $b$, this
-standard deviation is $\sqrt{b^T P_{\theta\theta} b}$, using the attitude
-block of the error covariance. Either attitude above still fits the readings.
-Check the estimated bearing and the uncertainty about that bearing separately
-before using the full attitude in a controller.
-:::
-
 For a six-state multiplicative filter the first three errors are rotation
 vectors in radians and the last three are rate errors in rad/s. For independent
 one-sigma errors of 5° and 0.1°/s on each axis, use
@@ -66,6 +44,10 @@ initial covariance. Augmented filters also need priors for their added states.
   updates and downdates. It is useful when covariance conditioning is a
   concern. It shares the sequential filter's sensitivity to nonlinear
   measurements and initial conditions.
+- The sequential UKF and SRUKF underweight fine Sun and Earth sensor updates
+  from a wide prior by default. Set `fine_sensor_underweighting=False` to
+  compare against the plain unscented update. See
+  [Attitude estimator](estimator.md).
 
 In the repository's `run_tracking` example, the spherical spacecraft starts
 with a 0.439 rad attitude error. It has a gyro, magnetometer and unobscured

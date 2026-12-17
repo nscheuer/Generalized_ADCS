@@ -15,7 +15,9 @@ void bind_rk4_attitude_propagator(py::module_ &m) {
           const Runtime native = runtime_from_python(runtime);
           refresh_body_disturbances(native, 0);
           return rk4_attitude_step(state, jd, dt, native);
-        });
+        },
+        py::arg("state"), py::arg("jd"), py::arg("dt"), py::arg("runtime"),
+        "Advance attitude by dt seconds from UTC Julian date jd with the orbit held fixed.");
   m.def("integrate_attitude_rk4",
         [](Vector state, double jd, double dt, double tf, py::object runtime,
            std::size_t record_every) {
@@ -37,5 +39,6 @@ void bind_rk4_attitude_propagator(py::module_ &m) {
           return py::make_tuple(times, states);
         },
         py::arg("state"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
-        py::arg("runtime"), py::arg("record_every") = 1);
+        py::arg("runtime"), py::arg("record_every") = 1,
+        "Integrate attitude at fixed orbit from UTC Julian date jd through tf seconds.");
 }

@@ -23,8 +23,6 @@ $$
 \frac{\partial \hat{\mathbf{q}}}{\partial \mathbf{q}} = \frac{1}{\|\mathbf{q}\|} I_4 - \frac{\mathbf{q}\mathbf{q}^T}{\|\mathbf{q}\|^3}.
 $$
 
-For a unit quaternion $q$, `rotated_vector_quaternion_jacobian(q, v)` differentiates the rotation polynomial without normalizing $q$. Use it directly for tangent perturbations $q^T \delta q=0$. If the input is a nonzero vector $x$ normalized before rotation, evaluate the rotation Jacobian at $q=x/\|x\|$ and right-multiply it by `quaternion_normalization_jacobian(x)`. The resulting product gives zero for a purely radial perturbation.
-
 `quaternion_to_euler321` returns the 3-2-1 (yaw, pitch, roll) Euler angles of the body frame relative to the inertial frame, in the order $[\text{roll}, \text{pitch}, \text{yaw}] = [\phi, \theta, \psi]$. With $C$ the inertial-to-body direction cosine matrix of the unit quaternion and $R_i$ the elementary frame rotations,
 
 $$

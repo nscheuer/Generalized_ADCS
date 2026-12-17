@@ -13,6 +13,16 @@ pub type GoalReference = (Option<[f64; 4]>, Option<[f64; 3]>);
 
 /// Contract for pure-Rust attitude-reference goals.
 pub trait Goal {
+    /// Does the body-frame reference rate depend on the current attitude?
+    fn rate_requires_attitude(&self) -> bool {
+        false
+    }
+
+    /// Body axis aligned with the primary inertial direction by reference().
+    fn pointing_axis(&self) -> [f64; 3] {
+        [0.0, 0.0, 1.0]
+    }
+
     /// Return desired `(q_body_from_inertial, omega_body)`; `None` means unset.
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String>;
 

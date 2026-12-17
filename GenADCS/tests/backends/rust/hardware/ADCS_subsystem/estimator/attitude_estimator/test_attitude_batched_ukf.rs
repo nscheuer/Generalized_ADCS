@@ -79,6 +79,7 @@ fn star_tracker_config(sigma: f64) -> SensorConfig {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0; 3]],
+        ..SensorConfig::default()
     }
 }
 
@@ -161,6 +162,7 @@ fn batched_ukf_step_is_order_invariant() {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0],
         ],
+        ..SensorConfig::default()
     };
     // The stacked sensors (codes 0 to 3) are reversed. The fine Sun sensor stays ahead of the
     // fine Earth sensor: those two are applied one at a time, in sensor order, after the stack.
@@ -197,6 +199,7 @@ fn batched_ukf_step_is_order_invariant() {
             [1.0, 0.0, 0.0],
             [0.0; 3],
         ],
+        ..SensorConfig::default()
     };
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let w_init = [0.1, -0.1, 0.05];
@@ -273,6 +276,7 @@ fn batched_ukf_step_consumes_all_six_sensor_types_skips_nan_and_fuses_at_the_fov
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0],
         ],
+        ..SensorConfig::default()
     };
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let w_init = [0.1, -0.1, 0.05];
@@ -341,6 +345,7 @@ fn batched_ukf_step_consumes_all_six_sensor_types_skips_nan_and_fuses_at_the_fov
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let (q_fov, w_fov, p_fov) = step(
         [1.0, 0.0, 0.0, 0.0],
@@ -383,6 +388,7 @@ fn batched_ukf_step_diagnostics_populates_96_element_layout_and_nees() {
         enabled: vec![true; 2],
         offsets: vec![0, 3],
         reference: vec![[0.0; 3], [0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let mut ukf = AttitudeBatchedUKF::new(make_base(), 0.5, 2.0, 0.0).unwrap();
     let truth = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -494,7 +500,7 @@ fn gyro_array(count: usize, sigma: f64) -> SensorConfig {
 fn batched_ukf_large_stack_matches_gaussian_update_and_joint_nis() {
     // 255 and 258 active components bracket the former 256-component limit.
     // A distinct last reading exercises the final three rows of the solve.
-    for count in [85, 86] {
+    for count in [3, 85, 86] {
         let mut filter = AttitudeBatchedUKF::new(make_base(), 1.0, 2.0, 0.0).unwrap();
         filter.base.rate = [0.0; 3];
         let prior = 0.1;
@@ -540,4 +546,32 @@ fn batched_ukf_compacts_singular_stack_and_keeps_late_readings() {
         assert_eq!(output[43 + axis], 0.0);
     }
     assert!((output[55] - 12.0).abs() < 1e-11);
+}
+
+
+#[test]
+fn batched_workspace_survives_dropouts_and_singular_stacks() {
+    use super::attitude_batched_ukf::{step_diagnostics_with_workspace, BatchedWorkspace};
+    let mut workspace = BatchedWorkspace::default();
+    let truth = [1., 0., 0., 0., 0., 0., 0.];
+    for count in [6, 0, 3, 5, 1, 6] {
+        let mut config = gyro_array(count, 0.5);
+        let mut readings = vec![0.25; 3 * count];
+        if count == 3 {
+            config.noise_cholesky[0] = eye6(0.0);
+            config.noise_cholesky[1] = eye6(0.0);
+        }
+        if count == 5 {
+            config.enabled[1] = false;
+            readings[9] = f64::NAN;
+        }
+        let mut fresh = AttitudeBatchedUKF::new(make_base(), 1.0, 2.0, 0.0).unwrap();
+        let mut reused = fresh.clone();
+        let expected = step_diagnostics(&mut fresh, 0.0, &readings, &config, &truth, true).unwrap();
+        let actual = step_diagnostics_with_workspace(
+            &mut reused, 0.0, &readings, &config, &truth, true, None, &mut workspace,
+        ).unwrap();
+        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        assert_eq!(fresh, reused);
+    }
 }

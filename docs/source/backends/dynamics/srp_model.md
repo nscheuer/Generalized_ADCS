@@ -2,8 +2,6 @@
 
 The projected-area solar radiation pressure (SRP) model computes the photon radiation force and torque on a faceted spacecraft geometry.
 
-The model applies the same direct sunlight fraction to every panel. It accounts for panel orientation and optical properties but omits shadowing by other panels, reflections between panels and sunlight reflected by Earth.
-
 ## Mathematical Model
 
 Let $\mathbf{d}_i = \mathbf{r}_{\odot,i} - \mathbf{r}_i$ be the spacecraft-to-Sun vector with distance $d = \|\mathbf{d}_i\|_2 > 0$, and $\hat{\mathbf{s}}_b = R_{b \leftarrow i}(\mathbf{q}) (\mathbf{d}_i / d)$ be the unit Sun direction in body coordinates. With solar radiation pressure at $1\;\text{AU}$ given by $P_0 = 1361 / c_0$ [Pa] and eclipse illumination factor $\nu \in [0, 1]$, the local radiation pressure is:

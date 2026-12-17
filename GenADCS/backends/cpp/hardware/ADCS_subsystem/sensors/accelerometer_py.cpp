@@ -64,7 +64,8 @@ void bind_sensors_accelerometer(py::module_ &module) {
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
-           py::arg("estimate_bias") = false)
+           py::arg("estimate_bias") = false,
+           "Create an accelerometer with body-frame position (m) and sensor noise covariance.")
       .def_property_readonly("position",
                              [](const native_sensors::Accelerometer &s) {
                                return vector_array(s.position);
@@ -102,7 +103,10 @@ void bind_sensors_accelerometer(py::module_ &module) {
                                                        "acceleration_inertial"),
                  native_sensors::kernels::read_vector3(g, "gravity_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"),
+           "Return sensor-frame specific force (m/s^2) without noise or bias.")
       .def("noiseless_biased_measurement",
            [](const native_sensors::Accelerometer &s, py::object a,
               py::object g, py::object q) {
@@ -111,7 +115,10 @@ void bind_sensors_accelerometer(py::module_ &module) {
                                                        "acceleration_inertial"),
                  native_sensors::kernels::read_vector3(g, "gravity_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"),
+           "Return sensor-frame specific force (m/s^2) with bias only.")
       .def("noisy_biasfree_measurement",
            [](native_sensors::Accelerometer &s, py::object a, py::object g,
               py::object q) {
@@ -120,7 +127,10 @@ void bind_sensors_accelerometer(py::module_ &module) {
                                                        "acceleration_inertial"),
                  native_sensors::kernels::read_vector3(g, "gravity_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"),
+           "Return sensor-frame specific force (m/s^2) with noise only.")
       .def("noisy_biased_measurement",
            [](native_sensors::Accelerometer &s, py::object a, py::object g,
               py::object q) {
@@ -129,7 +139,10 @@ void bind_sensors_accelerometer(py::module_ &module) {
                                                        "acceleration_inertial"),
                  native_sensors::kernels::read_vector3(g, "gravity_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"),
+           "Return sensor-frame specific force (m/s^2) with noise and bias.")
       .def("jacobian_relative_quaternion",
            [](const native_sensors::Accelerometer &s, py::object a,
               py::object g, py::object q, py::object d) {
@@ -140,7 +153,10 @@ void bind_sensors_accelerometer(py::module_ &module) {
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_quaternion(d,
                                                           "delta_quaternion")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"), py::arg("delta_quaternion"),
+           "Return the measurement Jacobian for the attitude error quaternion vector part.")
       .def("jacobian_relative_mrp",
            [](const native_sensors::Accelerometer &s, py::object a,
               py::object g, py::object q, py::object d) {
@@ -150,7 +166,10 @@ void bind_sensors_accelerometer(py::module_ &module) {
                  native_sensors::kernels::read_vector3(g, "gravity_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_vector3(d, "delta_mrp")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"), py::arg("delta_mrp"),
+           "Return the measurement Jacobian for a body attitude error in MRPs.")
       .def("jacobian_relative_angle_vector",
            [](const native_sensors::Accelerometer &s, py::object a,
               py::object g, py::object q, py::object d) {
@@ -160,12 +179,17 @@ void bind_sensors_accelerometer(py::module_ &module) {
                  native_sensors::kernels::read_vector3(g, "gravity_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_vector3(d, "delta_angle")));
-           })
+           },
+           py::arg("acceleration_inertial"), py::arg("gravity_inertial"),
+           py::arg("attitude"), py::arg("delta_angle"),
+           "Return the measurement Jacobian for a body rotation vector (rad).")
       .def("jacobian_bias",
            [](const native_sensors::Accelerometer &s) {
              return matrix_array(s.jacobian_bias());
-           })
-      .def("availability", &native_sensors::Accelerometer::availability)
+           },
+           "Return the measurement Jacobian with respect to the sensor bias.")
+      .def("availability", &native_sensors::Accelerometer::availability,
+           "Check sensor enablement and any applicable visibility limits.")
       .def(py::pickle(
           [](const native_sensors::Accelerometer &s) {
             return py::make_tuple(

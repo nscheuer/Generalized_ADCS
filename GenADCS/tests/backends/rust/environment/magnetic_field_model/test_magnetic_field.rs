@@ -157,3 +157,31 @@ fn native_tdb_uses_the_circular_179_sin_2g_coefficient() {
     let coefficient = 2.0 * projection / n as f64;
     assert!((coefficient - 0.000014).abs() < 2e-6, "coefficient={coefficient}");
 }
+
+#[test]
+fn axial_dipole_is_continuous_at_both_poles_for_fixed_and_dynamic_storage() {
+    // A single g10 term gives 2 g10 (a/r)^3 along Earth's spin axis at
+    // either pole. Its transverse component is O(distance from the axis).
+    let jd = 2461000.5;
+    let ecef = native_rotation(jd).unwrap();
+    let radius = 7_000_000.0;
+    let g10 = -30_000.0;
+    let axial_nt = 2.0 * g10 * (6_371_200.0_f64 / radius).powi(3);
+    for degree in [12, 13] {
+        let side = degree + 1;
+        let mut g = vec![0.0; side * side];
+        let h = vec![0.0; side * side];
+        g[side] = g10;
+        for z in [-radius, radius] {
+            for offset_m in [-1.0, 0.0, 1.0] {
+                let p = std::array::from_fn(|j| ecef[0][j] * offset_m + ecef[2][j] * z);
+                let field = evaluate(p, jd, &g, &h, degree).unwrap();
+                // Within one metre of the axis, the transverse field is
+                // bounded by 3 |g10| (a/r)^3 / r < 0.01 nT.
+                for i in 0..3 {
+                    assert!((1e9 * field[i] - axial_nt * ecef[2][i]).abs() < 0.01);
+                }
+            }
+        }
+    }
+}

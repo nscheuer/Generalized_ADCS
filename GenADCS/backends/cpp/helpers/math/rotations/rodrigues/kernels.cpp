@@ -1,3 +1,6 @@
+// For a Hamilton quaternion [w, v], Rodrigues parameters v / w have a pole at a half turn.
+// See docs/source/CONVENTIONS.md.
+
 #include "kernels.hpp"
 #include "../quaternion/algebra.hpp"
 

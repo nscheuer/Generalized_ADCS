@@ -4,13 +4,22 @@ The `random_walk_bias` module models an additive scalar random-walk bias paramet
 
 ## Mathematical Model
 
-Given an initial bias $b_0 \in \mathbb{R}$, a diffusion rate $\sigma_b \ge 0$ (in units of $\text{bias} / \sqrt{\text{s}}$), elapsed time $\Delta t \ge 0$ seconds, and standard-normal variates $\mathbf{z} \sim \mathcal{N}(\mathbf{0}, \mathbf{I}_n)$, the biased measurement is:
+Start each component at $b_0$. For diffusion rate $\sigma_b$ in bias units
+per $\sqrt{\mathrm{s}}$, interval $\Delta t$ in seconds and independent
+standard-normal draws $\mathbf{z}_k$, the walk and biased measurement are
 
 $$
-\mathbf{y} = \mathbf{y}_{\text{nom}} + b_0\,\mathbf{1}_n + \sigma_b \sqrt{\Delta t}\,\mathbf{z}
+\mathbf{b}_{k+1} = \mathbf{b}_k + \sigma_b \sqrt{\Delta t}\,\mathbf{z}_k,
+\qquad \mathbf{y}_k = \mathbf{y}_{\text{nom},k} + \mathbf{b}_k.
 $$
 
-Pass it as the `bias` of a sensor, for example `Gyroscope(..., bias=RandomWalkBias(1e-5, initial_value=1e-3))`; `simulate()` then steps the walk once per sensor tick, so its variance grows as $\sigma_b^2\,t$.
+The {ref}`standalone Python interface <standalone-bias-apply>`
+uses `advance` for the increment and `apply` for the measurement. The native Rust
+`RandomWalkBias::apply` helper evaluates one draw from the initial value.
+Use `to_bias` and `Bias::advance` for a sequence of correlated measurements
+in native Rust.
+
+Pass `RandomWalkBias` as the `bias` of a sensor, for example `Gyroscope(..., bias=RandomWalkBias(1e-5, initial_value=1e-3))`; `simulate()` then steps the walk once per sensor tick, so its variance grows as $\sigma_b^2\,t$.
 
 ---
 

@@ -29,6 +29,12 @@ class Goal {
 public:
   virtual ~Goal() = default;
 
+  // A moving sightline with free roll needs an attitude to express its rate in body axes.
+  virtual bool rate_requires_attitude() const { return false; }
+
+  // Body axis aligned with the primary inertial direction by reference().
+  virtual Vector3 pointing_axis() const { return Vector3::UnitZ(); }
+
   virtual GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                   double epoch_jd,
                                   const GoalRuntime &runtime = {}) const = 0;

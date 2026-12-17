@@ -8,8 +8,8 @@ namespace omni::propagation {
 void set_interrupted(bool value);
 /// Whether the cooperative Ctrl-C flag is set.
 bool interrupted();
-/// Limit on accepted and rejected trials in one native DOP853 run.
-/// The Rust integrator uses the same limit.
+/// Most DOP853 trial steps (accepted and rejected) one run may take. It matches
+/// the Python and Rust backends.
 inline constexpr std::size_t kMaxDop853Trials = 2147483647;
 /// Throw std::invalid_argument unless every state component is finite and the
 /// position (components 7..9) is at least `radius` from the body centre.
@@ -28,14 +28,20 @@ using Observer = std::function<bool(double, const Vector &, bool, long long)>;
 using SignalCheck = std::function<void()>;
 using Progress = std::function<void(std::size_t)>;
 /// Integrate coupled 6-DOF dynamics with fixed-step RK4.
-Trajectory integrate_rk4(Vector, double, double, double, const Runtime &,
-                         const Progress &, std::size_t, const Observer & = {},
-                         const SignalCheck & = {});
+/// Start at UTC Julian date jd with state y. Step by dt seconds until tf seconds.
+Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
+                         const Runtime &p, const Progress &progress,
+                         std::size_t record_every, const Observer &observe = {},
+                         const SignalCheck &check_signal = {});
 /// Integrate coupled 6-DOF dynamics with adaptive DOP853.
+/// Start at UTC Julian date jd with state y. Times and step limits are in seconds.
 /// An optional stop_every lets the observer update the plant between
 /// recorded rows. It must divide record_every. Zero uses the recording grid.
-Trajectory integrate_dop853(Vector, double, double, double, const Runtime &,
-                            double, Vector, double, double, const Progress &,
-                            std::size_t, const Observer & = {},
-                            const SignalCheck & = {}, std::size_t stop_every = 0);
+Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
+                            const Runtime &p, double rtol, Vector atol,
+                            double max_step, double min_step,
+                            const Progress &progress, std::size_t record_every,
+                            const Observer &observe = {},
+                            const SignalCheck &check_signal = {},
+                            std::size_t stop_every = 0);
 } // namespace omni::propagation

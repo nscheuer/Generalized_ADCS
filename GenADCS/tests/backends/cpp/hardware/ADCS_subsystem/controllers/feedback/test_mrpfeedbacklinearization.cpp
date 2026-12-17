@@ -3,6 +3,7 @@
 
 #include <Eigen/Core>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 using namespace omni::hardware::controllers;
@@ -15,7 +16,7 @@ int main() {
 
   bool threw_kp = false;
   try {
-    MRPFeedbackLinearized bad_kp(0.0, 1.0);
+    MRPFeedbackLinearized bad_kp(std::numeric_limits<double>::quiet_NaN(), 1.0);
   } catch (const std::invalid_argument &) {
     threw_kp = true;
   }
@@ -23,7 +24,7 @@ int main() {
 
   bool threw_kd = false;
   try {
-    MRPFeedbackLinearized bad_kd(0.5, -0.1);
+    MRPFeedbackLinearized bad_kd(0.5, std::numeric_limits<double>::infinity());
   } catch (const std::invalid_argument &) {
     threw_kd = true;
   }

@@ -1,8 +1,9 @@
 #pragma once
 
 #include "augmented_attitude_mekf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "direction_correction.hpp"
-#include "reset_jacobian.hpp"
+#include "innovation.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -19,44 +20,14 @@
 namespace omni::hardware::estimator::detail {
 
 using Q = Eigen::Quaterniond;
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 
 inline constexpr double kPi = 3.14159265358979323846;
 inline const double kChartLimitAngle = 2.0 * std::asin(0.95);
-
-inline Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
-
-inline Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle == 0.0) {
-    return Q(1.0, 0.0, 0.0, 0.0);
-  }
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  const double half = 0.5 * angle;
-  const double scale = std::sin(half) / angle;
-  return Q(std::cos(half), v.x() * scale, v.y() * scale, v.z() * scale);
-}
-
-inline Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n == 0.0) {
-    return Eigen::Vector3d::Zero();
-  }
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return (2.0 * std::atan2(n, q.w()) / n) * q.vec();
-}
 
 inline double wrap_angle(double value) {
   constexpr double two_pi = 2.0 * kPi;
@@ -66,7 +37,7 @@ inline double wrap_angle(double value) {
 inline Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   const double n = q.norm();
   if (n == 0.0 || !std::isfinite(n)) {
-    throw std::invalid_argument("quaternion must have nonzero finite norm");
+    throw EstimatorFailure("quaternion must have nonzero finite norm");
   }
   return q / n;
 }
@@ -118,7 +89,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   }
   const Eigen::MatrixXd p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Eigen::VectorXd d = Eigen::VectorXd::Zero(n);
   bool has_positive = false;
@@ -137,6 +108,8 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
       for (Eigen::Index j = i + 1; j < n; ++j) {
         if (d[j] > 0.0) {
           const double val = p_sym(i, j) / (d[i] * d[j]);
+          if (!std::isfinite(val))
+            throw EstimatorFailure("UKF correlation must be finite");
           c_mat(i, j) = val;
           c_mat(j, i) = val;
         }
@@ -152,8 +125,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
     }
   }
   if (es.info() != Eigen::Success) {
-    std::cerr << "WARNING: Cholesky decomposition failed; using diagonal fallback\n";
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF covariance eigensolver failed before repair");
   }
   const Eigen::VectorXd vals = es.eigenvalues().cwiseMax(0.0);
   const Eigen::MatrixXd rec =
@@ -162,8 +134,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   const Eigen::MatrixXd rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Eigen::MatrixXd> llt(rec_sym);
   if (llt.info() != Eigen::Success) {
-    std::cerr << "WARNING: Cholesky decomposition failed; using diagonal fallback\n";
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF Cholesky failed after covariance repair");
   }
   const Eigen::MatrixXd l_c = llt.matrixL();
   return d.asDiagonal() * l_c;
@@ -401,7 +372,7 @@ inline void propagate_sigma_points_augmented(
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt, Q &q_mean, Eigen::Vector3d &w_mean, Eigen::VectorXd &aug_mean,
-    Eigen::MatrixXd &deviations) {
+    Eigen::MatrixXd &deviations, AugmentedProcess *process) {
   const Eigen::Index count = static_cast<Eigen::Index>(q_pts.size());
   const Eigen::Index n_aug = aug_pts.cols();
   std::vector<Q> q_prop(static_cast<std::size_t>(count));
@@ -420,7 +391,12 @@ inline void propagate_sigma_points_augmented(
       }
     }
     const Eigen::Vector3d w_k = w_pts.row(k).transpose();
-    if (!dynamic_mode) {
+    if (process) {
+      const auto [q_next, w_next] = process->predict(
+          vec(q_pts[k]), w_k, aug_prop.row(k).transpose(), dt);
+      q_prop[k] = quat(q_next);
+      w_prop.row(k) = w_next.transpose();
+    } else if (!dynamic_mode) {
       const Q increment = expmap(-w_k * dt);
       q_prop[static_cast<std::size_t>(k)] =
           (increment * q_pts[static_cast<std::size_t>(k)]).normalized();
@@ -498,19 +474,20 @@ inline int sensor_bias_width(int code) {
   }
 }
 
-/// Validate quaternion, rate, augmented state, and covariance dimensions.
+/// A numerical failure can surface between two sensor updates. Preserve
+/// the recovery policy for a nonfinite state, but reject a malformed layout.
 inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
                                              const Eigen::Vector3d &w,
                                              const Eigen::VectorXd &aug_state,
                                              const Eigen::MatrixXd &p) {
   if (!q.allFinite() || q.norm() == 0.0) {
-    throw std::invalid_argument("quaternion must be finite and nonzero");
+    throw EstimatorFailure("quaternion must be finite and nonzero");
   }
   if (!w.allFinite()) {
-    throw std::invalid_argument("rate must be finite");
+    throw EstimatorFailure("rate must be finite");
   }
   if (!aug_state.allFinite()) {
-    throw std::invalid_argument("aug_state must be finite");
+    throw EstimatorFailure("aug_state must be finite");
   }
   if (p.rows() != p.cols() || p.rows() < 6) {
     throw std::invalid_argument(
@@ -525,7 +502,7 @@ inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
         std::to_string(expected_dim) + ")");
   }
   if (!p.allFinite()) {
-    throw std::invalid_argument("covariance p must be finite");
+    throw EstimatorFailure("covariance p must be finite");
   }
 }
 
@@ -536,29 +513,25 @@ inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
     throw std::invalid_argument(
         "aug_meta[0] (n_bias) must be in [0, aug_state.size()]");
   }
-  if (aug_meta[1] != 0 && aug_meta[1] != 1) {
-    throw std::invalid_argument(
-        "aug_meta[1] (estimate_inertia flag) must be 0 or 1");
-  }
-  if (aug_meta[1] == 1 && (aug_meta[2] < 0 || aug_meta[2] + 6 > n_aug)) {
-    throw std::invalid_argument(
-        "aug_meta[2] (inertia index) is out of bounds for aug_state");
-  }
-  if (aug_meta[3] != 0 && aug_meta[3] != 1) {
-    throw std::invalid_argument(
-        "aug_meta[3] (estimate_residual_dipole flag) must be 0 or 1");
-  }
-  if (aug_meta[3] == 1 && (aug_meta[4] < 0 || aug_meta[4] + 3 > n_aug)) {
-    throw std::invalid_argument(
-        "aug_meta[4] (dipole index) is out of bounds for aug_state");
-  }
-  if (aug_meta[5] != 0 && aug_meta[5] != 1) {
-    throw std::invalid_argument(
-        "aug_meta[5] (estimate_external_torque flag) must be 0 or 1");
-  }
-  if (aug_meta[5] == 1 && (aug_meta[6] < 0 || aug_meta[6] + 3 > n_aug)) {
-    throw std::invalid_argument(
-        "aug_meta[6] (external torque index) is out of bounds for aug_state");
+  // Biases occupy the prefix. Other active blocks may occur in any order.
+  for (std::size_t i = 1; i <= 5; i += 2) {
+    if (aug_meta[i] == 0) {
+      continue;
+    }
+    const auto start = aug_meta[i + 1];
+    const int width = i == 1 ? 6 : 3;
+    if (aug_meta[i] != 1 || start < aug_meta[0] || start > n_aug - width) {
+      throw std::invalid_argument("invalid aug_meta block layout");
+    }
+    for (std::size_t j = 1; j < i; j += 2) {
+      if (aug_meta[j] == 1) {
+        const auto other = aug_meta[j + 1];
+        const int other_width = j == 1 ? 6 : 3;
+        if (start < other + other_width && other < start + width) {
+          throw std::invalid_argument("overlapping aug_meta blocks");
+        }
+      }
+    }
   }
   if (aug_meta[7] != n_aug) {
     throw std::invalid_argument(
@@ -801,11 +774,11 @@ inline AugmentedConfig build_augmented_config_impl(
   return cfg;
 }
 
-inline void store_augmented_sample_diagnostics(
-    const AugmentedState &current, const AugmentedConfig &config,
-    const Eigen::VectorXd &truth,
-    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    const char *label) {
+inline void store_augmented_sample_diagnostics(const AugmentedState &current,
+                                               const AugmentedConfig &config,
+                                               const Eigen::VectorXd &truth,
+                                               std::map<std::string, Eigen::MatrixXd> &output,
+                                               Eigen::Index row) {
   auto store = [&](const std::string &name, const auto &value) {
     auto found = output.find(name);
     if (found == output.end()) {
@@ -858,15 +831,8 @@ inline void store_augmented_sample_diagnostics(
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
-    const auto solver = p6.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
-      std::cerr << "WARNING: " << label
-                << " NEES skipped (estimator covariance is singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
-    }
+    const double score = attitude_nees(p6, error);
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 

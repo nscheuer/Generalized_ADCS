@@ -11,6 +11,21 @@ pub struct PyGyroscope {
 }
 #[pymethods]
 impl PyGyroscope {
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.noise_stream.seed
+    }
+
+    #[setter]
+    fn set_seed(&mut self, seed: u64) {
+        self.inner.noise_stream.seed = seed;
+    }
+
+    /// Select the device seed and restart only the measurement counter.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
     fn new(

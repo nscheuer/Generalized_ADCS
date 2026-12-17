@@ -1,3 +1,7 @@
+"""Direction cosine matrices act on column vectors: v_body = R @ v_gcrf.
+See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 from numba import njit
 

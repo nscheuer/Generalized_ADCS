@@ -7,6 +7,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
+from GenADCS.backends.shared.validation import check_shape
 
 from .kernels import (
     coarse_sun_available,
@@ -15,7 +16,7 @@ from .kernels import (
     earthshine_measurement,
     scalar_sun_measurement,
 )
-from .sensor import advance_sensor_bias
+from .sensor import StandaloneStream, advance_sensor_bias
 
 #: WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
 EARTH_RADIUS_M = 6378137.0
@@ -74,6 +75,9 @@ class CoarseSunSensor:
     are the plain cosine law.
     """
 
+    _measurement_stream = StandaloneStream.COARSE_SUN_SENSOR
+    seed = 0
+
     def __init__(
         self,
         position: np.ndarray,
@@ -90,21 +94,21 @@ class CoarseSunSensor:
         albedo: float = 0.0,
         earth_radius: float = EARTH_RADIUS_M,
     ) -> None:
-        if position.shape != (3,) or normal.shape != (3,):
-            raise ValueError("position and normal must have 3 components")
-        if orientation.shape != (4,) or misalignment.shape != (4,):
-            raise ValueError("orientation and misalignment must be quaternions")
+        check_shape("position", position, (3,))
+        check_shape("normal", normal, (3,))
+        check_shape("orientation", orientation, (4,))
+        check_shape("misalignment", misalignment, (4,))
         norm = np.sqrt(np.dot(normal, normal))
-        if norm == 0.0 or sensitivity <= 0.0 or saturation_value <= 0.0:
-            raise ValueError(
-                "normal must be nonzero; sensitivity and saturation positive"
-            )
-        if (
-            noise_variance <= 0.0
-            or fov_half_angle <= 0.0
-            or fov_half_angle > np.pi / 2.0
-        ):
-            raise ValueError("noise variance and FOV must be positive; FOV <= pi/2")
+        if norm == 0.0:
+            raise ValueError("normal must be nonzero")
+        if sensitivity <= 0.0:
+            raise ValueError("sensitivity must be positive")
+        if saturation_value <= 0.0:
+            raise ValueError("saturation_value must be positive")
+        if noise_variance <= 0.0:
+            raise ValueError("noise_variance must be positive")
+        if fov_half_angle <= 0.0 or fov_half_angle > np.pi / 2.0:
+            raise ValueError("fov_half_angle must be in (0, pi/2]")
         self.position = position
         self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))
         self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))

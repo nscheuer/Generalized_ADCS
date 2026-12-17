@@ -179,6 +179,23 @@ fn block_names_and_validation() {
 }
 
 #[test]
+fn failed_covariance_import_leaves_the_prior_unchanged() {
+    let mut invalid = vec![vec![0.0; 6]; 6];
+    invalid[3][3] = -5e-13;
+    let source = plain_estimate(q_hat(), [0.01, 0.02, 0.03], &invalid);
+
+    let mut plain = AttitudeEstimator::new(IDENTITY, [0.0; 3], [[0.0; 6]; 6], PSD, vec![]).unwrap();
+    let prior = plain.clone();
+    assert!(plain.import_estimate(&source).is_err());
+    assert_eq!(plain, prior);
+
+    let mut ekf = AttitudeEKF::new(IDENTITY, [0.0; 3], [[0.0; 7]; 7], PSD, vec![]).unwrap();
+    let prior = ekf.clone();
+    assert!(ekf.import_estimate(&source).is_err());
+    assert_eq!(ekf, prior);
+}
+
+#[test]
 fn plain_round_trip_is_identity() {
     let p = random_spd(6, 7, 1e-4);
     let w = [0.01, -0.02, 0.03];
@@ -647,6 +664,7 @@ fn sensor_config(codes: &[i64], offsets: &[usize]) -> SensorConfig {
         enabled: vec![true; n],
         offsets: offsets.to_vec(),
         reference: vec![[0.0; 3]; n],
+        ..SensorConfig::default()
     }
 }
 

@@ -3,16 +3,20 @@ use pyo3::exceptions::{PyKeyboardInterrupt, PyValueError};
 use pyo3::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::control_loop::ControlLoopContext;
 use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::{numbers, py_array};
+use super::member_threads::run_members;
+use super::progress_output::write_progress;
 use super::sensor_sampling::{
     attach_orbit_estimator, build_sampler_and_runtime, run_estimators, sampler_to_pydict,
 };
+use super::simulation_sampling::SimulationSampler;
 use super::{
     check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
-    integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
+    integrate_rk4_observed, project_wheel_momentum, rk4_into, rk4_vec, tick_index, IntegrationError, Rk4Workspace, Runtime,
 };
 
 /// Cooperative Ctrl-C flag checked by native integration loops.
@@ -252,6 +256,7 @@ pub(super) fn simulate_coupled(
         runtime_py,
         estimator_models,
         &mut ephemerides,
+        0,
     )?;
     let result = py.allow_threads(move || {
         let mut poll = || -> PyResult<()> {
@@ -348,8 +353,21 @@ pub(super) fn simulate_coupled(
     Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py(py))
 }
 
+/// One satellite of a constellation, with everything its thread writes.
+struct ConstellationMember {
+    index: usize,
+    state: Vec<f64>,
+    runtime: Runtime,
+    sampler: SimulationSampler,
+    control: Option<ControlLoopContext>,
+    workspace: Rk4Workspace,
+    recorded: Vec<Vec<f64>>,
+    sensor_every: usize,
+    obc_every: usize,
+}
+
 #[pyfunction]
-#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14,model_runtimes=None,model_adcss=None))]
+#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14,model_runtimes=None,model_adcss=None,threads=1))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_constellation_coupled(
     py: Python<'_>,
@@ -373,6 +391,7 @@ pub(super) fn simulate_constellation_coupled(
     mu: f64,
     model_runtimes: Option<Vec<Option<&PyAny>>>,
     model_adcss: Option<Vec<Option<&PyAny>>>,
+    threads: usize,
 ) -> PyResult<PyObject> {
     let n_sats = ys.len();
     if n_sats == 0 {
@@ -409,7 +428,7 @@ pub(super) fn simulate_constellation_coupled(
     let mut ephemerides = ephemeris_native::EphemerisCache::default();
 
     for i in 0..n_sats {
-        let y = numbers(py, ys[i])?;
+        let mut y = numbers(py, ys[i])?;
         // One model per member: its controllers and its estimator assume it.
         let member_models: Option<&PyAny> = match (
             model_runtime_list[i].filter(|m| !m.is_none()),
@@ -447,6 +466,9 @@ pub(super) fn simulate_constellation_coupled(
                 "coupled state must contain {expected} values"
             )));
         }
+        if !runtime.wheel_commands.is_empty() {
+            project_wheel_momentum(&mut y, &runtime).map_err(PyValueError::new_err)?;
+        }
         check_integration_state(&y, runtime.radius, 0.0).map_err(PyValueError::new_err)?;
         let sensor_interval = dt * sensor_everys[i] as f64;
         let obc_every: usize = active_obc(obc_list[i])?
@@ -468,6 +490,7 @@ pub(super) fn simulate_constellation_coupled(
             runtimes[i],
             member_models,
             &mut ephemerides,
+            i,
         )?;
         state_vecs.push(y);
         samplers.push(sampler);
@@ -500,7 +523,7 @@ pub(super) fn simulate_constellation_coupled(
                 let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                 samplers[s]
                     .sample_with_requests(&state_vecs[s], 0.0, 0, &rt_vec[s], requests)
-                    .map_err(IntegrationError::Native)?;
+                    .map_err(|msg| IntegrationError::Native(format!("satellite {s}: {msg}")))?;
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
                         .map_err(IntegrationError::Native)?;
@@ -514,9 +537,40 @@ pub(super) fn simulate_constellation_coupled(
             let _ = (sensor_interval, obc_interval);
         }
 
-        let started = std::time::Instant::now();
-        let mut reported = 0usize;
-        for step in 0..total_steps {
+        for step in 1..=total_steps {
+            if step % record_every == 0 || step == total_steps {
+                times.push(if step == total_steps {
+                    tf
+                } else {
+                    step as f64 * dt
+                });
+            }
+        }
+        // Members do not interact, so each one runs its whole span on one thread.
+        let mut members: Vec<ConstellationMember> = Vec::with_capacity(n_sats);
+        for (((state, runtime), (sampler, control)), (recorded, every)) in state_vecs
+            .into_iter()
+            .zip(rt_vec)
+            .zip(samplers.into_iter().zip(ctrl_ctxs))
+            .zip(
+                recorded_states
+                    .into_iter()
+                    .zip(sensor_everys.into_iter().zip(obc_everys)),
+            )
+        {
+            members.push(ConstellationMember {
+                index: members.len(),
+                workspace: Rk4Workspace::new(state.len()),
+                state,
+                runtime,
+                sampler,
+                control,
+                recorded,
+                sensor_every: every.0,
+                obc_every: every.1,
+            });
+        }
+        let advance = |m: &mut ConstellationMember, step: usize| -> Result<(), String> {
             let elapsed = step as f64 * dt;
             let h = if step == full { remainder } else { dt };
             let jd_step = jd + elapsed / 86_400.0;
@@ -526,79 +580,91 @@ pub(super) fn simulate_constellation_coupled(
             // The tf remainder step ends off the dt grid.
             let completed = (step < full).then_some(step + 1);
 
-            for s in 0..n_sats {
-                rt_vec[s].body_disturbances.refresh(step as u64);
-                state_vecs[s] = rk4_vec(&state_vecs[s], jd_step, h, &rt_vec[s])
-                    .map_err(IntegrationError::Native)?;
-                check_integration_state(&state_vecs[s], rt_vec[s].radius, t)
-                    .map_err(IntegrationError::Native)?;
-                let on_obc = tick_index(completed, obc_everys[s]).is_some();
-                let sensor_tick = tick_index(completed, sensor_everys[s]);
-                let on_sensor = sensor_tick.is_some();
-                if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                    if on_obc || on_sensor {
-                        ctx.step_state_machines(t, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor)
-                            .map_err(IntegrationError::Native)?;
-                    }
+            m.runtime.body_disturbances.refresh(step as u64);
+            rk4_into(&mut m.state, jd_step, h, &m.runtime, &mut m.workspace)?;
+            check_integration_state(&m.state, m.runtime.radius, t)?;
+            let on_obc = tick_index(completed, m.obc_every).is_some();
+            let sensor_tick = tick_index(completed, m.sensor_every);
+            let on_sensor = sensor_tick.is_some();
+            if let Some(ctx) = m.control.as_mut() {
+                if on_obc || on_sensor {
+                    ctx.step_state_machines(
+                        t,
+                        &m.state,
+                        &mut m.sampler,
+                        &mut m.runtime,
+                        on_obc,
+                        on_sensor,
+                    )?;
                 }
-                if let Some(tick) = sensor_tick {
-                    let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
-                    samplers[s]
-                        .sample_with_requests(&state_vecs[s], t, tick, &rt_vec[s], requests)
-                        .map_err(IntegrationError::Native)?;
-                    if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                        ctx.step_control(t, &state_vecs[s], &samplers[s], &mut rt_vec[s])
-                            .map_err(IntegrationError::Native)?;
-                    }
-                }
-                if recorded {
-                    samplers[s].record(on_sensor);
-                    if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                        ctx.record(t, &state_vecs[s]).map_err(IntegrationError::Native)?;
-                    }
-                    recorded_states[s].push(state_vecs[s].clone());
+            }
+            if let Some(tick) = sensor_tick {
+                let requests = m.control.as_ref().and_then(|ctx| ctx.requested_commands());
+                m.sampler
+                    .sample_with_requests(&m.state, t, tick, &m.runtime, requests)
+                    .map_err(|msg| format!("satellite {}: {msg}", m.index))?;
+                if let Some(ctx) = m.control.as_mut() {
+                    ctx.step_control(t, &m.state, &m.sampler, &mut m.runtime)?;
                 }
             }
             if recorded {
-                times.push(if step + 1 == total_steps { tf } else { t });
+                m.sampler.record(on_sensor);
+                if let Some(ctx) = m.control.as_mut() {
+                    ctx.record(t, &m.state)?;
+                }
+                m.recorded.push(m.state.clone());
             }
-            if (step + 1) % 256 == 0 {
-                check_interrupted().map_err(IntegrationError::Callback)?;
-                Python::with_gil(|py| py.check_signals()).map_err(IntegrationError::Callback)?;
-            }
-            if progress && ((step + 1) - reported >= progress_chunk_steps || step + 1 == total_steps) {
-                let secs = started.elapsed().as_secs_f64().max(1e-9);
-                eprint!(
-                    "\rRunning Rust constellation ({} sats): {}/{} steps ({:.0} step/s)",
-                    n_sats,
-                    step + 1,
-                    total_steps,
-                    (step + 1) as f64 / secs
-                );
-                reported = step + 1;
-            }
-        }
+            Ok(())
+        };
+        let started = std::time::Instant::now();
+        let mut reported = 0usize;
+        run_members(
+            &mut members,
+            total_steps,
+            threads,
+            advance,
+            |member_steps| {
+                check_interrupted()?;
+                Python::with_gil(|py| py.check_signals())?;
+                let completed = member_steps / n_sats;
+                if progress
+                    && completed != reported
+                    && (completed - reported >= progress_chunk_steps || completed == total_steps)
+                {
+                    let secs = started.elapsed().as_secs_f64().max(1e-9);
+                    write_progress(&format!(
+                        "\rRunning Rust constellation ({} sats): {}/{} steps ({:.0} step/s)",
+                        n_sats,
+                        completed,
+                        total_steps,
+                        completed as f64 / secs
+                    ));
+                    reported = completed;
+                }
+                Ok(())
+            },
+        )?;
         if progress {
-            eprintln!();
+            write_progress("\n");
         }
         if let Some(last) = times.last_mut() {
             *last = tf;
         }
-        Ok((times, recorded_states, samplers, ctrl_ctxs))
+        Ok((times, members))
     });
 
-    let (times, recorded_states, samplers, ctrl_ctxs) = result.map_err(integration_error)?;
+    let (times, members) = result.map_err(integration_error)?;
     let out = pyo3::types::PyList::empty(py);
-    for s in 0..n_sats {
-        let states = &recorded_states[s];
+    for member in &members {
+        let states = &member.recorded;
         let width = states.first().map_or(0, Vec::len);
         let array = Array2::from_shape_vec(
             (states.len(), width),
             states.iter().flat_map(|v| v.iter().copied()).collect(),
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let samples_dict = sampler_to_pydict(py, &samplers[s])?;
-        if let Some(ctx) = ctrl_ctxs[s].as_ref() {
+        let samples_dict = sampler_to_pydict(py, &member.sampler)?;
+        if let Some(ctx) = member.control.as_ref() {
             attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
         }
         out.append((times.clone().into_pyarray(py), array.into_pyarray(py), samples_dict))?;

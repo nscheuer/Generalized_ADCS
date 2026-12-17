@@ -1,3 +1,5 @@
+// Julian dates in the named time scale (UTC, TAI, TT, TDB, UT1).
+// See docs/source/CONVENTIONS.md.
 #ifndef ADCS_OMNI_HELPERS_TIME_CONVERSIONS_HPP
 #define ADCS_OMNI_HELPERS_TIME_CONVERSIONS_HPP
 

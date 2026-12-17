@@ -1,6 +1,7 @@
 #pragma once
 #include "attitude_mekf.hpp"
 #include "base.hpp"
+#include "augmented_process.hpp"
 #include <array>
 #include <map>
 #include <optional>
@@ -45,7 +46,10 @@ public:
       std::optional<Eigen::Vector3d> initial_external_torque = std::nullopt,
       Eigen::Vector3d external_torque_psd = Eigen::Vector3d::Zero(),
       std::optional<Eigen::Matrix3d> inertia = std::nullopt,
-      std::set<std::string> record = {});
+      std::set<std::string> record = {},
+      const std::string &propagation = "dynamics",
+      std::vector<std::string> disturbance_torques = {},
+      std::optional<Eigen::VectorXd> control_noise = std::nullopt);
 
   AugmentedConfig build_augmented_config(
       const std::vector<Sensor> &sensors = {},
@@ -59,7 +63,8 @@ public:
       const Eigen::Matrix3d &nominal_inertia,
       const Eigen::Vector3d &applied_torque,
       const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-      double dt);
+      double dt,
+      AugmentedProcess *process = nullptr);
 
   static AugmentedState correct_augmented(
       const Eigen::Vector4d &q, const Eigen::Vector3d &w,

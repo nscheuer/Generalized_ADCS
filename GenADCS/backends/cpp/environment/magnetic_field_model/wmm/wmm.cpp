@@ -77,6 +77,9 @@ WMM::WMM() {
 }
 Eigen::Vector3d WMM::field_inertial_tesla(const Eigen::Vector3d &p,
                                           double jd) const {
+  if (!p.allFinite() || !std::isfinite(jd)) {
+    throw std::invalid_argument("position and epoch must be finite");
+  }
   const double dt = decimal_year(jd) - epoch_;
   if (!(dt >= 0.0 && dt < 5.0)) {
     throw std::domain_error(

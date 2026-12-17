@@ -1,3 +1,6 @@
+// The body-to-sensor rotation applies orientation first, then misalignment.
+// See docs/source/CONVENTIONS.md.
+
 #ifndef GENADCS_MATH_ROTATIONS_SENSOR_KERNELS_HPP
 #define GENADCS_MATH_ROTATIONS_SENSOR_KERNELS_HPP
 #include <array>
@@ -19,6 +22,7 @@ M outer(const V &a, const V &b);
 M cholesky(const M &a);
 M inverse_from_cholesky(const M &l);
 Q rotation_vector_quaternion(const V &v);
+M mounting_dcm(const Q &orientation, const Q &misalignment);
 V rotate_inertial_to_sensor(const V &field, const Q &attitude,
                             const Q &orientation, const Q &misalignment);
 V rotate_body_to_sensor(const V &body, const Q &orientation,
