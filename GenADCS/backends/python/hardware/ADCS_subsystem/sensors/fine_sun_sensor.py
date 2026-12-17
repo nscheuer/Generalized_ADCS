@@ -12,7 +12,7 @@ from GenADCS.backends.python.helpers.random.philox import next_draw
 from GenADCS.backends.shared.validation import check_shape
 
 from .kernels import fine_direction_available, fine_direction_measurement
-from .sensor import advance_sensor_bias, validate_fine_sensor_fov
+from .sensor import StandaloneStream, advance_sensor_bias, validate_fine_sensor_fov
 
 
 class FineSunSensor:
@@ -23,6 +23,9 @@ class FineSunSensor:
     vector ``s``; both are zero with the Sun on the boresight. Angles and FOV
     limits are in radians.
     """
+
+    _measurement_stream = StandaloneStream.FINE_SUN_SENSOR
+    seed = 0
 
     def __init__(
         self,

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use adcs_subsystem::goals::goals_py::altitude_km;
 use adcs_subsystem::goals::{Goal, NoGoal};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -426,7 +427,7 @@ impl PyTelecommand {
     }
 }
 
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "InFOV", extends = PyTrigger)]
 pub struct PyInFOV {
     pub(crate) inner: NativeInFOV,
@@ -436,18 +437,21 @@ pub struct PyInFOV {
 #[pymethods]
 impl PyInFOV {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, max_off_nadir_deg=45.0, negate=false, goal=None))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, max_off_nadir_deg=45.0, negate=false, goal=None, *, alt=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         max_off_nadir_deg: f64,
         negate: bool,
         goal: Option<Py<PyAny>>,
+        alt: Option<f64>,
     ) -> PyResult<(Self, PyTrigger)> {
+        let alt_km = altitude_km(py, alt_km, alt)?;
         let g_native = parse_goal_placeholder(goal.as_ref().map(|g| g.clone_ref(py)));
-        let inner = NativeInFOV::new(lat, lon, alt, max_off_nadir_deg, negate, g_native)
+        let inner = NativeInFOV::new(lat, lon, alt_km, max_off_nadir_deg, negate, g_native)
             .map_err(PyValueError::new_err)?;
         Ok((
             Self {
@@ -482,8 +486,8 @@ impl PyInFOV {
     }
 
     #[getter]
-    fn alt(&self) -> f64 {
-        self.inner.alt
+    fn alt_km(&self) -> f64 {
+        self.inner.alt_km
     }
 
     #[getter]
@@ -562,6 +566,15 @@ impl PyFDIRTriggered {
     }
 }
 
+// Accept a sequence (including triggers=...) and the existing Rust variadic form.
+fn trigger_items<'py>(first: &'py PyAny, rest: &'py PyTuple) -> PyResult<Vec<&'py PyAny>> {
+    if rest.is_empty() && !first.is_instance_of::<PyTrigger>() {
+        first.iter()?.collect()
+    } else {
+        Ok(std::iter::once(first).chain(rest.iter()).collect())
+    }
+}
+
 #[pyclass(name = "And", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyAnd {
@@ -602,26 +615,11 @@ impl PyAnd {
 #[pymethods]
 impl PyAnd {
     #[new]
-    #[pyo3(signature = (*triggers))]
-    fn new(py: Python<'_>, triggers: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+    #[pyo3(signature = (triggers, *rest))]
+    fn new(py: Python<'_>, triggers: &PyAny, rest: &PyTuple) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
-        let mut items: Vec<&PyAny> = Vec::new();
-        if triggers.len() == 1 {
-            let first = triggers.get_item(0)?;
-            if first.extract::<PyRef<PyTrigger>>().is_err() {
-                for sub in first.iter()? {
-                    items.push(sub?);
-                }
-            } else {
-                items.push(first);
-            }
-        } else {
-            for item in triggers.iter() {
-                items.push(item);
-            }
-        }
-        for item in items {
+        for item in trigger_items(triggers, rest)? {
             if let Ok(and_ref) = item.extract::<PyRef<PyAnd>>() {
                 flat_native.extend(and_ref.inner.triggers.clone());
                 for sub in &and_ref.triggers_py {
@@ -688,26 +686,11 @@ impl PyOr {
 #[pymethods]
 impl PyOr {
     #[new]
-    #[pyo3(signature = (*triggers))]
-    fn new(py: Python<'_>, triggers: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+    #[pyo3(signature = (triggers, *rest))]
+    fn new(py: Python<'_>, triggers: &PyAny, rest: &PyTuple) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
-        let mut items: Vec<&PyAny> = Vec::new();
-        if triggers.len() == 1 {
-            let first = triggers.get_item(0)?;
-            if first.extract::<PyRef<PyTrigger>>().is_err() {
-                for sub in first.iter()? {
-                    items.push(sub?);
-                }
-            } else {
-                items.push(first);
-            }
-        } else {
-            for item in triggers.iter() {
-                items.push(item);
-            }
-        }
-        for item in items {
+        for item in trigger_items(triggers, rest)? {
             if let Ok(or_ref) = item.extract::<PyRef<PyOr>>() {
                 flat_native.extend(or_ref.inner.triggers.clone());
                 for sub in &or_ref.triggers_py {
@@ -902,7 +885,7 @@ impl PyMissionTimeAfter {
     }
 }
 
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 #[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyGroundStationElevationAbove {
@@ -912,15 +895,18 @@ pub struct PyGroundStationElevationAbove {
 #[pymethods]
 impl PyGroundStationElevationAbove {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, min_el_deg=5.0, negate=false))]
+    #[pyo3(signature = (lat, lon, alt_km=0.0, min_el_deg=5.0, negate=false, *, alt=None))]
     fn new(
+        py: Python<'_>,
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         min_el_deg: f64,
         negate: bool,
+        alt: Option<f64>,
     ) -> PyResult<(Self, PyTrigger)> {
-        let inner = NativeGroundStationElevationAbove::new(lat, lon, alt, min_el_deg, negate)
+        let alt_km = altitude_km(py, alt_km, alt)?;
+        let inner = NativeGroundStationElevationAbove::new(lat, lon, alt_km, min_el_deg, negate)
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyTrigger))
     }
@@ -948,8 +934,8 @@ impl PyGroundStationElevationAbove {
     }
 
     #[getter]
-    fn alt(&self) -> f64 {
-        self.inner.alt
+    fn alt_km(&self) -> f64 {
+        self.inner.alt_km
     }
 
     #[getter]
@@ -1456,7 +1442,9 @@ fn hold_ticks(value: &PyAny) -> PyResult<usize> {
     if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyLong>() {
         return Err(PyValueError::new_err(ERROR));
     }
-    value.extract::<usize>().map_err(|_| PyValueError::new_err(ERROR))
+    value
+        .extract::<usize>()
+        .map_err(|_| PyValueError::new_err(ERROR))
 }
 
 #[pymethods]
@@ -1500,12 +1488,13 @@ impl PyOBCSubsystem {
         let (timeline_py, native_tl) = parse_timeline(py, timeline)?;
         let mut inner = NativeOBCSubsystem::new(native_sm, native_fdir, n_val, native_tl)
             .map_err(PyValueError::new_err)?;
-        inner.estimator_failure = super::obc_subsystem::EstimatorFailure::new(
-            estimator_failure,
-            estimator_hold_ticks,
-        ).map_err(PyValueError::new_err)?;
+        inner.estimator_failure =
+            super::obc_subsystem::EstimatorFailure::new(estimator_failure, estimator_hold_ticks)
+                .map_err(PyValueError::new_err)?;
         if estimator_failure != "raise" && inner.state_machine.is_none() {
-            return Err(PyValueError::new_err("estimator recovery requires an OBC state machine"));
+            return Err(PyValueError::new_err(
+                "estimator recovery requires an OBC state machine",
+            ));
         }
         Ok(Self {
             inner,

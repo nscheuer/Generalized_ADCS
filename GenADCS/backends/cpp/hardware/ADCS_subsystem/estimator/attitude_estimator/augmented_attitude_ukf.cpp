@@ -469,14 +469,11 @@ void AugmentedAttitudeUKF::update_sample(
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
     double alpha, double beta, std::optional<double> kappa) {
   const detail::AugmentedDiagnostics log(output, row);
-  current = step_impl(
-      current.quaternion, current.rate, current.aug_state, current.covariance,
-      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
-      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings,
-      sensors, &mag_field_i, alpha, beta, kappa,
-      log.requested() ? &log : nullptr);
-  detail::store_augmented_sample_diagnostics(current, config, truth, output,
-                                             row);
+  current = step_impl(current.quaternion, current.rate, current.aug_state, current.covariance,
+                      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
+                      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
+                      &mag_field_i, alpha, beta, kappa, log.requested() ? &log : nullptr);
+  detail::store_augmented_sample_diagnostics(current, config, truth, output, row);
 }
 
 std::map<std::string, Eigen::MatrixXd>

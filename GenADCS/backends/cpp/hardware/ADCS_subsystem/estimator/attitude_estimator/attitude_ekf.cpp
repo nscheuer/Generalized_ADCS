@@ -1,4 +1,5 @@
 #include "attitude_ekf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
 #include "innovation.hpp"
@@ -14,6 +15,11 @@
 namespace omni::hardware::estimator {
 namespace {
 using Q = Eigen::Quaterniond;
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::skew;
+using omni::math::vec;
 using Matrix3x7 = Eigen::Matrix<double, 3, 7>;
 using Matrix7x3 = Eigen::Matrix<double, 7, 3>;
 using Matrix6x7 = Eigen::Matrix<double, 6, 7>;
@@ -21,40 +27,9 @@ using Matrix7x6 = Eigen::Matrix<double, 7, 6>;
 using Matrix6d = Eigen::Matrix<double, 6, 6>;
 using Vector7d = Eigen::Matrix<double, 7, 1>;
 
-Q quat(const Eigen::Vector4d &value) {
-  return Q(value[0], value[1], value[2], value[3]);
-}
-Eigen::Vector4d vec(Q value) {
-  value.normalize();
-  return {value.w(), value.x(), value.y(), value.z()};
-}
-Eigen::Matrix3d skew(const Eigen::Vector3d &value) {
-  Eigen::Matrix3d result;
-  result << 0.0, -value.z(), value.y(), value.z(), 0.0, -value.x(), -value.y(),
-      value.x(), 0.0;
-  return result;
-}
-Q expmap(const Eigen::Vector3d &value) {
-  const double angle = value.norm();
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * value.x(), 0.5 * value.y(), 0.5 * value.z())
-        .normalized();
-  }
-  return Q(Eigen::AngleAxisd(angle, value / angle));
-}
-Eigen::Vector3d logmap(Q value) {
-  value.normalize();
-  if (value.w() < 0.0) {
-    value.coeffs() *= -1.0;
-  }
-  const double vector_norm = value.vec().norm();
-  if (vector_norm < 1e-12) {
-    return 2.0 * value.vec();
-  }
-  return 2.0 * std::atan2(vector_norm, value.w()) * value.vec() / vector_norm;
-}
 Eigen::Vector4d propagate_quaternion(const Eigen::Vector4d &q,
                                      const Eigen::Vector3d &w, double dt) {
+  // q maps inertial to body, so a body rate w turns it by -w * dt.
   return vec(expmap(-w * dt) * quat(q));
 }
 Vector7d transition(const Vector7d &x, double dt) {

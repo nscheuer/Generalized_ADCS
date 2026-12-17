@@ -5,6 +5,9 @@ use super::base::{is_psd, Mat3, Mat6, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, ProcessInputs, ProcessModel, PropagationOptions};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+};
 
 pub type Mat7 = [[f64; 7]; 7];
 
@@ -753,67 +756,6 @@ fn tangent_covariance(q: [f64; 4], p: Mat7) -> Mat7 {
 
 fn dot4(a: [f64; 4], b: [f64; 4]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 fn identity7() -> Mat7 {

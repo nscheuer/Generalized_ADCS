@@ -1,4 +1,5 @@
 #include "attitude_mekf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
 #include "innovation.hpp"
@@ -22,46 +23,12 @@ AttitudeMEKF::AttitudeMEKF(Eigen::Vector4d q, Eigen::Vector3d w,
 
 namespace {
 using Q = Eigen::Quaterniond;
-Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
-Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
-  return s;
-}
-Q expmap(const Eigen::Vector3d &v) {
-  double angle = v.norm();
-  if (angle < 1e-12) {
-    return Q(1, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  return Q(Eigen::AngleAxisd(angle, v / angle));
-}
-Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0) {
-    q.coeffs() *= -1;
-  }
-  const double n = q.vec().norm();
-  if (n < 1e-12) {
-    return 2 * q.vec();
-  }
-  return 2 * std::atan2(n, q.w()) * q.vec() / n;
-}
-Eigen::Matrix3d left_jacobian(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  const Eigen::Matrix3d k = skew(v);
-  if (angle < 1e-5) {
-    const double a = 0.5 - angle * angle / 24.0;
-    const double b = 1.0 / 6.0 - angle * angle / 120.0;
-    return Eigen::Matrix3d::Identity() + a * k + b * k * k;
-  }
-  return Eigen::Matrix3d::Identity() +
-         ((1 - std::cos(angle)) / (angle * angle)) * k +
-         ((angle - std::sin(angle)) / (angle * angle * angle)) * k * k;
-}
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::skew;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 } // namespace
 State AttitudeMEKF::predict(const State &state, const Eigen::Matrix3d &a,
                             double dt) {
@@ -73,7 +40,7 @@ State AttitudeMEKF::predict(const State &state, const Eigen::Matrix3d &a,
   const Q increment = expmap(rotation);
   Matrix6 phi = Matrix6::Identity(), noise = Matrix6::Zero();
   phi.topLeftCorner<3, 3>() = increment.toRotationMatrix();
-  phi.topRightCorner<3, 3>() = -left_jacobian(rotation) * dt;
+  phi.topRightCorner<3, 3>() = -so3_left_jacobian(rotation) * dt;
   noise.topLeftCorner<3, 3>() = a * (dt * dt * dt / 3.0);
   noise.topRightCorner<3, 3>() = -a * (dt * dt / 2.0);
   noise.bottomLeftCorner<3, 3>() = noise.topRightCorner<3, 3>();

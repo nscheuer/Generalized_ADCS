@@ -148,7 +148,14 @@ def _select(matrix, rows, cols):
 
 
 @njit(cache=True, nogil=True)
-def _nonsingular_rows(p_zz, block_sensor, block_start, block_width, n_blocks, skipped):
+def _nonsingular_rows(
+    p_zz: np.ndarray,
+    block_sensor: np.ndarray,
+    block_start: np.ndarray,
+    block_width: np.ndarray,
+    n_blocks: int,
+    skipped: np.ndarray | None,
+) -> np.ndarray:
     """Rows of the sensor blocks kept after dropping each block that makes
     the stacked innovation covariance fail the shared singular test. Each
     dropped sensor is counted in ``skipped`` or, without it, reported."""

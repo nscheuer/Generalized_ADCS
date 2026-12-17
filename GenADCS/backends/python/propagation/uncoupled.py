@@ -524,11 +524,28 @@ def _simulate_uncoupled_loop(
             )
             if ctrl_rt.enabled:
                 prev_ctrl_idx, ff_t, ff_q, ff_w, ref_t = step_ctrl(
-                    y, completed * dt, jd_now, dt * sensor_every, True,
-                    runtime, sensor_config, reading[index], kind, live.q, live.w,
-                    ctrl_rt, adcs_sm_runtime, ctrl_work, default_ctrl_idx,
-                    prev_ctrl_idx, active_adcs_mode, active_adcs_goal,
-                    last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
+                    y,
+                    completed * dt,
+                    jd_now,
+                    dt * sensor_every,
+                    True,
+                    runtime,
+                    sensor_config,
+                    reading[index],
+                    kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    prev_ctrl_idx,
+                    active_adcs_mode,
+                    active_adcs_goal,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
                     goal_state(y, orbit),
                 )
                 last_ff_torque[:] = ff_t
@@ -850,8 +867,11 @@ def simulate_uncoupled(
     live = est_table.allocate_live(runtime.wheel_commands.size)
     est_work = new_estimator_work(getattr(satellite, "obc", None))
     cov_start, estimates = allocate_estimates(
-        sensor_rows, est_table, sensor_config,
-        estimator_flags, orbit_record_width(orbit_rt),
+        sensor_rows,
+        est_table,
+        sensor_config,
+        estimator_flags,
+        orbit_record_width(orbit_rt),
     )
     has_estimates = estimates.shape[1] > 0
     ctrl_work = init_controller_work(ctrl_rt)

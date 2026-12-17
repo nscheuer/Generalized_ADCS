@@ -114,7 +114,8 @@ for _name in (
 ):
     _OVERRIDES[_name] = {"rename": {"boresight": "_boresight"}}
 
-_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg", "alt": "alt_km"}
+_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg"}
+_ALT_KM = frozenset({"CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"})
 _OVERRIDES["CoordinateGoal"] = {"rename": {**_COORDINATE, "boresight": "_boresight"}}
 _OVERRIDES["CoordinateFMCGoal"] = {"rename": dict(_COORDINATE)}
 _OVERRIDES["TwoVectorGoal"] = {
@@ -445,6 +446,9 @@ def encode_object(obj, ctx: _Context) -> dict:
             # A bundled catalogue whose arrays were changed keeps its label;
             # the arrays above are what the run used.
             config["source"] = encode_value(obj.source, ctx)
+        # Readers predating direction-aware callbacks reject unknown fields.
+        if name == "CustomController" and config.get("with_pointing") is False:
+            del config["with_pointing"]
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True
@@ -513,6 +517,9 @@ def decode_object(entry: dict, ctx: _Context):
         # Arrays plus the label of the bundled catalogue they were changed from.
         catalogue_source = source
         config = {key: value for key, value in config.items() if key != "source"}
+    # The altitude argument was called ``alt`` before its unit joined the name.
+    if name in _ALT_KM and "alt" in config:
+        config = {("alt_km" if key == "alt" else key): value for key, value in config.items()}
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)

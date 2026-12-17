@@ -82,6 +82,27 @@ def test_geodetic_density_matches_nrl_fortran(
     np.testing.assert_allclose(density, expected, rtol=GEODETIC_RTOL, atol=0.0)
 
 
+@pytest.mark.parametrize(
+    "sign,expected", [(1.0, 2.351101952e-12), (-1.0, 4.286054150e-12)], ids=["north", "south"]
+)
+def test_inertial_density_above_the_poles(
+    atmosphere_api: Any, sign: float, expected: float
+) -> None:
+    # 2020-01-01 00:00 UTC, 400 km over the WGS84 pole. Project the known
+    # position to GCRF with the simulator's Earth orientation convention.
+    # Reference density from pymsis 0.13.0, version=0, longitude 0, F10.7
+    # and F10.7A of 150, Ap of 4. Choosing any other longitude at the pole
+    # changes the reference by less than the inertial tolerance.
+    from GenADCS.backends.python.helpers.math.frames import ecef_to_gcrf_matrix
+
+    jd = 2458849.5
+    polar_radius = 6378137.0 * (1.0 - 1.0 / 298.257223563)
+    ecef = np.array([0.0, 0.0, sign * (polar_radius + 400000.0)])
+    position = ecef_to_gcrf_matrix(jd, jd + 69.184 / 86400.0) @ ecef
+    density = atmosphere_api.NRLMSISE00().density(position, jd, 150.0, 150.0, 4.0, True)
+    np.testing.assert_allclose(density, expected, rtol=INERTIAL_RTOL, atol=0.0)
+
+
 @pytest.mark.parametrize("effective", (True, False), ids=("effective", "ordinary"))
 @pytest.mark.parametrize("position,utc_jd,effective_density,ordinary_density", INERTIAL_REFERENCE)
 def test_inertial_density_matches_nrl_fortran(

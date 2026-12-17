@@ -7,7 +7,7 @@ from GenADCS.backends.python.helpers.random.philox import next_draw
 from GenADCS.backends.shared.validation import check_shape
 
 from .kernels import gnss_measurement
-from .sensor import advance_sensor_bias
+from .sensor import StandaloneStream, advance_sensor_bias
 
 
 class GNSS:
@@ -16,6 +16,9 @@ class GNSS:
     ``noise`` is the 6x6 position/velocity covariance. Bias order is position
     (m), then velocity (m/s). Measurement output follows the same ordering.
     """
+
+    _measurement_stream = StandaloneStream.GNSS
+    seed = 0
 
     def __init__(
         self, noise: np.ndarray, bias: np.ndarray | Bias, estimate_bias: bool = False

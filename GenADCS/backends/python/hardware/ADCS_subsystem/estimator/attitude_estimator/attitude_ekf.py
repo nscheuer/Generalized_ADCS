@@ -28,11 +28,18 @@ class AttitudeEKF(AttitudeFilter):
 
 @njit(cache=True, nogil=True)
 def _propagate(q, w, dt):
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     return normalize_quaternion(multiply(rotation_vector_to_quaternion(-w * dt), q))
 
 
 @njit(cache=True, nogil=True)
-def predict(q, w, p, acceleration_psd, dt):
+def predict(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     x = np.empty(7)
@@ -74,7 +81,15 @@ def predict(q, w, p, acceleration_psd, dt):
 
 
 @njit(cache=True, nogil=True)
-def predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs):
+def predict_dynamics(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate with the rigid-body process model.
 
     The transition is the central difference of the RK4 step in the full
@@ -131,7 +146,14 @@ def _tangent_covariance(q, p):
 
 
 @njit(cache=True, nogil=True)
-def correct(q, w, p, residual, h, covariance):
+def correct(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    residual: np.ndarray,
+    h: np.ndarray,
+    covariance: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     s = h @ p @ h.T + covariance
     solved, ok = innovation_solve(s, h @ p)
     if not ok:
@@ -165,9 +187,23 @@ def _state_error_jacobian(q):
 
 
 @njit(cache=True, nogil=True)
-def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
-         flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None,
-         model=None, inputs=None, skipped=None):
+def step(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    flags: int = 0,
+    truth_q: np.ndarray | None = None,
+    truth_w: np.ndarray | None = None,
+    diagnostics: np.ndarray | None = None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict, then apply valid sensor readings one at a time in sensor-list order.
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not

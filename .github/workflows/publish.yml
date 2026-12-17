@@ -8,8 +8,10 @@ on:
       - "v*"
 
 jobs:
-  build:
-    name: Build distributions
+  verify:
+    name: Verify release tag
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,46 +27,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Rewrite relative README links for PyPI
-        run: python .github/scripts/rewrite_readme_links.py --repo "${{ github.repository }}" --ref main
-
-      - name: Build sdist and wheel
+      - name: Verify tag matches package metadata
         run: |
-          python -m pip install --upgrade pip build
-          rm -rf dist build *.egg-info   # never publish a stale artifact
-          python -m build
+          python - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          if os.environ["GITHUB_REF_NAME"] != "v" + version:
+              raise SystemExit(f"Release tag must match package version v{version}")
+          PY
 
-      - name: Check metadata renders on PyPI
-        run: |
-          python -m pip install --upgrade twine
-          twine check --strict dist/*
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
-
-  smoke-test:
-    name: Install and import the built wheel
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Import GenADCS from the wheel
-        run: |
-          python -m pip install dist/*.whl
-          cd "$(mktemp -d)"
-          python -c "import GenADCS; print(GenADCS.__file__)"
+  distributions:
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-distributions.yml
 
   publish:
     name: Publish to PyPI
-    needs: smoke-test
+    needs: distributions
     runs-on: ubuntu-latest
     environment: pypi          # attach approval/branch rules here if wanted
     permissions:
@@ -72,7 +53,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: dist-*
+          merge-multiple: true
           path: dist/
 
       # Emits PEP 740 provenance attestations by default, so users can verify

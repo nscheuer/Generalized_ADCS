@@ -7,6 +7,10 @@ use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+    so3_left_jacobian,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
@@ -305,77 +309,6 @@ pub fn step_process(
     Ok((q, w, p))
 }
 
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1. - angle * angle / 8., v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0. {
-        q = q.map(|x| -x)
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2. * q[1], 2. * q[2], 2. * q[3]];
-    }
-    let k = 2. * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1. - 2. * (y * y + z * z),
-            2. * (x * y - w * z),
-            2. * (x * z + w * y),
-        ],
-        [
-            2. * (x * y + w * z),
-            1. - 2. * (x * x + z * z),
-            2. * (y * z - w * x),
-        ],
-        [
-            2. * (x * z - w * y),
-            2. * (y * z + w * x),
-            1. - 2. * (x * x + y * y),
-        ],
-    ]
-}
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
-}
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
-    let theta = dot3(v, v).sqrt();
-    let k = skew(v);
-    let k2 = matmul3(k, k);
-    let (a, b) = if theta < 1e-5 {
-        (0.5 - theta * theta / 24., 1. / 6. - theta * theta / 120.)
-    } else {
-        (
-            (1. - theta.cos()) / theta.powi(2),
-            (theta - theta.sin()) / theta.powi(3),
-        )
-    };
-    std::array::from_fn(|i| {
-        std::array::from_fn(|j| (if i == j { 1. } else { 0. }) + a * k[i][j] + b * k2[i][j])
-    })
-}
 fn identity6() -> Mat6 {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. }))
 }
@@ -390,9 +323,6 @@ fn add6(a: Mat6, b: Mat6) -> Mat6 {
 }
 fn sym6(a: Mat6) -> Mat6 {
     std::array::from_fn(|i| std::array::from_fn(|j| 0.5 * (a[i][j] + a[j][i])))
-}
-fn matmul3(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 fn matmul6x3x6(a: Mat6, b: [[f64; 6]; 3]) -> [[f64; 3]; 6] {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..6).map(|k| a[i][k] * b[j][k]).sum()))

@@ -573,7 +573,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -602,7 +604,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -660,7 +664,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: sequential SRUKF update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
+                    )
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:

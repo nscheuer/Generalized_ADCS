@@ -42,7 +42,9 @@ def _devices() -> dict[str, list[Any]]:
         "sensors": [
             Gyroscope(ZERO, IDENTITY, IDENTITY, 1.0, np.eye(3), ZERO),
             FineSunSensor(ZERO, IDENTITY, IDENTITY, np.eye(2), np.zeros(2), np.full(2, 1.0)),
-            CoarseSunSensor(ZERO, IDENTITY, IDENTITY, np.array([0.0, 0.0, 1.0]), 1.0, 2.0, 1e-4, 0.0, 1.0),
+            CoarseSunSensor(
+                ZERO, IDENTITY, IDENTITY, np.array([0.0, 0.0, 1.0]), 1.0, 2.0, 1e-4, 0.0, 1.0
+            ),
             AutonomousStarTracker(ZERO, IDENTITY, IDENTITY, np.inf, np.eye(3), ZERO, np.pi),
         ],
     }
@@ -50,19 +52,68 @@ def _devices() -> dict[str, list[Any]]:
 
 def _satellite(devices: dict[str, list[Any]]) -> Satellite:
     return Satellite(
-        SatelliteGeometry(4.0, np.diag((0.1, 0.1, 0.12)), panels=[]), adcs=ADCSSubsystem(**devices)
+        SatelliteGeometry(4.0, np.diag((0.1, 0.1, 0.12)), panels=[]),
+        adcs=ADCSSubsystem(reaction_wheels=devices["reaction_wheels"], sensors=devices["sensors"]),
     )
 
 
 CASES = (
-    ("reaction_wheels", 1, "position", (0.0, 1.0), r"ReactionWheel\[1\]\.position must be a finite 3-vector"),
-    ("reaction_wheels", 0, "position", (0.0, np.nan, 0.0), r"ReactionWheel\[0\]\.position must be a finite"),
-    ("reaction_wheels", 1, "max_torque", -1.0, r"ReactionWheel\[1\]\.max_torque must be finite and positive"),
-    ("sensors", 0, "orientation", np.zeros(4), r"Gyroscope\[0\]\.orientation must be a nonzero finite 4-vector"),
-    ("sensors", 0, "saturation_value", -1.0, r"Gyroscope\[0\]\.saturation_value must be finite and positive"),
-    ("sensors", 1, "fov_half_angles", np.array([1.0, 2.0]), r"FineSunSensor\[1\]\.fov_half_angles must be in"),
-    ("sensors", 2, "fov_half_angle", np.nan, r"CoarseSunSensor\[2\]\.fov_half_angle must be in \(0, pi/2\]"),
-    ("sensors", 3, "fov_half_angle", 4.0, r"AutonomousStarTracker\[3\]\.fov_half_angle must be in \(0, pi\]"),
+    (
+        "reaction_wheels",
+        1,
+        "position",
+        (0.0, 1.0),
+        r"ReactionWheel\[1\]\.position must be a finite 3-vector",
+    ),
+    (
+        "reaction_wheels",
+        0,
+        "position",
+        (0.0, np.nan, 0.0),
+        r"ReactionWheel\[0\]\.position must be a finite",
+    ),
+    (
+        "reaction_wheels",
+        1,
+        "max_torque",
+        -1.0,
+        r"ReactionWheel\[1\]\.max_torque must be finite and positive",
+    ),
+    (
+        "sensors",
+        0,
+        "orientation",
+        np.zeros(4),
+        r"Gyroscope\[0\]\.orientation must be a nonzero finite 4-vector",
+    ),
+    (
+        "sensors",
+        0,
+        "saturation_value",
+        -1.0,
+        r"Gyroscope\[0\]\.saturation_value must be finite and positive",
+    ),
+    (
+        "sensors",
+        1,
+        "fov_half_angles",
+        np.array([1.0, 2.0]),
+        r"FineSunSensor\[1\]\.fov_half_angles must be in",
+    ),
+    (
+        "sensors",
+        2,
+        "fov_half_angle",
+        np.nan,
+        r"CoarseSunSensor\[2\]\.fov_half_angle must be in \(0, pi/2\]",
+    ),
+    (
+        "sensors",
+        3,
+        "fov_half_angle",
+        4.0,
+        r"AutonomousStarTracker\[3\]\.fov_half_angle must be in \(0, pi\]",
+    ),
 )
 
 
@@ -80,7 +131,14 @@ def test_simulate_names_the_edited_setting(
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=1.0, progress=False)
     with pytest.raises(ValueError, match=f"^{message}"):
-        simulate(_satellite(devices), environment, DynamicsConfig(forces=[], torques=[]), state, solver, backend=backend)
+        simulate(
+            _satellite(devices),
+            environment,
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            solver,
+            backend=backend,
+        )
 
 
 @pytest.mark.parametrize(("group", "index", "field", "value", "message"), CASES)

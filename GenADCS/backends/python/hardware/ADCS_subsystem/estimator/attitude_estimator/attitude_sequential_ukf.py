@@ -708,7 +708,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: sequential UKF gyro update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: sequential UKF gyro update skipped (innovation covariance is singular)"
+                    )
                 continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
@@ -739,7 +741,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)"
+                    )
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -798,7 +802,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: sequential UKF direction update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: sequential UKF direction update skipped (innovation covariance is singular)"
+                    )
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)

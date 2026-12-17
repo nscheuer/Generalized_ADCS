@@ -1,11 +1,7 @@
 //! Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, rotation_to_q,
-    so3_left_jacobian, sym_dyn,
-    AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
-};
+use super::augmented_attitude_mekf::{identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
     compute_measurement_sigma_points, propagate_sigma_points_augmented,
@@ -14,6 +10,7 @@ use super::augmented_attitude_ukf::{
 };
 use super::base::Mat3;
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
+use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeSRUKF {
@@ -593,7 +590,11 @@ fn step_impl(
             sensor_config,
             sensor_bias_map,
         ) else {
-            sensor_config.report_skipped(i, format_args!("augmented SRUKF sensor {i}"), "predicted measurement is not finite");
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented SRUKF sensor {i}"),
+                "predicted measurement is not finite",
+            );
             continue;
         };
 
@@ -646,7 +647,11 @@ fn step_impl(
             }
             (q, w, aug_state, s_mat) = corr.next;
         } else {
-            sensor_config.report_skipped(i, "augmented SRUKF measurement", "innovation covariance is singular");
+            sensor_config.report_skipped(
+                i,
+                "augmented SRUKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

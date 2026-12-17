@@ -162,8 +162,15 @@ void orbit_update(int kind, OrbitEstimate &estimate,
       continue;
     const Matrix6 r = measurement_covariance(m.noise, ecef_axes, julian_date);
     const Matrix6 s = p + r;
+    // Partial-pivot LU assumes invertibility. Match the Rust solve's exact
+    // pivot check without imposing a cutoff across position and velocity units.
+    const auto lu = s.partialPivLu();
+    const auto pivots = lu.matrixLU().diagonal();
+    if (!pivots.allFinite() || (pivots.array() == 0.0).any()) {
+      throw std::invalid_argument("singular innovation covariance");
+    }
     // K = P S^-1 with S and P symmetric.
-    const Matrix6 gain = s.lu().solve(p).transpose();
+    const Matrix6 gain = lu.solve(p).transpose();
     x += gain * (m.value - x);
     const Matrix6 joseph = eye - gain;
     const Matrix6 updated =

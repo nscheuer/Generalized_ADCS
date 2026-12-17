@@ -14,10 +14,12 @@ namespace omni::dynamics {
 /// @param seed Simulation seed.
 /// @param tick Plant step whose draw is used.
 /// @param stream Philox stream of this model.
-/// @return force + L z in body coordinates [N]; no draw when L is zero.
+/// @param profile Optional rows of means, lower bounds and upper bounds on noise.
+/// @return force plus the shifted, clipped draw in body coordinates [N]; no draw when L is zero.
 V body_fixed_force_body(const V &force, const M &noise_factor,
                         std::uint64_t seed, std::uint64_t tick,
-                        std::uint32_t stream = disturbance_stream);
+                        std::uint32_t stream = disturbance_stream,
+                        const M *profile = nullptr);
 /// Return the inertial force [N] and the body torque arm x F [N m].
 /// @param q Attitude quaternion transforming inertial to body coordinates.
 /// @param force Nominal force in body coordinates [N].
@@ -26,8 +28,10 @@ V body_fixed_force_body(const V &force, const M &noise_factor,
 /// @param seed Simulation seed.
 /// @param tick Plant step whose draw is used.
 /// @param stream Philox stream of this model.
+/// @param profile Optional rows of means, lower bounds and upper bounds on noise.
 std::pair<V, V> body_fixed_force(const Q &q, const V &force, const V &arm,
                                  const M &noise_factor, std::uint64_t seed,
                                  std::uint64_t tick,
-                                 std::uint32_t stream = disturbance_stream);
+                                 std::uint32_t stream = disturbance_stream,
+                                 const M *profile = nullptr);
 } // namespace omni::dynamics

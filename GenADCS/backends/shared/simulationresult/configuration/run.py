@@ -184,6 +184,12 @@ def snapshot_taken() -> bool:
     return bool(getattr(_ACTIVE, "depth", 0)) and bool(getattr(_ACTIVE, "taken", False))
 
 
+def share_recording() -> Any:
+    """A thread initializer, so that nested ``simulate()`` calls there take no new snapshot."""
+    state = dict(_ACTIVE.__dict__)
+    return lambda: _ACTIVE.__dict__.update(state)
+
+
 def _needs_reattachment(block) -> str | None:
     """Name the first saved callback entry in ``block``, if any."""
     if isinstance(block, dict):

@@ -427,8 +427,8 @@ void test_estimator_failure_uses_a_separate_latch_and_timer() {
   auto sm = std::make_shared<StateMachine>(
       "track", std::vector<Mode>{Mode("track"), Mode("safe")},
       std::vector<Transition>{
-          Transition("track", "safe", std::make_shared<HoldFor>(
-              std::make_shared<EstimatorFailed>(), 2.0)),
+          Transition("track", "safe",
+                     std::make_shared<HoldFor>(std::make_shared<EstimatorFailed>(), 2.0)),
           Transition("safe", "track", std::make_shared<EstimatorFailed>(true))});
   expect_throws([&]() { OBCSubsystem(sm, nullptr, 1, {}, "hold", 0); });
   expect_throws([&]() { OBCSubsystem(sm, nullptr, 1, {}, "zero", 2); });

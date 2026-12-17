@@ -15,6 +15,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     RuntimeParameters,
     _body_torque,
     _environment_conditions,
+    _stage_runtime,
     _wheel_derivative,
     prepare_runtime,
     project_wheel_momentum,
@@ -126,15 +127,16 @@ def _integrate_attitude(
     p: RuntimeParameters,
     record_every: int,
     output: np.ndarray,
+    stages,
     seed: int = 0,
 ) -> None:
-    """Run every attitude step inside one Numba call."""
+    """Refresh the full runtime once per step. All four stages share its held arrays."""
     total_steps = full_steps + int(remainder > 0.0)
     for row in range(total_steps):
         elapsed = row * dt
         step_dt = remainder if row == full_steps else dt
         refresh_body_disturbances(p, seed, row)
-        y = _rk4_attitude_step(y, initial_jd + elapsed / SECONDS_PER_DAY, step_dt, p)
+        y = _rk4_attitude_step(y, initial_jd + elapsed / SECONDS_PER_DAY, step_dt, stages)
         completed = row + 1
         if completed % record_every == 0:
             output[completed // record_every] = y
@@ -202,6 +204,7 @@ class RK4AttitudePropagator:
                 runtime,
                 record_every,
                 output,
+                _stage_runtime(runtime),
                 seed,
             )
         return elapsed, output
@@ -218,7 +221,9 @@ class RK4AttitudePropagator:
         if runtime.wheel_commands.size:
             project_wheel_momentum(y, runtime)
         refresh_body_disturbances(runtime, 0, 0)
-        result = _rk4_attitude_step(y, state.orbit.julian_date, self.dt, runtime)
+        result = _rk4_attitude_step(
+            y, state.orbit.julian_date, self.dt, _stage_runtime(runtime)
+        )
         # The orbit stays frozen but its epoch advances by dt, so a loop of
         # step() calls evaluates time-dependent torques at the right time.
         orbit = OrbitalState.from_cartesian(

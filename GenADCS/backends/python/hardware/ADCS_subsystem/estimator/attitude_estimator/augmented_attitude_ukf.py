@@ -689,7 +689,7 @@ def step_augmented_ukf(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
@@ -701,18 +701,54 @@ def step_augmented_ukf(
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_ukf(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, alpha, beta, kappa, 0, None, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        alpha,
+        beta,
+        kappa,
+        0,
+        None,
+        None,
     )
 
 
 @njit(cache=True, nogil=True)
 def _step_augmented_ukf(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, alpha, beta, kappa, flags, diagnostics, skipped,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    alpha: float,
+    beta: float,
+    kappa: float | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -848,7 +884,9 @@ def _step_augmented_ukf(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
+                print(
+                    "WARNING: augmented UKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
         if diagnostics is not None and flags & 0x370:
             post = residual

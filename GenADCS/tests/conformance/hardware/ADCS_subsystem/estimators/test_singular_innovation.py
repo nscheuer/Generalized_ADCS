@@ -187,7 +187,8 @@ def test_singular_innovation_is_skipped_with_one_warning(
 @pytest.mark.parametrize("cls", [AttitudeSequentialSRUKF, AugmentedAttitudeSRUKF])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
 def test_srukf_fallback_preserves_relative_singularity_rule(
-    backend: str, cls: Any,
+    backend: str,
+    cls: Any,
 ) -> None:
     # Both measurements have a Cholesky diagonal below 1e-15, forcing
     # refactorization. Test the unmodified covariance before any repair.

@@ -4,6 +4,7 @@ Vectors are in metres and tesla where applicable. Orientation and misalignment
 are scalar-first quaternions rotating body coordinates into sensor coordinates.
 """
 
+from enum import IntEnum
 from typing import Any
 
 import numpy as np
@@ -11,6 +12,19 @@ from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.shared.validation import check_shape
+
+
+class StandaloneStream(IntEnum):
+    """Stable Philox words for direct reads. The upper bit selects a bias walk."""
+
+    GYROSCOPE = 0x40000100
+    MAGNETOMETER = 0x40000101
+    AUTONOMOUS_STAR_TRACKER = 0x40000102
+    COARSE_SUN_SENSOR = 0x40000103
+    FINE_SUN_SENSOR = 0x40000104
+    FINE_EARTH_SENSOR = 0x40000105
+    GNSS = 0x40000106
+    ACCELEROMETER = 0x40000107
 
 
 def validate_fine_sensor_fov(fov_half_angles: np.ndarray) -> None:
@@ -28,7 +42,8 @@ def advance_sensor_bias(
     model = sensor.bias_model
     scalar = np.ndim(sensor.bias) == 0
     model.bias = np.atleast_1d(np.array(sensor.bias, dtype=float))
-    model.advance(elapsed_seconds, standard_normal_draw, getattr(sensor, "seed", 0))
+    stream = int(getattr(sensor, "_measurement_stream", 0)) | 0x80000000
+    model.advance(elapsed_seconds, standard_normal_draw, getattr(sensor, "seed", 0), stream)
     sensor.bias = model.bias.item() if scalar else model.bias.copy()
 
 

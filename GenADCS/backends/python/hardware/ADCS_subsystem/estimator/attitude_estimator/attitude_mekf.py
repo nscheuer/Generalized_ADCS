@@ -57,6 +57,7 @@ def predict(
     """Propagate the nominal state and its left/body attitude error."""
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     rotation = -w * dt
     increment = rotation_vector_to_quaternion(rotation)
     q_next = normalize_quaternion(multiply(increment, q))
@@ -167,9 +168,9 @@ def step(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
-    model=None,
-    inputs=None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
     skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings at one sensor tick.
@@ -244,7 +245,9 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: MEKF star tracker update skipped (innovation covariance is singular)")
+                    print(
+                        "WARNING: MEKF star tracker update skipped (innovation covariance is singular)"
+                    )
     return q, w, p
 
 
@@ -260,10 +263,10 @@ def step_with_diagnostics(
     flags: int,
     truth_q: np.ndarray,
     truth_w: np.ndarray,
-    diagnostics: np.ndarray,
-    references=None,
-    model=None,
-    inputs=None,
+    diagnostics: np.ndarray | None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
     skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compiled update; diagnostics describe the last valid measurement at a tick.
@@ -327,7 +330,9 @@ def step_with_diagnostics(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: MEKF measurement update skipped (innovation covariance is singular)")
+                print(
+                    "WARNING: MEKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
         gain = solved.T
         delta = gain @ residual

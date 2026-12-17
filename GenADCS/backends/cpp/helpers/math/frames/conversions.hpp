@@ -1,3 +1,5 @@
+// Rotations between GCRF, ECEF, Body, LVLH and TEME. LVLH means RSW axes:
+// radial, along-track, cross-track. See docs/source/CONVENTIONS.md.
 #ifndef ADCS_OMNI_FRAMES_CONVERSIONS_HPP
 #define ADCS_OMNI_FRAMES_CONVERSIONS_HPP
 

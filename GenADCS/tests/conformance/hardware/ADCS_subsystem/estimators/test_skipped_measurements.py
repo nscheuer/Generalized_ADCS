@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    GNSS,
     ADCSSubsystem,
     AttitudeMEKF,
     AttitudeSequentialUKF,
@@ -18,7 +19,6 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    GNSS,
     Gyroscope,
     OrbitalState,
     ResultsFormat,
@@ -76,8 +76,14 @@ DYNAMICS = DynamicsConfig(forces=[], torques=[])
 def test_counts_belong_to_the_sensor_and_survive_sparse_output(backend: str, cls: Any) -> None:
     satellite = _satellite(cls, (1e-6 * np.eye(3), SINGULAR))
     result = simulate(
-        satellite, ENVIRONMENT, DYNAMICS, _state(), _solver(), backend=backend,
-        resultsformat=ResultsFormat(N=2, skipped_measurements=True), seed=1,
+        satellite,
+        ENVIRONMENT,
+        DYNAMICS,
+        _state(),
+        _solver(),
+        backend=backend,
+        resultsformat=ResultsFormat(N=2, skipped_measurements=True),
+        seed=1,
     )
     # Rows at 0, 2 and 4 s; the updates lost at 1 and 3 s are still counted.
     np.testing.assert_array_equal(
@@ -91,8 +97,14 @@ def test_fleet_members_keep_their_own_counts(backend: str) -> None:
     good = _satellite(AttitudeMEKF, (1e-6 * np.eye(3),))
     bad = _satellite(AttitudeMEKF, (SINGULAR,))
     result = simulate_constellation(
-        [good, bad], ENVIRONMENT, DYNAMICS, [_state(), _state()], _solver(), backend=backend,
-        resultsformat=ResultsFormat(N=4, skipped_measurements=True), seed=1,
+        [good, bad],
+        ENVIRONMENT,
+        DYNAMICS,
+        [_state(), _state()],
+        _solver(),
+        backend=backend,
+        resultsformat=ResultsFormat(N=4, skipped_measurements=True),
+        seed=1,
     )
     np.testing.assert_array_equal(
         result.satellites["sat_000"].skipped_measurements, np.zeros((2, 2))
@@ -105,8 +117,14 @@ def test_fleet_members_keep_their_own_counts(backend: str) -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_one_warning_names_the_first_skip(backend: str, capfd: Any) -> None:
     result = simulate(
-        _satellite(AttitudeMEKF, (SINGULAR,)), ENVIRONMENT, DYNAMICS, _state(), _solver(),
-        backend=backend, resultsformat=ResultsFormat(), seed=1,
+        _satellite(AttitudeMEKF, (SINGULAR,)),
+        ENVIRONMENT,
+        DYNAMICS,
+        _state(),
+        _solver(),
+        backend=backend,
+        resultsformat=ResultsFormat(),
+        seed=1,
     )
     assert result.satellites["sat_000"].skipped_measurements is None
     captured = capfd.readouterr()
