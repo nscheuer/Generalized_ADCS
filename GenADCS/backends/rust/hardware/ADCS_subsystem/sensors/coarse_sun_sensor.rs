@@ -16,6 +16,9 @@ use super::kernels::{self, Mat3, Vec3};
 use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
 use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
+use math_native::{
+    matmul3 as matmul, skew3 as skew, so3_left_jacobian as left_jacobian, transpose3 as transpose,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoarseSunSensor {
@@ -544,12 +547,6 @@ fn coarse_attitude_jacobian(
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
-fn transpose(a: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn matmul(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
 fn add3(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
 }
@@ -561,22 +558,4 @@ fn identity() -> Mat3 {
 }
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i] * b[j]))
-}
-fn skew(v: Vec3) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn left_jacobian(d: Vec3) -> Mat3 {
-    let t = dot(d, d).sqrt();
-    let a = if t < 1e-5 {
-        0.5 - t * t / 24.
-    } else {
-        (1. - t.cos()) / (t * t)
-    };
-    let b = if t < 1e-5 {
-        1. / 6. - t * t / 120.
-    } else {
-        (t - t.sin()) / (t * t * t)
-    };
-    let x = skew(d);
-    add3(identity(), add3(scale(x, a), scale(matmul(x, x), b)))
 }

@@ -149,46 +149,8 @@ pub fn calendar_jd(year: i32, month: i32, day: i32) -> f64 {
 }
 
 pub fn tt_jd(utc: f64) -> Result<f64, String> {
-    // UTC effective dates and TAI-UTC seconds, from 1972 through the present.
-    const LEAPS: &[(f64, f64)] = &[
-        (2441317.5, 10.),
-        (2441499.5, 11.),
-        (2441683.5, 12.),
-        (2442048.5, 13.),
-        (2442413.5, 14.),
-        (2442778.5, 15.),
-        (2443144.5, 16.),
-        (2443509.5, 17.),
-        (2443874.5, 18.),
-        (2444239.5, 19.),
-        (2444786.5, 20.),
-        (2445151.5, 21.),
-        (2445516.5, 22.),
-        (2446247.5, 23.),
-        (2447161.5, 24.),
-        (2447892.5, 25.),
-        (2448257.5, 26.),
-        (2448804.5, 27.),
-        (2449169.5, 28.),
-        (2449534.5, 29.),
-        (2450083.5, 30.),
-        (2450630.5, 31.),
-        (2451179.5, 32.),
-        (2453736.5, 33.),
-        (2454832.5, 34.),
-        (2456109.5, 35.),
-        (2457204.5, 36.),
-        (2457754.5, 37.),
-    ];
-    if utc < LEAPS[0].0 {
-        return Err("UTC/TT conversion is supported from 1972-01-01".to_owned());
-    }
-    let mut offset = 10.;
-    for &(jd, seconds) in LEAPS {
-        if utc >= jd {
-            offset = seconds;
-        }
-    }
+    let offset = math_native::tai_offset_native(utc)
+        .map_err(|_| "UTC/TT conversion is supported from 1972-01-01".to_owned())?;
     Ok(utc + (offset + 32.184) / 86400.)
 }
 

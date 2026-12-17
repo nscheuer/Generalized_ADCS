@@ -103,6 +103,7 @@ dependencies = [
 name = "adcs-omni-rust-magnetic-field"
 version = "0.1.0"
 dependencies = [
+ "adcs-omni-rust-math",
  "numpy",
  "pyo3",
 ]

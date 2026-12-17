@@ -20,6 +20,10 @@
 use super::base::{Mat3, Mat6};
 use math_native::matrix_exponential::{van_loan_discretize, zero_order_hold_noise};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    cross3, quaternion_derivative_native as quaternion_derivative, dot3, matmul3, rotvec_to_quat
+    as rotation_to_q, skew3 as skew,
+};
 use nalgebra::Matrix3;
 
 pub const ENVIRONMENT_SIZE: usize = 17;
@@ -606,22 +610,6 @@ pub fn discrete_noise(
     ))
 }
 
-fn quaternion_derivative(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
-    [
-        0.5 * (q[1] * w[0] + q[2] * w[1] + q[3] * w[2]),
-        -0.5 * (q[0] * w[0] + w[1] * q[3] - w[2] * q[2]),
-        -0.5 * (q[0] * w[1] + w[2] * q[1] - w[0] * q[3]),
-        -0.5 * (q[0] * w[2] + w[0] * q[2] - w[1] * q[1]),
-    ]
-}
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = norm3(v);
-    if angle < 1e-12 {
-        return normalize([1.0, 0.5 * v[0], 0.5 * v[1], 0.5 * v[2]]);
-    }
-    let s = (0.5 * angle).sin() / angle;
-    [(0.5 * angle).cos(), v[0] * s, v[1] * s, v[2] * s]
-}
 /// Body-from-inertial rotation of the scalar-first quaternion `q`.
 fn dcm(q: [f64; 4]) -> Mat3 {
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
@@ -630,12 +618,6 @@ fn dcm(q: [f64; 4]) -> Mat3 {
         [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
         [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
     ]
-}
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}
-fn matmul3(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -646,18 +628,8 @@ fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 fn norm3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
-}
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 fn inverse3(a: Mat3) -> Option<Mat3> {
     let c00 = a[1][1] * a[2][2] - a[1][2] * a[2][1];
