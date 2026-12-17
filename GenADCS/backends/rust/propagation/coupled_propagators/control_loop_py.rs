@@ -183,9 +183,9 @@ fn extract_goal(
         GOAL_COORDINATE => {
             let lat: f64 = record.getattr("lat_deg")?.extract()?;
             let lon: f64 = record.getattr("lon_deg")?.extract()?;
-            let alt: f64 = record.getattr("alt_km")?.extract()?;
+            let alt_km: f64 = record.getattr("alt_km")?.extract()?;
             let boresight = boresight()?;
-            let g = CoordinateGoal::new(lat, lon, Some(alt))
+            let g = CoordinateGoal::new(lat, lon, Some(alt_km))
                 .and_then(|g| g.with_boresight(boresight))
                 .map_err(PyValueError::new_err)?
                 .with_constrain_roll(constrain_roll()?);
@@ -199,10 +199,10 @@ fn extract_goal(
         GOAL_COORDINATE_FMC => {
             let lat: f64 = record.getattr("lat_deg")?.extract()?;
             let lon: f64 = record.getattr("lon_deg")?.extract()?;
-            let alt: f64 = record.getattr("alt_km")?.extract()?;
+            let alt_km: f64 = record.getattr("alt_km")?.extract()?;
             let fmc: f64 = record.getattr("fmc_level")?.extract()?;
             let max_off_nadir: f64 = record.getattr("max_off_nadir_deg")?.extract()?;
-            let g = CoordinateFMCGoal::new(lat, lon, Some(alt), Some(fmc), Some(max_off_nadir))
+            let g = CoordinateFMCGoal::new(lat, lon, Some(alt_km), Some(fmc), Some(max_off_nadir))
                 .map_err(PyValueError::new_err)?
                 .with_constrain_roll(constrain_roll()?);
             Ok((

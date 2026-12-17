@@ -591,12 +591,12 @@ private:
            static_cast<int>(hold_sources.size()));
       hold_sources.push_back(sources);
     } else if (const auto *fov = dynamic_cast<const InFOV *>(t)) {
-      emit_place(COND_IN_FOV, fov->lat(), fov->lon(), fov->alt(),
+      emit_place(COND_IN_FOV, fov->lat(), fov->lon(), fov->alt_km(),
                  std::cos(radians(fov->max_off_nadir_deg())), fov->negate());
     } else if (const auto *station =
                    dynamic_cast<const GroundStationElevationAbove *>(t)) {
       emit_place(COND_GS_ELEV_ABOVE, station->lat(), station->lon(),
-                 station->alt(), std::sin(radians(station->min_el_deg())),
+                 station->alt_km(), std::sin(radians(station->min_el_deg())),
                  station->negate());
     } else if (const auto *below = dynamic_cast<const SunAngleBelow *>(t)) {
       emit_sun(COND_SUN_ANGLE_BELOW, *below, below->max_deg());
@@ -792,7 +792,7 @@ Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
     } else if (const auto *fov = dynamic_cast<const InFOV *>(trigger)) {
       const auto place =
           std::make_shared<omni::hardware::goals::CoordinateGoal>(
-              fov->lat(), fov->lon(), fov->alt());
+              fov->lat(), fov->lon(), fov->alt_km());
       int goal = -1;
       if (fov->goal()) {
         goal = goals.register_goal(fov->goal());
