@@ -163,15 +163,15 @@ def test_invalid_boresight_raises(goals: Any, boresight: tuple[float, float, flo
 
 
 @pytest.mark.parametrize("pole", [-1.0, 1.0])
-@pytest.mark.parametrize("tilt", [0.0, 1e-180, 1e-9, 1.4e-6, 1.43e-6, 1e-5])
+@pytest.mark.parametrize("tilt", [0.0, 1e-180, 1e-15, 1e-9, 1.4e-6, 1.43e-6, 1e-5])
 def test_constrained_boresight_near_poles(
     goals: Any, runtime: Any, pole: float, tilt: float
 ) -> None:
-    """A tilt along a fixed meridian must not change the chosen rotation axis."""
+    """Preserve the chosen meridian for tilts above roundoff at the antipode."""
     # Near -Z, the axial component can round to -1 while tilt remains nonzero.
     axis = np.array([-math.sqrt(0.75), 0.5, 0.0])
     b = np.array([tilt * axis[1], -tilt * axis[0], pole])
-    if tilt == 0.0:
+    if tilt == 0.0 or (pole < 0.0 and tilt == 1e-180):
         mount = _R_MINUS_Z if pole < 0 else np.eye(3)
     else:
         # Independent axis-angle quaternion for the known mounting meridian.
@@ -195,3 +195,22 @@ def test_constrained_boresight_near_poles(
     y /= np.linalg.norm(y)
     frame = np.stack((np.cross(y, z), y, z))
     np.testing.assert_allclose(_hamilton_dcm(q), mount @ frame, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("goal_kind", ["nadir", "coordinate"])
+def test_roundoff_at_minus_z_keeps_the_half_turn_about_x(
+    goals: Any, runtime: Any, goal_kind: str
+) -> None:
+    """An intended half-turn about X must not change roll due to sin(pi)."""
+    if goal_kind == "nadir":
+        make_goal, args = goals.NadirGoal, ()
+    else:
+        make_goal, args = goals.CoordinateGoal, (LAT, LON, ALT_KM)
+    exact = make_goal(*args, boresight=[0.0, 0.0, -1.0], constrain_roll=True)
+    rounded = make_goal(
+        *args, boresight=[math.sin(math.pi), 0.0, math.cos(math.pi)], constrain_roll=True
+    )
+    q0, w0 = exact.reference(STATE, EPOCH_JD, runtime)
+    q, w = rounded.reference(STATE, EPOCH_JD, runtime)
+    np.testing.assert_array_equal(_hamilton_dcm(q), _hamilton_dcm(q0))
+    np.testing.assert_array_equal(w, w0)

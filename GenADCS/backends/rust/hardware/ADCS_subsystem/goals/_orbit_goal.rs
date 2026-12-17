@@ -48,8 +48,9 @@ pub fn validate_boresight(boresight: Option<[f64; 3]>) -> Result<[f64; 3], Strin
 pub(super) fn boresight_rotation(boresight: [f64; 3]) -> [[f64; 3]; 3] {
     let [bx, by, bz] = boresight;
     let scale = bx.abs().max(by.abs());
-    if scale == 0.0 {
-        // Only exact -Z needs a choice of axis. Keep the half-turn about +X.
+    // Roundoff such as sin(pi) must not select the roll at the -Z antipode.
+    const POLE_TOLERANCE: f64 = 4.0 * f64::EPSILON;
+    if scale == 0.0 || (bz < 0.0 && bx.hypot(by) <= POLE_TOLERANCE) {
         let sign = if bz < 0.0 { -1.0 } else { 1.0 };
         return [[1.0, 0.0, 0.0], [0.0, sign, 0.0], [0.0, 0.0, sign]];
     }

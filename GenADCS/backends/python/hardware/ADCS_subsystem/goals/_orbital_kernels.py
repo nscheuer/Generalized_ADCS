@@ -30,8 +30,9 @@ def _boresight_rotation(boresight: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return the rotation matrix mapping +Z [0, 0, 1] to unit vector boresight."""
     bx, by, bz = boresight[0], boresight[1], boresight[2]
     scale = max(abs(bx), abs(by))
-    if scale == 0.0:
-        # Only exact -Z needs a choice of axis. Keep the half-turn about +X.
+    # Roundoff such as sin(pi) must not select the roll at the -Z antipode.
+    pole_tolerance = 4.0 * np.finfo(np.float64).eps
+    if scale == 0.0 or (bz < 0.0 and np.hypot(bx, by) <= pole_tolerance):
         rot = np.eye(3)
         if bz < 0.0:
             rot[1, 1] = -1.0

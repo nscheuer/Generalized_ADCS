@@ -7,6 +7,7 @@
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -52,8 +53,9 @@ Eigen::Matrix3d boresight_rotation(const Vector3 &boresight) {
   const double by = boresight[1];
   const double bz = boresight[2];
   const double scale = std::max(std::abs(bx), std::abs(by));
-  if (scale == 0.0) {
-    // Only exact -Z needs a choice of axis. Keep the half-turn about +X.
+  // Roundoff such as sin(pi) must not select the roll at the -Z antipode.
+  constexpr double pole_tolerance = 4.0 * std::numeric_limits<double>::epsilon();
+  if (scale == 0.0 || (bz < 0.0 && std::hypot(bx, by) <= pole_tolerance)) {
     Eigen::Matrix3d rot = Eigen::Matrix3d::Identity();
     if (bz < 0.0) {
       rot(1, 1) = -1.0;

@@ -21,11 +21,15 @@ first build the reference frame for body +Z. A custom `boresight` rotates that
 frame and its reference rate through the shortest rotation from +Z to the
 specified body axis. Very small mounting tilts still count.
 
-At exactly −Z, many half-turns align the boresight. GenADCS uses a half-turn
-about body +X. Close to −Z the rotation axis depends on the azimuth of the
-mounting tilt, so two different approach directions can give different rolls
-even when their boresights nearly coincide. If the instrument points exactly
-along −Z, specify `[0, 0, -1]` to select the +X convention.
+At −Z, many half-turns align the boresight. GenADCS uses a half-turn about
+body +X. This convention also applies when the normalized axis points
+toward −Z and its horizontal length is at most four double-precision machine
+epsilons (about $8.88 \times 10^{-16}$). That keeps `[sin(pi), 0, cos(pi)]`
+and `[0, 0, -1]` at the same roll.
+
+Above this roundoff threshold, the rotation axis depends on the azimuth of
+the mounting tilt. Approaching −Z along different meridians can therefore
+give different rolls even when the boresights nearly coincide.
 
 ## Sun pointing and roll
 
