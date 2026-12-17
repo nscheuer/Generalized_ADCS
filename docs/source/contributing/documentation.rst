@@ -5,7 +5,15 @@ The documentation is built with Sphinx. Pages are written in reStructuredText
 or MyST Markdown; the API reference is assembled from docstrings and doc
 comments in the three backends. To build it on your machine, see
 :doc:`../local_build`.
-Sphinx runs ``docs/generate_python_api.py`` to rebuild ``docs/source/backends/python_reference/``. Edit the Python docstrings for those pages and maintain the component guides by hand.
+Sphinx runs ``docs/generate_python_api.py`` to rebuild
+``docs/source/backends/python_reference/``. Edit the Python docstrings for
+those pages and maintain the component guides by hand.
+
+For each module page the generator first looks for the matching backend
+module. When a compiled binding has no such file, it looks for classes with
+the same names imported directly by the corresponding package in
+``__init__.py``. Export a new goal there to include its native reference.
+Keep the examples and behavior in :doc:`../backends/hardware/goals` in sync.
 
 API pages for the three backends
 --------------------------------
