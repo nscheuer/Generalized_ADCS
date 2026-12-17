@@ -75,3 +75,49 @@ def test_defaults_add_zero_mean_unclipped_noise(noise_api: Any) -> None:
 def test_invalid_mean_and_bounds_raise(noise_api: Any, kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         noise_api.Noise(**kwargs)
+
+
+def test_standalone_seed_restores_the_same_first_draw(noise_api: Any) -> None:
+    """Use a high-bit seed and more components than fit in one Philox block."""
+    # Independent Philox reference in test_sensor_noise_keying, with counter
+    # words (tick, 0, 0x40000000, block), key (7, 0x80000000), Box-Muller.
+    first = [
+        0.09945807710839508,
+        0.30560886892632366,
+        0.01081631847737297,
+        -0.055510554701086415,
+        -1.0835734582824073,
+    ]
+    second = [
+        -0.8421391298253773,
+        -0.8503951026624756,
+        0.7499652458574975,
+        0.042047184803358284,
+        1.4155292794934469,
+    ]
+    noise = noise_api.Noise(np.eye(5))
+    value = np.zeros(5)
+    noise.seed = 2**63 + 7
+    np.testing.assert_allclose(noise.apply(value, 1.0), first, rtol=0, atol=1e-14)
+    external = np.random.default_rng(4)
+    np.testing.assert_array_equal(
+        noise.apply(value, 1.0, rng=external),
+        np.random.default_rng(4).standard_normal(5),
+    )
+    np.testing.assert_allclose(noise.apply(value, 1.0), second, rtol=0, atol=1e-14)
+    noise.seed = 2**63 + 7
+    np.testing.assert_allclose(noise.apply(value, 1.0), first, rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("bad", [True, np.bool_(False), -1, 1.0, 2**64])
+def test_invalid_seed_preserves_the_stream(noise_api: Any, bad: object) -> None:
+    noise = noise_api.Noise(np.eye(2))
+    noise.seed = np.uint64(2**64 - 1)
+    value = np.zeros(2)
+    noise.apply(value, 1.0)
+    with pytest.raises(ValueError, match="seed"):
+        noise.seed = bad
+    assert noise.seed == 2**64 - 1
+    # Second draw from the independent Philox reference above at the largest seed.
+    expected = [0.43638783635524087, -1.0368284173733993]
+    np.testing.assert_allclose(noise.apply(value, 1.0), expected, rtol=0, atol=1e-14)

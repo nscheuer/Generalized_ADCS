@@ -79,3 +79,17 @@ def test_rejected_value_preserves_supplied_generator(
     np.testing.assert_array_equal(
         rng.standard_normal(3), np.random.default_rng(77).standard_normal(3)
     )
+
+
+def test_gaussian_white_reseeding_uses_the_standalone_stream() -> None:
+    model = import_module("GenADCS.backends.rust.noise").GaussianWhiteNoise(2.0)
+    value = np.zeros(3)
+    # Philox stream 0x40000000 at seed 7, tick 0, scaled by the configured sigma.
+    first = [-2.5960896063321596, -1.22941893547936, -0.9697093220864032]
+    model.seed = 7
+    np.testing.assert_allclose(model.apply(value, 1.0), first, rtol=0, atol=1e-14)
+    with pytest.raises(ValueError, match="seed"):
+        model.seed = True
+    assert model.seed == 7
+    model.seed = 7
+    np.testing.assert_allclose(model.apply(value, 1.0), first, rtol=0, atol=1e-14)

@@ -35,8 +35,23 @@ impl OwnStream {
     pub(crate) fn seed(&self) -> Option<u64> {
         self.0.map(|(seed, _)| seed)
     }
-    pub(crate) fn set_seed(&mut self, seed: Option<u64>) {
-        self.0 = seed.map(|seed| (seed, 0));
+    pub(crate) fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
+        const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
+        let Some(value) = seed else {
+            self.0 = None;
+            return Ok(());
+        };
+        if value.is_instance_of::<pyo3::types::PyBool>()
+            || !(value.is_instance_of::<pyo3::types::PyInt>()
+                || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
+        {
+            return Err(PyValueError::new_err(MESSAGE));
+        }
+        let seed = value
+            .extract::<u64>()
+            .map_err(|_| PyValueError::new_err(MESSAGE))?;
+        self.0 = Some((seed, 0));
+        Ok(())
     }
     /// The next standard normals, the same as Python for the same seed.
     pub(crate) fn next(&mut self, count: usize) -> Option<Vec<f64>> {
@@ -85,8 +100,8 @@ impl Noise {
         self.own_stream.seed()
     }
     #[setter]
-    fn set_seed(&mut self, seed: Option<u64>) {
-        self.own_stream.set_seed(seed);
+    fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
+        self.own_stream.set_seed(seed)
     }
     #[getter]
     fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {

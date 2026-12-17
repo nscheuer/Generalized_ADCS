@@ -23,8 +23,8 @@ impl GaussianWhiteNoise {
         self.own_stream.seed()
     }
     #[setter]
-    fn set_seed(&mut self, seed: Option<u64>) {
-        self.own_stream.set_seed(seed);
+    fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
+        self.own_stream.set_seed(seed)
     }
     #[getter]
     fn standard_deviation(&self) -> f64 {
