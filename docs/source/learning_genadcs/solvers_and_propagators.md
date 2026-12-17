@@ -31,11 +31,15 @@ two integration paths:
 | `CoupledDOP853Propagator(dt, rtol, atol)` | coupled | Adaptive 8(5,3) Dormand-Prince integrator on the same coupled state. Uses `rtol` and `atol` to control local error between scheduled stops. |
 | `KeplerianOrbitalPropagator(dt)` | split, orbit | Exact, fast two-body Keplerian propagation when orbital perturbations (`J2`, drag, SRP, thrusters) are not needed. |
 | `SGP4OrbitalPropagator(dt, tle=None)` | split, orbit | SGP4/SDP4 from a two-line element set, or from a TLE fitted to the initial state. Includes WGS-72 `J2`-`J4` and B* drag, evaluated at absolute time; other orbit forces are rejected. |
-| `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian orbit. |
+| `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian or SGP4 orbit. |
 | `ReferenceAttitudePropagator(dt, mode)` | split, attitude | Prescribed attitude (`"nadir"`, `"along-track"`, or `"sun"`) without integrating Euler's equations — useful for orbit, power, or sensor-geometry studies. |
 
-`AdaptiveRK45AttitudePropagator` exists in the API but raises
-`NotImplementedError` in 0.3.0.
+The Python API exports `AdaptiveRK45AttitudePropagator` as a placeholder.
+Its `step()` raises `NotImplementedError` and the split solver rejects it at
+setup. Use `RK4AttitudePropagator` for integrated split attitude or
+`CoupledDOP853Propagator` for adaptive coupled integration. See the
+{ref}`backend support table <solver-backend-support>`
+when using custom laws or multiple satellites.
 
 ## Choosing between `Solver` (split) and `CoupledSolver`
 

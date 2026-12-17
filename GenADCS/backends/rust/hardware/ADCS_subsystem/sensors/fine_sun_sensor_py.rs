@@ -1,4 +1,4 @@
-use super::fine_earth_sensor::FineEarthSensor as Native;
+use super::fine_sun_sensor::FineSunSensor as Native;
 use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
@@ -40,6 +40,21 @@ pub struct PyFineSunSensor {
 
 #[pymethods]
 impl PyFineSunSensor {
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.noise_stream.seed
+    }
+
+    #[setter]
+    fn set_seed(&mut self, seed: u64) {
+        self.inner.noise_stream.seed = seed;
+    }
+
+    /// Select the device seed and restart only the measurement counter.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(position, orientation, misalignment, noise, bias, fov_half_angles, estimate_bias=false))]
     fn new(

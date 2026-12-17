@@ -1,5 +1,5 @@
 #pragma once
-#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_batched_ukf.hpp"
+#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/batched_ukf_diagnostics.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_srukf.hpp"
@@ -106,7 +106,7 @@ private:
   Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
       omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
-  /// Dynamics model of the live plain filter, built from that estimator's own
+  /// Dynamics model of the live filter, built from that estimator's own
   /// options when it is loaded; empty keeps constant-rate prediction.
   std::optional<omni::hardware::estimator::ProcessModel> process_;
   struct ThrusterBoundary {
@@ -119,6 +119,9 @@ private:
   // next tick decides whether to replay these prediction intervals.
   bool tracks_thrusters_ = false;
   std::vector<ThrusterBoundary> thruster_boundaries_;
+  bool uses_wheel_impulse() const;
+  void predict_augmented_interval(
+      double dt, const omni::hardware::estimator::ProcessInputs &inputs);
   void predict_interval(double dt,
                         const omni::hardware::estimator::ProcessInputs &inputs);
   void ensure_process_environment(
@@ -158,6 +161,22 @@ private:
   std::vector<Reading> reading_layout_;
   Eigen::VectorXd readings_;
   SampleRows scratch_;
+  // A copied sampler has its own scratch matrices. Bind to those on first use.
+  struct DiagnosticsCache {
+    std::optional<omni::hardware::estimator::detail::BatchedUKFDiagnostics> view;
+    DiagnosticsCache() = default;
+    DiagnosticsCache(const DiagnosticsCache &) noexcept {}
+    DiagnosticsCache(DiagnosticsCache &&other) noexcept {
+      other.view.reset();
+    }
+    // Assignment by value also clears the source view on a move.
+    DiagnosticsCache &operator=(DiagnosticsCache) noexcept {
+      view.reset();
+      return *this;
+    }
+  } diagnostics_;
+  // The fields of scratch_ for the UKF and SRUKF filters.
+  const omni::hardware::estimator::detail::BatchedUKFDiagnostics &diagnostics();
   std::size_t sensor_count_ = 0;
   // Whether an estimator state has been loaded; it survives switches to
   // modes without an estimator.

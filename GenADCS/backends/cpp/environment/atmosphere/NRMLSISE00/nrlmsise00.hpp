@@ -5,12 +5,14 @@
 #include <utility>
 namespace omni::environment {
 /// @brief Compute NRLMSISE-00 atmospheric mass density [kg/m^3] from geodetic coordinates.
-double nrlmsise_density_geodetic(int, double, double, double, double, double,
-                                 double, double, bool,
-                                 const std::array<double, 7> &);
+double nrlmsise_density_geodetic(int doy, double sec, double alt, double lat,
+                                 double lon, double f107, double f107a,
+                                 double ap, bool effective,
+                                 const std::array<double, 7> &ap_hist);
 /// @brief Compute NRLMSISE-00 atmospheric mass density [kg/m^3] at an ECI position and epoch.
-double nrlmsise_density(const Eigen::Vector3d &, double, double, double, double,
-                        bool, const std::array<double, 7> &);
+double nrlmsise_density(const Eigen::Vector3d &p, double jd, double f107,
+                        double f107a, double ap, bool effective,
+                        const std::array<double, 7> &ap_hist);
 /// @brief NRLMSISE-00 density with pinned, recorded or fallback indices.
 ///
 /// Default-constructed, it uses F10.7 = F10.7A = 150 sfu and Ap = 4.

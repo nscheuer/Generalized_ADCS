@@ -120,6 +120,49 @@ def test_uncoupled_is_single_threaded_chunked() -> None:
     assert "Event(" not in src
 
 
+def test_split_prepares_one_stage_view_for_all_chunks(monkeypatch) -> None:
+    env, state, sat, dyn, rf = _make_setup()
+    select = uncoupled_mod._stage_runtime
+    stages = []
+
+    def select_once(runtime):
+        stage = select(runtime)
+        assert not hasattr(stage, "magnetic_g")
+        assert not hasattr(stage, "disturbance_factors")
+        assert not hasattr(stage, "disturbance_profiles")
+        assert stage.wheel_commands is runtime.wheel_commands
+        assert stage.disturbance_torque_b is runtime.disturbance_torque_b
+        stages.append(stage)
+        return stage
+
+    monkeypatch.setattr(uncoupled_mod, "_stage_runtime", select_once)
+    solver = Solver(
+        orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+        attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+        tf=1.0,
+        progress=True,
+        progress_chunk_steps=1,
+    )
+    simulate(sat, env, dyn, state, solver, resultsformat=rf, seed=42)
+    assert len(stages) == 1
+
+
+def test_split_attitude_step_rejects_missing_stage_tables(monkeypatch) -> None:
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False)
+    select = uncoupled_mod._stage_runtime
+
+    def missing_field(runtime):
+        # A magnetorquer needs the field even while its command is zero.
+        return select(runtime)._replace(mtq_axes=np.eye(3), dipole_commands=np.zeros(3))
+
+    monkeypatch.setattr(uncoupled_mod, "_stage_runtime", missing_field)
+    with pytest.raises(ValueError, match="missing required environment tables"):
+        uncoupled_mod.simulate_uncoupled(
+            state, sat, env, dyn, dt=0.25, tf=0.25, record_every=1,
+            sensor_every=0, seed=0, estimator_flags=0,
+        )
+
+
 @pytest.mark.parametrize("chunk_steps", [1, 3, 7, 500])
 def test_uncoupled_progress_matches_non_progress_exact(chunk_steps: int) -> None:
     env, state, sat, dyn, rf = _make_setup(with_adcs=True)
@@ -457,6 +500,83 @@ def test_coupled_dop853_progress_matches_non_progress_exact(chunk_steps: int) ->
             "commanded_wheel_torque",
         ),
     )
+
+
+def test_dop853_progress_preserves_held_noise_and_command_times(monkeypatch) -> None:
+    """The magnetic torque depends on epoch even between the noise and ADCS ticks."""
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel, StaticResidualDipoleModel
+    from GenADCS.backends.python.environment import IGRF14
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop,
+    )
+
+    _, state, sat, _, _ = _make_setup(with_adcs=True)
+    env = Environment(magnetic_field=IGRF14())
+    dyn = DynamicsConfig(torques=[
+        ConstantTorqueModel([1e-6, 0.0, -1e-6], noise=GaussianWhiteNoise(1e-6)),
+        StaticResidualDipoleModel(np.array([0.01, -0.02, 0.03])),
+    ])
+    dt = 0.1
+    fields = ResultsFormat(
+        N=1, satellite_position=True, satellite_velocity=True, gyroscope_reading=True,
+        estimated_attitude=True, estimated_rate=True, commanded_wheel_torque=True,
+        disturbance_torque=True,
+    )
+
+    def run(progress, steps):
+        # Each 0.07 s substep ends inside the 0.1 s hold, then the next
+        # substep lands on the hold boundary. Every second hold is an ADCS tick.
+        solver = CoupledSolver(
+            CoupledDOP853Propagator(dt, max_step=0.07), tf=2.43,
+            progress=progress, progress_chunk_steps=steps,
+        )
+        return simulate(sat, env, dyn, state, solver, resultsformat=fields, seed=42)
+
+    base = run(False, 500)
+    member = base.satellites["sat_000"]
+    changes = np.any(np.diff(member.commanded_wheel_torque, axis=0) != 0.0, axis=1)
+    np.testing.assert_array_equal(member.times_s[1:][changes], np.arange(2, 25, 2) * dt)
+    for steps in (1, 3, 7, 500):
+        _assert_results_equal(base, run(True, steps), member.fields)
+    # Quiet runs also yield to Python between chunks to check signals.
+    monkeypatch.setattr(dop, "SIGNAL_CHUNK_STEPS", 1)
+    _assert_results_equal(base, run(False, 500), member.fields)
+
+
+def test_dop853_retries_keep_the_same_draw_through_the_final_fraction() -> None:
+    """After a rejected trial, integrate the held torque over two steps and 0.03 s."""
+    from GenADCS.backends.python.dynamics import BodyFixedForceModel, ConstantTorqueModel
+    from GenADCS.backends.python.helpers.random.philox import standard_normals
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+
+    dt, tf, seed = 24.0, 48.03, 42
+    arm = np.array([0.0, 0.1, 0.0])
+    sat = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.1]),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    dyn = DynamicsConfig(
+        forces=[BodyFixedForceModel(np.zeros(3), arm, GaussianWhiteNoise(1e-5))],
+        torques=[ConstantTorqueModel(np.zeros(3), noise=GaussianWhiteNoise(1e-6))],
+    )
+    prop = CoupledDOP853Propagator(dt)
+    times, states = prop.integrate(state, sat, Environment(), dyn, tf, seed=seed)
+    assert 0.0 < times[1] < dt  # The initial dt trial failed the error test.
+    assert times[-1] == tf
+    # Spherical unit inertia gives dw = (torque + arm x force) * duration.
+    expected = np.array([0.0, 0.0, 0.1])
+    for tick, duration in enumerate((dt, dt, tf - 2 * dt)):
+        force = 1e-5 * standard_normals(np.uint64(seed), tick, 0x60000000, 3)
+        torque = 1e-6 * standard_normals(np.uint64(seed), tick, 0x60000001, 3)
+        expected += (torque + np.cross(arm, force)) * duration
+    np.testing.assert_allclose(states[-1, 4:7], expected, rtol=0.0, atol=1e-15)
+    chunk_times, chunk_states = prop.integrate(
+        state, sat, Environment(), dyn, tf, seed=seed, progress=True, progress_chunk_steps=1,
+    )
+    np.testing.assert_array_equal(chunk_times, times)
+    np.testing.assert_array_equal(chunk_states, states)
 
 
 def test_quiet_dop853_releases_chunks_between_sparse_samples(monkeypatch) -> None:

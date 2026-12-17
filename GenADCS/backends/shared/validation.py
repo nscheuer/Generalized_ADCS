@@ -16,24 +16,7 @@ from typing import Any
 
 import numpy as np
 
-_NATIVE_GOALS = frozenset({
-    "NoGoal",
-    "NadirGoal",
-    "ZenithGoal",
-    "AlongTrackGoal",
-    "CrossTrackGoal",
-    "VelocityGoal",
-    "SunGoal",
-    "QuaternionGoal",
-    "AngularRateGoal",
-    "VectorGoal",
-    "TwoVectorGoal",
-    "CoordinateGoal",
-    "CoordinateFMCGoal",
-    "BFieldGoal",
-    "AntiBFieldGoal",
-    "PerpBFieldGoal",
-})
+from .goal_records import goal_kind
 
 _NATIVE_CONTROLLERS = frozenset({
     "NoController",
@@ -143,8 +126,22 @@ def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
             add(binding[1])
         elif not isinstance(binding, str):
             add(binding)
-    for transition in getattr(mission, "transitions", ()) or ():
-        add(getattr(getattr(transition, "trigger", None), "goal", None))
+    # Native conversion also visits InFOV inside boolean and timed conditions,
+    # even though only a top-level InFOV issues a goal command.
+    transitions = getattr(mission, "transitions", ()) or ()
+    triggers = [getattr(tr, "trigger", None) for tr in transitions]
+    # Keep native wrappers alive so a later child cannot reuse a visited id.
+    seen_triggers: dict[int, Any] = {}
+    while triggers:
+        trigger = triggers.pop()
+        if trigger is None or id(trigger) in seen_triggers:
+            continue
+        seen_triggers[id(trigger)] = trigger
+        add(getattr(trigger, "goal", None))
+        triggers.extend(getattr(trigger, "triggers", ()))  # And, Or
+        child = getattr(trigger, "trigger", None)  # Not, HoldFor
+        if child is not None:
+            triggers.append(child)
     for owner in (mission, obc):
         for entry in getattr(owner, "timeline", ()) or ():
             if len(entry) == 3:
@@ -167,7 +164,27 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
-def validate_wheel_misalignment(wheels: list[Any]) -> None:
+def symmetric_geometry_inertia(value: object) -> np.ndarray:
+    """Prepare one satellite's tensor without changing its input geometry.
+
+    Keep the geometry's elementwise symmetry tolerance. The flight model
+    and the simulated satellite each go through this check independently.
+    """
+    inertia = np.ascontiguousarray(value, dtype=np.float64)
+    if inertia.shape != (3, 3) or not np.isfinite(inertia).all():
+        raise ValueError("geometry.inertia must be a finite 3x3 matrix")
+    if not np.array_equal(inertia, inertia.T):
+        if not np.allclose(inertia, inertia.T):
+            raise ValueError("geometry.inertia must be symmetric")
+        # Average only unequal pairs, leaving the caller's matrix untouched.
+        inertia = inertia.copy()
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            if inertia[i, j] != inertia[j, i]:
+                inertia[i, j] = inertia[j, i] = 0.5 * inertia[i, j] + 0.5 * inertia[j, i]
+    return inertia
+
+
+def validate_wheel_misalignment(wheels: Collection[Any]) -> None:
     """Reject ignored wheel offsets when preparing a simulation or standalone step."""
     for idx, wheel in enumerate(wheels):
         offset = np.asarray(wheel.misalignment, dtype=np.float64)
@@ -178,6 +195,23 @@ def validate_wheel_misalignment(wheels: list[Any]) -> None:
                 f"ReactionWheel[{idx}].misalignment is not implemented. "
                 "Set orientation to the actual spin axis in body coordinates "
                 "and leave misalignment at (0, 0, 0)."
+            )
+
+
+def validate_wheel_torque(wheels: Collection[Any], *, is_model: bool = False) -> None:
+    """Only a separate estimator model can supply wheel command uncertainty."""
+    for idx, wheel in enumerate(wheels):
+        if float(getattr(wheel, "bias", 0.0)) != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].bias is not implemented for simulated wheel torque."
+            )
+        noise = float(getattr(wheel, "noise", 0.0))
+        if is_model:
+            if not np.isfinite(noise) or noise < 0.0:
+                raise ValueError(f"ReactionWheel[{idx}].noise must be finite and nonnegative")
+        elif noise != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].noise is not implemented for simulated wheel torque."
             )
 
 
@@ -271,16 +305,6 @@ def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
         )
 
 
-def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal is supported on C/Rust."""
-    gname = _type_name(goal)
-    if gname not in _NATIVE_GOALS:
-        raise NotImplementedError(
-            f"Goal {gname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_GOALS)})."
-        )
-
-
 def _same_model(left: Any, right: Any) -> bool:
     """Compare built-in model parameters exactly, including array shape and values."""
     if left is right:
@@ -293,7 +317,12 @@ def _same_model(left: Any, right: Any) -> bool:
         for backend in ("python", "cpp", "rust")
     ):
         a, b = vars(left), vars(right)
-        # Disturbance models consume the derived noise_factor, not the noise wrapper.
+        # Compare the effective noise settings, ignoring each wrapper's RNG state.
+        if "noise_factor" in a and "noise_factor" in b:
+            from ._body_disturbances import noise_profile
+
+            if not np.array_equal(noise_profile(a["noise"]), noise_profile(b["noise"])):
+                return False
         return a.keys() == b.keys() and all(
             a[key] is b[key] or np.array_equal(a[key], b[key])
             for key in a
@@ -339,6 +368,28 @@ def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
     )
 
 
+def _validate_initial_estimates(adcs: Any) -> None:
+    """Recheck mutable filter inputs at the public simulation boundary."""
+    for estimator in run_estimators(adcs):
+        quaternion = getattr(estimator, "quaternion", None)
+        if quaternion is None:
+            continue
+        q = np.asarray(quaternion, dtype=np.float64)
+        norm = np.linalg.norm(q)
+        if q.shape != (4,) or not np.isfinite(norm) or norm == 0.0:
+            raise ValueError(
+                f"{type(estimator).__name__} initial quaternion must be a finite nonzero Hamilton 4-vector"
+            )
+
+
+def _validate_thrusters(adcs: Any) -> None:
+    for index, thruster in enumerate(getattr(adcs, "thrusters", ()) or ()):
+        if getattr(thruster, "noise", 0.0) != 0.0:
+            raise NotImplementedError(
+                f"Thruster[{index}] has nonzero noise, which is not supported. Set noise=0.0."
+            )
+
+
 def validate_simulation_config(
     satellite: Any,
     backend: str,
@@ -360,7 +411,10 @@ def validate_simulation_config(
     if adcs is None:
         return
 
+    validate_wheel_torque(getattr(adcs, "reaction_wheels", ()) or ())
     _validate_magnetorquers(adcs, backend)
+    _validate_initial_estimates(adcs)
+    _validate_thrusters(adcs)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
 
     if backend == "Python":
@@ -381,9 +435,10 @@ def validate_simulation_config(
             raise NotImplementedError("CustomEstimator is supported only on the Python backend")
         for ctrl in _iter_controllers_from_adcs(adcs):
             _validate_native_controller(ctrl, backend)
-        obc = getattr(satellite, "obc", None)
-        for goal in _iter_goals_from_adcs(adcs, obc):
-            _validate_native_goal(goal, backend)
+
+    obc = getattr(satellite, "obc", None)
+    for goal in _iter_goals_from_adcs(adcs, obc):
+        goal_kind(goal)
 
 
 def _is_builtin_model(model: object, package: str, supported: Collection[str]) -> bool:
@@ -484,7 +539,9 @@ def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python"
                     f"model_satellite {group}[{index}] is named {model_name!r}; "
                     f"the satellite's is named {name!r}"
                 )
+    validate_wheel_torque(getattr(model_adcs, "reaction_wheels", ()) or (), is_model=True)
     _validate_magnetorquers(model_adcs, backend)
+    _validate_thrusters(model_adcs)
 
 
 def normalize_model_satellites(model_satellites: Any, satellites: list[Any]) -> list[Any]:

@@ -4,7 +4,6 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
-use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::direction_correction::{
@@ -12,6 +11,10 @@ use super::direction_correction::{
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize, so3_left_jacobian};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, rotvec_to_quat as rotation_vector_to_quaternion,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -493,8 +496,8 @@ fn predict_sqrt(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
@@ -591,8 +594,8 @@ fn predict_sqrt_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         return predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa);
@@ -602,7 +605,7 @@ fn predict_sqrt_dynamics(
     let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
     let mut w_mean = [0.0; 3];
     for k in 0..SIGMA_COUNT {
-        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt)?;
         q_prop[k] = qk;
         w_prop[k] = wk;
         for i in 0..3 {
@@ -1478,22 +1481,9 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky_n(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential SRUKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
+        out[56] = super::innovation::attitude_nees(&p, &error);
+        if out[56].is_nan() {
+            eprintln!("WARNING: sequential SRUKF NEES skipped (estimator covariance is singular)");
         }
     }
     state.base.quaternion = q;
@@ -1515,86 +1505,6 @@ fn s_times_s_t(s: Mat6) -> Mat6 {
         }
     }
     p
-}
-
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-#[inline]
-fn rotation_vector_to_quaternion(v: [f64; 3]) -> [f64; 4] {
-    rotation_to_q(v)
-}
-
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
 }
 
 fn identity6() -> Mat6 {

@@ -1,4 +1,5 @@
 #include "augmented_attitude_mekf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "augmented_diagnostics.hpp"
@@ -13,50 +14,12 @@
 namespace omni::hardware::estimator {
 namespace {
 using Q = Eigen::Quaterniond;
-
-Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
-
-Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
-  return s;
-}
-
-Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  return Q(Eigen::AngleAxisd(angle, v / angle));
-}
-
-Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return 2.0 * std::atan2(n, q.w()) * q.vec() / n;
-}
-
-Eigen::Matrix3d left_jacobian(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  const Eigen::Matrix3d k = skew(v);
-  if (angle < 1e-6) {
-    return Eigen::Matrix3d::Identity() + 0.5 * k + k * k / 6.0;
-  }
-  return Eigen::Matrix3d::Identity() +
-         ((1.0 - std::cos(angle)) / (angle * angle)) * k +
-         ((angle - std::sin(angle)) / (angle * angle * angle)) * k * k;
-}
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::skew;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 
 Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
                                       const Eigen::Vector3d &w) {
@@ -248,11 +211,16 @@ AugmentedAttitudeMEKF::AugmentedAttitudeMEKF(
     bool estimate_external_torque_in,
     std::optional<Eigen::Vector3d> initial_external_torque_in,
     Eigen::Vector3d external_torque_psd_in,
-    std::optional<Eigen::Matrix3d> inertia_in, std::set<std::string> record_in)
+    std::optional<Eigen::Matrix3d> inertia_in, std::set<std::string> record_in, const std::string &propagation,
+    std::vector<std::string> disturbance_torques,
+    std::optional<Eigen::VectorXd> control_noise)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
                         std::move(acceleration_psd_in), std::move(record_in),
-                        true),
+                        true, PropagationOptions::make(
+                                  propagation, inertia_in,
+                                  std::move(disturbance_torques),
+                                  std::move(control_noise))),
       sensor_bias_psd_is_scalar(sensor_bias_psd_is_scalar_in),
       sensor_bias_psd_scalar(sensor_bias_psd_scalar_in),
       sensor_bias_psd_vec(std::move(sensor_bias_psd_vec_in)),
@@ -261,6 +229,9 @@ AugmentedAttitudeMEKF::AugmentedAttitudeMEKF(
       estimate_residual_dipole(estimate_residual_dipole_in),
       estimate_external_torque(estimate_external_torque_in),
       inertia(std::move(inertia_in)) {
+  if (options.propagation == Propagation::constant_rate &&
+      (estimate_inertia || estimate_residual_dipole || estimate_external_torque))
+    throw std::invalid_argument("physical parameter estimation requires dynamics");
   if (sensor_bias_psd_is_scalar) {
     if (!std::isfinite(sensor_bias_psd_scalar) ||
         sensor_bias_psd_scalar < 0.0) {
@@ -459,7 +430,8 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     const Eigen::Matrix3d &nominal_inertia,
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt) {
+    double dt,
+    AugmentedProcess *process) {
   detail::validate_augmented_predict_inputs(
       q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
       applied_torque, wheel_momentum, dt);
@@ -472,6 +444,15 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
   const bool dynamic_mode =
       (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
 
+  if (process) {
+    auto [next_q, next_w] = process->predict(q, w, aug_state, dt);
+    Eigen::MatrixXd transition;
+    const auto noise = process->noise(q, w, aug_state, acceleration_psd,
+                                      aug_psd, dt, &transition);
+    const Eigen::MatrixXd next = transition * p * transition.transpose() + noise;
+    return {next_q, next_w, aug_state, 0.5 * (next + next.transpose())};
+  }
+
   Eigen::Vector4d q_next;
   Eigen::Vector3d w_next;
   Eigen::MatrixXd phi = Eigen::MatrixXd::Identity(n_total, n_total);
@@ -482,7 +463,7 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     q_next = vec(increment * quat(q));
     w_next = w;
     phi.topLeftCorner<3, 3>() = increment.toRotationMatrix();
-    phi.block<3, 3>(0, 3) = -left_jacobian(rotation) * dt;
+    phi.block<3, 3>(0, 3) = -so3_left_jacobian(rotation) * dt;
   } else {
     auto propagated = rk4_propagate_state(
         q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
@@ -899,16 +880,13 @@ void AugmentedAttitudeMEKF::update_sample(
                              quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
-    const auto solver = p6.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0).any()) {
+    const double score = attitude_nees(p6, error);
+    if (std::isnan(score)) {
       std::cerr
           << "WARNING: AugmentedMEKF NEES skipped (estimator covariance is "
              "singular)\n";
-    } else {
-      scalar("normalized_estimation_error_squared",
-             error.dot(solver.solve(error)));
     }
+    scalar("normalized_estimation_error_squared", score);
   }
 }
 

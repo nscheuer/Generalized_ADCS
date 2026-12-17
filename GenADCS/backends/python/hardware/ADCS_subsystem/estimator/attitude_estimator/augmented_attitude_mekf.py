@@ -28,6 +28,7 @@ from ...sensors.kernels import (
     vector_measurement,
 )
 from .attitude_sequential_ukf import _record_measurement_diagnostics
+from .augmented_process import _build_inertia
 from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
@@ -78,9 +79,9 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
     3. Residual magnetic dipole ``[mx, my, mz]`` in body frame [A m^2]
     4. External disturbance torque ``[tx, ty, tz]`` in body frame [N m]
 
-    Each augmented block is a random walk. When the inertia, dipole or torque
-    block is enabled, the rate is predicted with Euler's equations; otherwise
-    it is propagated as constant between samples.
+    Each augmented block is a random walk. By default the simulated
+    estimator predicts the rate with Euler's equations, including when
+    sensor biases are the only additional states.
 
     Args:
         quaternion: Initial attitude estimate, a Hamilton quaternion (scalar
@@ -127,12 +128,12 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         external_torque_psd: Random-walk spectral density of the torque
             [(N m)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose diagonal
             is used. Default 0.
-        inertia: Known inertia matrix [kg m^2], a symmetric 3x3 matrix, used
-            in Euler's equations when an inertia, dipole or torque block is
-            enabled and the inertia itself is not estimated. Default None:
-            the simulation passes the spacecraft's own inertia (the identity
-            if none is given). Unused when no dynamics block is enabled,
-            because the rate is then propagated as constant.
+        propagation, inertia, disturbance_torques, control_noise: Simulation
+            process model as in ``AttitudeEstimator``. The default is
+            ``"dynamics"``. Use ``"constant_rate"`` for the previous bias-only
+            prediction. Estimating inertia, dipole or torque requires dynamics.
+            Estimated inertia and dipole replace their fixed model values.
+            Estimated external torque adds to the specified disturbances.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -165,7 +166,10 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         estimate_external_torque: bool = False,
         initial_external_torque: np.ndarray | None = None,
         external_torque_psd: float | np.ndarray = 0.0,
+        propagation: str = "dynamics",
         inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -174,6 +178,10 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -213,13 +221,10 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             self.initial_external_torque = np.zeros(3, dtype=np.float64)
             self.external_torque_psd = np.zeros(3, dtype=np.float64)
 
-        if inertia is not None:
-            j = np.asarray(inertia, dtype=np.float64)
-            if j.shape != (3, 3) or not np.all(np.isfinite(j)) or not np.allclose(j, j.T):
-                raise ValueError("inertia must be a finite symmetric 3x3 matrix")
-            self.inertia: np.ndarray | None = np.ascontiguousarray(j)
-        else:
-            self.inertia = None
+        if propagation == "constant_rate" and (
+            self.estimate_inertia or self.estimate_residual_dipole or self.estimate_external_torque
+        ):
+            raise ValueError("estimating inertia, dipole or external torque requires dynamics propagation")
 
         min_aug = (
             (6 if self.estimate_inertia else 0)
@@ -316,21 +321,6 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             nom_inertia = np.eye(3, dtype=np.float64)
 
         return aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia
-
-
-@njit(cache=True, nogil=True)
-def _build_inertia(j6: np.ndarray) -> np.ndarray:
-    j = np.empty((3, 3), dtype=np.float64)
-    j[0, 0] = j6[0]
-    j[1, 1] = j6[1]
-    j[2, 2] = j6[2]
-    j[0, 1] = j6[3]
-    j[1, 0] = j6[3]
-    j[0, 2] = j6[4]
-    j[2, 0] = j6[4]
-    j[1, 2] = j6[5]
-    j[2, 1] = j6[5]
-    return j
 
 
 @njit(cache=True, nogil=True)
@@ -469,8 +459,8 @@ def predict_augmented(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate nominal state, augmented parameters (random walk), and full covariance."""
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     n_total = p.shape[0]
     n_aug = aug_state.size
     if dt == 0.0:

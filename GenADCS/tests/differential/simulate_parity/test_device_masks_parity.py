@@ -374,8 +374,8 @@ def _simulate_without_devices(placement: str, backend: str, sensors: dict, actua
         {"sensors": lambda d: sensors, "actuators": lambda d: actuators},
         NoController(), NoGoal(), placement, wheels=False,
     )
-    case.satellite.adcs.sensors.clear()
-    case.satellite.adcs.magnetorquers.clear()
+    case.satellite.adcs.sensors = ()
+    case.satellite.adcs.magnetorquers = ()
     simulate(case.satellite, case.environment, case.dynamics, case.state, case.solver,
              backend=backend, seed=case.seed, resultsformat=fmt(satellite_rate=True))
 

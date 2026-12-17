@@ -48,7 +48,7 @@ Every sensor except the star tracker accepts a model as its `bias` argument, in 
 - `simulate()` advances the bias once per sensor tick, also while the sensor is disabled or outside its field of view. The first sample uses the initial value. The random-walk draw for sensor $i$ at tick $k$ comes from the Philox stream `(seed, k, 0x80000000 + i)`, so a run repeats with its seed, does not depend on the other sensors, and follows the same walk on the Python, C++ and Rust backends.
 - Saturation applies to the scaled, biased value. The recorded `*_clean` reading is the ideal value: it has no bias and no scale-factor error.
 - The estimator is not told about the model. It keeps the sensor's initial bias; an augmented estimator can estimate the bias of a sensor with `estimate_bias=True`, and `Bias.process_psd()` gives the matching process noise.
-- A standalone sensor is advanced with `sensor.advance_bias(elapsed_seconds)`, optionally with your own standard-normal draw.
+- A {ref}`standalone sensor <standalone-sensor-streams>` is advanced with `sensor.advance_bias(elapsed_seconds)`, optionally with your own standard-normal draw.
 
 ---
 

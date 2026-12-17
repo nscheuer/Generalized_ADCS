@@ -70,7 +70,7 @@ fn extract_augmented_runtime_state(
     })
 }
 
-/// Read the plain filters' propagation options from an estimator object.
+/// Read the propagation options from an estimator object.
 fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<PropagationOptions> {
     let propagation: String = e.getattr("propagation")?.extract()?;
     let inertia_value = e.getattr("inertia")?;
@@ -103,13 +103,14 @@ fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<Propagatio
     PropagationOptions::new(&propagation, inertia, names, noise).map_err(PyValueError::new_err)
 }
 
-/// Build the plain filter's process model from the runtime, the options and
+/// Build the filter's process model from the runtime, the options and
 /// the actuators' noise. With the estimator's own `model` satellite the
 /// inertia and the actuator geometry are the model's (`adcs` is then the
 /// model's ADCS, whose actuators give the default control noise).
 fn build_process_model(
     r: &Runtime,
     options: &PropagationOptions,
+    wheel_impulse: bool,
     adcs: Option<&PyAny>,
     model: Option<&ModelSatellite>,
 ) -> PyResult<ProcessModel> {
@@ -130,7 +131,7 @@ fn build_process_model(
             noise
         }
     };
-    let (inertia, wheel_axes, wheel_inertias, mtq_axes) = match model {
+    let (inertia, wheel_axes, mut wheel_inertias, mtq_axes) = match model {
         Some(m) => (
             m.inertia,
             m.wheel_axes.clone(),
@@ -144,6 +145,10 @@ fn build_process_model(
             r.mtq_axes.clone(),
         ),
     };
+    // The measured momentum change already includes rotor acceleration.
+    if wheel_impulse {
+        wheel_inertias.fill(0.0);
+    }
     ProcessModel::new(
         options.flags(),
         options.inertia.unwrap_or(inertia),
@@ -162,15 +167,24 @@ fn build_process_model(
     .map_err(PyValueError::new_err)
 }
 
-/// The propagation options of a plain filter (EKF, MEKF and the UKF family);
-/// `None` for the augmented filters and the determinations, which keep their
-/// own model.
-fn plain_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<PropagationOptions>> {
-    Ok(match e.get_type().name()? {
+/// Return a filter's options and whether to use measured wheel impulse.
+fn filter_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<(PropagationOptions, bool)>> {
+    match e.get_type().name()? {
         "AttitudeMEKF" | "AttitudeEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF"
-        | "AttitudeSequentialSRUKF" => Some(extract_propagation_options(py, e)?),
-        _ => None,
-    })
+        | "AttitudeSequentialSRUKF" => Ok(Some((extract_propagation_options(py, e)?, false))),
+        "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF" => {
+            let mut options = extract_propagation_options(py, e)?;
+            let dipole = e.getattr("estimate_residual_dipole")?.is_true()?;
+            let impulse = dipole
+                || e.getattr("estimate_inertia")?.is_true()?
+                || e.getattr("estimate_external_torque")?.is_true()?;
+            if dipole && options.flags() & RESIDUAL_DIPOLE == 0 {
+                options.disturbance_torques.push("residual_dipole".into());
+            }
+            Ok(Some((options, impulse)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The dynamics process model of one estimator object: its own propagation
@@ -183,16 +197,15 @@ pub(super) fn process_model_for(
     adcs: Option<&PyAny>,
     model: Option<&ModelSatellite>,
 ) -> PyResult<Option<ProcessModel>> {
-    match plain_options(py, e)? {
-        Some(options) if options.propagation == Propagation::Dynamics => {
-            Ok(Some(build_process_model(r, &options, adcs, model)?))
+    match filter_options(py, e)? {
+        Some((options, impulse)) if options.propagation == Propagation::Dynamics => {
+            Ok(Some(build_process_model(r, &options, impulse, adcs, model)?))
         }
         _ => Ok(None),
     }
 }
 
-/// Load what an estimator's disturbance torques need (the ephemeris for the
-/// Sun, a magnetic field for the residual dipole), or reject the estimator.
+/// Load the ephemeris for estimator solar radiation pressure when needed.
 fn load_process_environment(
     r: &mut Runtime,
     runtime_py: &PyAny,
@@ -211,21 +224,6 @@ fn load_process_environment(
             ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
                 .map_err(PyValueError::new_err)?,
         );
-    }
-    if flags & RESIDUAL_DIPOLE != 0 && r.magnetic.is_none() {
-        r.magnetic = Some(match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
-            1 => magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
-            2 => magnetic_native::NativeMagneticField::chaos8(
-                runtime_py.getattr("magnetic_include_static")?.extract()?,
-            )
-            .map_err(PyValueError::new_err)?,
-            3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "the residual_dipole disturbance torque requires a magnetic field model",
-                ))
-            }
-        });
     }
     Ok(())
 }
@@ -610,7 +608,11 @@ fn sampling_magnetic_model(
                 "magnetometer requires a magnetic model",
             ));
         }
-        _ => return Ok(None),
+        _ => {
+            return Err(PyValueError::new_err(
+                "the residual_dipole disturbance torque requires a magnetic field model",
+            ))
+        }
     };
     model.map(Some).map_err(PyValueError::new_err)
 }
@@ -781,16 +783,18 @@ pub(super) fn build_sampler_and_runtime(
                 .map_err(PyValueError::new_err)?,
         );
     }
-    let need_aug_mag = estimate
+    let mut need_aug_mag = estimate
         .as_ref()
         .and_then(|e| e.aug_meta())
         .is_some_and(|m| m.estimate_residual_dipole);
-    // Every plain filter the run may use (the subsystem's and each mode's)
+    // Every filter the run may use (the subsystem's and each mode's)
     // needs its disturbance-torque models loaded now; the subsystem
     // estimator's own model starts the run.
     for e in run_estimators(estimator, adcs)? {
-        if let Some(options) = plain_options(py, e)? {
+        if let Some((options, _)) = filter_options(py, e)? {
             if options.propagation == Propagation::Dynamics {
+                // An estimator-only field must never activate plant magnetic torque.
+                need_aug_mag |= options.flags() & RESIDUAL_DIPOLE != 0;
                 load_process_environment(&mut r, runtime_py, environment, &options)?;
             }
         }
@@ -1149,6 +1153,8 @@ pub fn sample_sensors(
                 })
                 .collect();
             let mut bias_time: Option<f64> = None;
+            let mut batched_workspace = super::attitude_batched_ukf::BatchedWorkspace::default();
+            let mut readings = if estimate.is_some() { vec![f64::NAN; total] } else { Vec::new() };
             for (row, (&time, y)) in times.iter().zip(&states).enumerate() {
                 let tick = (time / interval).round();
                 if (time - tick * interval).abs() > super::GRID_RTOL * time.abs() {
@@ -1250,8 +1256,8 @@ pub fn sample_sensors(
                     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
                     let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
                     let b = [bias[0], bias[1], bias[2]];
-                    let z = Some([draw[0], draw[1], draw[2]]);
                     for noisy in [false, true] {
+                        let z = k::MeasurementNoise::when(noisy, [draw[0], draw[1], draw[2]]);
                         let value: Vec<f64> = match kind {
                             0 => k::rate_measurement(
                                 w,
@@ -1260,7 +1266,6 @@ pub fn sample_sensors(
                                 b,
                                 l,
                                 s.saturation,
-                                noisy,
                                 noisy,
                                 z,
                             )
@@ -1274,11 +1279,10 @@ pub fn sample_sensors(
                                 l,
                                 s.saturation,
                                 noisy,
-                                noisy,
                                 z,
                             )
                             .to_vec(),
-                            2 => k::star_tracker_measurement(q, ori, mis, l, noisy, z).to_vec(),
+                            2 => k::star_tracker_measurement(q, ori, mis, l, z).to_vec(),
                             3 => vec![k::scalar_sun_measurement_with_earthshine(
                                 sun_dir,
                                 q,
@@ -1290,8 +1294,7 @@ pub fn sample_sensors(
                                 s.std,
                                 s.saturation,
                                 noisy,
-                                noisy,
-                                Some(draw[0]),
+                                k::MeasurementNoise::when(noisy, draw[0]),
                                 earthshine(s, q, sun, pos),
                             )],
                             4 | 5 => k::fine_direction_measurement(
@@ -1302,8 +1305,7 @@ pub fn sample_sensors(
                                 [bias[0], bias[1]],
                                 [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                                 noisy,
-                                noisy,
-                                Some([draw[0], draw[1]]),
+                                k::MeasurementNoise::when(noisy, [draw[0], draw[1]]),
                             )
                             .to_vec(),
                             _ => (0..6)
@@ -1329,7 +1331,7 @@ pub fn sample_sensors(
                     }
                 }
                 if let Some(e) = estimate.as_mut() {
-                    let mut readings = vec![f64::NAN; total];
+                    readings.fill(f64::NAN);
                     for (i, s) in config.iter().enumerate() {
                         estimator_config.reference[i] = match s.kind {
                             1 => field,
@@ -1389,13 +1391,15 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::BatchedUkf(batched_ukf) => {
-                            let values = super::attitude_batched_ukf::step_diagnostics(
+                            let values = super::attitude_batched_ukf::step_diagnostics_with_workspace(
                                 batched_ukf,
                                 dt,
                                 &readings,
                                 &estimator_config,
                                 y,
                                 nees,
+                                None,
+                                &mut batched_workspace,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {

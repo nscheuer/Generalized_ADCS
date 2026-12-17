@@ -6,12 +6,16 @@
 
 #include <Eigen/Core>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace omni::hardware::obc {
@@ -58,6 +62,17 @@ public:
 
   std::vector<std::shared_ptr<omni::hardware::goals::Goal>> objects;
   std::vector<std::string> names;
+};
+
+// Optional input and acknowledgement hooks for a paused simulation. The
+// integration stages never carry or call these hooks.
+struct CommandSession {
+  using Arrival = std::tuple<double, int, int>; // time, command code, sequence
+  using Update = std::pair<double, std::vector<Arrival>>;
+  std::function<Update(double, const Eigen::VectorXd &, int)> pause;
+  std::function<void(int, double, bool)> handled;
+  double next_pause_s = 0.0;
+  std::vector<int> sequences; // parallel to tc_times, -1 for preset arrivals
 };
 
 struct OBCRuntime {
@@ -115,6 +130,9 @@ struct OBCRuntime {
   std::vector<double> tc_times;
   std::vector<int> tc_codes;
   std::vector<int> tc_goals;
+  std::optional<CommandSession> session;
+  void pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
+                          const std::vector<double> &work);
 
   // FDIR configuration:
   bool fdir_enabled = false;
@@ -176,6 +194,11 @@ OBCRuntime prepare_obc(
     const std::vector<double> &rw_max_momentum = {});
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime);
+
+// Avoid overflow and underflow from squaring the components before comparison.
+inline double rate_norm(double x, double y, double z) {
+  return std::hypot(std::hypot(x, y), z);
+}
 
 // Merge commands both within an OBC tick and between ADCS ticks.
 // A mode replaces the whole command. A goal alone keeps the queued mode.

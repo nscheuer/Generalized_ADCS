@@ -1,6 +1,6 @@
-"""Magnetometer and accelerometer attitude Jacobians with a tilted mounting.
+"""Gyroscope rate and vector sensor attitude Jacobians with a tilted mounting.
 
-The Jacobians are for a body-frame attitude error ``delta``: the reading is
+The attitude Jacobians use a body-frame error ``delta``: the reading is
 ``M R(delta) R(q) v`` with mounting ``M`` and attitude ``q`` (body from
 inertial), the same error the Sun and Earth sensor Jacobians use. Expected
 values are a central finite difference of the sensor's own noiseless reading
@@ -165,3 +165,15 @@ def test_magnetometer_information_rotates_inertial_field_covariance(adcs_api: An
     expected = jacobian.T @ np.linalg.solve(measurement_covariance, jacobian)
     actual = sensor.fisher_information_matrix(FIELD, ATTITUDE, field_covariance)
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_gyroscope_rate_jacobian_maps_body_to_sensor_axes(adcs_api: Any) -> None:
+    sensor = _sensor(adcs_api, "Gyroscope")
+    expected = _matrix(MISALIGNMENT) @ _matrix(ORIENTATION)
+    jacobian = sensor.jacobian_angular_velocity()
+    np.testing.assert_allclose(jacobian, expected, atol=1e-14, rtol=0.0)
+    np.testing.assert_array_equal(sensor.jacobian_bias(), np.eye(3))
+    rate = np.array([0.1, -0.2, 0.3])
+    np.testing.assert_allclose(
+        jacobian @ rate, sensor.noiseless_biasfree_measurement(rate), atol=1e-14, rtol=0.0
+    )

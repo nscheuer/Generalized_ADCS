@@ -2,11 +2,7 @@
 
 use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, rotation_to_q,
-    so3_left_jacobian, sym_dyn,
-    AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
-};
+use super::augmented_attitude_mekf::{identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
     compute_measurement_sigma_points, propagate_sigma_points_augmented,
@@ -14,6 +10,7 @@ use super::augmented_attitude_ukf::{
     UnscentedCorrection,
 };
 use super::base::Mat3;
+use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeSRUKF {
@@ -233,8 +230,8 @@ fn predict_sqrt_augmented(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
@@ -243,7 +240,6 @@ fn predict_sqrt_augmented(
     let pts = sigma_points_from_factor_augmented(
         q, w, aug_state, s_mat, n_total, alpha, beta, kappa,
     )?;
-    let count = pts.q_pts.len();
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
         &pts.q_pts,
         &pts.w_pts,
@@ -257,18 +253,29 @@ fn predict_sqrt_augmented(
         dt,
     )?;
     let noise = build_process_noise_augmented(acceleration_psd, aug_psd, dt);
+    let s_pred = predicted_factor(&deviations, &pts.w_c, &noise, n_total)?;
+    Ok((q_mean, w_mean, aug_mean, s_pred))
+}
+
+pub(crate) fn predicted_factor(
+    deviations: &[f64],
+    weights: &[f64],
+    noise: &[f64],
+    n_total: usize,
+) -> Result<Vec<f64>, &'static str> {
+    let count = weights.len();
     let max_noise = noise.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
-    let has_noise = dt > 0.0 && max_noise > 0.0;
+    let has_noise = max_noise > 0.0;
     let rows = (count - 1) + if has_noise { n_total } else { 0 };
     let mut compound = vec![0.0; rows * n_total];
     for k in 1..count {
-        let scale = pts.w_c[k].sqrt();
+        let scale = weights[k].sqrt();
         for j in 0..n_total {
             compound[(k - 1) * n_total + j] = scale * deviations[k * n_total + j];
         }
     }
     if has_noise {
-        let s_q = cholesky_psd_dyn(&noise, n_total)?;
+        let s_q = cholesky_psd_dyn(noise, n_total)?;
         for i in 0..n_total {
             for j in 0..n_total {
                 compound[(count - 1 + i) * n_total + j] = s_q[j * n_total + i];
@@ -276,11 +283,10 @@ fn predict_sqrt_augmented(
         }
     }
     let s_pred = qr_to_lower_dyn(&compound, rows, n_total);
-    let sign0 = if pts.w_c[0] >= 0.0 { 1.0 } else { -1.0 };
-    let scale0 = pts.w_c[0].abs().sqrt();
+    let sign0 = if weights[0] >= 0.0 { 1.0 } else { -1.0 };
+    let scale0 = weights[0].abs().sqrt();
     let v0: Vec<f64> = (0..n_total).map(|j| scale0 * deviations[j]).collect();
-    let s_pred = cholupdate_dyn(&s_pred, &v0, n_total, sign0, false)?;
-    Ok((q_mean, w_mean, aug_mean, s_pred))
+    cholupdate_dyn(&s_pred, &v0, n_total, sign0, false)
 }
 
 #[allow(clippy::too_many_arguments)]

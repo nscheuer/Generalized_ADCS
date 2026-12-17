@@ -9,9 +9,9 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.python.helpers.random.philox import standard_normals
+from GenADCS.backends.shared._body_disturbances import noise_profile
 
-from .._body_disturbances import DISTURBANCE_STREAM, finite_vector, noise_factor
+from .._body_disturbances import DISTURBANCE_STREAM, disturbance_draw, finite_vector, noise_factor
 
 
 @njit(cache=True, nogil=True)
@@ -21,8 +21,9 @@ def constant_torque(
     seed: int,
     tick: int,
     stream: int = DISTURBANCE_STREAM,
+    profile: np.ndarray | None = None,
 ) -> np.ndarray:
-    r"""Return :math:`\tau_0 + L z` in body coordinates [N m].
+    r"""Return the nominal torque plus the shifted, clipped draw [N m].
 
     :math:`z` is three standard normals from Philox stream ``stream`` at
     ``tick``. A zero ``noise_factor_b`` returns ``torque_b`` without a draw.
@@ -37,13 +38,15 @@ def constant_torque(
     :type tick: int
     :param stream: Philox stream of this model.
     :type stream: int
+    :param profile: Optional rows of per-axis noise means, lower bounds and upper bounds.
+    :type profile: np.ndarray | None
 
     :return: Body-frame torque [N m].
     :rtype: np.ndarray
     """
     torque = torque_b.copy()
     if np.any(noise_factor_b != 0.0):
-        torque += noise_factor_b @ standard_normals(seed, tick, stream, 3)
+        torque += disturbance_draw(noise_factor_b, seed, tick, stream, profile)
     return torque
 
 
@@ -56,7 +59,7 @@ class ConstantTorqueModel:
 
     :param torque_b: Nominal torque in body coordinates [N m].
     :type torque_b: ArrayLike
-    :param noise: ``None`` (no noise), ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance)`` [N m].
+    :param noise: ``None`` (no noise), ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance, mean, bounds)`` [N m].
     :type noise: object
     """
 
@@ -81,5 +84,6 @@ class ConstantTorqueModel:
         :rtype: np.ndarray
         """
         return constant_torque(
-            self.torque_b, self.noise_factor, int(seed), int(tick), int(stream)
+            self.torque_b, self.noise_factor, int(seed), int(tick), int(stream),
+            noise_profile(self.noise),
         )

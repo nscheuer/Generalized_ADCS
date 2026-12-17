@@ -16,7 +16,9 @@ constexpr std::uint32_t disturbance_stream = 0x60000000u;
 /// @param seed Simulation seed.
 /// @param tick Plant step whose draw is returned.
 /// @param stream Philox stream of this model.
-/// @return torque + L z in body coordinates [N m]; no draw when L is zero.
+/// @param profile Optional rows of means, lower bounds and upper bounds on noise.
+/// @return torque plus the shifted, clipped draw in body coordinates [N m]; no draw when L is zero.
 V constant_torque(const V &torque, const M &noise_factor, std::uint64_t seed,
-                  std::uint64_t tick, std::uint32_t stream = disturbance_stream);
+                  std::uint64_t tick, std::uint32_t stream = disturbance_stream,
+                  const M *profile = nullptr);
 } // namespace omni::dynamics

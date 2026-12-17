@@ -30,6 +30,8 @@
 
 ## Start here
 
+[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md)
+
 <table>
   <tr>
     <td><a href="https://nscheuer.github.io/Generalized_ADCS/installation/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-installation-dark.svg"><img src="assets/tile-installation-light.svg" width="400" alt="Installation: set up a checkout and build the backends"></picture></a></td>
@@ -45,8 +47,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/poster-dark.svg">
-    <img src="assets/poster-light.svg" width="880" alt="Generalized ADCS 3.0, a Python-compatible ADCS mission simulator. Simulation steps per second for attitude plus orbit, slowest to fastest: Generalized ADCS 2.x 769, 3.0 Python 49,882 (65 times 2.x), Basilisk 68,546, 3.0 C++ 638,387 (830 times 2.x), 3.0 Rust 1,195,970 (1,555 times 2.x).">
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/speed-dark.svg">
+    <img src="benchmarks/results/speed-light.svg" width="880" alt="Warm simulation steps per second for coupled propagation and orbit alone. The table below gives the values for each tool.">
   </picture>
 </p>
 
@@ -55,23 +57,25 @@
 
 | Tool | Attitude + orbit [steps/s] | Orbit only [steps/s] | Position error, 1 orbit [m] | Attitude error, 1 orbit [deg] |
 |:--|:-:|:-:|:-:|:-:|
-| **Generalized ADCS 3.0 · Rust** | **1,195,970** | **1,192,751** | **2.08e-07** | **1.1e-08** |
-| **Generalized ADCS 3.0 · C++** | **638,387** | **634,512** | **2.04e-07** | **1.1e-08** |
-| **Generalized ADCS 3.0 · Python (Numba)** | **49,882** | **92,275** | **2.04e-07** | **1.1e-08** |
-| Generalized ADCS 2.x | 769 | 8,355 | 2.22e-04 | 9.4e-11 |
-| Basilisk | 68,546 | 80,377 | 2.09e-07 | 1.0e-08 |
-| Orekit | — | 354,683 | 2.00e-07 | — |
+| **Generalized ADCS 3.0 · Rust** | **2,182,456** | **2,246,580** | **2.12e-07** | **1.1e-08** |
+| **Generalized ADCS 3.0 · C++** | **1,450,085** | **1,442,993** | **2.14e-07** | **1.1e-08** |
+| **Generalized ADCS 3.0 · Python (Numba)** | **168,043** | **160,349** | **2.14e-07** | **1.1e-08** |
+| Generalized ADCS 2.x | 1,674 | 14,642 | 2.48e-07 | 3.2e-11 |
+| Basilisk | 129,484 | 126,249 | 2.12e-07 | 1.1e-08 |
+| Orekit | — | 875,622 | 2.21e-07 | — |
 
 <!-- benchmarks:end -->
 
-**Reading the errors.** The archived run used a nominal comparison time. A 29 ns
-offset in the 2.x orbit accounts for about 0.22 mm of travel. The roughly
-0.2 µm differences among the other tools are near the precision of that
-reference. These numbers cannot rank the integrators by accuracy.
+**Reading the table.** The [recorded run](benchmarks/results/results.json)
+used an Intel Core i9-13900K on WSL2. It measures one orbit after warm-up,
+with recording at each step. For an even number of timing samples, the
+runner uses the slower of the two middle elapsed times. These rates describe
+the workloads on this machine. To compare revisions, run both on the same
+machine with matching inputs.
 
-The [current benchmark scripts](benchmarks) compare each tool at its actual
-final epoch and use the updated gravity constants. Regenerate all rows
-together when comparing versions.
+The [reference calculation](benchmarks) compares each tool at the epoch of
+its own final state. The GenADCS 2.x position error in this run is about
+0.25 µm. The archived 0.22 mm figure used a different comparison epoch.
 
 ## What you can do with Generalized ADCS
 
@@ -96,14 +100,15 @@ together when comparing versions.
     </td>
     <td valign="top">
       <b>Design attitude controllers</b><br>
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller built from MRP feedback, L2 or L∞ allocation and Hogan–Schaub momentum desaturation.<br>
+      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller with MRP feedback linearization or quaternion PD, L2, L∞, LP or QP allocation and optional Hogan–Schaub momentum management.<br>
+      <a href="docs/source/backends/hardware/goals.md">Goals</a> include nadir, zenith, along-track, cross-track, velocity, Sun, parallel, antiparallel or perpendicular magnetic field, ground coordinates with or without forward motion compensation, one or two vectors, quaternion, angular rate and no goal.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers/index.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
     </td>
   </tr>
   <tr>
     <td valign="top">
       <b>Estimate attitude</b><br>
-      EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
+      TRIAD, QUEST and REQUEST attitude determination, EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF. Augmented MEKF, UKF and square-root UKF models can also estimate sensor bias, residual dipole, external torque or inertia. For orbit estimation, use OrbitGNSS or OrbitEKF.<br>
       Bring a regular Python estimator with <code>CustomEstimator.from_python(fn, ...)</code> or compile your update with <code>CustomEstimator(fn, ...)</code>.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="docs/source/backends/hardware/custom_estimator.md">Custom estimator guide</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py">Gyro example</a>
     </td>

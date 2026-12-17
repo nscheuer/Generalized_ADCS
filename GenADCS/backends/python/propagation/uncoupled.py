@@ -9,6 +9,9 @@ from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorLive,
     EstimatorRuntime,
@@ -26,13 +29,6 @@ from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation.coupled_propagators._estimator_tick import (
     allocate_estimates,
     estimator_tick,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
-    CTRL_ATTITUDE,
-    CTRL_CUSTOM,
-    CTRL_LOVERA,
-    CTRL_MAGSPIN,
-    CTRL_WISNIEWSKI,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
@@ -65,6 +61,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 from ._control_loop import (
     apply_plant_limits,
     compute_obc_cond_inputs,
+    controller_goal,
     prepare_control_loop,
     step_obc_and_sm,
     record_control_row,
@@ -77,6 +74,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     SECONDS_PER_DAY,
     SIGNAL_CHUNK_STEPS,
     RuntimeParameters,
+    _stage_runtime,
     check_integration_state,
     prepare_runtime,
     project_wheel_momentum,
@@ -373,6 +371,7 @@ def _simulate_uncoupled_loop(
     full_steps: int,
     remainder: float,
     runtime: RuntimeParameters,
+    stages,
     output: np.ndarray,
     start: int,
     count: int,
@@ -450,7 +449,7 @@ def _simulate_uncoupled_loop(
                 y,
                 epoch_jd,
                 step_dt,
-                runtime,
+                stages,
                 mid_position,
                 mid_velocity,
                 position,
@@ -533,25 +532,10 @@ def _simulate_uncoupled_loop(
                 if ctrl_idx != prev_ctrl_idx:
                     ctrl_work[:] = 0.0
                     prev_ctrl_idx = ctrl_idx
-                if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
-                    if (
-                        ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
-                        and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
-                    ):
-                        raise ValueError(
-                            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
-                        )
-                    q_g, w_g = evaluate_goal(
-                        active_adcs_goal,
-                        adcs_sm_runtime.goal_kinds,
-                        adcs_sm_runtime.goal_params,
-                        goal_state(y, orbit),
-                        jd_now,
-                        runtime,
-                    )
-                else:
-                    q_g = np.full(4, np.nan, dtype=np.float64)
-                    w_g = np.full(3, np.nan, dtype=np.float64)
+                q_g, w_g = controller_goal(
+                    ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
+                    goal_state(y, orbit), jd_now, runtime,
+                )
                 ctrl_q = live.q if kind else y[0:4]
                 ctrl_w = live.w if kind else y[4:7]
                 ff_t, ff_q, ff_w, ref_t = step_controller(
@@ -859,9 +843,7 @@ def simulate_uncoupled(
         getattr(satellite.adcs, "use_estimated_orbit", True),
         satellite.adcs.sensors,
     )
-    wheel_torque_limits = np.asarray(
-        [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-    )
+    wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
     bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia
     (
         ctrl_rt,
@@ -888,6 +870,7 @@ def simulate_uncoupled(
         model_satellite,
         estimator_models,
     )
+    stages = _stage_runtime(runtime)
     live = est_table.allocate_live(runtime.wheel_commands.size)
     est_work = new_estimator_work()
     cov_start, estimates = allocate_estimates(
@@ -974,6 +957,7 @@ def simulate_uncoupled(
             full_steps,
             remainder,
             runtime,
+            stages,
             output,
             start,
             count,

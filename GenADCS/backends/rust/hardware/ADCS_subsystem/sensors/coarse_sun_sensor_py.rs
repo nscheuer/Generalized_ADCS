@@ -34,6 +34,21 @@ pub struct PyCoarseSunSensor {
 }
 #[pymethods]
 impl PyCoarseSunSensor {
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.noise_stream.seed
+    }
+
+    #[setter]
+    fn set_seed(&mut self, seed: u64) {
+        self.inner.noise_stream.seed = seed;
+    }
+
+    /// Select the device seed and restart only the measurement counter.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(position, orientation, misalignment, normal, sensitivity, saturation_value, noise_variance, bias, fov_half_angle, estimate_bias=false, *, albedo=0.0, earth_radius=EARTH_RADIUS_M))]
     fn new(

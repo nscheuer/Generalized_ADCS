@@ -4,6 +4,10 @@
 
 namespace omni::hardware::estimator {
 
+namespace detail {
+struct UKFDiagnostics;
+}
+
 class AttitudeSequentialUKF : public AttitudeEstimator {
 public:
   static constexpr int COVARIANCE_SIZE = 6;
@@ -47,11 +51,24 @@ public:
                             const ProcessModel *model = nullptr,
                             const ProcessInputs *inputs = nullptr);
 
+  // For repeated updates of one output map: its fields are looked up once.
+  static void update_sample(State &current,
+                            const Eigen::Matrix3d &acceleration_psd, double dt,
+                            const Eigen::VectorXd &truth,
+                            const Eigen::VectorXd &readings,
+                            const std::vector<Sensor> &sensors,
+                            const detail::UKFDiagnostics &output,
+                            Eigen::Index row, double alpha, double beta,
+                            double kappa, bool fine_sensor_underweighting,
+                            bool no_reading_update, bool sun_lit,
+                            const ProcessModel *model = nullptr,
+                            const ProcessInputs *inputs = nullptr);
+
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt,
                        double alpha = 1.0, double beta = 2.0,
                        double kappa = 0.0);
-  /// Sigma points through the rigid-body process model (v0.2.2 behaviour).
+  /// Sigma points through the rigid-body process model.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,
                                 double dt, const ProcessModel &model,

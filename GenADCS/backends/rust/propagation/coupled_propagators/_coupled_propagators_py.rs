@@ -12,7 +12,7 @@ use super::sensor_sampling::{
 };
 use super::{
     check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
-    integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
+    integrate_rk4_observed, project_wheel_momentum, rk4_into, rk4_vec, tick_index, IntegrationError, Rk4Workspace, Runtime,
 };
 
 /// Cooperative Ctrl-C flag checked by native integration loops.
@@ -252,6 +252,7 @@ pub(super) fn simulate_coupled(
         runtime_py,
         estimator_models,
         &mut ephemerides,
+        0,
     )?;
     let result = py.allow_threads(move || {
         let mut poll = || -> PyResult<()> {
@@ -409,7 +410,7 @@ pub(super) fn simulate_constellation_coupled(
     let mut ephemerides = ephemeris_native::EphemerisCache::default();
 
     for i in 0..n_sats {
-        let y = numbers(py, ys[i])?;
+        let mut y = numbers(py, ys[i])?;
         // One model per member: its controllers and its estimator assume it.
         let member_models: Option<&PyAny> = match (
             model_runtime_list[i].filter(|m| !m.is_none()),
@@ -447,6 +448,9 @@ pub(super) fn simulate_constellation_coupled(
                 "coupled state must contain {expected} values"
             )));
         }
+        if !runtime.wheel_commands.is_empty() {
+            project_wheel_momentum(&mut y, &runtime).map_err(PyValueError::new_err)?;
+        }
         check_integration_state(&y, runtime.radius, 0.0).map_err(PyValueError::new_err)?;
         let sensor_interval = dt * sensor_everys[i] as f64;
         let obc_every: usize = active_obc(obc_list[i])?
@@ -468,6 +472,7 @@ pub(super) fn simulate_constellation_coupled(
             runtimes[i],
             member_models,
             &mut ephemerides,
+            i,
         )?;
         state_vecs.push(y);
         samplers.push(sampler);
@@ -514,6 +519,8 @@ pub(super) fn simulate_constellation_coupled(
             let _ = (sensor_interval, obc_interval);
         }
 
+        let mut workspaces: Vec<Rk4Workspace> =
+            state_vecs.iter().map(|y| Rk4Workspace::new(y.len())).collect();
         let started = std::time::Instant::now();
         let mut reported = 0usize;
         for step in 0..total_steps {
@@ -528,7 +535,7 @@ pub(super) fn simulate_constellation_coupled(
 
             for s in 0..n_sats {
                 rt_vec[s].body_disturbances.refresh(step as u64);
-                state_vecs[s] = rk4_vec(&state_vecs[s], jd_step, h, &rt_vec[s])
+                rk4_into(&mut state_vecs[s], jd_step, h, &rt_vec[s], &mut workspaces[s])
                     .map_err(IntegrationError::Native)?;
                 check_integration_state(&state_vecs[s], rt_vec[s].radius, t)
                     .map_err(IntegrationError::Native)?;

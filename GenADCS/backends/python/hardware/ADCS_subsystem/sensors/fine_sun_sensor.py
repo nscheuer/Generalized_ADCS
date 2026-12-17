@@ -11,7 +11,7 @@ from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import fine_direction_available, fine_direction_measurement
-from .sensor import advance_sensor_bias
+from .sensor import StandaloneStream, advance_sensor_bias, validate_fine_sensor_fov
 
 
 class FineSunSensor:
@@ -22,6 +22,9 @@ class FineSunSensor:
     vector ``s``; both are zero with the Sun on the boresight. Angles and FOV
     limits are in radians.
     """
+
+    _measurement_stream = StandaloneStream.FINE_SUN_SENSOR
+    seed = 0
 
     def __init__(
         self,
@@ -45,6 +48,7 @@ class FineSunSensor:
             or fov_half_angles.shape != (2,)
         ):
             raise ValueError("noise must be 2x2; bias and FOV must be 2-vectors")
+        validate_fine_sensor_fov(fov_half_angles)
         self.position = position
         self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))
         self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))

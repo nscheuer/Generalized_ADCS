@@ -1,10 +1,12 @@
 //! Rust-native autonomous star tracker.
+use super::kernels::MeasurementNoise;
+use super::noise_stream::NoiseStream;
 use super::{kernels, Sensor};
 use star_catalogue_native::{StarCatalogue, STAR_EARTH_RADIUS_M};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub struct AutonomousStarTracker {
+    pub(super) noise_stream: NoiseStream,
     pub sensor: Sensor,
     pub noise_cholesky: [[f64; 3]; 3],
     pub fov_half_angle: f64,
@@ -18,10 +20,15 @@ pub struct AutonomousStarTracker {
     pub star_fov_half_angle: f64,
     pub moon_exclusion_half_angle: f64,
     pub star_catalogue: Option<Arc<StarCatalogue>>,
-    tick: AtomicU64,
 }
 
 impl AutonomousStarTracker {
+    /// Select the device seed and restart only the measurement counter.
+    /// Use distinct seeds for independent streams. Simulation draws are unaffected.
+    pub fn reset_noise_seed(&mut self, seed: u64) {
+        self.noise_stream.reset(seed);
+    }
+
     pub fn new(
         position: &[f64],
         orientation: &[f64],
@@ -47,6 +54,7 @@ impl AutonomousStarTracker {
         )?;
         let l = cholesky(sensor.noise)?;
         Ok(Self {
+            noise_stream: NoiseStream::new(super::noise_stream::AUTONOMOUS_STAR_TRACKER),
             sensor,
             noise_cholesky: l,
             fov_half_angle,
@@ -55,7 +63,6 @@ impl AutonomousStarTracker {
             moon_exclusion_half_angle: 0.0,
             star_catalogue: None,
             earth_limb_margin: 0.,
-            tick: AtomicU64::new(0),
         })
     }
     /// Set the clearance in radians beyond Earth's apparent disk (default 0).
@@ -106,23 +113,19 @@ impl AutonomousStarTracker {
             self.sensor.orientation,
             self.sensor.misalignment,
             self.noise_cholesky,
-            false,
-            None,
+            MeasurementNoise::Off,
         )
     }
     pub fn noiseless_biased_measurement(&self, attitude: [f64; 4]) -> [f64; 4] {
         self.noiseless_biasfree_measurement(attitude)
     }
     pub fn noisy_biasfree_measurement(&self, attitude: [f64; 4]) -> [f64; 4] {
-        let t = self.tick.fetch_add(1, Ordering::Relaxed);
-        let z = philox_native::philox::standard_normals(0, t, 0, 3);
         kernels::star_tracker_measurement(
             attitude,
             self.sensor.orientation,
             self.sensor.misalignment,
             self.noise_cholesky,
-            true,
-            Some([z[0], z[1], z[2]]),
+            MeasurementNoise::Draw(self.noise_stream.next()),
         )
     }
     pub fn noisy_biased_measurement(&self, attitude: [f64; 4]) -> [f64; 4] {

@@ -42,6 +42,38 @@ set by ``ADCSSubsystem.N``.
   Choose a recording interval divisible by ``ADCSSubsystem.N`` to align
   every row with a sensor tick.
 
+Field descriptions in HDF5
+--------------------------
+
+Each sample dataset carries text attributes for ``unit`` and ``frame``.
+For example, ``satellite_position`` has unit ``m`` and frame ``GCRF``.
+Quaternion datasets also give ``quaternion_order``. A spacecraft attitude
+maps inertial coordinates to body axes. A star tracker maps them to its
+own mounted axes. Both use scalar-first Hamilton order.
+
+.. code-block:: python
+
+   import h5py
+
+   result.save("orbit.h5")
+   with h5py.File("orbit.h5") as file:
+       for name in ("times_s", "satellite_position", "satellite_attitude"):
+           print(name, dict(file["sat_000"][name].attrs))
+
+The unit ``1`` means dimensionless and the frame ``none`` means no spatial
+axes apply. Fields combining several quantities describe their components
+or how the units depend on the measurement. The tables below give the
+column order. For example, each GNSS receiver records three positions
+in metres and three velocities in metres per second.
+
+Monte Carlo files use the same attributes under each run, for example
+``run_000/sat_000/satellite_rate``. Older files without these attributes
+still load. In Python, ``ResultsFormat.field_specs["satellite_rate"].unit``
+gives ``"rad/s"`` even before a run. The read-only table lives in
+``GenADCS/backends/shared/simulationresult/field_specs.py``. When adding
+a field, include its description there and append its Boolean option to
+``ResultsFormat`` to preserve existing positional calls.
+
 State and environment
 ---------------------
 
@@ -69,7 +101,11 @@ unless stated otherwise.
        inertial axes (m). Their lengths give the distances.
    * - ``eclipse_state``
      - Visible fraction of the solar disc, from 0 in umbra to 1 in full
-       sunlight. Partial eclipse gives a value between them.
+       sunlight. At outer contact the discs just touch and the Sun is
+       fully visible. At inner contact the larger disc contains the smaller
+       one. This gives umbra when the body covers the Sun and an annular
+       eclipse when a ring of sunlight remains. The OBC treats both
+       annular and partially overlapping discs as penumbra.
    * - ``atmospheric_density``
      - Local mass density (kg/m³).
    * - ``relative_atmospheric_velocity``

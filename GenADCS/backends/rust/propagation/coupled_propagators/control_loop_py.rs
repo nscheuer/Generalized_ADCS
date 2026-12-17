@@ -46,7 +46,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::control_loop::ControlLoopContext;
+use super::control_loop::{CommandSession, ControlLoopContext, SessionUpdate};
 use super::process_model::ProcessModel;
 use super::sensor_sampling::{estimate_state_from_py, estimator_model_for, process_model_for};
 use super::simulation_sampling::ModelSatellite;
@@ -65,18 +65,6 @@ fn vec3_from_py(obj: &PyAny) -> PyResult<[f64; 3]> {
     Ok([v[0], v[1], v[2]])
 }
 
-fn vec4_from_py(obj: &PyAny) -> PyResult<[f64; 4]> {
-    let v: Vec<f64> = if obj.hasattr("tolist")? {
-        obj.call_method0("tolist")?.extract()?
-    } else {
-        obj.extract()?
-    };
-    if v.len() != 4 {
-        return Err(PyValueError::new_err("expected 4-element vector"));
-    }
-    Ok([v[0], v[1], v[2], v[3]])
-}
-
 fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
     let m: Vec<Vec<f64>> = if obj.hasattr("tolist")? {
         obj.call_method0("tolist")?.extract()?
@@ -91,26 +79,6 @@ fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
         [m[1][0], m[1][1], m[1][2]],
         [m[2][0], m[2][1], m[2][2]],
     ])
-}
-
-fn extract_boresight(obj: &PyAny) -> PyResult<Option<[f64; 3]>> {
-    if obj.hasattr("_boresight")? {
-        let attr = obj.getattr("_boresight")?;
-        if !attr.is_none() {
-            return Ok(Some(vec3_from_py(attr)?));
-        }
-    }
-    Ok(None)
-}
-
-fn extract_constrain_roll(obj: &PyAny) -> PyResult<bool> {
-    if obj.hasattr("constrain_roll")? {
-        let attr = obj.getattr("constrain_roll")?;
-        if !attr.is_none() {
-            return attr.extract();
-        }
-    }
-    Ok(false)
 }
 
 // Goals and OBC conditions access the same file as dynamics and sensors.
@@ -131,28 +99,32 @@ fn extract_goal(
     obj: &PyAny,
     eph: &mut GoalEphemeris<'_>,
 ) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
-    if obj.is_none() {
-        return Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string()));
-    }
-    let name = obj.get_type().name()?;
-    match name {
-        "NoGoal" => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
-        "NadirGoal" => {
-            let g = NadirGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+    // Lower once at setup. The record requires every field for this kind,
+    // including any optional values already resolved by the constructor.
+    let record = obj
+        .py()
+        .import("GenADCS.backends.shared.goal_records")?
+        .getattr("lower_goal")?
+        .call1((obj,))?;
+    let kind: i32 = record.getattr("kind")?.extract()?;
+    let boresight =
+        || -> PyResult<Option<[f64; 3]>> { Ok(Some(record.getattr("boresight")?.extract()?)) };
+    let constrain_roll = || -> PyResult<bool> { record.getattr("constrain_roll")?.extract() };
+    match kind {
+        GOAL_NONE => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
+        GOAL_NADIR => {
+            let g = NadirGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string()))
         }
-        "ZenithGoal" => {
-            let g = ZenithGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_ZENITH => {
+            let g = ZenithGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string()))
         }
-        "AlongTrackGoal" => {
-            let g = AlongTrackGoal::with_options(
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
-            )
-            .map_err(PyValueError::new_err)?;
+        GOAL_ALONG_TRACK => {
+            let g = AlongTrackGoal::with_options(boresight()?, constrain_roll()?)
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_ALONG_TRACK,
@@ -160,12 +132,9 @@ fn extract_goal(
                 "AlongTrackGoal".to_string(),
             ))
         }
-        "CrossTrackGoal" => {
-            let g = CrossTrackGoal::with_options(
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
-            )
-            .map_err(PyValueError::new_err)?;
+        GOAL_CROSS_TRACK => {
+            let g = CrossTrackGoal::with_options(boresight()?, constrain_roll()?)
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_CROSS_TRACK,
@@ -173,12 +142,9 @@ fn extract_goal(
                 "CrossTrackGoal".to_string(),
             ))
         }
-        "VelocityGoal" => {
-            let g = VelocityGoal::with_options(
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
-            )
-            .map_err(PyValueError::new_err)?;
+        GOAL_VELOCITY => {
+            let g = VelocityGoal::with_options(boresight()?, constrain_roll()?)
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_VELOCITY,
@@ -186,12 +152,12 @@ fn extract_goal(
                 "VelocityGoal".to_string(),
             ))
         }
-        "SunGoal" => {
-            let roll_reference = obj.getattr("roll_reference")?.extract()?;
+        GOAL_SUN => {
+            let roll_reference = record.getattr("roll_reference")?.extract()?;
             let g = SunGoal::from_ephemeris_with_options(
                 Arc::new(eph.load()?),
-                extract_boresight(obj)?,
-                extract_constrain_roll(obj)?,
+                boresight()?,
+                constrain_roll()?,
             )
             .and_then(|goal| goal.with_roll_reference(roll_reference))
             .map_err(PyValueError::new_err)?;
@@ -199,58 +165,56 @@ fn extract_goal(
         }
         // Field goals are bound to the simulation's field model in
         // build_control_loop_context.
-        "BFieldGoal" => {
-            let g = BFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_BFIELD => {
+            let g = BFieldGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_BFIELD, [0.0; 4], "BFieldGoal".to_string()))
         }
-        "AntiBFieldGoal" => {
-            let g = AntiBFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_ANTI_BFIELD => {
+            let g = AntiBFieldGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_ANTI_BFIELD, [0.0; 4], "AntiBFieldGoal".to_string()))
         }
-        "PerpBFieldGoal" => {
-            let g = PerpBFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+        GOAL_PERP_BFIELD => {
+            let g = PerpBFieldGoal::with_options(boresight()?, constrain_roll()?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_PERP_BFIELD, [0.0; 4], "PerpBFieldGoal".to_string()))
         }
-        "CoordinateGoal" => {
-            let lat: f64 = obj.getattr("lat_deg")?.extract()?;
-            let lon: f64 = obj.getattr("lon_deg")?.extract()?;
-            let alt: f64 = obj.getattr("alt_km")?.extract()?;
-            let boresight = extract_boresight(obj)?;
-            let g = CoordinateGoal::new(lat, lon, Some(alt))
+        GOAL_COORDINATE => {
+            let lat: f64 = record.getattr("lat_deg")?.extract()?;
+            let lon: f64 = record.getattr("lon_deg")?.extract()?;
+            let alt_km: f64 = record.getattr("alt_km")?.extract()?;
+            let boresight = boresight()?;
+            let g = CoordinateGoal::new(lat, lon, Some(alt_km))
                 .and_then(|g| g.with_boresight(boresight))
-                .map_err(PyValueError::new_err)?;
+                .map_err(PyValueError::new_err)?
+                .with_constrain_roll(constrain_roll()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE,
-                [lat, lon, alt, 0.0],
+                [lat, lon, alt_km, 0.0],
                 "CoordinateGoal".to_string(),
             ))
         }
-        "CoordinateFMCGoal" => {
-            let lat: f64 = obj.getattr("lat_deg")?.extract()?;
-            let lon: f64 = obj.getattr("lon_deg")?.extract()?;
-            let alt: f64 = obj.getattr("alt_km")?.extract()?;
-            let fmc: f64 = obj.getattr("fmc_level")?.extract()?;
-            let max_off_nadir: f64 = obj.getattr("max_off_nadir_deg")?.extract()?;
-            let g = CoordinateFMCGoal::new(lat, lon, Some(alt), Some(fmc), Some(max_off_nadir))
-                .map_err(PyValueError::new_err)?;
+        GOAL_COORDINATE_FMC => {
+            let lat: f64 = record.getattr("lat_deg")?.extract()?;
+            let lon: f64 = record.getattr("lon_deg")?.extract()?;
+            let alt_km: f64 = record.getattr("alt_km")?.extract()?;
+            let fmc: f64 = record.getattr("fmc_level")?.extract()?;
+            let max_off_nadir: f64 = record.getattr("max_off_nadir_deg")?.extract()?;
+            let g = CoordinateFMCGoal::new(lat, lon, Some(alt_km), Some(fmc), Some(max_off_nadir))
+                .map_err(PyValueError::new_err)?
+                .with_constrain_roll(constrain_roll()?);
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE_FMC,
-                [lat, lon, alt, fmc],
+                [lat, lon, alt_km, fmc],
                 "CoordinateFMCGoal".to_string(),
             ))
         }
-        "QuaternionGoal" => {
-            let q = vec4_from_py(obj.getattr("quaternion")?)?;
-            let rate = if obj.hasattr("rate")? && !obj.getattr("rate")?.is_none() {
-                Some(vec3_from_py(obj.getattr("rate")?)?)
-            } else {
-                None
-            };
+        GOAL_QUATERNION => {
+            let q = record.getattr("quaternion")?.extract()?;
+            let rate = Some(record.getattr("rate")?.extract()?);
             let g = QuaternionGoal::new(q, rate).map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
@@ -259,8 +223,8 @@ fn extract_goal(
                 "QuaternionGoal".to_string(),
             ))
         }
-        "AngularRateGoal" => {
-            let w = vec3_from_py(obj.getattr("rate")?)?;
+        GOAL_ANGULAR_RATE => {
+            let w = record.getattr("rate")?.extract()?;
             let g = AngularRateGoal::new(w).map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
@@ -269,34 +233,26 @@ fn extract_goal(
                 "AngularRateGoal".to_string(),
             ))
         }
-        "VectorGoal" => {
-            let iv = vec3_from_py(obj.getattr("inertial_vector")?)?;
-            let ba = vec3_from_py(obj.getattr("body_axis")?)?;
-            let ir_attr = obj.getattr("inertial_roll")?;
-            let ir = if ir_attr.is_none() {
-                None
-            } else {
-                Some(vec3_from_py(ir_attr)?)
-            };
-            let br_attr = obj.getattr("body_roll")?;
-            let br = if br_attr.is_none() {
-                None
-            } else {
-                Some(vec3_from_py(br_attr)?)
-            };
-            let cr = extract_constrain_roll(obj)?;
+        GOAL_VECTOR => {
+            let iv = record.getattr("inertial_vector")?.extract()?;
+            let ba = record.getattr("body_axis")?.extract()?;
+            let ir = record.getattr("inertial_roll")?.extract()?;
+            let br = record.getattr("body_roll")?.extract()?;
+            let cr = constrain_roll()?;
             let g = VectorGoal::new(iv, Some(ba), ir, br, cr).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_VECTOR, [0.0; GOAL_PARAM_WIDTH], "VectorGoal".to_string()))
         }
-        "TwoVectorGoal" => {
-            let iv1 = vec3_from_py(obj.getattr("inertial_first")?)?;
-            let iv2 = vec3_from_py(obj.getattr("inertial_second")?)?;
-            let bv1 = vec3_from_py(obj.getattr("body_first")?)?;
-            let bv2 = vec3_from_py(obj.getattr("body_second")?)?;
+        GOAL_TWO_VECTOR => {
+            let iv1 = record.getattr("inertial_first")?.extract()?;
+            let iv2 = record.getattr("inertial_second")?.extract()?;
+            let bv1 = record.getattr("body_first")?.extract()?;
+            let bv2 = record.getattr("body_second")?.extract()?;
             let g = TwoVectorGoal::new([iv1, iv2], [bv1, bv2]).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_TWO_VECTOR, [0.0; GOAL_PARAM_WIDTH], "TwoVectorGoal".to_string()))
         }
-        other => Err(PyValueError::new_err(format!("unsupported goal type: {other}"))),
+        other => Err(PyValueError::new_err(format!(
+            "unsupported goal kind: {other}"
+        ))),
     }
 }
 
@@ -759,7 +715,7 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
         "InFOV" => {
             let lat: f64 = trig_obj.getattr("lat")?.extract()?;
             let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-            let alt: f64 = trig_obj.getattr("alt")?.extract()?;
+            let alt_km: f64 = trig_obj.getattr("alt_km")?.extract()?;
             let max_off: f64 = trig_obj.getattr("max_off_nadir_deg")?.extract()?;
             let negate: bool = trig_obj.getattr("negate")?.extract()?;
             let g_obj = trig_obj.getattr("goal")?;
@@ -769,7 +725,7 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
                 Some(extract_goal(g_obj, eph)?.0)
             };
             Ok(Trigger::InFOV(
-                InFOV::new(lat, lon, alt, max_off, negate, goal)
+                InFOV::new(lat, lon, alt_km, max_off, negate, goal)
                     .map_err(PyValueError::new_err)?,
             ))
         }
@@ -852,11 +808,11 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
         "GroundStationElevationAbove" => {
             let lat: f64 = trig_obj.getattr("lat")?.extract()?;
             let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-            let alt: f64 = trig_obj.getattr("alt")?.extract()?;
+            let alt_km: f64 = trig_obj.getattr("alt_km")?.extract()?;
             let min_el_deg: f64 = trig_obj.getattr("min_el_deg")?.extract()?;
             let negate: bool = trig_obj.getattr("negate")?.extract()?;
             Ok(Trigger::GroundStationElevationAbove(
-                GroundStationElevationAbove::new(lat, lon, alt, min_el_deg, negate)
+                GroundStationElevationAbove::new(lat, lon, alt_km, min_el_deg, negate)
                     .map_err(PyValueError::new_err)?,
             ))
         }
@@ -1020,6 +976,28 @@ pub(super) fn goal_magnetic_source(runtime_py: &PyAny) -> PyResult<(i32, bool)> 
     Ok((kind, include_static))
 }
 
+struct PythonSession(PyObject);
+
+impl CommandSession for PythonSession {
+    fn pause(&self, t: f64, y: &[f64], mode: usize) -> Result<SessionUpdate, String> {
+        Python::with_gil(|py| {
+            self.0
+                .call_method1(py, "_pause", (t, y.to_vec(), mode))
+                .and_then(|reply| reply.extract(py))
+                .map_err(|err| err.to_string())
+        })
+    }
+
+    fn handled(&self, sequence: i64, t: f64, matched: bool) -> Result<(), String> {
+        Python::with_gil(|py| {
+            self.0
+                .call_method1(py, "_handled", (sequence, t, matched))
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+    }
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &mut SimulationSampler,
@@ -1034,6 +1012,7 @@ pub(super) fn build_control_loop_context(
     runtime_py: &PyAny,
     estimator_models: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
+    member: usize,
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
@@ -1356,6 +1335,14 @@ pub(super) fn build_control_loop_context(
     .with_plant_limits(plant_wheel_max, &runtime.mtq_max_dipole);
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         ctx.ephemeris = Some(eph.load()?);
+    }
+    if ctx.has_obc {
+        let session = _py
+            .import("GenADCS.backends.shared.session")?
+            .call_method1("_claim_session", (member,))?;
+        if !session.is_none() {
+            ctx.attach_session(Box::new(PythonSession(session.into_py(_py))));
+        }
     }
     Ok(Some(ctx))
 }

@@ -3,6 +3,8 @@
 #include "runtime.hpp"
 #include "state_machine.hpp"
 
+#include "hardware/renamed_alt_py.hpp"
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -65,27 +67,40 @@ obc::ModeBindings parse_bindings(const py::object &obj) {
   return b;
 }
 
-std::vector<obc::TimelineEntry> parse_timeline(const py::object &obj) {
-  std::vector<obc::TimelineEntry> out;
-  if (obj.is_none()) {
-    return out;
-  }
-  for (py::handle item : obj) {
-    py::tuple tup = item.cast<py::tuple>();
-    if (tup.size() != 2 && tup.size() != 3) {
-      throw std::invalid_argument(
-          "timeline entries must be (time, command) or (time, command, goal)");
-    }
-    const double t = tup[0].cast<double>();
-    const std::string cmd = tup[1].cast<std::string>();
-    std::shared_ptr<goals::Goal> g = nullptr;
-    if (tup.size() == 3 && !tup[2].is_none()) {
-      g = tup[2].cast<std::shared_ptr<goals::Goal>>();
-    }
-    out.emplace_back(t, cmd, std::move(g));
-  }
-  return out;
+// A Python schedule stays editable until simulation preparation. The
+// propagators read it once and build their own native timeline for the run.
+py::object command_timeline(const py::object &entries) {
+  return py::module_::import("GenADCS.backends.shared.mission")
+      .attr("command_timeline")(entries);
 }
+
+struct BoundStateMachine {
+  obc::StateMachine definition;
+  py::object timeline;
+
+  BoundStateMachine(std::string initial, std::vector<obc::Mode> modes,
+                    std::vector<obc::Transition> transitions,
+                    const py::object &entries)
+      : definition(std::move(initial), std::move(modes), std::move(transitions)),
+        timeline(command_timeline(entries)) {}
+};
+
+struct BoundOBCSubsystem {
+  std::shared_ptr<BoundStateMachine> state_machine;
+  std::shared_ptr<obc::FDIR> fdir;
+  int N;
+  py::object timeline;
+
+  BoundOBCSubsystem(std::shared_ptr<BoundStateMachine> machine,
+                    std::shared_ptr<obc::FDIR> monitors, int cadence,
+                    const py::object &entries)
+      : state_machine(std::move(machine)), fdir(std::move(monitors)),
+        N(cadence), timeline(command_timeline(entries)) {
+    if (N < 1) {
+      throw std::invalid_argument("N must be a positive integer");
+    }
+  }
+};
 
 } // namespace
 
@@ -125,7 +140,12 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_property_readonly("max_ace", &obc::ACEMonitor::max_ace)
       .def_property_readonly("target_mode", &obc::ACEMonitor::target_mode)
       .def_property_readonly("duration", &obc::ACEMonitor::duration)
-      .def_property_readonly("modes", &obc::ACEMonitor::modes);
+      .def_property_readonly("modes", [](const obc::ACEMonitor &self) -> py::object {
+        if (!self.modes()) {
+          return py::none();
+        }
+        return py::tuple(py::cast(*self.modes()));
+      });
 
   py::class_<obc::CovarianceMonitor, obc::FDIRMonitor,
              std::shared_ptr<obc::CovarianceMonitor>>(module,
@@ -142,7 +162,9 @@ PYBIND11_MODULE(_obc_subsystem, module) {
                     std::string>(),
            py::arg("monitors") = std::vector<std::shared_ptr<obc::FDIRMonitor>>{},
            py::arg("safe_mode") = "safe_mode")
-      .def_property_readonly("monitors", &obc::FDIR::monitors)
+      .def_property_readonly("monitors", [](const obc::FDIR &self) {
+        return py::tuple(py::cast(self.monitors()));
+      })
       .def_property_readonly("safe_mode", &obc::FDIR::safe_mode);
 
   py::class_<obc::Trigger, std::shared_ptr<obc::Trigger>>(module, "Trigger")
@@ -194,20 +216,36 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            py::arg("sensors") = py::none(), py::arg("actuators") = py::none())
       .def_property_readonly("command", &obc::Telecommand::command)
       .def_property_readonly("goal", &obc::Telecommand::goal)
-      .def_property_readonly("sensors", &obc::Telecommand::sensors)
-      .def_property_readonly("actuators", &obc::Telecommand::actuators);
+      .def_property_readonly("sensors", [](const obc::Telecommand &self) {
+        return py::module_::import("GenADCS.backends.shared.mission")
+            .attr("freeze_mask")(self.sensors());
+      })
+      .def_property_readonly("actuators", [](const obc::Telecommand &self) {
+        return py::module_::import("GenADCS.backends.shared.mission")
+            .attr("freeze_mask")(self.actuators());
+      });
 
-  py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(module,
-                                                                    "InFOV")
+  py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(
+      module, "InFOV",
+      "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool,
                     std::shared_ptr<goals::Goal>>(),
-           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
+           py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
+           py::arg("goal") = nullptr)
+      .def(py::init([](double lat, double lon, double alt,
+                       double max_off_nadir_deg, bool negate,
+                       std::shared_ptr<goals::Goal> goal) {
+             return obc::InFOV(lat, lon, omni::hardware::renamed_alt(alt),
+                               max_off_nadir_deg, negate, std::move(goal));
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
            py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
            py::arg("goal") = nullptr)
       .def("__invert__", &obc::InFOV::inverted)
       .def_property_readonly("lat", &obc::InFOV::lat)
       .def_property_readonly("lon", &obc::InFOV::lon)
-      .def_property_readonly("alt", &obc::InFOV::alt)
+      .def_property_readonly("alt_km", &obc::InFOV::alt_km)
       .def_property_readonly("max_off_nadir_deg",
                              &obc::InFOV::max_off_nadir_deg)
       .def_property_readonly("negate", &obc::InFOV::negate)
@@ -233,14 +271,18 @@ PYBIND11_MODULE(_obc_subsystem, module) {
              return std::make_shared<obc::And>(std::move(triggers));
            }),
            py::arg("triggers"))
-      .def_property_readonly("triggers", &obc::And::triggers);
+      .def_property_readonly("triggers", [](const obc::And &self) {
+        return py::tuple(py::cast(self.triggers()));
+      });
 
   py::class_<obc::Or, obc::Trigger, std::shared_ptr<obc::Or>>(module, "Or")
       .def(py::init([](std::vector<std::shared_ptr<obc::Trigger>> triggers) {
              return std::make_shared<obc::Or>(std::move(triggers));
            }),
            py::arg("triggers"))
-      .def_property_readonly("triggers", &obc::Or::triggers);
+      .def_property_readonly("triggers", [](const obc::Or &self) {
+        return py::tuple(py::cast(self.triggers()));
+      });
 
   py::class_<obc::Not, obc::Trigger, std::shared_ptr<obc::Not>>(module, "Not")
       .def(py::init<std::shared_ptr<obc::Trigger>>(), py::arg("trigger"))
@@ -307,14 +349,23 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<obc::GroundStationElevationAbove, obc::Trigger,
              std::shared_ptr<obc::GroundStationElevationAbove>>(
-      module, "GroundStationElevationAbove")
+      module, "GroundStationElevationAbove",
+      "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
       .def(py::init<double, double, double, double, bool>(), py::arg("lat"),
-           py::arg("lon"), py::arg("alt") = 0.0, py::arg("min_el_deg") = 5.0,
+           py::arg("lon"), py::arg("alt_km") = 0.0, py::arg("min_el_deg") = 5.0,
            py::arg("negate") = false)
+      .def(py::init([](double lat, double lon, double alt, double min_el_deg,
+                       bool negate) {
+             return obc::GroundStationElevationAbove(
+                 lat, lon, omni::hardware::renamed_alt(alt), min_el_deg,
+                 negate);
+           }),
+           py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
+           py::arg("min_el_deg") = 5.0, py::arg("negate") = false)
       .def("__invert__", &obc::GroundStationElevationAbove::inverted)
       .def_property_readonly("lat", &obc::GroundStationElevationAbove::lat)
       .def_property_readonly("lon", &obc::GroundStationElevationAbove::lon)
-      .def_property_readonly("alt", &obc::GroundStationElevationAbove::alt)
+      .def_property_readonly("alt_km", &obc::GroundStationElevationAbove::alt_km)
       .def_property_readonly("min_el_deg",
                              &obc::GroundStationElevationAbove::min_el_deg)
       .def_property_readonly("negate",
@@ -324,14 +375,18 @@ PYBIND11_MODULE(_obc_subsystem, module) {
              std::shared_ptr<obc::SunAngleBelow>>(module, "SunAngleBelow")
       .def(py::init<std::array<double, 3>, double>(), py::arg("boresight"),
            py::arg("max_deg"))
-      .def_property_readonly("boresight", &obc::SunAngleBelow::boresight)
+      .def_property_readonly("boresight", [](const obc::SunAngleBelow &self) {
+        return py::tuple(py::cast(self.boresight()));
+      })
       .def_property_readonly("max_deg", &obc::SunAngleBelow::max_deg);
 
   py::class_<obc::SunAngleAbove, obc::Trigger,
              std::shared_ptr<obc::SunAngleAbove>>(module, "SunAngleAbove")
       .def(py::init<std::array<double, 3>, double>(), py::arg("boresight"),
            py::arg("min_deg"))
-      .def_property_readonly("boresight", &obc::SunAngleAbove::boresight)
+      .def_property_readonly("boresight", [](const obc::SunAngleAbove &self) {
+        return py::tuple(py::cast(self.boresight()));
+      })
       .def_property_readonly("min_deg", &obc::SunAngleAbove::min_deg);
 
   py::class_<obc::AltitudeBelow, obc::Trigger,
@@ -387,11 +442,13 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            py::arg("duration") = std::nullopt,
            py::arg("auto_target") = std::nullopt,
            py::arg("bindings") = py::none())
-      .def_readwrite("name", &obc::Mode::name)
-      .def_readwrite("submodes", &obc::Mode::submodes)
-      .def_readwrite("initial_submode", &obc::Mode::initial_submode)
-      .def_readwrite("duration", &obc::Mode::duration)
-      .def_readwrite("auto_target", &obc::Mode::auto_target)
+      .def_readonly("name", &obc::Mode::name)
+      .def_property_readonly("submodes", [](const obc::Mode &self) {
+        return py::tuple(py::cast(self.submodes));
+      })
+      .def_readonly("initial_submode", &obc::Mode::initial_submode)
+      .def_readonly("duration", &obc::Mode::duration)
+      .def_readonly("auto_target", &obc::Mode::auto_target)
       .def_property_readonly("bindings", [](const obc::Mode &m) {
         py::dict d;
         if (m.bindings.adcs.has_value()) {
@@ -403,7 +460,8 @@ PYBIND11_MODULE(_obc_subsystem, module) {
         if (m.bindings.actuators.has_value()) {
           d["actuators"] = py::cast(*m.bindings.actuators);
         }
-        return d;
+        return py::module_::import("GenADCS.backends.shared.mission")
+            .attr("freeze_mapping")(d);
       });
 
   py::class_<obc::Transition>(module, "Transition")
@@ -411,27 +469,28 @@ PYBIND11_MODULE(_obc_subsystem, module) {
                     int>(),
            py::arg("source"), py::arg("target"), py::arg("trigger"),
            py::arg("priority") = 0)
-      .def_readwrite("source", &obc::Transition::source)
-      .def_readwrite("target", &obc::Transition::target)
-      .def_readwrite("trigger", &obc::Transition::trigger)
-      .def_readwrite("priority", &obc::Transition::priority);
+      .def_readonly("source", &obc::Transition::source)
+      .def_readonly("target", &obc::Transition::target)
+      .def_readonly("trigger", &obc::Transition::trigger)
+      .def_readonly("priority", &obc::Transition::priority);
 
-  py::class_<obc::StateMachine, std::shared_ptr<obc::StateMachine>>(
+  py::class_<BoundStateMachine, std::shared_ptr<BoundStateMachine>>(
       module, "StateMachine")
-      .def(py::init([](std::string initial, std::vector<obc::Mode> modes,
-                       std::vector<obc::Transition> transitions,
-                       const py::object &timeline) {
-             return std::make_shared<obc::StateMachine>(
-                 std::move(initial), std::move(modes), std::move(transitions),
-                 parse_timeline(timeline));
-           }),
+      .def(py::init<std::string, std::vector<obc::Mode>,
+                    std::vector<obc::Transition>, const py::object &>(),
            py::arg("initial"), py::arg("modes"),
            py::arg("transitions") = std::vector<obc::Transition>{},
            py::arg("timeline") = py::none())
-      .def_readwrite("initial", &obc::StateMachine::initial)
-      .def_readwrite("modes", &obc::StateMachine::modes)
-      .def_readwrite("transitions", &obc::StateMachine::transitions)
-      .def_readwrite("timeline", &obc::StateMachine::timeline)
+      .def_property_readonly("initial", [](const BoundStateMachine &self) {
+        return self.definition.initial;
+      })
+      .def_property_readonly("modes", [](const BoundStateMachine &self) {
+        return py::tuple(py::cast(self.definition.modes));
+      })
+      .def_property_readonly("transitions", [](const BoundStateMachine &self) {
+        return py::tuple(py::cast(self.definition.transitions));
+      })
+      .def_readonly("timeline", &BoundStateMachine::timeline)
       .def("to_puml", [](const py::object &self, const py::object &title) {
         return py::module_::import("GenADCS.backends.shared.obc_puml")
             .attr("state_machine_to_puml")(self, title);
@@ -442,29 +501,24 @@ PYBIND11_MODULE(_obc_subsystem, module) {
             .attr("export_state_machine_puml")(self, path, title);
       }, py::arg("path"), py::arg("title") = py::none());
 
-  py::class_<obc::OBCSubsystem, std::shared_ptr<obc::OBCSubsystem>>(
+  py::class_<BoundOBCSubsystem, std::shared_ptr<BoundOBCSubsystem>>(
       module, "OBCSubsystem")
-      .def(py::init([](std::shared_ptr<obc::StateMachine> state_machine,
-                       std::shared_ptr<obc::FDIR> fdir, int N,
-                       const py::object &timeline) {
-             return std::make_shared<obc::OBCSubsystem>(
-                 std::move(state_machine), std::move(fdir), N,
-                 parse_timeline(timeline));
-           }),
+      .def(py::init<std::shared_ptr<BoundStateMachine>, std::shared_ptr<obc::FDIR>,
+                    int, const py::object &>(),
            py::arg("state_machine") = nullptr, py::arg("fdir") = nullptr,
            py::arg("N") = 1, py::arg("timeline") = py::none())
-      .def_readwrite("state_machine", &obc::OBCSubsystem::state_machine)
-      .def_readwrite("fdir", &obc::OBCSubsystem::fdir)
-      .def_readwrite("N", &obc::OBCSubsystem::N)
-      .def_readwrite("timeline", &obc::OBCSubsystem::timeline)
-      .def("to_puml", [](const obc::OBCSubsystem &self, const py::object &title) {
+      .def_readonly("state_machine", &BoundOBCSubsystem::state_machine)
+      .def_readonly("fdir", &BoundOBCSubsystem::fdir)
+      .def_readonly("N", &BoundOBCSubsystem::N)
+      .def_readonly("timeline", &BoundOBCSubsystem::timeline)
+      .def("to_puml", [](const BoundOBCSubsystem &self, const py::object &title) {
         if (!self.state_machine) {
           throw std::invalid_argument("OBCSubsystem has no state_machine");
         }
         return py::module_::import("GenADCS.backends.shared.obc_puml")
             .attr("state_machine_to_puml")(self.state_machine, title);
       }, py::arg("title") = py::none())
-      .def("export_puml", [](const obc::OBCSubsystem &self,
+      .def("export_puml", [](const BoundOBCSubsystem &self,
                              const py::object &path, const py::object &title) {
         if (!self.state_machine) {
           throw std::invalid_argument("OBCSubsystem has no state_machine");

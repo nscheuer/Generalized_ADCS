@@ -6,6 +6,7 @@ import pytest
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
+    CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
@@ -195,6 +196,150 @@ def test_constellation_mixes_members_of_different_layouts(backend):
             )
 
 
+def _solver(kind):
+    import GenADCS as g
+
+    if kind == "split":
+        return g.Solver(
+            orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(0.25)),
+            attitude=g.AttitudeSolver(g.RK4AttitudePropagator(0.25)),
+            tf=1.625, progress=False,
+        )
+    prop = g.CoupledRK4Propagator if kind == "rk4" else g.CoupledDOP853Propagator
+    solver = g.CoupledSolver(prop(0.25), tf=1.625, progress=False)
+    return g.Solver(coupled=solver) if kind == "nested" else solver
+
+
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "nested", "split"])
+def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
+    """Use the same two members on all backends, including a model override."""
+    first, states = _scenario(2)
+    second, _ = _scenario(3)
+    model, _ = _scenario(3)
+    model.adcs.sensors[0].bias = np.array([0.01, -0.02, 0.03])
+    env, dyn = Environment(), DynamicsConfig()
+    fmt = ResultsFormat(N=2, gyroscope_reading=True, estimated_rate=True, commanded_wheel_torque=True)
+    seed = 2**64 - 2
+    reference = {}
+    for backend in ("Python", "C", "Rust"):
+        solver = _solver(kind)
+        run = simulate_constellation(
+            [first, second], env, dyn, states, solver, backend=backend, resultsformat=fmt,
+            seed=np.uint64(seed), model_satellites=[None, model],
+        )
+        assert run.backend == backend and run.N == fmt.N
+        assert list(run.satellites) == ["sat_000", "sat_001"]
+        for i, sat in enumerate((first, second)):
+            expected = simulate(
+                sat, env, dyn, states[i], solver, backend=backend, resultsformat=fmt,
+                seed=(seed + i * 0x9E3779B97F4A7C15) % 2**64,
+                model_satellite=None if i == 0 else model,
+            ).satellites["sat_000"]
+            actual = run.satellites[f"sat_{i:03d}"]
+            np.testing.assert_array_equal(actual.times_s, np.arange(4) * 0.5)
+            np.testing.assert_array_equal(actual.times_s, expected.times_s)
+            assert set(actual.fields) == set(expected.fields)
+            if i == 1:
+                prior = np.array([0.0, 0.0, 0.03])
+                innovation = actual.gyroscope_reading[0] - model.adcs.sensors[0].bias - prior
+                np.testing.assert_allclose(
+                    actual.estimated_rate[0], prior + (5.0 / 7.0) * innovation, atol=1e-12, rtol=0
+                )
+            for name, values in actual.fields.items():
+                np.testing.assert_allclose(values, expected.fields[name], atol=1e-13, rtol=0)
+                if backend == "Python":
+                    reference[i, name] = values
+                else:
+                    np.testing.assert_allclose(
+                        values, reference[i, name], atol=1e-11, rtol=1e-12, err_msg=name
+                    )
+
+
+def _counting_estimator(ticks):
+    from GenADCS import CustomEstimator
+
+    def estimate(inputs, memory, attitude, rate, covariance):
+        ticks.append(inputs.time_s)
+        memory[0] += 1.0
+        rate[2] = 0.001 * memory[0]
+
+    return CustomEstimator.from_python(
+        estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6), state_size=1
+    )
+
+
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+def test_python_fleet_callback_order_and_independent_memory(kind):
+    sat, states = _scenario(2)
+    ticks = []
+    sat.adcs.estimator = _counting_estimator(ticks)
+    result = simulate_constellation(
+        sat, Environment(), DynamicsConfig(), states, _solver(kind),
+        resultsformat=ResultsFormat(N=2, estimated_rate=True),
+    )
+    one_member = [0.0, 0.5, 1.0, 1.5]
+    expected = np.repeat(one_member, 2) if kind == "rk4" else one_member * 2
+    np.testing.assert_array_equal(ticks, expected)
+    for member in result.satellites.values():
+        np.testing.assert_allclose(member.estimated_rate[:, 2], 0.001 * np.arange(1, 5))
+
+
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+@pytest.mark.parametrize("invalid", ["mode", "process", "orbit"])
+def test_python_fleet_checks_later_estimators_before_initial_tick(kind, invalid):
+    from GenADCS import OrbitGNSS
+
+    first, states = _scenario(2)
+    ticks = []
+    first.adcs.estimator = _counting_estimator(ticks)
+    second, _ = _scenario(3)
+    if invalid == "mode":
+        second.adcs.state_machine = ADCSStateMachine(
+            initial="bad", modes=[ADCSMode("bad", estimator=second.adcs.estimator)]
+        )
+        error, message = NotImplementedError, "per-mode estimator"
+    elif invalid == "process":
+        second.adcs.estimator.control_noise = np.array([0.1, 0.2])
+        error, message = ValueError, "control_noise"
+    else:
+        second.adcs.orbit_estimator = OrbitGNSS()
+        error, message = ValueError, "GNSS"
+    with pytest.raises(error, match=message):
+        simulate_constellation([first, second], Environment(), DynamicsConfig(), states, _solver(kind))
+    assert ticks == []
+
+
+@pytest.mark.parametrize("kind", ["dop853", "nested", "split"])
+def test_python_fallback_preserves_fleet_validation_and_replay(kind):
+    sat, states = _scenario(2)
+    env, dyn, solver = Environment(), DynamicsConfig(), _solver(kind)
+    args = sat, env, dyn, states, solver
+    with pytest.raises(ValueError, match="nonempty"):
+        simulate_constellation(sat, env, dyn, [], solver)
+    with pytest.raises(ValueError, match="seed"):
+        simulate_constellation(*args, seed=True)
+    with pytest.raises(ValueError, match="seed"):
+        simulate_constellation(*args, seed=2**64)
+    with pytest.raises(ValueError, match="model satellites"):
+        simulate_constellation(*args, model_satellites=[None])
+    with pytest.raises(ValueError, match="dynamics configs"):
+        simulate_constellation(sat, env, [dyn], states, solver)
+    result = simulate_constellation(*args, seed=15, resultsformat=ResultsFormat(gyroscope_reading=True))
+    replay = result.rerun()
+    for key, sat_result in result.satellites.items():
+        np.testing.assert_array_equal(sat_result.gyroscope_reading, replay.satellites[key].gyroscope_reading)
+    if kind in ("split", "nested"):
+        from GenADCS.backends.python.dynamics import ConstantTorqueModel
+
+        solver.dynamics = DynamicsConfig(torques=[ConstantTorqueModel([0.0, 0.0, 1e-6])])
+        with pytest.raises(ValueError, match="Solver.dynamics"):
+            simulate_constellation(sat, env, [solver.dynamics, dyn], states, solver)
+        solver.dynamics = dyn
+    states[1].orbit.julian_date += 1.0
+    with pytest.raises(ValueError, match="julian_date"):
+        simulate_constellation(*args)
+
+
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_solver_dynamics_must_match_every_member(backend):
     from GenADCS import Solver
@@ -211,3 +356,48 @@ def test_solver_dynamics_must_match_every_member(backend):
             satellite, Environment(), [dynamics, DynamicsConfig()], states, solver,
             backend=backend,
         )
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_constellation_requires_matching_members_and_epoch(backend):
+    satellite, states = _scenario(1)
+    environment = Environment()
+    dynamics = DynamicsConfig()
+    solver = CoupledSolver(CoupledRK4Propagator(0.25), tf=1.0, progress=False)
+    with pytest.raises(ValueError, match="expected 2 satellites to match states"):
+        simulate_constellation([satellite], environment, dynamics, states, solver, backend=backend)
+    with pytest.raises(ValueError, match="expected 2 dynamics configs to match states"):
+        simulate_constellation(satellite, environment, [dynamics], states, solver, backend=backend)
+    states[1].orbit = OrbitalState.from_cartesian(
+        [7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451546.0
+    )
+    with pytest.raises(ValueError, match="same julian_date .*sat 1 differs"):
+        simulate_constellation(satellite, environment, dynamics, states, solver, backend=backend)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("commands", (False, True))
+def test_zero_duration_run_records_the_first_row(backend, commands):
+    sat, states = _scenario(1)
+    fmt = ResultsFormat(N=1, adcs_mode=True, adcs_goal=True, estimated_rate=True, commanded_wheel_torque=commands)
+    rk4, dop853 = (
+        simulate(
+            sat, Environment(), DynamicsConfig(), states[0],
+            CoupledSolver(propagator(0.25), tf=0.0, progress=False),
+            backend=backend, resultsformat=fmt,
+        ).satellites["sat_000"]
+        for propagator in (CoupledRK4Propagator, CoupledDOP853Propagator)
+    )
+    np.testing.assert_array_equal(dop853.times_s, [0.0])
+    assert dop853.fields.keys() == rk4.fields.keys()
+    for name, value in rk4.fields.items():
+        np.testing.assert_array_equal(dop853.fields[name], value, err_msg=name)
+
+
+@pytest.mark.parametrize("propagator", (CoupledRK4Propagator, CoupledDOP853Propagator))
+def test_zero_duration_integration_returns_the_start(propagator):
+    sat, states = _scenario(1)
+    sat = Satellite(sat.geometry, adcs=ADCSSubsystem(reaction_wheels=sat.adcs.reaction_wheels))
+    times, vectors = propagator(0.25).integrate(states[0], sat, Environment(), DynamicsConfig(), 0.0)
+    np.testing.assert_array_equal(times, [0.0])
+    assert vectors.shape[0] == 1

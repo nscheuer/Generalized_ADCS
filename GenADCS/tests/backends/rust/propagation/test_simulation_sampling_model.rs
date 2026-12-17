@@ -308,3 +308,156 @@ fn bus_inertia_removes_rotor_spin_inertia() {
         }
     }
 }
+
+#[test]
+fn augmented_filters_integrate_impulses_once_across_a_thruster_switch() {
+    use crate::augmented_attitude_mekf::{AugmentedMeta, AugmentedRuntimeState};
+    use crate::augmented_attitude_srukf::AugmentedSrukfRuntimeState;
+    use crate::augmented_attitude_ukf::AugmentedUkfRuntimeState;
+    use crate::process_model::{ProcessModel, THRUSTER};
+
+    let mut r = runtime();
+    r.wheel_commands[0] = 0.003; // Requested for 1 s, saturated before 0.25 s.
+    r.wheel_max_momentum[0] = 0.002;
+    r.thruster_arms = vec![[1., 0., 0.]];
+    r.thruster_axes = vec![[0., 1., 0.]];
+    r.thruster_thrust = vec![3e-4];
+    r.thruster_enabled = vec![true];
+    let mut axes = r.wheel_axes.clone();
+    axes.swap(0, 2); // The estimated wheel 0 axis is z, the plant's is x.
+    let model = ProcessModel::new(
+        THRUSTER,
+        r.inertia,
+        axes,
+        vec![0.; 3],
+        vec![],
+        &[0.; 3],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        [0.; 3],
+        r.mu,
+    )
+    .unwrap();
+    let mut base = AugmentedRuntimeState {
+        quaternion: [1., 0., 0., 0.],
+        rate: [0.; 3],
+        nominal_inertia: r.inertia,
+        n_total: 9,
+        covariance: vec![0.; 81],
+        aug_state: vec![0., 0., 2e-4],
+        aug_psd: vec![0.; 3],
+        acceleration_psd: [[0.; 3]; 3],
+        aug_meta: AugmentedMeta {
+            n_bias: 0,
+            n_aug: 3,
+            estimate_inertia: false,
+            idx_inertia: 0,
+            estimate_residual_dipole: false,
+            idx_dipole: 0,
+            estimate_external_torque: true,
+            idx_torque: 0,
+        },
+        sensor_bias_map: vec![],
+    };
+    base.covariance[80] = 4e-10; // Only the unknown z torque has uncertainty.
+    for estimator in [
+        EstimateState::AugmentedMekf(base.clone()),
+        EstimateState::AugmentedUkf(AugmentedUkfRuntimeState {
+            base: base.clone(),
+            alpha: 1.,
+            beta: 2.,
+            kappa: -6.,
+        }),
+        EstimateState::AugmentedSrukf(AugmentedSrukfRuntimeState {
+            base,
+            alpha: 1.,
+            beta: 2.,
+            kappa: -6.,
+        }),
+    ] {
+        let mut sampler = SimulationSampler::with_process(
+            vec![],
+            [0; 8],
+            Some(estimator),
+            Some(model.clone()),
+            2461000.5,
+            1,
+            false,
+        );
+        let mut y = vec![0.; 16];
+        y[0] = 1.;
+        y[7] = 7e6;
+        y[13] = -0.00195;
+        r.thruster_enabled[0] = true;
+        sampler.sample(&y, 0., 0, &r).unwrap();
+        y[13] = -0.002;
+        sampler.end_thruster_interval(0.25, &y, &r, &[false], None);
+        r.thruster_enabled[0] = false;
+        sampler.sample(&y, 1., 1, &r).unwrap();
+        let out = sampler.estimate_slice();
+        // Delta omega = (unknown torque * 1 s + thruster * 0.25 s - delta h) / Jz.
+        assert!(out[4].abs() < 1e-12 && out[5].abs() < 1e-12);
+        let rate = (2e-4 + 0.25 * 3e-4 + 5e-5) / 0.05;
+        assert!((out[6] - rate).abs() < 1e-12, "rate = {}", out[6]);
+        // Two spans share the same unknown torque, so uncertainty scales
+        // with the square of the whole elapsed time.
+        let variance = 4e-10 / 0.05_f64.powi(2);
+        assert!((out[95] - variance).abs() < 1e-14, "variance = {}", out[95]);
+    }
+}
+
+#[test]
+fn covariance_trace_reads_the_live_diagonal_including_the_last_state() {
+    use crate::attitude_ekf::AttitudeEKF;
+    use crate::augmented_attitude_mekf::{AugmentedAttitudeMEKF, PsdSpec};
+
+    fn covariance<const N: usize>() -> [[f64; N]; N] {
+        let mut p = [[0.125; N]; N];
+        for (i, row) in p.iter_mut().enumerate() {
+            row[i] = (i + 1) as f64;
+        }
+        p
+    }
+
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let w = [0.0; 3];
+    let psd = [[0.0; 3]; 3];
+    let sampler = |estimate| SimulationSampler::new(vec![], [0; 8], estimate, 2_461_000.5, 7, false);
+    assert!(sampler(None).covariance_trace().is_nan());
+
+    let plain = AttitudeEstimator::new(q, w, covariance(), psd, vec![]).unwrap();
+    let mut live = sampler(Some(EstimateState::Mekf(plain)));
+    assert_eq!(live.covariance_trace(), 21.0);
+    // The seeded row still holds the original matrix. Only the live state changed.
+    for last in [12.0, f64::INFINITY, f64::NAN] {
+        let Some(EstimateState::Mekf(b)) = &mut live.estimate else {
+            unreachable!()
+        };
+        b.covariance[5][5] = last;
+        if last.is_nan() {
+            assert!(live.covariance_trace().is_nan());
+        } else {
+            assert_eq!(live.covariance_trace(), 15.0 + last);
+        }
+    }
+
+    let ekf = AttitudeEKF::new(q, w, covariance(), psd, vec![]).unwrap();
+    assert_eq!(sampler(Some(EstimateState::Ekf(ekf))).covariance_trace(), 28.0);
+
+    let augmented = AugmentedAttitudeMEKF::new(
+        q, w, covariance::<9>().map(|row| row.to_vec()).to_vec(), psd,
+        PsdSpec::Scalar(0.0), None,
+        false, None, PsdSpec::Scalar(0.0),
+        false, None, PsdSpec::Scalar(0.0),
+        true, None, PsdSpec::Scalar(0.0),
+        Some(runtime().inertia), vec![],
+    )
+    .unwrap()
+    .into_runtime_state(&[], None)
+    .unwrap();
+    let live = sampler(Some(EstimateState::AugmentedMekf(augmented)));
+    assert_eq!(live.covariance_trace(), 45.0);
+}
