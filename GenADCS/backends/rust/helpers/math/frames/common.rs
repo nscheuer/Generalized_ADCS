@@ -1,3 +1,6 @@
+// Matrices map source columns to target axes. LVLH uses RSW axis order.
+// See docs/source/CONVENTIONS.md.
+
 pub fn cross(a: V, b: V) -> V {
     let value = SVector::<f64, 3>::from_row_slice(&a).cross(&SVector::from_row_slice(&b));
     [value[0], value[1], value[2]]
