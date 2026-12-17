@@ -121,3 +121,21 @@ def test_invalid_seed_preserves_the_stream(noise_api: Any, bad: object) -> None:
     # Second draw from the independent Philox reference above at the largest seed.
     expected = [0.43638783635524087, -1.0368284173733993]
     np.testing.assert_allclose(noise.apply(value, 1.0), expected, rtol=0, atol=1e-14)
+
+
+def test_rejected_measurement_preserves_both_random_streams(noise_api: Any) -> None:
+    """A mismatched measurement must consume neither internal nor caller-owned noise."""
+    noise = noise_api.Noise(np.eye(2))
+    noise.seed = np.uint64(2**64 - 1)
+    value = np.zeros(2)
+    noise.apply(value, 1.0)
+    external = np.random.default_rng(91)
+    for rng in (None, external):
+        with pytest.raises(ValueError, match="length"):
+            noise.apply(np.zeros(3), 1.0, rng=rng)
+    # The next internal draw is still tick one, as in the independent seed check.
+    expected = [0.43638783635524087, -1.0368284173733993]
+    np.testing.assert_allclose(noise.apply(value, 1.0), expected, rtol=0, atol=1e-14)
+    np.testing.assert_array_equal(
+        external.standard_normal(4), np.random.default_rng(91).standard_normal(4)
+    )
