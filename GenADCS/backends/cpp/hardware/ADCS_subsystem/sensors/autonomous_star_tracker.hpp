@@ -16,10 +16,10 @@ struct AutonomousStarTracker {
   using QuatArray = std::array<double, 4>;
   using M = std::array<std::array<double, 3>, 3>;
 
+  static constexpr double kDefaultSunExclusionRad = 3.14159265358979323846 / 6.0;
   AutonomousStarTracker(V position, QuatArray orientation, QuatArray misalignment,
                         double saturation_value, M noise, V bias,
-                        double fov_half_angle = 3.14159265358979323846,
-                        bool estimate_bias = false,
+                        double fov_half_angle = kDefaultSunExclusionRad, bool estimate_bias = false,
                         double earth_limb_margin = 0.0);
   /// Star-field gates (all off by default): a Moon exclusion cone around
   /// +Z, and at least `min_stars` catalogue stars within

@@ -292,6 +292,8 @@ def _missing_estimates(
         spec = FIELD_SPECS[name]
         if spec.width == "covariance":
             width = 6 * 6
+        elif spec.width == "sensors":
+            width = len(satellite.adcs.sensors)
         elif spec.width == "fine sensors":
             width = sum(
                 type(sensor).__name__ in ("FineSunSensor", "FineEarthSensor")

@@ -17,14 +17,20 @@ CoarseSunSensor::CoarseSunSensor(V p, QuatArray q, QuatArray m, V n, double sens
       bias(b), fov_half_angle(fov), estimate_bias(est_bias) {
   const double norm = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] +
                                 normal[2] * normal[2]);
-  if (norm == 0 || sensitivity <= 0 || saturation_value <= 0) {
-    throw std::invalid_argument(
-        "normal must be nonzero; sensitivity and saturation positive");
+  if (norm == 0) {
+    throw std::invalid_argument("normal must be nonzero");
   }
-  if (noise_variance <= 0 || fov_half_angle <= 0 ||
-      fov_half_angle > std::acos(-1.0) / 2) {
-    throw std::invalid_argument(
-        "noise variance and FOV must be positive; FOV <= pi/2");
+  if (sensitivity <= 0) {
+    throw std::invalid_argument("sensitivity must be positive");
+  }
+  if (saturation_value <= 0) {
+    throw std::invalid_argument("saturation_value must be positive");
+  }
+  if (noise_variance <= 0) {
+    throw std::invalid_argument("noise_variance must be positive");
+  }
+  if (fov_half_angle <= 0 || fov_half_angle > std::acos(-1.0) / 2) {
+    throw std::invalid_argument("fov_half_angle must be in (0, pi/2]");
   }
   for (double &x : normal) {
     x /= norm;

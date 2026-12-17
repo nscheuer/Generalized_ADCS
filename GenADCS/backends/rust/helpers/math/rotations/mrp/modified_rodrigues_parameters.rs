@@ -1,3 +1,6 @@
+// For a unit Hamilton quaternion [w, v] with w >= 0, the MRP is v / (1 + w).
+// See docs/source/CONVENTIONS.md.
+
 pub fn mrp_normalize_native(mut p: [f64; 3]) -> [f64; 3] {
     let norm_squared = dot(&p, &p);
     if norm_squared > 1.0 {

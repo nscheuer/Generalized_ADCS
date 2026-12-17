@@ -1,3 +1,6 @@
+// A JPL input [x, y, z, w] becomes the Hamilton quaternion [w, -x, -y, -z].
+// See docs/source/CONVENTIONS.md.
+
 pub fn quaternion_hamilton_from_jpl_native([x, y, z, w]: [f64; 4]) -> [f64; 4] {
     [w, -x, -y, -z]
 }

@@ -168,10 +168,9 @@ bool AutonomousStarTracker::availability(std::optional<QuatArray> attitude, std:
       return false;
     }
   }
-  if (sun) {
-    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation,
-                                                   misalignment);
-    if (v[2] > 0 && std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
+  if (sun && *sun != V{}) {
+    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation, misalignment);
+    if (std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
       return false;
     }
   }

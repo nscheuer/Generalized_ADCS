@@ -96,7 +96,7 @@ its own final state. The GenADCS 2.x position error in this run is about
     <td valign="top">
       <b>Simulate the space environment</b><br>
       IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/environment/index.html">Environment API</a> · <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
     </td>
     <td valign="top">
       <b>Design attitude controllers</b><br>
@@ -122,7 +122,7 @@ its own final state. The GenADCS 2.x position error in this run is about
     <td valign="top">
       <b>Visualize the results</b><br>
       Plot attitude, rates, sensors, environment, torques, wheel momentum, estimator diagnostics and modes, or replay a run in the 3-D Godot viewer and render it to video.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/helpers/index.html">Helpers API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/shared/plotting.html">Plotting API</a> · <a href="https://nscheuer.github.io/Generalized_ADCS/backends/shared/viewer.html">Viewer API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
     </td>
     <td valign="top">
       <b>Try your own controller</b><br>

@@ -589,3 +589,35 @@ def test_satellite_geometry_codec_covers_public_fields() -> None:
 
     assert {f.name for f in fields(SatellitePanel)} == set(satellite_codec._PANEL_FIELDS)
     assert {f.name for f in fields(SatelliteGeometry)} == {"mass", "inertia", "panels", "center_of_mass"}
+
+
+def test_tracker_replay_distinguishes_legacy_cap_from_explicit_wide_sun_cone(
+    api: SimpleNamespace,
+) -> None:
+    block = satellite_codec.encode_satellite(rich_satellite(api))
+    entry = next(device for device in block["sensors"] if device["name"] == "AutonomousStarTracker")
+    config = entry["config"]
+    config.pop("sun_exclusion_half_angle", None)
+
+    def restored_angle() -> float:
+        restored = satellite_codec.decode_satellite(block)
+        tracker = next(
+            s for s in restored.adcs.sensors if type(s).__name__ == "AutonomousStarTracker"
+        )
+        return tracker.fov_half_angle
+
+    config["fov_half_angle"] = np.pi
+    assert restored_angle() == pytest.approx(np.pi / 2)
+    assert config.pop("fov_half_angle") == np.pi
+    assert restored_angle() == pytest.approx(np.pi / 2)
+    config["fov_half_angle"] = {"numpy": "float64", "value": np.pi}
+    assert restored_angle() == pytest.approx(np.pi / 2)
+    config.pop("fov_half_angle")
+    config["sun_exclusion_half_angle"] = float(np.deg2rad(120.0))
+    assert restored_angle() == pytest.approx(np.deg2rad(120.0))
+    saved = satellite_codec.encode_satellite(satellite_codec.decode_satellite(block))
+    wide = next(device for device in saved["sensors"] if device["name"] == "AutonomousStarTracker")
+    assert wide["config"]["sun_exclusion_half_angle"] == pytest.approx(np.deg2rad(120.0))
+    config["fov_half_angle"] = np.pi
+    with pytest.raises(CodecError, match="conflicting"):
+        restored_angle()

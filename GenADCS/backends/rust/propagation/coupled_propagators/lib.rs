@@ -10,7 +10,10 @@ include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
 mod member_threads;
+#[path = "../progress_output.rs"]
+mod progress_output;
 pub use dynamics_native::drag_model::sentman as sentman_kernel;
+use progress_output::write_progress;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;

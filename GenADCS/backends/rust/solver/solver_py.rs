@@ -61,6 +61,11 @@ impl PySolver {
                  a CoupledSolver applies the thruster force",
             ));
         }
+        if config.mode == super::solver::SolverMode::Coupled {
+            py.import("GenADCS.backends.shared.solver_settings")?
+                .getattr("check_coupled_settings")?
+                .call1((coupled.as_ref(py), tf, progress, progress_chunk_steps))?;
+        }
         let final_time = tf.unwrap_or(0.0);
         if config.mode == super::solver::SolverMode::Split {
             if tf.is_none() || !final_time.is_finite() || final_time < 0.0 {

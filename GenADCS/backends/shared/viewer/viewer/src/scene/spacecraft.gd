@@ -1,6 +1,6 @@
 extends Node3D
 ## The spacecraft: an imported model (glTF levels of detail in BODY metres, from
-## ADCS.viz.mesh_import) or, without one, boxes built from the drag/SRP panels.
+## GenADCS.backends.shared.viewer.mesh_import) or, without one, boxes built from the drag/SRP panels.
 ## Local axes are the body axes.
 
 const D := preload("res://src/core/dmath.gd")

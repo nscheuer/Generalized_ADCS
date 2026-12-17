@@ -324,6 +324,18 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
 
 /// Write the state derivative into `dy`, without allocating.
 pub fn derivative_into(y: &[f64], jd: f64, p: &Runtime, dy: &mut [f64]) -> Result<(), String> {
+    derivative_from(y, jd, p, dy, y)
+}
+
+// RK4 approaches a new stop from the free side, even at the last stage.
+// Only the switch uses the initial state. Gyroscopic terms use stage momentum.
+fn derivative_from(
+    y: &[f64],
+    jd: f64,
+    p: &Runtime,
+    dy: &mut [f64],
+    start: &[f64],
+) -> Result<(), String> {
     let expected = p.state_len();
     if y.len() != expected || dy.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
@@ -511,7 +523,10 @@ pub fn derivative_into(y: &[f64], jd: f64, p: &Runtime, dy: &mut [f64]) -> Resul
                     - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
                 let momentum = y[13 + wheel];
                 let limit = p.wheel_max_momentum[wheel];
-                if (momentum >= limit && rate > 0.0) || (momentum <= -limit && rate < 0.0) {
+                let initial = start[13 + wheel];
+                if (momentum >= limit && initial >= limit && rate > 0.0)
+                    || (momentum <= -limit && initial <= -limit && rate < 0.0)
+                {
                     dy[13 + wheel] = 0.;
                     eff_torque = sub3(eff_torque, scale3(p.wheel_axes[wheel], p.wheel_commands[wheel]));
                     changed = true;

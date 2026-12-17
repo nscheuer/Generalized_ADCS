@@ -1,3 +1,6 @@
+// Grid times are elapsed seconds from the start of the run.
+// See docs/source/CONVENTIONS.md.
+
 #pragma once
 
 #include <cmath>

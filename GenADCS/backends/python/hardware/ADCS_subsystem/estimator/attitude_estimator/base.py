@@ -77,6 +77,7 @@ class AttitudeEstimator:
             "measurement_residual",
             "kalman_gain",
             "expected_reading_missing",
+            "skipped_measurements",
         )
     )
     COVARIANCE_SIZE: int | None = 6

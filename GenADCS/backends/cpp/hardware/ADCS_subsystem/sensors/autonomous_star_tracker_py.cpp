@@ -58,7 +58,7 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
-           py::arg("fov_half_angle") = 3.14159265358979323846,
+           py::arg("fov_half_angle") = sensors::AutonomousStarTracker::kDefaultSunExclusionRad,
            py::arg("estimate_bias") = false,
            py::arg("earth_limb_margin") = 0.0, py::kw_only(),
            py::arg("min_stars") = 0,

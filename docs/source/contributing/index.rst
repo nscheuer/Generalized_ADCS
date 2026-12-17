@@ -12,7 +12,7 @@ Ways to contribute
 ------------------
 
 - Develop new controllers, :doc:`pointing goals <adding_a_goal>` or allocators.
-- Add sensor, actuator, noise or bias models.
+- Add :doc:`sensor <adding_a_sensor>`, actuator, noise or bias models.
 - Implement new estimators.
 - Create simulation scenarios, examples or benchmark cases.
 - Expand test and validation coverage.
@@ -80,4 +80,5 @@ bugs to `Issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__.
    documentation
    quality
    adding_a_goal
+   adding_a_sensor
    dependencies
