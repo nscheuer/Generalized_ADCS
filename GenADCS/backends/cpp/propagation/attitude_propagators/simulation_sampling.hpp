@@ -106,7 +106,7 @@ private:
   Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
       omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
-  /// Dynamics model of the live plain filter, built from that estimator's own
+  /// Dynamics model of the live filter, built from that estimator's own
   /// options when it is loaded; empty keeps constant-rate prediction.
   std::optional<omni::hardware::estimator::ProcessModel> process_;
   struct ThrusterBoundary {
@@ -119,6 +119,9 @@ private:
   // next tick decides whether to replay these prediction intervals.
   bool tracks_thrusters_ = false;
   std::vector<ThrusterBoundary> thruster_boundaries_;
+  bool uses_wheel_impulse() const;
+  void predict_augmented_interval(
+      double dt, const omni::hardware::estimator::ProcessInputs &inputs);
   void predict_interval(double dt,
                         const omni::hardware::estimator::ProcessInputs &inputs);
   void ensure_process_environment(
@@ -159,19 +162,21 @@ private:
   Eigen::VectorXd readings_;
   SampleRows scratch_;
   // A copied sampler has its own scratch matrices. Bind to those on first use.
-  struct BatchedDiagnosticsCache {
+  struct DiagnosticsCache {
     std::optional<omni::hardware::estimator::detail::BatchedUKFDiagnostics> view;
-    BatchedDiagnosticsCache() = default;
-    BatchedDiagnosticsCache(const BatchedDiagnosticsCache &) noexcept {}
-    BatchedDiagnosticsCache(BatchedDiagnosticsCache &&other) noexcept {
+    DiagnosticsCache() = default;
+    DiagnosticsCache(const DiagnosticsCache &) noexcept {}
+    DiagnosticsCache(DiagnosticsCache &&other) noexcept {
       other.view.reset();
     }
     // Assignment by value also clears the source view on a move.
-    BatchedDiagnosticsCache &operator=(BatchedDiagnosticsCache) noexcept {
+    DiagnosticsCache &operator=(DiagnosticsCache) noexcept {
       view.reset();
       return *this;
     }
-  } batched_diagnostics_;
+  } diagnostics_;
+  // The fields of scratch_ for the UKF and SRUKF filters.
+  const omni::hardware::estimator::detail::BatchedUKFDiagnostics &diagnostics();
   std::size_t sensor_count_ = 0;
   // Whether an estimator state has been loaded; it survives switches to
   // modes without an estimator.

@@ -8,15 +8,6 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 import numpy as np
 from numba import njit
 
-from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 import (
-    chaos8_field_inertial_tesla,
-)
-from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
-    igrf14_field_inertial_tesla,
-)
-from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
-    wmm_field_inertial_tesla,
-)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.innovation import (
     attitude_nees,
 )
@@ -43,9 +34,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
-)
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
-    quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     quaternion_to_rotation_vector,
@@ -76,69 +64,6 @@ def allocate_estimates(
             width += expected_reading_width(config)
         width += orbit_width  # Orbit data always occupies the last columns.
     return cov_start, np.full((rows, width), np.nan)
-
-
-@njit(cache=True, nogil=True)
-def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
-    refs = attitude_references(pos, jd, p, config)
-    need_field = aug_meta[3] == 1 or np.any(p.requested_dipole)
-    if need_field and p.magnetic_kind != 0 and not np.any(config[0] == 1):
-        if p.magnetic_kind == 1:
-            refs[0] = igrf14_field_inertial_tesla(
-                pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
-            )
-        elif p.magnetic_kind == 3:
-            refs[0] = wmm_field_inertial_tesla(
-                pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
-            )
-        else:
-            refs[0] = chaos8_field_inertial_tesla(
-                pos,
-                jd,
-                p.magnetic_times,
-                p.magnetic_g,
-                p.magnetic_h,
-                p.magnetic_static_g,
-                p.magnetic_static_h,
-                p.magnetic_include_static,
-            )
-    return refs
-
-
-@njit(cache=True, nogil=True)
-def _estimator_actuator_state(
-    y: np.ndarray,
-    q_est: np.ndarray,
-    p: _Runtime,
-    references,
-    wheel_axes: np.ndarray,
-    mtq_axes: np.ndarray,
-    previous_wheel_momenta: np.ndarray,
-    dt: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Project wheel impulse and requested dipoles onto the estimator's axes.
-
-    With full inertia, the average wheel reaction torque follows from the
-    change in relative wheel momentum, including any impulse before saturation.
-    At the initial sample we only store the starting momenta.
-    """
-    applied_torque = np.zeros(3)
-    wheel_momentum = np.zeros(3)
-    for w_i in range(p.wheel_commands.size):
-        momentum = y[13 + w_i]
-        if dt > 0.0:
-            torque = (previous_wheel_momenta[w_i] - momentum) / dt
-            applied_torque += wheel_axes[w_i] * torque
-        previous_wheel_momenta[w_i] = momentum
-        wheel_momentum += wheel_axes[w_i] * momentum
-    if p.requested_dipole.size > 0 and references is not None:
-        mag_i = references[0]
-        if np.all(np.isfinite(mag_i)):
-            mtq_dipole = np.zeros(3)
-            for m_i in range(p.requested_dipole.size):
-                mtq_dipole += mtq_axes[m_i] * p.requested_dipole[m_i]
-            applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
-    return applied_torque, wheel_momentum
 
 
 @njit(cache=True, nogil=True)
@@ -187,7 +112,7 @@ def estimator_tick(
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
     the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
-    the orbit estimate and stay untouched. A plain filter predicts with the
+    the orbit estimate and stay untouched. Each filter predicts with the
     process model of its own row, ``est_rt.models[est_idx]``.
 
     ``sensor_config`` is the truth configuration that sampled
@@ -216,23 +141,26 @@ def estimator_tick(
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
-        refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
-        applied_t, wheel_h = _estimator_actuator_state(
-            y, live.q, p, refs, est_rt.wheel_axes[est_idx], est_rt.mtq_axes[est_idx],
-            live.previous_wheel_momenta, dt,
+        refs = attitude_references(orbit_pos, jd, p, sensor_config)
+        aug_psd = est_rt.aug_psds[est_idx, :aug_len]
+        dt, _ = prediction_interval(
+            changes, kind, live.q, live.w, covariance, live.psd,
+            est_rt.ukf_params[est_idx], est_rt.models[est_idx], y, index * dt, jd, dt, p,
+            (aug_state, aug_psd, aug_meta, live.previous_wheel_momenta),
         )
+        unused = np.zeros(3)  # Dynamics have already consumed the actuator inputs.
         update_augmented_estimator(
             live.q,
             live.w,
             aug_state,
             covariance,
             live.psd,
-            est_rt.aug_psds[est_idx, :aug_len],
+            aug_psd,
             aug_meta,
             est_rt.bias_maps[est_idx],
             est_rt.nom_inertias[est_idx],
-            applied_t,
-            wheel_h,
+            unused,
+            unused,
             dt,
             reading_row,
             sensor_config,

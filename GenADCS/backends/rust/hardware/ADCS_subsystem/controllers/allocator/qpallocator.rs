@@ -1,6 +1,6 @@
 use nalgebra::{Dyn, Matrix, Storage};
 
-use super::allocator::{Allocator, ALLOC_QP};
+use super::allocator::{scratch, Allocator, Scratch, ALLOC_QP, MAX_INLINE};
 
 /// Weight of the effort term `mu * ||u||^2` in normalized units (torques divided by
 /// the largest actuator torque). `A^T A` is singular when there are more actuators
@@ -8,9 +8,9 @@ use super::allocator::{Allocator, ALLOC_QP};
 const EFFORT_WEIGHT: f64 = 1e-12;
 
 /// Solve an n x n linear system via Gaussian elimination with partial pivoting.
-fn solve_spd(mat: &[f64], rhs: &[f64], n: usize) -> Vec<f64> {
+fn solve_spd(mat: &[f64], rhs: &[f64], n: usize) -> Scratch<f64, MAX_INLINE> {
     let stride = n + 1;
-    let mut aug = vec![0.0; n * stride];
+    let mut aug: Scratch<f64, { MAX_INLINE * (MAX_INLINE + 1) }> = scratch(0.0, n * stride);
     for i in 0..n {
         for j in 0..n {
             aug[i * stride + j] = mat[i * n + j];
@@ -51,7 +51,7 @@ fn solve_spd(mat: &[f64], rhs: &[f64], n: usize) -> Vec<f64> {
         }
     }
 
-    let mut sol = vec![0.0; n];
+    let mut sol = scratch(0.0, n);
     for i in (0..n).rev() {
         let mut s = aug[i * stride + n];
         for j in (i + 1)..n {
@@ -118,8 +118,8 @@ pub fn allocate_qp(
     }
 
     let n_u = n_rw + n_mtq;
-    let mut m_scaled = vec![[0.0; 3]; n_u];
-    let mut u_max = vec![0.0; n_u];
+    let mut m_scaled: Scratch<[f64; 3], MAX_INLINE> = scratch([0.0; 3], n_u);
+    let mut u_max: Scratch<f64, MAX_INLINE> = scratch(0.0, n_u);
 
     for j in 0..n_rw {
         let lim = rw_max_torque[j];
@@ -162,7 +162,7 @@ pub fn allocate_qp(
         return (u_rw, u_mtq);
     }
 
-    let mut active_idx = Vec::with_capacity(n_u);
+    let mut active_idx: Scratch<usize, MAX_INLINE> = Scratch::new();
     for j in 0..n_u {
         if u_max[j] > 0.0 {
             let col_max = m_scaled[j]
@@ -183,7 +183,7 @@ pub fn allocate_qp(
     // Dimensionless A (3 x n_a) and b (3,), in units of the largest actuator torque
     // so that the effort weight, and the torque bias it causes, do not depend on
     // how large tau_ref is.
-    let mut a_mat = vec![[0.0; 3]; n_a];
+    let mut a_mat: Scratch<[f64; 3], MAX_INLINE> = scratch([0.0; 3], n_a);
     for (k, &orig) in active_idx.iter().enumerate() {
         a_mat[k] = [
             m_scaled[orig][0] / max_m_abs,
@@ -198,7 +198,7 @@ pub fn allocate_qp(
     ];
 
     // H = A^T A + mu I (n_a x n_a)
-    let mut h_mat = vec![0.0; n_a * n_a];
+    let mut h_mat: Scratch<f64, { MAX_INLINE * MAX_INLINE }> = scratch(0.0, n_a * n_a);
     for i in 0..n_a {
         for j in i..n_a {
             let dot_ij = a_mat[i][0] * a_mat[j][0]
@@ -211,11 +211,11 @@ pub fn allocate_qp(
     }
 
     // Primal Active-Set QP on [-1, 1]^n_a: min 0.5 ||A u - b||^2 + 0.5 mu ||u||^2
-    let mut u = vec![0.0; n_a];
-    let mut state = vec![0_i8; n_a]; // 0: free, +1: at +1, -1: at -1
-    let mut free_idx = vec![0_usize; n_a];
-    let mut grad = vec![0.0; n_a];
-    let mut p_full = vec![0.0; n_a];
+    let mut u: Scratch<f64, MAX_INLINE> = scratch(0.0, n_a);
+    let mut state: Scratch<i8, MAX_INLINE> = scratch(0, n_a); // 0: free, +1: at +1, -1: at -1
+    let mut free_idx: Scratch<usize, MAX_INLINE> = scratch(0, n_a);
+    let mut grad: Scratch<f64, MAX_INLINE> = scratch(0.0, n_a);
+    let mut p_full: Scratch<f64, MAX_INLINE> = scratch(0.0, n_a);
 
     // Unit vector along B. Magnetorquer columns are normal to B, but only up to
     // rounding (~1e-16), and mu would amplify that by |r| / mu when torque along B
@@ -262,8 +262,8 @@ pub fn allocate_qp(
 
         let mut p_max = 0.0_f64;
         if n_f > 0 {
-            let mut h_ff = vec![0.0; n_f * n_f];
-            let mut rhs_f = vec![0.0; n_f];
+            let mut h_ff: Scratch<f64, { MAX_INLINE * MAX_INLINE }> = scratch(0.0, n_f * n_f);
+            let mut rhs_f: Scratch<f64, MAX_INLINE> = scratch(0.0, n_f);
             for a in 0..n_f {
                 let ia = free_idx[a];
                 rhs_f[a] = -grad[ia];

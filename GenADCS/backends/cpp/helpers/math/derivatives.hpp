@@ -1,3 +1,5 @@
+// Attitude kinematics. The scalar-first quaternion maps GCRF to body and the
+// rate is in body axes. See docs/source/CONVENTIONS.md.
 #ifndef ADCS_OMNI_HELPERS_DERIVATIVES_HPP
 #define ADCS_OMNI_HELPERS_DERIVATIVES_HPP
 

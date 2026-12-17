@@ -5,11 +5,31 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace omni::propagation {
 
 namespace {
+
+Eigen::Vector3d obc_sun_position_m(
+    const omni::hardware::goals::GoalRuntime &runtime, double utc_jd) {
+  try {
+    if (runtime.ephemeris == nullptr) {
+      throw std::invalid_argument("missing ephemeris");
+    }
+    return 1000.0 * runtime.ephemeris->position(
+                        0, omni::time::utc_jd_to_tdb_jd(utc_jd));
+  } catch (const std::logic_error &error) {
+    // Time conversion throws invalid_argument and DE421 throws out_of_range.
+    // Report both as bad simulation inputs with the actual OBC tick.
+    std::ostringstream message;
+    message.precision(std::numeric_limits<double>::max_digits10);
+    message << "OBC Sun position unavailable at UTC JD " << utc_jd << ": "
+            << error.what();
+    throw std::invalid_argument(message.str());
+  }
+}
 
 void apply_obc_state_masks(
     int state_id, const omni::hardware::obc::OBCRuntime &obc_rt,
@@ -71,8 +91,8 @@ void ControlLoopContext::apply_plant_limits(Runtime &runtime) const {
     for (Eigen::Index i = 0; i < limits.size(); ++i)
       applied[i] = std::clamp(request[i], -limits[i], limits[i]);
   };
-  deliver(runtime.wheel_commands, plant_wheel_max, runtime.applied_wheel);
-  deliver(runtime.dipole_commands, plant_mtq_max, runtime.applied_dipole);
+  deliver(runtime.requested_wheel(), plant_wheel_max, runtime.applied_wheel);
+  deliver(runtime.requested_dipole(), plant_mtq_max, runtime.applied_dipole);
 }
 
 void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
@@ -148,6 +168,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       obc_work = omni::hardware::obc::init_obc_work(obc_rt);
     }
     active_obc_mode = static_cast<int>(obc_work[0]);
+    if (obc_rt.session) obc_rt.pause_for_commands(0.0, y, obc_work);
     const int init_state = active_obc_mode;
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
@@ -190,11 +211,9 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     double init_sx = std::numeric_limits<double>::quiet_NaN();
     double init_sy = std::numeric_limits<double>::quiet_NaN();
     double init_sz = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
-        goal_runtime.ephemeris != nullptr) {
+    if (obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) {
       const Eigen::Vector3d sun_pos =
-          1000.0 * goal_runtime.ephemeris->position(
-                       0, omni::time::utc_jd_to_tdb_jd(initial_jd));
+          obc_sun_position_m(goal_runtime, initial_jd);
       init_sx = sun_pos[0];
       init_sy = sun_pos[1];
       init_sz = sun_pos[2];
@@ -331,6 +350,7 @@ bool ControlLoopContext::on_step_pre_record(
 
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
+    if (obc_rt.session) obc_rt.pause_for_commands(elapsed_now, y, obc_work);
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
@@ -356,11 +376,9 @@ bool ControlLoopContext::on_step_pre_record(
     double sun_x = std::numeric_limits<double>::quiet_NaN();
     double sun_y = std::numeric_limits<double>::quiet_NaN();
     double sun_z = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
-        goal_runtime.ephemeris != nullptr) {
+    if (obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) {
       const Eigen::Vector3d sun_pos =
-          1000.0 * goal_runtime.ephemeris->position(
-                       0, omni::time::utc_jd_to_tdb_jd(epoch_now));
+          obc_sun_position_m(goal_runtime, epoch_now);
       sun_x = sun_pos[0];
       sun_y = sun_pos[1];
       sun_z = sun_pos[2];
@@ -514,12 +532,12 @@ void ControlLoopContext::record_row(Eigen::Index row, const Vector &y,
     output.at("feedforward_rate").row(row) = last_ff_w.transpose();
   if (ctrl_log_flags & 16)
     output.at("reference_torque").row(row) = last_ref_torque.transpose();
-  if ((ctrl_log_flags & 32) && runtime.wheel_commands.size() > 0)
+  if ((ctrl_log_flags & 32) && runtime.requested_wheel().size() > 0)
     output.at("commanded_wheel_torque").row(row) =
-        runtime.wheel_commands.transpose();
-  if ((ctrl_log_flags & 64) && runtime.dipole_commands.size() > 0)
+        runtime.requested_wheel().transpose();
+  if ((ctrl_log_flags & 64) && runtime.requested_dipole().size() > 0)
     output.at("commanded_magnetic_dipole").row(row) =
-        runtime.dipole_commands.transpose();
+        runtime.requested_dipole().transpose();
   if (record_thruster_enabled) {
     // The flags the dynamics use over the step that starts at this row.
     Eigen::MatrixXd &log = output.at("thruster_enabled");

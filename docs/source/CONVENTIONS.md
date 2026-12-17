@@ -19,6 +19,25 @@ The packing code is in
 `GenADCS/backends/python/propagation/coupled_propagators/_state_layout.py`.
 For saved arrays see the [result field reference](backends/shared/simulationresult.rst).
 
+(requested-applied-commands)=
+## Requested and applied actuator commands
+
+A controller's `requested_wheel` is the requested body torque per wheel
+in N·m. `requested_dipole` is the requested magnetic dipole per
+magnetorquer in A·m². The command history and the estimator's prediction
+use these requests. The simulated hardware enforces its own torque and
+dipole limits to obtain `applied_wheel` and `applied_dipole` for the
+plant. For example, a request for 0.03 N·m with a 0.02 N·m plant limit
+stays at 0.03 N·m in the command log while the dynamics receive 0.02 N·m.
+The wheel momentum limit can still prevent further spin-up.
+
+When requests already fit the plant limits, a backend may reuse their
+storage. In the low-level Python and Rust plant runtimes, the existing
+`wheel_commands` and `dipole_commands` arrays hold the applied values.
+In the Rust control loop, fields with those same names store the requests.
+In the C++ runtime the request accessors refer to those legacy array
+names and the dynamics read the bounded arrays when present.
+
 ## Rotations
 
 GenADCS uses **scalar-first Hamilton** quaternions `[w, x, y, z]`.

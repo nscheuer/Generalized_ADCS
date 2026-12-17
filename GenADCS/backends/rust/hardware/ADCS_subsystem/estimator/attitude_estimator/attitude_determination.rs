@@ -3,6 +3,7 @@
 use super::attitude_mekf::SensorConfig;
 use super::base::AttitudeEstimator;
 use math_native::{qconj as conj4, qmul as mul4, qnormalize_or_identity as norm4};
+use math_native::{cross3, dot3, matmul3 as mat3_mul, transpose3};
 
 // Two directions count as parallel when the sine of the angle between them is
 // below this, in either frame: the rotation about a common direction is then
@@ -22,20 +23,8 @@ const CSS_RIDGE: f64 = 1e-8;
 // much of the unit Sun vector (beyond noise).
 const CSS_MIN_SEEN: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 fn norm3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn rotate_vector(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
@@ -86,16 +75,6 @@ fn dcm_to_quaternion(m: [[f64; 3]; 3]) -> [f64; 4] {
         ]
     };
     norm4(q)
-}
-
-fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let mut out = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
-        }
-    }
-    out
 }
 
 /// Inverse of a 3x3 matrix by its adjugate (the expression all backends use),
@@ -868,10 +847,6 @@ pub const REQUEST_MEMORY_SIZE: usize = 56;
 /// REQUEST_MIN_INFORMATION`` for both the body information ``F`` and the
 /// inertial information ``G``; see the Python backend.
 const REQUEST_MIN_INFORMATION: f64 = 25.0;
-
-fn transpose3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    std::array::from_fn(|r| std::array::from_fn(|c| a[c][r]))
-}
 
 fn symmetric3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     std::array::from_fn(|r| std::array::from_fn(|c| 0.5 * (a[r][c] + a[c][r])))

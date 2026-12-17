@@ -488,6 +488,12 @@ def record_samples(
             wheels = []
         body_models = [m for m in dynamics.forces if type(m).__name__ == "BodyFixedForceModel"]
         body_models += [m for m in dynamics.torques if type(m).__name__ == "ConstantTorqueModel"]
+        if body_models:
+            from GenADCS.backends.python.dynamics.body_fixed_force_model import body_fixed_force
+            from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
+            from GenADCS.backends.shared._body_disturbances import DISTURBANCE_STREAM, noise_profile
+
+            profiles = [noise_profile(model.noise) for model in body_models]
         if body_models and dt is None and any(np.any(np.asarray(m.noise_factor) != 0.0) for m in body_models):
             raise ValueError("record_samples needs dt to evaluate noisy body disturbances")
         for row, (time, vector) in enumerate(zip(times, vectors)):
@@ -495,9 +501,6 @@ def record_samples(
             jd = epoch_jd + time / 86400.0
             values = {}
             if body_models and (needed_forces | needed_torques) & {"disturbance_torque", "body_fixed_force", "body_fixed_torque"}:
-                from GenADCS.backends.shared._body_disturbances import DISTURBANCE_STREAM
-                from GenADCS.backends.python.dynamics.body_fixed_force_model import body_fixed_force
-                from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
                 tick = int(round(time / dt)) if dt else 0
                 disturbance = np.zeros(3)
                 leak_force = np.zeros(3)
@@ -505,12 +508,16 @@ def record_samples(
                 for k, model in enumerate(body_models):
                     factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
                     if type(model).__name__ == "ConstantTorqueModel":
-                        disturbance += constant_torque(np.asarray(model.torque_b, dtype=np.float64), factor,
-                                                       np.uint64(seed), tick, DISTURBANCE_STREAM + k)
+                        disturbance += constant_torque(
+                            np.asarray(model.torque_b, dtype=np.float64), factor,
+                            np.uint64(seed), tick, DISTURBANCE_STREAM + k, profiles[k],
+                        )
                     else:
                         arm = np.zeros(3) if model.point_b is None else np.asarray(model.point_b, dtype=np.float64) - center_of_mass
-                        force_i, torque_b = body_fixed_force(np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
-                                                             arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k)
+                        force_i, torque_b = body_fixed_force(
+                            np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
+                            arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k, profiles[k],
+                        )
                         leak_force += force_i
                         leak_torque += torque_b
                 values["disturbance_torque"] = disturbance
