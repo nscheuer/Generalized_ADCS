@@ -16,10 +16,34 @@
 #include <chrono>
 #include <iostream>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace omni::propagation {
+namespace {
+// Set once, when the Python module is imported.
+ProgressWriter progress_writer = nullptr;
+} // namespace
+
+void set_progress_writer(ProgressWriter writer) { progress_writer = writer; }
+
+void write_progress(const std::string &text) {
+  if (progress_writer) {
+    progress_writer(text);
+  } else {
+    std::cerr << text << std::flush;
+  }
+}
+
+void write_progress_line(const std::string &label, std::size_t completed, std::size_t total,
+                         double seconds) {
+  std::ostringstream line;
+  line << '\r' << label << ": " << completed << '/' << total << " steps ("
+       << completed / std::max(seconds, 1e-9) << " step/s)";
+  write_progress(line.str());
+}
+
 void require_sgp4_orbit(const Runtime &runtime, bool ignore_thruster_force) {
   const char *dropped = nullptr;
   const char *hint = "";
@@ -415,21 +439,20 @@ SeparateSimulation simulate_uncoupled(
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
-  if (progress) update = [&](std::size_t count) {
-    completed += count;
-    if (completed % chunk_steps == 0 || time_reached(completed * dt, tf)) {
-      const double seconds = std::chrono::duration<double>(
-          std::chrono::steady_clock::now() - started).count();
-      std::cerr << "\rRunning C++ (native): " << completed
-                << "/" << step_count(tf, dt)
-                << " steps (" << completed / std::max(seconds, 1e-9)
-                << " step/s)" << std::flush;
-    }
-  };
-  auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
-      record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx, ignore_thruster_force, sgp4, check_signal, sgp4_residual_s);
-  if (progress) std::cerr << '\n';
+  if (progress)
+    update = [&](std::size_t count) {
+      completed += count;
+      if (completed % chunk_steps == 0 || time_reached(completed * dt, tf)) {
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        write_progress_line("Running C++ (native)", completed, step_count(tf, dt), seconds);
+      }
+    };
+  auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf, record_every, attitude_mode,
+                                        update, &runtime, &sampler, sensor_every, ctrl_ctx,
+                                        ignore_thruster_force, sgp4, check_signal, sgp4_residual_s);
+  if (progress)
+    write_progress("\n");
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {
       sampler.output[k] = std::move(v);
@@ -535,26 +558,23 @@ SeparateSimulation simulate_coupled(
   std::size_t completed = 0, reported = 0;
   const auto started = std::chrono::steady_clock::now();
   Progress update;
-  if (progress) update = [&](std::size_t count) {
-    completed += count;
-    if (completed - reported >= chunk_steps || time_reached(completed * dt, tf)) {
-      const double seconds = std::chrono::duration<double>(
-          std::chrono::steady_clock::now() - started).count();
-      std::cerr << "\rRunning C++ (native)"
-                << ": " << completed << "/"
-                << step_count(tf, dt)
-                << " steps (" << completed / std::max(seconds, 1e-9)
-                << " step/s)" << std::flush;
-      reported = completed;
-    }
-  };
-  auto trajectory = adaptive
-      ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol,
-                        max_step, min_step, update, record_every, observe,
-                        check_signal, stop_every)
-      : integrate_rk4(initial, epoch, dt, tf, runtime, update, record_every,
-                      observe, check_signal);
-  if (progress) std::cerr << '\n';
+  if (progress)
+    update = [&](std::size_t count) {
+      completed += count;
+      if (completed - reported >= chunk_steps || time_reached(completed * dt, tf)) {
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        write_progress_line("Running C++ (native)", completed, step_count(tf, dt), seconds);
+        reported = completed;
+      }
+    };
+  auto trajectory =
+      adaptive ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol, max_step, min_step,
+                                  update, record_every, observe, check_signal, stop_every)
+               : integrate_rk4(initial, epoch, dt, tf, runtime, update, record_every, observe,
+                               check_signal);
+  if (progress)
+    write_progress("\n");
   Eigen::MatrixXd states(trajectory.states.size(), initial.size());
   for (Eigen::Index i = 0; i < states.rows(); ++i)
     states.row(i) = trajectory.states[i].transpose();
@@ -706,14 +726,15 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
       return;
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    std::cerr << "\rRunning C++ constellation (" << n_sats << " sats): " << completed << "/"
-              << total_steps << " steps (" << completed / std::max(seconds, 1e-9) << " step/s)"
-              << std::flush;
+    write_progress_line("Running C++ constellation (" + std::to_string(n_sats) + " sats)",
+                        completed, total_steps, seconds);
     reported = completed;
   });
   const auto row = static_cast<Eigen::Index>(times.size());
-  if (progress) std::cerr << '\n';
-  if (!times.empty()) times.back() = tf;
+  if (progress)
+    write_progress("\n");
+  if (!times.empty())
+    times.back() = tf;
 
   std::vector<SeparateSimulation> out;
   out.reserve(n_sats);
