@@ -1,6 +1,6 @@
 [package]
 name="adcs-omni-rust-simulate"
-version="0.1.0"
+version.workspace = true
 edition="2021"
 [lib]
 name="_simulate"
@@ -13,6 +13,9 @@ pyo3 = { version = "0.20" }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[workspace.package]
+version = "0.3.0"
 
 [workspace]
 resolver = "2"

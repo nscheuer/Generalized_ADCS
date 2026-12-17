@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adcs-omni-rust-adcs-subsystem"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-bias",
  "adcs-omni-rust-ephemeris",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-atmosphere"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-magnetic-field",
  "nrlmsise00",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-bias"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-random",
  "pyo3",
@@ -39,14 +39,14 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-config"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
 ]
 
 [[package]]
 name = "adcs-omni-rust-coupled-propagators"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-adcs-subsystem",
  "adcs-omni-rust-atmosphere",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-dynamics"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-random",
  "numpy",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-ephemeris"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "numpy",
  "once_cell",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-frames"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "nalgebra",
  "numpy",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-gravity"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "numpy",
  "pyo3",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-magnetic-field"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-math",
  "numpy",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-math"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "nalgebra",
  "numpy",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-noise"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-random",
  "pyo3",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-obc-subsystem"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-adcs-subsystem",
  "adcs-omni-rust-frames",
@@ -138,35 +138,35 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-planetary-body"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
 ]
 
 [[package]]
 name = "adcs-omni-rust-random"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
 ]
 
 [[package]]
 name = "adcs-omni-rust-satellite"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
 ]
 
 [[package]]
 name = "adcs-omni-rust-satellite-geometry"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
 ]
 
 [[package]]
 name = "adcs-omni-rust-simulate"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "numpy",
  "pyo3",
@@ -174,14 +174,14 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-solver"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
 ]
 
 [[package]]
 name = "adcs-omni-rust-star-catalogue"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "numpy",
  "pyo3",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "adcs-omni-rust-state"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-frames",
