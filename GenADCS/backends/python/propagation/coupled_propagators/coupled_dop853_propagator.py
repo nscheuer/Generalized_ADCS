@@ -69,6 +69,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
     check_integration_state,
+    dynamics_only,
     refresh_body_disturbances,
 )
 from ._coupled_dynamics import (
@@ -750,14 +751,47 @@ class CoupledDOP853Propagator:
         progress: bool = False,
         progress_chunk_steps: int = 500,
         record_every: int | None = None,
+        seed: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Integrate dynamics only. Use simulate() for sensor and controller updates.
+
+        Returns elapsed seconds and numeric states. The columns are quaternion
+        (0:4), body rates (4:7), inertial position (7:10), inertial velocity
+        (10:13) and wheel momenta (13:).
+        ``record_every=None`` records every accepted step.
+        """
+        times, states = self._run(
+            state,
+            dynamics_only(satellite),
+            environment,
+            dynamics,
+            tf,
+            progress=progress,
+            progress_chunk_steps=progress_chunk_steps,
+            record_every=record_every,
+            seed=seed,
+        )
+        return times, states
+
+    def _run(
+        self,
+        state: State,
+        satellite: Satellite,
+        environment: Environment,
+        dynamics: DynamicsConfig,
+        tf: float,
+        progress: bool = False,
+        progress_chunk_steps: int = 500,
+        record_every: int | None = None,
         sensor_every: int = 0,
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
         model_satellite: Satellite | None = None,
-        estimator_models=None,
+        estimator_models: object = None,
         output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
+        """Run the whole simulation loop behind ``simulate()``. See the RK4 propagator."""
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
             raise ValueError("tf must be finite and nonnegative seconds")

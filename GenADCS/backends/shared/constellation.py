@@ -48,8 +48,9 @@ def run_members(run: Callable[[int], Any], members: int, backend: str, progress:
 
     results = []
     with ThreadPoolExecutor(threads, initializer=share_recording()) as pool:
-        futures = [pool.submit(run, i) for i in range(members)]
         try:
+            # A member can be running before the last one is submitted.
+            futures = [pool.submit(run, i) for i in range(members)]
             for i, future in enumerate(futures):
                 # A wait without a limit ignores interrupts on Windows and from
                 # _thread.interrupt_main() until the member is finished.
