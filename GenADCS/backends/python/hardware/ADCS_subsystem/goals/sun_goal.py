@@ -20,7 +20,6 @@ class SunGoal(OrbitGoal):
     """
 
     kernel = staticmethod(_sun)
-    roll_reference = "along_track"
 
     def __init__(
         self,

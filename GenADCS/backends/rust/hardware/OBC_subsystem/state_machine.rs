@@ -43,6 +43,7 @@ pub enum Trigger {
     RateErrorBelow(ThresholdTrigger),
     RateErrorAbove(ThresholdTrigger),
     EstimatorValid(EstimatorValid),
+    EstimatorFailed(EstimatorFailed),
 }
 
 impl Trigger {
@@ -82,11 +83,11 @@ impl Telecommand {
 }
 
 #[derive(Clone)]
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 pub struct InFOV {
     pub lat: f64,
     pub lon: f64,
-    pub alt: f64,
+    pub alt_km: f64,
     pub max_off_nadir_deg: f64,
     pub negate: bool,
     pub goal: Option<Arc<dyn Goal + Send + Sync>>,
@@ -96,12 +97,12 @@ impl InFOV {
     pub fn new(
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         max_off_nadir_deg: f64,
         negate: bool,
         goal: Option<Arc<dyn Goal + Send + Sync>>,
     ) -> Result<Self, String> {
-        if !lat.is_finite() || !lon.is_finite() || !alt.is_finite() || !max_off_nadir_deg.is_finite()
+        if !lat.is_finite() || !lon.is_finite() || !alt_km.is_finite() || !max_off_nadir_deg.is_finite()
         {
             return Err("InFOV parameters must be finite".into());
         }
@@ -117,7 +118,7 @@ impl InFOV {
         Ok(Self {
             lat,
             lon,
-            alt,
+            alt_km,
             max_off_nadir_deg,
             negate,
             goal,
@@ -128,7 +129,7 @@ impl InFOV {
         Self {
             lat: self.lat,
             lon: self.lon,
-            alt: self.alt,
+            alt_km: self.alt_km,
             max_off_nadir_deg: self.max_off_nadir_deg,
             negate: !self.negate,
             goal: None,
@@ -289,11 +290,11 @@ impl MissionTimeAfter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 pub struct GroundStationElevationAbove {
     pub lat: f64,
     pub lon: f64,
-    pub alt: f64,
+    pub alt_km: f64,
     pub min_el_deg: f64,
     pub negate: bool,
 }
@@ -302,11 +303,11 @@ impl GroundStationElevationAbove {
     pub fn new(
         lat: f64,
         lon: f64,
-        alt: f64,
+        alt_km: f64,
         min_el_deg: f64,
         negate: bool,
     ) -> Result<Self, String> {
-        if !lat.is_finite() || !lon.is_finite() || !alt.is_finite() || !min_el_deg.is_finite() {
+        if !lat.is_finite() || !lon.is_finite() || !alt_km.is_finite() || !min_el_deg.is_finite() {
             return Err("GroundStationElevationAbove parameters must be finite".into());
         }
         if !(-90.0..=90.0).contains(&lat) {
@@ -321,7 +322,7 @@ impl GroundStationElevationAbove {
         Ok(Self {
             lat,
             lon,
-            alt,
+            alt_km,
             min_el_deg,
             negate,
         })
@@ -331,7 +332,7 @@ impl GroundStationElevationAbove {
         Self {
             lat: self.lat,
             lon: self.lon,
-            alt: self.alt,
+            alt_km: self.alt_km,
             min_el_deg: self.min_el_deg,
             negate: !self.negate,
         }
@@ -386,6 +387,24 @@ pub struct EstimatorValid {
 }
 
 impl EstimatorValid {
+    pub fn new(negate: bool) -> Self {
+        Self { negate }
+    }
+
+    pub fn inverted(&self) -> Self {
+        Self {
+            negate: !self.negate,
+        }
+    }
+}
+
+/// True after loss or a numerical failure until a solution is validated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EstimatorFailed {
+    pub negate: bool,
+}
+
+impl EstimatorFailed {
     pub fn new(negate: bool) -> Self {
         Self { negate }
     }

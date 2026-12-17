@@ -11,6 +11,18 @@
 
 pub(crate) const INNOVATION_PIVOT_TOLERANCE: f64 = 1e-12;
 
+/// Only an unusable innovation can be skipped. A failed state covariance
+/// downdate must still reach the estimator failure policy.
+pub(crate) fn srukf_correction<T>(
+    result: Result<T, &'static str>,
+) -> Result<Option<T>, &'static str> {
+    match result {
+        Ok(correction) => Ok(Some(correction)),
+        Err("innovation covariance is singular") => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+
 /// Solve `S X = B` for the `n x n` matrix `S` and the `n x cols` matrix `B` (both row-major).
 /// `B` is overwritten with `X`. Returns `None` (leaving `B` unspecified) when `S` fails the
 /// shared singularity test.

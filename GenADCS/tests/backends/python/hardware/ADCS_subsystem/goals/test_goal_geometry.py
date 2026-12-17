@@ -96,11 +96,11 @@ def test_nonorthogonal_scaled_directions(orbit, which):
 @pytest.mark.parametrize("level", [1, 2, 2.5, 10, 11])
 def test_ground_target_units_and_fmc_tilt(orbit, level):
     state, rt, _ = orbit
-    target = CoordinateGoal(0.0, 90.0, alt=1.5)
+    target = CoordinateGoal(0.0, 90.0, alt_km=1.5)
     np.testing.assert_allclose(
         target.target_ecef_m, [0.0, 6379637.0, 0.0], rtol=0, atol=1e-8
     )
-    q, rate = CoordinateFMCGoal(0.0, 90.0, alt=1.5, fmc_level=level).reference(
+    q, rate = CoordinateFMCGoal(0.0, 90.0, alt_km=1.5, fmc_level=level).reference(
         state, JD, rt
     )
     z_inertial = _rotation(q).inv().apply([0.0, 0.0, 1.0])

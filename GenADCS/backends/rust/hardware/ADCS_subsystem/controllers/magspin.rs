@@ -25,6 +25,45 @@ pub fn step(
     mtq_max_dipole: &[f64],
     dipole_commands: &mut [f64],
 ) -> [f64; 3] {
+    step_with_goal_axis(
+        q,
+        omega,
+        q_goal,
+        inertia,
+        axis,
+        target_momentum,
+        tol_ss,
+        tol_p,
+        k,
+        max_dipole,
+        readings,
+        sensor_config,
+        mtq_pinv,
+        mtq_max_dipole,
+        dipole_commands,
+        [0.0, 0.0, 1.0],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_with_goal_axis(
+    q: [f64; 4],
+    omega: [f64; 3],
+    q_goal: [f64; 4],
+    inertia: &Mat3,
+    axis: [f64; 3],
+    target_momentum: f64,
+    tol_ss: f64,
+    tol_p: f64,
+    k: f64,
+    max_dipole: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    mtq_pinv: &DMatrix<f64>,
+    mtq_max_dipole: &[f64],
+    dipole_commands: &mut [f64],
+    goal_axis: [f64; 3],
+) -> [f64; 3] {
     let (ok_mag, b_body) = read_first_sensor_body(1, readings, sensor_config);
     if !ok_mag {
         dipole_commands.fill(0.0);
@@ -41,9 +80,13 @@ pub fn step(
         return [f64::NAN; 3];
     }
 
-    // Goal quaternion is body-from-inertial with body +Z aligned to the target vector.
+    // Recover the target from the goal boresight, independently of the spin axis.
     let dcm_goal = quaternion_to_dcm_native(q_goal);
-    let target_inertial = [dcm_goal[(2, 0)], dcm_goal[(2, 1)], dcm_goal[(2, 2)]];
+    let target_inertial: [f64; 3] = std::array::from_fn(|j| {
+        dcm_goal[(0, j)] * goal_axis[0]
+            + dcm_goal[(1, j)] * goal_axis[1]
+            + dcm_goal[(2, j)] * goal_axis[2]
+    });
     let dcm_q = quaternion_to_dcm_native(q);
     let target_body = [
         dcm_q[(0, 0)] * target_inertial[0]

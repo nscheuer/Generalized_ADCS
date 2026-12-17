@@ -8,16 +8,13 @@ namespace omni::time {
 namespace {
 constexpr double kSecondsPerDay = 86400.0;
 constexpr double kJ2000 = 2451545.0;
-constexpr std::array<double, 28> kUtcEffectiveJd{
-    2441317.5, 2441499.5, 2441683.5, 2442048.5, 2442413.5, 2442778.5,
-    2443144.5, 2443509.5, 2443874.5, 2444239.5, 2444786.5, 2445151.5,
-    2445516.5, 2446247.5, 2447161.5, 2447892.5, 2448257.5, 2448804.5,
-    2449169.5, 2449534.5, 2450083.5, 2450630.5, 2451179.5, 2453736.5,
-    2454832.5, 2456109.5, 2457204.5, 2457754.5};
-constexpr std::array<double, 28> kTaiMinusUtc{
-    10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0,
-    20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0,
-    30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 36.0, 37.0};
+struct LeapSecond {
+  double utc_jd;
+  double tai_minus_utc_s;
+};
+constexpr LeapSecond kLeapSeconds[] = {
+#include "../../../../shared/leap_seconds.inc"
+};
 constexpr std::array<int, 12> kMonthLengths{31, 28, 31, 30, 31, 30,
                                             31, 31, 30, 31, 30, 31};
 
@@ -31,16 +28,16 @@ int floor_divide(int numerator, int denominator) {
 }
 
 double tai_minus_utc(double utc_jd) {
-  if (!std::isfinite(utc_jd) || (utc_jd < kUtcEffectiveJd.front())) {
+  if (!std::isfinite(utc_jd) || (utc_jd < kLeapSeconds[0].utc_jd)) {
     throw std::invalid_argument(
         "UTC/TAI conversion is supported from 1972-01-01");
   }
-  double offset = kTaiMinusUtc.front();
-  for (std::size_t index = 1U; index < kUtcEffectiveJd.size(); ++index) {
-    if (utc_jd < kUtcEffectiveJd[index]) {
+  double offset = kLeapSeconds[0].tai_minus_utc_s;
+  for (const LeapSecond &step : kLeapSeconds) {
+    if (utc_jd < step.utc_jd) {
       break;
     }
-    offset = kTaiMinusUtc[index];
+    offset = step.tai_minus_utc_s;
   }
   return offset;
 }

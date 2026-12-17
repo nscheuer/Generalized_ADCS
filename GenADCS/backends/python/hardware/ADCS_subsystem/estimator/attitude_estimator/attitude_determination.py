@@ -57,6 +57,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     rotate_vector,
 )
 
+from ...sensors.sensor_config import SensorConfig
 from .base import AttitudeEstimator
 
 # Two directions count as parallel when the sine of the angle between them is
@@ -668,14 +669,15 @@ def _body_turn(rotation):
 
 
 @njit(cache=True, nogil=True)
-def _gyro_noise(readings, config):
+def _gyro_noise(readings: np.ndarray, config: SensorConfig) -> np.ndarray:
     """Body-frame noise covariance of the gyroscope that sets the rate.
 
     The last enabled gyroscope with a finite reading, as in
     :func:`determination_observations`; zeros without one.
     """
-    code, ori, mis, bias, chol = config[0], config[1], config[2], config[3], config[4]
-    enabled, offsets = config[8], config[9]
+    code, ori, mis = config.code, config.orientation, config.misalignment
+    bias, chol = config.bias, config.chol
+    enabled, offsets = config.enabled, config.offsets
     covariance = np.zeros((3, 3))
     for i in range(code.size):
         if not enabled[i] or code[i] != 0:
@@ -747,6 +749,7 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     rate_noise = np.ascontiguousarray(memory[38:47]).reshape(3, 3)
     cross = np.ascontiguousarray(memory[47:56]).reshape(3, 3)
     if memory[0] > 0.0 and dt > 0.0:
+        # The profile maps inertial to body, so a body rate w turns it by -w * dt.
         turn = _body_turn(-w * dt)
         back = np.ascontiguousarray(turn.T)
         profile = turn @ profile

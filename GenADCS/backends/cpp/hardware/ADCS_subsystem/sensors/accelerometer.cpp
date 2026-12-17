@@ -34,7 +34,7 @@ void Accelerometer::set_bias_model(const omni::bias::Bias &model) {
 void Accelerometer::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
   sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
-                       seed);
+                       seed, random_stream);
 }
 
 Accelerometer::V Accelerometer::measure(const V &acceleration, const V &gravity,

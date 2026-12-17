@@ -86,11 +86,11 @@ def test_each_row_carries_the_model_of_its_own_estimator() -> None:
     models = table.build_models(satellite, runtime)
     assert len(models) == len(table.kinds)
     constant, own, default, augmented = (models[r] for r in rows)
-    # Row 0 (no estimator), the constant-rate filter and the augmented filter
-    # predict without the dynamics model.
+    # Only row 0 and the constant-rate filter omit the dynamics model.
     assert models[0][0][0] == 0
     assert constant[0][0] == 0
-    assert augmented[0][0] == 0
+    assert augmented[0][0] == 1 and augmented[0][1] == 0
+    np.testing.assert_array_equal(augmented[1], SATELLITE_INERTIA)
     # The others use dynamics, each with its own inertia and torques.
     assert own[0][0] == 1 and own[0][1] == GRAVITY_GRADIENT_BIT | DRAG_BIT
     np.testing.assert_array_equal(own[1], FILTER_INERTIA)

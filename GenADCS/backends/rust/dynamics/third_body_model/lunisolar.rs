@@ -1,3 +1,9 @@
+// Gravitational parameters in m^3/s^2. The solar value comes from DE405
+// (header constants GMS and AU). The lunar value comes from DE421 (Folkner,
+// Williams and Boggs, IPN Progress Report 42-178, 2009, Table 1).
+pub const SUN_MU_M3_S2: f64 = 1.32712440018e20;
+pub const MOON_MU_M3_S2: f64 = 4.902800076e12;
+
 /// Compute the combined solar and lunar third-body acceleration in the
 /// central body's inertial frame.
 pub fn lunisolar_acceleration_native(

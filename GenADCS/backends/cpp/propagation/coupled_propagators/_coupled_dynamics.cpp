@@ -71,17 +71,18 @@ void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
   }
   V torque = r.disturbance_torque_nominal, force = r.disturbance_force_nominal;
   for (std::size_t k = 0; k < r.disturbance_factors.size(); ++k) {
-    // The model kernels with a zero nominal value return the noise alone.
+    // Shift and clip only the noise. The nominal loads are already in the sums.
+    const M *profile = r.disturbance_profiles.empty() ? nullptr : &r.disturbance_profiles.at(k);
     if (r.disturbance_is_force[k]) {
       const V draw = omni::dynamics::body_fixed_force_body(
           V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
-          r.disturbance_streams[k]);
+          r.disturbance_streams[k], profile);
       force += draw;
       torque += r.disturbance_arms[k].cross(draw);
     } else {
       torque += omni::dynamics::constant_torque(
           V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
-          r.disturbance_streams[k]);
+          r.disturbance_streams[k], profile);
     }
   }
   r.disturbance_torque_b = torque;
