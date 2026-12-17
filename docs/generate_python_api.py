@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import os
+from functools import cache
 from pathlib import Path
 
 
@@ -23,6 +25,37 @@ def title_for(path: Path) -> str:
                     else word.capitalize() for word in words)
 
 
+@cache
+def package_exports(initializer: Path) -> frozenset[str]:
+    """Read explicit package imports without loading compiled extensions."""
+    if not initializer.is_file():
+        return frozenset()
+    return frozenset(
+        alias.asname or alias.name
+        for node in ast.parse(initializer.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if not (alias.asname or alias.name).startswith("_")
+    )
+
+
+def native_class_docs(source: Path, counterpart: Path) -> str:
+    """Some bindings export classes directly from the corresponding package."""
+    exports = package_exports(counterpart.parent / "__init__.py")
+    if not exports:
+        return ""
+    package = ".".join(counterpart.parent.relative_to(ROOT).parts)
+    classes = [
+        node.name
+        for node in ast.parse(source.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef) and node.name in exports
+    ]
+    return "\n".join(
+        f".. autoclass:: {package}.{name}\n   :members:\n   :undoc-members:\n   :no-index:\n"
+        for name in classes
+    )
+
+
 def write_module_page(source: Path) -> None:
     target = OUTPUT / source.relative_to(SOURCE).with_suffix(".md")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -34,18 +67,24 @@ def write_module_page(source: Path) -> None:
     relative = source.relative_to(SOURCE)
     for backend in BACKENDS:
         counterpart = ROOT / "GenADCS" / "backends" / backend / relative
-        if not counterpart.is_file():
-            continue
-        backend_module = module.replace(".python.", f".{backend}.", 1)
-        text += (f":::{{tab-item}} {'C++' if backend == 'cpp' else backend.capitalize()}\n"
-                 f":sync: {backend}\n\n"
-                 "```{eval-rst}\n"
-                 f".. automodule:: {backend_module}\n"
-                 "   :members:\n"
-                 "   :undoc-members: false\n"
-                 "   :show-inheritance:\n"
-                 "   :no-index:\n"
-                 "```\n\n:::\n\n")
+        if counterpart.is_file():
+            backend_module = module.replace(".python.", f".{backend}.", 1)
+            reference = (
+                f".. automodule:: {backend_module}\n"
+                "   :members:\n"
+                "   :undoc-members: false\n"
+                "   :show-inheritance:\n"
+                "   :no-index:\n"
+            )
+        else:
+            reference = native_class_docs(source, counterpart)
+            if not reference:
+                continue
+        label = "C++" if backend == "cpp" else backend.capitalize()
+        text += (
+            f":::{{tab-item}} {label}\n:sync: {backend}\n\n"
+            f"```{{eval-rst}}\n{reference}```\n\n:::\n\n"
+        )
     text += "::::\n"
     target.write_text(text, encoding="utf-8")
 

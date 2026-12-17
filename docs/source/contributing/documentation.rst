@@ -9,12 +9,11 @@ Sphinx runs ``docs/generate_python_api.py`` to rebuild
 ``docs/source/backends/python_reference/``. Edit the Python docstrings for
 those pages and maintain the component guides by hand.
 
-The generator adds a backend tab when a matching Python module file exists
-in that backend. A class exported directly from a compiled extension may
-therefore appear only in the component guide. For example, maintain the
-C++ and Rust entries in :doc:`../backends/hardware/goals` when adding a
-pointing goal. Check the exported classes in each backend before marking
-a feature unavailable.
+For each module page the generator first looks for the matching backend
+module. When a compiled binding has no such file, it looks for classes with
+the same names imported directly by the corresponding package in
+``__init__.py``. Export a new goal there to include its native reference.
+Keep the examples and behavior in :doc:`../backends/hardware/goals` in sync.
 
 API pages for the three backends
 --------------------------------
