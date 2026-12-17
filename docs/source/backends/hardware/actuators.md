@@ -43,6 +43,50 @@ $$
 \boldsymbol{\tau}_b = \sum_t \mathbf{r}_t \times \left(F_t \hat{\mathbf{d}}_t\right)
 $$
 
+## Schedule a fixed group with a minimum on-time
+
+For a dedicated burn and coast simulation, plan the schedule before calling
+`simulate()`. Give the helper **every thruster in the subsystem**, in order.
+It fires all of them together or leaves all of them off. The longest minimum
+in the group sets the lower limit. Opposed jets cancel body force by default.
+Use `allow_side_force=True` to permit translation.
+
+```python
+from GenADCS import ADCSSubsystem, Thruster
+from GenADCS.backends.shared.thruster_pulses import plan_thruster_pulses
+
+jets = [
+    Thruster((s * 0.2, 0, 0), (0, s, 0), thrust=0.1, isp=220.0)
+    for s in (1.0, -1.0)
+]
+plan = plan_thruster_pulses(
+    jets,
+    [0.125, 0.125],
+    minimum_on_time_s=[0.1, 0.15],
+    interval_s=0.25,
+    adcs_period_s=0.125,
+)
+adcs = ADCSSubsystem(thrusters=jets, state_machine=plan.state_machine, N=1)
+```
+
+Use a 0.125 s update period for this example. Each request falls below 0.15 s.
+Both jets stay off. Each decision in `plan.pulses` reports a +Z shortfall of
+0.005 N m s in `residual_Nms`. With `retry_once=True`, the first request
+carries into the second interval. The pair fires from 0.25 to 0.50 s,
+delivering 0.010 N m s one interval late. A combined request outside the
+allowed range expires in full. Nothing carries beyond the last interval.
+Sum `discarded_Nms` to count permanent losses without counting retries twice.
+
+This helper builds its own modes without a controller. Use it for a single
+unchanging group of enabled deterministic jets, with no other mode or OBC
+commands. Pass the spacecraft's body-frame centre of mass in metres if it
+differs from the origin. Keep hardware and configuration fixed throughout.
+The numbers describe the plan. Use recorded thruster torque for actual delivery.
+Intervals and firing edges must fall exactly on the ADCS grid in decimal
+seconds. An off-grid cutoff raises an error. The helper does not allocate
+torque between actuators or switch jets inside a solver step.
+
+
 ## API Reference
 
 ::::{tab-set}
