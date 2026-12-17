@@ -15,7 +15,7 @@ from .kernels import (
     earthshine_measurement,
     scalar_sun_measurement,
 )
-from .sensor import advance_sensor_bias
+from .sensor import StandaloneStream, advance_sensor_bias
 
 #: WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
 EARTH_RADIUS_M = 6378137.0
@@ -73,6 +73,9 @@ class CoarseSunSensor:
     the Sun from the Earth's centre. Without it, or with ``albedo=0``, they
     are the plain cosine law.
     """
+
+    _measurement_stream = StandaloneStream.COARSE_SUN_SENSOR
+    seed = 0
 
     def __init__(
         self,

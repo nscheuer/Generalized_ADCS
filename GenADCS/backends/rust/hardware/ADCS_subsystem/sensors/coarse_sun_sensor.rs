@@ -22,7 +22,7 @@ use math_native::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoarseSunSensor {
-    noise_stream: NoiseStream,
+    pub(super) noise_stream: NoiseStream,
     pub position: Vec3,
     pub orientation: [f64; 4],
     pub misalignment: [f64; 4],
@@ -46,7 +46,7 @@ pub struct CoarseSunSensor {
 pub const EARTH_RADIUS_M: f64 = 6378137.0;
 
 impl CoarseSunSensor {
-    /// Restart this standalone sensor's measurement draws at tick zero.
+    /// Select the device seed and restart only the measurement counter.
     /// Use distinct seeds for independent streams. Simulation draws are unaffected.
     pub fn reset_noise_seed(&mut self, seed: u64) {
         self.noise_stream.reset(seed);
@@ -74,7 +74,7 @@ impl CoarseSunSensor {
             return Err("noise variance and FOV must be positive; FOV <= pi/2");
         }
         Ok(Self {
-            noise_stream: NoiseStream::default(),
+            noise_stream: NoiseStream::new(super::noise_stream::COARSE_SUN_SENSOR),
             position,
             orientation: normalize(orientation),
             misalignment: normalize(misalignment),
@@ -266,18 +266,19 @@ impl CoarseSunSensor {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = [self.bias];
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias[0];
         Ok(())
