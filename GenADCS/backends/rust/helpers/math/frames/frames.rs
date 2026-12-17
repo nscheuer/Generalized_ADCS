@@ -1,3 +1,6 @@
+// Matrices map source columns to target axes. LVLH uses RSW axis order.
+// See docs/source/CONVENTIONS.md.
+
 pub fn inertial_to_body_matrix_native(q: [f64; 4]) -> M { qmat(q) }
 pub fn body_to_inertial_matrix_native(q: [f64; 4]) -> M { tr(qmat(q)) }
 pub fn inertial_to_body_native(v: V, q: [f64; 4]) -> V { mv(qmat(q), v) }

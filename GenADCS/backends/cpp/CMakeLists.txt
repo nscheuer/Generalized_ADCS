@@ -46,6 +46,7 @@ if(CCACHE_EXECUTABLE)
 else()
     message(STATUS "ccache not found; compiling without a compiler cache")
 endif()
+find_package(Threads REQUIRED)
 find_package(Eigen3 3.3 QUIET NO_MODULE)
 if(NOT Eigen3_FOUND)
     include(FetchContent)
@@ -380,6 +381,11 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME cpp_math_${component} COMMAND cpp_test_math_${component})
     endforeach()
+    add_executable(cpp_test_math_attitude_math
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/helpers/math/test_attitude_math.cpp)
+    target_link_libraries(cpp_test_math_attitude_math PRIVATE Eigen3::Eigen)
+    target_include_directories(cpp_test_math_attitude_math PRIVATE helpers/math/rotations)
+    add_test(NAME cpp_math_attitude_math COMMAND cpp_test_math_attitude_math)
     add_library(state_native_core STATIC
         state/attitude_state.cpp
         state/internal_state.cpp
@@ -620,9 +626,12 @@ target_compile_features(controllers_native_core PUBLIC cxx_std_17)
 # Python (Numba) and Rust never fuse a*b + c into an fma; GCC and Clang may. The QP
 # allocator's effort term amplifies such last-bit differences in A into different
 # commands, so build it without contraction to match the other backends.
+# The feedback error also needs separately rounded products. An FMA can
+# give an exact half-turn a small signed scalar and reverse the torque.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     set_source_files_properties(
         hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+        hardware/ADCS_subsystem/controllers/controller.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_include_directories(controllers_native_core PUBLIC
@@ -993,7 +1002,7 @@ add_library(separate_propagation_native STATIC
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp)
 target_compile_features(separate_propagation_native PUBLIC cxx_std_17)
-target_link_libraries(separate_propagation_native PUBLIC Eigen3::Eigen attitude_estimator_native orbit_estimator_native goals_native_core controllers_native_core obc_subsystem_native_core)
+target_link_libraries(separate_propagation_native PUBLIC Eigen3::Eigen Threads::Threads attitude_estimator_native orbit_estimator_native goals_native_core controllers_native_core obc_subsystem_native_core)
 target_include_directories(separate_propagation_native PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" helpers/random helpers/math/rotations
     environment helpers/math helpers/math/frames helpers/math/time
@@ -1014,6 +1023,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)
     add_test(NAME cpp_uncoupled COMMAND cpp_test_uncoupled)
+
+    add_executable(cpp_test_member_threads
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_member_threads.cpp")
+    target_include_directories(cpp_test_member_threads PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(cpp_test_member_threads PRIVATE Threads::Threads)
+    add_test(NAME cpp_member_threads COMMAND cpp_test_member_threads)
     add_executable(cpp_test_sgp4_orbit_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_sgp4_orbit_propagator.cpp")
     target_link_libraries(cpp_test_sgp4_orbit_propagator PRIVATE separate_propagation_native)
@@ -1112,6 +1127,7 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/base.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/censored_measurement.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/process_model.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_process.cpp
     helpers/math/matrix_exponential.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_ekf.cpp

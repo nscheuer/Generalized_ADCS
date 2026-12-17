@@ -352,7 +352,7 @@ class Bias:
     ) -> np.ndarray:
         r"""Apply the current bias to a measurement vector.
 
-        :param value: Nominal measurement array matching the bias shape.
+        :param value: Measurement vector of shape ``(n,)``, including ``(1,)`` for one channel.
         :type value: ArrayLike
         :param dt: Time step in seconds (kept for interface compatibility).
         :type dt: float
@@ -363,7 +363,7 @@ class Bias:
 
         """
         value = np.asarray(value, dtype=np.float64)
-        if value.shape != self.bias.shape:
+        if value.ndim != 1 or value.shape != self.bias.shape:
             raise ValueError("value and bias must have matching shapes")
         if np.any(self.scale_factor_error != 0.0):
             return add_bias(value, self.bias + self.scale_factor_error * value)

@@ -87,3 +87,46 @@ fn rotor_inertia_and_limits_must_be_finite_and_positive() {
         assert_eq!(wheel(0.04, 0.2, bad).unwrap_err(), "max_momentum must be finite and positive");
     }
 }
+
+#[test]
+fn wheel_vector_setters_preserve_both_copies_on_error() {
+    Python::with_gil(|py| {
+        let mut wheel = ReactionWheel::new(
+            py, (0, 0, 0).into_py(py), (0, 0, 2).into_py(py), 0.02, 0.1, 2.0,
+            None, 0.0, 0.0, true, None,
+        ).unwrap();
+        let valid = PyList::new(py, [0.25, -0.75, 2.0]);
+        wheel.set_position(py, valid.into_py(py)).unwrap();
+        wheel.set_orientation(py, valid.into_py(py)).unwrap();
+        wheel.set_misalignment(py, valid.into_py(py)).unwrap();
+        let before = wheel.native.clone();
+        assert_eq!(before.position, [0.25, -0.75, 2.0]);
+        assert_eq!(before.orientation, before.position);
+        assert_eq!(before.misalignment, before.position);
+
+        assert!(wheel.set_position(py, ("bad", 0, 1).into_py(py)).is_err());
+        assert!(wheel.set_orientation(py, (0, 0, 0).into_py(py)).is_err());
+        assert!(wheel.set_misalignment(py, (1, 2).into_py(py)).is_err());
+        assert_eq!(wheel.native, before);
+        assert!(wheel.position.as_ref(py).is(valid));
+        assert!(wheel.orientation.as_ref(py).is(valid));
+        assert!(wheel.misalignment.as_ref(py).is(valid));
+    });
+}
+
+#[test]
+fn native_wheel_constructor_names_the_invalid_vector() {
+    let wheel = |position, orientation, misalignment| {
+        ReactionWheelData::new(
+            position, orientation, 0.02, 0.1, 2.0, misalignment, 0.0, 0.0, true,
+        )
+    };
+    let origin = vec![0.0; 3];
+    let axis = vec![0.0, 0.0, 2.0];
+    let err = wheel(vec![0.0; 2], axis.clone(), origin.clone()).unwrap_err();
+    assert!(err.contains("position"));
+    let err = wheel(origin.clone(), vec![0.0; 3], origin.clone()).unwrap_err();
+    assert!(err.contains("orientation"));
+    let err = wheel(origin, axis, vec![0.0, f64::INFINITY, 0.0]).unwrap_err();
+    assert!(err.contains("misalignment"));
+}

@@ -10,9 +10,9 @@ from numba import njit
 from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
-from GenADCS.backends.python.helpers.random.philox import standard_normals
+from GenADCS.backends.shared._body_disturbances import noise_profile
 
-from .._body_disturbances import DISTURBANCE_STREAM, finite_vector, noise_factor
+from .._body_disturbances import DISTURBANCE_STREAM, disturbance_draw, finite_vector, noise_factor
 
 
 @njit(cache=True, nogil=True)
@@ -24,11 +24,12 @@ def body_fixed_force(
     seed: int,
     tick: int,
     stream: int = DISTURBANCE_STREAM,
+    profile: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""Return the inertial force [N] and the body torque :math:`r \times F` [N m].
 
-    :math:`F = F_0 + L z` in body coordinates, with :math:`z` three standard
-    normals from Philox stream ``stream`` at ``tick``.
+    The noise is shifted and clipped before adding the nominal body force.
+    The same draw determines both the force and the moment.
 
     :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
     :type q_b_from_i: np.ndarray
@@ -44,13 +45,15 @@ def body_fixed_force(
     :type tick: int
     :param stream: Philox stream of this model.
     :type stream: int
+    :param profile: Optional rows of per-axis noise means, lower bounds and upper bounds.
+    :type profile: np.ndarray | None
 
     :return: Force in inertial coordinates [N] and torque in body coordinates [N m].
     :rtype: tuple[np.ndarray, np.ndarray]
     """
     force = force_b.copy()
     if np.any(noise_factor_b != 0.0):
-        force += noise_factor_b @ standard_normals(seed, tick, stream, 3)
+        force += disturbance_draw(noise_factor_b, seed, tick, stream, profile)
     return body_to_inertial(force, q_b_from_i), np.cross(arm_b, force)
 
 
@@ -66,7 +69,7 @@ class BodyFixedForceModel:
     :type force_b: ArrayLike
     :param point_b: Point of application in body coordinates [m], or ``None``.
     :type point_b: ArrayLike | None
-    :param noise: ``None`` (no noise), ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance)`` [N].
+    :param noise: ``None`` (no noise), ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance, mean, bounds)`` [N].
     :type noise: object
     """
 
@@ -115,4 +118,5 @@ class BodyFixedForceModel:
             int(seed),
             int(tick),
             int(stream),
+            noise_profile(self.noise),
         )

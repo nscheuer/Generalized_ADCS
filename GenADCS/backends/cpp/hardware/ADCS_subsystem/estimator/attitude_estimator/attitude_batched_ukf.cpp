@@ -1,8 +1,9 @@
 #include "attitude_batched_ukf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
+#include "batched_ukf_diagnostics.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
-#include "reset_jacobian.hpp"
 
 #include <vector>
 #include <Eigen/Cholesky>
@@ -25,6 +26,11 @@ constexpr double kPi = 3.14159265358979323846;
 const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 using SigmaWeights = Eigen::Matrix<double, kSigmaCount, 1>;
 using SigmaRates = Eigen::Matrix<double, kSigmaCount, 3>;
 using SigmaDeviations = Eigen::Matrix<double, kSigmaCount, kDim>;
@@ -45,43 +51,6 @@ void validate_ukf_params(double alpha, double beta, double kappa) {
   }
 }
 
-inline Q quat(const Eigen::Vector4d &v) {
-  return Q(v[0], v[1], v[2], v[3]);
-}
-
-inline Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle == 0.0) {
-    return Q(1.0, 0.0, 0.0, 0.0);
-  }
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  const double half = 0.5 * angle;
-  const double scale = std::sin(half) / angle;
-  return Q(std::cos(half), v.x() * scale, v.y() * scale, v.z() * scale);
-}
-
-inline Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n == 0.0) {
-    return Eigen::Vector3d::Zero();
-  }
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return (2.0 * std::atan2(n, q.w()) / n) * q.vec();
-}
-
 inline double wrap_angle(double value) {
   constexpr double two_pi = 2.0 * kPi;
   return value - two_pi * std::floor((value + kPi) / two_pi);
@@ -99,9 +68,8 @@ inline void ukf_weights(double alpha, double beta, double kappa, double &gamma,
   w_c[0] = lam / scale + (1.0 - alpha * alpha + beta);
 }
 
-// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
-// UKF._weights did), so ukf_weights() with the returned alpha still
-// reproduces factor * factor^T exactly while no point passes the chart limit.
+// Shrinks the whole sigma set instead of clipping single points so the weights
+// for the returned alpha reproduce factor * factor^T within the chart limit.
 inline double chart_limited_alpha(double alpha, double kappa,
                                   const Matrix6 &factor) {
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
@@ -116,7 +84,7 @@ inline double chart_limited_alpha(double alpha, double kappa,
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Vector6 d = Vector6::Zero();
   bool has_positive = false;
@@ -135,6 +103,8 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
       for (int j = i + 1; j < 6; ++j) {
         if (d[j] > 0.0) {
           const double val = p_sym(i, j) / (d[i] * d[j]);
+          if (!std::isfinite(val))
+            throw EstimatorFailure("UKF correlation must be finite");
           c_mat(i, j) = val;
           c_mat(j, i) = val;
         }
@@ -151,7 +121,7 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
     }
   }
   if (es.info() != Eigen::Success) {
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF covariance eigensolver failed before repair");
   }
   const Vector6 vals = es.eigenvalues().cwiseMax(0.0);
   const Matrix6 rec =
@@ -160,7 +130,7 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Matrix6> llt(rec_sym);
   if (llt.info() != Eigen::Success) {
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF Cholesky failed after covariance repair");
   }
   l_c = llt.matrixL();
   return d.asDiagonal() * l_c;
@@ -266,7 +236,7 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   if (dt == 0.0) {
     validate_ukf_params(alpha, beta, kappa);
     if (!p.allFinite()) {
-      throw std::invalid_argument("UKF covariance must be finite");
+      throw EstimatorFailure("UKF covariance must be finite");
     }
     q.normalize();
     return;
@@ -418,7 +388,7 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                          const Eigen::VectorXd &readings,
                          const std::vector<Sensor> &sensors, double alpha,
                          double beta, double kappa,
-                         std::map<std::string, Eigen::MatrixXd> *output,
+                         const detail::BatchedUKFDiagnostics *output,
                          Eigen::Index row) {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   for (std::size_t sensor_index = 0; sensor_index < sensors.size();
@@ -456,8 +426,8 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       z_pts.row(k) = z_k.transpose();
     }
     if (!all_finite) {
-      std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                << " update skipped (predicted measurement is not finite)\n";
+      report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
+                     "predicted measurement is not finite");
       continue;
     }
 
@@ -485,8 +455,8 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
     const auto solved = innovation_solve(p_zz, p_xz.transpose());
     if (!solved) {
-      std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                << " update skipped (innovation covariance is singular)\n";
+      report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
+                     "innovation covariance is singular");
       continue;
     }
     const Eigen::Matrix<double, kDim, 2> gain = solved->transpose();
@@ -495,32 +465,30 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     w = w + delta.tail<3>();
     const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
     Matrix6 reset = Matrix6::Identity();
-    reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
+    reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
     p = 0.5 * (p_next + p_next.transpose());
 
     if (output == nullptr) {
       continue;
     }
-    if (auto it = output->find("measurement_innovation"); it != output->end()) {
+    if (auto *it = output->innovation) {
       it->second.row(row).setConstant(nan);
       for (int j = 0; j < 2; ++j) {
         it->second(row, j) = residual[j];
       }
     }
-    if (auto it = output->find("measurement_innovation_covariance");
-        it != output->end()) {
+    if (auto *it = output->innovation_covariance) {
       for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
           it->second(row, 3 * i + j) = (i < 2 && j < 2) ? p_zz(i, j) : nan;
         }
       }
     }
-    if (auto it = output->find("normalized_innovation_squared");
-        it != output->end()) {
+    if (auto *it = output->nis) {
       it->second(row, 0) = innovation_nis(p_zz, residual);
     }
-    if (auto it = output->find("measurement_residual"); it != output->end()) {
+    if (auto *it = output->residual) {
       it->second.row(row).setConstant(nan);
       Eigen::Vector2d post_pred;
       if (direction_measurement_fixed<2>(sensor, mount_rot, q, post_pred)) {
@@ -529,7 +497,7 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         }
       }
     }
-    if (auto it = output->find("kalman_gain"); it != output->end()) {
+    if (auto *it = output->gain) {
       for (int i = 0; i < kDim; ++i) {
         for (int j = 0; j < 3; ++j) {
           it->second(row, 3 * i + j) = j < 2 ? gain(i, j) : nan;
@@ -545,7 +513,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                         const Eigen::VectorXd &readings,
                         const std::vector<Sensor> &sensors, double alpha,
                         double beta, double kappa,
-                        std::map<std::string, Eigen::MatrixXd> *output,
+                        const detail::BatchedUKFDiagnostics *output,
                         Eigen::Index row, Eigen::Index max_meas,
                         const ProcessModel *model, const ProcessInputs *inputs) {
   predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa, model,
@@ -660,13 +628,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                                               m_total);
       }
       if (!appended) {
-        std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                  << " update skipped (predicted measurement is not finite)\n";
+        report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
+                       "predicted measurement is not finite");
       }
-    }
-    if (m_total > block_start) {
-      blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
-                        m_total - block_start});
     }
     if (m_total > block_start) {
       blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
@@ -701,8 +665,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         if (innovation_solve(sub, Eigen::MatrixXd::Zero(n, 1))) {
           rows = std::move(trial);
         } else {
-          std::cerr << "WARNING: batched UKF sensor " << block[0]
-                    << " update skipped (innovation covariance is singular)\n";
+          report_skipped(sensors[static_cast<std::size_t>(block[0])],
+                         "batched UKF sensor " + std::to_string(block[0]),
+                         "innovation covariance is singular");
         }
       }
       if (rows.empty()) {
@@ -736,20 +701,18 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
 
     const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
     Matrix6 reset = Matrix6::Identity();
-    reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
+    reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
     p = 0.5 * (p_next + p_next.transpose());
 
     if (output != nullptr) {
       const double nan = std::numeric_limits<double>::quiet_NaN();
       const Eigen::Index diag_w = std::min<Eigen::Index>(3, m_total);
-      if (auto it = output->find("measurement_innovation");
-          it != output->end()) {
+      if (auto *it = output->innovation) {
         it->second.row(row).setConstant(nan);
         it->second.row(row).head(diag_w) = res_all.head(diag_w).transpose();
       }
-      if (auto it = output->find("measurement_innovation_covariance");
-          it != output->end()) {
+      if (auto *it = output->innovation_covariance) {
         Eigen::Matrix3d block = Eigen::Matrix3d::Constant(nan);
         block.topLeftCorner(diag_w, diag_w) =
             p_zz.topLeftCorner(diag_w, diag_w);
@@ -760,14 +723,12 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           }
         }
       }
-      if (auto it = output->find("normalized_innovation_squared");
-          it != output->end()) {
+      if (auto *it = output->nis) {
         it->second(row, 0) = innovation_nis(p_zz, res_all);
       }
-      if (auto it = output->find("measurement_residual"); it != output->end()) {
+      if (auto *it = output->residual) {
         const auto p_inv_xz = innovation_solve(p_prior, p_xz);
         if (!p_inv_xz) {
-          std::cerr << "WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic\n";
           it->second.row(row).setConstant(nan);
         } else {
           const Eigen::VectorXd post_res =
@@ -776,7 +737,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           it->second.row(row).head(diag_w) = post_res.head(diag_w).transpose();
         }
       }
-      if (auto it = output->find("kalman_gain"); it != output->end()) {
+      if (auto *it = output->gain) {
         Eigen::Matrix<double, kDim, 3> block =
             Eigen::Matrix<double, kDim, 3>::Constant(nan);
         block.leftCols(diag_w) = gain.leftCols(diag_w);
@@ -795,7 +756,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                const Eigen::Matrix3d &acceleration_psd, double dt,
                const Eigen::VectorXd &readings,
                const std::vector<Sensor> &sensors, double alpha, double beta,
-               double kappa, std::map<std::string, Eigen::MatrixXd> *output,
+               double kappa, const detail::BatchedUKFDiagnostics *output,
                Eigen::Index row, const ProcessModel *model = nullptr,
                const ProcessInputs *inputs = nullptr) {
   const Eigen::Index max_meas = 3 * static_cast<Eigen::Index>(sensors.size());
@@ -843,7 +804,7 @@ State AttitudeBatchedUKF::predict(const State &state,
     throw std::invalid_argument("UKF covariance must be 6x6");
   }
   if (!state.covariance.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Q q = quat(state.quaternion);
   Eigen::Vector3d w = state.rate;
@@ -899,27 +860,55 @@ void AttitudeBatchedUKF::update_sample(
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
     double alpha, double beta, double kappa, const ProcessModel *model,
     const ProcessInputs *inputs) {
-  if (current.covariance.rows() != COVARIANCE_SIZE ||
-      current.covariance.cols() != COVARIANCE_SIZE) {
+  detail::BatchedUKFDiagnostics(output).update_sample(
+      current, acceleration_psd, dt, truth, readings, sensors, row, alpha,
+      beta, kappa, model, inputs);
+}
+
+detail::UKFDiagnostics::UKFDiagnostics(Rows &output) {
+  auto find = [&](const char *name) -> Field * {
+    const auto it = output.find(name);
+    return it == output.end() ? nullptr : &*it;
+  };
+  innovation = find("measurement_innovation");
+  innovation_covariance = find("measurement_innovation_covariance");
+  nis = find("normalized_innovation_squared");
+  residual = find("measurement_residual");
+  gain = find("kalman_gain");
+  attitude = find("estimated_attitude");
+  rate = find("estimated_rate");
+  covariance = find("estimated_covariance");
+  attitude_covariance = find("estimated_attitude_covariance");
+  rate_covariance = find("estimated_rate_covariance");
+  nees = find("normalized_estimation_error_squared");
+}
+
+void detail::BatchedUKFDiagnostics::update_sample(
+    State &current, const Eigen::Matrix3d &acceleration_psd, double dt,
+    const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
+    const std::vector<Sensor> &sensors, Eigen::Index row, double alpha,
+    double beta, double kappa, const ProcessModel *model,
+    const ProcessInputs *inputs) const {
+  if (current.covariance.rows() != kDim || current.covariance.cols() != kDim) {
     throw std::invalid_argument("UKF covariance must be 6x6");
   }
   Q q = quat(current.quaternion);
   Eigen::Vector3d w = current.rate;
   Matrix6 p = current.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, &output, row, model, inputs);
+            kappa, this, row, model, inputs);
 
   current.quaternion = vec(q);
   current.rate = w;
   current.covariance = p;
 
-  if (auto it = output.find("estimated_attitude"); it != output.end()) {
+  if (auto *it = attitude) {
     it->second.row(row) = current.quaternion.transpose();
   }
-  if (auto it = output.find("estimated_rate"); it != output.end()) {
+  if (auto *it = rate) {
     it->second.row(row) = current.rate.transpose();
   }
-  if (auto it = output.find("estimated_covariance"); it != output.end()) {
+  if (auto *it = covariance) {
     Eigen::Index idx = 0;
     for (int i = 0; i < kDim; ++i) {
       for (int j = 0; j < kDim; ++j) {
@@ -927,8 +916,7 @@ void AttitudeBatchedUKF::update_sample(
       }
     }
   }
-  if (auto it = output.find("estimated_attitude_covariance");
-      it != output.end()) {
+  if (auto *it = attitude_covariance) {
     Eigen::Index idx = 0;
     for (int i = 0; i < 3; ++i) {
       for (int j = 0; j < 3; ++j) {
@@ -936,7 +924,7 @@ void AttitudeBatchedUKF::update_sample(
       }
     }
   }
-  if (auto it = output.find("estimated_rate_covariance"); it != output.end()) {
+  if (auto *it = rate_covariance) {
     Eigen::Index idx = 0;
     for (int i = 3; i < kDim; ++i) {
       for (int j = 3; j < kDim; ++j) {
@@ -944,18 +932,12 @@ void AttitudeBatchedUKF::update_sample(
       }
     }
   }
-  if (auto it = output.find("normalized_estimation_error_squared");
-      it != output.end()) {
+  if (auto *it = nees) {
     Vector6 error;
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
-    const auto solver = p.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array() == 0.0).any()) {
-      std::cerr << "WARNING: batched UKF NEES skipped (estimator covariance is singular)\n";
-    } else {
-      it->second(row, 0) = error.dot(solver.solve(error));
-    }
+    const double score = attitude_nees(p, error);
+    it->second(row, 0) = score;
   }
 }
 
@@ -971,6 +953,7 @@ std::map<std::string, Eigen::MatrixXd> AttitudeBatchedUKF::sample(
         "invalid estimator sample trajectory or interval");
   }
   auto output = allocate_samples(times.size(), fields);
+  const detail::BatchedUKFDiagnostics diagnostics(output);
   State current = estimator.prepare();
   double previous = 0.0;
   for (Eigen::Index row = 0; row < times.size(); ++row) {
@@ -982,10 +965,10 @@ std::map<std::string, Eigen::MatrixXd> AttitudeBatchedUKF::sample(
     if (!omni::propagation::on_grid(time, interval)) {
       continue;
     }
-    update_sample(current, estimator.acceleration_psd, time - previous,
-                  truth.row(row).transpose(), readings.row(row).transpose(),
-                  sensors, output, row, estimator.alpha, estimator.beta,
-                  estimator.kappa);
+    diagnostics.update_sample(
+        current, estimator.acceleration_psd, time - previous,
+        truth.row(row).transpose(), readings.row(row).transpose(), sensors,
+        row, estimator.alpha, estimator.beta, estimator.kappa);
     previous = time;
   }
   return output;

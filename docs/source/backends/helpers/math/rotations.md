@@ -2,16 +2,6 @@
 
 Attitude parameterization base helpers and compiled sensor-frame rotation kernels.
 
-## Rotation inputs in Python
-
-For all three backends, pass a flat vector of shape `(3,)` to
-`from_axis_angle`, `from_rotation_vector` and `rotation_vector_to_quaternion`.
-Use a flat scalar-first quaternion of shape `(4,)` for
-`quaternion_to_rotation_vector`. If a C++ backend script passes a NumPy
-column of shape `(3, 1)` or `(4, 1)`, select `column[:, 0]` first.
-Norms must be finite. Invalid numeric vector shapes raise `ValueError`. A zero rotation vector
-gives the identity, while a rotation axis must be nonzero.
-
 ## Mathematical Model
 
 For a unit quaternion $\mathbf{q} = [w, \mathbf{v}^T]^T$ with scalar $w$ and vector part $\mathbf{v} \in \mathbb{R}^3$, rotating a vector $\mathbf{r} \in \mathbb{R}^3$ is given by:

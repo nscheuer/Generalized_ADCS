@@ -45,4 +45,16 @@ impl LinearDrift {
         self_.as_mut().inner = model;
         Ok(())
     }
+
+    #[pyo3(signature = (value, dt, rng=None))]
+    fn apply(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        value: &PyAny,
+        dt: f64,
+        rng: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let _ = (dt, rng);
+        slf.as_ref().apply_named(py, value)
+    }
 }

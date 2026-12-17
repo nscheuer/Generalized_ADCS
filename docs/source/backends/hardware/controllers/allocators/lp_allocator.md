@@ -62,7 +62,7 @@ It is solved with $u_k / u_{\max,k} = p_k - q_k$, $p_k, q_k \ge 0$, $p_k + q_k \
 
 .. cpp:class:: LPAllocator
 
-   Linear-programming combined RW + MTQ torque allocator.
+   Linear-programming combined reaction wheel and magnetorquer torque allocator.
 ```
 
 :::
@@ -73,7 +73,7 @@ It is solved with $u_k / u_{\max,k} = p_k - q_k$, $p_k, q_k \ge 0$, $p_k + q_k \
 ```{eval-rst}
 .. describe:: struct LPAllocator
 
-   Linear-programming combined RW + MTQ torque allocator.
+   Linear-programming combined reaction wheel and magnetorquer torque allocator.
 ```
 
 :::

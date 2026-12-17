@@ -1,3 +1,7 @@
+"""Scalar-first Hamilton quaternions. Attitude maps GCRF to body.
+See docs/source/CONVENTIONS.md for composition and frame direction.
+"""
+
 import numpy as np
 from numba import njit
 
@@ -68,8 +72,6 @@ def dcm_to_quaternion(matrix: np.ndarray) -> np.ndarray:
 @njit(cache=True, nogil=True)
 def axis_angle_to_quaternion(axis: np.ndarray, angle: float) -> np.ndarray:
     axis_norm = np.sqrt(np.dot(axis, axis))
-    if not np.isfinite(axis_norm):
-        raise ValueError("axis must have finite norm")
     if axis_norm == 0.0:
         raise ValueError("axis must be nonzero")
     half_angle = 0.5 * angle

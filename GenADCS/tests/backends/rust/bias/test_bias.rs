@@ -30,20 +30,6 @@ fn walk_end(sigma: f64, dt: f64, steps: usize, seed: u64) -> Vec<f64> {
 }
 
 #[test]
-fn bias_rejects_matrix_shapes_even_when_the_component_count_matches() {
-    for shape in [vec![2, 1], vec![1, 2], vec![1, 1, 2]] {
-        assert!(Bias::new(
-            vec![1.0, 2.0],
-            vec![0.0; 2],
-            vec![-10.0; 2],
-            vec![10.0; 2],
-            shape,
-        )
-        .is_err());
-    }
-}
-
-#[test]
 fn named_models_fill_the_record() {
     let fixed = NativeFixedBias::new(1e-3).unwrap().to_bias(3);
     assert_eq!(fixed.bias, vec![1e-3; 3]);
@@ -72,8 +58,9 @@ fn named_models_fill_the_record() {
 #[test]
 fn advance_is_drift_plus_scaled_draw_then_clamp() {
     // 1 + 0.25*4 + 0.5*2*1 = 3; -2 + 2*2*(-1) = -6 -> clamped to -3; 0.5 - 4 = -3.5.
-    let advanced = advance_bias(
-        &[1.0, -2.0, 0.5],
+    let mut advanced = [1.0, -2.0, 0.5];
+    advance_bias(
+        &mut advanced,
         &[0.25, 0.0, -1.0],
         &[0.5, 2.0, 0.0],
         &[-10.0, -3.0, -10.0],
@@ -85,8 +72,8 @@ fn advance_is_drift_plus_scaled_draw_then_clamp() {
     assert!((advanced[0] - 3.0).abs() < 1e-15);
     assert_eq!(advanced[1], -3.0);
     assert!((advanced[2] + 3.5).abs() < 1e-15);
-    assert!(advance_bias(&[0.0], &[0.0], &[0.0], &[0.0], &[0.0], -1.0, &[0.0]).is_err());
-    assert!(advance_bias(&[0.0], &[0.0], &[0.0], &[0.0], &[0.0], 1.0, &[]).is_err());
+    assert!(advance_bias(&mut [0.0], &[0.0], &[0.0], &[0.0], &[0.0], -1.0, &[0.0]).is_err());
+    assert!(advance_bias(&mut [0.0], &[0.0], &[0.0], &[0.0], &[0.0], 1.0, &[]).is_err());
 }
 
 #[test]

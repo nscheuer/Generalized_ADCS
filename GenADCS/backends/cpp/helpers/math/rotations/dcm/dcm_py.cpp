@@ -3,7 +3,6 @@
 #include "rotations/_parameter_base.hpp"
 #include "rotations/dcm/dcm.hpp"
 #include "rotations/dcm/kernels.hpp"
-#include "rotations/factory_inputs_py.hpp"
 #include "rotations/mrp/kernels.hpp"
 #include "rotations/mrp/modified_rodrigues_parameters.hpp"
 #include "rotations/quaternion/algebra.hpp"
@@ -23,7 +22,6 @@
 namespace py = pybind11;
 namespace math = omni::math;
 namespace rotations = omni::rotations;
-namespace factory = omni::rotations::bindings;
 
 namespace {
 py::object numpy_array(py::object value, py::object dtype) {
@@ -35,15 +33,12 @@ py::object numpy_array(py::object value, py::object dtype) {
 }
 } // namespace
 void bind_rotations_dcm_dcm(py::module_ &module) {
-  using Rotation = rotations::DCM;
-  py::class_<Rotation>(module, "DCM")
+  py::class_<rotations::DCM>(module, "DCM")
       .def(py::init<const rotations::Matrix3 &>(),
            py::arg("matrix") = rotations::Matrix3::Identity())
       .def_static("identity", &rotations::DCM::identity)
-      .def_static("from_axis_angle",
-                  &factory::from_axis_angle<Rotation>)
-      .def_static("from_rotation_vector",
-                  &factory::from_rotation_vector<Rotation>)
+      .def_static("from_axis_angle", &rotations::DCM::from_axis_angle)
+      .def_static("from_rotation_vector", &rotations::DCM::from_rotation_vector)
       .def_static("from_quaternion", &rotations::DCM::from_quaternion)
       .def_static("from_dcm", &rotations::DCM::from_dcm)
       .def_property_readonly("components", &rotations::DCM::components)

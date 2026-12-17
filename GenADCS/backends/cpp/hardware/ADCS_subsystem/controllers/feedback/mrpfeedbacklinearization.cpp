@@ -1,4 +1,6 @@
 #include "mrpfeedbacklinearization.hpp"
+#include "../../../../helpers/math/vector.hpp"
+#include "../controller.hpp"
 
 #include <Eigen/Geometry>
 #include <cmath>
@@ -8,12 +10,17 @@ namespace omni::hardware::controllers {
 
 namespace {
 
+using omni::math::skew;
+
 Eigen::Vector3d quaternion_to_mrp(const Eigen::Vector4d &q_in) {
   double norm = q_in.norm();
   if (norm == 0.0 || !std::isfinite(norm)) {
     throw std::invalid_argument("quaternion must be finite and nonzero");
   }
   Eigen::Vector4d q = q_in / norm;
+  // The MRP norm is exactly one. Avoid a rounding-induced shadow switch.
+  if (q_in[0] == 0.0)
+    return half_turn_axis(q.tail<3>());
   if (q[0] < 0.0) {
     q = -q;
   }
@@ -23,12 +30,6 @@ Eigen::Vector3d quaternion_to_mrp(const Eigen::Vector4d &q_in) {
     sigma = -sigma / s2;
   }
   return sigma;
-}
-
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d m;
-  m << 0.0, -v[2], v[1], v[2], 0.0, -v[0], -v[1], v[0], 0.0;
-  return m;
 }
 
 Eigen::Matrix3d mrp_b_matrix(const Eigen::Vector3d &sigma) {
@@ -54,11 +55,17 @@ Eigen::Vector3d mrp_feedback_linearized_step(
     const Eigen::Matrix3d &total_inertia, const Eigen::Matrix3d &bus_inertia,
     const Eigen::Ref<const Eigen::MatrixXd> &wheel_axes,
     const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd) {
+  // q maps inertial to body. The MRP whose kinematics satisfy
+  // sigma_dot = B(sigma) * omega / 4 is -quaternion_to_mrp(q).
   const Eigen::Vector3d sigma = -quaternion_to_mrp(q);
   Eigen::Vector3d sigma_d = -quaternion_to_mrp(q_d);
 
   const double sd2 = sigma_d.squaredNorm();
-  if (sd2 > 1e-12) {
+  if (q_d[0] == 0.0) {
+    // The two unit branches are antipodes. Keep the canonical one on a tie.
+    if (sigma.dot(sigma_d) < 0.0)
+      sigma_d = -sigma_d;
+  } else if (sd2 > 1e-12) {
     const Eigen::Vector3d sigma_d_shadow = -sigma_d / sd2;
     if ((sigma - sigma_d_shadow).squaredNorm() <
         (sigma - sigma_d).squaredNorm()) {
@@ -95,47 +102,30 @@ Eigen::Vector3d mrp_feedback_linearized_step(
 }
 
 MRPFeedbackLinearized::MRPFeedbackLinearized(double kp, double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(double kp,
-                                             const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(double kp, const Eigen::Vector3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(double kp,
-                                             const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(double kp, const Eigen::Matrix3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp,
-                                             double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp, double kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp,
-                                             const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp, const Eigen::Vector3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp,
-                                             const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Vector3d &kp, const Eigen::Matrix3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp,
-                                             double kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp, double kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp,
-                                             const Eigen::Vector3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp, const Eigen::Vector3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
-MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp,
-                                             const Eigen::Matrix3d &kd)
-    : kp_(to_gain_matrix(kp, "kp", true)),
-      kd_(to_gain_matrix(kd, "kd", false)) {}
+MRPFeedbackLinearized::MRPFeedbackLinearized(const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd)
+    : kp_(to_gain_matrix(kp, "kp")), kd_(to_gain_matrix(kd, "kd")) {}
 
 } // namespace omni::hardware::controllers

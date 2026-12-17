@@ -16,11 +16,7 @@ fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<PyOb
 fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
     let numpy = py.import("numpy")?;
     let array = numpy.call_method1("atleast_1d", (value,))?;
-    measurement_values(numpy, array)
-}
-
-fn measurement_values(numpy: &PyModule, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
-    let array = numpy.call_method1("asarray", (value, "float64"))?;
+    let array = numpy.call_method1("asarray", (array, "float64"))?;
     let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
     let values = array
         .call_method0("ravel")?
@@ -74,6 +70,25 @@ fn core_error(error: String) -> PyErr {
 #[pyclass(name = "Bias", subclass)]
 pub struct PyBias {
     pub(super) inner: CoreBias,
+}
+
+impl PyBias {
+    // Named scalar models have always accepted a vector or matrix in Rust.
+    // Read the state updated by advance(), sharing one bias across its entries.
+    pub(super) fn apply_named(&self, py: Python<'_>, value: &PyAny) -> PyResult<PyObject> {
+        let (values, shape) = array_values(py, value)?;
+        if values.is_empty() {
+            return numpy_array(py, &values, &shape);
+        }
+        let result = if values.len() == self.inner.bias.len() {
+            self.inner.apply(&values)
+        } else {
+            self.inner
+                .broadcast_to(values.len(), "measurement")
+                .and_then(|model| model.apply(&values))
+        };
+        numpy_array(py, &result.map_err(core_error)?, &shape)
+    }
 }
 
 #[pymethods]
@@ -342,14 +357,18 @@ impl PyBias {
         rng: Option<PyObject>,
     ) -> PyResult<PyObject> {
         let _ = (dt, rng);
-        let (values, shape) = measurement_values(py.import("numpy")?, value)?;
-        if shape != self.inner.shape {
+        // Unlike scalar parameters, a one-channel measurement is still a vector.
+        let array = py
+            .import("numpy")?
+            .call_method1("asarray", (value, "float64"))?;
+        if array.getattr("ndim")?.extract::<usize>()? != 1 {
             return Err(PyValueError::new_err(
                 "value and bias must have matching shapes",
             ));
         }
+        let values = array.call_method0("tolist")?.extract::<Vec<f64>>()?;
         let result = self.inner.apply(&values).map_err(core_error)?;
-        numpy_array(py, &result, &shape)
+        numpy_array(py, &result, &[result.len()])
     }
 }
 

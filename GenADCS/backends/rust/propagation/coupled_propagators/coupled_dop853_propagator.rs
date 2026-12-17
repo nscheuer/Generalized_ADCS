@@ -1,3 +1,20 @@
+/// Stage storage for `dop853_into`, kept between steps so that a step does not allocate.
+pub struct Dop853Workspace {
+    k: [Vec<f64>; 13],
+    trial: Vec<f64>,
+    next: Vec<f64>,
+}
+
+impl Dop853Workspace {
+    pub fn new(n: usize) -> Self {
+        Self {
+            k: std::array::from_fn(|_| vec![0.; n]),
+            trial: vec![0.; n],
+            next: vec![0.; n],
+        }
+    }
+}
+
 /// Perform one DOP853 trial step, returning `(candidate, endpoint derivative, error norm)`.
 pub fn dop853_vec(
     y: &[f64],
@@ -8,14 +25,38 @@ pub fn dop853_vec(
     rtol: f64,
     atol: &[f64],
 ) -> Result<(Vec<f64>, Vec<f64>, f64), String> {
+    let mut w = Dop853Workspace::new(y.len());
+    let error = dop853_into(y, f, jd, h, p, rtol, atol, &mut w)?;
+    let [.., slope] = w.k;
+    Ok((w.next, slope, error))
+}
+
+/// Perform one DOP853 trial step in `w` and return its error norm.
+///
+/// `w.next` holds the candidate and `w.k[12]` its derivative.
+#[allow(clippy::too_many_arguments)]
+pub fn dop853_into(
+    y: &[f64],
+    f: &[f64],
+    jd: f64,
+    h: f64,
+    p: &Runtime,
+    rtol: f64,
+    atol: &[f64],
+    w: &mut Dop853Workspace,
+) -> Result<f64, String> {
     let expected = p.state_len();
-    if y.len() != expected || f.len() != expected || atol.len() != expected {
+    if y.len() != expected
+        || f.len() != expected
+        || atol.len() != expected
+        || w.next.len() != expected
+    {
         return Err(format!("DOP853 vectors must contain {expected} values"));
     }
-    let mut k = vec![Vec::new(); 13];
-    k[0] = f.to_vec();
+    let Dop853Workspace { k, trial, next } = w;
+    k[0].copy_from_slice(f);
     for stage in 1..12 {
-        let mut trial = y.to_vec();
+        trial.copy_from_slice(y);
         for prev in 0..stage {
             if A[stage][prev] != 0. {
                 for i in 0..y.len() {
@@ -23,9 +64,9 @@ pub fn dop853_vec(
                 }
             }
         }
-        k[stage] = derivative_vec(&trial, jd + C[stage] * h / 86400., p)?;
+        derivative_into(trial, jd + C[stage] * h / 86400., p, &mut k[stage])?;
     }
-    let mut next = y.to_vec();
+    next.copy_from_slice(y);
     for stage in 0..12 {
         if B[stage] != 0. {
             for i in 0..y.len() {
@@ -33,11 +74,11 @@ pub fn dop853_vec(
             }
         }
     }
-    normalize_q(&mut next)?;
+    normalize_q(next)?;
     if !p.wheel_commands.is_empty() {
-        project_wheel_momentum(&mut next, p)?;
+        project_wheel_momentum(next, p)?;
     }
-    k[12] = derivative_vec(&next, jd + h / 86400., p)?;
+    derivative_into(next, jd + h / 86400., p, &mut k[12])?;
     let (mut n5, mut n3) = (0., 0.);
     for j in 0..y.len() {
         let scale = atol[j] + rtol * y[j].abs().max(next[j].abs());
@@ -54,7 +95,7 @@ pub fn dop853_vec(
     } else {
         h.abs() * n5 / ((n5 + 0.01 * n3) * y.len() as f64).sqrt()
     };
-    Ok((next, k[12].to_vec(), error))
+    Ok(error)
 }
 
 /// Treat a wheel reaching its momentum limit as an event.
@@ -68,7 +109,7 @@ pub fn dop853_vec(
 /// (infinity if no wheel is near its limit).
 pub fn wheel_saturation_step(
     y: &mut [f64],
-    f: &mut Vec<f64>,
+    f: &mut [f64],
     jd: f64,
     p: &Runtime,
     rtol: f64,
@@ -95,7 +136,7 @@ pub fn wheel_saturation_step(
             }
         }
         if changed {
-            *f = derivative_vec(y, jd, p)?;
+            derivative_into(y, jd, p, f)?;
         }
     }
     let mut step = f64::INFINITY;

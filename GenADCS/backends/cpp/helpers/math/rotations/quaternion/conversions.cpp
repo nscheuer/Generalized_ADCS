@@ -1,3 +1,6 @@
+// For attitude, a scalar-first Hamilton quaternion maps GCRF to body axes.
+// See docs/source/CONVENTIONS.md.
+
 #include "conversions.hpp"
 #include "../../vector.hpp"
 #include <cmath>
@@ -63,9 +66,6 @@ QuaternionVector axis_angle_to_quaternion(const Vector3 &axis, double angle) {
     throw std::invalid_argument("angle must be finite");
   }
   const double axis_norm = axis.norm();
-  if (!std::isfinite(axis_norm)) {
-    throw std::invalid_argument("axis must have finite norm");
-  }
   if (axis_norm == 0.0) {
     throw std::invalid_argument("axis must be nonzero");
   }
@@ -79,9 +79,6 @@ QuaternionVector axis_angle_to_quaternion(const Vector3 &axis, double angle) {
 QuaternionVector rotation_vector_to_quaternion(const Vector3 &rotation_vector) {
   require_finite(rotation_vector, "rotation_vector");
   const double angle = rotation_vector.norm();
-  if (!std::isfinite(angle)) {
-    throw std::invalid_argument("rotation_vector must have finite norm");
-  }
   if (angle == 0.0) {
     return QuaternionVector(1.0, 0.0, 0.0, 0.0);
   }

@@ -1,3 +1,7 @@
+"""Scalar-first Hamilton quaternions. Rotation vectors are in radians.
+See docs/source/CONVENTIONS.md for composition and frame direction.
+"""
+
 import numpy as np
 from numba import njit
 
@@ -25,14 +29,7 @@ def slerp(q0: np.ndarray, q1: np.ndarray, fraction: float) -> np.ndarray:
 
 @njit(cache=True, nogil=True)
 def rotation_vector_to_quaternion(rotation_vector: np.ndarray) -> np.ndarray:
-    rotation_vector = np.asarray(rotation_vector, dtype=np.float64)
-    if rotation_vector.shape != (3,):
-        raise ValueError("rotation_vector must be a finite 3-vector")
-    # Give the compiled dot product a 1D type even for rejected matrix inputs.
-    rotation_vector = rotation_vector.ravel()
     angle = np.sqrt(np.dot(rotation_vector, rotation_vector))
-    if not np.isfinite(angle):
-        raise ValueError("rotation_vector must be a finite 3-vector")
     if angle == 0.0:
         return np.array((1.0, 0.0, 0.0, 0.0))
     half = 0.5 * angle
@@ -43,10 +40,6 @@ def rotation_vector_to_quaternion(rotation_vector: np.ndarray) -> np.ndarray:
 
 @njit(cache=True, nogil=True)
 def quaternion_to_rotation_vector(q: np.ndarray) -> np.ndarray:
-    q = np.asarray(q, dtype=np.float64)
-    if q.shape != (4,):
-        raise ValueError("quaternion must be a finite 4-vector")
-    q = q.ravel()
     unit_q = normalize_quaternion(q)
     if unit_q[0] < 0.0:
         unit_q = -unit_q

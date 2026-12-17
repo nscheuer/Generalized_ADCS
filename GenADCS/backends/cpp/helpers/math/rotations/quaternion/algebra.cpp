@@ -1,7 +1,9 @@
+// Hamilton product q2 * q1 applies q1 first, then q2.
+// See docs/source/CONVENTIONS.md.
+
 #include "algebra.hpp"
 #include "../../vector.hpp"
 #include <Eigen/Geometry>
-#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -21,9 +23,6 @@ void require_finite(const Vector3 &value, const char *description) {
 QuaternionVector normalize_quaternion(const QuaternionVector &value) {
   require_finite(value, "quaternion");
   const double magnitude = value.norm();
-  if (!std::isfinite(magnitude)) {
-    throw std::invalid_argument("quaternion must have finite norm");
-  }
   if (magnitude == 0.0) {
     throw std::invalid_argument("quaternion must have nonzero norm");
   }

@@ -16,55 +16,9 @@ from typing import Any
 
 import numpy as np
 
-_NATIVE_GOALS = frozenset({
-    "NoGoal",
-    "NadirGoal",
-    "ZenithGoal",
-    "AlongTrackGoal",
-    "CrossTrackGoal",
-    "VelocityGoal",
-    "SunGoal",
-    "QuaternionGoal",
-    "AngularRateGoal",
-    "VectorGoal",
-    "TwoVectorGoal",
-    "CoordinateGoal",
-    "CoordinateFMCGoal",
-    "BFieldGoal",
-    "AntiBFieldGoal",
-    "PerpBFieldGoal",
-})
-
-_NATIVE_CONTROLLERS = frozenset({
-    "NoController",
-    "BDot",
-    "BCross",
-    "Lovera",
-    "Wisniewski",
-    "MagSpin",
-    "AttitudeController",
-})
-
-_NATIVE_ALLOCATORS = frozenset({
-    "L2Allocator",
-    "LInfinityAllocator",
-    "LPAllocator",
-    "QPAllocator",
-})
-
-_NATIVE_FEEDBACKS = frozenset({
-    "MRPFeedbackLinearized",
-    "QuaternionPD",
-})
-
-_NATIVE_FEEDFORWARDS = frozenset({
-    "Passthrough",
-})
-
-_NATIVE_DESATURATIONS = frozenset({
-    "NoDesaturation",
-    "HoganSchaubManagement",
-})
+from .controller_records import validate_controller
+from .goal_records import goal_kind
+from .mission import trigger_kind
 
 
 def _type_name(obj: Any) -> str:
@@ -84,6 +38,20 @@ def _obc_modes(mission: Any) -> list[Any]:
         pending.extend(getattr(mode, "submodes", ()) or ())
         modes.append(mode)
     return modes
+
+
+def validate_estimator_failure(obc: Any) -> None:
+    """Validate again at setup because a mission definition can be edited."""
+    policy = getattr(obc, "estimator_failure", "raise")
+    ticks = getattr(obc, "estimator_hold_ticks", 0)
+    if policy not in ("raise", "zero", "hold"):
+        raise ValueError("estimator_failure must be 'raise', 'zero' or 'hold'")
+    if isinstance(ticks, bool) or not isinstance(ticks, int) or not 0 <= ticks <= 2**31 - 1:
+        raise ValueError("estimator_hold_ticks must be a nonnegative 32-bit integer")
+    if (policy == "hold") != (ticks > 0):
+        raise ValueError("estimator_hold_ticks must be positive for 'hold' and zero otherwise")
+    if policy != "raise" and getattr(obc, "state_machine", None) is None:
+        raise ValueError("estimator recovery requires an OBC state machine")
 
 
 def _warn_ignored_obc_bindings(obc: Any) -> None:
@@ -117,35 +85,6 @@ def _warn_ignored_obc_bindings(obc: Any) -> None:
                 )
 
 
-def _validate_obc_bindings(obc: Any, backend: str) -> None:
-    """Validate ADCS commands without restricting application metadata."""
-    mission = getattr(obc, "state_machine", None)
-    if mission is None:
-        return
-
-    from GenADCS.backends.python.hardware.ADCS_subsystem.goals import Goal
-
-    for mode in _obc_modes(mission):
-        bindings = getattr(mode, "bindings", None) or {}
-        value = bindings.get("adcs")
-        if value is None or isinstance(value, str):
-            continue
-        message = f"OBC mode {mode.name!r} needs a mode name, goal or (name, goal) for 'adcs'"
-        if isinstance(value, tuple):
-            if len(value) != 2 or not isinstance(value[0], str):
-                raise ValueError(message)
-            value = value[1]
-            if value is None:
-                continue
-        # Native goal objects need not derive from Python Goal. The native
-        # preflight checks their exact exported types along with all other goals.
-        if isinstance(value, Goal) or (
-            backend in ("C", "Rust") and _type_name(value) in _NATIVE_GOALS
-        ):
-            continue
-        raise ValueError(message)
-
-
 def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
     """Visit goals that the ADCS and OBC runtimes register before integration."""
     goals: list[Any] = []
@@ -172,8 +111,23 @@ def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
             add(binding[1])
         elif not isinstance(binding, str):
             add(binding)
-    for transition in getattr(mission, "transitions", ()) or ():
-        add(getattr(getattr(transition, "trigger", None), "goal", None))
+    # Native conversion also visits InFOV inside boolean and timed conditions,
+    # even though only a top-level InFOV issues a goal command.
+    transitions = getattr(mission, "transitions", ()) or ()
+    triggers = [getattr(tr, "trigger", None) for tr in transitions]
+    # Keep native wrappers alive so a later child cannot reuse a visited id.
+    seen_triggers: dict[int, Any] = {}
+    while triggers:
+        trigger = triggers.pop()
+        if trigger is None or id(trigger) in seen_triggers:
+            continue
+        seen_triggers[id(trigger)] = trigger
+        trigger_kind(trigger)
+        add(getattr(trigger, "goal", None))
+        triggers.extend(getattr(trigger, "triggers", ()))  # And, Or
+        child = getattr(trigger, "trigger", None)  # Not, HoldFor
+        if child is not None:
+            triggers.append(child)
     for owner in (mission, obc):
         for entry in getattr(owner, "timeline", ()) or ():
             if len(entry) == 3:
@@ -196,7 +150,33 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
-def validate_wheel_misalignment(wheels: list[Any]) -> None:
+def check_shape(name: str, value: np.ndarray, shape: tuple[int, ...]) -> None:
+    """Raise an error that names the setting when its shape is wrong."""
+    if value.shape != shape:
+        raise ValueError(f"{name} must have shape {shape}, got {value.shape}")
+
+
+def symmetric_geometry_inertia(value: object) -> np.ndarray:
+    """Prepare one satellite's tensor without changing its input geometry.
+
+    Keep the geometry's elementwise symmetry tolerance. The flight model
+    and the simulated satellite each go through this check independently.
+    """
+    inertia = np.ascontiguousarray(value, dtype=np.float64)
+    if inertia.shape != (3, 3) or not np.isfinite(inertia).all():
+        raise ValueError("geometry.inertia must be a finite 3x3 matrix")
+    if not np.array_equal(inertia, inertia.T):
+        if not np.allclose(inertia, inertia.T):
+            raise ValueError("geometry.inertia must be symmetric")
+        # Average only unequal pairs, leaving the caller's matrix untouched.
+        inertia = inertia.copy()
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            if inertia[i, j] != inertia[j, i]:
+                inertia[i, j] = inertia[j, i] = 0.5 * inertia[i, j] + 0.5 * inertia[j, i]
+    return inertia
+
+
+def validate_wheel_misalignment(wheels: Collection[Any]) -> None:
     """Reject ignored wheel offsets when preparing a simulation or standalone step."""
     for idx, wheel in enumerate(wheels):
         offset = np.asarray(wheel.misalignment, dtype=np.float64)
@@ -208,6 +188,75 @@ def validate_wheel_misalignment(wheels: list[Any]) -> None:
                 "Set orientation to the actual spin axis in body coordinates "
                 "and leave misalignment at (0, 0, 0)."
             )
+
+
+def validate_wheel_torque(wheels: Collection[Any], *, is_model: bool = False) -> None:
+    """Only a separate estimator model can supply wheel command uncertainty."""
+    for idx, wheel in enumerate(wheels):
+        if float(getattr(wheel, "bias", 0.0)) != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].bias is not implemented for simulated wheel torque."
+            )
+        noise = float(getattr(wheel, "noise", 0.0))
+        if is_model:
+            if not np.isfinite(noise) or noise < 0.0:
+                raise ValueError(f"ReactionWheel[{idx}].noise must be finite and nonnegative")
+        elif noise != 0.0:
+            raise NotImplementedError(
+                f"ReactionWheel[{idx}].noise is not implemented for simulated wheel torque."
+            )
+
+
+#: Settings that must be finite and positive. A sensor without saturation uses infinity.
+_POSITIVE_SETTINGS = (
+    "rotational_inertia",
+    "max_torque",
+    "max_momentum",
+    "max_dipole",
+    "saturation_value",
+)
+
+
+def _validate_device_settings(adcs: Any) -> None:
+    """Name the device and the setting when a vector, limit or field of view is invalid.
+
+    Constructors check these too, but a device can be edited before the run.
+    """
+    for group in _MODEL_DEVICE_GROUPS:
+        axis_size = 4 if group == "sensors" else 3
+        sizes = {"position": 3, "orientation": axis_size, "misalignment": axis_size}
+        for index, device in enumerate(getattr(adcs, group, ()) or ()):
+            label = f"{_type_name(device)}[{index}]"
+            for field, size in sizes.items():
+                value = getattr(device, field, None)
+                if value is None:
+                    continue
+                vector = np.asarray(value, dtype=np.float64)
+                nonzero = field == "orientation"
+                if (
+                    vector.shape != (size,)
+                    or not np.isfinite(vector).all()
+                    or (nonzero and not vector.any())
+                ):
+                    kind = "nonzero finite" if nonzero else "finite"
+                    raise ValueError(
+                        f"{label}.{field} must be a {kind} {size}-vector, got {value!r}"
+                    )
+            for field in _POSITIVE_SETTINGS:
+                value = getattr(device, field, None)
+                if value is None or (field == "saturation_value" and value == np.inf):
+                    continue
+                if not (np.isfinite(value) and value > 0.0):
+                    raise ValueError(f"{label}.{field} must be finite and positive, got {value!r}")
+            limit = np.pi if _type_name(device) == "AutonomousStarTracker" else np.pi / 2
+            for field, shape in (("fov_half_angle", ()), ("fov_half_angles", (2,))):
+                value = getattr(device, field, None)
+                if value is None:
+                    continue
+                angles = np.asarray(value, dtype=np.float64)
+                if angles.shape != shape or not ((angles > 0.0) & (angles <= limit)).all():
+                    bound = "pi" if limit == np.pi else "pi/2"
+                    raise ValueError(f"{label}.{field} must be in (0, {bound}], got {value!r}")
 
 
 def _validate_magnetorquers(adcs: Any, backend: str) -> None:
@@ -233,83 +282,6 @@ def _validate_magnetorquers(adcs: Any, backend: str) -> None:
             )
 
 
-def _validate_native_controller(ctrl: Any, backend: str) -> None:
-    """Validate that a controller and its subcomponents are supported on C/Rust."""
-    cname = _type_name(ctrl)
-    if cname not in _NATIVE_CONTROLLERS:
-        raise NotImplementedError(
-            f"Controller {cname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_CONTROLLERS)})."
-        )
-    _validate_attitude_controller_stages(ctrl, backend)
-
-
-def _is_builtin_stage(stage: Any, supported: frozenset[str]) -> bool:
-    """Check exact exported types without importing optional native backends."""
-    name = _type_name(stage)
-    if name not in supported:
-        return False
-    return any(
-        getattr(sys.modules.get(module), name, None) is type(stage)
-        for module in (
-            "GenADCS.backends.python.hardware.ADCS_subsystem.controllers",
-            "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
-            "GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem",
-        )
-    )
-
-
-def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
-    """Reject a feedback, feedforward, allocator or desaturation stage the kernel lacks.
-
-    All three backends run the same four stages of an ``AttitudeController``.
-    The compiled kernel selects a stage by its ``kind`` and falls back to
-    L-infinity allocation, a zero feedback torque, no feedforward or no
-    desaturation for a ``kind`` it does not know, so a user-defined stage would
-    be run as something else without a message.
-    """
-    if not any(cls.__name__ == "AttitudeController" for cls in type(ctrl).__mro__):
-        return
-
-    fb = getattr(ctrl, "feedback", None)
-    if fb is not None and not _is_builtin_stage(fb, _NATIVE_FEEDBACKS):
-        raise NotImplementedError(
-            f"Feedback {_type_name(fb)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_FEEDBACKS)})."
-        )
-
-    ff = getattr(ctrl, "feedforward", None)
-    if ff is not None and not _is_builtin_stage(ff, _NATIVE_FEEDFORWARDS):
-        raise NotImplementedError(
-            f"Feedforward {_type_name(ff)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_FEEDFORWARDS)})."
-        )
-
-    alloc = getattr(ctrl, "allocator", None)
-    if alloc is not None and not _is_builtin_stage(alloc, _NATIVE_ALLOCATORS):
-        raise NotImplementedError(
-            f"Allocator {_type_name(alloc)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_ALLOCATORS)})."
-        )
-
-    desat = getattr(ctrl, "desaturation", None)
-    if desat is not None and not _is_builtin_stage(desat, _NATIVE_DESATURATIONS):
-        raise NotImplementedError(
-            f"Desaturation {_type_name(desat)!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_DESATURATIONS)})."
-        )
-
-
-def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal is supported on C/Rust."""
-    gname = _type_name(goal)
-    if gname not in _NATIVE_GOALS:
-        raise NotImplementedError(
-            f"Goal {gname!r} is not supported on the {backend} backend "
-            f"(supported: {sorted(_NATIVE_GOALS)})."
-        )
-
-
 def _same_model(left: Any, right: Any) -> bool:
     """Compare built-in model parameters exactly, including array shape and values."""
     if left is right:
@@ -322,7 +294,12 @@ def _same_model(left: Any, right: Any) -> bool:
         for backend in ("python", "cpp", "rust")
     ):
         a, b = vars(left), vars(right)
-        # Disturbance models consume the derived noise_factor, not the noise wrapper.
+        # Compare the effective noise settings, ignoring each wrapper's RNG state.
+        if "noise_factor" in a and "noise_factor" in b:
+            from ._body_disturbances import noise_profile
+
+            if not np.array_equal(noise_profile(a["noise"]), noise_profile(b["noise"])):
+                return False
         return a.keys() == b.keys() and all(
             a[key] is b[key] or np.array_equal(a[key], b[key])
             for key in a
@@ -368,6 +345,28 @@ def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
     )
 
 
+def _validate_initial_estimates(adcs: Any) -> None:
+    """Recheck mutable filter inputs at the public simulation boundary."""
+    for estimator in run_estimators(adcs):
+        quaternion = getattr(estimator, "quaternion", None)
+        if quaternion is None:
+            continue
+        q = np.asarray(quaternion, dtype=np.float64)
+        norm = np.linalg.norm(q)
+        if q.shape != (4,) or not np.isfinite(norm) or norm == 0.0:
+            raise ValueError(
+                f"{type(estimator).__name__} initial quaternion must be a finite nonzero Hamilton 4-vector"
+            )
+
+
+def _validate_thrusters(adcs: Any) -> None:
+    for index, thruster in enumerate(getattr(adcs, "thrusters", ()) or ()):
+        if getattr(thruster, "noise", 0.0) != 0.0:
+            raise NotImplementedError(
+                f"Thruster[{index}] has nonzero noise, which is not supported. Set noise=0.0."
+            )
+
+
 def validate_simulation_config(
     satellite: Any,
     backend: str,
@@ -389,13 +388,16 @@ def validate_simulation_config(
     if adcs is None:
         return
 
+    _validate_device_settings(adcs)
+    validate_wheel_torque(getattr(adcs, "reaction_wheels", ()) or ())
     _validate_magnetorquers(adcs, backend)
+    _validate_initial_estimates(adcs)
+    _validate_thrusters(adcs)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
-    _validate_obc_bindings(getattr(satellite, "obc", None), backend)
+    validate_estimator_failure(getattr(satellite, "obc", None))
 
-    if backend == "Python":
-        for ctrl in _iter_controllers_from_adcs(adcs):
-            _validate_attitude_controller_stages(ctrl, backend)
+    for ctrl in _iter_controllers_from_adcs(adcs):
+        validate_controller(ctrl, backend)
 
     from GenADCS.backends.python.hardware import CustomEstimator
 
@@ -409,11 +411,10 @@ def validate_simulation_config(
     if backend in ("C", "Rust"):
         if isinstance(getattr(adcs, "estimator", None), CustomEstimator):
             raise NotImplementedError("CustomEstimator is supported only on the Python backend")
-        for ctrl in _iter_controllers_from_adcs(adcs):
-            _validate_native_controller(ctrl, backend)
-        obc = getattr(satellite, "obc", None)
-        for goal in _iter_goals_from_adcs(adcs, obc):
-            _validate_native_goal(goal, backend)
+
+    obc = getattr(satellite, "obc", None)
+    for goal in _iter_goals_from_adcs(adcs, obc):
+        goal_kind(goal)
 
 
 def _is_builtin_model(model: object, package: str, supported: Collection[str]) -> bool:
@@ -514,7 +515,10 @@ def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python"
                     f"model_satellite {group}[{index}] is named {model_name!r}; "
                     f"the satellite's is named {name!r}"
                 )
+    _validate_device_settings(model_adcs)
+    validate_wheel_torque(getattr(model_adcs, "reaction_wheels", ()) or (), is_model=True)
     _validate_magnetorquers(model_adcs, backend)
+    _validate_thrusters(model_adcs)
 
 
 def normalize_model_satellites(model_satellites: Any, satellites: list[Any]) -> list[Any]:

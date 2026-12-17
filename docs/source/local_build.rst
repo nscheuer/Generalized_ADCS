@@ -6,7 +6,7 @@ The first native build may take several minutes. Choose your operating system.
 Python 3.10 or newer is required. The Rust backend builds on Python 3.10 to
 3.12 only: its ``pyo3`` 0.20 bindings refuse newer interpreters, so create the
 virtual environment with one of those versions (for example
-``python3.12 -m venv .venv``) if you want all three backends.
+``python3.12 -m venv venv``) if you want all three backends.
 
 .. tab-set::
 
@@ -23,8 +23,8 @@ virtual environment with one of those versions (for example
          source "$HOME/.cargo/env"
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         python3 -m venv .venv
-         source .venv/bin/activate
+         python3 -m venv venv
+         source venv/bin/activate
          python -m pip install -e '.[docs]' pybind11
 
       **C++**
@@ -65,8 +65,8 @@ virtual environment with one of those versions (for example
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         py -3 -m venv .venv
-         .\.venv\Scripts\Activate.ps1
+         py -3 -m venv venv
+         .\venv\Scripts\Activate.ps1
          python -m pip install -e '.[docs]' cmake ninja pybind11
 
       **C++**
@@ -76,7 +76,7 @@ virtual environment with one of those versions (for example
 
       .. code-block:: powershell
 
-         .\.venv\Scripts\Activate.ps1
+         .\venv\Scripts\Activate.ps1
          cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$((Get-Command python).Source)"
          cmake --build build/genadcs_cpp --parallel
 
@@ -88,7 +88,7 @@ virtual environment with one of those versions (for example
 
       .. code-block:: bash
 
-         source .venv/Scripts/activate
+         source venv/Scripts/activate
          export PYO3_PYTHON="$(command -v python)"
          bash GenADCS/backends/rust/build_extensions.sh
          cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
@@ -99,14 +99,14 @@ virtual environment with one of those versions (for example
 
       .. code-block:: powershell
 
-         .\.venv\Scripts\Activate.ps1
+         .\venv\Scripts\Activate.ps1
          python GenADCS/examples/quickstart.py
 
       Build and serve the documentation:
 
       .. code-block:: powershell
 
-         .\.venv\Scripts\Activate.ps1
+         .\venv\Scripts\Activate.ps1
          sphinx-build -W -b html docs/source _site
          python -m http.server 8000 -d _site
 
@@ -123,8 +123,8 @@ virtual environment with one of those versions (for example
          brew install eigen rust cmake ninja
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         python3 -m venv .venv
-         source .venv/bin/activate
+         python3 -m venv venv
+         source venv/bin/activate
          python -m pip install -e '.[docs]' pybind11
 
       **C++**

@@ -3,14 +3,23 @@
 import numpy as np
 
 from GenADCS.backends.python.bias.bias import Bias
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import mounting_dcm
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import rate_measurement
-from .sensor import Sensor, advance_sensor_bias
+from .sensor import Sensor, StandaloneStream, advance_sensor_bias
 
 
 class Gyroscope:
-    """Three-axis rate sensor with additive sensor-frame bias and covariance."""
+    """Three-axis rate sensor with additive sensor-frame bias and covariance.
+
+    ``noise`` is the 3 x 3 covariance of one reading in (rad/s)². ``bias`` is three
+    values or a bias model, and ``saturation_value`` is the largest reading per
+    axis, both in rad/s and in sensor axes.
+    """
+
+    _measurement_stream = StandaloneStream.GYROSCOPE
+    seed = 0
 
     def __init__(
         self,
@@ -120,7 +129,8 @@ class Gyroscope:
         )
 
     def jacobian_angular_velocity(self) -> np.ndarray:
-        return np.eye(3)
+        """Derivative of the ideal, unsaturated sensor rate with respect to body rate."""
+        return mounting_dcm(self.orientation, self.misalignment)
 
     def jacobian_bias(self) -> np.ndarray:
         return np.eye(3)

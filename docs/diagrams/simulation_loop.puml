@@ -10,29 +10,27 @@ partition "Before the first step" {
   state-machine runtimes, on/off masks;
   :init_control_loop_state()
   work arrays, state machines stepped at t = 0;
-  :Sample sensors, update estimator,
-  step_control_and_sm(), record_control_row()
+  :Sample sensors, update estimates,
+  step_ctrl() and record_control_row()
   for t = 0;
 }
 repeat
   :<b>1. Propagate</b> one integrator step
-  wheel torques, dipoles and thruster
-  on/off held constant;
+  with held commands;
+  :<b>2. step_obc_and_sm()</b>
+  OBC on its tick reads the prior estimate
+  ADCS on its tick selects mode and goal
+  Apply hardware masks;
   if (ADCS tick?\nevery adcs.N steps) then (yes)
-    :<b>2. Sensors</b> sample_sensors();
-    :<b>3. Estimator</b> update_estimator()
-    (augmented filters: update_augmented_estimator());
+    :<b>3. Sensors</b> sample_sensors();
+    :<b>4. Estimates</b>
+    orbit_tick() and estimator_tick();
+    :<b>5. Controller</b> step_ctrl()
+    Set wheel torque and dipole commands;
   else (no)
   endif
-  :<b>4. step_control_and_sm()</b>
-  OBC state machine (every obc.N)
-  ADCS state machine (every adcs.N)
-  sensor, wheel, magnetorquer and
-  thruster on/off masks
-  controller → wheel torque and
-  dipole commands (every adcs.N);
   if (record tick?\nevery ResultsFormat.N) then (yes)
-    :<b>5. Record</b> state row and
+    :<b>6. Record</b> state row and
     record_control_row();
   else (no)
   endif

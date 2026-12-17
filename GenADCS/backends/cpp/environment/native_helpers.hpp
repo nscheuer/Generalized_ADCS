@@ -3,14 +3,8 @@
 #include "native_models.hpp"
 #include <Eigen/Dense>
 #include <filesystem>
-#include <stdexcept>
 #include <vector>
 namespace omni::environment {
-// Keep the native out_of_range contract while distinguishing invalid
-// model epochs from array index errors in Python.
-struct ModelCoverageError : std::out_of_range {
-  using std::out_of_range::out_of_range;
-};
 struct HarmonicData {
   std::vector<double> times;
   std::vector<Eigen::MatrixXd> g, h;

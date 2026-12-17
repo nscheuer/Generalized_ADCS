@@ -1,6 +1,6 @@
-use math_native::{cross3, qconj, qmul, qnormalize_native};
+use math_native::{cross3, qnormalize_native};
 
-use super::feedback::{to_gain_matrix, Feedback, GainInput, Mat3, FB_QUATERNION_PD};
+use super::feedback::{finite_gain_matrix, Feedback, GainInput, Mat3, FB_QUATERNION_PD};
 
 fn mat3_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     [
@@ -10,8 +10,6 @@ fn mat3_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// For native callers using the array API, an undefined error gives NaN torque.
-/// Bindings use the checked form to report the error to the caller.
 #[allow(clippy::too_many_arguments)]
 pub fn quaternion_pd_step(
     q: [f64; 4],
@@ -25,30 +23,15 @@ pub fn quaternion_pd_step(
     kp: &Mat3,
     kd: &Mat3,
 ) -> [f64; 3] {
-    try_quaternion_pd_step(
-        q, omega, q_d, omega_d, ff_torque, wheel_momenta, total_inertia, wheel_axes, kp, kd,
-    )
-    .unwrap_or([f64::NAN; 3])
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn try_quaternion_pd_step(
-    q: [f64; 4],
-    omega: [f64; 3],
-    q_d: [f64; 4],
-    omega_d: [f64; 3],
-    ff_torque: [f64; 3],
-    wheel_momenta: &[f64],
-    total_inertia: &Mat3,
-    wheel_axes: &[[f64; 3]],
-    kp: &Mat3,
-    kd: &Mat3,
-) -> Result<[f64; 3], &'static str> {
-    let mut q_err = qnormalize_native(qmul(q_d, qconj(q)))?;
+    let mut q_err = qnormalize_native(super::super::controller::feedback_quaternion(q_d, q))
+        .unwrap_or([1.0, 0.0, 0.0, 0.0]);
     if q_err[0] < 0.0 {
         q_err = [-q_err[0], -q_err[1], -q_err[2], -q_err[3]];
     }
-    let q_e = [q_err[1], q_err[2], q_err[3]];
+    let mut q_e = [q_err[1], q_err[2], q_err[3]];
+    if q_err[0] == 0.0 {
+        q_e = super::super::controller::half_turn_axis(q_e);
+    }
     let omega_e = [
         omega[0] - omega_d[0],
         omega[1] - omega_d[1],
@@ -65,11 +48,11 @@ pub fn try_quaternion_pd_step(
     let kp_qe = mat3_vec(kp, q_e);
     let kd_we = mat3_vec(kd, omega_e);
     let gyro = cross3(omega, angular_momentum);
-    Ok([
+    [
         -kp_qe[0] - kd_we[0] + gyro[0] + ff_torque[0],
         -kp_qe[1] - kd_we[1] + gyro[1] + ff_torque[1],
         -kp_qe[2] - kd_we[2] + gyro[2] + ff_torque[2],
-    ])
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,8 +63,8 @@ pub struct QuaternionPD {
 
 impl QuaternionPD {
     pub fn new(kp: impl Into<GainInput>, kd: impl Into<GainInput>) -> Result<Self, String> {
-        let kp_mat = to_gain_matrix(kp.into(), "kp", true)?;
-        let kd_mat = to_gain_matrix(kd.into(), "kd", false)?;
+        let kp_mat = finite_gain_matrix(kp.into(), "kp")?;
+        let kd_mat = finite_gain_matrix(kd.into(), "kd")?;
         Ok(Self {
             kp: kp_mat,
             kd: kd_mat,

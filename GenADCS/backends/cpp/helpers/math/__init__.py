@@ -13,7 +13,7 @@ from ._helpers import (
     quaternion_to_rodrigues, relative_dcm, rigid_body_angular_acceleration,
     rotate_vector, rotated_vector_quaternion_jacobian, rotation_vector_to_quaternion,
     slerp, skew, unit, wheel_coupled_angular_acceleration,
-    wheel_momentum_derivative, axis_angle_to_dcm,
+    relative_wheel_momentum_derivative, wheel_momentum_derivative, axis_angle_to_dcm,
     tai_jd_to_tdb_jd, tai_jd_to_tt_jd, tai_jd_to_utc_jd, tai_jd_to_ut1_jd,
     tdb_jd_to_tai_jd, tdb_jd_to_tt_jd, tdb_jd_to_utc_jd, tdb_jd_to_ut1_jd,
     tt_jd_to_tai_jd, tt_jd_to_tdb_jd, tt_jd_to_utc_jd, tt_jd_to_ut1_jd,

@@ -80,6 +80,9 @@ def magnetic_field_inertial_tesla(
     """
     if nmax < 0:
         raise ValueError("nmax must be nonnegative")
+    # Numba needs this guard here to skip typing the matrix product for invalid ranks.
+    if position_inertial_m.ndim != 1 or position_inertial_m.size != 3:
+        raise ValueError("position must have shape (3,)")
     _check_field_inputs(position_inertial_m, epoch_jd)
     if (
         g.shape[0] <= nmax

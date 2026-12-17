@@ -3,7 +3,6 @@
 #include "rotations/_parameter_base.hpp"
 #include "rotations/dcm/dcm.hpp"
 #include "rotations/dcm/kernels.hpp"
-#include "rotations/factory_inputs_py.hpp"
 #include "rotations/mrp/kernels.hpp"
 #include "rotations/mrp/modified_rodrigues_parameters.hpp"
 #include "rotations/quaternion/algebra.hpp"
@@ -23,7 +22,6 @@
 namespace py = pybind11;
 namespace math = omni::math;
 namespace rotations = omni::rotations;
-namespace factory = omni::rotations::bindings;
 
 namespace {
 py::object numpy_array(py::object value, py::object dtype) {
@@ -35,16 +33,14 @@ py::object numpy_array(py::object value, py::object dtype) {
 }
 } // namespace
 void bind_rotations_quaternion_quaternion(py::module_ &module) {
-  using Rotation = rotations::Quaternion;
-  py::class_<Rotation>(module, "Quaternion")
+  py::class_<rotations::Quaternion>(module, "Quaternion")
       .def(py::init<const rotations::QuaternionVector &, const std::string &>(),
            py::arg("values") = rotations::QuaternionVector(1.0, 0.0, 0.0, 0.0),
            py::arg("convention") = "Hamilton")
       .def_static("identity", &rotations::Quaternion::identity)
-      .def_static("from_axis_angle",
-                  &factory::from_axis_angle<Rotation>)
+      .def_static("from_axis_angle", &rotations::Quaternion::from_axis_angle)
       .def_static("from_rotation_vector",
-                  &factory::from_rotation_vector<Rotation>)
+                  &rotations::Quaternion::from_rotation_vector)
       .def_static("from_dcm", &rotations::Quaternion::from_dcm)
       .def_property_readonly("components", &rotations::Quaternion::components)
       .def_property_readonly("hamilton_components",

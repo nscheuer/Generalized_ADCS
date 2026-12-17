@@ -18,6 +18,7 @@ import functools
 import inspect
 import threading
 import warnings
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from GenADCS.backends.shared.backend_names import normalize_backend
@@ -37,10 +38,8 @@ class ConfigurationWarning(UserWarning):
 
 def _version() -> str:
     try:
-        from importlib.metadata import version
-
         return version("GenADCS")
-    except Exception:  # noqa: BLE001 - informational only
+    except PackageNotFoundError:
         return "unknown"
 
 
@@ -183,6 +182,12 @@ def first_binding_check(mission: Any) -> bool:
 def snapshot_taken() -> bool:
     """Whether the running ``simulate()`` call already holds its satellite blocks."""
     return bool(getattr(_ACTIVE, "depth", 0)) and bool(getattr(_ACTIVE, "taken", False))
+
+
+def share_recording() -> Any:
+    """A thread initializer, so that nested ``simulate()`` calls there take no new snapshot."""
+    state = dict(_ACTIVE.__dict__)
+    return lambda: _ACTIVE.__dict__.update(state)
 
 
 def _needs_reattachment(block) -> str | None:

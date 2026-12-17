@@ -176,6 +176,16 @@ def _solvers(api, dynamics):
     ]
 
 
+def test_split_solver_rejects_rk45_placeholder() -> None:
+    from .conftest import split_run
+
+    api = load_backend("python")
+    sat, env, dyn, state, solver, results = split_run(api)
+    solver.attitude.propagator = api.propagation.AdaptiveRK45AttitudePropagator(0.5)
+    with pytest.raises(TypeError, match="RK4 or reference attitude propagator"):
+        api.simulate(sat, env, dyn, state, solver, backend=api.backend, resultsformat=results)
+
+
 def test_every_solver_round_trips(api, tmp_path) -> None:
     env = environment(api)
     dynamics = api.config.DynamicsConfig(torques=[api.dynamics.StaticGravityGradientModel(geometry(api))])

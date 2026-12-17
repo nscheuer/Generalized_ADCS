@@ -1,17 +1,15 @@
 use math_native::quaternion_to_mrp_native;
 
-use super::feedback::{to_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
+use super::feedback::{finite_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
+use math_native::{cross3, dot3};
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+fn controller_mrp(q: [f64; 4]) -> [f64; 3] {
+    if q[0] == 0.0 {
+        // The MRP norm is exactly one. Avoid a rounding-induced shadow switch.
+        let unit = math_native::qnormalize_native(q).unwrap_or([0.0; 4]);
+        return super::super::controller::half_turn_axis([unit[1], unit[2], unit[3]]);
+    }
+    quaternion_to_mrp_native(q).unwrap_or([0.0; 3])
 }
 
 fn mat3_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
@@ -91,14 +89,20 @@ pub fn mrp_feedback_linearized_step(
     kp: &Mat3,
     kd: &Mat3,
 ) -> [f64; 3] {
-    let mrp = quaternion_to_mrp_native(q).unwrap_or([0.0; 3]);
+    let mrp = controller_mrp(q);
+    // Negate both body-from-GCRF MRPs for the law sigma_dot = B(sigma) omega / 4.
     let sigma = [-mrp[0], -mrp[1], -mrp[2]];
 
-    let mrp_d = quaternion_to_mrp_native(q_d).unwrap_or([0.0; 3]);
+    let mrp_d = controller_mrp(q_d);
     let mut sigma_d = [-mrp_d[0], -mrp_d[1], -mrp_d[2]];
 
     let sd2 = dot3(sigma_d, sigma_d);
-    if sd2 > 1e-12 {
+    if q_d[0] == 0.0 {
+        // The two unit branches are antipodes. Keep the canonical one on a tie.
+        if dot3(sigma, sigma_d) < 0.0 {
+            sigma_d = sigma_d.map(|x| -x);
+        }
+    } else if sd2 > 1e-12 {
         let sigma_d_shadow = [-sigma_d[0] / sd2, -sigma_d[1] / sd2, -sigma_d[2] / sd2];
         let diff_direct = [
             sigma[0] - sigma_d[0],
@@ -181,8 +185,8 @@ pub struct MRPFeedbackLinearized {
 
 impl MRPFeedbackLinearized {
     pub fn new(kp: impl Into<GainInput>, kd: impl Into<GainInput>) -> Result<Self, String> {
-        let kp_mat = to_gain_matrix(kp.into(), "kp", true)?;
-        let kd_mat = to_gain_matrix(kd.into(), "kd", false)?;
+        let kp_mat = finite_gain_matrix(kp.into(), "kp")?;
+        let kd_mat = finite_gain_matrix(kd.into(), "kd")?;
         Ok(Self {
             kp: kp_mat,
             kd: kd_mat,

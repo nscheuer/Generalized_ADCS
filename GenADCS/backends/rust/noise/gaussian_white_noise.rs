@@ -1,5 +1,4 @@
 //! Rust-native independent Gaussian white noise.
-use super::noise::standard_normals;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Independent zero-mean Gaussian white noise model.
@@ -30,7 +29,9 @@ impl GaussianWhiteNoise {
     /// Apply independent Gaussian white noise to `value` using an internal tick counter.
     pub fn apply(&self, value: &[f64], _dt: f64) -> Vec<f64> {
         static TICK: AtomicU64 = AtomicU64::new(0);
-        let z = standard_normals(0, TICK.fetch_add(1, Ordering::Relaxed), value.len());
+        let tick = TICK.fetch_add(1, Ordering::Relaxed);
+        // Use a distinct stream from Noise even at the same tick.
+        let z = philox_native::philox::standard_normals(0, tick, 0x4000_0001, value.len());
         value
             .iter()
             .zip(z)

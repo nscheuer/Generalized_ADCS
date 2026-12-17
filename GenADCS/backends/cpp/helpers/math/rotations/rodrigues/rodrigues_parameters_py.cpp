@@ -3,7 +3,6 @@
 #include "rotations/_parameter_base.hpp"
 #include "rotations/dcm/dcm.hpp"
 #include "rotations/dcm/kernels.hpp"
-#include "rotations/factory_inputs_py.hpp"
 #include "rotations/mrp/kernels.hpp"
 #include "rotations/mrp/modified_rodrigues_parameters.hpp"
 #include "rotations/quaternion/algebra.hpp"
@@ -23,7 +22,6 @@
 namespace py = pybind11;
 namespace math = omni::math;
 namespace rotations = omni::rotations;
-namespace factory = omni::rotations::bindings;
 
 namespace {
 py::object numpy_array(py::object value, py::object dtype) {
@@ -47,8 +45,7 @@ rodrigues_relative_to(const rotations::RodriguesParameters &self,
 }
 } // namespace
 void bind_rotations_rodrigues_rodrigues_parameters(py::module_ &module) {
-  using Rotation = rotations::RodriguesParameters;
-  py::class_<Rotation, rotations::RotationParameter>(
+  py::class_<rotations::RodriguesParameters, rotations::RotationParameter>(
       module, "Rodriguez_Parameters")
       .def(py::init<const rotations::Vector3 &>(),
            py::arg("values") = rotations::Vector3::Zero())
@@ -58,9 +55,9 @@ void bind_rotations_rodrigues_rodrigues_parameters(py::module_ &module) {
       .def_static("from_quaternion_array",
                   &rotations::RodriguesParameters::from_quaternion_array)
       .def_static("from_axis_angle",
-                  &factory::from_axis_angle<Rotation>)
+                  &rotations::RodriguesParameters::from_axis_angle)
       .def_static("from_rotation_vector",
-                  &factory::from_rotation_vector<Rotation>)
+                  &rotations::RodriguesParameters::from_rotation_vector)
       .def_static("from_dcm", &rotations::RodriguesParameters::from_dcm)
       .def("normalized", &rotations::RodriguesParameters::normalized)
       .def("conjugate",
