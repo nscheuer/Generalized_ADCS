@@ -12,6 +12,7 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
+from ...sensors.sensor_config import SensorConfig
 from .base import (
     ORBIT_NONE,
     ORBIT_RECORD_WIDTH,
@@ -81,17 +82,17 @@ def orbit_record_width(runtime: OrbitRuntime) -> int:
 
 @njit(cache=True, nogil=True)
 def gnss_measurements(
-    reading_row: np.ndarray, sensor_config: tuple[np.ndarray, ...]
+    reading_row: np.ndarray, sensor_config: SensorConfig
 ) -> tuple[np.ndarray, np.ndarray]:
     """GNSS readings of one tick in sensor order, with their 6x6 noise.
 
     Disabled or masked receivers have NaN readings and are kept as NaN rows,
     which the update skips.
     """
-    code = sensor_config[0]
-    chol = sensor_config[4]
-    enabled = sensor_config[8]
-    offsets = sensor_config[9]
+    code = sensor_config.code
+    chol = sensor_config.chol
+    enabled = sensor_config.enabled
+    offsets = sensor_config.offsets
     count = 0
     for i in range(code.size):
         if code[i] == GNSS_CODE:

@@ -1,7 +1,7 @@
 """High fidelity LEO run with every modeled sensor and MEKF performance.
 
 Run from the repository root with:
-    venv/bin/python GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py
+    venv/bin/python GenADCS/examples/plotting/estimators/flagship_leo_all_sensors.py
 Figures are grouped by spacecraft state, attitude sensors, optical sensors,
 and navigation sensors. They are displayed and not saved.
 """
