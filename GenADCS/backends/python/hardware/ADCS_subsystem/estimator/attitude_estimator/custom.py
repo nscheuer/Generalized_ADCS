@@ -169,7 +169,7 @@ class CustomEstimatorRuntime(NamedTuple):
     validate_covariance: bool
 
 
-def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
+def prepare_custom_estimator(estimator: object) -> CustomEstimatorRuntime:
     """Keep one solver signature across user laws and built-ins, with fresh memory."""
     kernels = typed.List.empty_list(types.FunctionType(_signature))
     if not isinstance(estimator, CustomEstimator):
@@ -184,6 +184,9 @@ def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
             raise TypeError(
                 "CustomEstimator kernels must update in place and return None"
             )
+        # The typed list stores a borrowed pointer. Its Python wrapper must
+        # keep the dispatcher alive even if the estimator is released.
+        kernels._kernel_owner = kernel
     kernels.append(kernel)
     return CustomEstimatorRuntime(
         kernels,
