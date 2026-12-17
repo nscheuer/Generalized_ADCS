@@ -1,15 +1,30 @@
 """Evaluate requested diagnostics only at recorded trajectory samples."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
-
-import numpy as np
 from typing import Any
 
-from .._sensor_bias import sensor_bias_width
-from .resultsformat import ResultsFormat, with_orbit_record
+import numpy as np
+
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+
+from .field_specs import (
+    CORE_ESTIMATES,
+    ESTIMATE_FIELDS,
+    FIELD_SPECS,
+    MODE_AND_CONTROL_FIELDS,
+    NAN_WITHOUT_ESTIMATOR,
+    RESULT_FIELDS,
+    SENSOR_FIELDS,
+    fields_from,
+    packed_columns,
+)
+from .resultsformat import estimators_of
 from .satellite_configuration import from_satellite
-from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
+from .simulationresult import SatelliteResult, SimulationResult
 
 ZONAL_FORCE_FIELDS = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
 # Parts of each aggregate, in the order they are summed. Two-body central
@@ -152,33 +167,12 @@ _DRAG_FORCE_MODELS = ("ProjectedAreaDragForceModel", "SentmanDragForceModel")
 _DRAG_TORQUE_MODELS = ("ProjectedAreaDragTorqueModel", "SentmanDragTorqueModel")
 
 
-_ORBIT_ESTIMATE_FIELDS = ("estimated_position", "estimated_velocity", "estimated_orbit_covariance")
-_ESTIMATE_FIELDS = frozenset({
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-    "estimated_sensor_biases", "estimated_inertia",
-    "estimated_residual_dipole", "estimated_external_torque",
-    "expected_reading_missing", *_ORBIT_ESTIMATE_FIELDS,
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain",
-})
-_AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor that supplies bias states",
+_ORBIT_ESTIMATE_FIELDS = fields_from("orbit")
+_STATE_COLUMNS = packed_columns("state")
+_AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
                      "estimated_inertia": "estimate_inertia=True",
                      "estimated_residual_dipole": "estimate_residual_dipole=True",
                      "estimated_external_torque": "estimate_external_torque=True"}
-_CORE_ESTIMATE_FIELDS = frozenset({
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-})
-_NO_ESTIMATOR_WIDTHS = {
-    "estimated_attitude": 4, "estimated_rate": 3, "estimated_covariance": 36,
-    "estimated_attitude_covariance": 9, "estimated_rate_covariance": 9,
-    "measurement_innovation": 3, "measurement_innovation_covariance": 9,
-    "normalized_innovation_squared": 1, "normalized_estimation_error_squared": 1,
-    "measurement_residual": 3, "kalman_gain": 18,
-}
-_NAN_WITHOUT_ESTIMATOR = frozenset(_NO_ESTIMATOR_WIDTHS) | {"expected_reading_missing"}
 _SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
 _ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})
 
@@ -203,74 +197,66 @@ def _records_augmented_block(estimator: Any, name: str) -> bool:
     return flag is None or bool(getattr(estimator, flag, True))
 
 
-def _has_bias_sensor(satellite: Any) -> bool:
-    """Use the same per-sensor dimensions as the augmented filter setup."""
-    sensors = getattr(getattr(satellite, "adcs", None), "sensors", None) or ()
-    return any(
-        getattr(sensor, "estimate_bias", False) and sensor_bias_width(sensor) > 0
-        for sensor in sensors
-    )
-
-
-def _estimators_of(satellite: Any, attribute: str) -> list:
-    """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
-    ``"estimator"`` or ``"orbit_estimator"``."""
-    adcs = getattr(satellite, "adcs", None)
-    found = [getattr(adcs, attribute, None)]
-    machines = [getattr(adcs, "state_machine", None)]
-    machines.append(getattr(getattr(satellite, "obc", None), "state_machine", None))
-    for machine in machines:
-        for mode in getattr(machine, "modes", None) or ():
-            found.append(getattr(mode, attribute, None))
-    return [e for e in found if e is not None]
-
-
 def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
     return ValueError(f"{name} requires an estimator")
 
 
-def with_estimator_records(
-    format: ResultsFormat, satellites: Sequence[Any], *, fleet: bool = False
-) -> ResultsFormat:
-    """Include subsystem and mode requests without changing the caller's format.
-
-    A fleet shares attitude fields, but each member adds its own orbit fields
-    separately so that other members need not have an orbit estimator.
-    """
-    fields = {
-        name: True
-        for satellite in satellites
-        for estimator in _estimators_of(satellite, "estimator")
-        for name in getattr(estimator, "record", ()) or ()
-    }
-    if fields:
-        format = replace(format, **fields)
-    return format if fleet else with_orbit_record(format, satellites[0])
+def _has_sensor_bias(hardware: Any) -> bool:
+    return any(
+        getattr(sensor, "estimate_bias", False) and sensor_bias_width(sensor) > 0
+        for sensor in hardware.adcs.sensors
+    )
 
 
-def check_constellation_bias_request(
-    format: Any, satellites: Sequence[Any], models: Sequence[Any]
+def check_fleet_biases(
+    resultsformat: Any, satellites: Sequence[Any], models: Sequence[Any]
 ) -> None:
-    """The shared format may legitimately give some members zero bias columns."""
-    if not getattr(format, "estimated_sensor_biases", False):
-        return
-    name = "estimated_sensor_biases"
-    for index, sat in enumerate(satellites):
-        if not any(_records_augmented_block(e, name) for e in _estimators_of(sat, "estimator")):
-            raise ValueError(f"{name} requires an augmented estimator on sat_{index:03d}")
-    if not any(
-        _has_bias_sensor(sat if model is None else model)
+    """Every member has an eligible filter. At least one must have bias states."""
+    if resultsformat.estimated_sensor_biases and not any(
+        _has_sensor_bias(sat if model is None else model)
         for sat, model in zip(satellites, models, strict=True)
     ):
-        raise _estimator_error(name)
+        raise _estimator_error("estimated_sensor_biases")
 
 
-def check_requested_fields(
-    format: Any, satellite: Any, environment: Any, dynamics: Any, *, hardware: bool = True,
-    entry_models: Sequence[tuple[Any, Any]] | None = None,
+# Split and adaptive fleets delegate each validated member to simulate().
+# Only that exact call can record a zero-width bias history.
+_fleet_member: ContextVar[tuple[Any, Any] | None] = ContextVar("fleet_member", default=None)
+
+
+@contextmanager
+def fleet_member_biases(satellite: Any, resultsformat: Any) -> Iterator[None]:
+    """Keep the fleet's width policy local to this member's delegated call."""
+    token = _fleet_member.set((satellite, resultsformat))
+    try:
+        yield
+    finally:
+        _fleet_member.reset(token)
+
+
+def check_single_biases(
+    resultsformat: Any, satellite: Any, entries: Sequence[tuple[Any, Any]]
 ) -> None:
+    """Count only sensors used by an augmented filter, including mode overrides."""
+    if not getattr(resultsformat, "estimated_sensor_biases", False) and not any(
+        "estimated_sensor_biases" in (getattr(estimator, "record", ()) or ())
+        for estimator, _ in entries
+    ):
+        return
+    member = _fleet_member.get()
+    if member is not None and member[0] is satellite and member[1] is resultsformat:
+        return
+    if not any(
+        _records_augmented_block(estimator, "estimated_sensor_biases")
+        and _has_sensor_bias(satellite if model is None else model)
+        for estimator, model in entries
+    ):
+        raise _estimator_error("estimated_sensor_biases")
+
+
+def check_requested_fields(format: Any, satellite: Any, environment: Any, dynamics: Any) -> None:
     """Raise for a requested field that this configuration cannot record.
 
     ``simulate`` calls this before integrating, so a missing model, estimator
@@ -279,52 +265,44 @@ def check_requested_fields(
     ``format`` may be ``None`` (the default fields). Fields listed in an
     estimator's ``record`` count as requested.
 
-    For fleets, ``hardware=False`` checks shared fields on every member.
-    Orbit estimator record requests stay local to each receiver. The fleet
-    checks bias sensor availability across members before calling this.
+    A shared fleet format still needs an eligible estimator or mode source
+    on every member. Sensor and actuator history widths may differ.
     """
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
     adcs = getattr(satellite, "adcs", None)
-    estimators = _estimators_of(satellite, "estimator")
+    estimators = estimators_of(satellite, "estimator")
     if getattr(environment, "magnetic_field", None) is None and any(
         getattr(estimator, "estimate_residual_dipole", False) for estimator in estimators
     ):
         raise ValueError("estimate_residual_dipole=True requires environment.magnetic_field")
-    # A mode of either state machine can supply an estimator later in the run.
-    orbit_estimators = _estimators_of(satellite, "orbit_estimator")
-    if hardware:
-        for source in (*estimators, *orbit_estimators):
-            requested |= set(getattr(source, "record", None) or ())
+    # Any mode of an ADCS or OBC state machine may bring an estimator, and
+    # until it does the estimate fields record NaN, so a field is only
+    # unsatisfiable when no estimator can ever be present.
+    orbit_estimators = estimators_of(satellite, "orbit_estimator")
+    for source in (*estimators, *orbit_estimators):
+        requested |= set(getattr(source, "record", None) or ())
     for name in RESULT_FIELDS:
-        if name not in requested or name not in _ESTIMATE_FIELDS:
+        if name not in requested or name not in ESTIMATE_FIELDS:
             continue
         pool = orbit_estimators if name in _ORBIT_ESTIMATE_FIELDS else estimators
         if not pool:
-            # With no attitude estimator, a requested core estimate field
-            # records NaN at the standard widths on every backend, and so do
-            # the other attitude-filter diagnostics requested with it.
-            if (name in _NAN_WITHOUT_ESTIMATOR and not estimators
-                    and requested & _CORE_ESTIMATE_FIELDS):
+            # An orbit filter supplies no attitude information. Preserve its
+            # own outputs and pad only the missing attitude fields.
+            if name in NAN_WITHOUT_ESTIMATOR and not estimators and requested & CORE_ESTIMATES:
                 continue
             raise _estimator_error(name)
         if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
             raise _estimator_error(name)
-        if hardware and name == "estimated_sensor_biases":
-            # A plain estimator's model cannot supply bias states for an
-            # augmented estimator that uses a different model.
-            entries = entry_models if entry_models is not None else [(e, None) for e in estimators]
-            if not any(
-                _records_augmented_block(e, name)
-                and _has_bias_sensor(satellite if model is None else model)
-                for e, model in entries
-            ):
-                raise _estimator_error(name)
     obc = getattr(satellite, "obc", None)
     obc_machine = getattr(obc, "state_machine", None)
     if "obc_mode" in requested and obc_machine is None:
         raise ValueError("obc_mode requires an OBCSubsystem with a state_machine")
     for name in ("adcs_mode", "adcs_goal"):
-        if name in requested and obc_machine is None and getattr(adcs, "state_machine", None) is None:
+        if (
+            name in requested
+            and obc_machine is None
+            and getattr(adcs, "state_machine", None) is None
+        ):
             raise ValueError(f"{name} requires an ADCS or OBC state_machine")
     if requested & _SUN_FIELDS and getattr(environment, "ephemeris", None) is None:
         raise ValueError("Sun diagnostics require an ephemeris")
@@ -352,6 +330,36 @@ def check_single_models(dynamics: Any) -> None:
         for name in single:
             if names.count(name) > 1:
                 raise ValueError(f"dynamics.{label} may contain at most one {name}")
+
+
+def _missing_estimates(
+    requested: set[str], samples: dict[str, Any], satellite: Any, rows: int,
+) -> dict[str, np.ndarray]:
+    """Use six-state NaN rows for core requests without an attitude filter.
+
+    Never hide missing output from a configured filter, including a filter
+    selected by a mode. The packed logs already include its inactive ticks.
+    """
+    if not requested & CORE_ESTIMATES:
+        return {}
+    if estimators_of(satellite, "estimator"):
+        return {}
+    missing = {}
+    for name in (requested & NAN_WITHOUT_ESTIMATOR).difference(samples):
+        spec = FIELD_SPECS[name]
+        if spec.width == "covariance":
+            width = 6 * 6
+        elif spec.width == "sensors":
+            width = len(satellite.adcs.sensors)
+        elif spec.width == "fine sensors":
+            width = sum(
+                type(sensor).__name__ in ("FineSunSensor", "FineEarthSensor")
+                for sensor in satellite.adcs.sensors
+            )
+        else:
+            width = spec.fixed_width()
+        missing[name] = np.full((rows, width), np.nan)
+    return missing
 
 
 def record_samples(
@@ -394,34 +402,18 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-    estimate_fields = _ESTIMATE_FIELDS
-    missing_attitude_filter = bool(requested & _CORE_ESTIMATE_FIELDS) and not _estimators_of(
-        satellite, "estimator"
-    )
-    for name in requested & estimate_fields:
-        if sensor_samples is None or name not in sensor_samples:
-            # Fill passive histories here for both single satellites and fleets.
-            # Never mask a missing log from a real attitude estimator.
-            if name in _NAN_WITHOUT_ESTIMATOR and missing_attitude_filter:
-                if name == "expected_reading_missing":
-                    width = sum(
-                        type(sensor).__name__ in ("FineSunSensor", "FineEarthSensor")
-                        for sensor in satellite.adcs.sensors or ()
-                    )
-                else:
-                    width = _NO_ESTIMATOR_WIDTHS[name]
-                fields[name] = np.full((len(times), width), np.nan)
-                continue
-            raise _estimator_error(name)
-        fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-    requested -= estimate_fields
-    for name in (
-        "obc_mode", "adcs_mode", "adcs_goal",
-        "goal_attitude", "goal_rate",
-        "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-        "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-        "thruster_enabled",
-    ):
+    estimates = requested & ESTIMATE_FIELDS
+    if estimates:
+        samples = sensor_samples or {}
+        if not estimates <= samples.keys():
+            fields.update(_missing_estimates(estimates, samples, satellite, len(times)))
+        for name in estimates:
+            if name in samples:
+                fields[name] = np.asarray(samples[name], dtype=np.float64)
+            elif name not in fields:
+                raise _estimator_error(name)
+        requested -= estimates
+    for name in MODE_AND_CONTROL_FIELDS:
         if name in requested:
             if sensor_samples is None or name not in sensor_samples:
                 if name == "thruster_enabled" and not _has_state_machine(satellite):
@@ -431,13 +423,10 @@ def record_samples(
                 raise ValueError(f"{name} was requested but not recorded by the backend")
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
             requested.remove(name)
-    slices = {"satellite_attitude": (0, 4), "satellite_rate": (4, 7),
-              "satellite_position": (7, 10), "satellite_velocity": (10, 13),
-              "satellite_wheel_momenta": (13, vectors.shape[1])}
-    for name, (start, stop) in slices.items():
+    for name, columns in _STATE_COLUMNS.items():
         if name in requested:
-            fields[name] = vectors[:, start:stop].copy()
-    diagnostics = requested - slices.keys()
+            fields[name] = vectors[:, columns].copy()
+    diagnostics = requested - _STATE_COLUMNS.keys()
     if diagnostics:
         from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
         from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
@@ -525,6 +514,9 @@ def record_samples(
             from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
             mtq_axes = np.array([magnetorquer_axis(m.orientation) for m in mtqs])
             dipole_log = actuator_log("commanded_magnetic_dipole", len(mtqs))
+            # Keep commanded fields intact when the controller overestimates actuator authority.
+            limits = np.asarray([device.max_dipole for device in mtqs])
+            dipole_log = np.clip(dipole_log, -limits, limits)
         else:
             mtqs = []
         if wheels and "reaction_wheel_torque" in needed_torques:
@@ -533,11 +525,20 @@ def record_samples(
             wheel_inertias = np.array([w.rotational_inertia for w in wheels], dtype=np.float64)
             wheel_limits = np.array([w.max_momentum for w in wheels], dtype=np.float64)
             wheel_log = actuator_log("commanded_wheel_torque", len(wheels))
-            inertia = np.asarray(satellite.geometry.inertia, dtype=np.float64)
+            # Keep commanded fields intact when the controller overestimates actuator authority.
+            limits = np.asarray([device.max_torque for device in wheels])
+            wheel_log = np.clip(wheel_log, -limits, limits)
+            inertia = symmetric_geometry_inertia(satellite.geometry.inertia)
         else:
             wheels = []
         body_models = [m for m in dynamics.forces if type(m).__name__ == "BodyFixedForceModel"]
         body_models += [m for m in dynamics.torques if type(m).__name__ == "ConstantTorqueModel"]
+        if body_models:
+            from GenADCS.backends.python.dynamics.body_fixed_force_model import body_fixed_force
+            from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
+            from GenADCS.backends.shared._body_disturbances import DISTURBANCE_STREAM, noise_profile
+
+            profiles = [noise_profile(model.noise) for model in body_models]
         if body_models and dt is None and any(np.any(np.asarray(m.noise_factor) != 0.0) for m in body_models):
             raise ValueError("record_samples needs dt to evaluate noisy body disturbances")
         for row, (time, vector) in enumerate(zip(times, vectors)):
@@ -545,9 +546,6 @@ def record_samples(
             jd = epoch_jd + time / 86400.0
             values = {}
             if body_models and (needed_forces | needed_torques) & {"disturbance_torque", "body_fixed_force", "body_fixed_torque"}:
-                from GenADCS.backends.python.dynamics._body_disturbances import DISTURBANCE_STREAM
-                from GenADCS.backends.python.dynamics.body_fixed_force_model import body_fixed_force
-                from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
                 tick = int(round(time / dt)) if dt else 0
                 disturbance = np.zeros(3)
                 leak_force = np.zeros(3)
@@ -555,12 +553,16 @@ def record_samples(
                 for k, model in enumerate(body_models):
                     factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
                     if type(model).__name__ == "ConstantTorqueModel":
-                        disturbance += constant_torque(np.asarray(model.torque_b, dtype=np.float64), factor,
-                                                       np.uint64(seed), tick, DISTURBANCE_STREAM + k)
+                        disturbance += constant_torque(
+                            np.asarray(model.torque_b, dtype=np.float64), factor,
+                            np.uint64(seed), tick, DISTURBANCE_STREAM + k, profiles[k],
+                        )
                     else:
                         arm = np.zeros(3) if model.point_b is None else np.asarray(model.point_b, dtype=np.float64) - center_of_mass
-                        force_i, torque_b = body_fixed_force(np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
-                                                             arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k)
+                        force_i, torque_b = body_fixed_force(
+                            np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
+                            arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k, profiles[k],
+                        )
                         leak_force += force_i
                         leak_torque += torque_b
                 values["disturbance_torque"] = disturbance

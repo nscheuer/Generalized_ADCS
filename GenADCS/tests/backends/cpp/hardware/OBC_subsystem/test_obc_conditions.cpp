@@ -73,6 +73,33 @@ void test_validation_errors() {
   });
 }
 
+void test_condition_stack_limit() {
+  using Conditions = std::vector<std::shared_ptr<Trigger>>;
+  const auto prepare = [](const std::shared_ptr<Trigger> &condition) {
+    auto sm = std::make_shared<StateMachine>(
+        "start", std::vector<Mode>{Mode("start"), Mode("done")},
+        std::vector<Transition>{Transition("start", "done", condition)});
+    OBCSubsystem obc(sm);
+    return prepare_obc(&obc);
+  };
+  const auto low = std::make_shared<RateBelow>(1.0);
+  // Alternate operators to avoid flattening. Not and HoldFor reuse After's slot.
+  std::shared_ptr<Trigger> nested = std::make_shared<Not>(
+      std::make_shared<HoldFor>(std::make_shared<After>(1.0), 1.0));
+  for (int i = 1; i < 32; ++i) {
+    if (i % 2 == 1) {
+      nested = std::make_shared<And>(Conditions{low, nested});
+    } else {
+      nested = std::make_shared<Or>(Conditions{low, nested});
+    }
+  }
+  CHECK(prepare(nested).enabled);
+  expect_throws([&]() {
+    prepare(std::make_shared<Or>(Conditions{low, nested}));
+  });
+  CHECK(prepare(std::make_shared<Or>(Conditions(80, low))).enabled);
+}
+
 void test_hold_for_resets_on_dip_and_fires_after_duration() {
   auto sm = std::make_shared<StateMachine>(
       "detumble", std::vector<Mode>{Mode("detumble"), Mode("nominal")},
@@ -396,6 +423,34 @@ void test_wheel_saturation_below_and_above() {
   CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
 }
 
+void test_estimator_failure_uses_a_separate_latch_and_timer() {
+  auto sm = std::make_shared<StateMachine>(
+      "track", std::vector<Mode>{Mode("track"), Mode("safe")},
+      std::vector<Transition>{
+          Transition("track", "safe",
+                     std::make_shared<HoldFor>(std::make_shared<EstimatorFailed>(), 2.0)),
+          Transition("safe", "track", std::make_shared<EstimatorFailed>(true))});
+  expect_throws([&]() { OBCSubsystem(sm, nullptr, 1, {}, "hold", 0); });
+  expect_throws([&]() { OBCSubsystem(sm, nullptr, 1, {}, "zero", 2); });
+  expect_throws([]() { OBCSubsystem(nullptr, nullptr, 1, {}, "zero"); });
+
+  OBCSubsystem obc(sm, nullptr, 1, {}, "hold", 2);
+  const auto rt = prepare_obc(&obc);
+  auto work = init_obc_work(rt);
+  const auto mode = [&](double t) {
+    const auto step = step_obc(make_state(), t, kEpochJd, 1.0, rt, work);
+    return rt.mode_names.at(static_cast<std::size_t>(std::get<0>(step)));
+  };
+  CHECK(mode(0) == "track");
+  work[ESTIMATOR_FAILED_SLOT] = 1.0;
+  CHECK(mode(1) == "track");
+  CHECK(mode(2) == "track");
+  CHECK(mode(3) == "safe");
+  CHECK(mode(4) == "safe");
+  work[ESTIMATOR_FAILED_SLOT] = 0.0;
+  CHECK(mode(5) == "track");
+}
+
 void test_rate_error_and_estimator_valid() {
   auto sm = std::make_shared<StateMachine>(
       "slew",
@@ -619,6 +674,7 @@ void test_ace_monitor_debounce_and_scope() {
 
 int main() {
   test_validation_errors();
+  test_condition_stack_limit();
   test_hold_for_resets_on_dip_and_fires_after_duration();
   test_hold_for_starts_timer_at_entry_tick();
   test_hold_for_survives_submode_switch();
@@ -629,6 +685,7 @@ int main() {
   test_sun_angle_below_and_above();
   test_altitude_below_and_above();
   test_wheel_saturation_below_and_above();
+  test_estimator_failure_uses_a_separate_latch_and_timer();
   test_rate_error_and_estimator_valid();
   test_new_fdir_monitors();
   test_ace_monitor_debounce_and_scope();

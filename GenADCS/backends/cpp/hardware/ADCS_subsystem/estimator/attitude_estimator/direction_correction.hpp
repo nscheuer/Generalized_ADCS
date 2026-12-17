@@ -282,6 +282,31 @@ inline NonDetectionTerms non_detection_sigma_terms(Angles &dz_pts,
   return {(after.expected - mean) / variance,
           (after.variance - variance) / (variance * variance)};
 }
+// With nearly noiseless Sun readings the gain can amplify roundoff in
+// (I-KH) P (I-KH)^T enough to make a variance negative. Apply I-KH to
+// the columns of a diagonally pivoted square root instead. Zero pivots
+// are legitimate unobservable directions. No noise is added to P or R.
+inline Eigen::MatrixXd direction_factor(Eigen::MatrixXd p) {
+  const Eigen::Index n = p.rows();
+  Eigen::MatrixXd l = Eigen::MatrixXd::Zero(n, n);
+  const double tol =
+      64 * std::numeric_limits<double>::epsilon() * p.diagonal().cwiseAbs().maxCoeff();
+  for (Eigen::Index k = 0; k < n; ++k) {
+    Eigen::Index pivot;
+    const double d = p.diagonal().maxCoeff(&pivot);
+    if (d <= 0.0) {
+      if (p.cwiseAbs().maxCoeff() > tol)
+        throw EstimatorFailure("direction covariance is indefinite");
+      break;
+    }
+    l.col(k) = p.col(pivot) / std::sqrt(d);
+    p.noalias() -= l.col(k) * l.col(k).transpose();
+    p.row(pivot).setZero();
+    p.col(pivot).setZero();
+  }
+  return l;
+}
+
 inline DirectionCorrection correct_direction(const State &prior,
                                              const Sensor &sensor,
                                              const Eigen::VectorXd &observed,
@@ -368,8 +393,17 @@ inline DirectionCorrection correct_direction(const State &prior,
   const Eigen::VectorXd delta = gain * residual;
   State next = prior;
   Eigen::MatrixXd a = Eigen::MatrixXd::Identity(n, n) - gain * h;
-  Eigen::MatrixXd p =
-      a * prior.covariance * a.transpose() + gain * r * gain.transpose();
+  Eigen::MatrixXd p;
+  const Eigen::Index cols = full ? 4 : 3;
+  // Below sqrt(eps) the direct product can lose half its significant digits.
+  if (sensor.code == 3 &&
+      coarse_sun_noise < std::sqrt(std::numeric_limits<double>::epsilon()) * h.squaredNorm() *
+                             prior.covariance.diagonal().head(cols).maxCoeff()) {
+    const Eigen::MatrixXd al = a * direction_factor(prior.covariance);
+    p = al * al.transpose() + gain * r * gain.transpose();
+  } else {
+    p = a * prior.covariance * a.transpose() + gain * r * gain.transpose();
+  }
   if (full) {
     next.quaternion = (prior.quaternion + delta.head(4)).normalized();
     next.rate += delta.tail(3);

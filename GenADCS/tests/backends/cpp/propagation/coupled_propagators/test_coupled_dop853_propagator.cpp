@@ -2,6 +2,7 @@
 #include "propagation/coupled_propagators/coupled_dop853_propagator.hpp"
 #include "propagation/coupled_propagators/integrate.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -72,6 +73,38 @@ int main() {
       !std::isfinite(err) || err < 0.0 ||
       std::abs(next[0] - std::cos(0.025)) > 1e-10 || next[8] <= 0.0) {
     throw std::runtime_error("coupled DOP853 attempt mismatch");
+  }
+
+  // The SciPy reference in test_dop853_embedded_error_and_endpoint_derivative
+  // gives 0.0641769507 for 12 s. A fifth-order RMS alone would give 32.18.
+  const auto [trial, slope, error] =
+      dop853_attempt(state, deriv, 2451545.0, 12.0, runtime, 1e-9, atol);
+  if (!std::isfinite(error) || std::abs(error - 0.0641769507) > 1e-8 ||
+      !slope.allFinite() || std::abs(slope[3] + 0.05 * trial[0]) > 1e-12 ||
+      std::abs(slope[7] - trial[10]) > 1e-12)
+    throw std::runtime_error("DOP853 error norm or endpoint derivative mismatch");
+
+  // Storage used for the 0.5 s trial gives the same bits as fresh storage for
+  // the 12 s trial, and keeps its buffers.
+  {
+    DOP853Workspace workspace;
+    dop853_attempt(state, deriv, 2451545.0, 0.5, runtime, 1e-9, atol,
+                   workspace);
+    std::array<const double *, 13> stages;
+    for (std::size_t i = 0; i < 13; ++i) stages[i] = workspace.k[i].data();
+    const double *const trial_data = workspace.trial.data();
+    const double *const next_data = workspace.next.data();
+    const double reused = dop853_attempt(state, deriv, 2451545.0, 12.0, runtime,
+                                         1e-9, atol, workspace);
+    if (reused != error || (workspace.next.array() != trial.array()).any() ||
+        (workspace.k[12].array() != slope.array()).any())
+      throw std::runtime_error("reused DOP853 storage changed the trial");
+    for (std::size_t i = 0; i < 13; ++i)
+      if (workspace.k[i].data() != stages[i])
+        throw std::runtime_error("DOP853 trial reallocated a stage");
+    if (workspace.trial.data() != trial_data ||
+        workspace.next.data() != next_data)
+      throw std::runtime_error("DOP853 trial reallocated its storage");
   }
 
   const auto trajectory = integrate_dop853(

@@ -16,7 +16,7 @@ $$
 A = w h, \qquad \mathbf{r}_b = \mathbf{p}_p - \mathbf{r}_{\text{cm}}
 $$
 
-For a composite spacecraft assembled from rigid components $k$ with masses $m_k$, component centers of mass $\mathbf{c}_k$, and local CoM inertia tensors $\mathbf{J}_{\text{cm}, k}$, the total mass, center of mass, and parallel-axis theorem inertia tensor are:
+If starting from components $k$, compute the totals below before passing `mass`, `center_of_mass` and `inertia` to `SatelliteGeometry`. Each component has mass $m_k$, center $\mathbf{c}_k$ and inertia $\mathbf{J}_{\text{cm}, k}$ about its own center expressed in body axes.
 
 $$
 m = \sum_k m_k, \qquad \mathbf{r}_{\text{cm}} = \frac{1}{m} \sum_k m_k \mathbf{c}_k

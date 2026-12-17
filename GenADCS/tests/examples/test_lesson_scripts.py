@@ -227,16 +227,11 @@ class Agreement:
     """A lesson whose printed numbers match across backends (rounded values, within rtol)."""
 
     script: str
-    backends: tuple[str, ...] = BACKENDS
     rtol: float = 0.02
     # Lines to leave out: numbers at round-off level that differ by design.
     ignore: tuple[str, ...] = ()
 
 
-# The Python and Rust backends draw the same sensor noise, so even the noisy
-# lessons print the same numbers there. The C++ backend draws its own noise
-# sequence, so lessons with sensor noise are compared on Python and Rust only.
-PYTHON_RUST = ("Python", "Rust")
 ROUND_OFF = r"e-1\d\b"  # lines that print round-off checks such as 5.6e-16
 
 AGREEMENTS = (
@@ -268,20 +263,20 @@ AGREEMENTS = (
     Agreement("learning_genadcs/quickstart"),
     Agreement("learning_genadcs/state_machines"),
     # learning_genadcs/solvers prints wall-clock times, so it is not compared.
-    # Sensor noise: Python and Rust only.
-    Agreement("learning_adcs/attitude_estimation/attitude_determination", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_estimation/ekf_bias_estimation", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_estimation/ekf_disturbance_torque_estimation", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_estimation/ekf_residual_dipole_estimation", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_estimation/extended_kalman_filter", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_estimation/sensor_occlusion", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_estimation/warm_start", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_sensors/gps", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_sensors/gyroscopes", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_sensors/sensor_bias", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_sensors/sensor_noise", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_sensors/star_trackers", PYTHON_RUST),
-    Agreement("learning_adcs/attitude_sensors/sun_sensors", PYTHON_RUST, ignore=(ROUND_OFF,)),
+    # Seeded lessons use the same sensor order and noise draws on all backends.
+    Agreement("learning_adcs/attitude_estimation/attitude_determination"),
+    Agreement("learning_adcs/attitude_estimation/ekf_bias_estimation"),
+    Agreement("learning_adcs/attitude_estimation/ekf_disturbance_torque_estimation"),
+    Agreement("learning_adcs/attitude_estimation/ekf_residual_dipole_estimation"),
+    Agreement("learning_adcs/attitude_estimation/extended_kalman_filter"),
+    Agreement("learning_adcs/attitude_estimation/sensor_occlusion"),
+    Agreement("learning_adcs/attitude_estimation/warm_start"),
+    Agreement("learning_adcs/attitude_sensors/gps"),
+    Agreement("learning_adcs/attitude_sensors/gyroscopes"),
+    Agreement("learning_adcs/attitude_sensors/sensor_bias"),
+    Agreement("learning_adcs/attitude_sensors/sensor_noise"),
+    Agreement("learning_adcs/attitude_sensors/star_trackers"),
+    Agreement("learning_adcs/attitude_sensors/sun_sensors", ignore=(ROUND_OFF,)),
 )
 
 
@@ -304,9 +299,9 @@ def printed_numbers(stdout: str, ignore: tuple[str, ...]) -> list[tuple[str, flo
     "agreement", [pytest.param(a, id=a.script, marks=group(a.script)) for a in AGREEMENTS]
 )
 def test_backends_agree(agreement: Agreement, tmp_path_factory: pytest.TempPathFactory) -> None:
-    available = [b for b in agreement.backends if backend_error(b) is None]
+    available = [b for b in BACKENDS if backend_error(b) is None]
     if os.environ.get("GENADCS_LESSONS_REQUIRE_ALL_BACKENDS") == "1":
-        for backend in agreement.backends:
+        for backend in BACKENDS:
             require_backend(backend)
     if len(available) < 2:
         pytest.skip("needs at least two backends")

@@ -173,8 +173,9 @@ def test_cpp_predict_augmented_dimension_validation(
         )
 
 
-def test_cpp_correct_augmented_dimension_validation() -> None:
-    mod = _cpp_estimator_module()
+@pytest.mark.parametrize("backend", ("python", "cpp", "rust"))
+def test_correct_augmented_dimension_validation(backend: str) -> None:
+    mod = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator")
     q = IDENTITY
     w = np.zeros(3)
     aug0 = np.zeros(0)
@@ -197,6 +198,8 @@ def test_cpp_correct_augmented_dimension_validation() -> None:
         mod.correct_augmented(q, w, aug0, p6, res3, np.eye(2, 6), r33)
     with pytest.raises(ValueError):
         mod.correct_augmented(q, w, aug0, p6, res3, np.eye(3, 9), r33)
+    with pytest.raises(ValueError):
+        mod.correct_augmented(q, w, aug0, p6, res3, np.eye(2, 9), r33)
 
     # r_cov shape mismatch
     with pytest.raises(ValueError):

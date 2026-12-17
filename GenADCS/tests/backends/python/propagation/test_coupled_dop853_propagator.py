@@ -1,4 +1,5 @@
 import inspect
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -13,6 +14,117 @@ from GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_prop
     _integrate_adaptive_chunk,
 )
 from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
+
+
+def test_dop853_embedded_error_and_endpoint_derivative() -> None:
+    """Reproduce the native tests' reference value with SciPy's own tableau."""
+    from scipy.integrate import DOP853
+
+    from GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_propagator import (
+        _dop853_attempt,
+        _prepare,
+    )
+
+    mu = 3.986004418e14
+    h, rtol = 12.0, 1e-9
+    atol = np.full(13, 1e-12)
+    y = np.array([1.0, 0, 0, 0, 0, 0, 0.1, 7e6, 0, 0, 0, 7500, 0])
+
+    def rhs(_time, state):
+        # Constant spin about z and two-body translation. The quaternion
+        # representing the rotation at each stage must have unit norm.
+        q = state[:4] / np.linalg.norm(state[:4])
+        pos = state[7:10]
+        return np.r_[
+            0.05 * q[3], 0.0, 0.0, -0.05 * q[0], np.zeros(3),
+            state[10:13], -mu * pos / np.linalg.norm(pos) ** 3,
+        ]
+
+    reference = DOP853(rhs, 0.0, y, h, first_step=h, rtol=rtol, atol=atol)
+    reference.step()
+    assert reference.t == h
+    projected = reference.y.copy()
+    projected[:4] /= np.linalg.norm(projected[:4])
+    scale = atol + rtol * np.maximum(abs(y), abs(projected))
+    # SciPy retains the stage derivatives of the accepted trial in K.
+    expected = reference._estimate_error_norm(reference.K, h, scale)
+    assert expected == pytest.approx(0.0641769507, abs=1e-8)
+
+    runtime = _prepare(
+        Satellite(SatelliteGeometry(10.0, np.eye(3))), Environment(), DynamicsConfig()
+    )._replace(mu=mu)
+    candidate = np.full_like(y, np.nan)
+    stages = np.full((13, y.size), np.nan)
+    # Reject a long trial, then retry with the same scratch. The derivative
+    # returned by the trial must remain valid when the next trial reuses the slab.
+    f = rhs(0.0, y)
+    start, slope = y.copy(), f.copy()
+    rejected_f, rejected_error = _dop853_attempt(
+        y, f, 2451545.0, 2 * h, runtime, rtol, atol, stages, candidate
+    )
+    assert rejected_error > 1.0
+    np.testing.assert_array_equal(y, start)
+    np.testing.assert_array_equal(f, slope)
+    assert not np.shares_memory(rejected_f, stages)
+    assert not np.shares_memory(rejected_f, candidate)
+    rejected_slope = rejected_f.copy()
+    next_f, error = _dop853_attempt(
+        y, f, 2451545.0, h, runtime, rtol, atol, stages, candidate
+    )
+    np.testing.assert_array_equal(rejected_f, rejected_slope)
+    np.testing.assert_array_equal(stages[0], slope)
+    np.testing.assert_array_equal(stages[12], next_f)
+    np.testing.assert_allclose(candidate, projected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(next_f, rhs(h, projected), rtol=1e-12, atol=1e-12)
+    assert error == pytest.approx(expected, abs=1e-8)
+
+
+def test_dop853_retries_keep_the_initial_row_and_accepted_history() -> None:
+    """The first 24 s trial is rejected. Later swaps must preserve saved states."""
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.1]),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    times, states = CoupledDOP853Propagator(24.0, rtol=1e-11, atol=1e-14).integrate(
+        state, satellite, Environment(), DynamicsConfig(), tf=60.0
+    )
+    assert times[1] < 24.0
+    assert times.size >= 4 and times[-1] == 60.0
+    np.testing.assert_array_equal(states[0, :4], [1.0, 0.0, 0.0, 0.0])
+    np.testing.assert_allclose(states[:, 0], np.cos(0.05 * times), atol=1e-9, rtol=0.0)
+    np.testing.assert_allclose(states[:, 3], -np.sin(0.05 * times), atol=1e-9, rtol=0.0)
+
+
+def test_dop853_initial_wheel_event_precedes_scratch_swaps(monkeypatch) -> None:
+    """An outward-driven wheel starts within the saturation tolerance."""
+    from GenADCS import ReactionWheel, WheelMomentumState
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop,
+    )
+
+    prepare = dop._prepare
+
+    def with_command(*args):
+        runtime = prepare(*args)
+        runtime.wheel_commands[:] = -0.1
+        return runtime
+
+    monkeypatch.setattr(dop, "_prepare", with_command)
+    wheel = ReactionWheel((0, 0, 0), (0, 0, 1), 1e-3, 1.0, 1.0)
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(reaction_wheels=[wheel]))
+    h0 = 1.0 - 1e-10
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+        WheelMomentumState(wheel_momentum=[h0]),
+    )
+    _, states = CoupledDOP853Propagator(0.1).integrate(
+        state, satellite, Environment(), DynamicsConfig(), tf=0.5, record_every=1
+    )
+    # Snapping to the limit transfers the difference to the body at t=0.
+    np.testing.assert_array_equal(states[:, 13], 1.0)
+    np.testing.assert_array_equal(states[:, 6], h0 - 1.0)
 
 
 def test_coupled_dop853_step_and_integrate_short_horizon() -> None:
@@ -66,7 +178,7 @@ def test_coupled_dop853_stops_and_sensor_ticks_stay_on_the_dt_grid(progress) -> 
     satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(sensors=[gyro]))
     dt, tf = 0.1, 1200.0
 
-    times, states, clean, _ = CoupledDOP853Propagator(dt).integrate(
+    times, states, clean, _ = cast(Any, CoupledDOP853Propagator(dt))._run(
         state,
         satellite,
         environment,
@@ -140,6 +252,47 @@ def test_coupled_dop853_chunks_carry_the_stop_index(monkeypatch) -> None:
     np.testing.assert_allclose(
         states[1:, 0], np.cos(0.005 * dt * (stops - (k - 1))), rtol=0.0, atol=1e-10
     )
+
+
+@pytest.mark.parametrize("progress", [False, True], ids=["single", "chunked"])
+def test_dop853_trial_limit_counts_rejections_across_chunks(monkeypatch, progress) -> None:
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop853,
+    )
+
+    # Use the SciPy reference spin with both tolerances 100 times smaller.
+    # The first trial has error ~6.42. One rejection and two accepted steps
+    # require three trials, even with a progress update after each acceptance.
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.1])),
+        OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2451545.0),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    propagator = CoupledDOP853Propagator(12.0, rtol=1e-11, atol=1e-14)
+
+    def run(tf=12.0, record_every=None):
+        return propagator.integrate(
+            state,
+            satellite,
+            Environment(),
+            DynamicsConfig(),
+            tf=tf,
+            progress=progress,
+            progress_chunk_steps=1,
+            record_every=record_every,
+        )
+
+    monkeypatch.setattr(dop853, "MAX_DOP853_TRIALS", 2)
+    with pytest.raises(ValueError, match="^DOP853 exceeded maximum trials$"):
+        run()
+    monkeypatch.setattr(dop853, "MAX_DOP853_TRIALS", 3)
+    for _ in range(2):
+        times, _ = run()
+        assert len(times) == 3
+        assert times[-1] == 12.0
+    # The stop at 12 s uses the last trial. Recording it cannot reset the limit.
+    with pytest.raises(ValueError, match="^DOP853 exceeded maximum trials$"):
+        run(tf=24.0, record_every=1)
 
 
 def test_coupled_dop853_progress_compiles_the_kernel_once() -> None:

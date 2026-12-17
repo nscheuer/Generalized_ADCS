@@ -18,6 +18,7 @@ import functools
 import inspect
 import threading
 import warnings
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from GenADCS.backends.shared.backend_names import normalize_backend
@@ -37,10 +38,8 @@ class ConfigurationWarning(UserWarning):
 
 def _version() -> str:
     try:
-        from importlib.metadata import version
-
         return version("GenADCS")
-    except Exception:  # noqa: BLE001 - informational only
+    except PackageNotFoundError:
         return "unknown"
 
 
@@ -170,9 +169,25 @@ def rerun(result, backend: str | None = None):
 _ACTIVE = threading.local()
 
 
+def first_binding_check(mission: Any) -> bool:
+    """Check each mission once when public entry points dispatch to one another."""
+    if not getattr(_ACTIVE, "depth", 0):
+        return True
+    if id(mission) in _ACTIVE.binding_checks:
+        return False
+    _ACTIVE.binding_checks.add(id(mission))
+    return True
+
+
 def snapshot_taken() -> bool:
     """Whether the running ``simulate()`` call already holds its satellite blocks."""
     return bool(getattr(_ACTIVE, "depth", 0)) and bool(getattr(_ACTIVE, "taken", False))
+
+
+def share_recording() -> Any:
+    """A thread initializer, so that nested ``simulate()`` calls there take no new snapshot."""
+    state = dict(_ACTIVE.__dict__)
+    return lambda: _ACTIVE.__dict__.update(state)
 
 
 def _needs_reattachment(block) -> str | None:
@@ -280,10 +295,12 @@ def records_configuration(constellation: bool = False):
                 return function(*args, **kwargs)  # the call itself reports its arguments
             configuration, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth, _ACTIVE.taken = 1, blocks is not None
+            _ACTIVE.binding_checks = set()
             try:
                 result = function(*args, **kwargs)
             finally:
                 _ACTIVE.depth, _ACTIVE.taken = 0, False
+                del _ACTIVE.binding_checks
             if blocks is not None:
                 _attach_satellite_blocks(result, blocks)
             if hasattr(result, "configuration"):

@@ -50,3 +50,22 @@ fn test_l2_largest_feasible_null_motion() {
         assert!((actual - expected).abs() < 1e-14);
     }
 }
+
+#[test]
+fn in_place_control_matches_zero_desaturation_with_limits_and_idle_wheels() {
+    use crate::controllers::allocator::l2allocator::allocate_l2_control;
+    let a_pinv = DMatrix::from_row_slice(
+        4,
+        3,
+        &[1., 0., 0., 0., 1., 0., 0., 0., 1., -0.6, -0.8, 0.],
+    );
+    let limits = [0.2, 0.3, 0.0, 0.1];
+    let mut commands = [f64::NAN; 4];
+    for torque in [[0.1, 0.2, 0.3], [-0.4, 0.7, -0.1], [0.; 3]] {
+        let reference = allocate_l2(torque, &a_pinv, &DMatrix::identity(4, 4), &[0.; 4], &limits);
+        allocate_l2_control(torque, &a_pinv, &limits, &mut commands);
+        for (actual, expected) in commands.iter().zip(reference) {
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
+}

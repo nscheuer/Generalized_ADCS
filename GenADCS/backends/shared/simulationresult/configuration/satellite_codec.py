@@ -19,7 +19,7 @@ stored as they are. Other values are tagged: ``{"tuple": [...]}``,
 "value": ...}`` for a NumPy scalar, ``{"type": <class name>}`` and
 ``{"device": [<list>, <index>]}`` for a mode table that names a sensor or
 actuator by the object itself. The same object listed twice (one gyro
-appended twice to ``adcs.sensors``) is one object again after rebuilding: its
+listed twice in ``adcs.sensors``) is one object again after rebuilding: its
 second place holds ``{"device": [<list>, <first index>]}``. When several modes share an attitude estimator,
 the first occurrence has an ``estimator_id`` and later ones use
 ``{"estimator_ref": <id>}``. Equal settings alone do not imply shared filter
@@ -44,6 +44,7 @@ import dataclasses
 import importlib
 import inspect
 import struct
+import warnings
 from functools import lru_cache
 from typing import Any
 
@@ -113,7 +114,8 @@ for _name in (
 ):
     _OVERRIDES[_name] = {"rename": {"boresight": "_boresight"}}
 
-_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg", "alt": "alt_km"}
+_COORDINATE = {"lat": "lat_deg", "lon": "lon_deg"}
+_ALT_KM = frozenset({"CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"})
 _OVERRIDES["CoordinateGoal"] = {"rename": {**_COORDINATE, "boresight": "_boresight"}}
 _OVERRIDES["CoordinateFMCGoal"] = {"rename": dict(_COORDINATE)}
 _OVERRIDES["TwoVectorGoal"] = {
@@ -162,11 +164,8 @@ def _package_of(cls) -> str | None:
     # PyO3 classes report the module ``builtins``: find them by identity.
     if module == "builtins":
         for package in ("rust", "cpp"):
-            try:
-                if resolve(_BACKENDS[package], cls.__name__) is cls:
-                    return package
-            except Exception:  # noqa: BLE001 - backend not built
-                continue
+            if resolve(_BACKENDS[package], cls.__name__) is cls:
+                return package
     return None
 
 
@@ -344,7 +343,7 @@ def decode_value(value, ctx: _Context):
                 or not isinstance(value.get("name"), str) or not _is_attitude_estimator(value["name"])):
             raise CodecError(f"invalid estimator id {index!r}")
         if index in ctx.decoded_estimators:
-            # decode_object reads the same entry for construction and attribute restoration.
+            # Only the same in-memory entry can reuse this ID.
             first, estimator = ctx.decoded_estimators[index]
             if value is not first:
                 raise CodecError(f"duplicate estimator id {index}")
@@ -447,6 +446,12 @@ def encode_object(obj, ctx: _Context) -> dict:
             # A bundled catalogue whose arrays were changed keeps its label;
             # the arrays above are what the run used.
             config["source"] = encode_value(obj.source, ctx)
+        # A distinct key prevents old readers from silently narrowing wide Sun cones.
+        if name == "AutonomousStarTracker" and obj.fov_half_angle > np.pi / 2:
+            config["sun_exclusion_half_angle"] = config.pop("fov_half_angle")
+        # Readers predating direction-aware callbacks reject unknown fields.
+        if name == "CustomController" and config.get("with_pointing") is False:
+            del config["with_pointing"]
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True
@@ -455,14 +460,36 @@ def encode_object(obj, ctx: _Context) -> dict:
     return entry
 
 
+def _constructor_value(value):
+    """Protect saved arrays and containers from in-place constructor changes.
+
+    Stop at hardware objects so devices and estimators keep their identity
+    and nested conditions need no second traversal.
+    """
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    if isinstance(value, list):
+        return [_constructor_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_constructor_value(item) for item in value)
+    if isinstance(value, dict):
+        return {key: _constructor_value(item) for key, item in value.items()}
+    if isinstance(value, set):
+        return value.copy()
+    return value
+
+
 def _set(obj, attribute: str, value) -> None:
     try:
         object.__setattr__(obj, attribute, value)
     except (AttributeError, TypeError):
         try:
             setattr(obj, attribute, value)
-        except (AttributeError, TypeError):
-            pass
+        except (AttributeError, TypeError) as exc:
+            # A native constructor can already have populated a read-only value.
+            name = f"{type(obj).__name__}.{attribute}"
+            if not hasattr(obj, attribute) or _difference(value, getattr(obj, attribute), name) is not None:
+                raise CodecError(f"cannot restore {name} to its saved value") from exc
 
 
 def decode_object(entry: dict, ctx: _Context):
@@ -493,11 +520,29 @@ def decode_object(entry: dict, ctx: _Context):
         # Arrays plus the label of the bundled catalogue they were changed from.
         catalogue_source = source
         config = {key: value for key, value in config.items() if key != "source"}
+    # The altitude argument was called ``alt`` before its unit joined the name.
+    if name in _ALT_KM and "alt" in config:
+        config = {("alt_km" if key == "alt" else key): value for key, value in config.items()}
+    if name == "AutonomousStarTracker":
+        config = dict(config)
+        if "sun_exclusion_half_angle" in config:
+            if "fov_half_angle" in config:
+                raise CodecError("conflicting star tracker Sun exclusion angles")
+            config["fov_half_angle"] = config.pop("sun_exclusion_half_angle")
+        else:
+            # Legacy Sun tests first rejected every direction behind the camera.
+            # An omitted angle or the old default pi therefore meant pi/2.
+            angle = plain(config.get("fov_half_angle", np.pi))
+            if isinstance(angle, (float, int)) and np.pi / 2 < angle <= np.pi:
+                config["fov_half_angle"] = np.pi / 2
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)
     if unknown:
         raise CodecError(f"unknown {name} fields {unknown}")
+    # Coordinate goals always fixed roll before they had the option.
+    if name in {"CoordinateGoal", "CoordinateFMCGoal"} and "constrain_roll" not in config:
+        config = {**config, "constrain_roll": True}
     if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
         raise CodecError(f"{name} must be marked for reattachment")
     # The first version 1 files predate dynamics propagation. Their plain
@@ -506,12 +551,33 @@ def decode_object(entry: dict, ctx: _Context):
                  "AttitudeSequentialSRUKF", "AttitudeBatchedUKF"}
             and not {"propagation", "inertia", "disturbance_torques", "control_noise"}.intersection(config)):
         config = {**config, "propagation": "constant_rate"}
+    # Earlier augmented filters had no selectable process model.
+    if name in {"AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"} and (
+        "propagation" not in config
+    ):
+        physical = any(config.get(flag, False) for flag in (
+            "estimate_inertia", "estimate_residual_dipole", "estimate_external_torque"
+        ))
+        if physical:
+            warnings.warn(
+                "This run predates augmented prediction options. Replaying with the updated "
+                "dynamics model can change the estimate and covariance.",
+                UserWarning, stacklevel=2,
+            )
+        else:
+            config = {**config, "propagation": "constant_rate"}
+    # Fine-sensor underweighting became the default later. A block without
+    # the option was written when it was off.
+    if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
+        config = {**config, "fine_sensor_underweighting": False}
     inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
-    kwargs = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
-              for key, _ in fields if key in config}
-    if not ctx.keep_backends:
+    saved = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
+             for key, _ in fields if key in config}
+    if ctx.keep_backends:
+        kwargs = {key: _constructor_value(value) for key, value in saved.items()}
+    else:
         # Another backend may write ``None`` where this one wants its default.
-        kwargs = {key: value for key, value in kwargs.items() if value is not None}
+        kwargs = {key: value for key, value in saved.items() if value is not None}
     if name in _CALLBACKS:
         kwargs["kernel"] = cls._detached_kernel
     try:
@@ -524,11 +590,19 @@ def decode_object(entry: dict, ctx: _Context):
     # written by another backend only feed the constructor (its containers,
     # such as a ``None`` timeline, need not suit this one); the attributes
     # that are not constructor arguments (``enabled``, ...) are set either way.
-    if ctx.keep_backends:
+    # Mission constructors own their validated schedules and immutable
+    # snapshots. Restoring raw lists or dicts over them would bypass both.
+    mission_types = {"OBCSubsystem", "StateMachine", "Mode", "Transition", "Telecommand",
+                     "ADCSStateMachine", "ADCSMode", "FDIR", "ACEMonitor", "And", "Or",
+                     "SunAngleAbove", "SunAngleBelow"}
+    if ctx.keep_backends and name not in mission_types:
         for key, attribute in fields:
             if isinstance(attribute, str) and key in config and key not in _NAME_SETS:
-                _set(obj, attribute, decode_value(config[key], inner))
+                _set(obj, attribute, saved[key])
     for key, attribute in extra:
+        # Only C++ sensors have a per-device seed. Other backends use the run seed.
+        if key == "seed" and not ctx.keep_backends and not hasattr(obj, attribute):
+            continue
         if key in config and (ctx.keep_backends or config[key] is not None):
             _set(obj, attribute, decode_value(config[key], inner))
     if catalogue_source is not None:
@@ -595,6 +669,15 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
         except (NotStoredError, CodecError, TypeError, ValueError, AttributeError) as exc:
             unsaved.append(f"{label} ({exc})")
             return None
+
+    # Geometry is also needed by the viewer. Keep its built-in fields for
+    # partial loads, but never promise to reconstruct an unknown subtype.
+    if unsaved is not None:
+        if _builtin_backend(satellite.geometry) is None:
+            unsaved.append(f"geometry ({type(satellite.geometry).__name__})")
+        for i, panel in enumerate(satellite.geometry.panels):
+            if _builtin_backend(panel) is None:
+                unsaved.append(f"geometry.panels[{i}] ({type(panel).__name__})")
 
     block = {
         "version": SATELLITE_VERSION,
@@ -666,7 +749,9 @@ def _with_environment_catalogue(entry, catalogue):
     return entry
 
 
-def encode_satellite(satellite, backend: str | None = None, check: bool = True) -> dict:
+def encode_satellite(
+    satellite: Any, backend: str | None = None, check: bool = True
+) -> dict[str, Any]:
     r"""
     Encode satellite settings, excluding callback code. A failed round trip raises
     ``NotStoredError``.
@@ -691,7 +776,11 @@ def encode_satellite(satellite, backend: str | None = None, check: bool = True) 
             rebuilt = decode_satellite(block, objects)
         except CodecError as exc:
             raise NotStoredError(f"the satellite cannot be rebuilt from its saved form: {exc}") from None
-        difference = _difference(satellite, rebuilt, "satellite") or _shared_difference(satellite, rebuilt)
+        difference = (
+            _difference(satellite, rebuilt, "satellite")
+            or _difference(satellite.geometry, rebuilt.geometry, "satellite.geometry")
+            or _shared_difference(satellite, rebuilt)
+        )
         if difference is not None:
             raise NotStoredError(f"{difference} does not come back equal after saving")
         again = _encode_parts(rebuilt, objects)
@@ -726,8 +815,13 @@ def check_block(block, partial: bool = False) -> dict:
     return block
 
 
-def decode_satellite(block: dict, backend: str | None = None, partial: bool = False,
-                     default_backend: str | None = None, environment_catalogue: bool = False):
+def decode_satellite(
+    block: dict[str, Any],
+    backend: str | None = None,
+    partial: bool = False,
+    default_backend: str | None = None,
+    environment_catalogue: bool = False,
+) -> Any:
     r"""
     Rebuild the satellite. Reattach any custom callbacks before simulation.
 
@@ -784,8 +878,7 @@ def decode_satellite(block: dict, backend: str | None = None, partial: bool = Fa
             setattr(adcs, slot, decode_value(block[key], ctx))
     obc = None if block.get("obc") is None else decode_value(block["obc"], ctx)
     state_machine = None if block.get("state_machine") is None else decode_value(block["state_machine"], ctx)
-    # By keyword: Python's Satellite takes (geometry, adcs, obc, state_machine),
-    # C++ and Rust take (geometry, adcs, state_machine, obc).
+    # By keyword: every backend takes (geometry, adcs, state_machine, obc).
     return hardware.Satellite(geometry=geometry, adcs=adcs, obc=obc, state_machine=state_machine)
 
 
@@ -926,7 +1019,7 @@ def _walk(a, b, path: str, depth: int, out: list, first: bool) -> None:
             continue
         try:
             y = getattr(b, name)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - the copy lost this property
             out.append(f"{path}.{name}")
             continue
         _walk(x, y, f"{path}.{name}", depth + 1, out, first)

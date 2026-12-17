@@ -104,7 +104,7 @@ def _sensors(
     sensors = [
         Gyroscope(zero, unit, unit, 10.0, np.eye(3) * 1e-14, zero),
         Magnetometer(zero, unit, unit, 1e-3, np.eye(3) * 1e-16, zero),
-        # A 0.1 rad Sun and Earth exclusion cone (the default pi blanks it).
+        # A narrow Sun exclusion keeps the tracker available for this update.
         AutonomousStarTracker(
             zero, unit, tracker_mis, 10.0, np.eye(3) * 1e-14, zero, fov_half_angle=0.1
         ),
@@ -412,7 +412,12 @@ def test_wheel_plant_limits_after_model_allocation(
     truth.adcs.reaction_wheels[1].enabled = not disable_y
 
     fmt = ResultsFormat(
-        commanded_wheel_torque=True, satellite_wheel_momenta=True, estimated_rate=True
+        commanded_wheel_torque=True,
+        satellite_wheel_momenta=True,
+        estimated_rate=True,
+        reaction_wheel_torque=True,
+        AOCS_torque=True,
+        total_torque=True,
     )
     run = _run(truth, model, backend, solver, tf=0.2, state=state, fmt=fmt)
     torque = _expected_torque(INERTIA, angle, np.zeros(3))
@@ -431,8 +436,37 @@ def test_wheel_plant_limits_after_model_allocation(
     np.testing.assert_allclose(-(dh + ROTOR * dw) / dt, applied, rtol=1e-10, atol=1e-15)
     bus = INERTIA - ROTOR * np.eye(3)
     np.testing.assert_allclose(bus @ dw / dt, applied, rtol=1e-10, atol=1e-15)
+    for field in ("reaction_wheel_torque", "AOCS_torque", "total_torque"):
+        np.testing.assert_allclose(run.fields[field][0], applied, rtol=1e-10, atol=1e-15)
     # The sensorless MEKF predicts with the controller's request from the same rest state.
     np.testing.assert_allclose(bus @ run.estimated_rate[1] / dt, request, rtol=1e-10, atol=1e-15)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_records_delivered_torque_without_exposing_requests(backend: str) -> None:
+    """An identical flight model drives two sets of wheels with different limits."""
+    truth = [_satellite(sensors=[]), _satellite(sensors=[])]
+    for wheel in truth[1].adcs.reaction_wheels:
+        wheel.max_torque = 1e-5
+    run = simulate_constellation(
+        truth,
+        _environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        _solver("coupled_rk4", tf=0.1),
+        backend=backend,
+        resultsformat=ResultsFormat(total_torque=True),
+        model_satellites=_satellite(sensors=[]),
+    )
+    request = _expected_torque(INERTIA, 0.2, np.zeros(3))
+    assert np.min(np.abs(request)) > 1e-5
+    bus = INERTIA - ROTOR * np.eye(3)
+    for name, limit in (("sat_000", 5e-3), ("sat_001", 1e-5)):
+        member = run.satellites[name]
+        assert "commanded_wheel_torque" not in member.fields
+        expected = np.clip(request, -limit, limit)
+        np.testing.assert_allclose(member.total_torque[0], expected, rtol=1e-10, atol=1e-15)
+        np.testing.assert_allclose(bus @ member.satellite_rate[1] / 0.1, expected, rtol=1e-10, atol=1e-15)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -514,6 +548,11 @@ def test_augmented_filter_takes_model_inertia_unless_given(backend: str) -> None
     from_model = run(None, model)
     np.testing.assert_array_equal(from_model, run(model_inertia, None))
     assert not np.array_equal(from_model, own)
+    # Average each mirrored pair within the model, independently of truth.
+    rounded = model_inertia.copy()
+    rounded[0, 1] += 1e-8
+    assumed = _satellite(rounded, sensors=sensors, control=False)
+    np.testing.assert_array_equal(run(None, assumed), run((rounded + rounded.T) / 2, None))
     # An explicit inertia is kept even when a model is given.
     np.testing.assert_array_equal(run(INERTIA.copy(), model), run(INERTIA.copy(), None))
 
@@ -521,37 +560,24 @@ def test_augmented_filter_takes_model_inertia_unless_given(backend: str) -> None
 def _rate_after_one_tick(
     inertia: np.ndarray, torque: np.ndarray, wheel_momentum: np.ndarray, dt: float
 ) -> np.ndarray:
-    """Solve ``J w_dot = tau - w x (J w + h)`` from ``w = 0`` over ``dt``.
-
-    Fixed-step RK4 with 1000 sub-steps: an independent solution of Euler's
-    equation for the torque the filter believes was applied.
-    """
-
-    def rhs(w: np.ndarray) -> np.ndarray:
-        return np.linalg.solve(inertia, torque - np.cross(w, inertia @ w + wheel_momentum))
-
-    w, h = np.zeros(3), dt / 1000.0
-    for _ in range(1000):
-        k1 = rhs(w)
-        k2 = rhs(w + 0.5 * h * k1)
-        k3 = rhs(w + 0.5 * h * k2)
-        k4 = rhs(w + h * k3)
-        w = w + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-    return w
+    """An internal wheel torque transfers equal and opposite angular impulse."""
+    np.testing.assert_allclose(wheel_momentum, -dt * torque, atol=1e-15, rtol=0)
+    return np.linalg.solve(inertia, -wheel_momentum)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_augmented_filter_maps_wheel_commands_through_model_axes(backend: str) -> None:
-    """The filter's applied torque is ``A_model u``, not ``A_truth u``.
+@pytest.mark.parametrize("solver", ["coupled_rk4", "coupled_dop853", "split_rk4"])
+@pytest.mark.parametrize("limited", [False, True], ids=["free", "clipped"])
+def test_augmented_filter_maps_wheel_impulse_through_model_axes(
+    backend: str, solver: str, limited: bool
+) -> None:
+    """The augmented MEKF uses the wheel impulse and its assumed axes.
 
-    An augmented MEKF that estimates an external torque predicts the rate with
-    Euler's equation and the applied wheel torque. The controller commands
-    ``u_0`` at ``t = 0``; at the first sensor tick the filter predicts
-    ``w_1`` from ``tau = A_model u_0`` and ``h = A_model h_wheels(t_1)``. The
-    model's star tracker is given a huge noise, so its update barely moves
-    the rate and ``w_1`` is the prediction. The x wheel of the model is tilted
-    by 2 degrees, so ``A_truth u_0`` would differ from ``A_model u_0`` by
-    about 3.5 % of ``u_0,x`` (0.8 % of ``w_1`` here).
+    The plant starts at rest with three aligned wheels. Its motor torques
+    determine the relative momentum changes over the first interval. The
+    filter projects these through an axis set tilted by two degrees and
+    predicts with the full inertia. Large assumed tracker noise keeps the
+    first rate update negligible.
     """
     state = _state(0.2)
     q0 = np.asarray(state.attitude.quaternion_array, dtype=float)
@@ -572,20 +598,39 @@ def test_augmented_filter_maps_wheel_commands_through_model_axes(backend: str) -
 
     truth = _satellite(estimator=estimator, sensors=[tracker(1e-14)])
     model = _satellite(tilt_deg=2.0, sensors=[tracker(1e2)])
+    limits = np.array([10e-6, 12e-6, 80e-6]) if limited else np.full(3, 5e-3)
+    for wheel, limit in zip(truth.adcs.reaction_wheels, limits):
+        wheel.max_torque = float(limit)
     fmt = ResultsFormat(
         commanded_wheel_torque=True, estimated_rate=True, satellite_wheel_momenta=True
     )
-    run = _run(truth, model, backend, state=state, fmt=fmt, tf=0.2)
-    dt = float(run.times_s[1] - run.times_s[0])
-    u0 = np.asarray(run.commanded_wheel_torque[0])
-    a_model, a_truth = _wheel_axes(2.0).T, _wheel_axes(0.0).T
-    h1 = np.asarray(run.satellite_wheel_momenta[1])
-    expected = _rate_after_one_tick(INERTIA, a_model @ u0, a_model @ h1, dt)
-    wrong = _rate_after_one_tick(INERTIA, a_truth @ u0, a_truth @ h1, dt)
+    run = _run(truth, model, backend, solver, state=state, fmt=fmt, tf=0.2)
+    dt = 0.1
+    # The feedback law starts at rest. Solve the tilted three-wheel allocation.
+    a_model = _wheel_axes(2.0).T
+    sigma = -np.tan(0.2 / 4.0) * AXIS
+    nu = np.linalg.solve(_mrp_b(sigma), -4.0 * KP * sigma)
+    model_bus = INERTIA - ROTOR * (a_model @ a_model.T)
+    request = np.linalg.solve(a_model, model_bus @ nu)
+    assert np.count_nonzero(np.abs(request) > limits) == (2 if limited else 0)
+    np.testing.assert_allclose(run.commanded_wheel_torque[0], request, rtol=1e-8, atol=1e-15)
+
+    # The aligned plant conserves J w + h = 0. The motor torque u gives
+    # J_bus dw/dt = u, so the relative wheel impulse is -J dw.
+    delivered = np.clip(request, -limits, limits)
+    bus = INERTIA - ROTOR * np.eye(3)
+    loss_rate = INERTIA @ np.linalg.solve(bus, delivered)
+    h1 = -dt * loss_rate
+    np.testing.assert_allclose(run.satellite_wheel_momenta[1], h1, rtol=1e-8, atol=1e-15)
+
+    # The predicted total momentum also starts at zero. With only internal
+    # torque, J w(t) + A_model h(t) stays zero throughout the wheel ramp.
+    expected = _rate_after_one_tick(INERTIA, a_model @ loss_rate, a_model @ h1, dt)
+    wrong = _rate_after_one_tick(INERTIA, loss_rate, h1, dt)
     w1 = np.asarray(run.estimated_rate[1])
     scale = np.linalg.norm(expected)
     assert scale > 1e-5
-    # The two candidate maps differ by 5e5 times the tolerance.
+    # The physical axes must give a clearly distinguishable prediction.
     assert np.linalg.norm(wrong - expected) > 5e-3 * scale
     np.testing.assert_allclose(w1, expected, rtol=0.0, atol=1e-8 * scale)
 
@@ -626,7 +671,16 @@ def _mtq_axes(tilt_deg: float = 0.0) -> np.ndarray:
     return axes
 
 
-def _run_bdot(truth: Satellite, model: Satellite, backend: str, solver: str, tf: float, dt: float):
+def _run_bdot(
+    truth: Satellite,
+    model: Satellite,
+    backend: str,
+    solver: str,
+    tf: float,
+    dt: float,
+    *,
+    record_torques: bool = False,
+):
     state = State(
         AttitudeState([1.0, 0.0, 0.0, 0.0], [0.06, -0.05, 0.04]),
         OrbitalState.from_cartesian(
@@ -641,7 +695,12 @@ def _run_bdot(truth: Satellite, model: Satellite, backend: str, solver: str, tf:
         _solver(solver, tf=tf, dt=dt),
         backend=backend,
         resultsformat=ResultsFormat(
-            commanded_magnetic_dipole=True, magnetometer_reading=True, magnetometer_clean=True
+            commanded_magnetic_dipole=True,
+            magnetometer_reading=True,
+            magnetometer_clean=True,
+            magnetorquer_torque=record_torques,
+            AOCS_torque=record_torques,
+            total_torque=record_torques,
         ),
         seed=7,
         model_satellite=model,
@@ -704,7 +763,7 @@ def test_magnetorquer_plant_limits_after_model_allocation(
     truth.adcs.magnetorquers[1].enabled = not disable_y
 
     dt = 0.05
-    run = _run_bdot(truth, model, backend, solver, tf=2 * dt, dt=dt)
+    run = _run_bdot(truth, model, backend, solver, tf=2 * dt, dt=dt, record_torques=True)
 
     # B-dot starts at zero and uses the first two noisy readings for the next interval.
     target = -BDOT_GAIN * (run.magnetometer_reading[1] - run.magnetometer_reading[0]) / dt
@@ -718,6 +777,11 @@ def test_magnetorquer_plant_limits_after_model_allocation(
     # m x B by the trapezoid rule using the noiseless body field. The body
     # turns less than 0.005 rad per interval, giving a few ppm of error.
     applied = np.clip(request, -actual, actual)
+    # The record is instantaneous at the start of the interval. The rate
+    # change below uses the mean torque over the same interval.
+    instantaneous = np.cross(applied, run.magnetometer_clean[1])
+    for name in ("magnetorquer_torque", "AOCS_torque", "total_torque"):
+        np.testing.assert_allclose(run.fields[name][1], instantaneous, rtol=1e-9, atol=1e-17)
     field = 0.5 * (run.magnetometer_clean[1] + run.magnetometer_clean[2])
     expected = np.cross(applied, field)
     measured = inertia * (run.satellite_rate[2] - run.satellite_rate[1]) / dt

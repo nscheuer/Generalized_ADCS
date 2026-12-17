@@ -215,21 +215,40 @@ def test_magnetorquer_axis_length_does_not_change_the_dipole(backend: str) -> No
     "axis", ((0.0, 0.0, 0.0), (0.0, float("nan"), 1.0), (float("inf"), 0.0, 0.0))
 )
 def test_zero_or_non_finite_axis_is_rejected(backend: str, axis: tuple[float, ...]) -> None:
-    with pytest.raises(ValueError, match=WHEEL_ERROR):
+    with pytest.raises(ValueError, match=r"^ReactionWheel\[0\]\.orientation must be a nonzero"):
         _run(backend, ADCSSubsystem(reaction_wheels=[_wheel(orientation=axis)]), 1.0, 0.5)
     torquer = Magnetorquer((0.0, 0.0, 0.0), axis, 0.2)
-    with pytest.raises(ValueError, match=MTQ_ERROR):
+    with pytest.raises(ValueError, match=r"^Magnetorquer\[0\]\.orientation must be a nonzero"):
         _run(backend, ADCSSubsystem(magnetorquers=[torquer]), 1.0, 0.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_wheel_misalignment_is_not_silently_ignored(backend: str) -> None:
+    wheel = _wheel()
+    wheel.misalignment = (0.0, -0.001, 0.0)
+    adcs = ADCSSubsystem(reaction_wheels=[_wheel(), wheel])
+    with pytest.raises(NotImplementedError, match=r"ReactionWheel\[1\].*misalignment.*orientation"):
+        _run(backend, adcs, 1.0, 0.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("offset", ((0.0, 0.0, float("nan")), (1.0, 0.0, 0.0, 0.0)))
+def test_wheel_misalignment_requires_three_finite_angles(
+    backend: str, offset: tuple[float, ...]
+) -> None:
+    adcs = ADCSSubsystem(reaction_wheels=[_wheel(misalignment=offset)])
+    with pytest.raises(ValueError, match=r"ReactionWheel\[0\].*misalignment"):
+        _run(backend, adcs, 1.0, 0.5)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     (
-        ("rotational_inertia", -1e-3, "wheel axes, inertias and limits must be finite and valid"),
-        ("max_torque", float("nan"), "wheel axes, inertias and limits must be finite and valid"),
-        ("max_torque", -0.1, "wheel axes, inertias and limits must be finite and valid"),
-        ("max_momentum", 0.0, "wheel axes, inertias and limits must be finite and valid"),
+        ("rotational_inertia", -1e-3, r"^ReactionWheel\[0\]\.rotational_inertia must be finite"),
+        ("max_torque", float("nan"), r"^ReactionWheel\[0\]\.max_torque must be finite"),
+        ("max_torque", -0.1, r"^ReactionWheel\[0\]\.max_torque must be finite"),
+        ("max_momentum", 0.0, r"^ReactionWheel\[0\]\.max_momentum must be finite"),
         # Rotor inertia above J_zz = 0.12 leaves no bus inertia about z.
         ("rotational_inertia", 0.2, "inertia excluding wheel rotors must be positive definite"),
     ),

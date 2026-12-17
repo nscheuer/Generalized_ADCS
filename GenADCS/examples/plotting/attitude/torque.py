@@ -1,4 +1,4 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display body-frame torque over 40,000 DOP853 intervals.
 
 Run from the repository root:
     venv/bin/python GenADCS/examples/plotting/attitude/torque.py

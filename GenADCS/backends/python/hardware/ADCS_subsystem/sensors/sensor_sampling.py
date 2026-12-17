@@ -1,12 +1,16 @@
 """Prepared sensor configuration and compiled sampling at subsystem ticks."""
 
 from collections.abc import Sequence
-from typing import Any, cast
 
 import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import advance_bias
+from GenADCS.backends.python.dynamics.third_body_model.lunisolar import (
+    MOON_MU_M3_S2,
+    SUN_MU_M3_S2,
+    lunisolar_acceleration,
+)
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_MOON,
@@ -60,6 +64,16 @@ from .kernels import (
     star_tracker_sun_excluded,
     vector_measurement,
 )
+from GenADCS.backends.shared.sensor_records import (
+    CoarseSun,
+    FineDirection,
+    Receiver,
+    StarTracker,
+    VectorSensor,
+    lower_sensors,
+)
+
+from .sensor_config import SensorConfig
 
 DEFAULT_SEED = np.uint64(0)
 # Philox stream of sensor ``i``'s bias random walk is ``BIAS_STREAM + i``;
@@ -76,37 +90,14 @@ SENSOR_NAMES = (
     "gnss",
     "accelerometer",
 )
-SENSOR_CLASSES = (
-    "Gyroscope",
-    "Magnetometer",
-    "AutonomousStarTracker",
-    "CoarseSunSensor",
-    "FineSunSensor",
-    "FineEarthSensor",
-    "GNSS",
-    "Accelerometer",
-)
 WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
 # A fine Sun or Earth sensor reading is expected when the estimate puts the
 # target inside the field of view by this many predicted standard deviations.
 EXPECTED_READING_MARGIN_SIGMA = 3.0
 # Bit of the estimator flags that requests ``expected_reading_missing``.
 EXPECTED_READING_FLAG = 2048
-
-SensorConfig = tuple[
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-]
+# Bit of the estimator flags that requests ``skipped_measurements``.
+SKIPPED_MEASUREMENTS_FLAG = 4096
 
 
 def prepare_sensors(
@@ -125,42 +116,30 @@ def prepare_sensors(
     enabled = np.empty(n, np.bool_)
     offsets = np.empty(n, np.int64)
     counts = np.zeros(len(SENSOR_NAMES), np.int64)
-    for i, sensor in enumerate(sensors):
-        try:
-            kind = SENSOR_CLASSES.index(type(sensor).__name__)
-        except ValueError as exc:
-            raise TypeError(
-                f"unsupported sensor type: {type(sensor).__name__}"
-            ) from exc
-        # Sensor variants are intentionally selected by their exact class names
-        # above, then packed into homogeneous numeric arrays for the JIT kernel.
-        sensor = cast(Any, sensor)
+    for i, record in enumerate(lower_sensors(sensors)):
+        kind = record.kind
         code[i] = kind
         offsets[i] = counts[kind]
         counts[kind] += WIDTHS[kind]
-        enabled[i] = sensor.enabled
-        if kind != 6:
-            orientation[i] = sensor.orientation
-            misalignment[i] = sensor.misalignment
-        if kind == 3:
-            normal[i] = sensor.normal
-            scalars[i] = sensor.saturation_value, sensor.sensitivity, sensor.noise_std
-            bias[i, 0] = sensor.bias
-            fov[i, 0] = sensor.fov_half_angle
-        elif kind == 2:
-            fov[i, 0] = sensor.fov_half_angle
-            fov[i, 1] = sensor.earth_limb_margin
-            noise = sensor.noise_cholesky
-            chol[i, :3, :3] = noise
-        else:
-            if kind != 2:
-                bias[i, : WIDTHS[kind]] = sensor.bias
-            if kind in (0, 1, 7):
-                scalars[i, 0] = sensor.saturation_value
-            if kind in (4, 5):
-                fov[i] = sensor.fov_half_angles
-            noise = sensor.noise_cholesky
-            chol[i, : noise.shape[0], : noise.shape[1]] = noise
+        enabled[i] = record.enabled
+        if not isinstance(record, Receiver):
+            orientation[i] = record.orientation
+            misalignment[i] = record.misalignment
+        if not isinstance(record, StarTracker):
+            bias[i, : WIDTHS[kind]] = record.bias
+        if isinstance(record, CoarseSun):
+            normal[i] = record.normal
+            scalars[i] = record.saturation_value, record.sensitivity, record.noise_std
+            fov[i, 0] = record.fov_half_angle
+            continue
+        size = len(record.noise_cholesky)
+        chol[i, :size, :size] = record.noise_cholesky
+        if isinstance(record, VectorSensor):
+            scalars[i, 0] = record.saturation_value
+        elif isinstance(record, FineDirection):
+            fov[i] = record.fov_half_angles
+        elif isinstance(record, StarTracker):
+            fov[i] = record.fov_half_angle, record.earth_limb_margin
     if np.any(code == 1) and environment.magnetic_field is None:
         raise ValueError("magnetometer requires an environment magnetic model")
     if (
@@ -172,7 +151,7 @@ def prepare_sensors(
     starts[1:] = np.cumsum(counts[:-1])
     for i in range(n):
         offsets[i] += starts[code[i]]
-    return (
+    return SensorConfig(
         code,
         orientation,
         misalignment,
@@ -234,40 +213,34 @@ def prepare_sensor_errors(
     star_blocks = []
     star_total = 0
     earthshine = np.zeros((n, 2))
-    for i, sensor in enumerate(sensors):
-        sensor = cast(Any, sensor)
-        kind = SENSOR_CLASSES.index(type(sensor).__name__)
-        if kind == 3:
-            earthshine[i] = (
-                getattr(sensor, "albedo", 0.0),
-                getattr(sensor, "earth_radius", 6378137.0),
-            )
-        if kind == 2:
-            min_stars = int(getattr(sensor, "min_stars", 0))
+    for i, record in enumerate(lower_sensors(sensors)):
+        if isinstance(record, CoarseSun):
+            earthshine[i] = record.albedo, record.earth_radius
+        if isinstance(record, StarTracker):
             star_gate[i] = (
-                min_stars,
-                getattr(sensor, "star_fov_half_angle", 0.0),
-                getattr(sensor, "moon_exclusion_half_angle", 0.0),
+                record.min_stars,
+                record.star_fov_half_angle,
+                record.moon_exclusion_half_angle,
             )
-            if min_stars > 0:
-                catalogue = sensor.star_catalogue
-                if (sensor.use_environment_catalogue and environment is not None
-                        and environment.star_catalogue is not None):
+            if record.min_stars > 0:
+                catalogue = record.star_catalogue
+                if (
+                    record.use_environment_catalogue
+                    and environment is not None
+                    and environment.star_catalogue is not None
+                ):
                     catalogue = environment.star_catalogue
                 directions = np.asarray(catalogue.directions, dtype=np.float64).reshape(-1, 3)
                 star_rows[i] = star_total, directions.shape[0]
                 star_blocks.append(directions)
                 star_total += directions.shape[0]
             continue
-        width = WIDTHS[kind]
-        current[i, :width] = sensor.bias
-        model = getattr(sensor, "bias_model", None)
-        if model is None:
-            continue
+        width = WIDTHS[record.kind]
+        model = record.bias_model
+        current[i, :width] = model.bias
         drift[i, :width] = model.drift_rate
         std[i, :width] = model.std_bias
-        lower[i, :width] = model.bounds[0]
-        upper[i, :width] = model.bounds[1]
+        lower[i, :width], upper[i, :width] = model.bounds
         scale[i, :width] = model.scale_factor_error
     return (
         drift,
@@ -424,6 +397,19 @@ def sample_sensors(
     if np.any(code == 7):
         gravity = gravity_acceleration_inertial_m_s2(pos, jd, p.mu, p.radius, p.zonals)
         specific = _derivative(y, jd, p)[10:13] - gravity
+        if p.third_body:
+            # Lunisolar attraction is gravitational: a free-falling
+            # accelerometer does not sense it.
+            tdb_jd = utc_jd_to_tdb_jd(jd)
+            sun_body = 1000.0 * ephemeris_position(
+                BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
+            )
+            moon_body = 1000.0 * ephemeris_position(
+                BODY_MOON, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
+            )
+            specific -= lunisolar_acceleration(
+                pos, sun_body, moon_body, SUN_MU_M3_S2, MOON_MU_M3_S2
+            )
     for i in range(code.size):
         kind = code[i]
         offset = offsets[i]
@@ -621,7 +607,7 @@ def sample_sensors(
 
 def expected_reading_width(config: SensorConfig) -> int:
     """Number of fine Sun and fine Earth sensors, one diagnostic column each."""
-    return int(np.sum((config[0] == 4) | (config[0] == 5)))
+    return int(np.count_nonzero((config.code == 4) | (config.code == 5)))
 
 
 @njit(cache=True, nogil=True)
@@ -636,6 +622,7 @@ def count_missing_expected_readings(
     config: SensorConfig,
     estimates: np.ndarray,
     index: int,
+    previous_index: int = -1,
 ) -> None:
     """Count consecutive ticks on which an expected fine-sensor reading is missing.
 
@@ -647,8 +634,8 @@ def count_missing_expected_readings(
     ``estimates[index]``. It restarts at zero whenever a reading arrives or
     none is expected. The estimate itself is not changed.
     """
-    code, orientation, misalignment = config[0], config[1], config[2]
-    fov, enabled, offsets = config[6], config[8], config[9]
+    code, orientation, misalignment = config.code, config.orientation, config.misalignment
+    fov, enabled, offsets = config.fov, config.enabled, config.offsets
     width = 0
     for i in range(code.size):
         if code[i] == 4 or code[i] == 5:
@@ -693,7 +680,8 @@ def count_missing_expected_readings(
             illumination > 0 if kind == 4 else True,
         )
         arrived = np.all(np.isfinite(reading[offsets[i] : offsets[i] + 2]))
-        previous = estimates[index - 1, column] if index > 0 else 0.0
+        prior = index - 1 if previous_index < 0 else previous_index
+        previous = estimates[prior, column] if prior >= 0 else 0.0
         if not np.isfinite(previous):
             previous = 0.0
         estimates[index, column] = previous + 1.0 if expected and not arrived else 0.0
@@ -701,18 +689,18 @@ def count_missing_expected_readings(
 
 
 @njit(cache=True, nogil=True)
-def attitude_references(pos, jd, p, config):
+def attitude_references(
+    pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig
+) -> np.ndarray:
     """Inertial magnetic, Sun and Earth references at a measurement epoch.
 
     Row 3 holds the Sun illumination fraction in its first element: zero in
     eclipse, when the Sun sensors are not sampled.
     """
-    code = config[0]
+    code = config.code
     sun = np.zeros(3)
-    sun_dir = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
-    specific = np.zeros(3)
     if np.any((code == 2) | (code == 3) | (code == 4)) and p.ephemeris_segments.size:
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
@@ -722,9 +710,6 @@ def attitude_references(pos, jd, p, config):
             p.ephemeris_data,
         )
         sun = sun_position - pos
-        sun_norm = np.sqrt(np.dot(sun, sun))
-        if sun_norm > 0.0:
-            sun_dir = sun / sun_norm
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
     if np.any(code == 1):
         if p.magnetic_kind == 1:

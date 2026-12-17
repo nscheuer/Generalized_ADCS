@@ -8,7 +8,7 @@ to that run's own recorded state, so no backend is the reference for another.
   reference torque equals the law on the recorded attitude, rate and wheel
   momenta, with ``q_e`` the vector part of ``q_goal (x) q^-1`` taken the short
   way round, ``w_e = w - w_goal`` and ``H = J w + sum_i a_i h_i``.
-  A goal without a rate means ``w_goal = 0``.
+  ``QuaternionGoal`` without a rate defaults to ``w_goal = 0``.
 * ``AngularRateGoal``: the goal carries a rate and no attitude (recorded as
   NaN), so the attitude term vanishes and the law is
   ``tau = -Kd (w - w_goal) + w x H``. For a rate about one principal axis,
@@ -67,6 +67,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
     QuaternionGoal,
     VelocityGoal,
 )
+from GenADCS.tests.conformance._oracles import import_oracle
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "split")
@@ -139,7 +140,7 @@ def _case(name: str) -> tuple[Any, Any, np.ndarray, tuple, tuple]:
             (0.0, 0.0, 0.0),
         )
     return (
-        CoordinateGoal(TARGET_LAT_DEG, TARGET_LON_DEG, TARGET_ALT_KM),
+        CoordinateGoal(TARGET_LAT_DEG, TARGET_LON_DEG, TARGET_ALT_KM, constrain_roll=True),
         QuaternionPD(kp=KP, kd=KD),
         IDENTITY,
         (0.0, 0.0, 0.0),
@@ -245,10 +246,8 @@ def test_reference_torque_follows_the_quaternion_pd_law(
     else:
         error = _error_vector(attitude, fields["goal_attitude"])
     if case == "attitude":
-        # No rate target: the rate term damps the full body rate. Python
-        # records the missing rate as NaN, C++ and Rust as zero.
-        assert np.all(np.isnan(goal_rate)) or np.all(goal_rate == 0.0)
-        goal_rate = np.zeros_like(rate)
+        # QuaternionGoal defaults to an explicit zero body rate.
+        np.testing.assert_array_equal(goal_rate, np.zeros_like(rate))
     momentum = rate @ INERTIA.T + fields["satellite_wheel_momenta"] @ WHEEL_AXES
     expected = -error @ KP.T - (rate - goal_rate) @ KD.T + np.cross(rate, momentum)
     torque = fields["reference_torque"]
@@ -386,7 +385,7 @@ TARGET_GCRS_M = np.array(
 
 def test_target_table_matches_skyfield() -> None:
     """Regenerate the independent target positions when Skyfield is installed."""
-    api = pytest.importorskip("skyfield.api")
+    api = import_oracle("skyfield.api")
     timescale = api.load.timescale(builtin=True)
     target = api.wgs84.latlon(
         TARGET_LAT_DEG, TARGET_LON_DEG, elevation_m=1e3 * TARGET_ALT_KM

@@ -1,6 +1,9 @@
 #![allow(non_local_definitions)]
 
 pub mod philox;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/helpers/random/test_philox.rs"]
+mod test_philox;
 #[cfg(feature = "python-extension")]
 mod philox_py;
 

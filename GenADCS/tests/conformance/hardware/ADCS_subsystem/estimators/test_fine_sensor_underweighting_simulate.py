@@ -153,7 +153,8 @@ def test_simulate_applies_the_estimator_fine_sensor_underweighting(
     # The sensor saw the Earth near its boresight at t = 0.
     assert np.all(np.abs(fields["fine_earth_sensor_reading"][0]) < 0.02)
     trace = float(np.trace(fields["estimated_attitude_covariance"][0].reshape(3, 3)))
-    expected = _expected_attitude_covariance_trace(bool(underweighting))  # default: off
+    # The default (None) is on.
+    expected = _expected_attitude_covariance_trace(underweighting is not False)
     assert trace == pytest.approx(expected, rel=0.02)
 
 

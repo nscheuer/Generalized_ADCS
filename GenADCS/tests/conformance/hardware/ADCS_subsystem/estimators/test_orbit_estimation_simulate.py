@@ -237,28 +237,6 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
-def test_orbit_only_filter_can_record_missing_attitude(backend: str) -> None:
-    adcs = ADCSSubsystem(
-        sensors=[GNSS(GNSS_NOISE, np.zeros(6))],
-        orbit_estimator=OrbitGNSS(record=("estimated_position",)),
-    )
-    result = simulate(
-        Satellite(SatelliteGeometry(10.0, np.eye(3), []), adcs),
-        Environment(),
-        DynamicsConfig(forces=[], torques=[]),
-        _state(),
-        CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=0.25, progress=False),
-        backend=backend,
-        resultsformat=ResultsFormat(estimated_rate=True, gnss_reading=True),
-        seed=7,
-    )
-    fields = next(iter(result.satellites.values())).fields
-    assert fields["estimated_rate"].shape == (2, 3)
-    assert np.isnan(fields["estimated_rate"]).all()
-    np.testing.assert_array_equal(fields["estimated_position"], fields["gnss_reading"][:, :3])
-
-
-@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
 @pytest.mark.parametrize("mixed", [False, True], ids=["both", "one"])
 def test_constellation_orbit_fields_follow_each_receiver(backend: str, mixed: bool) -> None:
     """Per-estimator requests stay local. Explicit fields apply to every member."""
@@ -281,7 +259,6 @@ def test_constellation_orbit_fields_follow_each_receiver(backend: str, mixed: bo
         resultsformat=ResultsFormat(
             N=1,
             gnss_reading=True,
-            estimated_rate=True,
             estimated_velocity=not mixed,
             estimated_orbit_covariance=not mixed,
         ),
@@ -291,8 +268,6 @@ def test_constellation_orbit_fields_follow_each_receiver(backend: str, mixed: bo
         member = result.satellites[f"sat_{i:03d}"]
         np.testing.assert_array_equal(member.times_s, np.arange(7) * 0.25)
         fields = member.fields
-        assert fields["estimated_rate"].shape == (7, 3)
-        assert np.isnan(fields["estimated_rate"]).all()
         if mixed and i:
             assert not set(ALL_FIELDS).intersection(fields)
             continue

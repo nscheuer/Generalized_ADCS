@@ -4,23 +4,40 @@
 
 ## Mathematical Model
 
-Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$ and derivative gain $K_D \succeq 0$ is:
+Let $\beta=\|\mathbf B_b\|_2$ be the measured field strength in tesla and $\hat{\mathbf b}=\mathbf B_b/\beta$. The shortest-path quaternion vector error $\mathbf e_q$ and body rate error $\boldsymbol\omega_e=\boldsymbol\omega-\boldsymbol\omega_{\rm goal}$ produce a feedback vector in A·m²,
 
 $$
-\boldsymbol{\tau}_{\text{des}} = -K_P \mathbf{e}_q - K_D \boldsymbol{\omega}_e
+\mathbf u=-K_P\mathbf e_q-K_D\boldsymbol\omega_e.
 $$
 
-Using the measured body magnetic field $\mathbf{B}_b$ (when $\|\mathbf{B}_b\|_2 > 10^{-9}$), let $\hat{\mathbf{b}} = \mathbf{B}_b / \|\mathbf{B}_b\|_2$. The commanded body dipole moment is:
+For $\beta>10^{-9}$ T, the default body dipole and the recorded `reference_torque` are
 
 $$
-\mathbf{m}_{\text{body}} = \hat{\mathbf{b}} \times \boldsymbol{\tau}_{\text{des}}
+\mathbf m_{\rm body}=\hat{\mathbf b}\times\mathbf u,\qquad
+\boldsymbol\tau_{\rm ref}=\beta\mathbf u.
 $$
 
-The dipole vector is mapped to individual magnetorquers and saturated:
+The reference is in N·m before projection and actuator limits. With exact field sensing and unsaturated, orthogonal rods, the applied torque is
+$\mathbf m_{\rm body}\times\mathbf B_b=(I-\hat{\mathbf b}\hat{\mathbf b}^{T})\boldsymbol\tau_{\rm ref}$.
+For example, a transverse feedback of 1 A·m² in a 20 µT field requests 20 µN·m. With no usable measurement the rods command zero and the reference is unavailable (NaN).
+
+The allocator clips each magnetorquer command to its own limit.
 
 $$
 \mathbf{m}_{\text{cmd}} = \operatorname{clip}\!\left(A_{\text{mtq}}^+ \mathbf{m}_{\text{body}},\, -\mathbf{m}_{\max},\, \mathbf{m}_{\max}\right)
 $$
+
+## Optional gyroscopic compensation
+
+Set `gyro_compensation=True` to account for the rotating body's angular momentum. The controller uses its configured inertia $J$, angular rate $\boldsymbol{\omega}$ and the wheel momenta $h_i$ on body axes $\mathbf{a}_i$. The additional torque request in N m is
+
+$$
+\boldsymbol{\tau}_g = \boldsymbol{\omega}\times\left(J\boldsymbol{\omega}+\sum_i h_i\mathbf{a}_i\right).
+$$
+
+With compensation, the cross product uses $\mathbf u+\boldsymbol{\tau}_g/\beta$ and the torque request becomes $\beta\mathbf u+\boldsymbol{\tau}_g$. This option leaves reference-acceleration feedforward off.
+
+Only the component perpendicular to the magnetic field is available, subject to the dipole limits. A missing or near-zero field still gives zero command. Because only that part is delivered, the option can slow down settling after a fast tumble and can worsen pointing with a small stored wheel momentum. It can help with a larger one, so compare both settings. It defaults to `False` for new controllers and older saved runs. It does not add reference-acceleration feedforward.
 
 ## API Reference
 

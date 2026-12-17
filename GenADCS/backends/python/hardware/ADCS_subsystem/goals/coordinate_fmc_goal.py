@@ -5,12 +5,15 @@ from typing import Any
 
 import numpy as np
 
+from GenADCS.backends.shared.renamed import accept_alt
+
 from .coordinate_goal import CoordinateGoal, _coordinate_fmc_rate
 from .goal import validate_reference_state
 
 __all__ = ["CoordinateFMCGoal", "coordinatefmcgoal"]
 
 
+@accept_alt
 class CoordinateFMCGoal(CoordinateGoal):
     r"""Slow an imaging footprint along the ground track.
 
@@ -23,7 +26,10 @@ class CoordinateFMCGoal(CoordinateGoal):
 
     Level 1 tracks nadir for an on-track surface target. Large levels
     approach a fixed coordinate stare. Body +Z points at the aim point
-    and +X follows velocity projected normal to the line of sight.
+    and +X follows velocity projected normal to the line of sight, so the
+    footprint moves along body +X. With ``constrain_roll=False`` roll is free
+    as in :class:`CoordinateGoal`, and the direction of footprint motion in
+    the body frame is not controlled.
 
     The spacecraft must be above the target's local horizon and at least
     one degree above the aim point's horizon. Outside this window or beyond
@@ -34,12 +40,14 @@ class CoordinateFMCGoal(CoordinateGoal):
     :type lat: float
     :param lon: Longitude in degrees.
     :type lon: float
-    :param alt: Geodetic altitude in kilometres.
-    :type alt: float
+    :param alt_km: Geodetic altitude in kilometres.
+    :type alt_km: float
     :param fmc_level: Ground-track time reduction factor :math:`n`, at least 1.
     :type fmc_level: float
     :param max_off_nadir_deg: Angle limit in degrees, strictly between 0 and 90.
     :type max_off_nadir_deg: float
+    :param constrain_roll: Fix roll as above (default), or leave it free.
+    :type constrain_roll: bool
 
     """
 
@@ -49,11 +57,12 @@ class CoordinateFMCGoal(CoordinateGoal):
         self,
         lat: float,
         lon: float,
-        alt: float = 0.0,
+        alt_km: float = 0.0,
         fmc_level: float = 1.0,
         max_off_nadir_deg: float = 45.0,
+        constrain_roll: bool = True,
     ) -> None:
-        super().__init__(lat, lon, alt)
+        super().__init__(lat, lon, alt_km, constrain_roll=constrain_roll)
         if isinstance(fmc_level, bool) or not isinstance(
             fmc_level, (int, float, np.integer, np.floating)
         ):
@@ -90,6 +99,7 @@ class CoordinateFMCGoal(CoordinateGoal):
             self.fmc_level,
             math.radians(self.max_off_nadir_deg),
             self.alt_km * 1000.0,
+            self.constrain_roll,
         )
 
 

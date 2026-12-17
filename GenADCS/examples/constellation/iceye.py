@@ -13,7 +13,7 @@ initial body rates, and no ADCS actuators keeps attitude fixed while
 integrating each orbit with RK4 + J2.
 
 Run from the repository root:
-    .venv/bin/python GenADCS/examples/constellation/iceye.py
+    venv/bin/python GenADCS/examples/constellation/iceye.py
 """
 
 from __future__ import annotations

@@ -30,7 +30,7 @@ If you are new to the project, these are good first contributions:
 - Review and improve documentation for clarity, setup, and examples
 - Triage open issues (reproduce, label, and suggest scope)
 - Review open pull requests for test coverage and code clarity
-- Run and improve existing example scenarios in [examples](https://github.com/nscheuer/Generalized_ADCS/tree/main/examples)
+- Run and improve existing example scenarios in [examples](GenADCS/examples/)
 
 ## Development Setup
 
@@ -49,8 +49,32 @@ For new features or significant changes, please ensure that:
 
 Helpful guides:
 
+- [Formatting, lint and the optional commit hook](docs/source/contributing/quality.rst)
 - [Sphinx Documentation](https://nscheuer.github.io/Generalized_ADCS/contributing/documentation.html)
 - [Tests](https://nscheuer.github.io/Generalized_ADCS/contributing/index.html#tests)
+
+### External reference checks
+
+With the C++ and Rust extensions built, run the same required references as the
+integration jobs with
+
+```sh
+python -m pip install -e '.[dev,test-oracles]'
+GENADCS_REQUIRE_ORACLES=1 NUMBA_DISABLE_JIT=1 python -m pytest GenADCS/tests/conformance
+```
+
+The `test-oracles` extra supplies Vallado's SGP4 verification files and Skyfield
+for the attitude and targeting references, jplephem for DE421 solar, lunar and
+star tracker checks, and chaosmagpy for live CHAOS-8.7 comparisons. These tests
+use packaged data. Missing reference packages skip the affected checks in a
+local run unless `GENADCS_REQUIRE_ORACLES=1` is set, as it is in CI.
+
+The Ubuntu `compiled` job in [ci-integration.yml](.github/workflows/ci-integration.yml)
+also runs a single-process JIT subset covering the Python simulation-loop smoke
+tests, frame conversions, lunisolar acceleration, attitude MEKF and orbit EKF
+updates, Vallado propagation, CHAOS-8.7, DE421 tables and Skyfield target
+positions. The full conformance and differential suites run with JIT disabled on
+all three operating systems.
 
 ## License Terms for Contributions
 

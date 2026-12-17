@@ -6,7 +6,7 @@
 
 const MASK32: u64 = 0xffff_ffff;
 const INVERSE_U32_RANGE: f64 = 1.0 / 4_294_967_296.0;
-const TWO_PI: f64 = 6.283_185_307_179_586_476_925_286_766_559;
+const TWO_PI: f64 = std::f64::consts::TAU;
 
 /// Generate the four output words for one Philox counter block.
 ///
@@ -42,6 +42,13 @@ pub fn philox4x32(seed: u64, tick: u64, sensor: u32, block: u32) -> [u32; 4] {
 /// used by the companion implementations.
 pub fn standard_normals(seed: u64, tick: u64, sensor: u32, count: usize) -> Vec<f64> {
     let mut output = vec![0.0; count];
+    standard_normals_into(seed, tick, sensor, &mut output);
+    output
+}
+
+/// Fill caller-owned storage without changing the counter or pair order.
+pub fn standard_normals_into(seed: u64, tick: u64, sensor: u32, output: &mut [f64]) {
+    let count = output.len();
     let blocks = count.saturating_add(3) / 4;
     for block in 0..blocks {
         let words = philox4x32(seed, tick, sensor, block as u32);
@@ -60,5 +67,4 @@ pub fn standard_normals(seed: u64, tick: u64, sensor: u32, count: usize) -> Vec<
             }
         }
     }
-    output
 }

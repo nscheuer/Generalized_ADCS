@@ -22,6 +22,21 @@ pub struct PyGNSS {
 }
 #[pymethods]
 impl PyGNSS {
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.noise_stream.seed
+    }
+
+    #[setter]
+    fn set_seed(&mut self, seed: u64) {
+        self.inner.noise_stream.seed = seed;
+    }
+
+    /// Select the device seed and restart only the measurement counter.
+    fn reset_noise_seed(&mut self, seed: u64) {
+        self.inner.reset_noise_seed(seed);
+    }
+
     #[new]
     #[pyo3(signature=(noise, bias, estimate_bias=false))]
     fn new(py: Python<'_>, noise: &PyAny, bias: &PyAny, estimate_bias: bool) -> PyResult<Self> {
@@ -51,7 +66,7 @@ impl PyGNSS {
     }
     #[getter]
     fn noise_cholesky(&self, py: Python<'_>) -> PyResult<PyObject> {
-        matrix(py, self.inner.noise_cholesky.clone())
+        matrix(py, self.inner.noise_cholesky)
     }
     #[getter]
     fn bias(&self, py: Python<'_>) -> PyResult<PyObject> {

@@ -227,8 +227,14 @@ def test_augmented_variable_sized_state_and_covariance_differential(
         for backend in BACKENDS:
             with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
                 simulate(
-                    sat, env, DynamicsConfig(), state, solver, backend=backend,
-                    resultsformat=ResultsFormat(estimated_sensor_biases=True), seed=7,
+                    sat,
+                    env,
+                    DynamicsConfig(),
+                    state,
+                    solver,
+                    backend=backend,
+                    resultsformat=ResultsFormat(estimated_sensor_biases=True),
+                    seed=7,
                 )
 
     results = {

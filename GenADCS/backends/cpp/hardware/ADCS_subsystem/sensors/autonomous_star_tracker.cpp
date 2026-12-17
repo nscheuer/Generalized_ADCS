@@ -21,7 +21,7 @@ AutonomousStarTracker::AutonomousStarTracker(
       noise_cholesky(kernels::cholesky(covariance)),
       saturation_value(saturation), fov_half_angle(fov),
       earth_limb_margin(limb_margin), estimate_bias(est_bias) {
-  if (!(saturation_value > 0.0) || !std::isfinite(saturation_value)) {
+  if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
   }
   if (!std::isfinite(fov_half_angle) || fov_half_angle <= 0.0 ||
@@ -175,10 +175,9 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
       return false;
     }
   }
-  if (sun) {
-    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation,
-                                                   misalignment);
-    if (v[2] > 0 && std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
+  if (sun && *sun != V{}) {
+    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation, misalignment);
+    if (std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
       return false;
     }
   }

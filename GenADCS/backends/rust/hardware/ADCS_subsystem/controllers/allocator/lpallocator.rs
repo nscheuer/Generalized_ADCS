@@ -1,6 +1,10 @@
-use nalgebra::DMatrix;
+use nalgebra::{Dyn, Matrix, Storage};
 
-use super::allocator::{Allocator, ALLOC_LP};
+use super::allocator::{scratch, Allocator, Scratch, ALLOC_LP, MAX_INLINE};
+
+/// Enough constraint rows and tableau entries for both linear programs below.
+const INLINE_ROWS: usize = MAX_INLINE + 4;
+const INLINE_TABLEAU: usize = (MAX_INLINE + 4) * (3 * MAX_INLINE + 4);
 
 fn pivot(
     tableau: &mut [f64],
@@ -107,9 +111,9 @@ fn run_simplex(
 /// Minimizes `sum |y_k|` subject to `m_norm * y = b` and `|y_k| <= 1`, using
 /// `y = p - q` with `p, q >= 0` and `p_k + q_k <= 1`. `m_norm[k]` is column `k`.
 /// Returns `None` if Phase I finds no feasible point.
-fn min_effort(m_norm: &[[f64; 3]], b: [f64; 3]) -> Option<Vec<f64>> {
+fn min_effort(m_norm: &[[f64; 3]], b: [f64; 3]) -> Option<Scratch<f64, MAX_INLINE>> {
     let n_a = m_norm.len();
-    let mut y = vec![0.0; n_a];
+    let mut y = scratch(0.0, n_a);
 
     // rows: 3 torque eqs + n_a bound eqs + 1 obj row
     // cols: p (n_a), q (n_a), bound slacks (n_a), 3 artificials, rhs
@@ -118,8 +122,8 @@ fn min_effort(m_norm: &[[f64; 3]], b: [f64; 3]) -> Option<Vec<f64>> {
     let n_all_vars = n_non_art + 3;
     let rhs_col = n_all_vars;
     let stride = rhs_col + 1;
-    let mut tableau = vec![0.0; (m + 1) * stride];
-    let mut basis = vec![0usize; m];
+    let mut tableau: Scratch<f64, INLINE_TABLEAU> = scratch(0.0, (m + 1) * stride);
+    let mut basis: Scratch<usize, INLINE_ROWS> = scratch(0, m);
 
     for i in 0..3 {
         let sgn = if b[i] >= 0.0 { 1.0 } else { -1.0 };
@@ -245,8 +249,8 @@ fn min_effort(m_norm: &[[f64; 3]], b: [f64; 3]) -> Option<Vec<f64>> {
 /// Returns `(u_rw, u_mtq)` and returns zeros if infeasible or `tau_ref == 0`.
 pub fn allocate_lp(
     tau_ref: [f64; 3],
-    a_rw: &DMatrix<f64>,
-    a_mtq: &DMatrix<f64>,
+    a_rw: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
+    a_mtq: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     b_body: [f64; 3],
     rw_max_torque: &[f64],
     mtq_max_dipole: &[f64],
@@ -263,8 +267,8 @@ pub fn allocate_lp(
     }
 
     let n_u = n_rw + n_mtq;
-    let mut m_scaled = vec![[0.0; 3]; n_u];
-    let mut u_max = vec![0.0; n_u];
+    let mut m_scaled: Scratch<[f64; 3], MAX_INLINE> = scratch([0.0; 3], n_u);
+    let mut u_max: Scratch<f64, MAX_INLINE> = scratch(0.0, n_u);
 
     for j in 0..n_rw {
         let lim = rw_max_torque[j];
@@ -307,7 +311,7 @@ pub fn allocate_lp(
         return (u_rw, u_mtq);
     }
 
-    let mut active_idx = Vec::with_capacity(n_u);
+    let mut active_idx: Scratch<usize, MAX_INLINE> = Scratch::new();
     for j in 0..n_u {
         if u_max[j] > 0.0 {
             let col_max = m_scaled[j]
@@ -332,8 +336,8 @@ pub fn allocate_lp(
     let n_all_vars = n_non_art + 3;
     let rhs_col = n_all_vars;
     let stride = rhs_col + 1;
-    let mut tableau = vec![0.0; (m + 1) * stride];
-    let mut basis = vec![0usize; m];
+    let mut tableau: Scratch<f64, INLINE_TABLEAU> = scratch(0.0, (m + 1) * stride);
+    let mut basis: Scratch<usize, INLINE_ROWS> = scratch(0, m);
 
     for i in 0..3 {
         let mut rhs_i = 0.0;
@@ -461,7 +465,7 @@ pub fn allocate_lp(
     }
 
     // Secondary objective at the optimal T: minimum normalized effort
-    let m_norm: Vec<[f64; 3]> = active_idx
+    let m_norm: Scratch<[f64; 3], MAX_INLINE> = active_idx
         .iter()
         .map(|&idx| {
             [

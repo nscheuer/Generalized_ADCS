@@ -5,13 +5,11 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
-use super::augmented_attitude_mekf::{
-    conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
-    matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
-    rotation_to_q, so3_left_jacobian, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
-};
+use super::augmented_attitude_mekf::{diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
 use super::base::Mat3;
+use math_native::{
+    qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 #[inline]
 pub(crate) fn chart_limit_angle() -> f64 {
@@ -236,6 +234,9 @@ pub(crate) fn cholesky_dyn(a: &[f64], n: usize) -> Result<Vec<f64>, &'static str
 }
 
 pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    if p.iter().any(|x| !x.is_finite()) {
+        return Err("UKF covariance must be finite");
+    }
     if n == 1 {
         let val = if p[0] > 0.0 { p[0].sqrt() } else { 0.0 };
         return Ok(vec![val]);
@@ -488,7 +489,6 @@ pub(crate) fn propagate_sigma_points_augmented(
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     let count = q_pts.len();
-    let n_aug = aug_meta.n_aug;
     let mut q_prop = vec![[0.0; 4]; count];
     let mut w_prop = vec![[0.0; 3]; count];
     let mut aug_prop = aug_pts.to_vec();
@@ -519,7 +519,19 @@ pub(crate) fn propagate_sigma_points_augmented(
         }
     }
 
-    let q_mean = quaternion_mean_dyn(&q_prop, w_m);
+    Ok(propagated_statistics(&q_prop, &w_prop, &aug_prop, w_m, aug_meta))
+}
+
+pub(crate) fn propagated_statistics(
+    q_prop: &[[f64; 4]],
+    w_prop: &[[f64; 3]],
+    aug_prop: &[Vec<f64>],
+    w_m: &[f64],
+    aug_meta: &AugmentedMeta,
+) -> ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>) {
+    let count = q_prop.len();
+    let n_aug = aug_meta.n_aug;
+    let q_mean = quaternion_mean_dyn(q_prop, w_m);
     let mut w_mean = [0.0; 3];
     for k in 0..count {
         w_mean[0] += w_m[k] * w_prop[k][0];
@@ -536,8 +548,8 @@ pub(crate) fn propagate_sigma_points_augmented(
         clamp_inertia_augmented(&mut aug_mean, aug_meta);
     }
     let deviations =
-        state_deviations_augmented(&q_prop, &w_prop, &aug_prop, q_mean, w_mean, &aug_mean);
-    Ok((q_mean, w_mean, aug_mean, deviations))
+        state_deviations_augmented(q_prop, w_prop, aug_prop, q_mean, w_mean, &aug_mean);
+    (q_mean, w_mean, aug_mean, deviations)
 }
 
 pub(crate) fn build_process_noise_augmented(
@@ -584,10 +596,13 @@ pub fn predict_augmented_ukf(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
+        if p.iter().any(|x| !x.is_finite()) {
+            return Err("UKF covariance must be finite");
+        }
         validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
@@ -608,10 +623,19 @@ pub fn predict_augmented_ukf(
         dt,
     )?;
     let noise = build_process_noise_augmented(acceleration_psd, aug_psd, dt);
-    let count = pts.w_c.len();
-    let mut p_pred = noise;
+    let p_pred = predicted_covariance(&deviations, &pts.w_c, noise, n_total);
+    Ok((q_mean, w_mean, aug_mean, p_pred))
+}
+
+pub(crate) fn predicted_covariance(
+    deviations: &[f64],
+    weights: &[f64],
+    mut p_pred: Vec<f64>,
+    n_total: usize,
+) -> Vec<f64> {
+    let count = weights.len();
     for k in 0..count {
-        let wc = pts.w_c[k];
+        let wc = weights[k];
         let row = &deviations[k * n_total..(k + 1) * n_total];
         for i in 0..n_total {
             let w_ri = wc * row[i];
@@ -620,7 +644,61 @@ pub fn predict_augmented_ukf(
             }
         }
     }
-    Ok((q_mean, w_mean, aug_mean, sym_dyn(&p_pred, n_total)))
+    sym_dyn(&p_pred, n_total)
+}
+
+pub(crate) struct UnscentedCorrection {
+    pub next: ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>),
+    pub gain: Vec<f64>,
+    // Row-major Pzz in the UKF or its final lower factor in the SRUKF.
+    pub innovation: Vec<f64>,
+}
+
+impl UnscentedCorrection {
+    /// Evaluate the sensor once on the accepted augmented posterior. A missing
+    /// post-fit prediction invalidates only the residual field.
+    pub(crate) fn post_fit(
+        &self,
+        i: usize,
+        observed: &[f64],
+        config: &SensorConfig,
+        bias_map: &[[isize; 2]],
+    ) -> [f64; 3] {
+        let (q, w, aug, _) = &self.next;
+        let kind = config.code[i];
+        if kind == 2 {
+            let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
+            let predicted = normalize(mul(mount, *q));
+            let obs = normalize([observed[0], observed[1], observed[2], observed[3]]);
+            return quaternion_to_rotation_vector(mul(obs, conjugate(predicted)));
+        }
+
+        let m = observed.len();
+        let offset = bias_map.get(i).map(|b| b[0]).unwrap_or(-1);
+        let bias = if offset >= 0 {
+            &aug[offset as usize..offset as usize + m]
+        } else {
+            &config.bias[i][..m]
+        };
+        if kind == 0 {
+            let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
+            let rotated = mul3v(dcm(mount), *w);
+            return std::array::from_fn(|j| observed[j] - (rotated[j] + bias[j]));
+        }
+
+        let mut post = [f64::NAN; 3];
+        if let Ok((_, predicted)) =
+            direction_measurement_with_bias_ungated(*q, i, config, bias, offset >= 0)
+        {
+            for j in 0..m {
+                let r = observed[j] - predicted[j];
+                if r.is_finite() {
+                    post[j] = if matches!(kind, 4 | 5) { wrap_angle(r) } else { r };
+                }
+            }
+        }
+        post
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -637,7 +715,7 @@ pub(crate) fn correct_unscented_augmented(
     r_cov: &[f64],
     residual: &[f64],
     aug_meta: &AugmentedMeta,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<UnscentedCorrection, &'static str> {
     let count = w_c.len();
     let mut p_zz = r_cov.to_vec();
     for k in 0..count {
@@ -710,7 +788,11 @@ pub(crate) fn correct_unscented_augmented(
     }
     let r_p = matmul_dyn(&reset, n_total, n_total, &p_raw, n_total);
     let p_next = matmul_nt_dyn(&r_p, n_total, n_total, &reset, n_total);
-    Ok((q_next, w_next, aug_next, sym_dyn(&p_next, n_total)))
+    Ok(UnscentedCorrection {
+        next: (q_next, w_next, aug_next, sym_dyn(&p_next, n_total)),
+        gain,
+        innovation: p_zz,
+    })
 }
 
 pub(crate) fn compute_measurement_sigma_points(
@@ -886,6 +968,36 @@ pub fn step_augmented_ukf(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    step_impl(
+        q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
+        alpha, beta, kappa, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_impl(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    mut diagnostics: Option<&mut [f64]>,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     let (mut q, mut w, mut aug_state, mut p) = predict_augmented_ukf(
         q,
         w,
@@ -931,10 +1043,9 @@ pub fn step_augmented_ukf(
             continue;
         }
 
-        let s_mat = match cholesky_psd_dyn(&p, n_total) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        // A failed state factor affects every reading. Let the estimator
+        // failure policy handle it, even when the entries are still finite.
+        let s_mat = cholesky_psd_dyn(&p, n_total)?;
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;
@@ -965,8 +1076,10 @@ pub fn step_augmented_ukf(
             sensor_config,
             sensor_bias_map,
         ) else {
-            eprintln!(
-                "WARNING: augmented UKF sensor {i} update skipped (predicted measurement is not finite)"
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented UKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         };
@@ -976,7 +1089,7 @@ pub fn step_augmented_ukf(
             r_cov[3] += extra[1];
         }
 
-        if let Ok((qn, wn, an, pn)) = correct_unscented_augmented(
+        if let Ok(corr) = correct_unscented_augmented(
             q,
             w,
             &aug_state,
@@ -990,12 +1103,20 @@ pub fn step_augmented_ukf(
             &residual,
             aug_meta,
         ) {
-            q = qn;
-            w = wn;
-            aug_state = an;
-            p = pn;
+            if let Some(out) = diagnostics.as_deref_mut() {
+                let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                let nis = diagnostic_nis(&corr.innovation, &residual);
+                record_augmented_measurement(
+                    out, &residual, &corr.innovation, nis, &post, &corr.gain,
+                );
+            }
+            (q, w, aug_state, p) = corr.next;
         } else {
-            eprintln!("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented UKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 
@@ -1012,7 +1133,11 @@ pub fn step_diagnostics(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<Vec<f64>, &'static str> {
-    let (qn, wn, an, pn) = step_augmented_ukf(
+    let n_aug = state.base.aug_state.len();
+    let n_total = state.base.n_total;
+    let cov_len = n_total * n_total;
+    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
+    let (qn, wn, an, pn) = step_impl(
         state.base.quaternion,
         state.base.rate,
         &state.base.aug_state,
@@ -1032,16 +1157,13 @@ pub fn step_diagnostics(
         state.alpha,
         state.beta,
         state.kappa,
+        Some(&mut out),
     )?;
     state.base.quaternion = qn;
     state.base.rate = wn;
     state.base.aug_state = an;
     state.base.covariance = pn;
 
-    let n_aug = state.base.aug_state.len();
-    let n_total = state.base.n_total;
-    let cov_len = n_total * n_total;
-    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
     out[..4].copy_from_slice(&state.base.quaternion);
     out[4..7].copy_from_slice(&state.base.rate);
     for a in 0..6 {

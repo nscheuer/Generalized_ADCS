@@ -18,6 +18,35 @@
 namespace omni::hardware::estimator {
 inline constexpr double kInnovationPivotTolerance = 1e-12;
 
+// Six-state NEES. Test relative pivots as for innovations, then whiten once.
+inline double attitude_nees(const Eigen::Ref<const Eigen::MatrixXd> &p,
+                            const Eigen::Matrix<double, 6, 1> &error) {
+  Eigen::Matrix<double, 6, 6> lower;
+  Eigen::Matrix<double, 6, 1> z;
+  double score = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    if (!std::isfinite(p(i, i)) || p(i, i) <= 0.0)
+      return std::numeric_limits<double>::quiet_NaN();
+    double value = error[i];
+    for (int j = 0; j <= i; ++j) {
+      double pivot = i == j ? p(i, i) : 0.5 * p(i, j) + 0.5 * p(j, i);
+      for (int k = 0; k < j; ++k)
+        pivot -= lower(i, k) * lower(j, k);
+      if (i == j) {
+        if (!(pivot / p(i, i) > kInnovationPivotTolerance))
+          return std::numeric_limits<double>::quiet_NaN();
+        lower(i, i) = std::sqrt(pivot);
+      } else {
+        lower(i, j) = pivot / lower(j, j);
+        value -= lower(i, j) * z[j];
+      }
+    }
+    z[i] = value / lower(i, i);
+    score += z[i] * z[i];
+  }
+  return score;
+}
+
 // Solve S X = B. Returns std::nullopt when S fails the shared test.
 inline std::optional<Eigen::MatrixXd>
 innovation_solve(const Eigen::Ref<const Eigen::MatrixXd> &s,

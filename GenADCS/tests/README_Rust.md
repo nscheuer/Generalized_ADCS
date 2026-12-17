@@ -38,7 +38,7 @@ libraries, then build and run the Rust unit tests:
 cargo clean --manifest-path GenADCS/backends/rust/Cargo.toml
 rm -f GenADCS/backends/rust/_*.so
 find GenADCS/backends/rust -mindepth 2 -name '_*.so' -delete
-cargo test --manifest-path GenADCS/backends/rust/Cargo.toml -- --test-threads=1
+cargo test --manifest-path GenADCS/backends/rust/Cargo.toml --workspace -- --test-threads=1
 ```
 
 The workspace tests cover the selected state, math, hardware, dynamics,

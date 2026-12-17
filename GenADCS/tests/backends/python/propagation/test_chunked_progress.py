@@ -12,6 +12,11 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
+    ControllerInput,
+    CustomController,
+    PointingKind,
+    PointingReference,
+    CustomEstimator,
     NoController,
     Satellite,
     SatelliteGeometry,
@@ -116,6 +121,49 @@ def test_uncoupled_is_single_threaded_chunked() -> None:
     src = inspect.getsource(uncoupled_mod)
     assert "Thread" not in src
     assert "Event(" not in src
+
+
+def test_split_prepares_one_stage_view_for_all_chunks(monkeypatch) -> None:
+    env, state, sat, dyn, rf = _make_setup()
+    select = uncoupled_mod._stage_runtime
+    stages = []
+
+    def select_once(runtime):
+        stage = select(runtime)
+        assert not hasattr(stage, "magnetic_g")
+        assert not hasattr(stage, "disturbance_factors")
+        assert not hasattr(stage, "disturbance_profiles")
+        assert stage.wheel_commands is runtime.wheel_commands
+        assert stage.disturbance_torque_b is runtime.disturbance_torque_b
+        stages.append(stage)
+        return stage
+
+    monkeypatch.setattr(uncoupled_mod, "_stage_runtime", select_once)
+    solver = Solver(
+        orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+        attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+        tf=1.0,
+        progress=True,
+        progress_chunk_steps=1,
+    )
+    simulate(sat, env, dyn, state, solver, resultsformat=rf, seed=42)
+    assert len(stages) == 1
+
+
+def test_split_attitude_step_rejects_missing_stage_tables(monkeypatch) -> None:
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False)
+    select = uncoupled_mod._stage_runtime
+
+    def missing_field(runtime):
+        # A magnetorquer needs the field even while its command is zero.
+        return select(runtime)._replace(mtq_axes=np.eye(3), dipole_commands=np.zeros(3))
+
+    monkeypatch.setattr(uncoupled_mod, "_stage_runtime", missing_field)
+    with pytest.raises(ValueError, match="missing required environment tables"):
+        uncoupled_mod.simulate_uncoupled(
+            state, sat, env, dyn, dt=0.25, tf=0.25, record_every=1,
+            sensor_every=0, seed=0, estimator_flags=0,
+        )
 
 
 @pytest.mark.parametrize("chunk_steps", [1, 3, 7, 500])
@@ -270,6 +318,118 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
     )
 
 
+@pytest.mark.parametrize("role", ["controller", "mode", "pointing", "estimator"])
+@pytest.mark.parametrize("progress", [False, True])
+def test_constellation_preserves_python_callback_order(role: str, progress: bool) -> None:
+    fleet = import_module("GenADCS.backends.python.simulate_constellation")
+    env, state, sat, dyn, _ = _make_setup()
+    ticks: list[float] = []
+
+    def control(inputs, memory, torque, dipole):
+        ticks.append(inputs.time_s)
+        torque[0] = 0.001 * len(ticks)
+
+    def estimate(inputs, memory, attitude, rate, covariance):
+        ticks.append(inputs.time_s)
+        rate[2] = 0.001 * len(ticks)
+
+    if role == "estimator":
+        sat.adcs.estimator = CustomEstimator.from_python(
+            estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+        )
+    elif role == "pointing":
+
+        def observe(
+            inputs: ControllerInput,
+            memory: np.ndarray,
+            torque: np.ndarray,
+            dipole: np.ndarray,
+            reference: PointingReference,
+        ) -> None:
+            ticks.append(inputs.time_s)
+            torque[0] = 0.001 * len(ticks)
+
+        sat.adcs.controller = CustomController.from_python(observe, with_pointing=True)
+    elif role == "mode":
+        mode = ADCSMode("track", controller=CustomController.from_python(control))
+        sat.adcs.state_machine = ADCSStateMachine(initial="track", modes=[mode])
+    else:
+        sat.adcs.controller = CustomController.from_python(control)
+
+    result = fleet.simulate_constellation(
+        sat, env, dyn, [state, state],
+        CoupledSolver(
+            CoupledRK4Propagator(0.25), tf=1.5, progress=progress, progress_chunk_steps=3
+        ),
+        resultsformat=ResultsFormat(N=2, commanded_wheel_torque=True, estimated_rate=True),
+    )
+    assert ticks == [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5]
+    for i, member in enumerate(result.satellites.values()):
+        values = (
+            member.estimated_rate[:, 2]
+            if role == "estimator"
+            else member.commanded_wheel_torque[:, 0]
+        )
+        np.testing.assert_allclose(values, 0.001 * np.arange(i + 1, 9, 2), rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("role", ["controller", "estimator"])
+def test_compiled_custom_laws_share_random_draws_in_tick_order(role: str) -> None:
+    fleet = import_module("GenADCS.backends.python.simulate_constellation")
+    env, state, first, dyn, _ = _make_setup()
+    second = _make_setup()[2]
+    second.adcs.N = 3
+
+    def control(inputs, memory, torque, dipole):
+        if inputs.time_s == 0.0:
+            np.random.seed(17)
+        torque[0] = 0.01 * np.random.random()
+
+    def estimate(inputs, memory, attitude, rate, covariance):
+        if inputs.time_s == 0.0:
+            np.random.seed(17)
+        rate[2] = 0.01 * np.random.random()
+
+    if role == "controller":
+        first.adcs.controller = CustomController(control)
+        second.adcs.state_machine = ADCSStateMachine(
+            initial="track",
+            modes=[ADCSMode("track", controller=CustomController(control)), ADCSMode("idle")],
+        )
+    else:
+        for sat in (first, second):
+            sat.adcs.estimator = CustomEstimator(
+                estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+            )
+
+    # Each law restarts the stream at t=0. Then ticks 2, 3, 4, 6, 6 consume
+    # the next five draws, with the first member winning the tie at tick 6.
+    draws = 0.01 * np.random.RandomState(17).random_sample(6)
+    saved = np.random.get_state()
+    try:
+        for progress, chunk in ((False, 6), (True, 1), (True, 4)):
+            result = fleet.simulate_constellation(
+                [first, second], env, dyn, [state, state],
+                CoupledSolver(
+                    CoupledRK4Propagator(0.25), tf=1.625,
+                    progress=progress, progress_chunk_steps=chunk,
+                ),
+                resultsformat=ResultsFormat(N=1, commanded_wheel_torque=True, estimated_rate=True),
+            )
+            for member, ticks, indices in zip(
+                result.satellites.values(), ([0, 2, 4, 6], [0, 3, 6]),
+                ([0, 1, 3, 4], [0, 2, 5]), strict=True,
+            ):
+                values = (
+                    member.estimated_rate[ticks, 2]
+                    if role == "estimator"
+                    else member.commanded_wheel_torque[ticks, 0]
+                )
+                np.testing.assert_allclose(values, draws[indices], rtol=0, atol=1e-15)
+    finally:
+        np.random.set_state(saved)
+
+
 def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> None:
     fleet = import_module("GenADCS.backends.python.simulate_constellation")
     env, state, sat, dyn, rf = _make_setup(with_adcs=False)
@@ -277,7 +437,7 @@ def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> No
     chunks = []
 
     def capture(*args):
-        chunks.append(args[7:9])  # start, count
+        chunks.append(args[1:3])  # start, count
         integrate(*args)
 
     monkeypatch.setattr(fleet, "SIGNAL_CHUNK_STEPS", 3)
@@ -356,6 +516,83 @@ def test_coupled_dop853_progress_matches_non_progress_exact(chunk_steps: int) ->
             "commanded_wheel_torque",
         ),
     )
+
+
+def test_dop853_progress_preserves_held_noise_and_command_times(monkeypatch) -> None:
+    """The magnetic torque depends on epoch even between the noise and ADCS ticks."""
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel, StaticResidualDipoleModel
+    from GenADCS.backends.python.environment import IGRF14
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_dop853_propagator as dop,
+    )
+
+    _, state, sat, _, _ = _make_setup(with_adcs=True)
+    env = Environment(magnetic_field=IGRF14())
+    dyn = DynamicsConfig(torques=[
+        ConstantTorqueModel([1e-6, 0.0, -1e-6], noise=GaussianWhiteNoise(1e-6)),
+        StaticResidualDipoleModel(np.array([0.01, -0.02, 0.03])),
+    ])
+    dt = 0.1
+    fields = ResultsFormat(
+        N=1, satellite_position=True, satellite_velocity=True, gyroscope_reading=True,
+        estimated_attitude=True, estimated_rate=True, commanded_wheel_torque=True,
+        disturbance_torque=True,
+    )
+
+    def run(progress, steps):
+        # Each 0.07 s substep ends inside the 0.1 s hold, then the next
+        # substep lands on the hold boundary. Every second hold is an ADCS tick.
+        solver = CoupledSolver(
+            CoupledDOP853Propagator(dt, max_step=0.07), tf=2.43,
+            progress=progress, progress_chunk_steps=steps,
+        )
+        return simulate(sat, env, dyn, state, solver, resultsformat=fields, seed=42)
+
+    base = run(False, 500)
+    member = base.satellites["sat_000"]
+    changes = np.any(np.diff(member.commanded_wheel_torque, axis=0) != 0.0, axis=1)
+    np.testing.assert_array_equal(member.times_s[1:][changes], np.arange(2, 25, 2) * dt)
+    for steps in (1, 3, 7, 500):
+        _assert_results_equal(base, run(True, steps), member.fields)
+    # Quiet runs also yield to Python between chunks to check signals.
+    monkeypatch.setattr(dop, "SIGNAL_CHUNK_STEPS", 1)
+    _assert_results_equal(base, run(False, 500), member.fields)
+
+
+def test_dop853_retries_keep_the_same_draw_through_the_final_fraction() -> None:
+    """After a rejected trial, integrate the held torque over two steps and 0.03 s."""
+    from GenADCS.backends.python.dynamics import BodyFixedForceModel, ConstantTorqueModel
+    from GenADCS.backends.python.helpers.random.philox import standard_normals
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+
+    dt, tf, seed = 24.0, 48.03, 42
+    arm = np.array([0.0, 0.1, 0.0])
+    sat = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.1]),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    dyn = DynamicsConfig(
+        forces=[BodyFixedForceModel(np.zeros(3), arm, GaussianWhiteNoise(1e-5))],
+        torques=[ConstantTorqueModel(np.zeros(3), noise=GaussianWhiteNoise(1e-6))],
+    )
+    prop = CoupledDOP853Propagator(dt)
+    times, states = prop.integrate(state, sat, Environment(), dyn, tf, seed=seed)
+    assert 0.0 < times[1] < dt  # The initial dt trial failed the error test.
+    assert times[-1] == tf
+    # Spherical unit inertia gives dw = (torque + arm x force) * duration.
+    expected = np.array([0.0, 0.0, 0.1])
+    for tick, duration in enumerate((dt, dt, tf - 2 * dt)):
+        force = 1e-5 * standard_normals(np.uint64(seed), tick, 0x60000000, 3)
+        torque = 1e-6 * standard_normals(np.uint64(seed), tick, 0x60000001, 3)
+        expected += (torque + np.cross(arm, force)) * duration
+    np.testing.assert_allclose(states[-1, 4:7], expected, rtol=0.0, atol=1e-15)
+    chunk_times, chunk_states = prop.integrate(
+        state, sat, Environment(), dyn, tf, seed=seed, progress=True, progress_chunk_steps=1,
+    )
+    np.testing.assert_array_equal(chunk_times, times)
+    np.testing.assert_array_equal(chunk_states, states)
 
 
 def test_quiet_dop853_releases_chunks_between_sparse_samples(monkeypatch) -> None:
@@ -497,3 +734,53 @@ def test_solver_progress_chunk_steps_validation(bad_chunk) -> None:
             tf=1.0,
             progress_chunk_steps=bad_chunk,
         )
+
+
+def test_custom_runtimes_retain_compiled_callbacks_after_configuration_release() -> None:
+    """Detect dangling function pointers before attempting to invoke a dead callback."""
+    import gc
+
+    from GenADCS import ControllerInput, EstimatorInput
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.custom import (
+        prepare_custom,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+        prepare_custom_estimator,
+    )
+
+    def control(
+        inputs: ControllerInput, memory: np.ndarray, wheel: np.ndarray, dipole: np.ndarray
+    ) -> None:
+        wheel[0] = inputs.time_s
+
+    def estimate(
+        inputs: EstimatorInput, memory: np.ndarray, q: np.ndarray, w: np.ndarray, p: np.ndarray
+    ) -> None:
+        w[0] = inputs.time_s
+
+    def point(
+        inputs: ControllerInput,
+        memory: np.ndarray,
+        wheel: np.ndarray,
+        dipole: np.ndarray,
+        reference: PointingReference,
+    ) -> None:
+        if reference.kind == PointingKind.DIRECTION:
+            wheel[0] = reference.target_i[0]
+
+    controller = CustomController.from_python(control)
+    pointing = CustomController.from_python(point, with_pointing=True)
+    estimator = CustomEstimator.from_python(
+        estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+    )
+    control_ref = weakref.ref(controller.kernel)
+    estimate_ref = weakref.ref(estimator.kernel)
+    pointing_ref = weakref.ref(pointing.kernel)
+    controls = prepare_custom([controller, pointing])
+    estimates = prepare_custom_estimator(estimator)
+    del controller, estimator, pointing
+    gc.collect()
+    assert control_ref() is not None
+    assert pointing_ref() is not None
+    assert estimate_ref() is not None
+    del controls, estimates

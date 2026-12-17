@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: genadcs-style
+        name: Check changed source lines
+        entry: python .github/scripts/check_changes.py HEAD
+        language: system
+        pass_filenames: false
+        files: '\.(pyi?|rs|cpp|cc|cxx|hpp|hh|hxx|h)$'

@@ -1,6 +1,6 @@
 extends RefCounted
 ## Client for the ADCS visualization stream, protocol v1.
-## GDScript port of ADCS/viz/client.py; see docs/source/viz/protocol_v1.rst.
+## GDScript port of GenADCS/backends/shared/viewer/client.py; see docs/source/viz/protocol_v1.rst.
 ## Started from the Phase 0 prototype (viewer_proto/src/viz_stream.gd).
 
 const MAGIC := "ADVZ"
@@ -79,6 +79,10 @@ func poll_messages() -> Array:
 		var got: Array = tcp.get_data(n)
 		if got[0] == OK:
 			_buf.append_array(got[1])
+	return _parse_buffer()
+
+
+func _parse_buffer() -> Array:
 	var out: Array = _pending
 	_pending = []
 	var off := 0

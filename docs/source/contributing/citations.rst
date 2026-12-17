@@ -307,9 +307,13 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - R\. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *IEEE International Conference on Acoustics, Speech, and Signal Processing (ICASSP)*, 2001, pp. 3461-3464.
      - `doi:10.1109/ICASSP.2001.940586 <https://doi.org/10.1109/ICASSP.2001.940586>`__
    * - Unscented filtering for spacecraft attitude
-     - All UKF and SRUKF classes
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
      - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
      - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
+   * - Related work on unscented filtering with quaternions and on manifolds
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
+     - E\. Kraft, "A Quaternion-Based Unscented Kalman Filter for Orientation Tracking," *Sixth International Conference of Information Fusion*, 2003, pp. 47-54. C. Hertzberg, R. Wagner, U. Frese and L. Schröder, "Integrating Generic Sensor Fusion Algorithms with Sound State Representations through Encapsulation of Manifolds," *Information Fusion*, Vol. 14, No. 1, 2013, pp. 57-77.
+     - `doi:10.1109/ICIF.2003.177425 <https://doi.org/10.1109/ICIF.2003.177425>`__; `doi:10.1016/j.inffus.2011.08.003 <https://doi.org/10.1016/j.inffus.2011.08.003>`__
    * - Rigid-body process model and left-error state transition of the plain filters (``propagation="dynamics"``)
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AttitudeSequentialSRUKF``
      - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014.
@@ -423,14 +427,10 @@ has no recorded source, the entry says so.
      - ``helpers/math/frames``
      - IAU 1976 precession: J. H. Lieske, T. Lederle, W. Fricke and B. Morando, "Expressions for the Precession Quantities Based upon the IAU (1976) System of Astronomical Constants," *Astronomy and Astrophysics*, Vol. 58, No. 1-2, 1977, pp. 1-16. Nutation: P. K. Seidelmann, "1980 IAU Theory of Nutation: The Final Report of the IAU Working Group on Nutation," *Celestial Mechanics*, Vol. 27, No. 1, 1982, pp. 79-106; GenADCS keeps the four largest terms, rounded to 0.01 arcsecond. Greenwich mean sidereal time (GMST82): S. Aoki, B. Guinot, G. H. Kaplan, H. Kinoshita, D. D. McCarthy and P. K. Seidelmann, "The New Definition of Universal Time," *Astronomy and Astrophysics*, Vol. 105, No. 2, 1982, pp. 359-361.
      - `Nutation, doi:10.1007/BF01228952 <https://doi.org/10.1007/BF01228952>`__
-   * - WGS 84 ellipsoid; Earth's gravitational parameter and reference radius
-     - ``ecef_to_geodetic``, ``Earth``, ``JGravityModel``
-     - National Imagery and Mapping Agency, *Department of Defense World Geodetic System 1984: Its Definition and Relationships with Local Geodetic Systems*, NIMA TR8350.2, 3rd ed., 4 July 1997, with Amendment 1 of 3 January 2000: semi-major axis 6 378 137.0 m, first eccentricity squared 6.69437999014e-3, GM = 3.986004418e14 m\ :sup:`3`/s\ :sup:`2`. The same GM is in Table 1.1 of the *IERS Conventions (2010)*, IERS Technical Note No. 36.
+   * - WGS 84 ellipsoid for altitude and geometry
+     - ``ecef_to_geodetic``, ``Earth``
+     - National Imagery and Mapping Agency, *Department of Defense World Geodetic System 1984: Its Definition and Relationships with Local Geodetic Systems*, NIMA TR8350.2, 3rd ed., 4 July 1997, with Amendment 1 of 3 January 2000: semi-major axis 6 378 137.0 m, first eccentricity squared 6.69437999014e-3. The gravity model uses the EGM2008 parameters cited above.
      - `NIMA TR8350.2 (archived copy) <https://web.archive.org/web/20210301161832/https://earth-info.nga.mil/GandG/publications/tr8350.2/wgs84fin.pdf>`__; `IERS Conventions (2010), chapter 1 <https://iers-conventions.obspm.fr/content/chapter1/icc1.pdf>`__
-   * - Earth zonal harmonics J2 to J6
-     - ``JGravityModel``
-     - EGM96: F. G. Lemoine, S. C. Kenyon, J. K. Factor et al., *The Development of the Joint NASA GSFC and the National Imagery and Mapping Agency (NIMA) Geopotential Model EGM96*, NASA/TP-1998-206861, 1998. EGM2008: N. K. Pavlis, S. A. Holmes, S. C. Kenyon and J. K. Factor, "The Development and Evaluation of the Earth Gravitational Model 2008 (EGM2008)," *Journal of Geophysical Research: Solid Earth*, Vol. 117, No. B4, 2012. Coefficients as distributed by the International Centre for Global Earth Models (ICGEM): E. S. Ince et al., "ICGEM – 15 Years of Successful Collection and Distribution of Global Gravitational Models, Associated Services, and Future Plans," *Earth System Science Data*, Vol. 11, No. 2, 2019, pp. 647-674. The code's J2, J5 and J6 equal the unnormalized EGM96 zonal coefficients; its J3 and J4 equal the EGM2008 (tide-free) ones. Its GM and reference radius are the WGS 84 values above, not those of either model.
-     - `EGM2008, doi:10.1029/2011JB008916 <https://doi.org/10.1029/2011JB008916>`__; `ICGEM, doi:10.5194/essd-11-647-2019 <https://doi.org/10.5194/essd-11-647-2019>`__; `ICGEM model list <https://icgem.gfz-potsdam.de/tom_longtime>`__
    * - Gravitational parameters of the Sun and the Moon
      - ``lunisolar``
      - The Sun's GM is the DE405 value (header constants GMS and AU), and the Moon's GM 4902.800076 km\ :sup:`3`/s\ :sup:`2` is Table 1 of W. M. Folkner, J. G. Williams, and D. H. Boggs, "The Planetary and Lunar Ephemeris DE 421," *IPN Progress Report* 42-178 (2009). DE421 is the ephemeris these are used with; its solar GM is 1.7e-10 larger.

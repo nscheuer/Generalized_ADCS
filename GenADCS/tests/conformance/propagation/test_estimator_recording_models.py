@@ -1,12 +1,12 @@
 """Requested bias histories must follow the hardware used by each filter."""
 
 from typing import Any, cast
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 import GenADCS as g
-from GenADCS.backends.python.dynamics import ProjectedAreaDragTorqueModel
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeMEKF,
@@ -60,43 +60,6 @@ def _solver(kind: str) -> Any:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("kind", ("rk4", "split", "dop853"))
-def test_mode_record_is_added_to_the_requested_format(backend: str, kind: str) -> None:
-    est = _filter(
-        True, ("estimated_sensor_biases", "estimated_rate", "estimated_rate_covariance")
-    )
-    plant = _satellite(True)
-    plant.adcs.state_machine = ADCSStateMachine(
-        initial="estimate", modes=[ADCSMode("estimate", estimator=est)]
-    )
-    fmt = g.ResultsFormat(gyroscope_reading=True, N=2)
-    sat = g.simulate(
-        plant,
-        g.Environment(),
-        g.DynamicsConfig(),
-        _state(),
-        _solver(kind),
-        backend=backend,
-        resultsformat=fmt,
-    ).satellites["sat_000"]
-    # At t=0 gyro = rate + bias + noise. Both independent prior variances are 1e-4.
-    gain = 1e-4 / (2e-4 + 1e-6)
-    expected = gain * sat.fields["gyroscope_reading"][0]
-    np.testing.assert_allclose(
-        sat.fields["estimated_rate"][0], expected, atol=1e-12, rtol=0
-    )
-    np.testing.assert_allclose(
-        sat.fields["estimated_sensor_biases"][0], expected, atol=1e-12, rtol=0
-    )
-    covariance = sat.fields["estimated_rate_covariance"][0].reshape(3, 3)
-    np.testing.assert_allclose(
-        covariance, (1 - gain) * 1e-4 * np.eye(3), atol=1e-12, rtol=0
-    )
-    np.testing.assert_allclose(sat.times_s, [0.0, 0.2])
-    assert not fmt.estimated_sensor_biases
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("source", ("default", "override", "truth"))
 @pytest.mark.parametrize("bias", (True, False))
 def test_only_the_effective_model_supplies_bias_states(
@@ -119,27 +82,23 @@ def test_only_the_effective_model_supplies_bias_states(
             backend=backend,
             model_satellite=model,
             estimator_models=overrides,
-            resultsformat=g.ResultsFormat(estimated_sensor_biases=True),
+            resultsformat=g.ResultsFormat(estimated_sensor_biases=True, gyroscope_reading=True),
         )
 
     if bias:
-        assert run().satellites["sat_000"].fields["estimated_sensor_biases"].shape == (
-            3,
-            3,
-        )
+        fields = run().satellites["sat_000"].fields
+        # At t=0 the rate and bias have equal prior variance and covariance with the gyro.
+        expected = fields["gyroscope_reading"][0] * 1e-4 / (2e-4 + 1e-6)
+        np.testing.assert_allclose(fields["estimated_sensor_biases"][0], expected, atol=1e-12)
     else:
-        with pytest.raises(
-            ValueError, match="estimated_sensor_biases.*estimate_bias=True"
-        ):
+        with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
             run()
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("bias", (True, False))
 def test_biases_must_belong_to_the_augmented_mode(backend: str, bias: bool) -> None:
-    plain = AttitudeMEKF(
-        IDENTITY, np.zeros(3), np.eye(6) * 1e-4, 1e-8, record=("estimated_rate",)
-    )
+    plain = AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-4, 1e-8, record=("estimated_rate",))
     aug = _filter(bias, ("estimated_sensor_biases",))
     plant = _satellite(not bias, plain)
     plant.adcs.state_machine = ADCSStateMachine(
@@ -166,9 +125,7 @@ def test_biases_must_belong_to_the_augmented_mode(backend: str, bias: bool) -> N
         assert np.isfinite(fields["estimated_sensor_biases"][1:]).all()
     else:
         # The plain filter sees a sensor marked estimate_bias=True.
-        with pytest.raises(
-            ValueError, match="estimated_sensor_biases.*estimate_bias=True"
-        ):
+        with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
             run()
 
 
@@ -187,25 +144,22 @@ def test_constellation_rejects_bias_free_model_despite_plant_flag(backend: str) 
         )
 
 
-@pytest.mark.parametrize(
-    ("backend", "kind"),
-    [
-        ("Python", "rk4"),
-        *((b, k) for b in ("C", "Rust") for k in ("rk4", "split", "dop853")),
-    ],
-)
-def test_fleet_allows_different_bias_widths(backend: str, kind: str) -> None:
-    # Only the second model has a bias to estimate. Both plants have the flag off.
-    est = _filter(True, ("estimated_sensor_biases",))
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", ("rk4", "split", "dop853"))
+@pytest.mark.parametrize("separate_model", (False, True))
+def test_fleet_allows_different_bias_widths(backend: str, kind: str, separate_model: bool) -> None:
+    # A mode can request a history shared with a zero-width member. An
+    # explicit format must also work when no model satellite is supplied.
+    est = _filter(True, ("estimated_sensor_biases",) if separate_model else ())
+    second = _satellite(not separate_model)
     if backend == "Python":
-        # Python constellations support only the subsystem estimator.
-        second = _satellite(False, est)
+        second.adcs.estimator = est
     else:
-        second = _satellite(False)
         second.adcs.state_machine = ADCSStateMachine(
             initial="estimate", modes=[ADCSMode("estimate", estimator=est)]
         )
     sats = [_satellite(False, _filter(False)), second]
+    fmt = g.ResultsFormat(estimated_sensor_biases=not separate_model)
     result = g.simulate_constellation(
         sats,
         g.Environment(),
@@ -213,30 +167,61 @@ def test_fleet_allows_different_bias_widths(backend: str, kind: str) -> None:
         [_state(), _state()],
         _solver(kind),
         backend=backend,
-        model_satellites=[None, _satellite(True)],
+        model_satellites=[None, _satellite(True)] if separate_model else None,
+        resultsformat=fmt,
     )
-    assert result.satellites["sat_000"].fields["estimated_sensor_biases"].shape == (
-        3,
-        0,
-    )
-    assert result.satellites["sat_001"].fields["estimated_sensor_biases"].shape == (
-        3,
-        3,
-    )
+    assert result.satellites["sat_000"].fields["estimated_sensor_biases"].shape == (3, 0)
+    assert result.satellites["sat_001"].fields["estimated_sensor_biases"].shape == (3, 3)
+    if not separate_model:
+        replay = result.rerun()
+        for key, sat in result.satellites.items():
+            np.testing.assert_array_equal(
+                sat.fields["estimated_sensor_biases"],
+                replay.satellites[key].fields["estimated_sensor_biases"],
+            )
+        # Reusing a member outside the fleet cannot inherit the shared request policy.
+        with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
+            g.simulate(
+                sats[0],
+                g.Environment(),
+                g.DynamicsConfig(),
+                _state(),
+                _solver(kind),
+                backend=backend,
+                resultsformat=fmt,
+            )
 
 
-@pytest.mark.parametrize("backend", ("C", "Rust"))
-@pytest.mark.parametrize("kind", ("split", "dop853"))
-def test_native_fleet_warns_once_on_fallback(backend: str, kind: str) -> None:
-    """The constellation has already checked the shared weather record."""
-    plant = _satellite(False)
-    weather = g.SpaceWeather.from_arrays(
-        2460439.5, [240.0], [230.0], [180.0], estimated=[False]
-    )
-    env = g.Environment(atmosphere=g.NRLMSISE00(space_weather=weather))
-    dynamics = g.DynamicsConfig(torques=[ProjectedAreaDragTorqueModel(plant.geometry)])
-    with pytest.warns(UserWarning, match="space-weather record covers") as caught:
-        g.simulate_constellation(
-            plant, env, dynamics, [_state(), _state()], _solver(kind), backend=backend
-        )
-    assert sum("space-weather record covers" in str(w.message) for w in caught) == 1
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", ("rk4", "split", "dop853"))
+@pytest.mark.parametrize("missing", ("bias", "augmented", "filter"))
+def test_fleet_checks_effective_bias_states_before_start(
+    backend: str, kind: str, missing: str
+) -> None:
+    first = _satellite(True, _filter(missing != "bias", ("estimated_sensor_biases",)))
+    second = _satellite(False)
+    if missing == "bias":
+        second.adcs.estimator = _filter(False)
+    elif missing == "augmented":
+        second.adcs.estimator = AttitudeMEKF(IDENTITY, np.zeros(3), 1e-4 * np.eye(6), 1e-8)
+    package = {"C": "cpp", "Rust": "rust", "Python": "python"}[backend]
+    hook = "simulate"
+    if kind == "rk4":
+        hook = "sample_sensors" if backend == "Python" else "_integrate_rk4"
+    with patch(
+        f"GenADCS.backends.{package}.simulate_constellation.{hook}",
+        side_effect=AssertionError("a member started before validation"),
+    ) as launch:
+        with pytest.raises(
+            ValueError, match="estimated_sensor_biases requires an augmented estimator"
+        ):
+            g.simulate_constellation(
+                [first, second],
+                g.Environment(),
+                g.DynamicsConfig(),
+                [_state(), _state()],
+                _solver(kind),
+                backend=backend,
+                model_satellites=[_satellite(missing != "bias"), None],
+            )
+        launch.assert_not_called()

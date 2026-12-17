@@ -2,12 +2,8 @@ name: Run C++/Rust/Python Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, 3_0/playground]
   pull_request:
-    # Temporarily skip CI for PRs targeting the playground integration
-    # branch; remove the ignore once the batch of PRs has been merged.
-    branches-ignore:
-      - 3_0/playground
   workflow_dispatch:
 
 permissions:
