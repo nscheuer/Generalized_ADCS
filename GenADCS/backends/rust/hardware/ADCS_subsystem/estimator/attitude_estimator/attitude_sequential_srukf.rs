@@ -104,6 +104,8 @@ fn ukf_weights(
     Ok((gamma, w_m, w_c))
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn jacobi_eigh_n<const N: usize>(mut a: [[f64; N]; N]) -> ([f64; N], [[f64; N]; N]) {
     let mut v = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }));
     for _ in 0..(64 * N * N) {
@@ -184,6 +186,8 @@ fn cholesky_n<const N: usize>(a: [[f64; N]; N]) -> Result<[[f64; N]; N], &'stati
     Ok(l)
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn cholesky_psd_n<const N: usize>(p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
     if p.iter().flatten().any(|x| !x.is_finite()) {
         return Err("UKF covariance must be finite");
@@ -308,6 +312,8 @@ fn rank1_fallback<const N: usize>(
 
 /// Householder QR on the first `rows` rows of `a` (`rows >= COLS`), returning lower-triangular
 /// `S = R^T` with non-negative diagonal entries.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn qr_to_lower<const MAX_ROWS: usize, const COLS: usize>(
     mut a: [[f64; COLS]; MAX_ROWS],
     rows: usize,
@@ -678,6 +684,8 @@ struct SquareRootCorrection {
     p_zz: Mat3,
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn correct_srukf_m<const M: usize>(
     q: [f64; 4],
     w: [f64; 3],
@@ -1180,8 +1188,8 @@ fn step_impl(
                         .sum();
                     let terms =
                         coarse_sun_censoring(config, i, z_mean[0], variance, observed[0]);
-                    for k in 0..SIGMA_COUNT {
-                        dz_pts[k][0] *= terms.slope;
+                    for point in &mut dz_pts[..SIGMA_COUNT] {
+                        point[0] *= terms.slope;
                     }
                     residual[0] = observed[0] - terms.expected;
                     // correct_srukf reads the noise standard deviation from here.

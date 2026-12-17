@@ -1074,8 +1074,8 @@ pub(super) fn build_control_loop_context(
     .map_err(PyValueError::new_err)?;
 
     let mut obc_gt = ObcGoalTable::new();
-    for i in 1..adcs_sm_rt.goal_objects.len() {
-        obc_gt.register_named(Some(adcs_sm_rt.goal_objects[i].clone()), "Goal");
+    for goal in adcs_sm_rt.goal_objects.iter().skip(1) {
+        obc_gt.register_named(Some(goal.clone()), "Goal");
     }
     let mut adcs_mode_to_id = BTreeMap::new();
     for (idx, name) in adcs_sm_rt.mode_names.iter().enumerate() {

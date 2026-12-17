@@ -867,8 +867,8 @@ pub(crate) fn compute_measurement_sigma_points(
             sensor_config.orientation[i],
         ));
         let mut z_pts = Vec::with_capacity(count);
-        for k in 0..count {
-            z_pts.push(normalize(mul(mount_q, pts.q_pts[k])));
+        for &q_pt in &pts.q_pts[..count] {
+            z_pts.push(normalize(mul(mount_q, q_pt)));
         }
         let z_mean = quaternion_mean_dyn(&z_pts, &pts.w_m);
         let z_mean_conj = conjugate(z_mean);

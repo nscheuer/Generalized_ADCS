@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::attitude_determination::{
     quest, step_determination, step_request, triad, AttitudeQUEST, AttitudeREQUEST, AttitudeTRIAD,
     REQUEST_MEMORY_SIZE,

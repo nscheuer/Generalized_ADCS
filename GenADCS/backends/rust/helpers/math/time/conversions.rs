@@ -143,10 +143,8 @@ pub fn jd_to_utc_calendar_fields_native(jd: f64) -> (i32, i32, i32, f64) {
 pub fn day_of_year_native(year: i32, month: i32, day: i32) -> i32 {
     let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let mut n = day;
-    for i in 0..(month - 1).max(0) as usize {
-        if i < 12 {
-            n += lengths[i]
-        }
+    for length in lengths.iter().take((month - 1).max(0) as usize) {
+        n += length
     }
     if month > 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
         n += 1

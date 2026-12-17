@@ -137,6 +137,8 @@ pub(crate) fn is_psd<Row: AsRef<[f64]>>(rows: &[Row]) -> bool {
     min_eigenvalue(corr) >= -tol
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 pub(crate) fn min_eigenvalue(mut a: Vec<Vec<f64>>) -> f64 {
     let n = a.len();
     for _ in 0..(64 * n * n) {

@@ -97,6 +97,8 @@ impl AttitudeBatchedUKF {
 
 /// Predict, then apply the stacked update of every sensor except the fine Sun and Earth
 /// sensors (codes 4 and 5), which `fine_sensor_updates` applies afterwards.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn predict_and_stack(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -237,8 +239,8 @@ fn predict_and_stack(
                         .map(|k| w_c[k] * dz_t[m_total][k] * dz_t[m_total][k])
                         .sum();
                     let terms = coarse_sun_censoring(config, i, z_mean_a, variance, observed[0]);
-                    for k in 0..SIGMA_COUNT {
-                        dz_t[m_total][k] *= terms.slope;
+                    for value in &mut dz_t[m_total][..SIGMA_COUNT] {
+                        *value *= terms.slope;
                     }
                     res_all[m_total] = observed[0] - terms.expected;
                     coarse_sun_noise = Some(terms.noise);

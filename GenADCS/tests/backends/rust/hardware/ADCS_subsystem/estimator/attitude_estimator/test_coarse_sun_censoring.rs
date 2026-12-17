@@ -6,6 +6,8 @@
 //! over the cosine and the noise, and from them the best linear update.
 //! Prior: 0.005 rad per axis, so the cosine is linear in the attitude error to
 //! a few 1e-3 of its spread.
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
 
 use std::f64::consts::PI;
 

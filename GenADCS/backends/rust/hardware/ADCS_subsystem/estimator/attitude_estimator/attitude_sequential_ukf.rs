@@ -152,8 +152,8 @@ pub(crate) fn second_order_noise(
                     diff[j] += 4.0 * su * sv * wrap_angle(z[j] - z_center[j]);
                 }
             }
-            for j in 0..2 {
-                diff[j] *= 2.0 * w_m[1];
+            for value in &mut diff[..2] {
+                *value *= 2.0 * w_m[1];
             }
             for j in 0..2 {
                 for k in 0..2 {
@@ -200,6 +200,8 @@ pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 
     alpha
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn jacobi_eigh6(mut a: Mat6) -> ([f64; 6], Mat6) {
     let mut v = identity6();
     for _ in 0..(64 * 6 * 6) {
@@ -276,6 +278,8 @@ pub(crate) fn cholesky6(a: Mat6) -> Result<Mat6, &'static str> {
     Ok(l)
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn cholesky_psd(p: Mat6) -> Result<Mat6, &'static str> {
     if p.iter().flatten().any(|x| !x.is_finite()) {
         return Err("UKF covariance must be finite");
@@ -1066,8 +1070,8 @@ fn step_impl(
                         .sum();
                     let terms =
                         coarse_sun_censoring(config, i, z_mean[0], variance, observed[0]);
-                    for k in 0..SIGMA_COUNT {
-                        dz_pts[k][0] *= terms.slope;
+                    for point in &mut dz_pts[..SIGMA_COUNT] {
+                        point[0] *= terms.slope;
                     }
                     residual[0] = observed[0] - terms.expected;
                     r[0][0] = terms.noise;

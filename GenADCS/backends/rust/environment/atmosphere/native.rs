@@ -74,8 +74,8 @@ fn native_calendar(jd: f64) -> (i32, i32, i32, f64) {
 fn day_of_year(year: i32, month: i32, day: i32) -> i32 {
     let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let mut sum = day;
-    for m in 0..(month - 1).max(0) as usize {
-        sum += days[m];
+    for length in &days[..(month - 1).max(0) as usize] {
+        sum += length;
     }
     if month > 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) {
         sum += 1;

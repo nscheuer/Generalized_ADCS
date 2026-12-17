@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::NativeCoarseSunSensor as CoarseSunSensor;
 use std::f64::consts::PI;
 

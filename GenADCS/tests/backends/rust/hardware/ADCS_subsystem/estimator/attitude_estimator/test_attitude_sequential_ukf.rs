@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
     predict, quaternion_mean, step, step_diagnostics, step_with_underweighting,

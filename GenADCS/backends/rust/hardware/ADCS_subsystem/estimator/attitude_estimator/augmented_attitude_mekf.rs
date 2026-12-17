@@ -1335,6 +1335,8 @@ pub fn step_diagnostics(
 
 // --- Math helpers ---
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
     let mut mat = [
         [a[0][0], a[0][1], a[0][2], b[0]],

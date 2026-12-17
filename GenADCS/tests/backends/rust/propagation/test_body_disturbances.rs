@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 // Constant torques and leak forces in the native coupled loops, against
 // closed forms: with an isotropic inertia (w x J w = 0) each plant step's
 // momentum change is J dw = T_n dt, where T_n = T0 + L z_n is held over the

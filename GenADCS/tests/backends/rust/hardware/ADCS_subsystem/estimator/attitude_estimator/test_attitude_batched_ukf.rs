@@ -1,3 +1,6 @@
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::attitude_batched_ukf::{
     predict, step, step_diagnostics, AttitudeBatchedUKF, COVARIANCE_SIZE,
 };
