@@ -131,6 +131,7 @@ def _simulate(
             normalized_innovation_squared=diagnostics,
         ),
         seed=7,
+        model_satellite=satellite,  # the filters know each fixed bias
     )
     return next(iter(result.satellites.values())).fields
 
