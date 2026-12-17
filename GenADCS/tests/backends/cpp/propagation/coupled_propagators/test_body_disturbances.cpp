@@ -90,4 +90,10 @@ int main() {
         "force draw");
   check((leak.disturbance_torque_b - Eigen::Vector3d(0.0, 0.1, 0.0).cross(draw)).norm() < 1e-20,
         "arm x draw torque");
+  // Equal bounds suppress only the noise and its moment.
+  leak.disturbance_profiles.push_back(Eigen::Matrix3d::Zero());
+  refresh_body_disturbances(leak, 4);
+  check(leak.disturbance_force_b == leak.disturbance_force_nominal,
+        "zero noise bounds preserve the force");
+  check(leak.disturbance_torque_b.isZero(0.0), "zero noise bounds suppress the moment");
 }

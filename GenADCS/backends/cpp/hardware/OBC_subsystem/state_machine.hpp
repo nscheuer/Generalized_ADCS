@@ -51,10 +51,10 @@ private:
   std::optional<HardwareMaskSpec> actuators_;
 };
 
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 class InFOV final : public Trigger {
 public:
-  InFOV(double lat, double lon, double alt = 0.0,
+  InFOV(double lat, double lon, double alt_km = 0.0,
         double max_off_nadir_deg = 45.0, bool negate = false,
         std::shared_ptr<omni::hardware::goals::Goal> goal = nullptr);
 
@@ -62,7 +62,7 @@ public:
 
   double lat() const { return lat_; }
   double lon() const { return lon_; }
-  double alt() const { return alt_; }
+  double alt_km() const { return alt_km_; }
   double max_off_nadir_deg() const { return max_off_nadir_deg_; }
   bool negate() const { return negate_; }
   const std::shared_ptr<omni::hardware::goals::Goal> &goal() const {
@@ -72,7 +72,7 @@ public:
 private:
   double lat_;
   double lon_;
-  double alt_;
+  double alt_km_;
   double max_off_nadir_deg_;
   bool negate_;
   std::shared_ptr<omni::hardware::goals::Goal> goal_;
@@ -211,24 +211,24 @@ private:
   double time_s_;
 };
 
-/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
+/// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
 class GroundStationElevationAbove final : public Trigger {
 public:
-  GroundStationElevationAbove(double lat, double lon, double alt = 0.0,
+  GroundStationElevationAbove(double lat, double lon, double alt_km = 0.0,
                               double min_el_deg = 5.0, bool negate = false);
 
   GroundStationElevationAbove inverted() const;
 
   double lat() const { return lat_; }
   double lon() const { return lon_; }
-  double alt() const { return alt_; }
+  double alt_km() const { return alt_km_; }
   double min_el_deg() const { return min_el_deg_; }
   bool negate() const { return negate_; }
 
 private:
   double lat_;
   double lon_;
-  double alt_;
+  double alt_km_;
   double min_el_deg_;
   bool negate_;
 };

@@ -289,8 +289,8 @@ inline NonDetectionTerms non_detection_sigma_terms(Angles &dz_pts,
 inline Eigen::MatrixXd direction_factor(Eigen::MatrixXd p) {
   const Eigen::Index n = p.rows();
   Eigen::MatrixXd l = Eigen::MatrixXd::Zero(n, n);
-  const double tol = 64 * std::numeric_limits<double>::epsilon() *
-                     p.diagonal().cwiseAbs().maxCoeff();
+  const double tol =
+      64 * std::numeric_limits<double>::epsilon() * p.diagonal().cwiseAbs().maxCoeff();
   for (Eigen::Index k = 0; k < n; ++k) {
     Eigen::Index pivot;
     const double d = p.diagonal().maxCoeff(&pivot);

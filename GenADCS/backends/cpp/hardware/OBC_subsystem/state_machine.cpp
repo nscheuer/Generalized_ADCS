@@ -19,11 +19,11 @@ Telecommand::Telecommand(std::string command,
   }
 }
 
-InFOV::InFOV(double lat, double lon, double alt, double max_off_nadir_deg,
+InFOV::InFOV(double lat, double lon, double alt_km, double max_off_nadir_deg,
              bool negate, std::shared_ptr<omni::hardware::goals::Goal> goal)
-    : lat_(lat), lon_(lon), alt_(alt), max_off_nadir_deg_(max_off_nadir_deg),
+    : lat_(lat), lon_(lon), alt_km_(alt_km), max_off_nadir_deg_(max_off_nadir_deg),
       negate_(negate), goal_(std::move(goal)) {
-  if (!std::isfinite(lat_) || !std::isfinite(lon_) || !std::isfinite(alt_) ||
+  if (!std::isfinite(lat_) || !std::isfinite(lon_) || !std::isfinite(alt_km_) ||
       !std::isfinite(max_off_nadir_deg_)) {
     throw std::invalid_argument("InFOV parameters must be finite");
   }
@@ -40,7 +40,7 @@ InFOV::InFOV(double lat, double lon, double alt, double max_off_nadir_deg,
 }
 
 InFOV InFOV::inverted() const {
-  return InFOV(lat_, lon_, alt_, max_off_nadir_deg_, !negate_, nullptr);
+  return InFOV(lat_, lon_, alt_km_, max_off_nadir_deg_, !negate_, nullptr);
 }
 
 After::After(double duration) : duration_(duration) {
@@ -110,12 +110,12 @@ MissionTimeAfter::MissionTimeAfter(double time_s) : time_s_(time_s) {
 }
 
 GroundStationElevationAbove::GroundStationElevationAbove(double lat, double lon,
-                                                         double alt,
+                                                         double alt_km,
                                                          double min_el_deg,
                                                          bool negate)
-    : lat_(lat), lon_(lon), alt_(alt), min_el_deg_(min_el_deg),
+    : lat_(lat), lon_(lon), alt_km_(alt_km), min_el_deg_(min_el_deg),
       negate_(negate) {
-  if (!std::isfinite(lat_) || !std::isfinite(lon_) || !std::isfinite(alt_) ||
+  if (!std::isfinite(lat_) || !std::isfinite(lon_) || !std::isfinite(alt_km_) ||
       !std::isfinite(min_el_deg_)) {
     throw std::invalid_argument(
         "GroundStationElevationAbove parameters must be finite");
@@ -133,7 +133,7 @@ GroundStationElevationAbove::GroundStationElevationAbove(double lat, double lon,
 }
 
 GroundStationElevationAbove GroundStationElevationAbove::inverted() const {
-  return GroundStationElevationAbove(lat_, lon_, alt_, min_el_deg_, !negate_);
+  return GroundStationElevationAbove(lat_, lon_, alt_km_, min_el_deg_, !negate_);
 }
 
 namespace {

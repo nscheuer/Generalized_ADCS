@@ -1,3 +1,5 @@
+// Modified Rodrigues parameters of the rotation that a scalar-first
+// quaternion describes. See docs/source/CONVENTIONS.md.
 pub fn mrp_to_quaternion_native(parameters: [f64; 3]) -> [f64; 4] {
     let norm_squared = dot(&parameters, &parameters);
     let denominator = 1.0 + norm_squared;

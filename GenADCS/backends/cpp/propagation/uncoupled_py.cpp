@@ -89,92 +89,80 @@ hardware::Sensor as_sensor(py::handle value) {
   throw py::type_error("sensors must contain native C++ sensor objects");
 }
 
-std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
+std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
   namespace g = hardware::goals;
-  if (obj.is_none())
+  // This runs once per goal at setup. All backends read the same snapshot.
+  const auto record =
+      py::module_::import("GenADCS.backends.shared.goal_records").attr("lower_goal")(goal);
+  const int kind = record.attr("kind").cast<int>();
+  const auto boresight = [&]() { return record.attr("boresight").cast<Eigen::Vector3d>(); };
+  const auto constrain_roll = [&]() { return record.attr("constrain_roll").cast<bool>(); };
+  if (kind == hardware::GOAL_NONE)
     return std::make_shared<g::NoGoal>();
-  if (py::isinstance<g::Goal>(obj))
-    return obj.cast<std::shared_ptr<g::Goal>>();
-  const std::string tname =
-      py::str(py::type::handle_of(obj).attr("__name__")).cast<std::string>();
-  const auto boresight = [&]() {
-    return obj.attr("_boresight").cast<Eigen::Vector3d>();
-  };
-  const auto constrain_roll = [&]() {
-    return py::hasattr(obj, "constrain_roll") &&
-           obj.attr("constrain_roll").cast<bool>();
-  };
-  if (tname == "NoGoal")
-    return std::make_shared<g::NoGoal>();
-  if (tname == "NadirGoal")
+  if (kind == hardware::GOAL_NADIR)
     return std::make_shared<g::NadirGoal>(boresight(), constrain_roll());
-  if (tname == "ZenithGoal")
+  if (kind == hardware::GOAL_ZENITH)
     return std::make_shared<g::ZenithGoal>(boresight(), constrain_roll());
-  if (tname == "AlongTrackGoal")
+  if (kind == hardware::GOAL_ALONG_TRACK)
     return std::make_shared<g::AlongTrackGoal>(boresight(), constrain_roll());
-  if (tname == "CrossTrackGoal")
+  if (kind == hardware::GOAL_CROSS_TRACK)
     return std::make_shared<g::CrossTrackGoal>(boresight(), constrain_roll());
-  if (tname == "VelocityGoal")
+  if (kind == hardware::GOAL_VELOCITY)
     return std::make_shared<g::VelocityGoal>(boresight(), constrain_roll());
-  if (tname == "SunGoal")
-    return std::make_shared<g::SunGoal>(
-        boresight(), constrain_roll(),
-        py::getattr(obj, "roll_reference", py::str("along_track")).cast<std::string>());
-  if (tname == "BFieldGoal")
+  if (kind == hardware::GOAL_SUN)
+    return std::make_shared<g::SunGoal>(boresight(), constrain_roll(),
+                                        record.attr("roll_reference").cast<std::string>());
+  if (kind == hardware::GOAL_BFIELD)
     return std::make_shared<g::BFieldGoal>(boresight(), constrain_roll());
-  if (tname == "AntiBFieldGoal")
+  if (kind == hardware::GOAL_ANTI_BFIELD)
     return std::make_shared<g::AntiBFieldGoal>(boresight(), constrain_roll());
-  if (tname == "PerpBFieldGoal")
+  if (kind == hardware::GOAL_PERP_BFIELD)
     return std::make_shared<g::PerpBFieldGoal>(boresight(), constrain_roll());
-  if (tname == "QuaternionGoal") {
-    return std::make_shared<g::QuaternionGoal>(
-        obj.attr("quaternion").cast<Eigen::Vector4d>(),
-        obj.attr("rate").cast<Eigen::Vector3d>());
+  if (kind == hardware::GOAL_QUATERNION) {
+    return std::make_shared<g::QuaternionGoal>(record.attr("quaternion").cast<Eigen::Vector4d>(),
+                                               record.attr("rate").cast<Eigen::Vector3d>());
   }
-  if (tname == "AngularRateGoal") {
-    return std::make_shared<g::AngularRateGoal>(
-        obj.attr("rate").cast<Eigen::Vector3d>());
+  if (kind == hardware::GOAL_ANGULAR_RATE) {
+    return std::make_shared<g::AngularRateGoal>(record.attr("rate").cast<Eigen::Vector3d>());
   }
-  if (tname == "VectorGoal") {
+  if (kind == hardware::GOAL_VECTOR) {
     std::optional<g::Vector3> ir = std::nullopt;
-    py::object ir_obj = obj.attr("inertial_roll");
+    py::object ir_obj = record.attr("inertial_roll");
     if (!ir_obj.is_none()) {
       ir = ir_obj.cast<Eigen::Vector3d>();
     }
     std::optional<g::Vector3> br = std::nullopt;
-    py::object br_obj = obj.attr("body_roll");
+    py::object br_obj = record.attr("body_roll");
     if (!br_obj.is_none()) {
       br = br_obj.cast<Eigen::Vector3d>();
     }
-    return std::make_shared<g::VectorGoal>(
-        obj.attr("inertial_vector").cast<Eigen::Vector3d>(),
-        obj.attr("body_axis").cast<Eigen::Vector3d>(), ir, br,
-        constrain_roll());
+    return std::make_shared<g::VectorGoal>(record.attr("inertial_vector").cast<Eigen::Vector3d>(),
+                                           record.attr("body_axis").cast<Eigen::Vector3d>(), ir, br,
+                                           constrain_roll());
   }
-  if (tname == "TwoVectorGoal") {
+  if (kind == hardware::GOAL_TWO_VECTOR) {
     Eigen::Matrix<double, 2, 3> iv;
-    iv.row(0) = obj.attr("inertial_first").cast<Eigen::Vector3d>();
-    iv.row(1) = obj.attr("inertial_second").cast<Eigen::Vector3d>();
+    iv.row(0) = record.attr("inertial_first").cast<Eigen::Vector3d>();
+    iv.row(1) = record.attr("inertial_second").cast<Eigen::Vector3d>();
     Eigen::Matrix<double, 2, 3> bv;
-    bv.row(0) = obj.attr("body_first").cast<Eigen::Vector3d>();
-    bv.row(1) = obj.attr("body_second").cast<Eigen::Vector3d>();
+    bv.row(0) = record.attr("body_first").cast<Eigen::Vector3d>();
+    bv.row(1) = record.attr("body_second").cast<Eigen::Vector3d>();
     return std::make_shared<g::TwoVectorGoal>(iv, bv);
   }
-  if (tname == "CoordinateGoal") {
-    return std::make_shared<g::CoordinateGoal>(
-        obj.attr("lat_deg").cast<double>(), obj.attr("lon_deg").cast<double>(),
-        obj.attr("alt_km").cast<double>(), boresight(),
-        obj.attr("constrain_roll").cast<bool>());
+  if (kind == hardware::GOAL_COORDINATE) {
+    return std::make_shared<g::CoordinateGoal>(record.attr("lat_deg").cast<double>(),
+                                               record.attr("lon_deg").cast<double>(),
+                                               record.attr("alt_km").cast<double>(), boresight(),
+                                               record.attr("constrain_roll").cast<bool>());
   }
-  if (tname == "CoordinateFMCGoal") {
+  if (kind == hardware::GOAL_COORDINATE_FMC) {
     return std::make_shared<g::CoordinateFMCGoal>(
-        obj.attr("lat_deg").cast<double>(), obj.attr("lon_deg").cast<double>(),
-        obj.attr("alt_km").cast<double>(),
-        obj.attr("fmc_level").cast<double>(),
-        obj.attr("max_off_nadir_deg").cast<double>(),
-        obj.attr("constrain_roll").cast<bool>());
+        record.attr("lat_deg").cast<double>(), record.attr("lon_deg").cast<double>(),
+        record.attr("alt_km").cast<double>(), record.attr("fmc_level").cast<double>(),
+        record.attr("max_off_nadir_deg").cast<double>(),
+        record.attr("constrain_roll").cast<bool>());
   }
-  throw py::type_error("unsupported Goal: " + tname);
+  throw py::value_error("unsupported goal kind " + std::to_string(kind));
 }
 
 // Field model for magnetic-field goals: the runtime's own model when the
@@ -509,11 +497,32 @@ estimator_models_from_python(const py::object &entries) {
   return models;
 }
 
+void attach_command_session(hardware::obc::OBCRuntime &runtime, std::size_t member) {
+  const py::object session = py::module_::import("GenADCS.backends.shared.session")
+                                 .attr("_claim_session")(member);
+  if (session.is_none()) return;
+
+  // The owning control context outlives the scoped GIL release in each
+  // binding. Only a requested pause or a live command needs to acquire it.
+  auto &hooks = runtime.session.emplace();
+  hooks.pause = [session](double time, const Eigen::VectorXd &y, int mode) {
+    py::gil_scoped_acquire acquire;
+    const std::vector<double> state(y.data(), y.data() + y.size());
+    return session.attr("_pause")(time, state, mode)
+        .cast<hardware::obc::CommandSession::Update>();
+  };
+  hooks.handled = [session](int sequence, double time, bool matched) {
+    py::gil_scoped_acquire acquire;
+    session.attr("_handled")(sequence, time, matched);
+  };
+}
+
 omni::propagation::ControlLoopContext build_control_context(
     const py::object &adcs, const py::object &obc_obj, double mu,
     omni::propagation::Runtime &runtime,
     const std::vector<hardware::Sensor> &sensors,
-    const omni::propagation::ModelSatellite *model = nullptr) {
+    const omni::propagation::ModelSatellite *model = nullptr,
+    std::size_t member = 0) {
   if (model && !std::equal(
                    model->sensors.begin(), model->sensors.end(), sensors.begin(),
                    sensors.end(), [](const auto &a, const auto &b) {
@@ -763,7 +772,7 @@ omni::propagation::ControlLoopContext build_control_context(
           return std::make_shared<hardware::obc::InFOV>(
               obj.attr("lat").cast<double>(),
               obj.attr("lon").cast<double>(),
-              obj.attr("alt").cast<double>(),
+              obj.attr("alt_km").cast<double>(),
               obj.attr("max_off_nadir_deg").cast<double>(),
               obj.attr("negate").cast<bool>(),
               obj.attr("goal").is_none() ? nullptr
@@ -846,7 +855,7 @@ omni::propagation::ControlLoopContext build_control_context(
         if (tname == "GroundStationElevationAbove") {
           return std::make_shared<hardware::obc::GroundStationElevationAbove>(
               obj.attr("lat").cast<double>(), obj.attr("lon").cast<double>(),
-              obj.attr("alt").cast<double>(),
+              obj.attr("alt_km").cast<double>(),
               obj.attr("min_el_deg").cast<double>(),
               obj.attr("negate").cast<bool>());
         }
@@ -889,8 +898,7 @@ omni::propagation::ControlLoopContext build_control_context(
               obj.attr("negate").cast<bool>());
         }
         if (tname == "EstimatorFailed") {
-          return std::make_shared<hardware::obc::EstimatorFailed>(
-              obj.attr("negate").cast<bool>());
+          return std::make_shared<hardware::obc::EstimatorFailed>(obj.attr("negate").cast<bool>());
         }
         throw py::type_error("unsupported Trigger: " + tname);
       };
@@ -983,6 +991,7 @@ omni::propagation::ControlLoopContext build_control_context(
     ctx.adcs_sm_rt.goal_objects = goal_table.objects;
     ctx.adcs_sm_rt.goal_names = goal_table.names;
 
+    attach_command_session(ctx.obc_rt, member);
     ctx.obc_work = hardware::obc::init_obc_work(ctx.obc_rt);
     ctx.obc_every = native_obc->N;
   }
@@ -1050,9 +1059,10 @@ orbit_option(const py::object &adcs) {
 void bind_uncoupled(py::module_ &module) {
   const auto check_interrupted = omni::propagation::python_signal_check();
   module.def("set_interrupted", &omni::propagation::set_interrupted,
-             py::arg("value"));
+             py::arg("value"),
+             "Set the stop flag checked by the native integration loops.");
   module.def("simulate_uncoupled",
-      [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
+      [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
@@ -1084,7 +1094,7 @@ void bind_uncoupled(py::module_ &module) {
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
         py::gil_scoped_release release;
-        return omni::propagation::simulate_uncoupled(initial, mu, epoch,
+        return omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
             progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
@@ -1098,9 +1108,10 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
       py::arg("sgp4_tle") = py::none(), py::arg("sgp4_residual_s") = 0.0,
       py::arg("model_runtime") = py::none(), py::arg("model_adcs") = py::none(),
-      py::arg("estimator_models") = py::none());
+      py::arg("estimator_models") = py::none(),
+      "Run separate orbit and attitude propagation from UTC Julian date for tf seconds.");
   module.def("simulate_coupled",
-      [check_interrupted](const Eigen::VectorXd &initial, double epoch,
+      [check_interrupted](const Eigen::VectorXd &initial, double initial_julian_date,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          bool adaptive, double rtol, Eigen::VectorXd atol, double max_step, double min_step,
@@ -1128,7 +1139,7 @@ void bind_uncoupled(py::module_ &module) {
                 : adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
         py::gil_scoped_release release;
-        return omni::propagation::simulate_coupled(initial, epoch,
+        return omni::propagation::simulate_coupled(initial, initial_julian_date,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx,
             orbit_estimator, use_estimated_orbit, check_interrupted);
@@ -1140,8 +1151,10 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none(), py::arg("model_runtime") = py::none(),
       py::arg("model_adcs") = py::none(),
-      py::arg("estimator_models") = py::none());
+      py::arg("estimator_models") = py::none(),
+      "Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.");
   module.def("simulate_constellation_coupled",
+      // The native constellation loop calls initial_julian_date its UTC epoch.
       [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch,
          double dt, double tf, int record_every, py::list runtimes,
          py::list adcss, std::vector<std::uint64_t> seeds, std::set<std::string> fields,
@@ -1181,7 +1194,7 @@ void bind_uncoupled(py::module_ &module) {
                         py::reinterpret_borrow<py::object>(model_adcss[i]));
           ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
               build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors,
-                                    model ? &*model : nullptr));
+                                    model ? &*model : nullptr, i));
           if (model) {
             auto &models = ctrl_ctxs[i]->estimator_models;
             if (m.estimator)
@@ -1205,11 +1218,12 @@ void bind_uncoupled(py::module_ &module) {
       }, py::arg("initials"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtimes"),
       py::arg("adcss"), py::arg("seeds"), py::arg("fields"),
+      "Propagate multiple coupled states from the UTC epoch for tf seconds.",
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list(), py::arg("model_runtimes") = py::list(),
       py::arg("model_adcss") = py::list());
   module.def("integrate_separate_reference",
-             [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
+             [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
                 double dt, double tf, int record_every,
                 const std::string &mode, bool progress,
                 std::size_t chunk_steps) {
@@ -1230,7 +1244,7 @@ void bind_uncoupled(py::module_ &module) {
                };
                py::gil_scoped_release release;
                auto result = omni::propagation::integrate_separate_reference(
-                   initial, mu, epoch, dt, tf, record_every, mode, update,
+                   initial, mu, initial_julian_date, dt, tf, record_every, mode, update,
                    check_interrupted);
                if (progress) std::cerr << '\n';
                return result;
@@ -1238,7 +1252,8 @@ void bind_uncoupled(py::module_ &module) {
              py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
              py::arg("dt"), py::arg("tf"), py::arg("record_every"),
              py::arg("mode"), py::arg("progress") = false,
-             py::arg("progress_chunk_steps") = 500);
+             py::arg("progress_chunk_steps") = 500,
+             "Propagate orbit with a prescribed attitude for tf seconds from UTC Julian date.");
   module.def("integrate_separate_rk4",
              [check_interrupted](const Eigen::VectorXd &initial, double mu,
                 double initial_julian_date, double dt, double tf,
@@ -1258,11 +1273,13 @@ void bind_uncoupled(py::module_ &module) {
              py::arg("record_every"), py::arg("runtime"),
              py::arg("progress") = false,
              py::arg("progress_callback") = py::none(),
-             py::arg("progress_chunk_steps") = 500);
+             py::arg("progress_chunk_steps") = 500,
+             "Propagate orbit and RK4 attitude separately over tf seconds from UTC Julian date.");
   module.def("recorded_rows",
              [](const Eigen::VectorXd &times, double dt, int every) {
                const auto rows = omni::propagation::recorded_rows(times, dt, every);
                return py::array_t<Eigen::Index>(rows.size(), rows.data());
              },
-             py::arg("times"), py::arg("dt"), py::arg("every"));
+             py::arg("times"), py::arg("dt"), py::arg("every"),
+             "Select row indices on the recording grid from elapsed times and dt in seconds.");
 }

@@ -525,11 +525,28 @@ def _simulate_uncoupled_loop(
             )
             if ctrl_rt.enabled:
                 prev_ctrl_idx, ff_t, ff_q, ff_w, ref_t = step_ctrl(
-                    y, completed * dt, jd_now, dt * sensor_every, True,
-                    runtime, sensor_config, reading[index], kind, live.q, live.w,
-                    ctrl_rt, adcs_sm_runtime, ctrl_work, default_ctrl_idx,
-                    prev_ctrl_idx, active_adcs_mode, active_adcs_goal,
-                    last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
+                    y,
+                    completed * dt,
+                    jd_now,
+                    dt * sensor_every,
+                    True,
+                    runtime,
+                    sensor_config,
+                    reading[index],
+                    kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    prev_ctrl_idx,
+                    active_adcs_mode,
+                    active_adcs_goal,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
                     goal_state(y, orbit),
                 )
                 last_ff_torque[:] = ff_t

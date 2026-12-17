@@ -1,12 +1,13 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use super::estimator_health::Health;
+use obc_subsystem::EstimatorFailure;
+
 use super::augmented_process::AugmentedProcess;
 use super::process_model::{
     ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE, RESIDUAL_DIPOLE, SRP, THRUSTER,
 };
-use super::estimator_health::Health;
 use super::{sensor_kernels as k, Runtime};
-use obc_subsystem::EstimatorFailure;
 use adcs_subsystem::estimator::orbit_estimator::base::{
     orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
 };
@@ -189,8 +190,8 @@ pub(super) fn advance_biases(
             bias_native::bias::BIAS_STREAM + index as u32,
             &mut draw,
         );
-        let advanced = bias_native::bias::advance_bias(
-            &s.bias,
+        bias_native::bias::advance_bias(
+            &mut s.bias,
             &s.bias_drift,
             &s.bias_std,
             &s.bias_lower,
@@ -198,7 +199,6 @@ pub(super) fn advance_biases(
             dt,
             &draw,
         )?;
-        s.bias.copy_from_slice(&advanced);
     }
     Ok(())
 }
@@ -654,11 +654,12 @@ impl EstimateState {
 /// ``w_true - w_est``; NaN when ``P6`` is not positive definite. The row holds
 /// the estimate in `[0:7]` and the 6x6 block in `[7:43]`.
 fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
-    use super::augmented_attitude_mekf::{conjugate, mul, quaternion_to_rotation_vector};
+    use math_native::{qconj, qmul, quat_to_rotvec};
+
     let q = [row[0], row[1], row[2], row[3]];
-    let rotation = quaternion_to_rotation_vector(mul(
+    let rotation = quat_to_rotvec(qmul(
         [truth[0], truth[1], truth[2], truth[3]],
-        conjugate(q),
+        qconj(q),
     ));
     let error = [
         rotation[0],
@@ -1038,7 +1039,10 @@ impl SimulationSampler {
             plant_config,
             estimator_model: None,
             controller_model: None,
-            health: if estimate.as_ref().is_some_and(EstimateState::is_determination) {
+            health: if estimate
+                .as_ref()
+                .is_some_and(EstimateState::is_determination)
+            {
                 Health::Acquiring
             } else {
                 Health::Valid
@@ -1430,11 +1434,11 @@ impl SimulationSampler {
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
         if self.health != Health::Blocked {
-            let update = self.update_attitude(
-                y, time, r, requests, jd, field, sun, earth, visible,
-            );
+            let update = self.update_attitude(y, time, r, requests, jd, field, sun, earth, visible);
             if let Some(est) = self.estimate.as_ref() {
-                self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
+                self.health =
+                    self.health
+                        .after_step(est, update, self.estimator_failure, time, tick)?;
             } else {
                 update?;
             }
@@ -1446,7 +1450,8 @@ impl SimulationSampler {
             // A restarted filter must see just the next wheel impulse,
             // including when the failed update stopped between samples.
             if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
-                let momenta = y.get(13..13 + r.wheel_axes.len())
+                let momenta = y
+                    .get(13..13 + r.wheel_axes.len())
                     .ok_or("missing wheel momenta in estimator state")?;
                 self.previous_wheel_momenta.clear();
                 self.previous_wheel_momenta.extend_from_slice(momenta);
@@ -2015,7 +2020,10 @@ impl SimulationSampler {
         let Some(ref est) = self.estimate else {
             return f64::NAN;
         };
-        if self.health != Health::Valid || self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
+        if self.health != Health::Valid
+            || self.scratch_estimate.is_empty()
+            || !self.scratch_estimate[0].is_finite()
+        {
             return f64::NAN;
         }
         est.covariance_trace()

@@ -18,7 +18,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     predict as srukf_predict,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_sequential_ukf import (
-    _cholesky_psd,
     predict,
     step,
 )
@@ -553,4 +552,4 @@ def test_unrepresentable_correlation_does_not_drop_the_off_diagonals():
     p = np.eye(6) * 1e-300
     p[0, 1] = p[1, 0] = 1e100
     with np.errstate(over="ignore"), pytest.raises(ValueError, match="correlation"):
-        _cholesky_psd(p)
+        predict(IDENTITY, np.zeros(3), p, np.zeros((3, 3)), 1.0)

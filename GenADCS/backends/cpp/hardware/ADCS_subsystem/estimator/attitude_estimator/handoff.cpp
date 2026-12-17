@@ -1,4 +1,5 @@
 #include "handoff.hpp"
+#include "../../../../helpers/math/vector.hpp"
 #include <Eigen/Eigenvalues>
 #include <cmath>
 #include <set>
@@ -7,6 +8,8 @@
 
 namespace omni::hardware::estimator {
 namespace {
+
+using omni::math::skew;
 
 Eigen::Index fixed_size(EstimateBlockKind kind) {
   switch (kind) {
@@ -51,12 +54,6 @@ std::vector<LayoutBlock> layout(const AugmentedConfig *config) {
     out.push_back({{EstimateBlockKind::ExternalTorque, -1, 3}, 6 + meta[6]});
   }
   return out;
-}
-
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 // [attitude error, rate] from [quaternion, rate] at q: J(q) = 2[-qv, q0 I + [qv]x].

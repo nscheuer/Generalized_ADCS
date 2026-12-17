@@ -154,9 +154,9 @@ void each_estimator_keeps_its_own_model() {
         "switching back must restore the first estimator's model");
 }
 
-// A copied run owns different output matrices. Switching back to a batched
-// filter also replaces the per-estimator matrices in the original run.
-void batched_diagnostics_follow_the_active_sampler() {
+// A copied run owns different output matrices. Switching back to the filter
+// also replaces the per-estimator matrices in the original run.
+template <class Filter> void diagnostics_follow_the_active_sampler() {
   auto r = runtime();
   const Eigen::Vector4d q = Eigen::Vector4d(0.9, 0.1, -0.3, 0.2).normalized();
   Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
@@ -165,7 +165,7 @@ void batched_diagnostics_follow_the_active_sampler() {
   state[11] = 7.5e3;
   const auto psd = 1e-8 * Eigen::Matrix3d::Identity();
   const est::Matrix6 p = 1e-3 * est::Matrix6::Identity();
-  const est::AttitudeBatchedUKF ukf(q, Eigen::Vector3d::Zero(), p, psd);
+  const Filter ukf(q, Eigen::Vector3d::Zero(), p, psd);
   const est::AttitudeMEKF mekf(q, Eigen::Vector3d::Zero(), p, psd);
   SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &ukf,
                             2461000.5, 7,
@@ -263,13 +263,11 @@ void numerical_failure_requires_a_new_prior() {
   const auto options = est::PropagationOptions::make("constant_rate");
   est::Matrix6 covariance = est::Matrix6::Zero();
   covariance(5, 5) = 1e300;
-  const est::AttitudeMEKF filter(
-      Eigen::Vector4d::UnitX(), Eigen::Vector3d::Zero(), covariance,
-      Eigen::Matrix3d::Zero(), {}, options);
+  const est::AttitudeMEKF filter(Eigen::Vector4d::UnitX(), Eigen::Vector3d::Zero(), covariance,
+                                 Eigen::Matrix3d::Zero(), {}, options);
   const Eigen::Vector3d fresh_rate(0, 0, 0.01);
-  const est::AttitudeMEKF fresh(
-      Eigen::Vector4d::UnitX(), fresh_rate, est::Matrix6::Identity(),
-      Eigen::Matrix3d::Zero(), {}, options);
+  const est::AttitudeMEKF fresh(Eigen::Vector4d::UnitX(), fresh_rate, est::Matrix6::Identity(),
+                                Eigen::Matrix3d::Zero(), {}, options);
   for (bool recover : {false, true}) {
     SimulationSampler sampler(r, {}, &filter, 2461000.5, 7,
                               {"estimated_attitude", "estimated_covariance"});
@@ -288,8 +286,7 @@ void numerical_failure_requires_a_new_prior() {
       continue;
     }
     sampler.record(0);
-    check(sampler.estimator_failed() && !sampler.estimator_valid(),
-          "numerical failure must latch");
+    check(sampler.estimator_failed() && !sampler.estimator_valid(), "numerical failure must latch");
     check(sampler.output.at("estimated_attitude").array().isNaN().all() &&
               sampler.output.at("estimated_covariance").array().isNaN().all(),
           "no partial estimate may be recorded");
@@ -322,7 +319,9 @@ void bus_inertia_removes_rotor_spin_inertia() {
 int main() {
   estimator_uses_model_misalignment();
   each_estimator_keeps_its_own_model();
-  batched_diagnostics_follow_the_active_sampler();
+  diagnostics_follow_the_active_sampler<est::AttitudeBatchedUKF>();
+  diagnostics_follow_the_active_sampler<est::AttitudeSequentialUKF>();
+  diagnostics_follow_the_active_sampler<est::AttitudeSequentialSRUKF>();
   model_must_list_the_same_devices();
   numerical_failure_requires_a_new_prior();
   bus_inertia_removes_rotor_spin_inertia();

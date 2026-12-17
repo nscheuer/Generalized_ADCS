@@ -101,7 +101,11 @@ unless stated otherwise.
        inertial axes (m). Their lengths give the distances.
    * - ``eclipse_state``
      - Visible fraction of the solar disc, from 0 in umbra to 1 in full
-       sunlight. Partial eclipse gives a value between them.
+       sunlight. At outer contact the discs just touch and the Sun is
+       fully visible. At inner contact the larger disc contains the smaller
+       one. This gives umbra when the body covers the Sun and an annular
+       eclipse when a ring of sunlight remains. The OBC treats both
+       annular and partially overlapping discs as penumbra.
    * - ``atmospheric_density``
      - Local mass density (kg/m³).
    * - ``relative_atmospheric_velocity``
