@@ -6,7 +6,7 @@ use star_catalogue_native::{StarCatalogue, STAR_EARTH_RADIUS_M};
 use std::sync::Arc;
 
 pub struct AutonomousStarTracker {
-    noise_stream: NoiseStream,
+    pub(super) noise_stream: NoiseStream,
     pub sensor: Sensor,
     pub noise_cholesky: [[f64; 3]; 3],
     pub fov_half_angle: f64,
@@ -23,7 +23,7 @@ pub struct AutonomousStarTracker {
 }
 
 impl AutonomousStarTracker {
-    /// Restart this standalone sensor's measurement draws at tick zero.
+    /// Select the device seed and restart only the measurement counter.
     /// Use distinct seeds for independent streams. Simulation draws are unaffected.
     pub fn reset_noise_seed(&mut self, seed: u64) {
         self.noise_stream.reset(seed);
@@ -54,7 +54,7 @@ impl AutonomousStarTracker {
         )?;
         let l = cholesky(sensor.noise)?;
         Ok(Self {
-            noise_stream: NoiseStream::default(),
+            noise_stream: NoiseStream::new(super::noise_stream::AUTONOMOUS_STAR_TRACKER),
             sensor,
             noise_cholesky: l,
             fov_half_angle,

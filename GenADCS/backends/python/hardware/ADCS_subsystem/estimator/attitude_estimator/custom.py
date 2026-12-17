@@ -169,7 +169,7 @@ class CustomEstimatorRuntime(NamedTuple):
     validate_covariance: bool
 
 
-def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
+def prepare_custom_estimator(estimator: object) -> CustomEstimatorRuntime:
     """Keep one solver signature across user laws and built-ins, with fresh memory."""
     kernels = typed.List.empty_list(types.FunctionType(_signature))
     if not isinstance(estimator, CustomEstimator):
@@ -184,6 +184,9 @@ def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
             raise TypeError(
                 "CustomEstimator kernels must update in place and return None"
             )
+        # The typed list stores a borrowed pointer. Its Python wrapper must
+        # keep the dispatcher alive even if the estimator is released.
+        kernels._kernel_owner = kernel
     kernels.append(kernel)
     return CustomEstimatorRuntime(
         kernels,
@@ -195,19 +198,19 @@ def prepare_custom_estimator(estimator) -> CustomEstimatorRuntime:
 
 @njit(cache=True)
 def step_custom_estimator(
-    runtime,
-    time_s,
-    dt,
-    readings,
-    sensor_config,
-    references,
-    q,
-    w,
-    covariance,
-    flags,
-    diagnostics,
-    recover_invalid=False,
-):
+    runtime: CustomEstimatorRuntime,
+    time_s: float,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    q: np.ndarray,
+    w: np.ndarray,
+    covariance: np.ndarray,
+    flags: int,
+    diagnostics: np.ndarray,
+    recover_invalid: bool = False,
+) -> None:
     """Expose copies of measurement data and validate the posterior before feedback."""
     offsets = sensor_config[9]
     inputs = EstimatorInput(

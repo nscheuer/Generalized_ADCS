@@ -9,7 +9,7 @@ from GenADCS.backends.shared._runtime_spec import (
     POSITION,
     VELOCITY,
     WHEEL_MOMENTUM,
-    BASE_SIZE as BASE_SIZE,
+    BASE_SIZE as _BASE_SIZE,
 )
 
 from GenADCS.backends.python.state import (
@@ -18,6 +18,8 @@ from GenADCS.backends.python.state import (
     State,
     WheelMomentumState,
 )
+
+BASE_SIZE = _BASE_SIZE
 
 
 def pack_state(state: State, wheel_count: int) -> NDArray[np.float64]:

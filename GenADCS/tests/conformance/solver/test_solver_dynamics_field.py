@@ -88,3 +88,21 @@ def test_separately_constructed_array_models(backend):
     dynamics.forces[0].point_b[0] = 2.0
     with pytest.raises(ValueError, match="Solver.dynamics"):
         validate_simulation_config(_satellite(), backend, solver, dynamics)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("settings", ({"mean": 1e-6}, {"bounds": (0.0, 0.0)}))
+def test_disturbance_noise_settings_must_match(backend, settings):
+    import numpy as np
+
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel
+    from GenADCS.backends.python.noise import Noise
+
+    def models(**kwargs):
+        noise = Noise(1e-12 * np.eye(3), **kwargs)
+        return _config(torques=[ConstantTorqueModel(np.zeros(3), noise)])
+
+    solver = SimpleNamespace(dynamics=models(**settings))
+    validate_simulation_config(_satellite(), backend, solver, models(**settings))
+    with pytest.raises(ValueError, match="Solver.dynamics"):
+        validate_simulation_config(_satellite(), backend, solver, models())

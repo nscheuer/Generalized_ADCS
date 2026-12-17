@@ -3,6 +3,7 @@
 import argparse
 import json
 import runpy
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,29 +53,40 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
     for name, value in conditions.items():
         cpp.append(f"inline constexpr int {name} = {value};")
         rust.append(f"pub const {name}: i64 = {value};")
-        py.append(f"_{name} = {value}")
+        py.append(f"{name} = {value}")
     cpp += [f"inline constexpr double R_EARTH_M = {radius};", "} // namespace omni::hardware::obc"]
     rust.append(f"pub const R_EARTH_M: f64 = {radius};")
     yield "cpp/hardware/OBC_subsystem/condition_codes.hpp", cpp
     yield "rust/hardware/OBC_subsystem/condition_codes.rs", rust
 
-    cpp = [f"// {NOTICE}", "#pragma once", "#include <array>", "#include <variant>", "",
-           "namespace omni::hardware {", "using Sensor = std::variant<"]
-    cpp.append(",\n".join(f'    sensors::{s["cls"]}' for s in sensors) + ">;")
+    cpp = [f"// {NOTICE}", "#pragma once"]
+    cpp.extend(sorted(f'#include "sensors/{s["name"]}.hpp"' for s in sensors))
+    cpp.extend(["#include <array>", "#include <variant>", "", "namespace omni::hardware {"])
+    variant = ", ".join(f"sensors::{s['cls']}" for s in sensors)
+    cpp.append("using Sensor =")
+    cpp.append(
+        textwrap.fill(f"    std::variant<{variant}>;", width=100, subsequent_indent=" " * 17)
+    )
     cpp.append("namespace layout {")
     rust = [f"// {NOTICE}"]
     n = len(sensors)
-    for s in sensors:
-        cpp.append(f'inline constexpr int {s["name"].upper()} = {s["kind"]};')
-    for key, name, ty in (("name", "SENSOR_NAMES", "&str"), ("cls", "SENSOR_CLASSES", "&str"),
-                          ("width", "SENSOR_WIDTH", "usize")):
-        values = ", ".join(json.dumps(s[key]) for s in sensors)
-        py.append(f"{'WIDTHS' if key == 'width' else name} = ({values})")
-        rust.append(f"pub const {name}: [{ty}; {n}] = [{values}];")
-        if key != "cls":
-            cty = "int" if key == "width" else "const char *"
-            cname = "sensor_widths" if key == "width" else "sensor_names"
-            cpp.append(f"inline constexpr std::array<{cty}, {n}> {cname} = {{{values}}};")
+    for sensor in sensors:
+        name = sensor["name"].upper()
+        kind = sensor["kind"]
+        cpp.append(f"inline constexpr int {name} = {kind};")
+        py.append(f"SENSOR_{name} = {kind}")
+    for key, name in (("name", "SENSOR_NAMES"), ("cls", "SENSOR_CLASSES")):
+        values = "".join(f"    {json.dumps(s[key])},\n" for s in sensors)
+        py.append(f"{name} = (\n{values})")
+        if key == "name":
+            rust.append(f"pub const SENSOR_NAMES: [&str; {n}] = [\n{values}];")
+            cpp.append(
+                f"inline constexpr std::array<const char *, {n}> sensor_names = {{\n{values}}};"
+            )
+    widths = ", ".join(str(s["width"]) for s in sensors)
+    py.append(f"WIDTHS = ({widths}{',' if n == 1 else ''})")
+    rust.append(f"pub const SENSOR_WIDTH: [usize; {n}] = [{widths}];")
+    cpp.append(f"inline constexpr std::array<int, {n}> sensor_widths = {{{widths}}};")
     for key, value in spec["magnetic"].items():
         cpp.append(f"inline constexpr int MAGNETIC_{key} = {value};")
         rust.append(f"pub const MAGNETIC_{key}: i32 = {value};")
@@ -85,8 +97,11 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
         cpp.append(f"inline constexpr int {name} = {offset};")
         rust.append(f"pub const {name}: usize = {offset};")
         offset += width
-    cpp += [f"inline constexpr int BASE_SIZE = {offset};", "} // namespace layout",
-            "} // namespace omni::hardware"]
+    cpp += [
+        f"inline constexpr int BASE_SIZE = {offset};",
+        "} // namespace layout",
+        "} // namespace omni::hardware",
+    ]
     py += [f"BASE_SIZE = {offset}", "WHEEL_MOMENTUM = slice(BASE_SIZE, None)"]
     yield "cpp/hardware/ADCS_subsystem/sensor_layout.hpp", cpp
     yield "rust/propagation/coupled_propagators/sensor_layout.rs", rust

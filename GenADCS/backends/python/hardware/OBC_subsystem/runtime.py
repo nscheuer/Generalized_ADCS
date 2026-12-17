@@ -4,46 +4,48 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import math
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
-from numba import njit
+from numba import njit, objmode
+
+from GenADCS.backends.shared.session import _active_session
 
 from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M as _R_EARTH_M
 from GenADCS.backends.shared._runtime_spec import (
     CONDITION_CODE_MIN,
     CONDITION_CODE_MAX,
-    _FDIR_ANGULAR_RATE,
-    _FDIR_WHEEL_SAT,
-    _FDIR_ACE,
-    _FDIR_COV,
-    _COND_AND,
-    _COND_OR,
-    _COND_NOT,
-    _COND_RATE_BELOW,
-    _COND_RATE_ABOVE,
-    _COND_ACE_BELOW,
-    _COND_ACE_ABOVE,
-    _COND_WHEEL_ABOVE,
-    _COND_WHEEL_BELOW,
-    _COND_COV_ABOVE,
-    _COND_COV_BELOW,
-    _COND_IN_ECLIPSE,
-    _COND_IN_FOV,
-    _COND_AFTER,
-    _COND_HOLD_FOR,
-    _COND_MISSION_TIME_AFTER,
-    _COND_GS_ELEV_ABOVE,
-    _COND_SUN_ANGLE_BELOW,
-    _COND_SUN_ANGLE_ABOVE,
-    _COND_ALT_BELOW,
-    _COND_ALT_ABOVE,
-    _COND_WHEEL_SAT_BELOW,
-    _COND_WHEEL_SAT_ABOVE,
-    _COND_RATE_ERR_BELOW,
-    _COND_RATE_ERR_ABOVE,
-    _COND_EST_VALID,
-    _COND_EST_FAILED,
+    FDIR_ANGULAR_RATE as _FDIR_ANGULAR_RATE,
+    FDIR_WHEEL_SAT as _FDIR_WHEEL_SAT,
+    FDIR_ACE as _FDIR_ACE,
+    FDIR_COV as _FDIR_COV,
+    COND_AND as _COND_AND,
+    COND_OR as _COND_OR,
+    COND_NOT as _COND_NOT,
+    COND_RATE_BELOW as _COND_RATE_BELOW,
+    COND_RATE_ABOVE as _COND_RATE_ABOVE,
+    COND_ACE_BELOW as _COND_ACE_BELOW,
+    COND_ACE_ABOVE as _COND_ACE_ABOVE,
+    COND_WHEEL_ABOVE as _COND_WHEEL_ABOVE,
+    COND_WHEEL_BELOW as _COND_WHEEL_BELOW,
+    COND_COV_ABOVE as _COND_COV_ABOVE,
+    COND_COV_BELOW as _COND_COV_BELOW,
+    COND_IN_ECLIPSE as _COND_IN_ECLIPSE,
+    COND_IN_FOV as _COND_IN_FOV,
+    COND_AFTER as _COND_AFTER,
+    COND_HOLD_FOR as _COND_HOLD_FOR,
+    COND_MISSION_TIME_AFTER as _COND_MISSION_TIME_AFTER,
+    COND_GS_ELEV_ABOVE as _COND_GS_ELEV_ABOVE,
+    COND_SUN_ANGLE_BELOW as _COND_SUN_ANGLE_BELOW,
+    COND_SUN_ANGLE_ABOVE as _COND_SUN_ANGLE_ABOVE,
+    COND_ALT_BELOW as _COND_ALT_BELOW,
+    COND_ALT_ABOVE as _COND_ALT_ABOVE,
+    COND_WHEEL_SAT_BELOW as _COND_WHEEL_SAT_BELOW,
+    COND_WHEEL_SAT_ABOVE as _COND_WHEEL_SAT_ABOVE,
+    COND_RATE_ERR_BELOW as _COND_RATE_ERR_BELOW,
+    COND_RATE_ERR_ABOVE as _COND_RATE_ERR_ABOVE,
+    COND_EST_VALID as _COND_EST_VALID,
+    COND_EST_FAILED as _COND_EST_FAILED,
 )
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal, Goal
@@ -64,6 +66,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 
 from .fdir import (
+    FDIR,
     ACEMonitor,
     AngularRateMonitor,
     CovarianceMonitor,
@@ -95,9 +98,11 @@ from .state_machine import (
     RateBelow,
     RateErrorAbove,
     RateErrorBelow,
+    StateMachine,
     SunAngleAbove,
     SunAngleBelow,
     Telecommand,
+    Transition,
     WheelAbove,
     WheelBelow,
     WheelSaturationAbove,
@@ -106,8 +111,11 @@ from .state_machine import (
 
 _CONDITION_STACK_SIZE = 32
 
-OBC_EST_FAILED = 6
-_OBC_WORK_BASE = 7
+OBC_EST_FAILED = 5
+_OBC_WORK_BASE = 6
+
+# A timed transition: duration (s), target state, priority, source states.
+_Timer = tuple[float, int, int, list[int]]
 
 # Earth rotation rate (rad/s) for conservative swath wake-up skipping.
 _OMEGA_EARTH = EARTH_ROTATION_RATE_RAD_S
@@ -208,6 +216,9 @@ class OBCRuntime(NamedTuple):
     has_rate_err_cond: bool
     # Human-readable state names (Python-side metadata):
     mode_names: tuple[str, ...]
+    # [next pause, next live arrival] in an interactive session. An empty
+    # array keeps the same Numba signature for ordinary and interactive runs.
+    session_times: np.ndarray
 
 
 def _resolve_target(name: str, modes_by_name: dict[str, Mode], leaf_ids: dict[str, int]) -> int:
@@ -323,6 +334,7 @@ def _disabled_runtime() -> OBCRuntime:
         has_sun_cond=False,
         has_rate_err_cond=False,
         mode_names=(),
+        session_times=empty_f,
     )
 
 
@@ -351,7 +363,7 @@ class _ConditionCompiler:
     transition that created it, even when several source modes share it.
     """
 
-    def __init__(self, after_timers: list[tuple[float, int, int, list[int]]]) -> None:
+    def __init__(self, after_timers: list[_Timer]) -> None:
         self.after_timers = after_timers
         self.op_kind: list[int] = []
         self.op_param: list[float] = []
@@ -424,14 +436,14 @@ class _ConditionCompiler:
         elif isinstance(trig, MissionTimeAfter):
             self._emit(_COND_MISSION_TIME_AFTER, float(trig.time_s))
         elif isinstance(trig, InFOV):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
             fov_idx = len(self.fov_ecef)
             self.fov_ecef.append(coord.target_ecef_m)
             self.fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
             self.fov_neg.append(bool(trig.negate))
             self._emit(_COND_IN_FOV, index=fov_idx)
         elif isinstance(trig, GroundStationElevationAbove):
-            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt_km)
             gs_idx = len(self.fov_ecef)
             self.fov_ecef.append(coord.target_ecef_m)
             self.fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
@@ -469,6 +481,395 @@ class _ConditionCompiler:
             raise TypeError(f"unsupported condition trigger: {type(trig).__name__}")
 
 
+class _ModeTree:
+    """Leaf modes of a state machine; the index of a leaf is its OBC state."""
+
+    def __init__(self, modes: Sequence[Mode]) -> None:
+        self.by_name = {mode.name: mode for mode in modes}
+        self.names: list[str] = []
+        self.modes: list[Mode] = []
+        self.parents: list[Mode | None] = []
+        self.roots: list[int] = []
+        for root, mode in enumerate(modes):
+            for leaf in mode.submodes or (mode,):
+                self.names.append(f"{mode.name}.{leaf.name}" if mode.submodes else mode.name)
+                self.modes.append(leaf)
+                self.parents.append(mode if mode.submodes else None)
+                self.roots.append(root)
+        self.ids = {name: idx for idx, name in enumerate(self.names)}
+
+    def target(self, name: str) -> int:
+        return _resolve_target(name, self.by_name, self.ids)
+
+    def sources(self, pattern: str) -> list[int]:
+        return _resolve_sources(pattern, self.by_name, self.names, self.ids)
+
+    def binding(self, idx: int, key: str) -> object:
+        """Return the binding of a leaf, or that of its parent if it has none."""
+        binding = self.modes[idx].bindings.get(key)
+        parent = self.parents[idx]
+        if binding is None and parent is not None:
+            binding = parent.bindings.get(key)
+        return binding
+
+
+class _Devices(NamedTuple):
+    """Devices that modes and telecommands switch on and off."""
+
+    sensors: Sequence[object]
+    reaction_wheels: Sequence[object]
+    magnetorquers: Sequence[object]
+    thrusters: Sequence[object]
+
+    def sensor_mask(self, spec: object) -> np.ndarray:
+        return compile_sensor_mask(cast("Mapping[object, bool] | None", spec), self.sensors)
+
+    def actuator_masks(self, spec: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return the wheel, magnetorquer and thruster masks."""
+        switches = cast("Mapping[object, bool] | None", spec)
+        rw, mtq = compile_actuator_masks(
+            switches, self.reaction_wheels, self.magnetorquers, self.thrusters
+        )
+        return rw, mtq, compile_thruster_mask(switches, self.thrusters)
+
+
+class _Transitions:
+    """Transitions per OBC state. The first entry of each row is its priority."""
+
+    def __init__(self, n_states: int) -> None:
+        self.telecommand: list[list[tuple[Any, ...]]] = [[] for _ in range(n_states)]
+        self.fov: list[list[tuple[Any, ...]]] = [[] for _ in range(n_states)]
+        self.fdir: list[list[tuple[Any, ...]]] = [[] for _ in range(n_states)]
+        self.condition: list[list[tuple[Any, ...]]] = [[] for _ in range(n_states)]
+
+
+def _duration_timers(sm: StateMachine, tree: _ModeTree) -> list[_Timer]:
+    """Build one timer for each mode that has a duration and an auto_target."""
+    timers: list[_Timer] = []
+    for mode in sm.modes:
+        if mode.submodes and mode.duration is not None and mode.auto_target is not None:
+            timers.append(
+                (
+                    float(mode.duration),
+                    tree.target(mode.auto_target),
+                    0,
+                    tree.sources(f"{mode.name}.*"),
+                )
+            )
+    for idx, (leaf, parent) in enumerate(zip(tree.modes, tree.parents)):
+        if leaf.duration is not None and leaf.auto_target is not None:
+            target = leaf.auto_target
+            # A plain name means a sibling submode before a top-level mode.
+            if parent is not None and "." not in target and f"{parent.name}.{target}" in tree.ids:
+                target = f"{parent.name}.{target}"
+            timers.append((float(leaf.duration), tree.target(target), 0, [idx]))
+    return timers
+
+
+def _state_bindings(
+    sm: StateMachine,
+    tree: _ModeTree,
+    adcs_mode_to_id: Mapping[str, int],
+    goal_table: GoalTable,
+    devices: _Devices,
+) -> dict[str, Any]:
+    """Build the ADCS mode, goal and device masks that each state applies."""
+    # A parent's device masks are checked even when every submode overrides
+    # them, as on the compiled backends, which resolve each mode they read.
+    for mode in sm.modes:
+        if mode.submodes:
+            if mode.bindings.get("sensors") is not None:
+                devices.sensor_mask(mode.bindings["sensors"])
+            if mode.bindings.get("actuators") is not None:
+                devices.actuator_masks(mode.bindings["actuators"])
+
+    def adcs_mode(name: str) -> int:
+        if name not in adcs_mode_to_id:
+            raise ValueError(f"OBC binding references unknown ADCS mode {name!r}")
+        return adcs_mode_to_id[name]
+
+    n_states = len(tree.names)
+    modes = np.full(n_states, -1, dtype=np.int64)
+    goals = np.full(n_states, -1, dtype=np.int64)
+    sensors, wheels, magnetorquers, thrusters = (
+        np.full((n_states, len(group)), -1, dtype=np.int8) for group in devices
+    )
+    for idx in range(n_states):
+        binding = tree.binding(idx, "adcs")
+        if isinstance(binding, str):
+            modes[idx] = adcs_mode(binding)
+        elif isinstance(binding, Goal):
+            goals[idx] = goal_table.register(binding)
+        elif isinstance(binding, tuple) and len(binding) == 2:
+            modes[idx] = adcs_mode(binding[0])
+            goals[idx] = goal_table.register(binding[1])
+
+        spec = tree.binding(idx, "sensors")
+        if spec is not None:
+            sensors[idx] = devices.sensor_mask(spec)
+        spec = tree.binding(idx, "actuators")
+        if spec is not None:
+            wheels[idx], magnetorquers[idx], thrusters[idx] = devices.actuator_masks(spec)
+
+    return {
+        "state_adcs_mode": modes,
+        "state_adcs_goal": goals,
+        "state_sensor_mask": sensors,
+        "state_rw_mask": wheels,
+        "state_mtq_mask": magnetorquers,
+        "state_thruster_mask": thrusters,
+        "state_root": np.asarray(tree.roots, dtype=np.int64),
+    }
+
+
+def _completion_timers(tr: Transition, tree: _ModeTree) -> list[_Timer]:
+    target = tree.target(tr.target)
+    sources = tree.sources(tr.source)
+    named = tree.by_name.get(tr.source)
+    if named is not None and named.submodes and named.duration is not None:
+        # The parent's own duration, counted from the entry of the parent.
+        return [(float(named.duration), target, int(tr.priority), sources)]
+    # One clock per source leaf, each with that leaf's duration.
+    timers: list[_Timer] = []
+    for src in sources:
+        duration = tree.modes[src].duration
+        if duration is None:
+            raise ValueError(_completion_error(tr.source, tr.target, tree.names[src]))
+        timers.append((float(duration), target, int(tr.priority), [src]))
+    return timers
+
+
+def _collect_transitions(
+    obc: OBCSubsystem,
+    tree: _ModeTree,
+    command_codes: dict[str, int],
+    goal_table: GoalTable,
+    devices: _Devices,
+    conditions: _ConditionCompiler,
+) -> _Transitions:
+    """Sort the transitions by trigger kind and source state.
+
+    Timed transitions go to ``conditions.after_timers``: they share one list
+    of clocks with the ``After`` triggers inside conditions.
+    """
+    assert obc.state_machine is not None
+    monitors = obc.fdir.monitors if obc.fdir is not None else ()
+    monitor_to_id = {monitor.name: idx for idx, monitor in enumerate(monitors)}
+    table = _Transitions(len(tree.names))
+    row: tuple[Any, ...]
+    for tr in obc.state_machine.transitions:
+        sources = tree.sources(tr.source)
+        target = tree.target(tr.target)
+        trigger = tr.trigger
+        if isinstance(trigger, After):
+            conditions.after_timers.append(
+                (float(trigger.duration), target, int(tr.priority), sources)
+            )
+            continue
+        if isinstance(trigger, Completion):
+            conditions.after_timers.extend(_completion_timers(tr, tree))
+            continue
+
+        if isinstance(trigger, Telecommand):
+            per_state = table.telecommand
+            code = command_codes.setdefault(trigger.command, len(command_codes))
+            goal = goal_table.register(trigger.goal) if trigger.goal is not None else -1
+            masks = (
+                devices.sensor_mask(trigger.sensors),
+                *devices.actuator_masks(trigger.actuators),
+            )
+            row = (tr.priority, code, target, goal, *masks)
+        elif isinstance(trigger, InFOV):
+            per_state = table.fov
+            place = CoordinateGoal(trigger.lat, trigger.lon, trigger.alt_km)
+            cos_limit = math.cos(math.radians(trigger.max_off_nadir_deg))
+            if trigger.goal is not None:
+                goal = goal_table.register(trigger.goal)
+            else:
+                goal = -1 if trigger.negate else goal_table.register(place)
+            row = (tr.priority, place.target_ecef_m, cos_limit, trigger.negate, target, goal)
+        elif isinstance(trigger, FDIRTriggered):
+            per_state = table.fdir
+            if trigger.monitor is not None and trigger.monitor not in monitor_to_id:
+                raise ValueError(f"FDIRTriggered references unknown monitor {trigger.monitor!r}")
+            monitor = -1 if trigger.monitor is None else monitor_to_id[trigger.monitor]
+            row = (tr.priority, monitor, target)
+        else:
+            per_state = table.condition
+            row = (tr.priority, *conditions.compile(trigger, sources), target)
+        for src in sources:
+            per_state[src].append(row)
+    return table
+
+
+def _flatten(
+    per_state: list[list[tuple[Any, ...]]], n_columns: int
+) -> tuple[np.ndarray, np.ndarray, list[list[Any]]]:
+    """Return the start and end row of each state, and the columns.
+
+    The rows of a state go from high to low priority. Equal priorities keep
+    the order of the transitions in the state machine. The priority itself is
+    not returned.
+    """
+    ends = np.cumsum([len(rows) for rows in per_state], dtype=np.int64)
+    starts = ends - np.asarray([len(rows) for rows in per_state], dtype=np.int64)
+    columns: list[list[Any]] = [[] for _ in range(n_columns)]
+    for rows in per_state:
+        for row in sorted(rows, key=lambda item: -item[0]):
+            for column, value in zip(columns, row[1:], strict=True):
+                column.append(value)
+    return starts, ends, columns
+
+
+def _rows(rows: Sequence[np.ndarray], width: int, dtype: type) -> np.ndarray:
+    """Stack equal-length rows; without rows the width is kept."""
+    return np.vstack(rows) if rows else np.zeros((0, width), dtype=dtype)
+
+
+def _transition_arrays(table: _Transitions, devices: _Devices) -> dict[str, np.ndarray]:
+    tc_start, tc_end, (codes, tc_targets, tc_goals, *masks) = _flatten(table.telecommand, 7)
+    sensor_mask, rw_mask, mtq_mask, thruster_mask = (
+        _rows(rows, len(group), np.int8) for rows, group in zip(masks, devices)
+    )
+    fov_start, fov_end, (places, cos_limits, negates, fov_targets, fov_goals) = _flatten(
+        table.fov, 5
+    )
+    fdir_start, fdir_end, (monitors, fdir_targets) = _flatten(table.fdir, 2)
+    cond_start, cond_end, (op_starts, op_ends, cond_targets) = _flatten(table.condition, 3)
+    return {
+        "tc_trans_start": tc_start,
+        "tc_trans_end": tc_end,
+        "tc_trans_code": np.asarray(codes, dtype=np.int64),
+        "tc_trans_target": np.asarray(tc_targets, dtype=np.int64),
+        "tc_trans_goal": np.asarray(tc_goals, dtype=np.int64),
+        "tc_trans_sensor_mask": sensor_mask,
+        "tc_trans_rw_mask": rw_mask,
+        "tc_trans_mtq_mask": mtq_mask,
+        "tc_trans_thruster_mask": thruster_mask,
+        "fov_trans_start": fov_start,
+        "fov_trans_end": fov_end,
+        "fov_ecef": _rows(places, 3, np.float64),
+        "fov_cos_limit": np.asarray(cos_limits, dtype=np.float64),
+        "fov_negate": np.asarray(negates, dtype=np.bool_),
+        "fov_target": np.asarray(fov_targets, dtype=np.int64),
+        "fov_goal": np.asarray(fov_goals, dtype=np.int64),
+        "fdir_trans_start": fdir_start,
+        "fdir_trans_end": fdir_end,
+        "fdir_trans_monitor": np.asarray(monitors, dtype=np.int64),
+        "fdir_trans_target": np.asarray(fdir_targets, dtype=np.int64),
+        "cond_trans_start": cond_start,
+        "cond_trans_end": cond_end,
+        "cond_trans_op_start": np.asarray(op_starts, dtype=np.int64),
+        "cond_trans_op_end": np.asarray(op_ends, dtype=np.int64),
+        "cond_trans_target": np.asarray(cond_targets, dtype=np.int64),
+    }
+
+
+def _condition_arrays(conditions: _ConditionCompiler) -> dict[str, np.ndarray]:
+    return {
+        "cond_op_kind": np.asarray(conditions.op_kind, dtype=np.int64),
+        "cond_op_param": np.asarray(conditions.op_param, dtype=np.float64),
+        "cond_op_fov_idx": np.asarray(conditions.op_fov_idx, dtype=np.int64),
+        "cond_fov_ecef": _rows(conditions.fov_ecef, 3, np.float64),
+        "cond_fov_cos": np.asarray(conditions.fov_cos, dtype=np.float64),
+        "cond_fov_negate": np.asarray(conditions.fov_neg, dtype=np.bool_),
+        "cond_sun_boresights": _rows(conditions.sun_boresights, 3, np.float64),
+        "cond_sun_cos": np.asarray(conditions.sun_cos, dtype=np.float64),
+    }
+
+
+def _command_timeline(
+    obc: OBCSubsystem, command_codes: dict[str, int], goal_table: GoalTable
+) -> dict[str, np.ndarray]:
+    """Merge the timelines of the OBC and its state machine, sorted by time."""
+    assert obc.state_machine is not None
+    entries = sorted([*obc.state_machine.timeline, *obc.timeline], key=lambda item: item[0])
+    codes = [command_codes.setdefault(entry[1], len(command_codes)) for entry in entries]
+    goals = [
+        goal_table.register(entry[2]) if len(entry) == 3 and entry[2] is not None else -1
+        for entry in entries
+    ]
+    return {
+        "tc_times": np.asarray([*(float(entry[0]) for entry in entries), np.inf]),
+        "tc_codes": np.asarray([*codes, -1], dtype=np.int64),
+        "tc_goals": np.asarray([*goals, -1], dtype=np.int64),
+    }
+
+
+def _fdir_arrays(fdir: FDIR | None, tree: _ModeTree, ace_timer_base: int) -> dict[str, Any]:
+    """Build the monitor table; ACE clocks start at work slot ``ace_timer_base``."""
+    monitors = fdir.monitors if fdir is not None else ()
+    n_states = len(tree.names)
+    n_monitors = len(monitors)
+    safe_state = tree.target(fdir.safe_mode) if fdir is not None and monitors else 0
+    kinds = np.empty(n_monitors, dtype=np.int64)
+    thresholds = np.empty(n_monitors, dtype=np.float64)
+    targets = np.empty(n_monitors, dtype=np.int64)
+    durations = np.zeros(n_monitors, dtype=np.float64)
+    ace_slot = np.full(n_monitors, -1, dtype=np.int64)
+    scope = np.ones((n_monitors, n_states if monitors else 0), dtype=np.bool_)
+    n_ace_timers = 0
+    for i, monitor in enumerate(monitors):
+        if isinstance(monitor, AngularRateMonitor):
+            kinds[i], thresholds[i] = _FDIR_ANGULAR_RATE, float(monitor.max_rate)
+        elif isinstance(monitor, WheelSaturationMonitor):
+            kinds[i], thresholds[i] = _FDIR_WHEEL_SAT, float(monitor.max_fraction)
+        elif isinstance(monitor, ACEMonitor):
+            kinds[i], thresholds[i] = _FDIR_ACE, float(monitor.max_ace)
+            durations[i] = float(monitor.duration)
+            if monitor.duration > 0.0:
+                ace_slot[i] = ace_timer_base + n_ace_timers
+                n_ace_timers += 1
+            if monitor.modes is not None:
+                scope[i] = _states_named(monitor.modes, tree)
+        elif isinstance(monitor, CovarianceMonitor):
+            kinds[i], thresholds[i] = _FDIR_COV, float(monitor.max_trace)
+        else:
+            raise TypeError(f"unsupported FDIR monitor: {type(monitor).__name__}")
+        targets[i] = (
+            tree.target(monitor.target_mode) if monitor.target_mode is not None else safe_state
+        )
+    return {
+        "fdir_enabled": bool(monitors),
+        "fdir_safe_state": safe_state,
+        "fdir_monitor_kinds": kinds,
+        "fdir_monitor_thresholds": thresholds,
+        "fdir_monitor_targets": targets,
+        "fdir_monitor_durations": durations,
+        "fdir_monitor_ace_slot": ace_slot,
+        "fdir_monitor_scope": scope,
+    }
+
+
+def _states_named(names: Sequence[str], tree: _ModeTree) -> list[bool]:
+    """Mark states whose full name, own name or top-level mode is in ``names``."""
+    allowed = set(names)
+    return [
+        bool({full, leaf.name, parent.name if parent is not None else leaf.name} & allowed)
+        for full, leaf, parent in zip(tree.names, tree.modes, tree.parents)
+    ]
+
+
+def _timer_arrays(
+    timers: list[_Timer], hold_sources: list[list[int]], n_states: int
+) -> dict[str, Any]:
+    after_mask = np.zeros((len(timers), n_states), dtype=np.bool_)
+    for i, (_, _, _, sources) in enumerate(timers):
+        after_mask[i, sources] = True
+    hold_mask = np.zeros((len(hold_sources), n_states), dtype=np.bool_)
+    for i, sources in enumerate(hold_sources):
+        hold_mask[i, sources] = True
+    return {
+        "n_after_timers": len(timers),
+        "after_src_mask": after_mask,
+        "after_duration": np.asarray([timer[0] for timer in timers], dtype=np.float64),
+        "after_target": np.asarray([timer[1] for timer in timers], dtype=np.int64),
+        "after_priority": np.asarray([timer[2] for timer in timers], dtype=np.int64),
+        "n_hold_timers": len(hold_sources),
+        "hold_src_mask": hold_mask,
+    }
+
+
 def prepare_obc(
     obc: OBCSubsystem | None,
     adcs_sm_runtime: ADCSSMRuntime | None = None,
@@ -478,496 +879,67 @@ def prepare_obc(
     magnetorquers: Sequence[object] = (),
     thrusters: Sequence[object] = (),
 ) -> OBCRuntime:
-    """Flatten OBC state machine, FDIR monitors, swath triggers, and timeline."""
+    """Flatten OBC state machine, FDIR monitors, swath triggers, and timeline.
+
+    The C++ and Rust versions have the same steps under the same names. Goals
+    and command codes are numbered in the order of these steps.
+    """
     if obc is None or obc.state_machine is None:
         return _disabled_runtime()
 
+    sm = obc.state_machine
     if goal_table is None:
         goal_table = GoalTable()
-    n_sensors = len(sensors)
-    n_rw = len(reaction_wheels)
-    n_mtq = len(magnetorquers)
-    n_thr = len(thrusters)
     adcs_mode_to_id = (
         {name: idx for idx, name in enumerate(adcs_sm_runtime.mode_names)}
         if adcs_sm_runtime is not None and adcs_sm_runtime.enabled
         else {}
     )
+    devices = _Devices(sensors, reaction_wheels, magnetorquers, thrusters)
+    tree = _ModeTree(sm.modes)
+    initial_state = tree.target(sm.initial)
 
-    sm = obc.state_machine
-    modes_by_name = {mode.name: mode for mode in sm.modes}
-    leaf_names: list[str] = []
-    leaf_modes: list[Mode] = []
-    leaf_parents: list[Mode | None] = []
-    leaf_roots: list[int] = []
-    for root_idx, mode in enumerate(sm.modes):
-        if mode.submodes:
-            for sub in mode.submodes:
-                leaf_names.append(f"{mode.name}.{sub.name}")
-                leaf_modes.append(sub)
-                leaf_parents.append(mode)
-                leaf_roots.append(root_idx)
-        else:
-            leaf_names.append(mode.name)
-            leaf_modes.append(mode)
-            leaf_parents.append(None)
-            leaf_roots.append(root_idx)
-
-    leaf_ids = {name: idx for idx, name in enumerate(leaf_names)}
-    n_states = len(leaf_names)
-    initial_state = _resolve_target(sm.initial, modes_by_name, leaf_ids)
-
-    cmd_to_code: dict[str, int] = {}
-
-    def get_cmd_code(cmd: str) -> int:
-        code = cmd_to_code.get(cmd)
-        if code is None:
-            code = len(cmd_to_code)
-            cmd_to_code[cmd] = code
-        return code
-
-    # Timed transitions as (duration, target, priority, source leaves); the
-    # index is the work slot of the clock. Mode.duration timers go last, so a
-    # Completion on the same mode wins a tie against that mode's auto_target.
-    after_timers: list[tuple[float, int, int, list[int]]] = []
-    mode_auto_timers: list[tuple[float, int, int, list[int]]] = []
-    for mode in sm.modes:
-        if mode.submodes and mode.duration is not None and mode.auto_target is not None:
-            prefix = f"{mode.name}."
-            mode_auto_timers.append(
-                (
-                    float(mode.duration),
-                    _resolve_target(mode.auto_target, modes_by_name, leaf_ids),
-                    0,
-                    [leaf_ids[n] for n in leaf_names if n.startswith(prefix)],
-                )
-            )
-    state_adcs_mode = np.full(n_states, -1, dtype=np.int64)
-    state_adcs_goal = np.full(n_states, -1, dtype=np.int64)
-    state_sensor_mask = np.full((n_states, n_sensors), -1, dtype=np.int8)
-    state_rw_mask = np.full((n_states, n_rw), -1, dtype=np.int8)
-    state_mtq_mask = np.full((n_states, n_mtq), -1, dtype=np.int8)
-    state_thruster_mask = np.full((n_states, n_thr), -1, dtype=np.int8)
-
-    # A parent's device masks are checked even when every submode overrides
-    # them, as on the compiled backends, which resolve each mode they read.
-    for mode in sm.modes:
-        if mode.submodes:
-            if mode.bindings.get("sensors") is not None:
-                compile_sensor_mask(cast(Mapping[object, bool], mode.bindings["sensors"]), sensors)
-            if mode.bindings.get("actuators") is not None:
-                compile_actuator_masks(
-                    cast(Mapping[object, bool], mode.bindings["actuators"]),
-                    reaction_wheels,
-                    magnetorquers,
-                    thrusters,
-                )
-
-    for idx, (leaf, parent) in enumerate(zip(leaf_modes, leaf_parents)):
-        if leaf.duration is not None and leaf.auto_target is not None:
-            target_name = leaf.auto_target
-            if parent is not None and "." not in target_name and f"{parent.name}.{target_name}" in leaf_ids:
-                target_name = f"{parent.name}.{target_name}"
-            mode_auto_timers.append(
-                (
-                    float(leaf.duration),
-                    _resolve_target(target_name, modes_by_name, leaf_ids),
-                    0,
-                    [idx],
-                )
-            )
-
-        binding = leaf.bindings.get("adcs")
-        if binding is None and parent is not None:
-            binding = parent.bindings.get("adcs")
-        if isinstance(binding, str):
-            if binding not in adcs_mode_to_id:
-                raise ValueError(f"OBC binding references unknown ADCS mode {binding!r}")
-            state_adcs_mode[idx] = adcs_mode_to_id[binding]
-        elif isinstance(binding, Goal):
-            state_adcs_goal[idx] = goal_table.register(binding)
-        elif isinstance(binding, tuple) and len(binding) == 2:
-            m_name, g_obj = binding
-            if m_name not in adcs_mode_to_id:
-                raise ValueError(f"OBC binding references unknown ADCS mode {m_name!r}")
-            state_adcs_mode[idx] = adcs_mode_to_id[m_name]
-            state_adcs_goal[idx] = goal_table.register(g_obj)
-
-        sensor_binding = leaf.bindings.get("sensors")
-        if sensor_binding is None and parent is not None:
-            sensor_binding = parent.bindings.get("sensors")
-        if sensor_binding is not None:
-            state_sensor_mask[idx] = compile_sensor_mask(
-                cast(Mapping[object, bool], sensor_binding), sensors
-            )
-
-        actuator_binding = leaf.bindings.get("actuators")
-        if actuator_binding is None and parent is not None:
-            actuator_binding = parent.bindings.get("actuators")
-        if actuator_binding is not None:
-            rw_m, mtq_m = compile_actuator_masks(
-                cast(Mapping[object, bool], actuator_binding),
-                reaction_wheels,
-                magnetorquers,
-                thrusters,
-            )
-            state_rw_mask[idx] = rw_m
-            state_mtq_mask[idx] = mtq_m
-            state_thruster_mask[idx] = compile_thruster_mask(
-                cast(Mapping[object, bool], actuator_binding), thrusters
-            )
-
-    # Collect per-state telecommand, InFOV, and FDIRTriggered transitions.
-    fdir = obc.fdir
-    monitor_to_id = (
-        {mon.name: idx for idx, mon in enumerate(fdir.monitors)}
-        if fdir is not None and fdir.monitors
-        else {}
+    duration_timers = _duration_timers(sm, tree)
+    bindings = _state_bindings(sm, tree, adcs_mode_to_id, goal_table, devices)
+    command_codes: dict[str, int] = {}
+    conditions = _ConditionCompiler([])
+    transitions = _collect_transitions(
+        obc, tree, command_codes, goal_table, devices, conditions
     )
-    per_state_tc: list[
-        list[tuple[int, int, int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]
-    ] = [[] for _ in range(n_states)]
-    per_state_fov: list[list[tuple[int, np.ndarray, float, bool, int, int]]] = [[] for _ in range(n_states)]
-    per_state_fdir: list[list[tuple[int, int, int]]] = [[] for _ in range(n_states)]
-    per_state_cond: list[list[tuple[int, int, int, int]]] = [[] for _ in range(n_states)]
-    conditions = _ConditionCompiler(after_timers)
-
-    for tr in sm.transitions:
-        sources = _resolve_sources(tr.source, modes_by_name, leaf_names, leaf_ids)
-        target_id = _resolve_target(tr.target, modes_by_name, leaf_ids)
-        if isinstance(tr.trigger, Telecommand):
-            code = get_cmd_code(tr.trigger.command)
-            g_idx = goal_table.register(tr.trigger.goal) if tr.trigger.goal is not None else -1
-            tc_s_mask = compile_sensor_mask(tr.trigger.sensors, sensors)
-            tc_rw_mask, tc_mtq_mask = compile_actuator_masks(
-                tr.trigger.actuators, reaction_wheels, magnetorquers, thrusters
-            )
-            tc_thr_mask = compile_thruster_mask(tr.trigger.actuators, thrusters)
-            for src in sources:
-                per_state_tc[src].append(
-                    (
-                        tr.priority,
-                        code,
-                        target_id,
-                        g_idx,
-                        tc_s_mask,
-                        tc_rw_mask,
-                        tc_mtq_mask,
-                        tc_thr_mask,
-                    )
-                )
-        elif isinstance(tr.trigger, InFOV):
-            coord = CoordinateGoal(tr.trigger.lat, tr.trigger.lon, tr.trigger.alt)
-            cos_limit = math.cos(math.radians(tr.trigger.max_off_nadir_deg))
-            if tr.trigger.goal is not None:
-                g_idx = goal_table.register(tr.trigger.goal)
-            elif not tr.trigger.negate:
-                g_idx = goal_table.register(coord)
-            else:
-                g_idx = -1
-            for src in sources:
-                per_state_fov[src].append(
-                    (tr.priority, coord.target_ecef_m, cos_limit, tr.trigger.negate, target_id, g_idx)
-                )
-        elif isinstance(tr.trigger, After):
-            after_timers.append(
-                (float(tr.trigger.duration), target_id, int(tr.priority), list(sources))
-            )
-        elif isinstance(tr.trigger, Completion):
-            named = modes_by_name.get(tr.source)
-            if named is not None and named.submodes and named.duration is not None:
-                # The parent's own duration, counted from the entry of the parent.
-                after_timers.append(
-                    (float(named.duration), target_id, int(tr.priority), list(sources))
-                )
-            else:
-                # One clock per source leaf, each with that leaf's duration.
-                for src in sources:
-                    leaf_duration = leaf_modes[src].duration
-                    if leaf_duration is None:
-                        raise ValueError(_completion_error(tr.source, tr.target, leaf_names[src]))
-                    after_timers.append(
-                        (float(leaf_duration), target_id, int(tr.priority), [src])
-                    )
-        elif isinstance(tr.trigger, FDIRTriggered):
-            if tr.trigger.monitor is None:
-                mon_idx = -1
-            elif tr.trigger.monitor in monitor_to_id:
-                mon_idx = monitor_to_id[tr.trigger.monitor]
-            else:
-                raise ValueError(
-                    f"FDIRTriggered references unknown monitor {tr.trigger.monitor!r}"
-                )
-            for src in sources:
-                per_state_fdir[src].append((tr.priority, mon_idx, target_id))
-        else:
-            op_start, op_end = conditions.compile(tr.trigger, list(sources))
-            for src in sources:
-                per_state_cond[src].append((tr.priority, op_start, op_end, target_id))
-
+    timeline = _command_timeline(obc, command_codes, goal_table)
+    # The index of a timer is the work slot of its clock. Mode.duration timers
+    # go last, so a Completion on the same mode wins a tie against that mode's
+    # auto_target.
+    timers = conditions.after_timers + duration_timers
     n_hold_timers = len(conditions.hold_sources)
-    has_ace_cond = conditions.has_ace_cond
-
-    tc_trans_start = np.empty(n_states, dtype=np.int64)
-    tc_trans_end = np.empty(n_states, dtype=np.int64)
-    flat_codes: list[int] = []
-    flat_targets: list[int] = []
-    flat_tc_goals: list[int] = []
-    flat_tc_s: list[np.ndarray] = []
-    flat_tc_rw: list[np.ndarray] = []
-    flat_tc_mtq: list[np.ndarray] = []
-    flat_tc_thr: list[np.ndarray] = []
-    cursor = 0
-    for s in range(n_states):
-        tc_trans_start[s] = cursor
-        for _, code, target_id, g_idx, tc_s_m, tc_rw_m, tc_mtq_m, tc_thr_m in sorted(
-            per_state_tc[s], key=lambda item: -item[0]
-        ):
-            flat_codes.append(code)
-            flat_targets.append(target_id)
-            flat_tc_goals.append(g_idx)
-            flat_tc_s.append(tc_s_m)
-            flat_tc_rw.append(tc_rw_m)
-            flat_tc_mtq.append(tc_mtq_m)
-            flat_tc_thr.append(tc_thr_m)
-            cursor += 1
-        tc_trans_end[s] = cursor
-
-    tc_trans_sensor_mask = (
-        np.vstack(flat_tc_s) if flat_tc_s else np.zeros((0, n_sensors), dtype=np.int8)
-    )
-    tc_trans_rw_mask = (
-        np.vstack(flat_tc_rw) if flat_tc_rw else np.zeros((0, n_rw), dtype=np.int8)
-    )
-    tc_trans_mtq_mask = (
-        np.vstack(flat_tc_mtq) if flat_tc_mtq else np.zeros((0, n_mtq), dtype=np.int8)
-    )
-    tc_trans_thruster_mask = (
-        np.vstack(flat_tc_thr) if flat_tc_thr else np.zeros((0, n_thr), dtype=np.int8)
-    )
-
-    fov_trans_start = np.empty(n_states, dtype=np.int64)
-    fov_trans_end = np.empty(n_states, dtype=np.int64)
-    flat_ecef: list[np.ndarray] = []
-    flat_cos: list[float] = []
-    flat_neg: list[bool] = []
-    flat_fov_targets: list[int] = []
-    flat_fov_goals: list[int] = []
-    cursor = 0
-    for s in range(n_states):
-        fov_trans_start[s] = cursor
-        for _, ecef, cos_lim, neg, target_id, g_idx in sorted(per_state_fov[s], key=lambda item: -item[0]):
-            flat_ecef.append(ecef)
-            flat_cos.append(cos_lim)
-            flat_neg.append(neg)
-            flat_fov_targets.append(target_id)
-            flat_fov_goals.append(g_idx)
-            cursor += 1
-        fov_trans_end[s] = cursor
-
-    fov_ecef_arr = np.vstack(flat_ecef) if flat_ecef else np.zeros((0, 3), dtype=np.float64)
-
-    fdir_trans_start = np.empty(n_states, dtype=np.int64)
-    fdir_trans_end = np.empty(n_states, dtype=np.int64)
-    flat_fdir_mon: list[int] = []
-    flat_fdir_targets: list[int] = []
-    cursor = 0
-    for s in range(n_states):
-        fdir_trans_start[s] = cursor
-        for _, mon_idx, target_id in sorted(per_state_fdir[s], key=lambda item: -item[0]):
-            flat_fdir_mon.append(mon_idx)
-            flat_fdir_targets.append(target_id)
-            cursor += 1
-        fdir_trans_end[s] = cursor
-
-    cond_trans_start = np.empty(n_states, dtype=np.int64)
-    cond_trans_end = np.empty(n_states, dtype=np.int64)
-    flat_cond_op_start: list[int] = []
-    flat_cond_op_end: list[int] = []
-    flat_cond_targets: list[int] = []
-    cursor = 0
-    for s in range(n_states):
-        cond_trans_start[s] = cursor
-        for _, os_i, oe_i, tgt in sorted(per_state_cond[s], key=lambda item: -item[0]):
-            flat_cond_op_start.append(os_i)
-            flat_cond_op_end.append(oe_i)
-            flat_cond_targets.append(tgt)
-            cursor += 1
-        cond_trans_end[s] = cursor
-    cond_fov_ecef_arr = (
-        np.vstack(conditions.fov_ecef)
-        if conditions.fov_ecef
-        else np.zeros((0, 3), dtype=np.float64)
-    )
-    cond_sun_boresights_arr = (
-        np.vstack(conditions.sun_boresights)
-        if conditions.sun_boresights
-        else np.zeros((0, 3), dtype=np.float64)
-    )
-    rw_max_momentum_arr = np.asarray(
-        [float(getattr(rw, "max_momentum", 0.0)) for rw in reaction_wheels],
-        dtype=np.float64,
-    )
-
-    # Merge timelines from OBCSubsystem and StateMachine, sorted by time.
-    combined_timeline = list(sm.timeline) + list(obc.timeline)
-    combined_timeline.sort(key=lambda item: item[0])
-    tc_times = np.empty(len(combined_timeline) + 1, dtype=np.float64)
-    tc_codes = np.empty(len(combined_timeline) + 1, dtype=np.int64)
-    tc_goals = np.empty(len(combined_timeline) + 1, dtype=np.int64)
-    for i, entry in enumerate(combined_timeline):
-        tc_times[i] = float(entry[0])
-        tc_codes[i] = get_cmd_code(entry[1])
-        tc_goals[i] = goal_table.register(entry[2]) if len(entry) == 3 and entry[2] is not None else -1
-    tc_times[-1] = np.inf
-    tc_codes[-1] = -1
-    tc_goals[-1] = -1
-
-    if fdir is not None and fdir.monitors:
-        fdir_enabled = True
-        fdir_safe_state = _resolve_target(fdir.safe_mode, modes_by_name, leaf_ids)
-        n_mon = len(fdir.monitors)
-        kinds = np.empty(n_mon, dtype=np.int64)
-        thresholds = np.empty(n_mon, dtype=np.float64)
-        targets = np.empty(n_mon, dtype=np.int64)
-        durations = np.zeros(n_mon, dtype=np.float64)
-        ace_slot = np.full(n_mon, -1, dtype=np.int64)
-        scope = np.ones((n_mon, n_states), dtype=np.bool_)
-        ace_timer_base = _OBC_WORK_BASE + n_hold_timers + len(after_timers) + len(mode_auto_timers)
-        n_ace_timers = 0
-        for i, mon in enumerate(fdir.monitors):
-            if isinstance(mon, AngularRateMonitor):
-                kinds[i] = _FDIR_ANGULAR_RATE
-                thresholds[i] = float(mon.max_rate)
-            elif isinstance(mon, WheelSaturationMonitor):
-                kinds[i] = _FDIR_WHEEL_SAT
-                thresholds[i] = float(mon.max_fraction)
-            elif isinstance(mon, ACEMonitor):
-                has_ace_cond = True
-                kinds[i] = _FDIR_ACE
-                thresholds[i] = float(mon.max_ace)
-                durations[i] = float(mon.duration)
-                if mon.duration > 0.0:
-                    ace_slot[i] = ace_timer_base + n_ace_timers
-                    n_ace_timers += 1
-                if mon.modes is not None:
-                    allowed = set(mon.modes)
-                    for idx in range(n_states):
-                        root_name = sm.modes[leaf_roots[idx]].name
-                        scope[i, idx] = bool(
-                            {leaf_names[idx], leaf_modes[idx].name, root_name} & allowed
-                        )
-            elif isinstance(mon, CovarianceMonitor):
-                kinds[i] = _FDIR_COV
-                thresholds[i] = float(mon.max_trace)
-            else:
-                raise TypeError(f"unsupported FDIR monitor: {type(mon).__name__}")
-            targets[i] = (
-                _resolve_target(mon.target_mode, modes_by_name, leaf_ids)
-                if mon.target_mode is not None
-                else fdir_safe_state
-            )
-    else:
-        fdir_enabled = False
-        fdir_safe_state = 0
-        kinds = np.zeros(0, dtype=np.int64)
-        thresholds = np.zeros(0, dtype=np.float64)
-        targets = np.zeros(0, dtype=np.int64)
-        durations = np.zeros(0, dtype=np.float64)
-        ace_slot = np.zeros(0, dtype=np.int64)
-        scope = np.zeros((0, 0), dtype=np.bool_)
-
-    hold_src_mask = np.zeros((n_hold_timers, n_states), dtype=np.bool_)
-    for i, srcs in enumerate(conditions.hold_sources):
-        hold_src_mask[i, srcs] = True
-
-    after_timers.extend(mode_auto_timers)
-    n_after_timers = len(after_timers)
-    after_src_mask = np.zeros((n_after_timers, n_states), dtype=np.bool_)
-    after_duration = np.empty(n_after_timers, dtype=np.float64)
-    after_target = np.empty(n_after_timers, dtype=np.int64)
-    after_priority = np.empty(n_after_timers, dtype=np.int64)
-    for i, (dur, tgt, prio, srcs) in enumerate(after_timers):
-        after_src_mask[i, srcs] = True
-        after_duration[i] = dur
-        after_target[i] = tgt
-        after_priority[i] = prio
+    fdir = _fdir_arrays(obc.fdir, tree, _OBC_WORK_BASE + n_hold_timers + len(timers))
 
     return OBCRuntime(
         enabled=True,
         initial_state=initial_state,
-        n_states=n_states,
-        tc_trans_start=tc_trans_start,
-        tc_trans_end=tc_trans_end,
-        tc_trans_code=np.asarray(flat_codes, dtype=np.int64),
-        tc_trans_target=np.asarray(flat_targets, dtype=np.int64),
-        tc_trans_goal=np.asarray(flat_tc_goals, dtype=np.int64),
-        fov_trans_start=fov_trans_start,
-        fov_trans_end=fov_trans_end,
-        fov_ecef=fov_ecef_arr,
-        fov_cos_limit=np.asarray(flat_cos, dtype=np.float64),
-        fov_negate=np.asarray(flat_neg, dtype=np.bool_),
-        fov_target=np.asarray(flat_fov_targets, dtype=np.int64),
-        fov_goal=np.asarray(flat_fov_goals, dtype=np.int64),
-        n_after_timers=n_after_timers,
-        after_src_mask=after_src_mask,
-        after_duration=after_duration,
-        after_target=after_target,
-        after_priority=after_priority,
-        state_adcs_mode=state_adcs_mode,
-        state_adcs_goal=state_adcs_goal,
-        state_sensor_mask=state_sensor_mask,
-        state_rw_mask=state_rw_mask,
-        state_mtq_mask=state_mtq_mask,
-        state_thruster_mask=state_thruster_mask,
-        state_root=np.asarray(leaf_roots, dtype=np.int64),
-        tc_trans_sensor_mask=tc_trans_sensor_mask,
-        tc_trans_rw_mask=tc_trans_rw_mask,
-        tc_trans_mtq_mask=tc_trans_mtq_mask,
-        tc_trans_thruster_mask=tc_trans_thruster_mask,
-        tc_times=tc_times,
-        tc_codes=tc_codes,
-        tc_goals=tc_goals,
-        fdir_enabled=fdir_enabled,
-        fdir_safe_state=fdir_safe_state,
-        fdir_monitor_kinds=kinds,
-        fdir_monitor_thresholds=thresholds,
-        fdir_monitor_targets=targets,
-        fdir_monitor_durations=durations,
-        fdir_monitor_ace_slot=ace_slot,
-        fdir_monitor_scope=scope,
-        fdir_trans_start=fdir_trans_start,
-        fdir_trans_end=fdir_trans_end,
-        fdir_trans_monitor=np.asarray(flat_fdir_mon, dtype=np.int64),
-        fdir_trans_target=np.asarray(flat_fdir_targets, dtype=np.int64),
-        cond_trans_start=cond_trans_start,
-        cond_trans_end=cond_trans_end,
-        cond_trans_op_start=np.asarray(flat_cond_op_start, dtype=np.int64),
-        cond_trans_op_end=np.asarray(flat_cond_op_end, dtype=np.int64),
-        cond_trans_target=np.asarray(flat_cond_targets, dtype=np.int64),
-        cond_op_kind=np.asarray(conditions.op_kind, dtype=np.int64),
-        cond_op_param=np.asarray(conditions.op_param, dtype=np.float64),
-        cond_op_fov_idx=np.asarray(conditions.op_fov_idx, dtype=np.int64),
-        cond_fov_ecef=cond_fov_ecef_arr,
-        cond_fov_cos=np.asarray(conditions.fov_cos, dtype=np.float64),
-        cond_fov_negate=np.asarray(conditions.fov_neg, dtype=np.bool_),
-        cond_sun_boresights=cond_sun_boresights_arr,
-        cond_sun_cos=np.asarray(conditions.sun_cos, dtype=np.float64),
-        rw_max_momentum=rw_max_momentum_arr,
-        n_hold_timers=n_hold_timers,
-        hold_src_mask=hold_src_mask,
-        has_ace_cond=has_ace_cond,
+        n_states=len(tree.names),
+        rw_max_momentum=np.asarray(
+            [float(getattr(rw, "max_momentum", 0.0)) for rw in reaction_wheels], dtype=np.float64
+        ),
+        has_ace_cond=conditions.has_ace_cond or _FDIR_ACE in fdir["fdir_monitor_kinds"],
         has_eclipse_cond=conditions.has_eclipse_cond,
         has_sun_cond=conditions.has_sun_cond,
         has_rate_err_cond=conditions.has_rate_err_cond,
-        mode_names=tuple(leaf_names),
+        mode_names=tuple(tree.names),
+        session_times=np.empty(0, dtype=np.float64),
+        **bindings,
+        **_transition_arrays(transitions, devices),
+        **_condition_arrays(conditions),
+        **timeline,
+        **fdir,
+        **_timer_arrays(timers, conditions.hold_sources, len(tree.names)),
     )
 
 
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     """Allocate mutable scalar state.
 
-    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t, est_failed,
+    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, est_failed,
     *hold_t, *after_t, *ace_t]``. ``after_t[i]`` is the start time of timed
     transition ``i`` (-1 while its source set is not occupied) and
     ``next_timed_t`` the earliest deadline among the ones that can fire in the
@@ -981,7 +953,6 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     work[2] = np.inf
     work[3] = 0.0
     work[4] = 0.0
-    work[5] = 0.0
     work[OBC_EST_FAILED] = 0.0
     for i in range(_OBC_WORK_BASE, work.size):
         work[i] = -1.0
@@ -1017,7 +988,6 @@ def _enter_state(
     prev = int(work[0])
     work[0] = float(target)
     work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
-    work[5] = elapsed_s
     # Entering a state restarts the HoldFor timers of its transitions. A timer
     # whose transition is active in both the old and the new state (a
     # parent-level HoldFor across a submode switch) keeps running.
@@ -1324,6 +1294,25 @@ def _merge_adcs_command(
     return pending_mode, goal if goal >= 0 else pending_goal
 
 
+@njit(cache=True)
+def _pause_session(y, elapsed_s, state, times):
+    with objmode():
+        _active_session()._python_pause(elapsed_s, y, state, times)
+
+
+@njit(cache=True)
+def _next_arrival(times):
+    with objmode(code="int64", sequence="int64"):
+        code, sequence = _active_session()._python_pop(times)
+    return code, sequence
+
+
+@njit(cache=True)
+def _report_arrival(sequence, elapsed_s, matched):
+    with objmode():
+        _active_session()._handled(sequence, elapsed_s, matched)
+
+
 @njit(cache=True, nogil=True)
 def _step_obc_core(
     y: np.ndarray,
@@ -1353,6 +1342,10 @@ def _step_obc_core(
     cmd_goal = -1
     entered_state = -1
     fired_tc_idx = -1
+
+    live = obc.session_times
+    if live.size and time_reached(elapsed_s, live[0]):
+        _pause_session(y, elapsed_s, state, live)
 
     # 1. Fast FDIR check.
     if obc.fdir_enabled and work[3] == 0.0:
@@ -1411,14 +1404,24 @@ def _step_obc_core(
 
     # 2. Telecommand & auto-completion wake-up check.
     tc_idx = int(work[1])
-    next_tc_t = obc.tc_times[tc_idx]
+    live_time = live[1] if live.size else np.inf
+    next_tc_t = min(obc.tc_times[tc_idx], live_time)
     auto_t = work[2]
     if time_reached(elapsed_s, next_tc_t) or time_reached(elapsed_s, auto_t):
-        while time_reached(elapsed_s, obc.tc_times[tc_idx]):
-            cmd = obc.tc_codes[tc_idx]
-            tl_goal = obc.tc_goals[tc_idx]
-            tc_idx += 1
-            work[1] = float(tc_idx)
+        while time_reached(elapsed_s, min(obc.tc_times[tc_idx], live_time)):
+            # The preloaded timelines win exact ties. Both sources use the
+            # same transition, goal override and fault handling below.
+            sequence = -1
+            matched = False
+            if live.size and live_time < obc.tc_times[tc_idx]:
+                cmd, sequence = _next_arrival(live)
+                live_time = live[1]
+                tl_goal = -1
+            else:
+                cmd = obc.tc_codes[tc_idx]
+                tl_goal = obc.tc_goals[tc_idx]
+                tc_idx += 1
+                work[1] = float(tc_idx)
             start = obc.tc_trans_start[state]
             end = obc.tc_trans_end[state]
             for k in range(start, end):
@@ -1431,8 +1434,12 @@ def _step_obc_core(
                     state, cm, cg = _enter_state(target, elapsed_s, obc, work, override)
                     entered_state = state
                     fired_tc_idx = k
+                    matched = True
                     cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                     break
+
+            if live.size and sequence >= 0:
+                _report_arrival(sequence, elapsed_s, matched)
 
         # Timed transitions (After, Completion, Mode.duration), one clock each.
         # Among the ones that are due the highest priority fires; ties go to the

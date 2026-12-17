@@ -1,12 +1,13 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use super::estimator_health::Health;
+use obc_subsystem::EstimatorFailure;
+
 use super::augmented_process::AugmentedProcess;
 use super::process_model::{
     ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE, RESIDUAL_DIPOLE, SRP, THRUSTER,
 };
-use super::estimator_health::Health;
 use super::{sensor_kernels as k, Runtime};
-use obc_subsystem::EstimatorFailure;
 use adcs_subsystem::estimator::orbit_estimator::base::{
     orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
 };
@@ -167,8 +168,8 @@ pub(super) fn advance_biases(
             bias_native::bias::BIAS_STREAM + index as u32,
             &mut draw,
         );
-        let advanced = bias_native::bias::advance_bias(
-            &s.bias,
+        bias_native::bias::advance_bias(
+            &mut s.bias,
             &s.bias_drift,
             &s.bias_std,
             &s.bias_lower,
@@ -176,7 +177,6 @@ pub(super) fn advance_biases(
             dt,
             &draw,
         )?;
-        s.bias.copy_from_slice(&advanced);
     }
     Ok(())
 }
@@ -297,7 +297,7 @@ impl ModelSatellite {
 }
 
 /// The measurement models an estimator uses, one per sensor in `specs`.
-fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
+pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
     let mut config = super::attitude_mekf::SensorConfig::default();
     let mut total_width = 0;
     for s in specs {
@@ -345,19 +345,24 @@ impl EstimateState {
         if let Some(&meta) = self.aug_meta() {
             let count = model.wheel_axes.len();
             if meta.n_bias < meta.n_aug && count > 0 {
-                // With full inertia use the observed impulse, even when a
-                // wheel saturates. Retain the axes for the noise Jacobian.
+                // The measured wheel change includes rotor acceleration, so
+                // this model has zero rotor inertias. Starting at h0 with
+                // u = (h0 - h1) / dt gives the body the delivered impulse
+                // and lets RK4 sample h throughout this span, even at a stop.
                 let momenta = y
                     .get(13..13 + count)
                     .ok_or("missing wheel momenta in estimator state")?;
-                let (torque, _) = augmented_wheel_inputs(
-                    &model.wheel_axes, momenta, previous_wheels, dt,
-                );
-                inputs.commands[..count].fill(0.);
-                inputs.momentum.copy_from_slice(momenta);
-                for i in 0..3 {
-                    inputs.end[14 + i] += torque[i];
+                if dt > 0. && !previous_wheels.is_empty() {
+                    inputs.momentum.copy_from_slice(previous_wheels);
+                    for i in 0..count {
+                        inputs.commands[i] = (previous_wheels[i] - momenta[i]) / dt;
+                    }
+                } else {
+                    inputs.momentum.copy_from_slice(momenta);
+                    inputs.commands[..count].fill(0.);
                 }
+                previous_wheels.clear();
+                previous_wheels.extend_from_slice(momenta);
             }
             if dt == 0. {
                 return Ok(());
@@ -632,11 +637,12 @@ impl EstimateState {
 /// ``w_true - w_est``; NaN when ``P6`` is not positive definite. The row holds
 /// the estimate in `[0:7]` and the 6x6 block in `[7:43]`.
 fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
-    use super::augmented_attitude_mekf::{conjugate, mul, quaternion_to_rotation_vector};
+    use math_native::{qconj, qmul, quat_to_rotvec};
+
     let q = [row[0], row[1], row[2], row[3]];
-    let rotation = quaternion_to_rotation_vector(mul(
+    let rotation = quat_to_rotvec(qmul(
         [truth[0], truth[1], truth[2], truth[3]],
-        conjugate(q),
+        qconj(q),
     ));
     let error = [
         rotation[0],
@@ -662,11 +668,16 @@ fn augmented_wheel_inputs(
     let mut torque = [0.0; 3];
     let mut momentum = [0.0; 3];
     for (i, &axis) in axes.iter().enumerate() {
-        momentum = super::add3(momentum, super::scale3(axis, momenta[i]));
-        if dt > 0.0 && !previous.is_empty() {
+        // The prediction without a process model holds one momentum
+        // throughout the span. Use the mean for a linear wheel ramp.
+        let held = if dt > 0.0 && !previous.is_empty() {
             let rate = (previous[i] - momenta[i]) / dt;
             torque = super::add3(torque, super::scale3(axis, rate));
-        }
+            0.5 * (previous[i] + momenta[i])
+        } else {
+            momenta[i]
+        };
+        momentum = super::add3(momentum, super::scale3(axis, held));
     }
     // Keep per-wheel values so an estimator switch projects both endpoints
     // through the new axes. The first sample only seeds the interval.
@@ -1016,7 +1027,10 @@ impl SimulationSampler {
             plant_config,
             estimator_model: None,
             controller_model: None,
-            health: if estimate.as_ref().is_some_and(EstimateState::is_determination) {
+            health: if estimate
+                .as_ref()
+                .is_some_and(EstimateState::is_determination)
+            {
                 Health::Acquiring
             } else {
                 Health::Valid
@@ -1184,7 +1198,12 @@ impl SimulationSampler {
             Some(_) => {}
         }
         let jd = self.epoch_jd + time / 86400.0;
-        let q = [y[QUATERNION], y[QUATERNION + 1], y[QUATERNION + 2], y[QUATERNION + 3]];
+        let q = [
+            y[QUATERNION],
+            y[QUATERNION + 1],
+            y[QUATERNION + 2],
+            y[QUATERNION + 3],
+        ];
         let w = super::vec3(&y[RATES..]);
         let pos = super::vec3(&y[POSITION..]);
         let vel = super::vec3(&y[VELOCITY..]);
@@ -1408,11 +1427,11 @@ impl SimulationSampler {
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
         if self.health != Health::Blocked {
-            let update = self.update_attitude(
-                y, time, r, requests, jd, field, sun, earth, visible,
-            );
+            let update = self.update_attitude(y, time, r, requests, jd, field, sun, earth, visible);
             if let Some(est) = self.estimate.as_ref() {
-                self.health = self.health.after_step(est, update, self.estimator_failure, time, tick)?;
+                self.health =
+                    self.health
+                        .after_step(est, update, self.estimator_failure, time, tick)?;
             } else {
                 update?;
             }
@@ -1424,7 +1443,8 @@ impl SimulationSampler {
             // A restarted filter must see just the next wheel impulse,
             // including when the failed update stopped between samples.
             if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
-                let momenta = y.get(13..13 + r.wheel_axes.len())
+                let momenta = y
+                    .get(13..13 + r.wheel_axes.len())
                     .ok_or("missing wheel momenta in estimator state")?;
                 self.previous_wheel_momenta.clear();
                 self.previous_wheel_momenta.extend_from_slice(momenta);
@@ -1993,7 +2013,10 @@ impl SimulationSampler {
         let Some(ref est) = self.estimate else {
             return f64::NAN;
         };
-        if self.health != Health::Valid || self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
+        if self.health != Health::Valid
+            || self.scratch_estimate.is_empty()
+            || !self.scratch_estimate[0].is_finite()
+        {
             return f64::NAN;
         }
         est.covariance_trace()

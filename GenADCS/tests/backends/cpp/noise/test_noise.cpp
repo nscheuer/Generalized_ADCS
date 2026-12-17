@@ -20,6 +20,12 @@ int main() {
   CHECK(!noise.sample(12, 3).isApprox(noise.sample(12, 4)));
   CHECK(noise.apply(Eigen::Vector3d::Ones(), 1)
             .isApprox(Eigen::Vector3d::Ones() + noise.sample(0, 0)));
+  // Independent Philox4x32-10 and Box-Muller result at seed 0, tick 0,
+  // stream 0x40000000. Default standalone noise must not reuse sensor 0.
+  const Eigen::Vector3d first_draw(1.0947258535005027, -1.7402604666720687, -0.4209246590623039);
+  CHECK((noise.sample(0, 0) - first_draw).norm() < 1e-14);
+  noise.set_seed(0);
+  CHECK((noise.apply(Eigen::Vector3d::Zero(), 1) - first_draw).norm() < 1e-14);
   bool rejected = false;
   try {
     omni::noise::Noise bad(-Eigen::MatrixXd::Identity(3, 3));

@@ -291,6 +291,10 @@ macro_rules! define_magnetic_field_goal {
         }
 
         impl super::goal::Goal for $name {
+            fn pointing_axis(&self) -> [f64; 3] {
+                self.base.boresight()
+            }
+
             fn reference(
                 &self,
                 state: &[f64],

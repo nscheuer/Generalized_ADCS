@@ -12,7 +12,10 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
+    ControllerInput,
     CustomController,
+    PointingKind,
+    PointingReference,
     CustomEstimator,
     NoController,
     Satellite,
@@ -129,6 +132,7 @@ def test_split_prepares_one_stage_view_for_all_chunks(monkeypatch) -> None:
         stage = select(runtime)
         assert not hasattr(stage, "magnetic_g")
         assert not hasattr(stage, "disturbance_factors")
+        assert not hasattr(stage, "disturbance_profiles")
         assert stage.wheel_commands is runtime.wheel_commands
         assert stage.disturbance_torque_b is runtime.disturbance_torque_b
         stages.append(stage)
@@ -314,7 +318,7 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
     )
 
 
-@pytest.mark.parametrize("role", ["controller", "mode", "estimator"])
+@pytest.mark.parametrize("role", ["controller", "mode", "pointing", "estimator"])
 @pytest.mark.parametrize("progress", [False, True])
 def test_constellation_preserves_python_callback_order(role: str, progress: bool) -> None:
     fleet = import_module("GenADCS.backends.python.simulate_constellation")
@@ -333,6 +337,19 @@ def test_constellation_preserves_python_callback_order(role: str, progress: bool
         sat.adcs.estimator = CustomEstimator.from_python(
             estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
         )
+    elif role == "pointing":
+
+        def observe(
+            inputs: ControllerInput,
+            memory: np.ndarray,
+            torque: np.ndarray,
+            dipole: np.ndarray,
+            reference: PointingReference,
+        ) -> None:
+            ticks.append(inputs.time_s)
+            torque[0] = 0.001 * len(ticks)
+
+        sat.adcs.controller = CustomController.from_python(observe, with_pointing=True)
     elif role == "mode":
         mode = ADCSMode("track", controller=CustomController.from_python(control))
         sat.adcs.state_machine = ADCSStateMachine(initial="track", modes=[mode])
@@ -717,3 +734,53 @@ def test_solver_progress_chunk_steps_validation(bad_chunk) -> None:
             tf=1.0,
             progress_chunk_steps=bad_chunk,
         )
+
+
+def test_custom_runtimes_retain_compiled_callbacks_after_configuration_release() -> None:
+    """Detect dangling function pointers before attempting to invoke a dead callback."""
+    import gc
+
+    from GenADCS import ControllerInput, EstimatorInput
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.custom import (
+        prepare_custom,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+        prepare_custom_estimator,
+    )
+
+    def control(
+        inputs: ControllerInput, memory: np.ndarray, wheel: np.ndarray, dipole: np.ndarray
+    ) -> None:
+        wheel[0] = inputs.time_s
+
+    def estimate(
+        inputs: EstimatorInput, memory: np.ndarray, q: np.ndarray, w: np.ndarray, p: np.ndarray
+    ) -> None:
+        w[0] = inputs.time_s
+
+    def point(
+        inputs: ControllerInput,
+        memory: np.ndarray,
+        wheel: np.ndarray,
+        dipole: np.ndarray,
+        reference: PointingReference,
+    ) -> None:
+        if reference.kind == PointingKind.DIRECTION:
+            wheel[0] = reference.target_i[0]
+
+    controller = CustomController.from_python(control)
+    pointing = CustomController.from_python(point, with_pointing=True)
+    estimator = CustomEstimator.from_python(
+        estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+    )
+    control_ref = weakref.ref(controller.kernel)
+    estimate_ref = weakref.ref(estimator.kernel)
+    pointing_ref = weakref.ref(pointing.kernel)
+    controls = prepare_custom([controller, pointing])
+    estimates = prepare_custom_estimator(estimator)
+    del controller, estimator, pointing
+    gc.collect()
+    assert control_ref() is not None
+    assert pointing_ref() is not None
+    assert estimate_ref() is not None
+    del controls, estimates

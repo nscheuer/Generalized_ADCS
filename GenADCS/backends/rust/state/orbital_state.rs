@@ -1,5 +1,6 @@
 use crate::state_types::{KeplerianElements, Vector3};
 use math_native::utc_jd_to_tdb_jd_native;
+use math_native::{cross3 as cross};
 
 /// Standard Earth gravitational parameter $\mu$ in $\text{m}^3/\text{s}^2$.
 pub const EARTH_MU: f64 = 3.986_004_415e14;
@@ -88,14 +89,6 @@ fn wrap_angle(angle: f64) -> f64 {
     } else {
         wrapped
     }
-}
-
-fn cross(a: Vector3, b: Vector3) -> Vector3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn dot(a: Vector3, b: Vector3) -> f64 {

@@ -20,7 +20,9 @@ def pack_state(state, wheel_count):
 def unpack_state(values, initial_state, elapsed_s):
     return State(
         AttitudeState(values[QUATERNION].copy(), values[RATES].copy()),
-        OrbitalState.from_cartesian(values[POSITION].copy(), values[VELOCITY].copy(),
+        OrbitalState.from_cartesian(
+            values[POSITION].copy(),
+            values[VELOCITY].copy(),
             initial_state.orbit.julian_date + elapsed_s / 86400.0,
             initial_state.orbit.ephemeris),
         WheelMomentumState(wheel_momentum=values[WHEEL_MOMENTUM].copy()),

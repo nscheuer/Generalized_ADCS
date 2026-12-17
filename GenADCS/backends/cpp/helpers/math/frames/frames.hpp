@@ -1,3 +1,5 @@
+// Rotations between GCRF and body axes. The scalar-first quaternion maps
+// GCRF to body. See docs/source/CONVENTIONS.md.
 #ifndef ADCS_OMNI_FRAMES_FRAMES_HPP
 #define ADCS_OMNI_FRAMES_FRAMES_HPP
 

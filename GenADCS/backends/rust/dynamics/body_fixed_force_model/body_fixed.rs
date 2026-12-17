@@ -16,17 +16,7 @@ pub fn body_fixed_force_body(
     tick: u64,
     stream: u32,
 ) -> [f64; 3] {
-    if noise_factor_b.iter().flatten().all(|v| *v == 0.0) {
-        return force_b;
-    }
-    let z = philox_native::philox::standard_normals(seed, tick, stream, 3);
-    let mut force = force_b;
-    for (row, value) in force.iter_mut().enumerate() {
-        *value += noise_factor_b[row][0] * z[0]
-            + noise_factor_b[row][1] * z[1]
-            + noise_factor_b[row][2] * z[2];
-    }
-    force
+    crate::body_disturbances::body_load(force_b, noise_factor_b, seed, tick, stream, None)
 }
 
 /// Return the inertial force [N] and the body torque `arm_b x F` [N m].
@@ -43,6 +33,14 @@ pub fn body_fixed_force(
     stream: u32,
 ) -> ([f64; 3], [f64; 3]) {
     let body = body_fixed_force_body(force_b, noise_factor_b, seed, tick, stream);
+    force_and_torque(q_b_from_i, body, arm_b)
+}
+
+pub(crate) fn force_and_torque(
+    q_b_from_i: [f64; 4],
+    body: [f64; 3],
+    arm_b: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
     let [w, x, y, z] = q_b_from_i;
     // Body-from-inertial rotation; its transpose maps body to inertial.
     let r = [

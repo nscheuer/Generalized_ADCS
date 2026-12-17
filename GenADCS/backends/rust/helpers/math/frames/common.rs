@@ -121,8 +121,9 @@ pub fn ecef_geo(p: V) -> V {
             lat = (p[2] + e2 * n * s).atan2(rho)
         }
         let s = lat.sin();
-        let n = a / (1. - e2 * s * s).sqrt();
-        (lat, rho / lat.cos() - n)
+        // Project onto the ellipsoid normal to avoid division by cos(lat) near either pole.
+        let height = rho * lat.cos() + p[2] * s - a * (1. - e2 * s * s).sqrt();
+        (lat, height)
     };
     [lat.to_degrees(), lon.to_degrees(), alt / 1000.]
 }

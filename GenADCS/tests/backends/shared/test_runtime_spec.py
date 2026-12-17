@@ -21,14 +21,14 @@ def test_compiled_tables_match_the_specification():
 
 
 def test_stable_opcodes_and_sensor_widths():
-    assert runtime._COND_IN_FOV == 13
-    assert runtime._COND_AFTER == 14
+    assert spec.COND_IN_FOV == 13
+    assert spec.COND_AFTER == 14
     assert spec.SENSOR_CLASSES[2] == "AutonomousStarTracker"
     assert spec.WIDTHS[2] == 4
     assert spec.SENSOR_CLASSES[7] == "Accelerometer"
     assert spec.WIDTHS[7] == 3
     with pytest.raises(ValueError, match="unknown OBC condition opcode"):
-        runtime._check_condition_stack([runtime._COND_EST_VALID, 123456], 0, 2)
+        vars(runtime)["_check_condition_stack"]([spec.COND_EST_VALID, 123456], 0, 2)
 
 
 def test_wheel_count_does_not_change_body_state_offsets():
