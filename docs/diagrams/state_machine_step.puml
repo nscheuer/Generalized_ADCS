@@ -1,6 +1,6 @@
 @startuml
 ' What the OBC and ADCS state machines do on one simulation step (coupled path).
-' Source: GenADCS/backends/python/propagation/_control_loop.py (step_control_and_sm),
+' Source: GenADCS/backends/python/propagation/_control_loop.py (step_obc_and_sm),
 '         hardware/OBC_subsystem/runtime.py (_step_obc_core),
 '         hardware/ADCS_subsystem/state_machine.py (step_adcs_sm)
 start

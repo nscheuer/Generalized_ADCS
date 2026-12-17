@@ -181,7 +181,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
         init_ace = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
-        init_rate_err = (y.segment<3>(4) - gw).norm();
+        init_rate_err = omni::hardware::obc::rate_norm(
+            y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
       }
     }
     const double init_cov =
@@ -380,7 +381,8 @@ bool ControlLoopContext::on_step_pre_record(
         ace_rad = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
-        rate_err = (y.segment<3>(4) - gw).norm();
+        rate_err = omni::hardware::obc::rate_norm(
+            y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
       }
     }
     const double cov_trace =

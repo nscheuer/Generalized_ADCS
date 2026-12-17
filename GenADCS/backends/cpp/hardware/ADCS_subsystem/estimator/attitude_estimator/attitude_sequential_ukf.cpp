@@ -97,9 +97,8 @@ inline void ukf_weights(double alpha, double beta, double kappa, double &gamma,
   w_c[0] = lam / scale + (1.0 - alpha * alpha + beta);
 }
 
-// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
-// UKF._weights did), so ukf_weights() with the returned alpha still
-// reproduces factor * factor^T exactly while no point passes the chart limit.
+// Shrinks the whole sigma set instead of clipping single points so the weights
+// for the returned alpha reproduce factor * factor^T within the chart limit.
 inline double chart_limited_alpha(double alpha, double kappa,
                                   const Matrix6 &factor) {
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
@@ -895,11 +894,8 @@ void AttitudeSequentialUKF::update_sample(
     Vector6 error;
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
-    const auto solver = p.ldlt();
-    if (solver.info() == Eigen::Success &&
-        !(solver.vectorD().array() == 0.0).any()) {
-      it->second(row, 0) = error.dot(solver.solve(error));
-    }
+    const double score = attitude_nees(p, error);
+    it->second(row, 0) = score;
   }
 }
 

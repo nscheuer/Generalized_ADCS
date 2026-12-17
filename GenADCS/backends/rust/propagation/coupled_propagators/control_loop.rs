@@ -10,7 +10,9 @@ use adcs_subsystem::state_machine::{
     apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
     GOAL_QUATERNION,
 };
-use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
+use obc_subsystem::runtime::{
+    init_obc_work, merge_adcs_command, rate_norm, step_obc_core, OBCRuntime,
+};
 
 use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
@@ -56,7 +58,7 @@ fn compute_obc_cond_inputs(
             let dw0 = y[4] - gw[0];
             let dw1 = y[5] - gw[1];
             let dw2 = y[6] - gw[2];
-            rate_err = (dw0 * dw0 + dw1 * dw1 + dw2 * dw2).sqrt();
+            rate_err = rate_norm(dw0, dw1, dw2);
         }
     }
     let cov_trace = sampler.covariance_trace();
@@ -200,6 +202,7 @@ pub struct ControlLoopContext {
     plant_mtq_max: Vec<f64>,
     scratch_sm: [i64; 3],
     scratch_ctrl: [f64; 20],
+    scratch_goal: Vec<f64>,
     active_obc_mode: i64,
     active_adcs_mode: i64,
     active_adcs_goal: i64,
@@ -328,6 +331,11 @@ impl ControlLoopContext {
             plant_mtq_max: Vec::new(),
             scratch_sm: [-1, -1, -1],
             scratch_ctrl: [f64::NAN; 20],
+            scratch_goal: if sampler.orbit.is_some() {
+                Vec::with_capacity(13 + n_wheels)
+            } else {
+                Vec::new()
+            },
             active_obc_mode: -1,
             active_adcs_mode: -1,
             active_adcs_goal: -1,
@@ -726,11 +734,11 @@ impl ControlLoopContext {
         let (q_log, w_log) = self.log_goal(y, jd)?;
         let (q_goal, w_goal) =
             if sampler.uses_estimated_orbit() && self.has_adcs_sm && self.active_adcs_goal > 0 {
-                let goal_y = sampler.goal_state(y);
+                sampler.goal_state_into(y, &mut self.scratch_goal);
                 evaluate_goal(
                     self.active_adcs_goal as usize,
                     &self.adcs_sm_rt,
-                    &goal_y,
+                    &self.scratch_goal,
                     jd,
                     self.mu,
                 )?

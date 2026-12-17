@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, DMatrixView, Dyn, Matrix, Storage};
 
+use super::allocator::l2allocator::allocate_l2_control;
 use super::allocator::{
     allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, desaturate_nullspace, Allocator,
     L2Allocator, ALLOC_L2, ALLOC_LP, ALLOC_QP,
@@ -28,7 +29,7 @@ pub fn step(
     wheel_axes: &[[f64; 3]],
     wheel_max_torque: &[f64],
     a_pinv: &DMatrix<f64>,
-    null_basis: &DMatrix<f64>,
+    null_basis: &Matrix<f64, Dyn, Dyn, impl Storage<f64, Dyn, Dyn>>,
     null_proj: &DMatrix<f64>,
     ff_kind: i32,
     fb_kind: i32,
@@ -109,7 +110,8 @@ pub fn step(
         hogan_schaub_u0(wheel_momenta, desat_gain, desat_target)
     } else {
         dipole_commands.fill(0.0);
-        vec![0.0; wheel_commands.len()]
+        // No null-space request. An empty vector needs no heap storage.
+        Vec::new()
     };
 
     let mtq_dump_active =
@@ -139,12 +141,10 @@ pub fn step(
     };
 
     if alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP {
-        let a_rw = DMatrix::from_fn(3, wheel_axes.len(), |r, c| wheel_axes[c][r]);
-        let a_mtq = if mtq_dump_active {
-            DMatrix::zeros(3, 0)
-        } else {
-            DMatrix::from_fn(3, mtq_axes.len(), |r, c| mtq_axes[c][r])
-        };
+        // Each contiguous axis triple is one column of a 3-by-N matrix.
+        let a_rw = DMatrixView::from_slice(wheel_axes.as_flattened(), 3, wheel_axes.len());
+        let axes = if mtq_dump_active { &[][..] } else { mtq_axes };
+        let a_mtq = DMatrixView::from_slice(axes.as_flattened(), 3, axes.len());
         let mtq_max_alloc: &[f64] = if mtq_dump_active { &[] } else { mtq_max_dipole };
         let (u_rw_raw, u_mtq) = if alloc_kind == ALLOC_LP {
             allocate_lp(
@@ -178,6 +178,8 @@ pub fn step(
                 *dst = src;
             }
         }
+    } else if alloc_kind == ALLOC_L2 && u_0.is_empty() {
+        allocate_l2_control(tau_rw_req, a_pinv, wheel_max_torque, wheel_commands);
     } else if alloc_kind == ALLOC_L2 {
         let u_rw = allocate_l2(tau_rw_req, a_pinv, null_proj, &u_0, wheel_max_torque);
         wheel_commands.copy_from_slice(&u_rw);

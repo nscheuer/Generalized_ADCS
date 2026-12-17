@@ -251,6 +251,26 @@ def ungated_latent_measurement(q, i, config, references):
 
 
 @njit(cache=True, nogil=True)
+def _direction_factor(covariance):
+    """Pivoted square root for nearly exact scalar directions, including zero pivots."""
+    p = covariance.copy()
+    factor = np.zeros_like(p)
+    tol = 64 * np.finfo(np.float64).eps * np.max(np.abs(np.diag(p)))
+    for k in range(p.shape[0]):
+        pivot = np.argmax(np.diag(p))
+        d = p[pivot, pivot]
+        if d <= 0.0:
+            if np.max(np.abs(p)) > tol:
+                raise ValueError("direction covariance is indefinite")
+            break
+        factor[:, k] = p[:, pivot] / np.sqrt(d)
+        p -= np.outer(factor[:, k], factor[:, k])
+        p[pivot, :] = 0.0
+        p[:, pivot] = 0.0
+    return factor
+
+
+@njit(cache=True, nogil=True)
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None, skipped=None):
     for i in range(config[0].size):
         kind = config[0][i]
@@ -355,7 +375,16 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
                 block[:, :width] = reported_gain
                 diagnostics[17:35] = block.ravel()
         a = np.eye(p.shape[0]) - gain @ h
-        p = a @ p @ a.T + gain @ r @ gain.T
+        # Avoid amplifying cancellation in A P A.T when R is smaller than
+        # sqrt(eps) times the projected variance scale (half the digits lost).
+        cols = 4 if full else 3
+        if kind == 3 and r[0, 0] < (
+            np.sqrt(np.finfo(np.float64).eps) * np.sum(h * h) * np.max(np.diag(p)[:cols])
+        ):
+            al = a @ _direction_factor(p)
+            p = al @ al.T + gain @ r @ gain.T
+        else:
+            p = a @ p @ a.T + gain @ r @ gain.T
         if full:
             q = normalize_quaternion(q + delta[:4])
             w = w + delta[4:]

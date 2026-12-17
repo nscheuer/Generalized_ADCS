@@ -4,6 +4,49 @@ The On-Board Computer (`OBCSubsystem`) executes the mission `StateMachine` and F
 
 The `state_machine` is optional. Without one the OBC has no modes, so its `FDIR` and timeline have nothing to act on and the simulation runs as it does with no OBC.
 
+## Defining rules and scheduling commands
+
+Build the modes and transitions before constructing the mission. Constructor
+lists are copied into tuples. A mode's bindings, its sensor and actuator
+masks, and the FDIR rules are read-only. To change a rule, construct a new
+mode or state machine. This applies to the Python interface for all three
+backends.
+
+A `Telecommand` trigger defines what a mode does when that command arrives.
+The time of arrival belongs to the editable OBC schedule.
+
+```python
+from GenADCS.backends.python.hardware import (
+    Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition,
+)
+
+mission = OBCStateMachine(
+    initial="idle",
+    modes=[Mode("idle"), Mode("track")],
+    transitions=[Transition("idle", "track", Telecommand("START"))],
+)
+obc = OBCSubsystem(state_machine=mission, N=4)
+obc.timeline.append((1.1, "START"))
+```
+
+Pass `obc` to the satellite. With a 0.25 s integration step, the first OBC
+tick at or after 1.1 s is 2 s. If the new mode commands the ADCS and the
+ADCS ticks every three steps, it receives that command at 2.25 s.
+
+Before another run, use `obc.timeline[0] = (2.1, "START")` to reschedule
+the command, `obc.timeline[:] = entries` to replace the schedule, or
+`obc.timeline.clear()` to remove it. Both `mission.timeline` and
+`obc.timeline` accept `(time_s, command)` or `(time_s, command, goal)`.
+They own independent copies of their input lists. For equal times the
+mission entries precede the subsystem entries, preserving order within each
+schedule. Each simulation takes a snapshot at preparation. Editing the
+list from a callback affects the next run only.
+
+The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
+goal timeline. It executes on ADCS ticks.
+
+## Swath and timing
+
 Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h)$ lies within the off-nadir cone $\theta \le \theta_{\max}$:
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$

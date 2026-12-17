@@ -269,7 +269,10 @@ def test_recovery_requires_state_machine(policy, ticks):
 )
 def test_revalidate_mutated_policy_at_setup(backend):
     obc = _obc("hold")
-    obc.estimator_hold_ticks = 0
+    # Normal assignment is blocked by the immutable OBC. Exercise corrupted input.
+    with pytest.raises(AttributeError):
+        obc.estimator_hold_ticks = 0
+    object.__setattr__(obc, "estimator_hold_ticks", 0)
     with pytest.raises(ValueError, match="estimator_hold_ticks"):
         _run(backend, AttitudeQUEST(), obc)
 

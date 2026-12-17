@@ -69,6 +69,46 @@ def _class_names(entry):
     return []
 
 
+def test_nested_conditions_decode_once_per_object(api, monkeypatch) -> None:
+    hw = api.hardware
+    condition = hw.RateBelow(10.0)
+    # Alternating operators keep the tree nested even on backends that
+    # flatten a chain of conjunctions.
+    depth = 8
+    for level in range(depth):
+        combine = hw.Or if level % 2 else hw.And
+        condition = combine((hw.RateBelow(10.0), condition))
+    entry = satellite_codec.encode_value(condition, satellite_codec._Context(api.backend))
+    decode = satellite_codec.decode_object
+    visits = []
+
+    def counted(item, ctx):
+        visits.append(item["name"])
+        return decode(item, ctx)
+
+    monkeypatch.setattr(satellite_codec, "decode_object", counted)
+    restored = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+    assert len(visits) == 2 * depth + 1
+    assert visits == _class_names(entry)
+    assert differences(condition, restored, "condition") == []
+
+
+def test_constructor_cannot_modify_saved_array(monkeypatch) -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+
+    goal = QuaternionGoal(IDENTITY, rate=np.array([1.0, -0.0, 3.0]))
+    entry = satellite_codec.encode_value(goal, satellite_codec._Context("Python"))
+    init = QuaternionGoal.__init__
+
+    def changing_init(self, quaternion, rate=None):
+        rate.fill(0.0)
+        init(self, quaternion, rate)
+
+    monkeypatch.setattr(QuaternionGoal, "__init__", changing_init)
+    restored = satellite_codec.decode_value(entry, satellite_codec._Context("Python"))
+    assert restored.rate.tobytes() == goal.rate.tobytes()
+
+
 def test_rebuilt_satellite_equals_the_original_field_by_field(api, tmp_path) -> None:
     sat = rich_satellite(api)
     result = run_rich(api, sat)
@@ -136,7 +176,8 @@ def test_every_sensor_kind_keeps_its_fields(api, tmp_path) -> None:
     sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(sensors=sensors))
     rebuilt = stored(sat, tmp_path).adcs.sensors
     assert [type(x).__name__ for x in rebuilt] == [type(x).__name__ for x in sensors]
-    assert differences(sensors, rebuilt, "sensors") == []
+    assert isinstance(rebuilt, tuple)
+    assert differences(tuple(sensors), rebuilt, "sensors") == []
     assert rebuilt[0].saturation_value == np.inf and rebuilt[1].enabled is False
     assert rebuilt[3].estimate_bias and rebuilt[3].bias == 0.03
 
@@ -503,3 +544,24 @@ def test_estimator_failure_policy_survives_hdf5(api, tmp_path):
     assert restored.estimator_hold_ticks == 2
     condition = restored.state_machine.transitions[0].trigger
     assert isinstance(condition, hw.EstimatorFailed)
+
+
+def test_read_only_restore_requires_an_exact_match() -> None:
+    class ReadOnly:
+        @property
+        def axis(self):
+            return np.array([1.0, 0.0, 0.0])
+
+    device = ReadOnly()
+    satellite_codec._set(device, "axis", np.array([1.0, 0.0, 0.0]))
+    with pytest.raises(CodecError, match="ReadOnly.axis"):
+        satellite_codec._set(device, "axis", np.array([0.0, 1.0, 0.0]))
+
+
+def test_satellite_geometry_codec_covers_public_fields() -> None:
+    from dataclasses import fields
+
+    from GenADCS.backends.python.hardware import SatelliteGeometry, SatellitePanel
+
+    assert {f.name for f in fields(SatellitePanel)} == set(satellite_codec._PANEL_FIELDS)
+    assert {f.name for f in fields(SatelliteGeometry)} == {"mass", "inertia", "panels", "center_of_mass"}

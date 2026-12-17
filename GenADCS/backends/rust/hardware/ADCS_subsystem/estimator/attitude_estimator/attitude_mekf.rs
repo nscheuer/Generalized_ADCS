@@ -54,9 +54,10 @@ pub fn predict(
     acceleration_psd: Mat3,
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
+    // A fixed GCRF vector moves opposite the body rate in body coordinates.
     let rotation = w.map(|x| -x * dt);
     let increment = rotation_to_q(rotation);
     let q_next = normalize(mul(increment, q));
@@ -86,7 +87,7 @@ pub fn predict(
     Ok((q_next, w, sym6(result)))
 }
 
-/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+/// Propagate with the rigid-body process model.
 ///
 /// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
 /// come from Van Loan on the left-error Jacobian at the prior mean, plus the
@@ -100,11 +101,11 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
-    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
+    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt)?;
     let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
     Ok((q_next, w_next, sym6(result)))
 }
@@ -593,33 +594,7 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        // Cholesky solve for e^T P^-1 e, without forming an inverse.
-        let mut l = [[0.; 6]; 6];
-        let mut z = [0.; 6];
-        let mut pd_ok = true;
-        for a in 0..6 {
-            for b in 0..=a {
-                let v = p[a][b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-                if a == b {
-                    if v <= 0. || !v.is_finite() {
-                        pd_ok = false;
-                        break;
-                    }
-                    l[a][b] = v.sqrt();
-                } else {
-                    l[a][b] = v / l[b][b];
-                }
-            }
-            if !pd_ok {
-                break;
-            }
-            z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-        }
-        if pd_ok {
-            out[56] = z.iter().map(|x| x * x).sum();
-        } else {
-            out[56] = f64::NAN;
-        }
+        out[56] = super::innovation::attitude_nees(&p, &error);
     }
     state.quaternion = q;
     state.rate = w;

@@ -1,4 +1,4 @@
-# ADCS Omni C++ modules
+# GenADCS C++ modules
 
 `state/state.hpp` and `state/state.cpp` implement the aggregate state.
 `attitude_state.hpp/.cpp`, `internal_state.hpp/.cpp`, and

@@ -313,6 +313,40 @@ fn predict_direction(
     }
 }
 
+/// Pivoted square root for nearly exact scalar directions, including zero pivots.
+fn direction_factor<const N: usize>(
+    mut p: [[f64; N]; N],
+) -> Result<[[f64; N]; N], &'static str> {
+    let mut l = [[0.0; N]; N];
+    let tol = 64.0 * f64::EPSILON * (0..N).map(|i| p[i][i].abs()).fold(0.0, f64::max);
+    for k in 0..N {
+        let mut pivot = 0;
+        for i in 1..N {
+            if p[i][i] > p[pivot][pivot] {
+                pivot = i;
+            }
+        }
+        let d = p[pivot][pivot];
+        if d <= 0.0 {
+            if p.iter().flatten().any(|x| x.abs() > tol) {
+                return Err("direction covariance is indefinite");
+            }
+            break;
+        }
+        for i in 0..N {
+            l[i][k] = p[i][pivot] / d.sqrt();
+        }
+        for i in 0..N {
+            for j in 0..N {
+                p[i][j] -= l[i][k] * l[j][k];
+            }
+            p[i][pivot] = 0.0;
+        }
+        p[pivot].fill(0.0);
+    }
+    Ok(l)
+}
+
 /// Apply a direction-sensor measurement update to a 6-state MEKF or 7-state EKF state.
 ///
 /// Returns `Ok(None)` when the predicted measurement is unavailable (outside FOV) or when
@@ -472,10 +506,16 @@ pub fn correct_direction<const N: usize>(
     }
 
     // Joseph form: P_next = A * P * A^T + K * R * K^T
+    // Apply A to a square root when R is below sqrt(eps) times
+    // the projected attitude variance. This leaves the given R intact.
+    let factored = code == 3
+        && coarse_sun_noise < f64::EPSILON.sqrt() * h[0].iter().map(|x| x * x).sum::<f64>()
+            * (0..cols).map(|i| p[i][i]).fold(0.0, f64::max);
+    let prior = if factored { direction_factor(p)? } else { p };
     let mut ap = [[0.0; N]; N];
     for i in 0..N {
         for j in 0..N {
-            ap[i][j] = (0..N).map(|k| a_mat[i][k] * p[k][j]).sum();
+            ap[i][j] = (0..N).map(|k| a_mat[i][k] * prior[k][j]).sum();
         }
     }
     let mut kr = [[0.0; 3]; N];
@@ -487,7 +527,8 @@ pub fn correct_direction<const N: usize>(
     let mut joseph = [[0.0; N]; N];
     for i in 0..N {
         for j in 0..N {
-            let ap_at: f64 = (0..N).map(|k| ap[i][k] * a_mat[j][k]).sum();
+            let right = if factored { &ap[j] } else { &a_mat[j] };
+            let ap_at: f64 = (0..N).map(|k| ap[i][k] * right[k]).sum();
             let kr_kt: f64 = (0..width).map(|k| kr[i][k] * gain[j][k]).sum();
             joseph[i][j] = ap_at + kr_kt;
         }

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-import math
 from pathlib import Path
 import json
 import re
@@ -13,43 +12,8 @@ from typing import Any
 import numpy as np
 
 from .configuration.tree import read_tree, write_tree
+from .field_specs import FIELD_SPECS, RESULT_FIELDS, SENSOR_FIELDS as SENSOR_FIELDS
 from .satellite_configuration import to_satellite as rebuild_satellite
-
-RESULT_FIELDS = (
-    "satellite_attitude", "satellite_rate", "satellite_wheel_momenta",
-    "estimated_attitude", "estimated_rate", "estimated_covariance",
-    "estimated_attitude_covariance", "estimated_rate_covariance",
-    "estimated_sensor_biases", "estimated_inertia",
-    "estimated_residual_dipole", "estimated_external_torque",
-    "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-    "measurement_innovation", "measurement_innovation_covariance",
-    "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain", "expected_reading_missing",
-    "satellite_position", "satellite_velocity", "relative_sun_vector",
-    "relative_earth_vector", "atmospheric_density", "relative_atmospheric_velocity",
-    "magnetic_field", "eclipse_state", "gravity_force", "aerodynamic_force",
-    "solar_radiation_force", "J2_force", "J3_force", "J4_force",
-    "J5_force", "J6_force", "lunisolar_force",
-    "gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
-    "magnetic_torque", "disturbance_torque", "body_fixed_force",
-    "body_fixed_torque", "thruster_force", "thruster_torque",
-    "magnetorquer_torque", "reaction_wheel_torque",
-    "environmental_force", "environmental_torque", "AOCS_force", "AOCS_torque",
-    "total_force", "total_torque",
-    "gyroscope_clean", "gyroscope_reading", "magnetometer_clean", "magnetometer_reading",
-    "autonomous_star_tracker_clean", "autonomous_star_tracker_reading",
-    "coarse_sun_sensor_clean", "coarse_sun_sensor_reading",
-    "fine_sun_sensor_clean", "fine_sun_sensor_reading",
-    "fine_earth_sensor_clean", "fine_earth_sensor_reading",
-    "gnss_clean", "gnss_reading", "accelerometer_clean", "accelerometer_reading",
-    "obc_mode", "adcs_mode", "adcs_goal",
-    "goal_attitude", "goal_rate",
-    "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-    "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-    "thruster_enabled", "skipped_measurements",
-)
-
-SENSOR_FIELDS = frozenset(name for name in RESULT_FIELDS if name.endswith(("_clean", "_reading")))
 
 
 @dataclass(slots=True)
@@ -100,21 +64,13 @@ class SatelliteResult:
         for name, value in self.fields.items():
             if name not in RESULT_FIELDS:
                 raise ValueError(f"unknown result field: {name}")
-            width = (None if name in SENSOR_FIELDS else 1 if name in ("atmospheric_density", "eclipse_state", "normalized_innovation_squared", "normalized_estimation_error_squared", "obc_mode", "adcs_mode", "adcs_goal")
-                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled", "estimated_sensor_biases", "expected_reading_missing", "skipped_measurements")
-                     else 6 if name == "estimated_inertia"
-                     else 36 if name == "estimated_orbit_covariance"
-                     else 4 if name in ("satellite_attitude", "estimated_attitude", "goal_attitude", "feedforward_attitude")
-                     else None if name == "estimated_covariance" else 18 if name == "kalman_gain"
-                     else 9 if name in ("estimated_attitude_covariance", "estimated_rate_covariance", "measurement_innovation_covariance") else 3)
+            spec = FIELD_SPECS[name]
             array = np.asarray(value, dtype=np.float64)
-            if name == "estimated_covariance":
-                cov_side = math.isqrt(array.shape[1]) if array.ndim == 2 else 0
-                valid_width = array.ndim == 2 and cov_side * cov_side == array.shape[1] and array.shape[1] >= 36
-            else:
-                valid_width = width is None or (array.shape[1] in width if isinstance(width, tuple) else array.shape[1] == width)
-            if array.ndim != 2 or array.shape[0] != len(self.times_s) or not valid_width:
-                raise ValueError(f"{name} must have one row per sample and {width or 'a fixed number of'} columns")
+            if array.ndim != 2 or array.shape[0] != len(self.times_s) or not spec.accepts_width(array.shape[1]):
+                if spec.width == "covariance":
+                    raise ValueError(f"{name} must have one row per sample and n² columns for n >= 6")
+                width = spec.width if isinstance(spec.width, int) else "a fixed number of"
+                raise ValueError(f"{name} must have one row per sample and {width} columns")
             self.fields[name] = array
 
 
@@ -149,9 +105,16 @@ def _write_satellites(group: Any, satellites: dict[str, SatelliteResult]) -> Non
     for key, satellite in satellites.items():
         sat_group = group.create_group(key)
         write_tree(sat_group.create_group(CONFIGURATION_GROUP), satellite.satellite_config)
-        sat_group.create_dataset("times_s", data=satellite.times_s)
+        time = sat_group.create_dataset("times_s", data=satellite.times_s)
+        time.attrs["unit"] = "s"
+        time.attrs["frame"] = "none"
         for name, value in satellite.fields.items():
-            sat_group.create_dataset(name, data=value)
+            dataset = sat_group.create_dataset(name, data=value)
+            spec = FIELD_SPECS[name]
+            dataset.attrs["unit"] = spec.unit
+            dataset.attrs["frame"] = spec.frame
+            if spec.quaternion_order is not None:
+                dataset.attrs["quaternion_order"] = spec.quaternion_order
 
 
 def _read_satellites(group: Any) -> dict[str, SatelliteResult]:
@@ -278,6 +241,28 @@ class SimulationResult:
                 configuration=(read_tree(file[CONFIGURATION_GROUP])
                                if CONFIGURATION_GROUP in file else None),
             )
+
+
+def _write_member_configuration(group, configuration, shared) -> None:
+    """Link repeated input blocks to the first copy in this file.
+
+    Compare encoded values bit for bit. A different solver or environment
+    in a later member must survive even when it differs by just one bit.
+    """
+    from .configuration.tree import canonical
+
+    remaining = configuration.copy()
+    for key in ("environment", "dynamics", "solver", "resultsformat"):
+        if not isinstance(remaining.get(key), (dict, list)):
+            continue
+        encoded = canonical(remaining[key])
+        if key not in shared:
+            write_tree(group, {key: remaining.pop(key)})
+            shared[key] = encoded, group[key]
+        elif encoded == shared[key][0]:
+            group[key] = shared[key][1]
+            del remaining[key]
+    write_tree(group, remaining)
 
 
 @dataclass(slots=True)
@@ -414,8 +399,39 @@ class MonteCarloResult:
         """Return the list of :class:`SatelliteResult` objects for ``sat_id`` across all runs."""
         return [run.satellites[sat_id] for run in self.runs.values()]
 
+    @property
+    def rerunnable(self) -> bool:
+        """Whether all requested trials have a saved, rerunnable configuration."""
+        return not self.failures and all(run.rerunnable for run in self)
+
+    def rerun(self, backend: str | None = None) -> MonteCarloResult:
+        """Replay the realized trials in order without invoking any samplers.
+
+        A failed trial has no saved inputs. In a partial ensemble, rerun a
+        successful member directly with ``result.runs["run_000"].rerun()``.
+        """
+        from copy import deepcopy
+
+        from .configuration import NotStoredError
+        from .configuration.run import check
+
+        if self.failures:
+            raise ValueError("cannot replay failed trials, rerun a successful member individually")
+        for key, run in self.runs.items():
+            if run.configuration is None:
+                raise ValueError(f"{key} has no saved run configuration")
+            configuration = check(run.configuration)
+            if not run.rerunnable:
+                reason = configuration.get("reason", "no reason was saved")
+                raise NotStoredError(f"{key} cannot be replayed: {reason}")
+        return MonteCarloResult(
+            runs={key: run.rerun(backend) for key, run in self.runs.items()},
+            seeds=deepcopy(self.seeds),
+            parameters=deepcopy(self.parameters),
+        )
+
     def save(self, path: str | Path) -> Path:
-        """Write one HDF5 group per Monte Carlo run (each containing satellite subgroups)."""
+        """Write satellite data and the available input configuration for each trial."""
         import h5py
 
         path = Path(path)
@@ -425,6 +441,7 @@ class MonteCarloResult:
             file.attrs["num_runs"] = len(self.runs)
             if self.failures:
                 file.attrs["failures"] = json.dumps(self.failures)
+            shared = {}
             for run_key, run in self.runs.items():
                 run_group = file.create_group(run_key)
                 run_group.attrs["backend"] = run.backend
@@ -435,6 +452,10 @@ class MonteCarloResult:
                     run_group.attrs["seed"] = self.seeds[run_key]
                 if self.parameters is not None:
                     run_group.attrs["parameters"] = json.dumps(self.parameters[run_key])
+                if run.configuration is not None:
+                    _write_member_configuration(
+                        run_group.create_group(CONFIGURATION_GROUP), run.configuration, shared
+                    )
                 _write_satellites(run_group, run.satellites)
         return path
 
@@ -456,6 +477,8 @@ class MonteCarloResult:
                     N=int(run_group.attrs["N"]),
                     backend=str(run_group.attrs["backend"]),
                     satellites=_read_satellites(run_group),
+                    configuration=(read_tree(run_group[CONFIGURATION_GROUP])
+                                   if CONFIGURATION_GROUP in run_group else None),
                 )
                 if "seed" in run_group.attrs:
                     seeds[run_key] = int(run_group.attrs["seed"])

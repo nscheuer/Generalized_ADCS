@@ -6,6 +6,18 @@
 
 namespace omni::hardware::obc {
 
+void validate_estimator_policy(const std::string &estimator_failure,
+                               int hold_ticks, bool has_machine) {
+  if (estimator_failure != "raise" && estimator_failure != "zero" &&
+      estimator_failure != "hold")
+    throw std::invalid_argument("estimator_failure must be 'raise', 'zero' or 'hold'");
+  if (estimator_failure == "hold" ? hold_ticks <= 0 : hold_ticks != 0)
+    throw std::invalid_argument(
+        "estimator_hold_ticks must be positive for hold and zero otherwise");
+  if (estimator_failure != "raise" && !has_machine)
+    throw std::invalid_argument("estimator recovery requires an OBC state machine");
+}
+
 OBCSubsystem::OBCSubsystem(std::shared_ptr<StateMachine> state_machine_val,
                            std::shared_ptr<FDIR> fdir_val, int N_val,
                            std::vector<TimelineEntry> timeline_val,
@@ -13,14 +25,7 @@ OBCSubsystem::OBCSubsystem(std::shared_ptr<StateMachine> state_machine_val,
     : state_machine(std::move(state_machine_val)), fdir(std::move(fdir_val)),
       N(N_val), timeline(std::move(timeline_val)),
       estimator_failure(std::move(failure)), estimator_hold_ticks(hold_ticks) {
-  if (estimator_failure != "raise" && estimator_failure != "zero" &&
-      estimator_failure != "hold")
-    throw std::invalid_argument("estimator_failure must be 'raise', 'zero' or 'hold'");
-  if (estimator_failure == "hold" ? hold_ticks <= 0 : hold_ticks != 0)
-    throw std::invalid_argument(
-        "estimator_hold_ticks must be positive for hold and zero otherwise");
-  if (estimator_failure != "raise" && !state_machine)
-    throw std::invalid_argument("estimator recovery requires an OBC state machine");
+  validate_estimator_policy(estimator_failure, hold_ticks, state_machine != nullptr);
   if (N < 1) {
     throw std::invalid_argument("N must be a positive integer");
   }

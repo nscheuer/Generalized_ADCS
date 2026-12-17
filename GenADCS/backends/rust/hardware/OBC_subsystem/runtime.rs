@@ -50,6 +50,29 @@ pub const COND_RATE_ERR_ABOVE: i64 = 25;
 pub const COND_EST_VALID: i64 = 26;
 pub const COND_EST_FAILED: i64 = 27;
 
+const CONDITION_STACK_SIZE: usize = 32;
+
+// Count live operands in evaluation order. A flat And or Or reduces each
+// pair immediately, whereas right-nested expressions retain earlier values.
+fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
+    let mut depth = 0_usize;
+    for &kind in ops {
+        match kind {
+            COND_AND | COND_OR => depth -= 1,
+            COND_NOT | COND_HOLD_FOR => {}
+            _ => {
+                depth += 1;
+                if depth > CONDITION_STACK_SIZE {
+                    return Err(format!(
+                        "OBC condition exceeds the limit of {CONDITION_STACK_SIZE} simultaneous operands"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Default)]
 pub struct GoalTable {
     pub objects: Vec<Arc<dyn Goal + Send + Sync>>,
@@ -982,6 +1005,7 @@ pub fn prepare_obc_with_rw_limits(
                 cctx.cur_sources = sources.clone();
                 compile_cond(other, &mut cctx)?;
                 let op_end = cctx.op_kind.len();
+                check_condition_stack(&cctx.op_kind[op_start..op_end])?;
                 for _ in hold_start..cctx.n_hold_timers {
                     hold_sources.push(sources.clone());
                 }
@@ -1084,7 +1108,7 @@ pub fn prepare_obc_with_rw_limits(
 
     let mut combined = sm.timeline.clone();
     combined.extend(obc.timeline.iter().cloned());
-    combined.sort_by(|a, b| a.0.total_cmp(&b.0));
+    combined.sort_by(|a, b| time_grid::compare_times(a.0, b.0));
     let mut tc_times = Vec::with_capacity(combined.len() + 1);
     let mut tc_codes = Vec::with_capacity(combined.len() + 1);
     let mut tc_goals = Vec::with_capacity(combined.len() + 1);
@@ -1429,6 +1453,12 @@ fn enter_state(
     (target, adcs_m, adcs_g)
 }
 
+/// Avoid overflow and underflow from squaring the components before comparison.
+#[inline]
+pub fn rate_norm(x: f64, y: f64, z: f64) -> f64 {
+    x.hypot(y).hypot(z)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_cond_rpn(
     op_start: usize,
@@ -1445,9 +1475,9 @@ fn eval_cond_rpn(
     sun_pos: [f64; 3],
     est_valid: bool,
 ) -> bool {
-    let mut stack = [false; 32];
+    let mut stack = [false; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
-    let rate_norm = (y[4] * y[4] + y[5] * y[5] + y[6] * y[6]).sqrt();
+    let body_rate = rate_norm(y[4], y[5], y[6]);
     let mut wheel_norm = 0.0;
     if y.len() > 13 {
         let mut h_sq = 0.0;
@@ -1493,11 +1523,11 @@ fn eval_cond_rpn(
                 stack[sp - 1] = !stack[sp - 1];
             }
             COND_RATE_BELOW => {
-                stack[sp] = rate_norm < param;
+                stack[sp] = body_rate < param;
                 sp += 1;
             }
             COND_RATE_ABOVE => {
-                stack[sp] = rate_norm > param;
+                stack[sp] = body_rate > param;
                 sp += 1;
             }
             COND_ACE_BELOW => {
@@ -1516,12 +1546,13 @@ fn eval_cond_rpn(
                 stack[sp] = y.len() > 13 && wheel_norm < param;
                 sp += 1;
             }
+            // NaN means unavailable. A positive overflow exceeds every finite threshold.
             COND_COV_ABOVE => {
-                stack[sp] = cov_trace.is_finite() && cov_trace > param;
+                stack[sp] = cov_trace > param;
                 sp += 1;
             }
             COND_COV_BELOW => {
-                stack[sp] = cov_trace.is_finite() && cov_trace < param;
+                stack[sp] = 0.0 <= cov_trace && cov_trace < param;
                 sp += 1;
             }
             COND_IN_ECLIPSE => {
@@ -1652,11 +1683,11 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_RATE_ERR_BELOW => {
-                stack[sp] = rate_err.is_finite() && rate_err < param;
+                stack[sp] = 0.0 <= rate_err && rate_err < param;
                 sp += 1;
             }
             COND_RATE_ERR_ABOVE => {
-                stack[sp] = rate_err.is_finite() && rate_err > param;
+                stack[sp] = rate_err > param;
                 sp += 1;
             }
             COND_EST_FAILED => {
@@ -1753,10 +1784,7 @@ pub fn step_obc_core(
             let mkind = obc.fdir_monitor_kinds[i];
             let limit = obc.fdir_monitor_thresholds[i];
             let tripped = match mkind {
-                FDIR_ANGULAR_RATE => {
-                    let (wx, wy, wz) = (y[4], y[5], y[6]);
-                    wx * wx + wy * wy + wz * wz > limit * limit
-                }
+                FDIR_ANGULAR_RATE => rate_norm(y[4], y[5], y[6]) > limit,
                 FDIR_WHEEL_SAT => {
                     let mut hit = false;
                     if y.len() > 13 && !obc.rw_max_momentum.is_empty() {
@@ -1800,7 +1828,7 @@ pub fn step_obc_core(
                         }
                     }
                 }
-                FDIR_COV => cov_trace.is_finite() && cov_trace > limit,
+                FDIR_COV => cov_trace > limit,
                 _ => false,
             };
             if tripped {

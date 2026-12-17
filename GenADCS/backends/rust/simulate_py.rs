@@ -154,24 +154,11 @@ pub fn simulate(
         .getattr("pack_state")?
         .call1((state.as_ref(py), wheel_count))?;
 
-    let fmt_ref = format.as_ref(py);
-    let mut ctrl_log_flags: u32 = 0;
-    for (attr, bit) in [
-        ("goal_attitude", 1u32),
-        ("goal_rate", 2u32),
-        ("feedforward_torque", 4u32),
-        ("feedforward_attitude", 8u32),
-        ("feedforward_rate", 16u32),
-        ("reference_torque", 32u32),
-        ("commanded_wheel_torque", 64u32),
-        ("commanded_magnetic_dipole", 128u32),
-        ("mode_transitions", 256u32),
-        ("thruster_enabled", 512u32),
-    ] {
-        if fmt_ref.hasattr(attr)? && fmt_ref.getattr(attr)?.extract::<bool>().unwrap_or(false) {
-            ctrl_log_flags |= bit;
-        }
-    }
+    let fields = py.import("GenADCS.backends.shared.simulationresult.field_specs")?;
+    let ctrl_log_flags: u32 = fields
+        .getattr("rust_control_flags")?
+        .call1((format.as_ref(py),))?
+        .extract()?;
     let mu: f64 = prepared.getattr("mu")?.extract()?;
     let eff_sensor_every = if has_sensor || !estimator.is_none(py) || has_control_or_sm {
         sensor_n
@@ -411,77 +398,8 @@ pub fn simulate(
         }
     } else {
         let empty = numpy::ndarray::Array2::<f64>::zeros((rows.len(), 0)).into_pyarray(py);
-        for name in [
-            "gyroscope",
-            "magnetometer",
-            "autonomous_star_tracker",
-            "coarse_sun_sensor",
-            "fine_sun_sensor",
-            "fine_earth_sensor",
-            "gnss",
-            "accelerometer",
-        ] {
-            for suffix in ["clean", "reading"] {
-                selected.set_item(format!("{name}_{suffix}"), empty)?;
-            }
-        }
-    }
-    // No estimator anywhere (neither a subsystem estimator nor a mode-selected
-    // one) but a core estimate field requested: record NaN rows at the
-    // standard MEKF widths, matching the C++ backend (whose sampler allocates
-    // the estimate columns whenever one of the five core fields is present).
-    // The samples dict already carries the estimate keys whenever the sampler
-    // holds an estimate, so its absence is the exact signal. Without a core
-    // field the keys stay absent and record() raises "requires an estimator".
-    if !selected.contains("estimated_attitude")? {
-        let wants = |name: &str| -> bool {
-            fmt_ref
-                .getattr(name)
-                .ok()
-                .and_then(|v| v.extract::<bool>().ok())
-                .unwrap_or(false)
-        };
-        let core = [
-            "estimated_attitude",
-            "estimated_rate",
-            "estimated_covariance",
-            "estimated_attitude_covariance",
-            "estimated_rate_covariance",
-        ];
-        if core.iter().any(|name| wants(name)) {
-            let n_rows = if all_rows { time_values.len() } else { rows.len() };
-            let mut n_fine = 0usize;
-            let mut n_sensors = 0usize;
-            let sensors = adcs.getattr("sensors")?;
-            for sensor in sensors.iter()? {
-                n_sensors += 1;
-                let name = sensor?.get_type().name()?;
-                if name == "FineSunSensor" || name == "FineEarthSensor" {
-                    n_fine += 1;
-                }
-            }
-            let widths: [(&str, usize); 13] = [
-                ("estimated_attitude", 4),
-                ("estimated_rate", 3),
-                ("estimated_covariance", 36),
-                ("estimated_attitude_covariance", 9),
-                ("estimated_rate_covariance", 9),
-                ("measurement_innovation", 3),
-                ("measurement_innovation_covariance", 9),
-                ("normalized_innovation_squared", 1),
-                ("normalized_estimation_error_squared", 1),
-                ("measurement_residual", 3),
-                ("kalman_gain", 18),
-                ("expected_reading_missing", n_fine),
-                ("skipped_measurements", n_sensors),
-            ];
-            for (name, width) in widths {
-                if wants(name) {
-                    let arr =
-                        numpy::ndarray::Array2::<f64>::from_elem((n_rows, width), f64::NAN);
-                    selected.set_item(name, arr.into_pyarray(py))?;
-                }
-            }
+        for name in fields.getattr("SENSOR_FIELDS")?.iter()? {
+            selected.set_item(name?, empty)?;
         }
     }
     let record_kwargs = PyDict::new(py);

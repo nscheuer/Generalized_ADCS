@@ -4,6 +4,14 @@ ADCS sensors model noisy, biased, and misaligned measurements. For a vector sens
 
 $$\tilde{\mathbf{y}} = \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \boldsymbol{\Sigma}).$$
 
+`Gyroscope.jacobian_angular_velocity()` returns the body-to-sensor rotation
+$\mathbf{R}_{\mathcal S \leftarrow \mathcal B}$, including misalignment.
+It describes the ideal rate before scale-factor error and saturation.
+The additive bias is already in sensor axes, so `jacobian_bias()` is the identity.
+
+`FineSunSensor` and `FineEarthSensor` take two `fov_half_angles` in radians,
+one for each sensor plane (XZ and YZ). Each must satisfy $0 < \theta \le \pi/2$.
+
 `GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
 attitude estimators do not use them.
 
@@ -39,6 +47,41 @@ Rust backends.
   A plain filter has no bias states.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
+
+## Noise draws for direct kernel calls
+
+Sensor classes and `simulate()` manage their own draws. When calling the
+Rust measurement kernels through Python, pass `noise_draw` whenever
+`with_noise=True`. The draw contains independent standard normal samples.
+Use a scalar for a coarse Sun sensor, two components for a fine Sun or
+Earth sensor, three for a gyroscope, accelerometer, magnetometer or star
+tracker, and six for GNSS. The rotation-noise quaternion helper always
+requires a three-component draw. A missing required draw raises `ValueError`.
+
+For the Python kernels, always supply a draw to avoid repeating a fixed
+sample. The C++ vector and rate kernels skip the noise term when given a
+null draw pointer.
+
+### Migrating native Rust calls
+
+In `sensors::kernels`, replace the final `with_noise, draw` pair by
+`MeasurementNoise::Off` for a clean reading or
+`MeasurementNoise::Draw(z)` for a noisy reading. A draw is now part of the
+noisy variant, so the compiler checks its presence and width. For example,
+a gyroscope uses `MeasurementNoise::Draw([0.5, -1.0, 0.25])`. The rotation
+noise helper takes a three-element array directly. GNSS takes a
+`[f64; 6]` draw and a `[[f64; 6]; 6]` Cholesky factor, also the new type
+of `GNSS::noise_cholesky`.
+
+Construct standalone Rust sensors with `new`. Each sensor owns a private
+Philox counter. Only noisy calls advance it. Cloning a sensor copies its
+current counter, then each copy advances independently. New sensors start
+with seed zero and tick zero, so two sensors using the same seed can
+produce identical standard-normal draws. Call `sensor.reset_noise_seed(37)`
+in Rust or its Python binding to restart that sensor at tick zero. Choose
+different seeds for independent streams. This affects standalone readings
+only. In `simulate()` the run seed, tick and sensor index still select each
+draw.
 
 ## Earthshine on coarse Sun sensors
 

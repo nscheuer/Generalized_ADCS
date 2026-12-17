@@ -2,12 +2,14 @@
 
 import math
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
@@ -56,6 +58,9 @@ from .propagation.attitude_propagators.reference_attitude_propagator import Refe
 from .solver import CoupledSolver, Solver
 from .state import State
 
+if TYPE_CHECKING:
+    from .hardware.ADCS_subsystem.estimator.runtime import EstimatorTable
+
 __all__ = ["MonteCarloResult", "SimulationResult", "simulate"]
 
 
@@ -89,6 +94,51 @@ def _record_sensors(
     return sensor_rows
 
 
+def _record_attitude_estimates(
+    sensor_rows: dict[str, np.ndarray],
+    resultsformat: ResultsFormat,
+    estimates: np.ndarray,
+    ticks: np.ndarray,
+    table: "EstimatorTable",
+    config: SensorConfig,
+    orbit_width: int,
+) -> None:
+    """Unpack one satellite's estimator log, including fields that move with its layout."""
+    columns = packed_columns("estimate", "diagnostic")
+    # All modes share the space needed for the largest covariance. The trailing
+    # blocks are missing fine readings, skipped updates and the orbit estimate.
+    start, width = table.record_layout()
+    columns["estimated_covariance"] = slice(start, start + width)
+    end = estimates.shape[1] - orbit_width
+    if resultsformat.skipped_measurements:
+        columns["skipped_measurements"] = slice(end - config[0].size, end)
+        end -= config[0].size
+    if resultsformat.expected_reading_missing:
+        columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
+
+    meta = table.augmented_meta()
+    if meta is not None:
+        # The augmented state begins after the two 3x3 covariance blocks.
+        offset = 96
+        columns["estimated_sensor_biases"] = slice(offset, offset + int(meta[0]))
+        for name, enabled, first in (
+            ("estimated_inertia", meta[1], meta[2]),
+            ("estimated_residual_dipole", meta[3], meta[4]),
+            ("estimated_external_torque", meta[5], meta[6]),
+        ):
+            if enabled == 1:
+                start = offset + int(first)
+                columns[name] = slice(start, start + FIELD_SPECS[name].fixed_width())
+
+    for name, block in columns.items():
+        if getattr(resultsformat, name):
+            values = np.full((len(ticks), block.stop - block.start), np.nan)
+            for row, tick in enumerate(ticks):
+                if 0 <= tick < estimates.shape[0]:
+                    values[row] = estimates[tick, block]
+            sensor_rows[name] = values
+
+
 def _record_orbit_estimates(
     sensor_rows: dict[str, np.ndarray],
     resultsformat: ResultsFormat,
@@ -98,14 +148,10 @@ def _record_orbit_estimates(
     """Sample the trailing orbit-estimate columns on this member's sensor ticks."""
     start = estimates.shape[1] - ORBIT_RECORD_WIDTH
     valid = (ticks >= 0) & (ticks < estimates.shape[0])
-    for name, first, last in (
-        ("estimated_position", 0, 3),
-        ("estimated_velocity", 3, 6),
-        ("estimated_orbit_covariance", 6, ORBIT_RECORD_WIDTH),
-    ):
+    for name, block in packed_columns("orbit").items():
         if getattr(resultsformat, name):
-            values = np.full((len(ticks), last - first), np.nan)
-            values[valid] = estimates[ticks[valid], start + first : start + last]
+            values = np.full((len(ticks), block.stop - block.start), np.nan)
+            values[valid] = estimates[ticks[valid], start + block.start : start + block.stop]
             sensor_rows[name] = values
 
 
@@ -351,104 +397,15 @@ def simulate(
     if satellite.adcs.estimator is not None or _mode_estimators:
         from .hardware.ADCS_subsystem.estimator.runtime import build_estimator_table
 
-        estimates = integration[4]
-        # One layout for every estimator of the run (subsystem and modes):
-        # the covariance columns fit the largest one, the augmented columns
-        # the shared augmented layout.
         est_table, _ = build_estimator_table(
             satellite.adcs, satellite.geometry.inertia, entry_models
         )
-        cov_start, cov_width = est_table.record_layout()
-        cov_stop = cov_start + cov_width
-        aug_meta = est_table.augmented_meta()
-        is_augmented = aug_meta is not None
-        skipped_stop = estimates.shape[1] - (
-            ORBIT_RECORD_WIDTH if orbit_estimator is not None else 0
+        _record_attitude_estimates(
+            sensor_rows, resultsformat, integration[4], ticks, est_table, config,
+            ORBIT_RECORD_WIDTH if orbit_estimator is not None else 0,
         )
-        expected_stop = skipped_stop - (
-            config[0].size if resultsformat.skipped_measurements else 0
-        )
-        slices_est = [
-            ("estimated_attitude", 0, 4),
-            ("estimated_rate", 4, 7),
-            ("estimated_covariance", cov_start, cov_stop),
-            ("estimated_attitude_covariance", 78, 87),
-            ("estimated_rate_covariance", 87, 96),
-            ("measurement_innovation", 43, 46),
-            ("measurement_innovation_covariance", 46, 55),
-            ("normalized_innovation_squared", 55, 56),
-            ("normalized_estimation_error_squared", 56, 57),
-            ("measurement_residual", 57, 60),
-            ("kalman_gain", 60, 78),
-            # One column per fine Sun or Earth sensor, then one per sensor.
-            # The orbit estimate keeps the last 42 columns.
-            (
-                "expected_reading_missing",
-                expected_stop - expected_reading_width(config),
-                expected_stop,
-            ),
-            ("skipped_measurements", expected_stop, skipped_stop),
-        ]
-        if is_augmented:
-            n_bias = int(aug_meta[0])
-            slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
-            if aug_meta[1] == 1:
-                idx_j = int(aug_meta[2])
-                slices_est.append(("estimated_inertia", 96 + idx_j, 96 + idx_j + 6))
-            if aug_meta[3] == 1:
-                idx_d = int(aug_meta[4])
-                slices_est.append(("estimated_residual_dipole", 96 + idx_d, 96 + idx_d + 3))
-            if aug_meta[5] == 1:
-                idx_t = int(aug_meta[6])
-                slices_est.append(("estimated_external_torque", 96 + idx_t, 96 + idx_t + 3))
-        for name, start, stop in slices_est:
-            if not getattr(resultsformat, name, False):
-                continue
-            values = np.full((len(times_s), stop - start), np.nan)
-            for row, tick in enumerate(ticks):
-                if 0 <= tick < estimates.shape[0]:
-                    values[row] = estimates[tick, start:stop]
-            sensor_rows[name] = values
     if orbit_estimator is not None:
         _record_orbit_estimates(sensor_rows, resultsformat, integration[4], ticks)
-    elif satellite.adcs.estimator is None and not _mode_estimators:
-        # No estimator at all: record the requested estimate diagnostics as
-        # NaN at the standard (MEKF) widths, but only when a core estimate
-        # field is requested. This mirrors the C++ backend, whose sampler
-        # allocates the estimate columns only when one of the five core
-        # fields is present (otherwise the keys stay out of sensor_samples
-        # and record() raises "requires an estimator").
-        core_estimate_fields = (
-            "estimated_attitude",
-            "estimated_rate",
-            "estimated_covariance",
-            "estimated_attitude_covariance",
-            "estimated_rate_covariance",
-        )
-        if any(getattr(resultsformat, name, False) for name in core_estimate_fields):
-            for name, width in (
-                ("estimated_attitude", 4),
-                ("estimated_rate", 3),
-                ("estimated_covariance", 36),
-                ("estimated_attitude_covariance", 9),
-                ("estimated_rate_covariance", 9),
-                ("measurement_innovation", 3),
-                ("measurement_innovation_covariance", 9),
-                ("normalized_innovation_squared", 1),
-                ("normalized_estimation_error_squared", 1),
-                ("measurement_residual", 3),
-                ("kalman_gain", 18),
-            ):
-                if getattr(resultsformat, name, False):
-                    sensor_rows[name] = np.full((len(times_s), width), np.nan)
-            if getattr(resultsformat, "expected_reading_missing", False):
-                sensor_rows["expected_reading_missing"] = np.full(
-                    (len(times_s), expected_reading_width(config)), np.nan
-                )
-            if resultsformat.skipped_measurements:
-                sensor_rows["skipped_measurements"] = np.full(
-                    (len(times_s), config[0].size), np.nan
-                )
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:
@@ -490,55 +447,20 @@ def simulate(
 
 def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
-    diagnostic_names = (
-        "estimated_attitude",
-        "estimated_rate",
-        "estimated_attitude_covariance",
-        "estimated_rate_covariance",
-        "measurement_innovation",
-        "measurement_innovation_covariance",
-        "normalized_innovation_squared",
-        "normalized_estimation_error_squared",
-        "measurement_residual",
-        "kalman_gain",
-        "estimated_covariance",
-        "expected_reading_missing",
-        "skipped_measurements",
-    )
-    estimator_flags = sum(
-        1 << i
-        for i, name in enumerate(diagnostic_names)
-        if getattr(resultsformat, name)
-    )
+    estimator_flags, ctrl_log_flags = python_log_flags(resultsformat)
     # Validate the full set before any member of a constellation gets its first tick.
     if estimator_flags & 0x13F0 and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
-    ctrl_log_flags = (
-        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
-        | (2 if resultsformat.feedforward_torque else 0)
-        | (4 if resultsformat.feedforward_attitude else 0)
-        | (8 if resultsformat.feedforward_rate else 0)
-        | (16 if resultsformat.reference_torque else 0)
-        | (32 if resultsformat.commanded_wheel_torque else 0)
-        | (64 if resultsformat.commanded_magnetic_dipole else 0)
-    )
     return estimator_flags, ctrl_log_flags
 
 
 def _record_controls(sensor_rows, resultsformat, on_grid, ctrl_log, cmd_wheel_log, cmd_dipole_log):
     """Read held control outputs on the requested output grid."""
-    for name, start, stop in (
-        ("goal_attitude", 0, 4),
-        ("goal_rate", 4, 7),
-        ("feedforward_torque", 7, 10),
-        ("feedforward_attitude", 10, 14),
-        ("feedforward_rate", 14, 17),
-        ("reference_torque", 17, 20),
-    ):
+    for name, columns in packed_columns("control").items():
         if getattr(resultsformat, name):
-            sensor_rows[name] = ctrl_log[on_grid, start:stop]
+            sensor_rows[name] = ctrl_log[on_grid, columns]
     if resultsformat.commanded_wheel_torque:
         sensor_rows["commanded_wheel_torque"] = cmd_wheel_log[on_grid]
     if resultsformat.commanded_magnetic_dipole:

@@ -51,6 +51,7 @@ private:
   std::optional<HardwareMaskSpec> actuators_;
 };
 
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 class InFOV final : public Trigger {
 public:
   InFOV(double lat, double lon, double alt = 0.0,
@@ -210,6 +211,7 @@ private:
   double time_s_;
 };
 
+/// Latitude and longitude are in degrees. alt is height above the WGS84 ellipsoid in km.
 class GroundStationElevationAbove final : public Trigger {
 public:
   GroundStationElevationAbove(double lat, double lon, double alt = 0.0,

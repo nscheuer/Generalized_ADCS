@@ -35,6 +35,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
 )
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 from .attitude_estimator import (
     AttitudeBatchedUKF,
@@ -1042,6 +1043,8 @@ def prepare_augmented_estimator(
         estimator,
         (AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
     ):
+        if satellite_inertia is not None:
+            satellite_inertia = symmetric_geometry_inertia(satellite_inertia)
         return estimator.build_augmented_config(sensors, satellite_inertia)
     return (
         np.zeros(0, dtype=np.float64),

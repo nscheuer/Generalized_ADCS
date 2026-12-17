@@ -38,7 +38,7 @@ from .direction_updates import (
 )
 from .direction_updates import ungated_latent_measurement as latent_measurement
 from .direction_updates import ungated_measurement as direction_measurement
-from .innovation import innovation_solve, sqrt_factor_singular
+from .innovation import attitude_nees, innovation_solve, sqrt_factor_singular
 from .process_model import discrete_noise, propagate
 
 
@@ -252,8 +252,8 @@ def _predict_sqrt(
     beta: float = 2.0,
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         # No elapsed time. Avoid inventing spread by recombining sigma points.
         _ukf_weights(alpha, beta, kappa)
@@ -295,8 +295,8 @@ def _predict_sqrt_dynamics(
     actuator-noise term, folded in through the same QR as the constant-rate
     noise.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         return _predict_sqrt(q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa)
     q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)
@@ -679,9 +679,6 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(p_out, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(p_out, error)
 
     return q, w, p_out

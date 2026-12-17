@@ -1,7 +1,9 @@
 """Select recorded fields and full-dt sampling interval for a simulation."""
 
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from typing import Any
+
+from .field_specs import FIELD_SPECS
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +42,9 @@ class ResultsFormat:
 
     ``thruster_enabled`` has one column per thruster (1 firing, 0 off).
     """
+
+    #: Read-only descriptions shared by every backend. Not a constructor option.
+    field_specs = FIELD_SPECS
 
     satellite_attitude: bool = True
     satellite_rate: bool = True
@@ -133,7 +138,7 @@ class ResultsFormat:
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:
             raise ValueError("N must be a positive integer")
-        for name in (field.name for field in fields(self) if field.name != "N"):
+        for name in FIELD_SPECS:
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a bool")
 

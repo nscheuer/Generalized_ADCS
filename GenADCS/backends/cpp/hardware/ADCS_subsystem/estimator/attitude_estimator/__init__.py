@@ -1,3 +1,10 @@
+"""C++ attitude estimators.
+
+The estimator classes are the public interface. The single-step functions
+(``predict``, ``correct``, ``step``, ``ukf_step`` and the like) are internal:
+their arguments differ between backends and can change without notice.
+"""
+
 from ._attitude_estimator import (
     AttitudeBatchedUKF,
     AttitudeEstimator,
