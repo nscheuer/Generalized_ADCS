@@ -92,15 +92,11 @@ hardware::Sensor as_sensor(py::handle value) {
 std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
   namespace g = hardware::goals;
   // This runs once per goal at setup. All backends read the same snapshot.
-  const auto record = py::module_::import("GenADCS.backends.shared.goal_records")
-                          .attr("lower_goal")(goal);
+  const auto record =
+      py::module_::import("GenADCS.backends.shared.goal_records").attr("lower_goal")(goal);
   const int kind = record.attr("kind").cast<int>();
-  const auto boresight = [&]() {
-    return record.attr("boresight").cast<Eigen::Vector3d>();
-  };
-  const auto constrain_roll = [&]() {
-    return record.attr("constrain_roll").cast<bool>();
-  };
+  const auto boresight = [&]() { return record.attr("boresight").cast<Eigen::Vector3d>(); };
+  const auto constrain_roll = [&]() { return record.attr("constrain_roll").cast<bool>(); };
   if (kind == hardware::GOAL_NONE)
     return std::make_shared<g::NoGoal>();
   if (kind == hardware::GOAL_NADIR)
@@ -114,9 +110,8 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
   if (kind == hardware::GOAL_VELOCITY)
     return std::make_shared<g::VelocityGoal>(boresight(), constrain_roll());
   if (kind == hardware::GOAL_SUN)
-    return std::make_shared<g::SunGoal>(
-        boresight(), constrain_roll(),
-        record.attr("roll_reference").cast<std::string>());
+    return std::make_shared<g::SunGoal>(boresight(), constrain_roll(),
+                                        record.attr("roll_reference").cast<std::string>());
   if (kind == hardware::GOAL_BFIELD)
     return std::make_shared<g::BFieldGoal>(boresight(), constrain_roll());
   if (kind == hardware::GOAL_ANTI_BFIELD)
@@ -124,13 +119,11 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
   if (kind == hardware::GOAL_PERP_BFIELD)
     return std::make_shared<g::PerpBFieldGoal>(boresight(), constrain_roll());
   if (kind == hardware::GOAL_QUATERNION) {
-    return std::make_shared<g::QuaternionGoal>(
-        record.attr("quaternion").cast<Eigen::Vector4d>(),
-        record.attr("rate").cast<Eigen::Vector3d>());
+    return std::make_shared<g::QuaternionGoal>(record.attr("quaternion").cast<Eigen::Vector4d>(),
+                                               record.attr("rate").cast<Eigen::Vector3d>());
   }
   if (kind == hardware::GOAL_ANGULAR_RATE) {
-    return std::make_shared<g::AngularRateGoal>(
-        record.attr("rate").cast<Eigen::Vector3d>());
+    return std::make_shared<g::AngularRateGoal>(record.attr("rate").cast<Eigen::Vector3d>());
   }
   if (kind == hardware::GOAL_VECTOR) {
     std::optional<g::Vector3> ir = std::nullopt;
@@ -143,10 +136,9 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
     if (!br_obj.is_none()) {
       br = br_obj.cast<Eigen::Vector3d>();
     }
-    return std::make_shared<g::VectorGoal>(
-        record.attr("inertial_vector").cast<Eigen::Vector3d>(),
-        record.attr("body_axis").cast<Eigen::Vector3d>(), ir, br,
-        constrain_roll());
+    return std::make_shared<g::VectorGoal>(record.attr("inertial_vector").cast<Eigen::Vector3d>(),
+                                           record.attr("body_axis").cast<Eigen::Vector3d>(), ir, br,
+                                           constrain_roll());
   }
   if (kind == hardware::GOAL_TWO_VECTOR) {
     Eigen::Matrix<double, 2, 3> iv;
@@ -158,16 +150,15 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
     return std::make_shared<g::TwoVectorGoal>(iv, bv);
   }
   if (kind == hardware::GOAL_COORDINATE) {
-    return std::make_shared<g::CoordinateGoal>(
-        record.attr("lat_deg").cast<double>(), record.attr("lon_deg").cast<double>(),
-        record.attr("alt_km").cast<double>(), boresight(),
-        record.attr("constrain_roll").cast<bool>());
+    return std::make_shared<g::CoordinateGoal>(record.attr("lat_deg").cast<double>(),
+                                               record.attr("lon_deg").cast<double>(),
+                                               record.attr("alt_km").cast<double>(), boresight(),
+                                               record.attr("constrain_roll").cast<bool>());
   }
   if (kind == hardware::GOAL_COORDINATE_FMC) {
     return std::make_shared<g::CoordinateFMCGoal>(
         record.attr("lat_deg").cast<double>(), record.attr("lon_deg").cast<double>(),
-        record.attr("alt_km").cast<double>(),
-        record.attr("fmc_level").cast<double>(),
+        record.attr("alt_km").cast<double>(), record.attr("fmc_level").cast<double>(),
         record.attr("max_off_nadir_deg").cast<double>(),
         record.attr("constrain_roll").cast<bool>());
   }

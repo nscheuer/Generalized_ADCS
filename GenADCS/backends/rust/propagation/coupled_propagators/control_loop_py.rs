@@ -101,12 +101,14 @@ fn extract_goal(
 ) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
     // Lower once at setup. The record requires every field for this kind,
     // including any optional values already resolved by the constructor.
-    let record = obj.py().import("GenADCS.backends.shared.goal_records")?
-        .getattr("lower_goal")?.call1((obj,))?;
+    let record = obj
+        .py()
+        .import("GenADCS.backends.shared.goal_records")?
+        .getattr("lower_goal")?
+        .call1((obj,))?;
     let kind: i32 = record.getattr("kind")?.extract()?;
-    let boresight = || -> PyResult<Option<[f64; 3]>> {
-        Ok(Some(record.getattr("boresight")?.extract()?))
-    };
+    let boresight =
+        || -> PyResult<Option<[f64; 3]>> { Ok(Some(record.getattr("boresight")?.extract()?)) };
     let constrain_roll = || -> PyResult<bool> { record.getattr("constrain_roll")?.extract() };
     match kind {
         GOAL_NONE => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
@@ -121,11 +123,8 @@ fn extract_goal(
             Ok((Arc::new(g), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string()))
         }
         GOAL_ALONG_TRACK => {
-            let g = AlongTrackGoal::with_options(
-                boresight()?,
-                constrain_roll()?,
-            )
-            .map_err(PyValueError::new_err)?;
+            let g = AlongTrackGoal::with_options(boresight()?, constrain_roll()?)
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_ALONG_TRACK,
@@ -134,11 +133,8 @@ fn extract_goal(
             ))
         }
         GOAL_CROSS_TRACK => {
-            let g = CrossTrackGoal::with_options(
-                boresight()?,
-                constrain_roll()?,
-            )
-            .map_err(PyValueError::new_err)?;
+            let g = CrossTrackGoal::with_options(boresight()?, constrain_roll()?)
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_CROSS_TRACK,
@@ -147,11 +143,8 @@ fn extract_goal(
             ))
         }
         GOAL_VELOCITY => {
-            let g = VelocityGoal::with_options(
-                boresight()?,
-                constrain_roll()?,
-            )
-            .map_err(PyValueError::new_err)?;
+            let g = VelocityGoal::with_options(boresight()?, constrain_roll()?)
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_VELOCITY,
@@ -257,7 +250,9 @@ fn extract_goal(
             let g = TwoVectorGoal::new([iv1, iv2], [bv1, bv2]).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_TWO_VECTOR, [0.0; GOAL_PARAM_WIDTH], "TwoVectorGoal".to_string()))
         }
-        other => Err(PyValueError::new_err(format!("unsupported goal kind: {other}"))),
+        other => Err(PyValueError::new_err(format!(
+            "unsupported goal kind: {other}"
+        ))),
     }
 }
 

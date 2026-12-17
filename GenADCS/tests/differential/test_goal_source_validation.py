@@ -29,12 +29,16 @@ class UnregisteredGoal(NadirGoal):
 
 
 def _satellite(
-    route: str, goal: Goal, *, child_metadata=None, parent_metadata=None
+    route: str,
+    goal: Goal,
+    *,
+    child_metadata: dict[str, object] | None = None,
+    parent_metadata: dict[str, object] | None = None,
 ) -> Satellite:
     child_bindings = dict(child_metadata or {})
     parent_bindings = dict(parent_metadata or {})
     adcs_schedule = [(0.0, "hold")]
-    transitions = []
+    transitions: list[Transition] = []
     if route == "adcs":
         adcs_schedule.append((1.0, goal))
     elif route == "inherited":
@@ -75,9 +79,7 @@ def _satellite(
     "route",
     ["adcs", "inherited", "overridden", "pair", "telecommand", "fov", "nested", "mission", "obc"],
 )
-def test_unregistered_goal_is_caught_before_compilation(
-    backend: str, route: str
-) -> None:
+def test_unregistered_goal_is_caught_before_compilation(backend: str, route: str) -> None:
     validate_simulation_config(_satellite(route, NadirGoal()), backend)
     with pytest.raises(NotImplementedError, match="UnregisteredGoal"):
         validate_simulation_config(_satellite(route, UnregisteredGoal()), backend)

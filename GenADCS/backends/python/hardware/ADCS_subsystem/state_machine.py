@@ -13,25 +13,6 @@ from numba import njit
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.shared import goal_records as records
 from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
-# Re-export the existing goal constants for callers of the state-machine module.
-from GenADCS.backends.shared.goal_records import (
-    GOAL_ALONG_TRACK as GOAL_ALONG_TRACK,
-    GOAL_ANGULAR_RATE,
-    GOAL_ANTI_BFIELD as GOAL_ANTI_BFIELD,
-    GOAL_BFIELD,
-    GOAL_COORDINATE,
-    GOAL_COORDINATE_FMC,
-    GOAL_CROSS_TRACK as GOAL_CROSS_TRACK,
-    GOAL_NADIR,
-    GOAL_NONE,
-    GOAL_PERP_BFIELD,
-    GOAL_QUATERNION,
-    GOAL_SUN,
-    GOAL_TWO_VECTOR,
-    GOAL_VECTOR,
-    GOAL_VELOCITY as GOAL_VELOCITY,
-    GOAL_ZENITH as GOAL_ZENITH,
-)
 from GenADCS.backends.shared.mission import adcs_timeline, freeze_mapping
 
 from .controllers import Controller, NoController
@@ -41,7 +22,28 @@ from .goals import CoordinateGoal, Goal, NoGoal
 from .goals._bfield_kernels import _bfield_goal
 from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
-from .goals.vector_goal import _vector_boresight_reference, fixed_attitude
+from .goals.vector_goal import (
+    _vector_boresight_reference,  # pyright: ignore[reportPrivateUsage] -- compiled goal dispatch
+    fixed_attitude,
+)
+
+# Re-export the existing goal constants for callers of the state-machine module.
+GOAL_NONE = records.GOAL_NONE
+GOAL_NADIR = records.GOAL_NADIR
+GOAL_ZENITH = records.GOAL_ZENITH
+GOAL_ALONG_TRACK = records.GOAL_ALONG_TRACK
+GOAL_CROSS_TRACK = records.GOAL_CROSS_TRACK
+GOAL_VELOCITY = records.GOAL_VELOCITY
+GOAL_SUN = records.GOAL_SUN
+GOAL_COORDINATE = records.GOAL_COORDINATE
+GOAL_COORDINATE_FMC = records.GOAL_COORDINATE_FMC
+GOAL_QUATERNION = records.GOAL_QUATERNION
+GOAL_ANGULAR_RATE = records.GOAL_ANGULAR_RATE
+GOAL_VECTOR = records.GOAL_VECTOR
+GOAL_TWO_VECTOR = records.GOAL_TWO_VECTOR
+GOAL_BFIELD = records.GOAL_BFIELD
+GOAL_ANTI_BFIELD = records.GOAL_ANTI_BFIELD
+GOAL_PERP_BFIELD = records.GOAL_PERP_BFIELD
 
 _GOAL_PARAM_WIDTH = 7
 
