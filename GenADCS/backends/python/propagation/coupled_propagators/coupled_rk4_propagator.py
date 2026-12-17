@@ -9,7 +9,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel im
     max_torque_limits,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -504,9 +503,6 @@ class CoupledRK4Propagator:
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work(getattr(satellite, "obc", None))
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
-        )
         (
             obc_work,
             adcs_work,
@@ -531,9 +527,8 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            init_kind,
-            init_q,
-            init_p,
+            est_rt,
+            est_inherit,
         )
         sm_scalars = np.array(
             [

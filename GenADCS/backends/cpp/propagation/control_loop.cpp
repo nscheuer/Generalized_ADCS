@@ -195,27 +195,39 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                           mtq_enabled, thruster_enabled);
     // t=0 runs the same order as every later tick: the OBC (and its masks),
     // then the ADCS state machine (and its masks), then the sensors and the
-    // controller. The t=0 conditions see the goal the ADCS tracks once it
-    // takes the OBC's initial command: a dry run of the ADCS state machine on
-    // a copy of its work.
+    // controller. Preview the goal and estimator together, without loading a
+    // filter that the first OBC decision may replace before any sampling.
+    int init_mode = active_adcs_mode;
     int init_goal = active_adcs_goal;
     if (adcs_sm_every > 0) {
       auto probe = adcs_work;
-      init_goal = omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe,
-                                               pending_cmd_mode,
-                                               pending_cmd_goal)
-                      .second;
+      std::tie(init_mode, init_goal) =
+          omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe, pending_cmd_mode, pending_cmd_goal);
+    }
+    bool init_ev = sampler.estimator_valid();
+    Eigen::Vector4d init_q =
+        sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
+    double init_cov = sampler.has_estimator() && init_ev ? sampler.estimate().covariance.trace()
+                                                         : std::numeric_limits<double>::quiet_NaN();
+    if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty()) {
+      namespace est = omni::hardware::estimator;
+      const auto *prior =
+          adcs_sm_rt.mode_default_estimator.at(static_cast<std::size_t>(init_mode)).get();
+      // Determinations need their first solution before either guard is usable.
+      init_ev = !dynamic_cast<const est::AttitudeQUEST *>(prior) &&
+                !dynamic_cast<const est::AttitudeTRIAD *>(prior) &&
+                !dynamic_cast<const est::AttitudeREQUEST *>(prior);
+      init_q = prior ? prior->quaternion : Eigen::Vector4d(y.head<4>());
+      init_cov =
+          prior && init_ev ? prior->covariance.trace() : std::numeric_limits<double>::quiet_NaN();
     }
     double init_ace = std::numeric_limits<double>::quiet_NaN();
     double init_rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && init_goal > 0) {
       const auto [gq, gw] = omni::hardware::evaluate_goal(
           init_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
-      if (obc_rt.has_ace_cond && sampler.estimator_valid() && std::isfinite(gq[0])) {
-        const Eigen::Vector4d cq =
-            sampler.has_estimator() ? sampler.estimate().quaternion
-                                    : Eigen::Vector4d(y.head<4>());
-        const double dq = std::min(1.0, std::abs(cq.dot(gq)));
+      if (obc_rt.has_ace_cond && init_ev && std::isfinite(gq[0])) {
+        const double dq = std::min(1.0, std::abs(init_q.dot(gq)));
         init_ace = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
@@ -223,9 +235,6 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
             y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
       }
     }
-    const double init_cov = sampler.has_estimator() && sampler.estimator_valid()
-                                ? sampler.estimate().covariance.trace()
-                                : std::numeric_limits<double>::quiet_NaN();
     bool init_ecl = false;
     double init_sx = std::numeric_limits<double>::quiet_NaN();
     double init_sy = std::numeric_limits<double>::quiet_NaN();
@@ -245,7 +254,6 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       }
     }
     obc_work[omni::hardware::obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
-    const bool init_ev = sampler.estimator_valid();
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
                                            obc_rt, obc_work, init_ace, init_cov,

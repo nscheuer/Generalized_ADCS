@@ -59,7 +59,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from ._control_loop import (
     apply_plant_limits,
-    compute_obc_cond_inputs,
+    initial_obc_inputs,
     controller_goal,
     prepare_control_loop,
     step_obc_and_sm,
@@ -160,26 +160,19 @@ def _init_uncoupled_step0(
         apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_state], runtime.thruster_enabled)
-        # The t=0 conditions see the goal the ADCS tracks once it takes the
-        # OBC's initial command (a dry run of the ADCS state machine); the ADCS
-        # itself steps after the OBC, as on every tick.
-        init_goal = active_adcs_goal
-        if adcs_sm_every > 0:
-            _, init_goal = step_adcs_sm(
-                0.0, adcs_sm_runtime, adcs_work.copy(), pending_cmd_mode, pending_cmd_goal
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = (
+            initial_obc_inputs(
+                obc_runtime,
+                adcs_sm_runtime,
+                adcs_work,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                y,
+                initial_jd,
+                runtime,
+                est_rt,
+                est_inherit,
             )
-        # Until the first ADCS selection, the OBC sees the subsystem prior.
-        n = est_rt.p_dims[est_inherit]
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
-            obc_runtime,
-            adcs_sm_runtime,
-            init_goal,
-            y,
-            initial_jd,
-            runtime,
-            est_rt.kinds[est_inherit],
-            est_rt.quaternions[est_inherit],
-            est_rt.covariances[est_inherit, : n * n].reshape((n, n)),
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
