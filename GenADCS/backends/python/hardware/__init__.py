@@ -9,6 +9,7 @@ from .ADCS_subsystem import (
     Controller as Controller,
     ControllerInput as ControllerInput,
     CustomController as CustomController,
+    PointingKind as PointingKind,
     PointingReference as PointingReference,
     Desaturation as Desaturation,
     Feedback as Feedback,

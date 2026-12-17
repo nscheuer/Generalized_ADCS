@@ -106,11 +106,29 @@ rejects non-finite commands and clips each channel to its effective limit.
 To inspect the commands, request `commanded_wheel_torque=True` or
 `commanded_magnetic_dipole=True` in `ResultsFormat`.
 
-## Reading a pointing direction
+## Reading the active pointing goal
 
 Use `with_pointing=True` on `CustomController` or `CustomController.from_python`
 to receive a fifth argument, a `PointingReference`. Without the flag, existing
 four-argument callbacks keep their original inputs and saved configuration.
+
+Read `pointing.kind` on every tick. A scheduled goal change can change it
+while the same controller stays active. Compare it with a member of
+`PointingKind`, imported from `GenADCS`. Use the names in both Python and
+Numba kernels so a new kind can be added later.
+
+| Goal | `pointing.kind` | Attitude and rate | Direction and boresight |
+|---|---|---|---|
+| `QuaternionGoal` | `PointingKind.ATTITUDE` | Supplied quaternion and rate, defaulting to zero rate | NaN |
+| `TwoVectorGoal` | `PointingKind.DIRECTION` | Full attitude from both pairs and zero rate | First pair, with roll constrained by the second |
+| Other direction goals, including `NadirGoal` | `PointingKind.DIRECTION` | Evaluated quaternion and rate, which can be missing | Primary sightline and body axis |
+| `AngularRateGoal` | `PointingKind.NONE` | NaN quaternion and the requested rate | NaN |
+| No goal | `PointingKind.NONE` | NaN | NaN |
+
+The kind describes the primary constraint. For example, a controller tracking
+a full orientation can use `pointing.goal_attitude` for a two-vector goal.
+A direction controller can use the same object's `target_i`. A quaternion
+alone does not specify an instrument axis.
 
 For example, this regular Python callback steers a body +X instrument about
 the same +Z wheel used above. Positive wheel command means positive spacecraft
@@ -119,11 +137,11 @@ the body's XY plane. It leaves roll free and only controls the Z component.
 
 ```python
 import numpy as np
-from GenADCS import ADCSSubsystem, CustomController, Quaternion, VectorGoal
+from GenADCS import ADCSSubsystem, CustomController, PointingKind, Quaternion, VectorGoal
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 
 def track(inputs, state, wheel_torque, magnetic_dipole, pointing):
-    if not pointing.available:
+    if pointing.kind != PointingKind.DIRECTION:
         return  # Both command arrays start at zero.
     if not np.isfinite(pointing.derivative_i).all():
         raise ValueError("This law needs a target rate")
@@ -146,11 +164,17 @@ Numba-compatible rotation functions. Both forms run on the Python backend.
 
 | Field | Meaning |
 |---|---|
+| `kind` | The active kind from the table above. |
+| `goal_attitude` | Scalar-first quaternion mapping the inertial frame into the goal frame. |
+| `goal_rate` | Target angular velocity in goal axes, in rad/s. |
 | `target_i` | Unit primary target direction in inertial axes. |
 | `derivative_i` | Inertial time derivative of that unit vector in s⁻¹, or NaNs when the rate is unknown. |
 | `boresight_b` | Unit body axis to align with the primary target. |
-| `constrain_roll` | True when a secondary pointing constraint fixes roll. Use `inputs.goal_attitude` and `inputs.goal_rate` for full attitude tracking. |
-| `available` | False for a quaternion, angular-rate or missing goal. All three vectors then contain NaNs. |
+| `constrain_roll` | True for a direction with a secondary roll constraint. Ignore this flag for other kinds. |
+
+Treat the arrays as read-only. The quaternion and rate share the per-tick
+copies in `inputs.goal_attitude` and `inputs.goal_rate`. Check that a required
+rate is finite before using it. A missing rate leaves the direction intact.
 
 For the inertial-to-goal rotation $C$, body axis $b$ and goal-frame rate
 $\omega$, the target is $C^T b$ and its derivative is $C^T (\omega \times b)$.
@@ -159,8 +183,6 @@ the primary target and boresight. The second fixes roll. The boresight can
 differ from the spin axis. `MagSpin` continues to steer angular momentum
 $H = J\omega$.
 
-The reference reflects the active goal on each control tick. A scheduled
-goal change can switch `available` even when the same controller stays active.
 Opted-in saved runs retain the flag and require a reader that understands it.
 Reattach the original controller or state machine before replay.
 
@@ -208,5 +230,5 @@ NUMBA_DISABLE_JIT=1 python "$script" --n 2 --pairs 3
 
 ```{eval-rst}
 .. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.custom
-   :members: CustomController, ControllerInput, PointingReference
+   :members: CustomController, ControllerInput, PointingKind, PointingReference
 ```

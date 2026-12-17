@@ -19,6 +19,7 @@ from GenADCS import (
     CoupledSolver,
     ControllerInput,
     CustomController,
+    PointingKind,
     PointingReference,
     DynamicsConfig,
     Environment,
@@ -405,7 +406,7 @@ def test_custom_nadir_reference_matches_orbital_geometry(constrain_roll: bool, s
     _run(ADCSSubsystem(N=2, state_machine=sm), solver)
     assert len(seen) == 4
     ref = seen[0]
-    assert ref.available and ref.constrain_roll == constrain_roll
+    assert ref.kind == PointingKind.DIRECTION and ref.constrain_roll == constrain_roll
     np.testing.assert_allclose(ref.boresight_b, [0, 1, 0], atol=1e-14)
     np.testing.assert_allclose(ref.target_i, [-1, 0, 0], atol=1e-14)
     np.testing.assert_allclose(ref.derivative_i, [0, -7612.6 / 6878137.0, 0], atol=1e-14)
@@ -419,8 +420,14 @@ def _vector_law(
     dipole: np.ndarray,
     reference: PointingReference,
 ) -> None:
-    if not reference.available or not reference.constrain_roll:
+    if reference.kind != PointingKind.DIRECTION or not reference.constrain_roll:
         raise ValueError("expected a two-axis reference")
+    # Inertial Y maps to body X, and inertial Z to body Y. This is a
+    # -120 degree turn around (1,1,1), up to quaternion sign.
+    q = reference.goal_attitude
+    overlap = 0.5 * (q[0] - q[1] - q[2] - q[3])
+    if not abs(abs(overlap) - 1.0) < 1e-12 or np.any(reference.goal_rate != 0.0):
+        raise ValueError("unexpected two-axis attitude or rate")
     wheel[0] = 0.01 * reference.target_i[1]
     dipole[0] = 0.05 * reference.boresight_b[0]
     reference.boresight_b[:] = 0.0
@@ -460,7 +467,9 @@ def test_pointing_kernel_gets_first_correspondence_and_legacy_mode_keeps_abi():
     )
 
 
-@pytest.mark.parametrize("goal", [None, QuaternionGoal(IDENTITY), AngularRateGoal(Z_AXIS)])
+@pytest.mark.parametrize(
+    "goal", [None, QuaternionGoal(np.array([0.0, 1.0, 0.0, 0.0]), Z_AXIS), AngularRateGoal(Z_AXIS)]
+)
 def test_callback_does_not_invent_a_direction(
     goal: QuaternionGoal | AngularRateGoal | None,
 ) -> None:
@@ -485,9 +494,50 @@ def test_callback_does_not_invent_a_direction(
     _run(adcs)
     assert len(seen) == 4
     for ref in seen:
-        assert not ref.available and not ref.constrain_roll
+        if isinstance(goal, QuaternionGoal):
+            assert ref.kind == PointingKind.ATTITUDE
+            np.testing.assert_array_equal(ref.goal_attitude, [0, 1, 0, 0])
+        else:
+            assert ref.kind == PointingKind.NONE
+            assert np.isnan(ref.goal_attitude).all()
+        if goal is None:
+            assert np.isnan(ref.goal_rate).all()
+        else:
+            np.testing.assert_array_equal(ref.goal_rate, Z_AXIS)
+        assert not ref.constrain_roll
         for value in (ref.target_i, ref.derivative_i, ref.boresight_b):
             assert np.isnan(value).all()
+
+
+def _attitude_law(
+    inputs: ControllerInput,
+    state: np.ndarray,
+    wheel: np.ndarray,
+    dipole: np.ndarray,
+    reference: PointingReference,
+) -> None:
+    if reference.kind != PointingKind.ATTITUDE or not np.isnan(reference.target_i).all():
+        raise ValueError("expected a quaternion without a sightline")
+    wheel[0] = 0.01 * reference.goal_attitude[1]
+    dipole[0] = reference.goal_rate[2]
+    # Even a misbehaving law must not damage later commands.
+    reference.goal_attitude[:] = 0.0
+    reference.goal_rate[:] = 0.0
+
+
+def test_compiled_attitude_reference_tracks_timeline_and_isolates_goal_arrays() -> None:
+    ctrl = CustomController(_attitude_law, with_pointing=True)
+    attitude = np.array([0.0, 1.0, 0.0, 0.0])
+    initial = QuaternionGoal(attitude, (0.0, 0.0, 0.125))
+    mode = ADCSMode("point", goal=initial, controller=ctrl)
+    machine = ADCSStateMachine(
+        initial="point", modes=[mode], timeline=[(1.0, QuaternionGoal(IDENTITY))]
+    )
+    result = _run(ADCSSubsystem(N=2, state_machine=machine))
+    assert result.commanded_wheel_torque is not None
+    assert result.commanded_magnetic_dipole is not None
+    np.testing.assert_allclose(result.commanded_wheel_torque[:, 0], [0.01] * 4 + [0.0] * 3)
+    np.testing.assert_allclose(result.commanded_magnetic_dipole[:, 0], [0.125] * 4 + [0.0] * 3)
 
 
 def test_missing_rate_keeps_target_and_spin_about_boresight_does_not_steer_it():
@@ -496,7 +546,7 @@ def test_missing_rate_keeps_target_and_spin_about_boresight_does_not_steer_it():
     )
 
     missing = pointing_reference(IDENTITY, np.full(3, np.nan), Z_AXIS, 0)
-    assert missing.available and not missing.constrain_roll
+    assert missing.kind == PointingKind.DIRECTION and not missing.constrain_roll
     np.testing.assert_array_equal(missing.target_i, Z_AXIS)
     assert np.isnan(missing.derivative_i).all()
     spin = pointing_reference(IDENTITY, np.array([0.0, 0.0, 2.0]), Z_AXIS, 1)
@@ -513,7 +563,7 @@ def test_goal_changes_refresh_the_reference_and_replay_keeps_opt_in(tmp_path: Pa
         dipole: np.ndarray,
         reference: PointingReference,
     ) -> None:
-        if reference.available:
+        if reference.kind == PointingKind.DIRECTION:
             wheel[0] = 0.01 * reference.target_i[1]
             dipole[0] = 0.05 * reference.boresight_b[0]
 

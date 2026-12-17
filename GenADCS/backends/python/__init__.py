@@ -81,6 +81,7 @@ from .hardware import (
     ADCSSubsystem as ADCSSubsystem,
     ControllerInput as ControllerInput,
     CustomController as CustomController,
+    PointingKind as PointingKind,
     PointingReference as PointingReference,
 )
 from .hardware import (
@@ -297,6 +298,7 @@ __all__ = [
     "ADCSSubsystem",
     "ControllerInput",
     "CustomController",
+    "PointingKind",
     "PointingReference",
     "AdaptiveRK45AttitudePropagator",
     "AtmosphericModel",

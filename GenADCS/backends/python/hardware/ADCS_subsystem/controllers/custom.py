@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from enum import IntEnum
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import numpy as np
@@ -38,31 +39,54 @@ class ControllerInput(NamedTuple):
     params: np.ndarray
 
 
-class PointingReference(NamedTuple):
-    """Primary direction for a vector goal. Missing vectors are filled with NaNs."""
+class PointingKind(IntEnum):
+    """The primary constraint specified by a goal."""
 
+    NONE = 0
+    ATTITUDE = 1
+    DIRECTION = 2
+
+
+class PointingReference(NamedTuple):
+    """Goal at one ADCS tick. A direction goal also supplies an attitude.
+
+    The quaternion maps inertial axes to goal axes. Rates are in rad/s in
+    the goal frame. Missing quantities are NaN. Treat all arrays as read-only.
+    """
+
+    kind: PointingKind
+    goal_attitude: np.ndarray
+    goal_rate: np.ndarray
     target_i: np.ndarray
     derivative_i: np.ndarray
     boresight_b: np.ndarray
     constrain_roll: bool
-    available: bool
 
 
 @njit(cache=True)
 def pointing_reference(
     q_goal: np.ndarray, w_goal: np.ndarray, goal_axis: tuple[float, float, float], roll: int
 ) -> PointingReference:
-    """Transform the goal's fixed body axis and its inertial derivative."""
-    if roll < 0 or not np.all(np.isfinite(q_goal)):
+    """Attach a sightline only when the goal specifies a primary body axis."""
+    has_attitude = np.all(np.isfinite(q_goal))
+    if roll < 0 or not has_attitude:
         return PointingReference(
-            np.full(3, np.nan), np.full(3, np.nan), np.full(3, np.nan), False, False
+            PointingKind.ATTITUDE if has_attitude else PointingKind.NONE,
+            q_goal,
+            w_goal,
+            np.full(3, np.nan),
+            np.full(3, np.nan),
+            np.full(3, np.nan),
+            False,
         )
     axis = np.asarray(goal_axis)
     to_inertial = quaternion_to_dcm(q_goal).T
     derivative = np.full(3, np.nan)
     if np.all(np.isfinite(w_goal)):
         derivative = to_inertial @ np.cross(w_goal, axis)
-    return PointingReference(to_inertial @ axis, derivative, axis, roll == 1, True)
+    return PointingReference(
+        PointingKind.DIRECTION, q_goal, w_goal, to_inertial @ axis, derivative, axis, roll == 1
+    )
 
 
 _ControllerLaw = Callable[[ControllerInput, np.ndarray, np.ndarray, np.ndarray], None]
@@ -96,7 +120,16 @@ _inputs = types.NamedTuple(
 )
 _signature = types.void(_inputs, _vector, _vector, _vector)
 _reference = types.NamedTuple(
-    (_vector, _vector, _vector, types.boolean, types.boolean), PointingReference
+    (
+        types.IntEnumMember(PointingKind, types.int64),
+        _vector,
+        _vector,
+        _vector,
+        _vector,
+        _vector,
+        types.boolean,
+    ),
+    PointingReference,
 )
 _pointing_signature = types.void(_inputs, _vector, _vector, _vector, _reference)
 
@@ -114,7 +147,7 @@ class CustomController(Controller):
     estimated attitude and rate when an estimator is configured, otherwise truth.
     Missing goals are NaNs. Commands are clipped to the enabled actuator limits.
     Set ``with_pointing=True`` to receive a fifth argument, a ``PointingReference``
-    describing the primary direction of the active vector goal.
+    with the active attitude, rate and any primary direction.
     """
 
     kind: ClassVar[int] = CTRL_CUSTOM
@@ -309,7 +342,8 @@ def step_custom(
     state = work[: custom.state_sizes[idx]]
     law = int(custom.indices[idx])
     if custom.with_pointing[idx]:
-        reference = pointing_reference(q_goal, w_goal, goal_axis, roll)
+        # Reuse the detached inputs so a callback never receives the live goal arrays.
+        reference = pointing_reference(inputs.goal_attitude, inputs.goal_rate, goal_axis, roll)
         result = custom.pointing_kernels[law](
             inputs, state, wheel_commands, dipole_commands, reference
         )

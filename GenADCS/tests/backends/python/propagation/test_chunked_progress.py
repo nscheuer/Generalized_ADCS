@@ -14,6 +14,7 @@ from GenADCS.backends.python.hardware import (
     ADCSStateMachine,
     ControllerInput,
     CustomController,
+    PointingKind,
     PointingReference,
     CustomEstimator,
     NoController,
@@ -763,7 +764,7 @@ def test_custom_runtimes_retain_compiled_callbacks_after_configuration_release()
         dipole: np.ndarray,
         reference: PointingReference,
     ) -> None:
-        if reference.available:
+        if reference.kind == PointingKind.DIRECTION:
             wheel[0] = reference.target_i[0]
 
     controller = CustomController.from_python(control)
