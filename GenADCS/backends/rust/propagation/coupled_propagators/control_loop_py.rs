@@ -37,7 +37,7 @@ use obc_subsystem::fdir::{
 use obc_subsystem::obc_subsystem::OBCSubsystem;
 use obc_subsystem::runtime::{prepare_obc_with_rw_limits, GoalTable as ObcGoalTable};
 use obc_subsystem::state_machine::{
-    ADCSBinding, After, And, Completion, EstimatorValid, FDIRTriggered,
+    ADCSBinding, After, And, Completion, EstimatorFailed, EstimatorValid, FDIRTriggered,
     GroundStationElevationAbove, HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter,
     Mode, ModeBindings, Not, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand,
     ThresholdTrigger, TimelineEntry, Transition, Trigger,
@@ -305,16 +305,16 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             let kp = gain_input_from_py(obj.getattr("kp")?)?;
             let kd = gain_input_from_py(obj.getattr("kd")?)?;
             let epsilon: f64 = obj.getattr("epsilon")?.extract()?;
-            Ok(Some(Arc::new(
-                Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?,
-            )))
+            let mut law = Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
         }
         "Wisniewski" => {
             let kp = gain_input_from_py(obj.getattr("kp")?)?;
             let kd = gain_input_from_py(obj.getattr("kd")?)?;
-            Ok(Some(Arc::new(
-                Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?,
-            )))
+            let mut law = Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
         }
         "MagSpin" => {
             let axis = vec3_from_py(obj.getattr("axis")?)?;
@@ -864,6 +864,10 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
             let negate: bool = trig_obj.getattr("negate")?.extract()?;
             Ok(Trigger::EstimatorValid(EstimatorValid::new(negate)))
         }
+        "EstimatorFailed" => {
+            let negate: bool = trig_obj.getattr("negate")?.extract()?;
+            Ok(Trigger::EstimatorFailed(EstimatorFailed::new(negate)))
+        }
         other => Err(PyValueError::new_err(format!(
             "unsupported trigger type: {other}"
         ))),
@@ -1108,6 +1112,15 @@ pub(super) fn build_control_loop_context(
     let mut has_ctrl = !ctrl_obj.is_none();
     let obc_obj = active_obc(obc_opt)?;
     let has_obc = obc_obj.is_some();
+    if let Some(obc) = obc_obj {
+        if obc.hasattr("estimator_failure")? {
+            let policy = obc.getattr("estimator_failure")?.extract::<&str>()?;
+            let ticks = obc.getattr("estimator_hold_ticks")?.extract::<usize>()?;
+            sampler.estimator_failure =
+                obc_subsystem::obc_subsystem::EstimatorFailure::new(policy, ticks)
+                    .map_err(PyValueError::new_err)?;
+        }
+    }
 
     if !has_adcs_sm && !has_ctrl && !has_obc {
         return Ok(None);

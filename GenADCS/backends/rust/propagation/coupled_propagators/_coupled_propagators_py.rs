@@ -354,6 +354,7 @@ pub(super) fn simulate_coupled(
 
 /// One satellite of a constellation, with everything its thread writes.
 struct ConstellationMember {
+    index: usize,
     state: Vec<f64>,
     runtime: Runtime,
     sampler: SimulationSampler,
@@ -521,7 +522,7 @@ pub(super) fn simulate_constellation_coupled(
                 let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                 samplers[s]
                     .sample_with_requests(&state_vecs[s], 0.0, 0, &rt_vec[s], requests)
-                    .map_err(IntegrationError::Native)?;
+                    .map_err(|msg| IntegrationError::Native(format!("satellite {s}: {msg}")))?;
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
                         .map_err(IntegrationError::Native)?;
@@ -557,6 +558,7 @@ pub(super) fn simulate_constellation_coupled(
             )
         {
             members.push(ConstellationMember {
+                index: members.len(),
                 workspace: Rk4Workspace::new(state.len()),
                 state,
                 runtime,
@@ -598,7 +600,8 @@ pub(super) fn simulate_constellation_coupled(
             if let Some(tick) = sensor_tick {
                 let requests = m.control.as_ref().and_then(|ctx| ctx.requested_commands());
                 m.sampler
-                    .sample_with_requests(&m.state, t, tick, &m.runtime, requests)?;
+                    .sample_with_requests(&m.state, t, tick, &m.runtime, requests)
+                    .map_err(|msg| format!("satellite {}: {msg}", m.index))?;
                 if let Some(ctx) = m.control.as_mut() {
                     ctx.step_control(t, &m.state, &m.sampler, &mut m.runtime)?;
                 }

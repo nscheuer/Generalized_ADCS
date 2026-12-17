@@ -169,14 +169,24 @@ impl Noise {
             .map(|(v, n)| v + n)
             .collect())
     }
+    /// Reject invalid values before consuming either a native or caller-owned draw.
+    pub(crate) fn check_value(&self, value: &[f64]) -> Result<(), &'static str> {
+        let factor = self
+            .cholesky_factor
+            .as_ref()
+            .ok_or("configure a covariance or use a concrete noise model")?;
+        if value.len() != factor.len() {
+            return Err("value length must match noise covariance");
+        }
+        Ok(())
+    }
+
     /// Apply additive correlated Gaussian noise to `value` using an internal tick counter.
     pub fn apply(&self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str> {
         static TICK: AtomicU64 = AtomicU64::new(0);
+        self.check_value(value)?;
         let tick = TICK.fetch_add(1, Ordering::Relaxed);
         let sample = self.gaussian_sample(0, tick)?;
-        if value.len() != sample.len() {
-            return Err("value length must match noise covariance");
-        }
         Ok(value
             .iter()
             .zip(self.shape(sample))

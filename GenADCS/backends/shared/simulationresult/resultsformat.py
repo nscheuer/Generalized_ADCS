@@ -1,5 +1,6 @@
 """Select recorded fields and full-dt sampling interval for a simulation."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -140,6 +141,36 @@ class ResultsFormat:
         for name in FIELD_SPECS:
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a bool")
+
+
+def estimators_of(satellite: Any, attribute: str) -> list[Any]:
+    """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
+    ``"estimator"`` or ``"orbit_estimator"``."""
+    adcs = getattr(satellite, "adcs", None)
+    found = [getattr(adcs, attribute, None)]
+    machines = [getattr(adcs, "state_machine", None)]
+    machines.append(getattr(getattr(satellite, "obc", None), "state_machine", None))
+    for machine in machines:
+        for mode in getattr(machine, "modes", None) or ():
+            found.append(getattr(mode, attribute, None))
+    return [e for e in found if e is not None]
+
+
+def fleet_results_format(
+    resultsformat: ResultsFormat | None, satellites: Sequence[Any]
+) -> ResultsFormat:
+    """Collect shared attitude requests before checking the first satellite.
+
+    Orbit diagnostics stay local to the member that requested them.
+    """
+    fmt = ResultsFormat() if resultsformat is None else resultsformat
+    fields = {
+        name: True
+        for satellite in satellites
+        for estimator in estimators_of(satellite, "estimator")
+        for name in getattr(estimator, "record", ()) or ()
+    }
+    return replace(fmt, **fields) if fields else fmt
 
 
 def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFormat:

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
 from GenADCS.backends.shared.sensor_records import (
     CoarseSun,
@@ -22,7 +22,6 @@ from GenADCS.backends.shared.simulationresult import MonteCarloResult, Simulatio
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
@@ -30,8 +29,6 @@ from GenADCS.backends.shared.simulationresult.record import (
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
 )
 
@@ -352,7 +349,7 @@ def _prepare_model(satellite, model_satellite, environment):
     return hardware, _as_cpp_adcs(devices)
 
 
-def _native_models(satellite, model_satellite, estimator_models, environment, backend="C"):
+def _native_models(satellite, model_satellite, entries, environment):
     """The native ADCS and the keyword arguments that carry the models.
 
     Returns ``(native_adcs, kwargs)``. ``kwargs`` is empty without a model,
@@ -361,7 +358,6 @@ def _native_models(satellite, model_satellite, estimator_models, environment, ba
     one ``(native estimator, model hardware, model ADCS)`` triple per
     estimator with a model.
     """
-    entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
     if model_satellite is satellite:
         model_satellite = None
     if model_satellite is None and all(model is None for _, model in entries):
@@ -401,10 +397,17 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     and ``estimator_models`` gives single estimators their own model; see the
     Python backend's ``simulate``.
     """
-    backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
-    if backend != "C":
-        raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
-    validate_simulation_config(satellite, backend, solver, dynamics)
+    backend, seed = run_options(backend, seed, "C")
+    entry_models = prepare_run(
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
+    )
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
@@ -439,13 +442,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
         raise ValueError("ADCSSubsystem.N must be positive")
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
-        raise ValueError("seed must be an unsigned 64-bit integer")
-    seed = int(seed)
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
     separate = is_solver and getattr(solver, "coupled", None) is None
@@ -519,7 +517,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, estimator_models, environment
+            satellite, model_satellite, entry_models, environment
         )
         sgp4_tle = None
         sgp4_residual_s = 0.0
@@ -549,7 +547,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         adaptive = prop_name == "CoupledDOP853Propagator"
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, estimator_models, environment
+            satellite, model_satellite, entry_models, environment
         )
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])

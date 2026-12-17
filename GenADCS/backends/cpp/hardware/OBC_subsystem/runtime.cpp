@@ -665,6 +665,9 @@ private:
     if (const auto *c = dynamic_cast<const EstimatorValid *>(t)) {
       return emit_flag(COND_EST_VALID, c->negate());
     }
+    if (const auto *c = dynamic_cast<const EstimatorFailed *>(t)) {
+      return emit_flag(COND_EST_FAILED, c->negate());
+    }
     throw std::invalid_argument("unsupported condition trigger");
   }
 
@@ -1075,6 +1078,7 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   work[3] = 0.0;
   work[4] = 0.0;
   work[5] = 0.0;
+  work[ESTIMATOR_FAILED_SLOT] = 0.0;
   const auto ns = static_cast<std::size_t>(runtime.n_states);
   const auto init = static_cast<std::size_t>(runtime.initial_state);
   for (std::size_t i = 0; i < n_after; ++i) {
@@ -1279,8 +1283,11 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_RATE_ERR_ABOVE:
       stack[sp++] = rate_err > param;
       break;
+    case COND_EST_FAILED:
+      stack[sp++] = work[ESTIMATOR_FAILED_SLOT] != 0.0;
+      break;
     case COND_EST_VALID:
-      stack[sp++] = est_valid;
+      stack[sp++] = est_valid && work[ESTIMATOR_FAILED_SLOT] == 0.0;
       break;
     default:
       break;

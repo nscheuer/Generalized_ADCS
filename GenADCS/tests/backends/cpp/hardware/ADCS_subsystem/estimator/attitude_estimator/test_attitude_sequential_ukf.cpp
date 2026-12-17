@@ -74,6 +74,19 @@ int main() {
                                  2.0, 0.0, {"unknown_field"});
   });
 
+  // Simulate an irrecoverable state passed in by a preceding update.
+  // All entries are finite, but scaling the correlation would require
+  // 1e100 / 1e-300. Returning the diagonal would hide a broken solve.
+  Matrix6 corrupt = Matrix6::Identity() * 1e-300;
+  corrupt(0, 1) = corrupt(1, 0) = 1e100;
+  bool failed = false;
+  try {
+    (void)AttitudeSequentialUKF::predict({identity, zero, corrupt}, psd, 1.0);
+  } catch (const EstimatorFailure &) {
+    failed = true;
+  }
+  CHECK(failed);
+
   // 2. Prediction checks (small-angle regime matches linearized F P F^T + Q).
   const State state{identity, zero, Matrix6::Identity()};
   const State small_state{identity, zero, Matrix6::Identity() * 1e-4};

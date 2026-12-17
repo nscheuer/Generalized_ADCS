@@ -23,8 +23,8 @@ def format_trigger(trigger: Any) -> str:
         return f"{prefix}InFOV({trigger.lat:.2f}, {trigger.lon:.2f}, {trigger.max_off_nadir_deg:g}deg)"
     if name == "InEclipse":
         return "~InEclipse" if getattr(trigger, "negate", False) else "InEclipse"
-    if name == "EstimatorValid":
-        return "~EstimatorValid" if getattr(trigger, "negate", False) else "EstimatorValid"
+    if name in ("EstimatorValid", "EstimatorFailed"):
+        return ("~" if getattr(trigger, "negate", False) else "") + name
     if name == "GroundStationElevationAbove":
         prefix = "~" if getattr(trigger, "negate", False) else ""
         return f"{prefix}GSElev({trigger.lat:.2f}, {trigger.lon:.2f}, >= {trigger.min_el_deg:g}deg)"
