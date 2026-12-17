@@ -1,5 +1,6 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
+import warnings
 from collections import namedtuple
 from dataclasses import replace
 from operator import attrgetter
@@ -88,8 +89,8 @@ from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
 from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
-from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
@@ -181,6 +182,25 @@ class _Runtime(NamedTuple):
 
 def dynamics_only(satellite: Satellite) -> Satellite:
     """The same bodies and actuators without sensors, estimators, controllers or modes."""
+    system = satellite.adcs
+    obc = satellite.obc
+    if (
+        system.sensors
+        or system.controller is not None
+        or system.estimator is not None
+        or system.orbit_estimator is not None
+        or system.state_machine is not None
+        or (
+            obc is not None
+            and (obc.state_machine is not None or obc.fdir is not None or obc.timeline)
+        )
+    ):
+        warnings.warn(
+            "Direct coupled integration runs dynamics only. Use simulate() for sensors, "
+            "estimators, controllers and mode changes.",
+            FutureWarning,
+            stacklevel=3,
+        )
     adcs = replace(
         satellite.adcs, sensors=[], estimator=None, state_machine=None, controller=None,
         orbit_estimator=None,
