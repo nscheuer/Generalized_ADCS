@@ -8,8 +8,15 @@ from .vector_goal import fixed_attitude
 
 
 @njit(cache=True, nogil=True)
-def _two_vector_reference(state, epoch_jd, runtime, inertial_first, inertial_second,
-                          body_first, body_second):
+def _two_vector_reference(
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: object,
+    inertial_first: np.ndarray,
+    inertial_second: np.ndarray,
+    body_first: np.ndarray,
+    body_second: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     q = fixed_attitude(inertial_first, body_first, inertial_second, body_second)
     return q, np.zeros(3)
 

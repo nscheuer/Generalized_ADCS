@@ -13,6 +13,8 @@ import base64
 import copy
 import json
 import pickle
+from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -397,6 +399,30 @@ def test_options_added_after_a_file_was_written_take_their_defaults(api) -> None
     assert "AttitudeSequentialUKF" in SEQUENTIAL
 
 
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_altitude_saved_as_alt_loads_as_alt_km(api, name) -> None:
+    """``alt_km`` was called ``alt`` in earlier files."""
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    original = getattr(goals if name.startswith("Coordinate") else api.hardware, name)(42.36, -71.09, alt_km=3.571)
+    context = satellite_codec._Context(api.backend)
+    entry = satellite_codec.encode_value(original, context)
+    older = {**entry, "config": {("alt" if key == "alt_km" else key): value for key, value in entry["config"].items()}}
+    assert "alt" in older["config"]
+    rebuilt = satellite_codec.decode_value(older, context)
+    assert rebuilt.alt_km == 3.571
+    assert tree.canonical(satellite_codec.encode_value(rebuilt, context)) == tree.canonical(entry)
+
+
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_alt_still_works_with_a_warning(api, name) -> None:
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    cls = getattr(goals if name.startswith("Coordinate") else api.hardware, name)
+    with pytest.warns(DeprecationWarning, match="alt is now called alt_km"):
+        assert cls(42.36, -71.09, alt=3.571).alt_km == 3.571
+    with pytest.raises(TypeError):
+        cls(42.36, -71.09, alt_km=1.0, alt=3.571)
+
+
 class _Payload:
     ran = False
 
@@ -502,6 +528,46 @@ def test_a_changed_bundled_catalogue_is_saved_as_arrays(tmp_path) -> None:
         restored = satellite_codec.decode_satellite(block).adcs.sensors[0].star_catalogue
         np.testing.assert_array_equal(restored.directions, stars.directions)
         assert restored.source == stars.source
+
+
+@pytest.mark.parametrize("physical", [False, True])
+def test_augmented_legacy_prediction_settings(api, physical):
+    module = module_of(api, "hardware.ADCS_subsystem.estimator.attitude_estimator")
+    estimator = module.AugmentedAttitudeMEKF(
+        IDENTITY, ZERO, np.eye(9), 0., estimate_external_torque=physical,
+        propagation="dynamics", control_noise=np.array([0.002]),
+        disturbance_torques=("gravity_gradient",),
+    )
+    entry = satellite_codec.encode_value(estimator, satellite_codec._Context(api.backend))
+    rebuilt = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+    assert rebuilt.propagation == "dynamics"
+    assert tuple(rebuilt.disturbance_torques) == ("gravity_gradient",)
+    np.testing.assert_array_equal(rebuilt.control_noise, [0.002])
+    for key in ("propagation", "control_noise", "disturbance_torques"):
+        del entry["config"][key]
+    if physical:
+        with pytest.warns(UserWarning, match="predates augmented"):
+            legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+        assert legacy.propagation == "dynamics"
+    else:
+        legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+        assert legacy.propagation == "constant_rate"
+
+
+def test_estimator_failure_policy_survives_hdf5(api: SimpleNamespace, tmp_path: Path) -> None:
+    hw = api.hardware
+    machine = hw.OBCStateMachine(
+        initial="normal",
+        modes=[hw.Mode("normal"), hw.Mode("safe")],
+        transitions=[hw.Transition("normal", "safe", hw.EstimatorFailed())],
+    )
+    obc = hw.OBCSubsystem(state_machine=machine, estimator_failure="hold", estimator_hold_ticks=2)
+    satellite = hw.Satellite(geometry=rich_satellite(api).geometry, obc=obc)
+    restored = stored(satellite, tmp_path).obc
+    assert restored.estimator_failure == "hold"
+    assert restored.estimator_hold_ticks == 2
+    condition = restored.state_machine.transitions[0].trigger
+    assert isinstance(condition, hw.EstimatorFailed)
 
 
 def test_read_only_restore_requires_an_exact_match() -> None:

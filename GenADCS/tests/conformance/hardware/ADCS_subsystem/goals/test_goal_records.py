@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 import GenADCS
-
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -89,7 +88,8 @@ def test_simulation_rejects_missing_goal_fields(backend: str, field: str) -> Non
         OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2461000.5),
     )
     with pytest.raises(ValueError, match=field):
-        GenADCS.simulate(
+        # The optional estimator_models parameter is untyped and unused here.
+        GenADCS.simulate(  # pyright: ignore[reportUnknownMemberType]
             sat,
             Environment(),
             DynamicsConfig(),

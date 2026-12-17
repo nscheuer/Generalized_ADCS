@@ -7,7 +7,7 @@ files cannot be imported directly.
 
 ## Requirements
 
-- Python 3.10 or newer, with the project environment active
+- CPython 3.10 through 3.12, with the project environment active
 - Rust and Cargo (installable with [rustup](https://rustup.rs/))
 - A C linker and the platform's standard build tools
 
@@ -28,7 +28,8 @@ unoptimized development build, pass `debug`:
 
 The script builds the state, math helpers and frames, hardware, environment,
 dynamics, configuration, solver, coupled propagator, and simulation extensions.
-Build output is placed in each crate's `target/` directory; the importable
+Cargo uses the workspace `Cargo.lock` and writes to the shared `target/`
+directory under `GenADCS/backends/rust/`. The importable
 libraries are copied into their corresponding package directories under
 `GenADCS/backends/rust/`, named with the extension suffix of the interpreter
 they were built for (`PYO3_PYTHON`, otherwise the `python` on `PATH`), for
@@ -45,3 +46,12 @@ If an import fails with `ModuleNotFoundError` for a name beginning with `_`,
 build the extensions again with the script above. Compilation errors are
 reported by Cargo; check that the Rust toolchain and native linker are
 installed and available on `PATH`.
+
+## Developing one extension
+
+In a crate with a local `pyproject.toml`, run `maturin develop --locked`
+from that directory in an activated development environment. These
+manifests share the Rust workspace version. The full backend and CI use
+the build script above. See the
+[dependency and version guide](../../../docs/source/contributing/dependencies.rst)
+for the release checks.

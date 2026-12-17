@@ -1,9 +1,9 @@
 #include "attitude_batched_ukf.hpp"
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "batched_ukf_diagnostics.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
-#include "reset_jacobian.hpp"
 
 #include <vector>
 #include <Eigen/Cholesky>
@@ -26,6 +26,11 @@ constexpr double kPi = 3.14159265358979323846;
 const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
+using omni::math::expmap;
+using omni::math::logmap;
+using omni::math::quat;
+using omni::math::so3_left_jacobian;
+using omni::math::vec;
 using SigmaWeights = Eigen::Matrix<double, kSigmaCount, 1>;
 using SigmaRates = Eigen::Matrix<double, kSigmaCount, 3>;
 using SigmaDeviations = Eigen::Matrix<double, kSigmaCount, kDim>;
@@ -44,43 +49,6 @@ void validate_ukf_params(double alpha, double beta, double kappa) {
   if (alpha * alpha * (kDim + kappa) <= 0.0) {
     throw std::invalid_argument("alpha and kappa must give a positive UKF scale");
   }
-}
-
-inline Q quat(const Eigen::Vector4d &v) {
-  return Q(v[0], v[1], v[2], v[3]);
-}
-
-inline Eigen::Vector4d vec(Q q) {
-  q.normalize();
-  return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Q expmap(const Eigen::Vector3d &v) {
-  const double angle = v.norm();
-  if (angle == 0.0) {
-    return Q(1.0, 0.0, 0.0, 0.0);
-  }
-  if (angle < 1e-12) {
-    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
-  }
-  const double half = 0.5 * angle;
-  const double scale = std::sin(half) / angle;
-  return Q(std::cos(half), v.x() * scale, v.y() * scale, v.z() * scale);
-}
-
-inline Eigen::Vector3d logmap(Q q) {
-  q.normalize();
-  if (q.w() < 0.0) {
-    q.coeffs() *= -1.0;
-  }
-  const double n = q.vec().norm();
-  if (n == 0.0) {
-    return Eigen::Vector3d::Zero();
-  }
-  if (n < 1e-12) {
-    return 2.0 * q.vec();
-  }
-  return (2.0 * std::atan2(n, q.w()) / n) * q.vec();
 }
 
 inline double wrap_angle(double value) {
@@ -116,7 +84,7 @@ inline double chart_limited_alpha(double alpha, double kappa,
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Vector6 d = Vector6::Zero();
   bool has_positive = false;
@@ -135,6 +103,8 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
       for (int j = i + 1; j < 6; ++j) {
         if (d[j] > 0.0) {
           const double val = p_sym(i, j) / (d[i] * d[j]);
+          if (!std::isfinite(val))
+            throw EstimatorFailure("UKF correlation must be finite");
           c_mat(i, j) = val;
           c_mat(j, i) = val;
         }
@@ -151,7 +121,7 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
     }
   }
   if (es.info() != Eigen::Success) {
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF covariance eigensolver failed before repair");
   }
   const Vector6 vals = es.eigenvalues().cwiseMax(0.0);
   const Matrix6 rec =
@@ -160,7 +130,7 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Matrix6> llt(rec_sym);
   if (llt.info() != Eigen::Success) {
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF Cholesky failed after covariance repair");
   }
   l_c = llt.matrixL();
   return d.asDiagonal() * l_c;
@@ -266,7 +236,7 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   if (dt == 0.0) {
     validate_ukf_params(alpha, beta, kappa);
     if (!p.allFinite()) {
-      throw std::invalid_argument("UKF covariance must be finite");
+      throw EstimatorFailure("UKF covariance must be finite");
     }
     q.normalize();
     return;
@@ -495,7 +465,7 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     w = w + delta.tail<3>();
     const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
     Matrix6 reset = Matrix6::Identity();
-    reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
+    reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
     p = 0.5 * (p_next + p_next.transpose());
 
@@ -730,7 +700,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
 
     const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
     Matrix6 reset = Matrix6::Identity();
-    reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
+    reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
     p = 0.5 * (p_next + p_next.transpose());
 
@@ -834,7 +804,7 @@ State AttitudeBatchedUKF::predict(const State &state,
     throw std::invalid_argument("UKF covariance must be 6x6");
   }
   if (!state.covariance.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Q q = quat(state.quaternion);
   Eigen::Vector3d w = state.rate;
@@ -895,7 +865,7 @@ void AttitudeBatchedUKF::update_sample(
       beta, kappa, model, inputs);
 }
 
-detail::BatchedUKFDiagnostics::BatchedUKFDiagnostics(Rows &output) {
+detail::UKFDiagnostics::UKFDiagnostics(Rows &output) {
   auto find = [&](const char *name) -> Field * {
     const auto it = output.find(name);
     return it == output.end() ? nullptr : &*it;

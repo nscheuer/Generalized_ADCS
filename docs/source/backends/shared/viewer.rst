@@ -5,7 +5,7 @@ Viewer
 ``.vizlog`` files, launches the 3-D viewer, and renders offline videos.
 
 Install the optional asset, mesh and video tools from the repository
-root with ``python -m pip install ".[viewer]"``. For the Godot binary and
+root with ``python -m pip install -e ".[viewer]"``. For the Godot binary and
 interactive controls, see :doc:`/learning_genadcs/viewer`. You can export
 and read a log without launching Godot.
 

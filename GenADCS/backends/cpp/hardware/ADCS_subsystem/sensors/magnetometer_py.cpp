@@ -64,7 +64,8 @@ void bind_sensors_magnetometer(py::module_ &module) {
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
-           py::arg("estimate_bias") = false)
+           py::arg("estimate_bias") = false,
+           "Create a magnetometer with body-frame position (m) and saturation in T.")
       .def_property_readonly("position",
                              [](const native_sensors::Magnetometer &s) {
                                return vector_array(s.position);
@@ -100,30 +101,39 @@ void bind_sensors_magnetometer(py::module_ &module) {
              return vector_array(s.noiseless_biasfree_measurement(
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("field_inertial"), py::arg("attitude"),
+           "Return the sensor-frame field (T) without noise or bias for an inertial field.")
       .def("noiseless_biased_measurement",
            [](const native_sensors::Magnetometer &s, py::handle f,
               py::handle q) {
              return vector_array(s.noiseless_biased_measurement(
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("field_inertial"), py::arg("attitude"),
+           "Return the sensor-frame field (T) with bias only for an inertial field.")
       .def("noisy_biasfree_measurement",
            [](native_sensors::Magnetometer &s, py::handle f, py::handle q) {
              return vector_array(s.noisy_biasfree_measurement(
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("field_inertial"), py::arg("attitude"),
+           "Return the sensor-frame field (T) with noise only for an inertial field.")
       .def("noisy_biased_measurement",
            [](native_sensors::Magnetometer &s, py::handle f, py::handle q) {
              return vector_array(s.noisy_biased_measurement(
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude")));
-           })
+           },
+           py::arg("field_inertial"), py::arg("attitude"),
+           "Return the sensor-frame field (T) with noise and bias for an inertial field.")
       .def("jacobian_bias",
            [](const native_sensors::Magnetometer &s) {
              return matrix_array(s.jacobian_bias());
-           })
+           },
+           "Return the measurement Jacobian with respect to the sensor bias.")
       .def("jacobian_relative_quaternion",
            [](const native_sensors::Magnetometer &s, py::handle f, py::handle q,
               py::handle d) {
@@ -132,7 +142,10 @@ void bind_sensors_magnetometer(py::module_ &module) {
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_quaternion(d,
                                                           "delta_quaternion")));
-           })
+           },
+           py::arg("field_inertial"), py::arg("attitude"),
+           py::arg("delta_quaternion"),
+           "Return the measurement Jacobian for the attitude error quaternion vector part.")
       .def("jacobian_relative_mrp",
            [](const native_sensors::Magnetometer &s, py::handle f, py::handle q,
               py::handle d) {
@@ -140,7 +153,9 @@ void bind_sensors_magnetometer(py::module_ &module) {
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_vector3(d, "delta_mrp")));
-           })
+           },
+           py::arg("field_inertial"), py::arg("attitude"), py::arg("delta_mrp"),
+           "Return the measurement Jacobian for a body attitude error in MRPs.")
       .def("jacobian_relative_angle_vector",
            [](const native_sensors::Magnetometer &s, py::handle f, py::handle q,
               py::handle d) {
@@ -148,8 +163,11 @@ void bind_sensors_magnetometer(py::module_ &module) {
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_vector3(d, "delta_angle")));
-           })
-      .def("availability", &native_sensors::Magnetometer::availability)
+           },
+           py::arg("field_inertial"), py::arg("attitude"), py::arg("delta_angle"),
+           "Return the measurement Jacobian for a body rotation vector (rad).")
+      .def("availability", &native_sensors::Magnetometer::availability,
+           "Check sensor enablement and any applicable visibility limits.")
       .def("fisher_information_matrix",
            [](const native_sensors::Magnetometer &s, py::handle f, py::handle q,
               py::handle c) {
@@ -157,7 +175,10 @@ void bind_sensors_magnetometer(py::module_ &module) {
                  native_sensors::kernels::read_vector3(f, "field_inertial"),
                  native_sensors::kernels::read_quaternion(q, "attitude"),
                  native_sensors::kernels::read_matrix(c, "field_covariance")));
-           });
+           },
+           py::arg("field_inertial"), py::arg("attitude"),
+           py::arg("field_covariance"),
+           "Return the Fisher information matrix for the body attitude error.");
   py::class_<native_sensors::Magnetometer> sensor(module.attr("Magnetometer"));
   native_sensors::sensor_bias::bind(sensor);
 }

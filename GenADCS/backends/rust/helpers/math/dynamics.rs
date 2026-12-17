@@ -1,3 +1,5 @@
+// Rotational dynamics in body axes: rad/s, N·m, kg·m² and N·m·s.
+// See docs/source/CONVENTIONS.md.
 /// Relative spin momentum rate for each wheel. Motor torque acts on the
 /// rotor, opposite to the reaction torque command on the body.
 pub fn relative_wheel_momentum_derivative_native(

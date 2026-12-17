@@ -10,7 +10,7 @@ from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import magnetometer_information, vector_measurement
-from .sensor import Sensor, advance_sensor_bias
+from .sensor import Sensor, StandaloneStream, advance_sensor_bias
 
 
 @njit(cache=True, nogil=True)
@@ -20,6 +20,9 @@ def _saturate(value: np.ndarray, limit: float) -> np.ndarray:
 
 class Magnetometer:
     """Body-to-sensor mounting with componentwise saturation and Gaussian noise."""
+
+    _measurement_stream = StandaloneStream.MAGNETOMETER
+    seed = 0
 
     def __init__(
         self,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import ClassVar, NamedTuple
+from typing import Any, ClassVar, NamedTuple
 
 import numpy as np
 from numba import config, njit, objmode, typed, types
@@ -146,6 +146,7 @@ class CustomRuntime(NamedTuple):
 def prepare_custom(controllers: Sequence[Controller]) -> CustomRuntime:
     """Compile once per law, retaining a numeric lookup from controller index."""
     kernels = typed.List.empty_list(types.FunctionType(_signature))
+    owners: list[Any] = []
     indices = np.full(len(controllers), -1, dtype=np.int64)
     param_sizes = np.zeros(len(controllers), dtype=np.int64)
     state_sizes = np.zeros(len(controllers), dtype=np.int64)
@@ -161,10 +162,15 @@ def prepare_custom(controllers: Sequence[Controller]) -> CustomRuntime:
                     raise TypeError(
                         "CustomController kernels must write commands in place and return None"
                     )
+                owners.append(kernel)
             indices[i] = len(kernels)
             kernels.append(kernel)
             param_sizes[i] = controller.params.size
             state_sizes[i] = controller.state_size
+    # Numba stores borrowed function pointers. Keep the dispatchers on the
+    # Python wrapper for the run, outside the compiled runtime signature.
+    if owners:
+        kernels._kernel_owners = owners
     return CustomRuntime(kernels, indices, param_sizes, state_sizes)
 
 
