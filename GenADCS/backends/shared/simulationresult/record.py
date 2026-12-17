@@ -19,7 +19,19 @@ AOCS_FORCE_FIELDS = ("thruster_force",)
 ENVIRONMENT_TORQUE_FIELDS = ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
                              "magnetic_torque", "disturbance_torque", "body_fixed_torque")
 AOCS_TORQUE_FIELDS = ("thruster_torque", "magnetorquer_torque", "reaction_wheel_torque")
-ACTUATOR_LOG_FIELDS = ("commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled")
+_ACTUATOR_DEVICES = {
+    "commanded_wheel_torque": "reaction_wheels",
+    "commanded_magnetic_dipole": "magnetorquers",
+    "thruster_enabled": "thrusters",
+}
+ACTUATOR_LOG_FIELDS = tuple(_ACTUATOR_DEVICES)
+
+
+def _checked_actuator_log(name: str, samples: Any, rows: int, width: int) -> np.ndarray:
+    log = np.asarray(samples, dtype=np.float64)
+    if log.shape != (rows, width):
+        raise ValueError(f"{name} must have shape {(rows, width)}, got {log.shape}")
+    return log
 
 
 def _has_state_machine(satellite: Any) -> bool:
@@ -80,8 +92,12 @@ def with_actuator_logs(format: Any, satellite: Any, environment: Any, backend: s
         )
     if "commanded_magnetic_dipole" in needed and environment.magnetic_field is None:
         raise ValueError("magnetorquer torque fields require an environment magnetic model")
-    if (backend == "Python" and (getattr(format, "thruster_enabled", False) or "thruster_enabled" in needed)
-            and _has_state_machine(satellite) and len(satellite.adcs.thrusters) > 62):
+    if (
+        backend == "Python"
+        and (getattr(format, "thruster_enabled", False) or "thruster_enabled" in needed)
+        and _has_state_machine(satellite)
+        and len(getattr(satellite.adcs, "thrusters", ()) or ()) > 62
+    ):
         raise ValueError("thruster_enabled supports at most 62 thrusters with a state machine")
     extra = {name: True for name in needed if not getattr(format, name)}
     return replace(format, **extra) if extra else format
@@ -104,7 +120,8 @@ def drop_unrequested_fields(result: SimulationResult, format: Any, logged_format
 
 def static_thruster_enabled(satellite: Any, rows: int) -> np.ndarray:
     """Enable flags of a satellite without a state machine: they never change."""
-    flags = [1.0 if thruster.enabled else 0.0 for thruster in satellite.adcs.thrusters]
+    thrusters = getattr(satellite.adcs, "thrusters", ()) or ()
+    flags = [1.0 if thruster.enabled else 0.0 for thruster in thrusters]
     return np.tile(np.asarray(flags, dtype=np.float64), (rows, 1))
 
 
@@ -365,7 +382,13 @@ def record_samples(
                     requested.remove(name)
                     continue
                 raise ValueError(f"{name} was requested but not recorded by the backend")
-            fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+            if name in _ACTUATOR_DEVICES:
+                devices = getattr(satellite.adcs, _ACTUATOR_DEVICES[name], ()) or ()
+                fields[name] = _checked_actuator_log(
+                    name, sensor_samples[name], len(times), len(devices)
+                )
+            else:
+                fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
             requested.remove(name)
     slices = {"satellite_attitude": (0, 4), "satellite_rate": (4, 7),
               "satellite_position": (7, 10), "satellite_velocity": (10, 13),
@@ -431,10 +454,7 @@ def record_samples(
         def actuator_log(name: str, width: int) -> np.ndarray:
             """Rows of a recorded actuator log, or zeros when it cannot change."""
             if sensor_samples is not None and name in sensor_samples:
-                log = np.asarray(sensor_samples[name], dtype=np.float64)
-                if log.shape != (rows, width):
-                    raise ValueError(f"{name} must have one row per sample and {width} columns")
-                return log
+                return _checked_actuator_log(name, sensor_samples[name], rows, width)
             if name == "thruster_enabled":
                 if _has_state_machine(satellite):
                     raise ValueError("thruster_enabled was not recorded by the backend")
