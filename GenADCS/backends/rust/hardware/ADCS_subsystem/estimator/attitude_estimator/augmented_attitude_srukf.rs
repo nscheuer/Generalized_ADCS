@@ -1,7 +1,11 @@
 //! Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::{identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
+use super::augmented_attitude_mekf::{
+    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, sym_dyn,
+    AugmentedAttitudeMEKF, AugmentedConfig, AugmentedEstimate, AugmentedMeta,
+    AugmentedRuntimeState, PsdSpec,
+};
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
     compute_measurement_sigma_points, propagate_sigma_points_augmented,
@@ -88,7 +92,7 @@ impl AugmentedAttitudeSRUKF {
         &self,
         sensors: &[(&str, bool)],
         satellite_inertia: Option<Mat3>,
-    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+    ) -> Result<AugmentedConfig, String> {
         self.base.build_augmented_config(sensors, satellite_inertia)
     }
 
@@ -227,7 +231,7 @@ fn predict_sqrt_augmented(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
@@ -304,7 +308,7 @@ pub fn predict_augmented_srukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let s_in = cholesky_psd_dyn(p, n_total)?;
     let (q_mean, w_mean, aug_mean, s_pred) = predict_sqrt_augmented(
         q,
@@ -474,7 +478,7 @@ pub fn step_augmented_srukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
@@ -503,7 +507,7 @@ fn step_impl(
     beta: f64,
     kappa: f64,
     mut diagnostics: Option<&mut [f64]>,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let s_in = cholesky_psd_dyn(p, n_total)?;
     let (mut q, mut w, mut aug_state, mut s_mat) = predict_sqrt_augmented(
         q,

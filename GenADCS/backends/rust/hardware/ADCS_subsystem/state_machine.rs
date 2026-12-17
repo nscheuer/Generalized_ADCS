@@ -107,12 +107,15 @@ pub fn compile_sensor_mask(
     Ok(mask)
 }
 
+/// Reaction wheel, magnetorquer and thruster masks.
+pub type ActuatorMasks = (Vec<i8>, Vec<i8>, Vec<i8>);
+
 pub fn compile_actuator_masks(
     spec: &DeviceMaskSpec,
     rw_names: &[&str],
     mtq_names: &[&str],
     thruster_names: &[&str],
-) -> Result<(Vec<i8>, Vec<i8>, Vec<i8>), String> {
+) -> Result<ActuatorMasks, String> {
     let mut rw_mask = vec![-1_i8; rw_names.len()];
     let mut mtq_mask = vec![-1_i8; mtq_names.len()];
     let mut thruster_mask = vec![-1_i8; thruster_names.len()];

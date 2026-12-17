@@ -19,6 +19,10 @@ use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
 use super::Runtime;
 
+/// Attitude control error [rad], covariance trace, eclipse flag, rate error, Sun
+/// position and estimate validity for the OBC conditions.
+type ObcConditionInputs = (f64, f64, bool, f64, [f64; 3], bool);
+
 fn compute_obc_cond_inputs(
     obc_rt: &OBCRuntime,
     has_adcs_sm: bool,
@@ -30,7 +34,7 @@ fn compute_obc_cond_inputs(
     sampler: &SimulationSampler,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
-) -> Result<(f64, f64, bool, f64, [f64; 3], bool), String> {
+) -> Result<ObcConditionInputs, String> {
     let est_valid = sampler.health == Health::Valid;
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;

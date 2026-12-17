@@ -390,6 +390,9 @@ pub fn rates(
     Ok((wdot, hdot))
 }
 
+/// Quaternion, body rate and wheel momentum `(q, w, h)` after a step.
+pub type ProcessState = ([f64; 4], [f64; 3], Vec<f64>);
+
 /// Normalized component RK4 of `(q, w, h)` over `dt`.
 pub fn rk4_step(
     q: [f64; 4],
@@ -398,7 +401,7 @@ pub fn rk4_step(
     model: &ProcessModel,
     inputs: &ProcessInputs,
     dt: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
+) -> Result<ProcessState, &'static str> {
     rk4_span(q, w, h, model, inputs, dt, 0.0, 1.0)
 }
 
@@ -412,7 +415,7 @@ fn rk4_span(
     dt: f64,
     f0: f64,
     f1: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
+) -> Result<ProcessState, &'static str> {
     let fm = 0.5 * (f0 + f1);
     let stage = |q: [f64; 4], w: [f64; 3], h: &[f64], s: f64| -> Result<_, &'static str> {
         let (wd, hd) = rates(q, w, h, model, inputs, s)?;

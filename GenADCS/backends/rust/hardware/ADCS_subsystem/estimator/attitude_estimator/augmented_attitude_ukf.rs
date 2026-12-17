@@ -5,7 +5,12 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
-use super::augmented_attitude_mekf::{diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
+use super::augmented_attitude_mekf::{
+    diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn, matmul_dyn,
+    matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement, rk4_propagate_state,
+    sym_dyn, AugmentedAttitudeMEKF, AugmentedConfig, AugmentedEstimate, AugmentedMeta,
+    AugmentedRuntimeState, PsdSpec,
+};
 use super::base::Mat3;
 use math_native::{
     qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
@@ -92,7 +97,7 @@ impl AugmentedAttitudeUKF {
         &self,
         sensors: &[(&str, bool)],
         satellite_inertia: Option<Mat3>,
-    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+    ) -> Result<AugmentedConfig, String> {
         self.base.build_augmented_config(sensors, satellite_inertia)
     }
 
@@ -485,7 +490,7 @@ pub(crate) fn propagate_sigma_points_augmented(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
     dt: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let count = q_pts.len();
     let mut q_prop = vec![[0.0; 4]; count];
     let mut w_prop = vec![[0.0; 3]; count];
@@ -592,7 +597,7 @@ pub fn predict_augmented_ukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
@@ -962,7 +967,7 @@ pub fn step_augmented_ukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
@@ -991,7 +996,7 @@ fn step_impl(
     beta: f64,
     kappa: f64,
     mut diagnostics: Option<&mut [f64]>,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let (mut q, mut w, mut aug_state, mut p) = predict_augmented_ukf(
         q,
         w,

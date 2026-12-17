@@ -170,6 +170,9 @@ pub fn tick_index(step: Option<usize>, every: usize) -> Option<u64> {
     }
 }
 
+/// Recorded times and the state at each recorded time.
+pub type Trajectory = (Vec<f64>, Vec<Vec<f64>>);
+
 /// Integrate an already constructed Rust runtime without entering Python.
 pub fn integrate_rk4_native<E, F>(
     y: Vec<f64>,
@@ -181,7 +184,7 @@ pub fn integrate_rk4_native<E, F>(
     progress_chunk_steps: usize,
     record_every: usize,
     poll: F,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
 {
@@ -215,7 +218,7 @@ pub fn integrate_rk4_observed<E, F, O>(
     record_every: usize,
     poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
@@ -248,7 +251,7 @@ fn integrate_rk4_core<E, F, O>(
     record_every: usize,
     mut poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut RuntimeRef<'_>) -> Result<bool, String>,
@@ -344,7 +347,7 @@ pub fn integrate_dop853_native<E, F>(
     progress_chunk_steps: usize,
     record_every: usize,
     poll: F,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
 {
@@ -386,7 +389,7 @@ pub fn integrate_dop853_observed<E, F, O>(
     record_every: usize,
     poll: F,
     observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
@@ -414,7 +417,7 @@ pub(crate) fn integrate_dop853_scheduled<E, F, O>(
     record_every: usize,
     poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
@@ -457,7 +460,7 @@ fn integrate_dop853_core<E, F, O>(
     record_every: usize,
     mut poll: F,
     mut observe: O,
-) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+) -> Result<Trajectory, IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
     O: FnMut(f64, &[f64], bool, Option<usize>, &mut RuntimeRef<'_>) -> Result<bool, String>,

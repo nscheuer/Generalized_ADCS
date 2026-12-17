@@ -83,10 +83,15 @@ impl GoalEphemeris<'_> {
     }
 }
 
-fn extract_goal(
-    obj: &PyAny,
-    eph: &mut GoalEphemeris<'_>,
-) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
+/// Lowered goal, its kind, its parameter record and its name.
+type ExtractedGoal = (
+    Arc<dyn Goal + Send + Sync>,
+    i32,
+    [f64; GOAL_PARAM_WIDTH],
+    String,
+);
+
+fn extract_goal(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<ExtractedGoal> {
     // Lower once at setup. The record requires every field for this kind,
     // including any optional values already resolved by the constructor.
     let record = obj

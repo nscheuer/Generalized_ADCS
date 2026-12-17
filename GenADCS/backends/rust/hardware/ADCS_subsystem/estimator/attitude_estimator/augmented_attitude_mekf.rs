@@ -68,6 +68,13 @@ impl PsdSpec {
     }
 }
 
+/// Augmented state vector, PSDs, metadata, sensor bias map and nominal
+/// inertia, as `build_augmented_config` returns them.
+pub type AugmentedConfig = (Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3);
+
+/// Quaternion, body rate, augmented state and flattened covariance.
+pub type AugmentedEstimate = ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AugmentedMeta {
     pub n_bias: usize,
@@ -265,7 +272,7 @@ impl AugmentedAttitudeMEKF {
         &self,
         sensors: &[(&str, bool)],
         satellite_inertia: Option<Mat3>,
-    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+    ) -> Result<AugmentedConfig, String> {
         let mut sensor_bias_map = vec![[-1isize, -1isize]; sensors.len()];
         let mut n_bias = 0usize;
         for (idx, (name, est_bias)) in sensors.iter().enumerate() {
@@ -572,7 +579,7 @@ pub fn predict_augmented(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
     dt: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
@@ -825,7 +832,7 @@ pub fn correct_augmented(
     residual: &[f64],
     h: &[f64],
     r_cov: &[f64],
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     Ok(correct_detail(q, w, aug_state, p, n_total, residual, h, r_cov)?.next)
 }
 
@@ -958,7 +965,7 @@ pub fn step_augmented(
     dt: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, None, dt, readings, sensor_config, None,
@@ -983,7 +990,7 @@ fn step_impl(
     readings: &[f64],
     sensor_config: &SensorConfig,
     mut diagnostics: Option<&mut [f64]>,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let mag_field_i = sensor_config
         .code
         .iter()
