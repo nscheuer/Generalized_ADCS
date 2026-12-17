@@ -367,6 +367,40 @@ def test_shared_core_estimate_allows_an_unfiltered_member(kind: str) -> None:
         assert np.isnan(fields[name]).all()
 
 
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+def test_shared_attitude_fields_preserve_orbit_only_member(kind: str, backend: str) -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem import OrbitGNSS
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import GNSS
+
+    first, states = _scenario(1, record=("kalman_gain",))
+    second = Satellite(
+        SatelliteGeometry(3.0, np.eye(3)),
+        adcs=ADCSSubsystem(
+            N=1,
+            sensors=[GNSS(np.eye(6), np.zeros(6))],
+            orbit_estimator=OrbitGNSS(record=("estimated_position",)),
+        ),
+    )
+    states[1] = State(states[1].attitude, states[1].orbit)
+    result = simulate_constellation(
+        [first, second],
+        Environment(),
+        DynamicsConfig(),
+        states,
+        _solver(kind),
+        backend=backend,
+        resultsformat=ResultsFormat(estimated_rate=True, gnss_reading=True),
+    )
+    fields = result.satellites["sat_001"].fields
+    for name, width in (("estimated_rate", 3), ("kalman_gain", 18)):
+        assert fields[name].shape == (7, width)
+        assert np.isnan(fields[name]).all()
+    assert np.isfinite(fields["estimated_position"]).all()
+    np.testing.assert_array_equal(fields["estimated_position"], fields["gnss_reading"][:, :3])
+    assert "estimated_position" not in result.satellites["sat_000"].fields
+
+
 def _counting_estimator(ticks):
     from GenADCS import CustomEstimator
 

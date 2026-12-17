@@ -229,15 +229,9 @@ def check_requested_fields(format: Any, satellite: Any, environment: Any, dynami
             continue
         pool = orbit_estimators if name in _ORBIT_ESTIMATE_FIELDS else estimators
         if not pool:
-            # With no estimator anywhere, a requested core estimate field
-            # records NaN at the standard widths on every backend, and so do
-            # the other attitude-filter diagnostics requested with it.
-            if (
-                name in NAN_WITHOUT_ESTIMATOR
-                and not estimators
-                and not orbit_estimators
-                and requested & CORE_ESTIMATES
-            ):
+            # An orbit filter supplies no attitude information. Preserve its
+            # own outputs and pad only the missing attitude fields.
+            if name in NAN_WITHOUT_ESTIMATOR and not estimators and requested & CORE_ESTIMATES:
                 continue
             raise _estimator_error(name)
         if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
@@ -284,14 +278,14 @@ def check_single_models(dynamics: Any) -> None:
 def _missing_estimates(
     requested: set[str], samples: dict[str, Any], satellite: Any, rows: int,
 ) -> dict[str, np.ndarray]:
-    """Use six-state NaN rows only for an unfiltered satellite with a core request.
+    """Use six-state NaN rows for core requests without an attitude filter.
 
     Never hide missing output from a configured filter, including a filter
     selected by a mode. The packed logs already include its inactive ticks.
     """
     if not requested & CORE_ESTIMATES:
         return {}
-    if estimators_of(satellite, "estimator") or estimators_of(satellite, "orbit_estimator"):
+    if estimators_of(satellite, "estimator"):
         return {}
     missing = {}
     for name in (requested & NAN_WITHOUT_ESTIMATOR).difference(samples):
