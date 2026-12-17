@@ -700,17 +700,18 @@ void SimulationSampler::sample(const Vector &state, double time,
       if (!uses_wheel_impulse() || n_w == 0)
         return process_->advance(env, std::move(commands), std::move(momentum));
 
-      // Relative wheel impulse already includes rotor acceleration and any
-      // saturation. Project it through the assumed axes once. The actuator
-      // axes still enter the held-input covariance through the Jacobian.
+      // The observed change already includes rotor acceleration and any
+      // saturation. With rotor inertias zeroed in load_process_model, this
+      // equivalent command applies the impulse once and advances momentum
+      // linearly between the two samples at every RK4 stage.
       if (end_time > previous_time_)
-        env.segment<3>(14) += process_->wheel_axes.transpose() *
-                               (previous_wheel_momenta_ - momentum) /
-                               (end_time - previous_time_);
-      commands.head(n_w).setZero();
-      previous_wheel_momenta_ = momentum;
-      auto part = process_->advance(env, std::move(commands), std::move(momentum));
+        commands.head(n_w) = (previous_wheel_momenta_ - momentum) / (end_time - previous_time_);
+      else
+        commands.head(n_w).setZero();
+      auto part = process_->advance(env, std::move(commands), momentum);
+      // A newly switched model has no memory of the previous sample.
       part.momentum = previous_wheel_momenta_;
+      previous_wheel_momenta_ = std::move(momentum);
       return part;
     };
     // Predict only at changes inside this interval. The regular update below
