@@ -606,6 +606,7 @@ def predict_augmented_ukf(
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         if not np.all(np.isfinite(p)):
             raise ValueError("UKF covariance must be finite")
         _ukf_scale(alpha, beta, kappa_n, p.shape[0])

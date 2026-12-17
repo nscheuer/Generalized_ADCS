@@ -10,6 +10,7 @@ use super::augmented_attitude_mekf_py::{
 };
 use super::augmented_attitude_srukf::{self, AugmentedAttitudeSRUKF};
 use super::base::{AttitudeEstimator, DIAGNOSTIC_FIELDS};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
@@ -414,7 +415,7 @@ fn predict_augmented_srukf(
     beta: f64,
     kappa: Option<f64>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -467,7 +468,7 @@ fn step_augmented_srukf(
     beta: f64,
     kappa: Option<f64>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;

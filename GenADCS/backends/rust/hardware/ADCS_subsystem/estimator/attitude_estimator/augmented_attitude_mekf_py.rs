@@ -8,6 +8,7 @@ use super::augmented_attitude_mekf::{
     AUGMENTED_DIAGNOSTIC_FIELDS,
 };
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
@@ -613,7 +614,7 @@ fn predict_augmented(
     mag_field_i: &PyAny,
     dt: f64,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -651,7 +652,7 @@ fn correct_augmented(
     h: &PyAny,
     r_cov: &PyAny,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -706,7 +707,7 @@ fn step_augmented(
     sensor_config: &PyAny,
     references: Option<&PyAny>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;

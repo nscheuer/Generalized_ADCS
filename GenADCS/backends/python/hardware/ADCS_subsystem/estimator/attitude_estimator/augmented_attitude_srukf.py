@@ -100,6 +100,7 @@ def _predict_sqrt_augmented(
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
     n_total = s_mat.shape[0]

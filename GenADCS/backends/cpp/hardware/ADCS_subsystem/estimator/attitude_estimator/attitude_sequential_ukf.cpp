@@ -749,6 +749,7 @@ State AttitudeSequentialUKF::predict(const State &state,
                                      const Eigen::Matrix3d &acceleration_psd,
                                      double dt, double alpha, double beta,
                                      double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -765,6 +766,7 @@ State AttitudeSequentialUKF::predict_dynamics(const State &state,
                                 double dt, const ProcessModel &model,
                                 const ProcessInputs &inputs, double alpha,
                                 double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -784,6 +786,7 @@ State AttitudeSequentialUKF::step(const State &state,
                                   double alpha, double beta, double kappa,
                                   bool fine_sensor_underweighting, bool no_reading_update,
                                   bool sun_lit) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");

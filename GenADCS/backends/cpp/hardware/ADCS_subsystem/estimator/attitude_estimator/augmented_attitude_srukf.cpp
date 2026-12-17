@@ -348,6 +348,7 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt, double alpha, double beta, std::optional<double> kappa_in,
     AugmentedProcess *process) {
+  require_nonzero_quaternion(q_in);
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
@@ -589,6 +590,7 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
     std::optional<double> kappa) {
+  require_nonzero_quaternion(q_in);
   return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd,
                    aug_meta, sensor_bias_map, nominal_inertia, applied_torque,
                    wheel_momentum, dt, readings, sensors, mag_field_i_override,

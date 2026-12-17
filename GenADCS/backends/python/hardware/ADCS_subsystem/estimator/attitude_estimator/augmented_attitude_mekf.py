@@ -464,6 +464,7 @@ def predict_augmented(
     n_total = p.shape[0]
     n_aug = aug_state.size
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
 
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)

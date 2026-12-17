@@ -5,6 +5,7 @@ use pyo3::pyclass_init::PyClassInitializer;
 use super::attitude_ekf::{self, AttitudeEKF, Mat7};
 use super::attitude_mekf_py::parse_sensor_config;
 use super::base::{AttitudeEstimator, Mat3};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -226,7 +227,7 @@ fn ekf_predict(
     dt: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
@@ -247,7 +248,7 @@ fn ekf_correct(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::correct(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         vector(py, residual, "residual")?,
@@ -269,7 +270,7 @@ fn ekf_correct_gyro(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::correct_gyro(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         vector(py, measured_rate, "measured_rate")?,
@@ -291,7 +292,7 @@ fn ekf_correct_star_tracker(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::correct_star_tracker(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         vector(py, measured_quaternion, "measured quaternion")?,
@@ -321,7 +322,7 @@ fn ekf_step(
         .call_method0("ravel")?
         .extract()?;
     let state = attitude_ekf::step(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,

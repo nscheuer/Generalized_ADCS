@@ -32,6 +32,7 @@ using omni::math::vec;
 } // namespace
 State AttitudeMEKF::predict(const State &state, const Eigen::Matrix3d &a,
                             double dt) {
+  require_nonzero_quaternion(state.quaternion);
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
@@ -53,6 +54,7 @@ Correction AttitudeMEKF::correct(const State &state,
                                  const Eigen::Vector3d &residual,
                                  const Eigen::Matrix<double, 3, 6> &h,
                                  const Eigen::Matrix3d &r) {
+  require_nonzero_quaternion(state.quaternion);
   const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
   const auto solved = innovation_solve(s, (h * state.covariance).eval());
   if (!solved) {
@@ -95,6 +97,7 @@ State AttitudeMEKF::predict_dynamics(const State &state,
                                      const Eigen::Matrix3d &a, double dt,
                                      const ProcessModel &model,
                                      const ProcessInputs &inputs) {
+  require_nonzero_quaternion(state.quaternion);
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
