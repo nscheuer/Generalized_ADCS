@@ -83,6 +83,17 @@ def simulate_constellation(
     backend's ``simulate_constellation``.
     """
     return simulate_native_constellation(
-        satellites, environment, dynamics, states, solver, backend, resultsformat, seed,
-        model_satellites, expected="C", label="C", integrate_rk4=_integrate_rk4, simulate=simulate,
+        satellites,
+        environment,
+        dynamics,
+        states,
+        solver,
+        backend,
+        resultsformat,
+        seed,
+        model_satellites,
+        expected="C",
+        label="C",
+        integrate_rk4=_integrate_rk4,
+        simulate=simulate,
     )

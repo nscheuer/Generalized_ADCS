@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from dataclasses import replace
 import math
+from typing import Any, cast
 
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
@@ -125,7 +126,13 @@ def _integrate_custom_chunk(groups, route, stride, start, count):
                 index += 1  # noqa: SIM113 - Numba must unroll the heterogeneous tuple directly.
 
 
-def _integrate_constellation_chunk(members, start: int, count: int, pool=None, own=None) -> None:
+def _integrate_constellation_chunk(
+    members: Sequence[tuple[tuple[Any, ...], tuple[Any, ...]]],
+    start: int,
+    count: int,
+    pool: ThreadPoolExecutor | None = None,
+    own: int | None = None,
+) -> None:
     """Advance each member by ``count`` integration steps from ``start``.
 
     Numba specialises the compiled kernel for individual member types,
@@ -135,23 +142,29 @@ def _integrate_constellation_chunk(members, start: int, count: int, pool=None, o
     is raised, as without threads.
     """
 
+    integrate = cast(Any, _integrate_chunk)
+
     def run(i: int) -> None:
         head, tail = members[i]
-        head[0][:] = _integrate_chunk(*head, start, count, *tail)
+        head[0][:] = integrate(*head, start, count, *tail)
 
     if pool is None:
         for i in range(len(members)):
             run(i)
         return
-    jobs = {i: pool.submit(run, i) for i in range(len(members)) if i != own}
-    failures = {}
+    jobs: dict[int, Future[None]] = {
+        i: pool.submit(run, i) for i in range(len(members)) if i != own
+    }
+    failures: dict[int, BaseException] = {}
     if own is not None:
         try:
             run(own)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- raised below in member order
             failures[own] = exc
     wait(jobs.values())
-    failures.update((i, job.exception()) for i, job in jobs.items() if job.exception())
+    for i, job in jobs.items():
+        if (error := job.exception()) is not None:
+            failures[i] = error
     if failures:
         raise failures[min(failures)]
 
@@ -633,22 +646,22 @@ def simulate_constellation(
         independent = [m for i, m in enumerate(members) if i not in custom]
     else:
         stride, groups, route, independent = 0, (), None, members
+    independent_members = cast(Sequence[tuple[tuple[Any, ...], tuple[Any, ...]]], independent)
 
     # A single custom member stays on this thread, whose random stream its
     # compiled law may use. Without Numba the threads would only take turns.
     own = next(iter(custom)) if len(custom) == 1 else None
-    threads = 1 if config.DISABLE_JIT else member_threads(len(independent))
+    threads = 1 if cast(Any, config).DISABLE_JIT else member_threads(len(independent_members))
 
     def advance(start: int, count: int) -> None:
         if threads > 1:
-            _integrate_constellation_chunk(independent, start, count, pool, own)
-        elif independent:
-            _integrate_constellation_chunk(independent, start, count)
+            _integrate_constellation_chunk(independent_members, start, count, pool, own)
+        elif independent_members:
+            _integrate_constellation_chunk(independent_members, start, count)
         if groups:
             _integrate_custom_chunk(groups, route, stride, start, count)
 
-    pool = ThreadPoolExecutor(threads) if threads > 1 else nullcontext()
-    with pool:
+    with ThreadPoolExecutor(threads) if threads > 1 else nullcontext() as pool:
         if solver.progress and step_count:
             from tqdm import tqdm
 
@@ -656,7 +669,9 @@ def simulate_constellation(
             with tqdm(total=1, desc="Compiling Numba constellation kernels", unit="stage") as bar:
                 advance(0, 0)
                 bar.update(1)
-            with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
+            with tqdm(
+                total=step_count, desc=f"Integrating {n_sats} satellites", unit="step"
+            ) as bar:
                 for start in range(0, step_count, chunk):
                     count = min(chunk, step_count - start)
                     advance(start, count)

@@ -183,7 +183,11 @@ class _Runtime(NamedTuple):
 def dynamics_only(satellite: Satellite) -> Satellite:
     """The same bodies and actuators without sensors, estimators, controllers or modes."""
     adcs = replace(
-        satellite.adcs, sensors=[], estimator=None, state_machine=None, controller=None,
+        satellite.adcs,
+        sensors=[],
+        estimator=None,
+        state_machine=None,
+        controller=None,
         orbit_estimator=None,
     )
     return replace(satellite, adcs=adcs, obc=None)

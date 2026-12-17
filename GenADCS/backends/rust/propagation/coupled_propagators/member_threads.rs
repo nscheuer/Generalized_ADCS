@@ -34,7 +34,11 @@ pub(super) fn run_members<M: Send, E>(
     let count = threads.clamp(1, members.len().max(1));
     // Each slot is locked once, by the thread that runs the member.
     let slots: Vec<Mutex<&mut M>> = members.iter_mut().map(Mutex::new).collect();
-    let (next, done, end) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(steps));
+    let (next, done, end) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(steps),
+    );
     let failure: Mutex<Option<(usize, usize, String)>> = Mutex::new(None);
     let (finished, finished_one) = (Mutex::new(0usize), Condvar::new());
 
@@ -48,7 +52,8 @@ pub(super) fn run_members<M: Send, E>(
             while k < end.load(Ordering::Relaxed) {
                 if let Err(message) = step(&mut **member, k) {
                     let mut first = failure.lock().unwrap_or_else(PoisonError::into_inner);
-                    if first.as_ref().map_or(true, |f| (k, index) < (f.0, f.1)) {
+                    let earlier = matches!(first.as_ref(), Some(f) if (f.0, f.1) <= (k, index));
+                    if !earlier {
                         *first = Some((k, index, message));
                     }
                     // The others still run this step, where a lower member may fail too.
@@ -64,7 +69,7 @@ pub(super) fn run_members<M: Send, E>(
     let polled = std::thread::scope(|scope| {
         let mut started = 0;
         for _ in 0..count {
-            match std::thread::Builder::new().spawn_scoped(scope, &work) {
+            match std::thread::Builder::new().spawn_scoped(scope, work) {
                 Ok(_) => started += 1,
                 // The system has no thread left. The ones already running do the work.
                 Err(_) if started > 0 => break,

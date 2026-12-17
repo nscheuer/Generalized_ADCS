@@ -88,7 +88,11 @@ def simulate_native_constellation(
         if est is not None and est.record:
             resultsformat = replace(resultsformat, **{name: True for name in est.record})
 
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
+    if (
+        isinstance(seed, bool)
+        or not isinstance(seed, (int, np.integer))
+        or not 0 <= int(seed) < 2**64
+    ):
         raise ValueError("seed must be an unsigned 64-bit integer")
     # Before integrating: a field that cannot be recorded must not cost a run.
     # The format is shared, so only the environment and model checks apply.
@@ -99,8 +103,13 @@ def simulate_native_constellation(
 
     is_solver = type(solver).__name__ == "Solver"
     coupled_solver = solver.coupled if is_solver else solver
-    if coupled_solver is not None and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator":
-        return _run_rk4(members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4)
+    if (
+        coupled_solver is not None
+        and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator"
+    ):
+        return _run_rk4(
+            members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4
+        )
 
     # Adaptive DOP853 and the split Solver run one satellite at a time.
     progress = bool(getattr(solver, "progress", False))
@@ -109,8 +118,14 @@ def simulate_native_constellation(
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
         return simulate(
-            sat, environment, dyn_list[i], state_list[i], quiet, backend=backend,
-            resultsformat=with_orbit_record(resultsformat, sat), seed=seeds[i],
+            sat,
+            environment,
+            dyn_list[i],
+            state_list[i],
+            quiet,
+            backend=backend,
+            resultsformat=with_orbit_record(resultsformat, sat),
+            seed=seeds[i],
             **({} if model_sat is None else {"model_satellite": model_sat}),
         )
 
@@ -123,7 +138,9 @@ def _run_rk4(members, environment, epoch_jd, solver, requested_format, backend, 
     resultsformat = requested_format
     for sat in members.satellites:
         resultsformat = with_actuator_logs(resultsformat, sat, environment, backend)
-    raw_results, recorded_rows = integrate_rk4(members, environment, epoch_jd, solver, resultsformat)
+    raw_results, recorded_rows = integrate_rk4(
+        members, environment, epoch_jd, solver, resultsformat
+    )
 
     dt = float(solver.propagator.dt)
     singles = []
@@ -139,11 +156,23 @@ def _run_rk4(members, environment, epoch_jd, solver, requested_format, backend, 
         on_grid = recorded_rows(times, dt, resultsformat.N)
         rows = (
             ({name: np.asarray(values)[on_grid] for name, values in sensor_rows.items()},)
-            if sensor_rows else ()
+            if sensor_rows
+            else ()
         )
         singles.append(
-            record_samples(times[on_grid], vectors[on_grid], member_format, sat, environment, dyn,
-                           epoch_jd, backend, *rows, seed=seed, dt=dt)
+            record_samples(
+                times[on_grid],
+                vectors[on_grid],
+                member_format,
+                sat,
+                environment,
+                dyn,
+                epoch_jd,
+                backend,
+                *rows,
+                seed=seed,
+                dt=dt,
+            )
         )
     return drop_unrequested_fields(
         _result(epoch_jd, resultsformat, backend, singles), requested_format, resultsformat
@@ -155,5 +184,7 @@ def _result(epoch_jd, resultsformat, backend, singles) -> SimulationResult:
         epoch_jd=epoch_jd,
         N=resultsformat.N,
         backend=backend,
-        satellites={f"sat_{i:03d}": single.satellites["sat_000"] for i, single in enumerate(singles)},
+        satellites={
+            f"sat_{i:03d}": single.satellites["sat_000"] for i, single in enumerate(singles)
+        },
     )

@@ -9,6 +9,8 @@ import os
 import signal
 import threading
 import time
+from types import FrameType
+from typing import Any
 
 import numpy as np
 import pytest
@@ -41,8 +43,11 @@ MU = g.Earth().gravitational_parameter
 
 
 @pytest.fixture(autouse=True)
-def four_processors(monkeypatch):
-    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: range(4), raising=False)
+def four_processors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def four(_pid: int) -> range:
+        return range(4)
+
+    monkeypatch.setattr(os, "sched_getaffinity", four, raising=False)
 
 
 def _satellite(adcs: bool = True) -> g.Satellite:
@@ -57,10 +62,11 @@ def _satellite(adcs: bool = True) -> g.Satellite:
         goal=AngularRateGoal(np.zeros(3)),
         controller=AttitudeController(feedback=QuaternionPD(kp=0.1, kd=0.025)),
     )
+    sensors: list[Any] = [Gyroscope(np.zeros(3), q, q, 10.0, 4e-6 * np.eye(3), np.zeros(3))]
     subsystem = g.ADCSSubsystem(
         N=2,
         reaction_wheels=[ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.001, 0.004, 0.01)],
-        sensors=[Gyroscope(np.zeros(3), q, q, 10.0, 4e-6 * np.eye(3), np.zeros(3))],
+        sensors=sensors,
         estimator=AttitudeMEKF(q, w, np.eye(6) * 1e-5, 0.0),
         state_machine=ADCSStateMachine(initial="track", modes=[mode]),
     )
@@ -69,15 +75,13 @@ def _satellite(adcs: bool = True) -> g.Satellite:
 
 def _state(radius: float, rate: float = 0.03, wheels: int = 1) -> g.State:
     return g.State(
-        g.AttitudeState((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, rate)),
-        g.OrbitalState.from_cartesian(
-            [radius, 0.0, 0.0], [0.0, math.sqrt(MU / radius), 0.0], JD
-        ),
+        g.AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, rate])),
+        g.OrbitalState.from_cartesian([radius, 0.0, 0.0], [0.0, math.sqrt(MU / radius), 0.0], JD),
         g.WheelMomentumState(wheel_momentum=np.zeros(wheels)),
     )
 
 
-def _solver(kind: str, dt: float, tf: float, progress: bool = False):
+def _solver(kind: str, dt: float, tf: float, progress: bool = False) -> g.Solver | g.CoupledSolver:
     if kind == "split":
         return g.Solver(
             orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(dt)),
@@ -91,13 +95,15 @@ def _solver(kind: str, dt: float, tf: float, progress: bool = False):
 
 @pytest.mark.parametrize("progress", [False, True])
 @pytest.mark.parametrize(("backend", "kind"), CASES)
-def test_results_do_not_depend_on_the_thread_count(backend, kind, progress):
+def test_results_do_not_depend_on_the_thread_count(backend: str, kind: str, progress: bool) -> None:
     satellite = _satellite()
     environment = g.Environment(planetary_body=g.Earth(), atmosphere=g.NRLMSISE00())
-    forces = [] if kind == "split" else [ProjectedAreaDragForceModel(satellite.geometry)]
+    forces: list[object] = (
+        [] if kind == "split" else [ProjectedAreaDragForceModel(satellite.geometry)]
+    )
     states = [_state(6.8e6 + 2e4 * i, 0.01 * (i + 1)) for i in range(6)]
 
-    def run():
+    def run() -> g.SimulationResult:
         return g.simulate_constellation(
             satellite,  # one object, shared by all members
             environment,
@@ -124,26 +130,25 @@ def test_results_do_not_depend_on_the_thread_count(backend, kind, progress):
     assert list(together.satellites) == list(alone.satellites) == [f"sat_{i:03d}" for i in range(6)]
     for name, expected in alone.satellites.items():
         actual = together.satellites[name]
-        assert expected.satellite_position.shape == (31, 3)
+        assert expected.fields["satellite_position"].shape == (31, 3)
         np.testing.assert_array_equal(actual.times_s, expected.times_s)
         assert actual.fields.keys() == expected.fields.keys()
         for field, values in expected.fields.items():
-            if isinstance(values, np.ndarray):
-                np.testing.assert_array_equal(actual.fields[field], values, err_msg=field)
+            np.testing.assert_array_equal(actual.fields[field], values, err_msg=field)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_the_reported_failure_does_not_depend_on_the_thread_count(backend):
+def test_the_reported_failure_does_not_depend_on_the_thread_count(backend: str) -> None:
     # Two members fail in different ways: one falls into the Earth after
     # minutes, the other overflows in the first step.
     falling = g.State(
-        g.AttitudeState((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        g.AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
         g.OrbitalState.from_cartesian([6.478e6, 0.0, 0.0], [0.0, 0.0, 0.0], JD),
         g.WheelMomentumState(wheel_momentum=np.zeros(0)),
     )
     states = [_state(7e6, wheels=0), falling, _state(7e6, 1e150, 0), _state(7.1e6, wheels=0)]
 
-    def message():
+    def message() -> str:
         with pytest.raises(ValueError) as error:
             g.simulate_constellation(
                 _satellite(adcs=False),
@@ -161,11 +166,11 @@ def test_the_reported_failure_does_not_depend_on_the_thread_count(backend):
 
 
 @pytest.mark.parametrize(("backend", "kind"), [c for c in CASES if c[1] != "dop853"])
-def test_ctrl_c_stops_all_members(backend, kind):
+def test_ctrl_c_stops_all_members(backend: str, kind: str) -> None:
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("signal handlers can only be set from the main thread")
 
-    def run(dt, tf, every):
+    def run(dt: float, tf: float, every: int) -> g.SimulationResult:
         return g.simulate_constellation(
             _satellite(adcs=False),
             g.Environment(planetary_body=g.Earth()),
@@ -179,7 +184,7 @@ def test_ctrl_c_stops_all_members(backend, kind):
     run(1.0, 5.0, 1)  # compile first
     armed = [True]
 
-    def raise_interrupt(signum, frame):
+    def raise_interrupt(signum: int, frame: FrameType | None) -> None:
         if armed[0]:
             raise KeyboardInterrupt
 
@@ -201,33 +206,46 @@ def test_ctrl_c_stops_all_members(backend, kind):
     run(1.0, 5.0, 1)  # the next run is not affected
 
 
-def test_thread_count_follows_members_and_processors():
+def test_thread_count_follows_members_and_processors() -> None:
     assert [member_threads(n) for n in (1, 3, 4, 48)] == [1, 3, 4, 4]
     with one_member_thread():
         assert member_threads(48) == 1
     assert member_threads(48) == 4
 
 
-def test_monte_carlo_workers_do_not_start_member_threads(monkeypatch):
-    seen = []
-    monkeypatch.setattr(montecarlo, "_exec_mc_case", lambda *_: seen.append(member_threads(8)))
-    montecarlo._exec_mc_worker(())
+def test_monte_carlo_workers_do_not_start_member_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+
+    def case(*_: object) -> None:
+        seen.append(member_threads(8))
+
+    monkeypatch.setattr(montecarlo, "_exec_mc_case", case)
+    montecarlo._exec_mc_worker(())  # pyright: ignore[reportPrivateUsage]
     assert seen == [1]
     assert constellation.member_threads(8) == 4
 
 
-def test_member_threads_take_no_further_configuration_snapshots(monkeypatch):
+def test_member_threads_take_no_further_configuration_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from GenADCS.backends.shared.simulationresult.configuration import records_configuration, run
 
-    snapshots = []
-    monkeypatch.setattr(run, "_snapshot", lambda *args: (snapshots.append(args), (None, None))[1])
+    snapshots: list[tuple[object, ...]] = []
+
+    def snapshot(*args: object) -> tuple[None, None]:
+        snapshots.append(args)
+        return None, None
+
+    monkeypatch.setattr(run, "_snapshot", snapshot)
 
     @records_configuration()
-    def member(index):
+    def member(index: int) -> tuple[int, int]:
         return index, threading.get_ident()
 
     @records_configuration(constellation=True)
-    def fleet():
+    def fleet() -> list[Any]:
         return constellation.run_members(member, 4, "C", progress=False)
 
     results = fleet()
@@ -236,13 +254,18 @@ def test_member_threads_take_no_further_configuration_snapshots(monkeypatch):
     assert len(snapshots) == 1
 
 
-def test_an_interrupt_stops_native_members_without_waiting_for_one_to_finish(monkeypatch):
+def test_an_interrupt_stops_native_members_without_waiting_for_one_to_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("interrupts reach the main thread only")
     stop = threading.Event()
-    monkeypatch.setattr(
-        montecarlo, "_set_native_interrupt", lambda _backend, on: stop.set() if on else None
-    )
+
+    def interrupt(_backend: str, on: bool) -> None:
+        if on:
+            stop.set()
+
+    monkeypatch.setattr(montecarlo, "_set_native_interrupt", interrupt)
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     timer = threading.Timer(0.2, _thread.interrupt_main)
     start = time.perf_counter()

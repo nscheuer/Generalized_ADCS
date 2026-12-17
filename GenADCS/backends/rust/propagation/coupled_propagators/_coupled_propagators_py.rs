@@ -12,11 +12,11 @@ use super::member_threads::run_members;
 use super::sensor_sampling::{
     attach_orbit_estimator, build_sampler_and_runtime, run_estimators, sampler_to_pydict,
 };
+use super::simulation_sampling::SimulationSampler;
 use super::{
     check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
     integrate_rk4_observed, project_wheel_momentum, rk4_into, rk4_vec, tick_index, IntegrationError, Rk4Workspace, Runtime,
 };
-use super::simulation_sampling::SimulationSampler;
 
 /// Cooperative Ctrl-C flag checked by native integration loops.
 pub(super) static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -537,7 +537,11 @@ pub(super) fn simulate_constellation_coupled(
 
         for step in 1..=total_steps {
             if step % record_every == 0 || step == total_steps {
-                times.push(if step == total_steps { tf } else { step as f64 * dt });
+                times.push(if step == total_steps {
+                    tf
+                } else {
+                    step as f64 * dt
+                });
             }
         }
         // Members do not interact, so each one runs its whole span on one thread.
@@ -546,7 +550,11 @@ pub(super) fn simulate_constellation_coupled(
             .into_iter()
             .zip(rt_vec)
             .zip(samplers.into_iter().zip(ctrl_ctxs))
-            .zip(recorded_states.into_iter().zip(sensor_everys.into_iter().zip(obc_everys)))
+            .zip(
+                recorded_states
+                    .into_iter()
+                    .zip(sensor_everys.into_iter().zip(obc_everys)),
+            )
         {
             members.push(ConstellationMember {
                 workspace: Rk4Workspace::new(state.len()),
@@ -577,12 +585,20 @@ pub(super) fn simulate_constellation_coupled(
             let on_sensor = sensor_tick.is_some();
             if let Some(ctx) = m.control.as_mut() {
                 if on_obc || on_sensor {
-                    ctx.step_state_machines(t, &m.state, &mut m.sampler, &mut m.runtime, on_obc, on_sensor)?;
+                    ctx.step_state_machines(
+                        t,
+                        &m.state,
+                        &mut m.sampler,
+                        &mut m.runtime,
+                        on_obc,
+                        on_sensor,
+                    )?;
                 }
             }
             if let Some(tick) = sensor_tick {
                 let requests = m.control.as_ref().and_then(|ctx| ctx.requested_commands());
-                m.sampler.sample_with_requests(&m.state, t, tick, &m.runtime, requests)?;
+                m.sampler
+                    .sample_with_requests(&m.state, t, tick, &m.runtime, requests)?;
                 if let Some(ctx) = m.control.as_mut() {
                     ctx.step_control(t, &m.state, &m.sampler, &mut m.runtime)?;
                 }
@@ -598,26 +614,32 @@ pub(super) fn simulate_constellation_coupled(
         };
         let started = std::time::Instant::now();
         let mut reported = 0usize;
-        run_members(&mut members, total_steps, threads, advance, |member_steps| {
-            check_interrupted()?;
-            Python::with_gil(|py| py.check_signals())?;
-            let completed = member_steps / n_sats;
-            if progress
-                && completed != reported
-                && (completed - reported >= progress_chunk_steps || completed == total_steps)
-            {
-                let secs = started.elapsed().as_secs_f64().max(1e-9);
-                eprint!(
-                    "\rRunning Rust constellation ({} sats): {}/{} steps ({:.0} step/s)",
-                    n_sats,
-                    completed,
-                    total_steps,
-                    completed as f64 / secs
-                );
-                reported = completed;
-            }
-            Ok(())
-        })?;
+        run_members(
+            &mut members,
+            total_steps,
+            threads,
+            advance,
+            |member_steps| {
+                check_interrupted()?;
+                Python::with_gil(|py| py.check_signals())?;
+                let completed = member_steps / n_sats;
+                if progress
+                    && completed != reported
+                    && (completed - reported >= progress_chunk_steps || completed == total_steps)
+                {
+                    let secs = started.elapsed().as_secs_f64().max(1e-9);
+                    eprint!(
+                        "\rRunning Rust constellation ({} sats): {}/{} steps ({:.0} step/s)",
+                        n_sats,
+                        completed,
+                        total_steps,
+                        completed as f64 / secs
+                    );
+                    reported = completed;
+                }
+                Ok(())
+            },
+        )?;
         if progress {
             eprintln!();
         }

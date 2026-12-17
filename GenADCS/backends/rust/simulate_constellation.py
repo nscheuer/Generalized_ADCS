@@ -72,7 +72,7 @@ def _integrate_rk4(members: Members, environment, epoch_jd, solver, resultsforma
         ctrl_log_flags=rust_control_flags(resultsformat),
         mu=float(environment.planetary_body.gravitational_parameter),
         **(
-            dict(model_runtimes=model_runtimes, model_adcss=model_adcss)
+            {"model_runtimes": model_runtimes, "model_adcss": model_adcss}
             if any(m is not None for m in model_runtimes)
             else {}
         ),
@@ -99,6 +99,17 @@ def simulate_constellation(
     backend's ``simulate_constellation``.
     """
     return simulate_native_constellation(
-        satellites, environment, dynamics, states, solver, backend, resultsformat, seed,
-        model_satellites, expected="Rust", label="Rust", integrate_rk4=_integrate_rk4, simulate=simulate,
+        satellites,
+        environment,
+        dynamics,
+        states,
+        solver,
+        backend,
+        resultsformat,
+        seed,
+        model_satellites,
+        expected="Rust",
+        label="Rust",
+        integrate_rk4=_integrate_rk4,
+        simulate=simulate,
     )

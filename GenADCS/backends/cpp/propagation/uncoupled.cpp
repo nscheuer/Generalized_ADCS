@@ -1,5 +1,4 @@
 #include "uncoupled.hpp"
-#include "member_threads.hpp"
 #include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 
@@ -559,11 +558,11 @@ SeparateSimulation simulate_coupled(
   return {std::move(trajectory.times), std::move(states), std::move(sampler.output)};
 }
 
-std::vector<SeparateSimulation> simulate_constellation_coupled(
-    std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
-    int record_every, std::set<std::string> fields,
-    bool progress, std::size_t chunk_steps, const SignalCheck &check_signal,
-    std::size_t threads) {
+std::vector<SeparateSimulation>
+simulate_constellation_coupled(std::vector<ConstellationMember> &members, double epoch, double dt,
+                               double tf, int record_every, std::set<std::string> fields,
+                               bool progress, std::size_t chunk_steps,
+                               const SignalCheck &check_signal, std::size_t threads) {
   if (members.empty())
     throw std::invalid_argument("constellation must contain at least one satellite");
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
@@ -662,20 +661,21 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       is_sensor_grid = on_step && completed % every == 0;
     }
     const bool sensor_tick = is_sensor_grid && (tick != last_ticks[s]);
-    if (sensor_tick) last_ticks[s] = tick;
+    if (sensor_tick)
+      last_ticks[s] = tick;
 
     if (m.ctrl_ctx && m.ctrl_ctx->active) {
       if (on_step) {
-        m.ctrl_ctx->on_step_pre_record(
-            states[s], completed, full_steps, dt, epoch, m.sensor_every,
-            sensor_tick, m.runtime, samplers[s]);
+        m.ctrl_ctx->on_step_pre_record(states[s], completed, full_steps, dt, epoch, m.sensor_every,
+                                       sensor_tick, m.runtime, samplers[s]);
       }
     } else if (sensor_tick) {
       samplers[s].sample(states[s], next_time, static_cast<std::uint64_t>(tick));
     }
 
     if (recorded) {
-      if (is_sensor_grid) samplers[s].record(rows[s]);
+      if (is_sensor_grid)
+        samplers[s].record(rows[s]);
       if (m.ctrl_ctx && m.ctrl_ctx->active) {
         m.ctrl_ctx->record_row(rows[s], states[s], epoch + next_time / 86400.0, m.runtime);
       }
@@ -687,17 +687,17 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
   const auto started = std::chrono::steady_clock::now();
   std::size_t reported = 0;
   run_members(n_sats, total_steps, threads, advance, [&](std::size_t member_steps) {
-    if (check_signal) check_signal();
+    if (check_signal)
+      check_signal();
     const std::size_t completed = member_steps / n_sats;
     if (!progress || completed == reported ||
         (completed - reported < chunk_steps && completed != total_steps))
       return;
-    const double seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - started).count();
-    std::cerr << "\rRunning C++ constellation (" << n_sats << " sats): "
-              << completed << "/" << total_steps
-              << " steps (" << completed / std::max(seconds, 1e-9)
-              << " step/s)" << std::flush;
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    std::cerr << "\rRunning C++ constellation (" << n_sats << " sats): " << completed << "/"
+              << total_steps << " steps (" << completed / std::max(seconds, 1e-9) << " step/s)"
+              << std::flush;
     reported = completed;
   });
   const auto row = static_cast<Eigen::Index>(times.size());
