@@ -87,7 +87,8 @@ sample, estimate and command precede row zero and the first integration step.
    feedforward, and wheel desaturation terms, allocating torque across enabled
    reaction wheels (via pseudo-inverse / null-space projection) and
    magnetorquers. The controller requests are logged before the simulated
-   hardware enforces its own limits. See the [command conventions](../CONVENTIONS.md#requested-and-applied-actuator-commands).
+   hardware enforces its own limits. See the
+   {ref}`command conventions <requested-applied-commands>`.
 7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks,
    the propagator writes the state row and calls
    `record_control_row()`. When integration finishes, `simulate()` packages the

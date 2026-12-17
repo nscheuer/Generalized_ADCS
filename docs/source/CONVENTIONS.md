@@ -19,6 +19,7 @@ The packing code is in
 `GenADCS/backends/python/propagation/coupled_propagators/_state_layout.py`.
 For saved arrays see the [result field reference](backends/shared/simulationresult.rst).
 
+(requested-applied-commands)=
 ## Requested and applied actuator commands
 
 A controller's `requested_wheel` is the requested body torque per wheel
