@@ -245,3 +245,33 @@ def test_native_ephemeris_preserves_relative_path(
     ).satellites["sat_000"]
     w, x, y, z = row.satellite_attitude[0]
     assert 2 * (x * z - w * y) == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("source", ("python", "cpp", "rust"))
+def test_python_prediction_uses_native_sun_file(kernel: Path, source: str) -> None:
+    """The estimator alone expects SRP from a constant +X Sun in the test file."""
+    from GenADCS import SatellitePanel
+    from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+
+    model = import_module(f"GenADCS.backends.{source}.environment").DE421(kernel)
+    estimate = AttitudeMEKF(
+        IDENTITY, np.zeros(3), 1e-6 * np.eye(6), 0.0, disturbance_torques=("srp",)
+    )
+    # Absorbing surface facing +X at +Y, with a +Z moment from the -X force.
+    panel = SatellitePanel((0.0, 0.5, 0.0), (0.0, np.pi / 2, 0.0), (1.0, 1.0))
+    sat = Satellite(
+        SatelliteGeometry(8.0, np.eye(3), [panel]), ADCSSubsystem(estimator=estimate, N=1)
+    )
+    step = 0.01
+    result = simulate(
+        sat,
+        Environment(ephemeris=model),
+        DynamicsConfig(),
+        _state(),
+        CoupledSolver(CoupledRK4Propagator(step), tf=step, progress=False),
+        backend="Python",
+        resultsformat=ResultsFormat(estimated_rate=True),
+    ).satellites["sat_000"]
+    pressure = 1361.0 / 299_792_458.0 * (149_597_870_700.0 / (SUN_M[0] - POSITION[0])) ** 2
+    assert result.estimated_rate is not None
+    assert result.estimated_rate[-1, 2] == pytest.approx(0.5 * pressure * step, rel=1e-6, abs=0.0)

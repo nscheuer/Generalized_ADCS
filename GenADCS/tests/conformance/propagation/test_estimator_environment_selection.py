@@ -183,3 +183,30 @@ def test_unused_zonals_do_not_disable_other_forces(backend: str) -> None:
     zonal = [str(m.message) for m in messages if "j_gravity" in str(m.message)]
     assert len(zonal) == 1 and "ZonalForceModel" in zonal[0]
     assert "two-body" not in zonal[0]
+
+
+@pytest.mark.parametrize("source", ("python", "cpp", "rust"))
+def test_python_predictor_uses_native_smad_table(source: str) -> None:
+    """The plant has no drag. The estimator's +Z panel is offset along +X."""
+    from importlib import import_module
+
+    api = import_module(f"GenADCS.backends.{source}.environment")
+    atmosphere = api.SMADAtmosphere([300.0, 500.0], [1e-9, 1e-11])
+    step = 0.01
+    result = g.simulate(
+        _satellite("drag"),
+        g.Environment(atmosphere=atmosphere),
+        g.DynamicsConfig(),
+        _state(),
+        g.CoupledSolver(g.CoupledRK4Propagator(step), tf=step, progress=False),
+        backend="Python",
+        resultsformat=g.ResultsFormat(estimated_rate=True),
+    ).satellites["sat_000"]
+    # The tabulated profile changes by a decade per 100 km. The drag
+    # component normal to the plate uses the squared normal speed.
+    altitude_km = 6778.137 - 6378.1363
+    density = 1e-9 * 10 ** (-(altitude_km - 300.0) / 100.0)
+    normal_force = 0.5 * density * 2.2 * (0.3 * 0.6) * 7600.0**2
+    expected = step * 0.2 * normal_force / 0.06
+    assert result.estimated_rate is not None
+    assert result.estimated_rate[-1, 1] == pytest.approx(expected, rel=2e-5)
