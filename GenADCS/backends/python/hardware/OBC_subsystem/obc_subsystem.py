@@ -20,7 +20,14 @@ class OBCSubsystem:
     N: int = 1
     timeline: list[Command] = field(default_factory=list)
 
+    # With "hold", count ADCS updates from the first failed tick inclusive.
+    estimator_failure: str = "raise"
+    estimator_hold_ticks: int = 0
+
     def __post_init__(self) -> None:
+        from GenADCS.backends.shared.validation import validate_estimator_failure
+
+        validate_estimator_failure(self)
         if isinstance(self.N, bool) or self.N < 1:
             raise ValueError("N must be a positive integer")
         object.__setattr__(self, "timeline", command_timeline(self.timeline))

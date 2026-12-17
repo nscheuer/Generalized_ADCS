@@ -166,6 +166,50 @@ epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
 seconds as tied. Two genuinely different deadlines can fall on the same tick
 and still be ordered by time.
 
+## Attitude estimator health
+
+By default, `simulate()` stops on a detected numerical failure. To model
+onboard recovery, set `estimator_failure` on an `OBCSubsystem` with a state
+machine. Define any transition to a backup mode in the mission.
+
+| `estimator_failure` | Detected numerical failure | Loss of a determination solution |
+| --- | --- | --- |
+| `"raise"` (default) | Stop the simulation with an error. | Request zero and retry on later samples. |
+| `"zero"` | Block the failed filter and request zero. | Request zero and retry. |
+| `"hold"` | Block the failed filter and hold briefly, then request zero. | Hold briefly, then request zero while retrying. |
+
+For `"hold"`, set `estimator_hold_ticks` to a positive integer. The first
+failed **ADCS** update counts as tick one. Leave it at zero for the other
+policies.
+A hold ends when the solution recovers, the controller changes or the
+tick limit expires. Hardware masks and actuator limits still apply.
+These rules cover wheel torque and magnetic dipole requests from controllers
+that use the estimate. B-dot and B-cross continue to use their sensor
+readings. During first acquisition there is no command to hold, so
+estimate-dependent requests are zero.
+
+- **Acquisition and loss.** QUEST, TRIAD and REQUEST can lack the geometry
+  for a solution. Their missing attitude covariance is an all-NaN $3 \times 3$
+  block. Before the first fix, `EstimatorValid()` and `EstimatorFailed()` are
+  both false. Losing a fix sets `EstimatorFailed()` until a usable solution
+  returns. A mode without an estimator still counts as valid for truth
+  feedback unless a previous fault is outstanding.
+- **Numerical failure.** The post-update checks reject a zero or non-finite
+  quaternion, non-finite rates or augmented states, non-finite entries in
+  the required covariance block and variances below $-10^{-12}$. A large
+  finite uncertainty alone is a separate condition for `CovarianceAbove`
+  or `CovarianceMonitor`. Configuration errors and arbitrary exceptions
+  from solvers or user callbacks can still stop the simulation.
+- **Recovery.** A blocked filter needs a different estimator or entry to an
+  ADCS mode with `reset_estimator=True`. The new estimator uses its own
+  prior. The fault clears on a successful update, so switching modes or
+  disabling estimation alone cannot clear it.
+
+The OBC observes the latest completed ADCS update. `HoldFor` measures
+seconds starting when the OBC first observes its condition. A fault that
+clears between OBC ticks can go unseen. See the
+{doc}`backup mode example </learning_genadcs/state_machines>`.
+
 ## API Reference
 
 ::::{tab-set}
@@ -202,9 +246,9 @@ and still be ordered by time.
 
    On-Board Computer executing the state machine and FDIR every N steps.
 
-   .. cpp:function:: OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr, std::shared_ptr<FDIR> fdir = nullptr, int N = 1, std::vector<TimelineEntry> timeline = {})
+   .. cpp:function:: OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr, std::shared_ptr<FDIR> fdir = nullptr, int N = 1, std::vector<TimelineEntry> timeline = {}, std::string estimator_failure = "raise", int estimator_hold_ticks = 0)
 
-      Construct an OBCSubsystem with optional state machine, FDIR, cadence N, and timeline.
+      Construct the OBC with its state machine, FDIR, cadence, timeline and estimator failure policy.
 
 .. cpp:class:: FDIRMonitor
 
@@ -241,6 +285,7 @@ and still be ordered by time.
    :field fdir: Optional ``FDIR`` supervisor.
    :field N: Execution cadence in steps.
    :field timeline: Telecommand timeline entries.
+   :field estimator_failure: ``EstimatorFailure::Raise`` (default), ``EstimatorFailure::Zero`` or ``EstimatorFailure::Hold(ticks)``.
 
 .. describe:: trait FDIRMonitor
 

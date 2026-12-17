@@ -6,8 +6,31 @@ from .actuators import Magnetorquer, ReactionWheel, Thruster
 from .controllers import Controller
 from .estimator.attitude_estimator.base import AttitudeEstimator
 from .estimator.orbit_estimator.base import OrbitEstimator
-from .sensors import GNSS, Sensor
+from .sensors import (
+    GNSS,
+    Accelerometer,
+    AutonomousStarTracker,
+    CoarseSunSensor,
+    FineEarthSensor,
+    FineSunSensor,
+    Gyroscope,
+    Magnetometer,
+    Sensor,
+)
 from .state_machine import ADCSStateMachine
+
+
+_SensorConfig = (
+    Sensor
+    | Accelerometer
+    | AutonomousStarTracker
+    | CoarseSunSensor
+    | FineEarthSensor
+    | FineSunSensor
+    | GNSS
+    | Gyroscope
+    | Magnetometer
+)
 
 
 @dataclass(slots=True)
@@ -29,7 +52,7 @@ class ADCSSubsystem:
     reaction_wheels: Sequence[ReactionWheel] = ()
     magnetorquers: Sequence[Magnetorquer] = ()
     thrusters: Sequence[Thruster] = ()
-    sensors: Sequence[Sensor | GNSS] = ()
+    sensors: Sequence[_SensorConfig] = ()
     N: int = 1
     estimator: AttitudeEstimator | None = None
     state_machine: ADCSStateMachine | None = None

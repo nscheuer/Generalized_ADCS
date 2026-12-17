@@ -417,7 +417,9 @@ AugmentedState step_impl(
       st = correct_unscented_augmented(
           st.quaternion, st.rate, st.aug_state, st.covariance, dx_pts, dz_pts,
           w_c, r, residual, aug_meta, log ? &measurement : nullptr);
-    } catch (const std::exception &e) {
+    } catch (const EstimatorFailure &) {
+      throw;
+    } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented UKF measurement update skipped (" << e.what()
                 << ")\n";
       continue;

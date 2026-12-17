@@ -5,11 +5,11 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
+use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize, so3_left_jacobian};
 use math_native::{
@@ -1056,7 +1056,7 @@ fn step_impl(
                 observed[1] - z_mean[1],
                 observed[2] - z_mean[2],
             ];
-            let corr = match correct_srukf(
+            let Some(corr) = srukf_correction(correct_srukf(
                 q,
                 w,
                 s_mat,
@@ -1069,12 +1069,10 @@ fn step_impl(
                 residual,
                 3,
                 None,
-            ) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential SRUKF gyro update skipped ({msg})");
-                    continue;
-                }
+            ))?
+            else {
+                eprintln!("WARNING: sequential SRUKF gyro update skipped (innovation covariance is singular)");
+                continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_rot = mul3v(mount, corr.w);
@@ -1104,7 +1102,7 @@ fn step_impl(
             }
             let obs_q = normalize([observed[0], observed[1], observed[2], observed[3]]);
             let residual = quaternion_to_rotation_vector(mul(obs_q, z_mean_conj));
-            let corr = match correct_srukf(
+            let Some(corr) = srukf_correction(correct_srukf(
                 q,
                 w,
                 s_mat,
@@ -1117,12 +1115,10 @@ fn step_impl(
                 residual,
                 3,
                 None,
-            ) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential SRUKF star tracker update skipped ({msg})");
-                    continue;
-                }
+            ))?
+            else {
+                eprintln!("WARNING: sequential SRUKF star tracker update skipped (innovation covariance is singular)");
+                continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
@@ -1204,7 +1200,7 @@ fn step_impl(
                 }
             }
 
-            let corr = match correct_srukf(
+            let Some(corr) = srukf_correction(correct_srukf(
                 q,
                 w,
                 s_mat,
@@ -1217,12 +1213,10 @@ fn step_impl(
                 residual,
                 meas_width,
                 extra_noise,
-            ) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential SRUKF direction update skipped ({msg})");
-                    continue;
-                }
+            ))?
+            else {
+                eprintln!("WARNING: sequential SRUKF direction update skipped (innovation covariance is singular)");
+                continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;

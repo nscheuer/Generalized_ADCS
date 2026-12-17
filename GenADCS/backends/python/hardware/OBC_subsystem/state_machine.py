@@ -48,7 +48,7 @@ class Trigger:
                 items.append(item)
         return Or(tuple(items))
 
-    def __invert__(self) -> Not:
+    def __invert__(self) -> Trigger:
         _check_condition_trigger(self)
         return Not(self)
 
@@ -438,12 +438,22 @@ class RateErrorAbove(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class EstimatorValid(Trigger):
-    """Transition when the active attitude estimator has a valid quaternion estimate."""
+    """True for a healthy solution or intentional estimator-free operation."""
 
     negate: bool = False
 
     def __invert__(self) -> EstimatorValid:
         return EstimatorValid(negate=not self.negate)
+
+
+@dataclass(frozen=True, slots=True)
+class EstimatorFailed(Trigger):
+    """A solution was lost or a filter failed, pending a validated solution."""
+
+    negate: bool = False
+
+    def __invert__(self) -> EstimatorFailed:
+        return EstimatorFailed(negate=not self.negate)
 
 
 @dataclass(frozen=True, slots=True)

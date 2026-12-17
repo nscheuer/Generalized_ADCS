@@ -689,6 +689,9 @@ std::shared_ptr<hardware::obc::Trigger> extract_obc_trigger(const py::handle &ob
   if (tname == "EstimatorValid") {
     return std::make_shared<hardware::obc::EstimatorValid>(obj.attr("negate").cast<bool>());
   }
+  if (tname == "EstimatorFailed") {
+    return std::make_shared<hardware::obc::EstimatorFailed>(obj.attr("negate").cast<bool>());
+  }
   throw py::type_error("unsupported Trigger: " + tname);
 }
 
@@ -759,7 +762,9 @@ std::shared_ptr<hardware::obc::OBCSubsystem> extract_obc_subsystem(const py::obj
   auto native_fdir = extract_fdir(fdir_obj);
   return std::make_shared<hardware::obc::OBCSubsystem>(
       std::move(native_obc_sm), std::move(native_fdir), obc_obj.attr("N").cast<int>(),
-      extract_obc_timeline(obc_obj.attr("timeline")));
+      extract_obc_timeline(obc_obj.attr("timeline")),
+      py::getattr(obc_obj, "estimator_failure", py::str("raise")).cast<std::string>(),
+      py::getattr(obc_obj, "estimator_hold_ticks", py::int_(0)).cast<int>());
 }
 
 // Throw unless the model satellite lists the same devices as the satellite.
@@ -982,6 +987,8 @@ void set_obc(const hardware::obc::OBCSubsystem &obc, const DeviceNames &devices,
   attach_command_session(ctx.obc_rt, member);
   ctx.obc_work = hardware::obc::init_obc_work(ctx.obc_rt);
   ctx.obc_every = obc.N;
+  ctx.recover_estimator = obc.estimator_failure != "raise";
+  ctx.estimator_hold_ticks = obc.estimator_hold_ticks;
 }
 
 // Set up the control laws of the ADCS modes and the default controller.

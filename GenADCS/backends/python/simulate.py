@@ -1,6 +1,7 @@
 """Simulation entry point for the Numba backend."""
 
 import math
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -180,7 +181,9 @@ def simulate(
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
     model_satellite: Satellite | None = None,
-    estimator_models=None,
+    estimator_models: Mapping[object, Satellite | None]
+    | Iterable[tuple[object, Satellite | None]]
+    | None = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude on the selected backend.
 
