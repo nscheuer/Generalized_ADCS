@@ -65,6 +65,7 @@ public:
                           double epoch_jd,
                           const GoalRuntime &runtime = {}) const override;
 
+  Vector3 pointing_axis() const override { return boresight_; }
   const Vector3 &boresight() const { return boresight_; }
   bool constrain_roll() const { return constrain_roll_; }
 

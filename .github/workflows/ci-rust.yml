@@ -31,6 +31,13 @@ jobs:
             ~/.cargo/git
           key: cargo-${{ runner.os }}-${{ hashFiles('GenADCS/backends/rust/Cargo.lock') }}
       - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Check package versions and lockfiles
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python .github/scripts/check_versions.py
+          python -m pip install uv==0.13.17
+          uv lock --check --offline
       - name: Install Python build dependencies
         shell: bash
         run: python -m pip install -e .
@@ -45,7 +52,7 @@ jobs:
         shell: bash
         env:
           PYO3_PYTHON: python
-        run: cargo test --manifest-path GenADCS/backends/rust/Cargo.toml --workspace --jobs "$(python -c 'import os; print(os.cpu_count() or 2)')" -- --test-threads="$(python -c 'import os; print(os.cpu_count() or 2)')"
+        run: cargo test --locked --manifest-path GenADCS/backends/rust/Cargo.toml --workspace --jobs "$(python -c 'import os; print(os.cpu_count() or 2)')" -- --test-threads="$(python -c 'import os; print(os.cpu_count() or 2)')"
       - name: Compiler cache statistics
         if: always()
         shell: bash

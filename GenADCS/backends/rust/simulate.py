@@ -2,19 +2,16 @@
 from types import SimpleNamespace
 
 from ._simulate import simulate as _rust_simulate
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
     drop_unrequested_fields,
     with_actuator_logs,
 )
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
 )
@@ -39,7 +36,7 @@ def _prepare_model(satellite, model_satellite, environment):
     return hardware, model_satellite.adcs
 
 
-def _model_kwargs(satellite, model_satellite, estimator_models, environment, backend="Rust"):
+def _model_kwargs(satellite, model_satellite, entries, environment):
     """Keyword arguments that carry the models; empty without a model.
 
     Each estimator owns its model: ``estimator_models`` holds one
@@ -47,7 +44,6 @@ def _model_kwargs(satellite, model_satellite, estimator_models, environment, bac
     model, and ``model_runtime``/``model_adcs`` are what the controllers
     assume.
     """
-    entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
     if model_satellite is satellite:
         model_satellite = None
     if model_satellite is None and all(model is None for _, model in entries):
@@ -75,17 +71,24 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     and ``estimator_models`` gives single estimators their own model; see the
     Python backend's ``simulate``.
     """
-    backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend, solver, dynamics)
-    model_kwargs = _model_kwargs(satellite, model_satellite, estimator_models, environment, backend)
+    backend, seed = run_options(backend, seed, "Rust")
+    entry_models = prepare_run(
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
+    )
+    model_kwargs = _model_kwargs(satellite, model_satellite, entry_models, environment)
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     warn_if_j_gravity_unused(environment, dynamics, solver)
     warn_if_mekf_step_unreliable(satellite, solver)
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     logged_format = resultsformat
     if resultsformat is not None:

@@ -307,7 +307,7 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - R\. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *IEEE International Conference on Acoustics, Speech, and Signal Processing (ICASSP)*, 2001, pp. 3461-3464.
      - `doi:10.1109/ICASSP.2001.940586 <https://doi.org/10.1109/ICASSP.2001.940586>`__
    * - Unscented filtering for spacecraft attitude
-     - All UKF and SRUKF classes
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
      - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
      - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
    * - Rigid-body process model and left-error state transition of the plain filters (``propagation="dynamics"``)

@@ -2,6 +2,7 @@
 #include "process_model.hpp"
 #include <Eigen/Dense>
 #include <set>
+#include <stdexcept>
 #include <string>
 
 namespace omni::hardware::estimator {
@@ -9,6 +10,12 @@ using Vector6 = Eigen::Matrix<double, 6, 1>;
 using Matrix6 = Eigen::Matrix<double, 6, 6>;
 using Vector7 = Eigen::Matrix<double, 7, 1>;
 using Matrix7 = Eigen::Matrix<double, 7, 7>;
+// A terminal numerical fault can trigger an explicit mission recovery.
+// Configuration errors still propagate to the caller.
+struct EstimatorFailure : std::invalid_argument {
+  using std::invalid_argument::invalid_argument;
+};
+
 struct State {
   Eigen::Vector4d quaternion;
   Eigen::Vector3d rate;

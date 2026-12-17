@@ -65,6 +65,10 @@ public:
   void remember_thruster_switch(const Vector &state, double time,
                                 const std::vector<bool> &next_enabled);
   const Eigen::VectorXd &readings() const { return readings_; }
+  void set_estimator_recovery(bool enabled) { recover_ = enabled; }
+  void set_satellite_index(std::size_t index) { satellite_index_ = index; }
+  bool estimator_valid() const { return health_ == Health::Valid; }
+  bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
   /// Position and velocity the attitude references and the goal use: the
@@ -88,6 +92,16 @@ public:
   SampleRows output;
 
 private:
+  // A determination can retry after losing a solution. A numerically
+  // corrupted filter must wait for a fresh prior before it can run again.
+  enum class Health { Valid, Acquiring, Lost, Blocked };
+  Health health_ = Health::Valid;
+  bool recover_ = false;
+  std::size_t satellite_index_ = 0;
+  void update_attitude(const Vector &state, double time);
+  void check_solution();
+  const char *estimator_name() const;
+
   Runtime &runtime_;
   double epoch_;
   SensorSampler sensors_;
@@ -162,19 +176,21 @@ private:
   Eigen::VectorXd readings_;
   SampleRows scratch_;
   // A copied sampler has its own scratch matrices. Bind to those on first use.
-  struct BatchedDiagnosticsCache {
+  struct DiagnosticsCache {
     std::optional<omni::hardware::estimator::detail::BatchedUKFDiagnostics> view;
-    BatchedDiagnosticsCache() = default;
-    BatchedDiagnosticsCache(const BatchedDiagnosticsCache &) noexcept {}
-    BatchedDiagnosticsCache(BatchedDiagnosticsCache &&other) noexcept {
+    DiagnosticsCache() = default;
+    DiagnosticsCache(const DiagnosticsCache &) noexcept {}
+    DiagnosticsCache(DiagnosticsCache &&other) noexcept {
       other.view.reset();
     }
     // Assignment by value also clears the source view on a move.
-    BatchedDiagnosticsCache &operator=(BatchedDiagnosticsCache) noexcept {
+    DiagnosticsCache &operator=(DiagnosticsCache) noexcept {
       view.reset();
       return *this;
     }
-  } batched_diagnostics_;
+  } diagnostics_;
+  // The fields of scratch_ for the UKF and SRUKF filters.
+  const omni::hardware::estimator::detail::BatchedUKFDiagnostics &diagnostics();
   std::size_t sensor_count_ = 0;
   // Whether an estimator state has been loaded; it survives switches to
   // modes without an estimator.

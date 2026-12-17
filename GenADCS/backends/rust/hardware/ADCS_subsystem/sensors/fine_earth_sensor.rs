@@ -6,10 +6,16 @@ use super::kernels::{self, Mat2, Mat3, Vec2, Vec3};
 use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
 use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
+use math_native::{
+    matmul3 as matmul, skew3 as skew, so3_left_jacobian as left_jacobian, transpose3 as transpose,
+};
 
+pub type FineEarthSensor = FineDirectionSensor<{ super::noise_stream::FINE_EARTH_SENSOR }>;
+
+/// Sun and Earth heads share one angular model, each with its own Philox stream.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FineEarthSensor {
-    noise_stream: NoiseStream,
+pub struct FineDirectionSensor<const STREAM: u32> {
+    pub(super) noise_stream: NoiseStream,
     pub position: Vec3,
     pub orientation: [f64; 4],
     pub misalignment: [f64; 4],
@@ -21,8 +27,8 @@ pub struct FineEarthSensor {
     pub enabled: bool,
     pub estimate_bias: bool,
 }
-impl FineEarthSensor {
-    /// Restart this standalone sensor's measurement draws at tick zero.
+impl<const STREAM: u32> FineDirectionSensor<STREAM> {
+    /// Select the device seed and restart only the measurement counter.
     /// Use distinct seeds for independent streams. Simulation draws are unaffected.
     pub fn reset_noise_seed(&mut self, seed: u64) {
         self.noise_stream.reset(seed);
@@ -43,7 +49,7 @@ impl FineEarthSensor {
             }
         }
         Ok(Self {
-            noise_stream: NoiseStream::default(),
+            noise_stream: NoiseStream::new(STREAM),
             position,
             orientation: normalize(orientation),
             misalignment: normalize(misalignment),
@@ -66,18 +72,19 @@ impl FineEarthSensor {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = self.bias;
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias;
         Ok(())
@@ -327,12 +334,6 @@ fn inverse2(a: Mat2) -> Mat2 {
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
-fn transpose(a: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn matmul(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
 fn add3(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
 }
@@ -344,22 +345,4 @@ fn identity() -> Mat3 {
 }
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i] * b[j]))
-}
-fn skew(v: Vec3) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn left_jacobian(d: Vec3) -> Mat3 {
-    let t = dot(d, d).sqrt();
-    let a = if t < 1e-5 {
-        0.5 - t * t / 24.
-    } else {
-        (1. - t.cos()) / (t * t)
-    };
-    let b = if t < 1e-5 {
-        1. / 6. - t * t / 120.
-    } else {
-        (t - t.sin()) / (t * t * t)
-    };
-    let x = skew(d);
-    add3(identity(), add3(scale(x, a), scale(matmul(x, x), b)))
 }

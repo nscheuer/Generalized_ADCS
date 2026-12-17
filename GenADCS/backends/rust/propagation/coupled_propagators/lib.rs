@@ -1,20 +1,16 @@
 #![allow(non_local_definitions)]
 use pyo3::prelude::*;
 
-#[allow(dead_code)]
-#[path = "../../dynamics/constant_torque_model/constant.rs"]
-mod constant_torque_kernel;
-#[allow(dead_code)]
-#[path = "../../dynamics/body_fixed_force_model/body_fixed.rs"]
-mod body_fixed_force_kernel;
+#[path = "../../dynamics/_body_disturbances.rs"]
+mod body_disturbances;
 
 include!("_coupled_dynamics.rs");
 include!("_dop853_coefficients.rs");
 include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
-#[path = "../../dynamics/drag_model/sentman.rs"]
-pub mod sentman_kernel;
+mod member_threads;
+pub use dynamics_native::drag_model::sentman as sentman_kernel;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;
@@ -80,6 +76,9 @@ mod handoff;
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
 mod sensor_sampling;
+
+mod estimator_health;
+
 mod simulation_sampling;
 mod control_loop;
 mod control_loop_py;
@@ -116,11 +115,19 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
 #[path = "../../../../tests/backends/rust/propagation/test_obc_without_state_machine.rs"]
 mod test_obc_without_state_machine;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_member_threads.rs"]
+mod test_member_threads;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_sgp4_orbital_propagator.rs"]
 mod test_sgp4_orbital_propagator;
+
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_estimator_health.rs"]
+mod test_estimator_health;
+
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
 mod test_control_loop_hold;
@@ -133,6 +140,9 @@ mod test_reference_attitude_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_rk4_propagator.rs"]
 mod test_coupled_rk4_propagator;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_step_storage.rs"]
+mod test_coupled_step_storage;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_wheel_saturation.rs"]
 mod test_coupled_dop853_wheel_saturation;

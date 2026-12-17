@@ -190,3 +190,130 @@ fn circular_orbit_and_spin_match_at_every_saved_sample() {
         }
     }
 }
+
+/// Wiring check against the public Rust model APIs. Separate model tests check
+/// their physics. Here a cyclic rotation makes a frame swap visible, and zero
+/// angular velocity removes the gyroscopic term from the acceleration.
+#[test]
+fn coupled_derivative_uses_the_same_loads_as_the_standalone_models() {
+    let jd = 2_451_545.0;
+    let q = [0.5, 0.5, 0.5, 0.5];
+    let pos = [4e6, -5e6, -3e6];
+    let vel = [6000., 2000., 4000.];
+    let mut state = [0.; 13];
+    state[..4].copy_from_slice(&q);
+    state[7..10].copy_from_slice(&pos);
+    state[10..].copy_from_slice(&vel);
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../kernels/environment/ephemeris/de421/de421.bsp");
+    let p = Runtime {
+        inertia: [[2., 0., 0.], [0., 3., 0.], [0., 0., 4.]],
+        inverse_inertia: [[0.5, 0., 0.], [0., 1. / 3., 0.], [0., 0., 0.25]],
+        normals: vec![[1., 0., 0.], [0., 1., 0.], [0., 0., -1.]],
+        arms: vec![[0., 0., 0.1], [0.2, 0., 0.], [0., 0.3, 0.]],
+        areas: vec![1., 2., 3.],
+        drag_coefficients: vec![2.2; 3],
+        optical_coefficients: vec![[0.3, 0.5, 0.2]; 3],
+        dipole: [0.02, -0.05, 0.07],
+        drag_force: true,
+        drag_torque: true,
+        srp_force: true,
+        srp_torque: true,
+        gravity_gradient: true,
+        third_body: true,
+        atmosphere: atmosphere_native::NativeAtmosphere::Smad(atmosphere_native::SmadTable::new()),
+        ephemeris: Some(ephemeris_native::NativeEphemeris::from_path(&path).unwrap()),
+        magnetic: Some(magnetic_native::NativeMagneticField::igrf14().unwrap()),
+        ..torque_free_runtime()
+    };
+    p.validate().unwrap();
+
+    let tdb = magnetic_native::native_tdb_jd(jd).unwrap();
+    let body = |id| {
+        p.ephemeris
+            .as_ref()
+            .unwrap()
+            .position_km(id, tdb)
+            .unwrap()
+            .map(|x| x * 1000.)
+    };
+    let (sun, moon) = (body(0), body(2));
+    let third = dynamics_native::lunisolar_acceleration_native(
+        pos,
+        sun,
+        moon,
+        dynamics_native::SUN_MU_M3_S2,
+        dynamics_native::MOON_MU_M3_S2,
+    )
+    .unwrap();
+    assert_eq!(crate::third_body_acceleration(pos, jd, &p).unwrap(), third);
+
+    let wind = atmosphere_native::native_corotation(pos);
+    let (drag, drag_torque) = dynamics_native::drag_model::projected_area::projected_area_drag(
+        std::array::from_fn(|i| vel[i] - wind[i]),
+        q,
+        p.atmosphere.density(pos, jd).unwrap(),
+        &p.normals,
+        Some(&p.arms),
+        &p.areas,
+        &p.drag_coefficients,
+    )
+    .unwrap();
+    // Both the spacecraft and the Sun lie on the sunlit side of Earth.
+    let srp = dynamics_native::srp_model::projected_area_srp_force(
+        pos,
+        sun,
+        q,
+        &p.normals,
+        &p.areas,
+        &p.optical_coefficients,
+        1.,
+    )
+    .unwrap();
+    let srp_torque = dynamics_native::srp_model::projected_area_srp_torque(
+        pos,
+        sun,
+        q,
+        &p.normals,
+        &p.arms,
+        &p.areas,
+        &p.optical_coefficients,
+        1.,
+    )
+    .unwrap();
+    let gradient =
+        dynamics_native::gravity_gradient_model::static_model::static_gravity_gradient_torque(
+            pos, q, p.inertia, p.mu,
+        )
+        .unwrap();
+    let field = p
+        .magnetic
+        .as_ref()
+        .unwrap()
+        .field_inertial_tesla(pos, jd)
+        .unwrap();
+    let residual =
+        dynamics_native::residual_dipole_model::static_residual_dipole_torque(p.dipole, field, q)
+            .unwrap();
+    for load in [
+        drag,
+        drag_torque,
+        srp,
+        srp_torque,
+        gradient,
+        residual,
+        third,
+    ] {
+        assert_ne!(load, [0.; 3]);
+    }
+
+    let gravity = gravity_native::native_acceleration(pos, p.mu, p.radius, &p.zonals).unwrap();
+    let dy = crate::derivative_vec(&state, jd, &p).unwrap();
+    for i in 0..3 {
+        let accel = gravity[i] + third[i] + (drag[i] + srp[i]) / p.mass;
+        let torque = drag_torque[i] + srp_torque[i] + gradient[i] + residual[i];
+        assert!((dy[10 + i] - accel).abs() < 2e-15);
+        assert!((dy[4 + i] - torque / p.inertia[i][i]).abs() < 1e-19);
+    }
+}
