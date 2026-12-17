@@ -299,7 +299,9 @@ void bus_inertia_removes_rotor_spin_inertia() {
   model.inertia << 0.03, 0.001, 0.0, 0.001, 0.04, 0.0, 0.0, 0.0, 0.05;
   model.wheel_axes.resize(2, 3);
   model.wheel_axes << 0.6, 0.0, 0.8, 0.0, 1.0, 0.0;
-  model.wheel_inertias = Eigen::Vector2d(2e-4, 1e-4);
+  model.wheel_inertias.resize(2);
+  model.wheel_inertias[0] = 2e-4;
+  model.wheel_inertias[1] = 1e-4;
   // J - 2e-4 [0.36 0 0.48; 0 0 0; 0.48 0 0.64] - 1e-4 e_y e_y^T.
   Eigen::Matrix3d expected;
   expected << 0.03 - 0.72e-4, 0.001, -0.96e-4, 0.001, 0.04 - 1e-4, 0.0,
