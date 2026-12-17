@@ -1,5 +1,8 @@
 use super::attitude_ekf::{self, Mat7};
 use super::attitude_mekf::{self, SensorConfig};
+use super::augmented_attitude_ukf::{
+    compute_measurement_sigma_points, sigma_points_from_factor_augmented,
+};
 use super::base::Mat6;
 use super::direction_correction::{correct_direction, direction_prediction};
 
@@ -19,12 +22,8 @@ fn chol_diag(vals: [f64; 3]) -> [[f64; 6]; 6] {
     c
 }
 
-#[test]
-fn magnetometer_prediction_and_correction_work_for_mekf_and_ekf() {
-    let q_true = [1.0, 0.0, 0.0, 0.0];
-    let q_err = [0.995, 0.07, -0.05, 0.04];
-    let mag_ref = [0.3, -0.4, 0.86];
-    let config = SensorConfig {
+fn magnetometer_config(mag_ref: [f64; 3]) -> SensorConfig {
+    SensorConfig {
         code: vec![1],
         orientation: vec![[1.0, 0.0, 0.0, 0.0]],
         misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
@@ -36,7 +35,53 @@ fn magnetometer_prediction_and_correction_work_for_mekf_and_ekf() {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![mag_ref],
-    };
+    }
+}
+
+#[test]
+fn augmented_magnetometer_uses_each_sigma_point_bias() {
+    let config = magnetometer_config([0.25, 0.5, 0.125]);
+    let q = [1.0, 0.0, 0.0, 0.0];
+    // Three other bias states precede the three magnetometer biases.
+    let aug = [1.0, 2.0, 3.0, 0.125, -0.125, 0.0625];
+    let mut factor = [0.0; 12 * 12];
+    for i in 9..12 {
+        factor[i * 12 + i] = 0.03125;
+    }
+    let pts = sigma_points_from_factor_augmented(q, [0.0; 3], &aug, &factor, 12, 1.0, 2.0, 4.0)
+        .unwrap();
+    let mean = [0.375, 0.375, 0.1875];
+    let (dz, residual, _) =
+        compute_measurement_sigma_points(1, 0, 3, &mean, &pts, &config, &[[3, 3]]).unwrap();
+    assert_eq!(residual, [0.0; 3]);
+
+    // With gamma = sqrt(12 + 4), each pair moves exactly one axis by ±1/8.
+    let mut expected = [0.0; 25 * 3];
+    for axis in 0..3 {
+        expected[(1 + 9 + axis) * 3 + axis] = 0.125;
+        expected[(1 + 12 + 9 + axis) * 3 + axis] = -0.125;
+    }
+    assert_eq!(dz, expected);
+}
+
+#[test]
+fn augmented_magnetometer_without_extra_states_uses_the_configured_bias() {
+    let config = magnetometer_config([0.25, 0.5, 0.125]);
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let pts = sigma_points_from_factor_augmented(q, [0.0; 3], &[], &[0.0; 36], 6, 1.0, 2.0, 10.0)
+        .unwrap();
+    let mean = [0.26, 0.48, 0.13];
+    let (dz, residual, _) =
+        compute_measurement_sigma_points(1, 0, 3, &mean, &pts, &config, &[[-1, -1]]).unwrap();
+    assert!(dz.iter().chain(&residual).all(|x| x.abs() < 1e-15));
+}
+
+#[test]
+fn magnetometer_prediction_and_correction_work_for_mekf_and_ekf() {
+    let q_true = [1.0, 0.0, 0.0, 0.0];
+    let q_err = [0.995, 0.07, -0.05, 0.04];
+    let mag_ref = [0.3, -0.4, 0.86];
+    let config = magnetometer_config(mag_ref);
 
     let (w_pred, obs) = direction_prediction(&config, 0, q_true).unwrap();
     assert_eq!(w_pred, 3);

@@ -94,7 +94,7 @@ pub fn direction_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, true, true)
+    predict_direction(config, index, q, true, true, &[])
 }
 
 /// `direction_prediction` with the coarse Sun sensor (code 3) left before its
@@ -105,7 +105,7 @@ pub fn latent_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false, true)
+    predict_direction(config, index, q, false, true, &[])
 }
 
 /// Same as [`direction_prediction`], but fine sensors (codes 4 and 5) return their two angles
@@ -118,7 +118,18 @@ pub fn direction_prediction_ungated(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, true, false)
+    predict_direction(config, index, q, true, false, &[])
+}
+
+/// Evaluate a sigma point with its own estimated sensor bias. An empty
+/// override leaves the configured bias intact. Never copy the sensor table.
+pub(crate) fn direction_prediction_ungated_with_bias(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    bias_override: &[f64],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, true, false, bias_override)
 }
 
 /// [`direction_prediction_ungated`] with the coarse Sun sensor left unclipped, as in
@@ -128,7 +139,7 @@ pub fn latent_prediction_ungated(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false, false)
+    predict_direction(config, index, q, false, false, &[])
 }
 
 /// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
@@ -249,6 +260,7 @@ fn predict_direction(
     q: [f64; 4],
     clipped: bool,
     fov_gate: bool,
+    bias_override: &[f64],
 ) -> Result<(usize, [f64; 3]), &'static str> {
     let code = config.code[index];
     let reference = config
@@ -263,7 +275,9 @@ fn predict_direction(
     let q_norm = normalize(q);
     let mount_q = normalize(mul(config.misalignment[index], config.orientation[index]));
     let direction = mul3v(dcm(mount_q), mul3v(dcm(q_norm), reference));
-    let bias = config.bias[index];
+    let mut bias = config.bias[index];
+    let width = bias_override.len().min(bias.len());
+    bias[..width].copy_from_slice(&bias_override[..width]);
     let scalars = config
         .scalars
         .get(index)

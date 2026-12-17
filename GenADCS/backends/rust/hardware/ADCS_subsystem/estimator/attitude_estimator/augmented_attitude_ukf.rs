@@ -8,7 +8,7 @@ use super::attitude_sequential_ukf::{
     chart_limit_angle, fine_deviations, sensor_noise_matrix, wrap_angle,
 };
 use super::augmented_attitude_mekf::{
-    clamp_inertia_augmented, conjugate, dcm, diagnostic_nis, direction_measurement_with_bias_ungated,
+    clamp_inertia_augmented, conjugate, dcm, diagnostic_nis,
     dot3, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize,
     quaternion_to_rotation_vector,
     record_augmented_measurement, rk4_propagate_state, rotation_to_q,
@@ -16,6 +16,7 @@ use super::augmented_attitude_mekf::{
     AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
+use super::direction_correction::direction_prediction_ungated_with_bias;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeUKF {
@@ -354,10 +355,33 @@ pub(crate) fn quaternion_mean_dyn(quaternions: &[[f64; 4]], weights: &[f64]) -> 
     mean
 }
 
+/// One row per sigma point, including empty rows for a six-state filter.
+/// Keep the variable-width bias and dynamics states in one allocation.
+pub(crate) struct AugmentedRows {
+    data: Vec<f64>,
+    width: usize,
+}
+
+impl std::ops::Index<usize> for AugmentedRows {
+    type Output = [f64];
+
+    fn index(&self, k: usize) -> &Self::Output {
+        let start = k * self.width;
+        &self.data[start..start + self.width]
+    }
+}
+
+impl std::ops::IndexMut<usize> for AugmentedRows {
+    fn index_mut(&mut self, k: usize) -> &mut Self::Output {
+        let start = k * self.width;
+        &mut self.data[start..start + self.width]
+    }
+}
+
 pub(crate) struct AugmentedSigmaPoints {
     pub q_pts: Vec<[f64; 4]>,
     pub w_pts: Vec<[f64; 3]>,
-    pub aug_pts: Vec<Vec<f64>>,
+    pub aug_pts: AugmentedRows,
     pub w_m: Vec<f64>,
     pub w_c: Vec<f64>,
 }
@@ -391,18 +415,16 @@ pub(crate) fn sigma_points_from_factor_augmented(
     let count = 2 * n_total + 1;
     let mut q_pts = vec![[0.0; 4]; count];
     let mut w_pts = vec![[0.0; 3]; count];
-    let mut aug_pts = vec![vec![0.0; n_aug]; count];
+    let mut aug_pts = AugmentedRows {
+        data: vec![0.0; count * n_aug],
+        width: n_aug,
+    };
     q_pts[0] = normalize(q);
     w_pts[0] = w;
-    if n_aug > 0 {
-        aug_pts[0].copy_from_slice(aug_state);
-    }
-    let mut offset = vec![0.0; n_total];
+    aug_pts[0].copy_from_slice(aug_state);
     for i in 0..n_total {
-        for r in 0..n_total {
-            offset[r] = gamma * s_mat[r * n_total + i];
-        }
-        let d_theta = [offset[0], offset[1], offset[2]];
+        let offset = |row: usize| gamma * s_mat[row * n_total + i];
+        let d_theta = [offset(0), offset(1), offset(2)];
         // Normalizing the center again can create a false measurement spread.
         if d_theta == [0.0; 3] {
             q_pts[1 + i] = q_pts[0];
@@ -412,13 +434,15 @@ pub(crate) fn sigma_points_from_factor_augmented(
             q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
             q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
         }
-        w_pts[1 + i] = [w[0] + offset[3], w[1] + offset[4], w[2] + offset[5]];
-        w_pts[1 + n_total + i] = [w[0] - offset[3], w[1] - offset[4], w[2] - offset[5]];
-        if n_aug > 0 {
-            for j in 0..n_aug {
-                aug_pts[1 + i][j] = aug_state[j] + offset[6 + j];
-                aug_pts[1 + n_total + i][j] = aug_state[j] - offset[6 + j];
-            }
+        for j in 0..3 {
+            let delta = offset(3 + j);
+            w_pts[1 + i][j] = w[j] + delta;
+            w_pts[1 + n_total + i][j] = w[j] - delta;
+        }
+        for j in 0..n_aug {
+            let delta = offset(6 + j);
+            aug_pts[1 + i][j] = aug_state[j] + delta;
+            aug_pts[1 + n_total + i][j] = aug_state[j] - delta;
         }
     }
     Ok(AugmentedSigmaPoints {
@@ -433,7 +457,7 @@ pub(crate) fn sigma_points_from_factor_augmented(
 pub(crate) fn state_deviations_augmented(
     q_pts: &[[f64; 4]],
     w_pts: &[[f64; 3]],
-    aug_pts: &[Vec<f64>],
+    aug_pts: &AugmentedRows,
     q_ref: [f64; 4],
     w_ref: [f64; 3],
     aug_ref: &[f64],
@@ -464,12 +488,9 @@ pub(crate) fn state_deviations_augmented(
     deviations
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Prediction owns these points. Propagate them in place before computing the mean.
 pub(crate) fn propagate_sigma_points_augmented(
-    q_pts: &[[f64; 4]],
-    w_pts: &[[f64; 3]],
-    aug_pts: &[Vec<f64>],
-    w_m: &[f64],
+    pts: &mut AugmentedSigmaPoints,
     aug_meta: &AugmentedMeta,
     nominal_inertia: Mat3,
     applied_torque: [f64; 3],
@@ -477,25 +498,21 @@ pub(crate) fn propagate_sigma_points_augmented(
     mag_field_i: [f64; 3],
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
-    let count = q_pts.len();
-    let mut q_prop = vec![[0.0; 4]; count];
-    let mut w_prop = vec![[0.0; 3]; count];
-    let mut aug_prop = aug_pts.to_vec();
     let dynamic_mode = aug_meta.estimate_inertia
         || aug_meta.estimate_residual_dipole
         || aug_meta.estimate_external_torque;
 
-    for k in 0..count {
-        clamp_inertia_augmented(&mut aug_prop[k], aug_meta);
+    for k in 0..pts.q_pts.len() {
+        clamp_inertia_augmented(&mut pts.aug_pts[k], aug_meta);
+        let (q, w) = (pts.q_pts[k], pts.w_pts[k]);
         if !dynamic_mode {
-            let increment = rotation_to_q([-w_pts[k][0] * dt, -w_pts[k][1] * dt, -w_pts[k][2] * dt]);
-            q_prop[k] = normalize(mul(increment, q_pts[k]));
-            w_prop[k] = w_pts[k];
+            let increment = rotation_to_q([-w[0] * dt, -w[1] * dt, -w[2] * dt]);
+            pts.q_pts[k] = normalize(mul(increment, q));
         } else {
-            let (qp, wp) = rk4_propagate_state(
-                q_pts[k],
-                w_pts[k],
-                &aug_prop[k],
+            (pts.q_pts[k], pts.w_pts[k]) = rk4_propagate_state(
+                q,
+                w,
+                &pts.aug_pts[k],
                 aug_meta,
                 nominal_inertia,
                 applied_torque,
@@ -503,18 +520,18 @@ pub(crate) fn propagate_sigma_points_augmented(
                 mag_field_i,
                 dt,
             )?;
-            q_prop[k] = qp;
-            w_prop[k] = wp;
         }
     }
 
-    Ok(propagated_statistics(&q_prop, &w_prop, &aug_prop, w_m, aug_meta))
+    Ok(propagated_statistics(
+        &pts.q_pts, &pts.w_pts, &pts.aug_pts, &pts.w_m, aug_meta,
+    ))
 }
 
 pub(crate) fn propagated_statistics(
     q_prop: &[[f64; 4]],
     w_prop: &[[f64; 3]],
-    aug_prop: &[Vec<f64>],
+    aug_prop: &AugmentedRows,
     w_m: &[f64],
     aug_meta: &AugmentedMeta,
 ) -> ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>) {
@@ -596,14 +613,11 @@ pub fn predict_augmented_ukf(
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
     let s_mat = cholesky_psd_dyn(p, n_total)?;
-    let pts = sigma_points_from_factor_augmented(
+    let mut pts = sigma_points_from_factor_augmented(
         q, w, aug_state, &s_mat, n_total, alpha, beta, kappa,
     )?;
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
-        &pts.q_pts,
-        &pts.w_pts,
-        &pts.aug_pts,
-        &pts.w_m,
+        &mut pts,
         aug_meta,
         nominal_inertia,
         applied_torque,
@@ -677,7 +691,7 @@ impl UnscentedCorrection {
 
         let mut post = [f64::NAN; 3];
         if let Ok((_, predicted)) =
-            direction_measurement_with_bias_ungated(*q, i, config, bias, offset >= 0)
+            direction_prediction_ungated_with_bias(config, i, *q, bias)
         {
             for j in 0..m {
                 let r = observed[j] - predicted[j];
@@ -835,11 +849,11 @@ pub(crate) fn compute_measurement_sigma_points(
             z_mean[1] += pts.w_m[k] * mw[1];
             z_mean[2] += pts.w_m[k] * mw[2];
         }
-        let mut dz = vec![0.0; count * 3];
-        for k in 0..count {
-            dz[k * 3] = z_pts[k * 3] - z_mean[0];
-            dz[k * 3 + 1] = z_pts[k * 3 + 1] - z_mean[1];
-            dz[k * 3 + 2] = z_pts[k * 3 + 2] - z_mean[2];
+        let mut dz = z_pts;
+        for row in dz.chunks_exact_mut(3) {
+            for a in 0..3 {
+                row[a] -= z_mean[a];
+            }
         }
         let res = vec![
             observed[0] - z_mean[0],
@@ -870,23 +884,18 @@ pub(crate) fn compute_measurement_sigma_points(
         Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]], [0.0; 2]))
     } else {
         let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
-        let use_override = b_off >= 0;
         let mut z_pts = vec![0.0; count * meas_width];
         for k in 0..count {
-            let b_k: Vec<f64> = if use_override {
+            let bias = if b_off >= 0 {
                 let u = b_off as usize;
-                pts.aug_pts[k][u..u + meas_width].to_vec()
+                &pts.aug_pts[k][u..u + meas_width]
             } else {
-                vec![0.0; meas_width]
+                &[]
             };
-            // No field-of-view test on sigma points: the finite reading is the gate.
-            let Ok((_, z_k)) = direction_measurement_with_bias_ungated(
-                pts.q_pts[k],
-                i,
-                sensor_config,
-                &b_k,
-                use_override,
-            ) else {
+            // The finite reading gates the measurement for every sigma point.
+            let Ok((_, z_k)) =
+                direction_prediction_ungated_with_bias(sensor_config, i, pts.q_pts[k], bias)
+            else {
                 return None;
             };
             if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
@@ -897,13 +906,13 @@ pub(crate) fn compute_measurement_sigma_points(
             }
         }
         if kind == 4 || kind == 5 {
-            let mut dz = vec![0.0; count * meas_width];
+            let mut dz = z_pts;
             let mut res = vec![0.0; meas_width];
             let mut extra = [0.0; 2];
             let mut angles = vec![0.0; count];
             for a in 0..meas_width {
                 for k in 0..count {
-                    angles[k] = z_pts[k * meas_width + a];
+                    angles[k] = dz[k * meas_width + a];
                 }
                 let (mean, variance) = fine_deviations(&mut angles, &pts.w_m);
                 for k in 0..count {
@@ -920,10 +929,10 @@ pub(crate) fn compute_measurement_sigma_points(
                     z_mean[a] += pts.w_m[k] * z_pts[k * meas_width + a];
                 }
             }
-            let mut dz = vec![0.0; count * meas_width];
-            for k in 0..count {
+            let mut dz = z_pts;
+            for row in dz.chunks_exact_mut(meas_width) {
                 for a in 0..meas_width {
-                    dz[k * meas_width + a] = z_pts[k * meas_width + a] - z_mean[a];
+                    row[a] -= z_mean[a];
                 }
             }
             let mut res = vec![0.0; meas_width];

@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
+use super::direction_correction::{direction_prediction, magnetic_projection};
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
 
@@ -932,28 +932,6 @@ pub(crate) fn direction_measurement_with_bias(
         cfg_copy.bias[index][j] = bias_override[j];
     }
     direction_prediction(&cfg_copy, index, q)
-}
-
-/// [`direction_measurement_with_bias`] with no field-of-view test on fine Sun/Earth angles.
-///
-/// The augmented UKF and SRUKF use this for sigma points: a sigma point is a hypothesis about
-/// the attitude, not a statement that the sensor saw the target. They gate on the reading
-/// instead, like the sequential UKF.
-pub(crate) fn direction_measurement_with_bias_ungated(
-    q: [f64; 4],
-    index: usize,
-    config: &SensorConfig,
-    bias_override: &[f64],
-    use_override: bool,
-) -> Result<(usize, [f64; 3]), &'static str> {
-    if !use_override {
-        return direction_prediction_ungated(config, index, q);
-    }
-    let mut cfg_copy = config.clone();
-    for j in 0..bias_override.len().min(6) {
-        cfg_copy.bias[index][j] = bias_override[j];
-    }
-    direction_prediction_ungated(&cfg_copy, index, q)
 }
 
 #[allow(clippy::too_many_arguments)]
