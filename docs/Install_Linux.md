@@ -21,8 +21,8 @@ Clone the repository and install the Python package and build dependencies:
 ```bash
 git clone https://github.com/nscheuer/Generalized_ADCS.git
 cd Generalized_ADCS
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv venv
+source venv/bin/activate
 python -m pip install -e '.[docs]' pybind11
 ```
 
