@@ -1,14 +1,15 @@
 """Fixed-step RK4 integration of the prepared coupled dynamics."""
 
-from collections import namedtuple
-from operator import attrgetter
-
 import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    max_torque_limits,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -32,98 +33,39 @@ from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
+    model_bus_inertia,
     prepare_control_loop,
     record_control_row,
     step_ctrl,
     step_obc_and_sm,
 )
+from GenADCS.backends.python.propagation._sensor_history import (
+    history_rows,
+    history_stride,
+    prepare_history_row,
+)
 from GenADCS.backends.python.state import State
 
+# Keep the runtime types importable here for cached Numba signatures.
 from ._coupled_dynamics import (
     SECONDS_PER_DAY,
-)
-from ._coupled_dynamics import (
-    RuntimeParameters as _Runtime,
-)
-from ._coupled_dynamics import (
-    derivative as _derivative,
-)
-from ._coupled_dynamics import (
-    prepare_runtime as _prepare,
-)
-from ._coupled_dynamics import (
-    project_wheel_momentum as _project_wheel_momentum,
-)
-from ._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
+    RuntimeParameters as _Runtime,
+    _LocalStageRuntime as _LocalStageRuntime,
+    _StageRuntime as _StageRuntime,
+    _stage_runtime,
     check_integration_state,
-    environment_requirements,
+    dynamics_only,
+    derivative as _derivative,
+    prepare_runtime as _prepare,
+    project_wheel_momentum as _project_wheel_momentum,
     refresh_body_disturbances,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
-    _estimator_actuator_state,
-    _estimator_references,
     allocate_estimates,
     estimator_tick,
 )
 from ._state_layout import pack_state, unpack_state
-
-# Keep the _Runtime re-export so existing Numba disk caches can be unpickled.
-
-# Numba passes each member of a namedtuple by value, including the array
-# descriptors. Keep noise generation and controller limits out of the four
-# derivative calls. The held values and commands still share their arrays
-# with the full runtime, so each update is visible to the next stage.
-_STEP_ONLY = {
-    "disturbance_torque_nominal",
-    "disturbance_force_nominal",
-    "disturbance_factors",
-    "disturbance_arms",
-    "disturbance_is_force",
-    "disturbance_streams",
-    "mtq_max_dipole",
-}
-_StageRuntime = namedtuple(
-    "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
-)
-_stage_values = attrgetter(*_StageRuntime._fields)
-
-
-# Only _environment_conditions reads these fields at a derivative stage.
-# Keep one more Numba signature for runs that never need those lookups.
-_ENVIRONMENT_TABLES = {
-    "sw_start_jd",
-    "sw_f107",
-    "sw_f107a",
-    "sw_ap",
-    "sw_pinned",
-    "sw_fallback",
-    "atmosphere_kind",
-    "atmosphere_altitude_km",
-    "atmosphere_log_density",
-    "ephemeris_segments",
-    "ephemeris_times",
-    "ephemeris_data",
-    "magnetic_kind",
-    "magnetic_times",
-    "magnetic_g",
-    "magnetic_h",
-    "magnetic_static_g",
-    "magnetic_static_h",
-    "magnetic_include_static",
-}
-_LocalStageRuntime = namedtuple(
-    "_LocalStageRuntime",
-    [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
-)
-_local_stage_values = attrgetter(*_LocalStageRuntime._fields)
-
-
-def _stage_runtime(runtime: _Runtime):
-    """Select once per integration. Sensors and control keep the full runtime."""
-    if any(environment_requirements(runtime)):
-        return _StageRuntime._make(_stage_values(runtime))
-    return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True)
@@ -191,7 +133,8 @@ def _integrate_chunk(
     cmd_dipole_log: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
-    stages=None,
+    history_every: int,
+    stages,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -200,12 +143,7 @@ def _integrate_chunk(
         if p.disturbance_factors.shape[0]:
             refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
-        # The constellation loop calls this for one step at a time. Passing a
-        # second tuple there costs more than the narrower stage calls save.
-        if stages is None:
-            y = _rk4_step(y, epoch_jd, step_dt, p)
-        else:
-            y = _rk4_step(y, epoch_jd, step_dt, stages)
+        y = _rk4_step(y, epoch_jd, step_dt, stages)
         check_integration_state(y, p.radius)
         goal_y = y
         completed = row + 1
@@ -259,9 +197,11 @@ def _integrate_chunk(
                 ctrl_rt,
                 est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
+                est_work,
             )
         if on_sensor:
-            index = completed // sensor_every
+            tick = completed // sensor_every
+            index = prepare_history_row(tick, history_every, clean, reading, estimates)
             sample_sensors(
                 y,
                 jd_now,
@@ -270,7 +210,7 @@ def _integrate_chunk(
                 clean[index],
                 reading[index],
                 seed,
-                index,
+                tick,
                 sensor_errors,
             )
             orbit = orbit_tick(
@@ -309,10 +249,11 @@ def _integrate_chunk(
                 reading[index],
                 estimator_flags,
                 estimates,
-                index,
+                tick,
                 cov_start,
                 orbit[0:3],
                 orbit_record_width(orbit_rt),
+                history_every,
             )
             if ctrl_rt.enabled:
                 (
@@ -437,16 +378,51 @@ class CoupledRK4Propagator:
         progress: bool = False,
         progress_chunk_steps: int = 500,
         record_every: int = 1,
+        seed: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Integrate dynamics only. Use simulate() for sensor and controller updates.
+
+        Returns elapsed seconds and numeric states. The columns are quaternion
+        (0:4), body rates (4:7), inertial position (7:10), inertial velocity
+        (10:13) and wheel momenta (13:).
+        """
+        times, states = self._run(
+            state,
+            dynamics_only(satellite),
+            environment,
+            dynamics,
+            tf,
+            progress=progress,
+            progress_chunk_steps=progress_chunk_steps,
+            record_every=record_every,
+            seed=seed,
+        )
+        return times, states
+
+    def _run(
+        self,
+        state: State,
+        satellite: Satellite,
+        environment: Environment,
+        dynamics: DynamicsConfig,
+        tf: float,
+        progress: bool = False,
+        progress_chunk_steps: int = 500,
+        record_every: int = 1,
         sensor_every: int = 0,
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
+        model_satellite: Satellite | None = None,
+        estimator_models: object = None,
+        output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
-        """Return elapsed seconds and numeric states for the complete interval.
+        """Run the whole simulation loop behind ``simulate()``.
 
-        Numeric state columns are quaternion (0:4), body rates (4:7),
-        inertial position (7:10), inertial velocity (10:13), and wheel momenta
-        (13:).
+        Returns times and states, then the recorded sensor, estimator, mode and
+        control rows. ``model_satellite`` is the hardware the controllers assume and
+        ``estimator_models`` one ``(estimator, model satellite or None)``
+        pair per estimator (``None``: everything assumes ``satellite``).
         """
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
@@ -484,17 +460,12 @@ class CoupledRK4Propagator:
             satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every, environment
         )
         width = max(1, int(np.sum(sensor_config[-2])))
-        sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
+        history_every = history_stride(sensor_every, output_every)
+        sensor_rows = history_rows(full_steps, sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-        )
-        bus_inertia = runtime.inertia.copy()
-        for w_i in range(runtime.wheel_axes.shape[0]):
-            bus_inertia -= runtime.wheel_inertias[w_i] * np.outer(
-                runtime.wheel_axes[w_i], runtime.wheel_axes[w_i]
-            )
+        wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
+        bus_inertia = model_bus_inertia(runtime)
         (
             ctrl_rt,
             adcs_sm_runtime,
@@ -510,7 +481,16 @@ class CoupledRK4Propagator:
             est_inherit,
             est_table,
             runtime,
-        ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        ) = prepare_control_loop(
+            satellite,
+            runtime,
+            wheel_torque_limits,
+            bus_inertia,
+            sensor_config,
+            environment,
+            model_satellite,
+            estimator_models,
+        )
         live = est_table.allocate_live(runtime.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
@@ -523,14 +503,9 @@ class CoupledRK4Propagator:
         )
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
-        est_work = new_estimator_work()
-        init_kind = int(est_rt.kinds[est_inherit])
-        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
-        init_n = int(est_rt.p_dims[est_inherit])
-        init_p = (
-            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
-            if init_kind and init_n > 0
-            else np.empty((0, 0))
+        est_work = new_estimator_work(getattr(satellite, "obc", None))
+        init_kind, init_q, init_n, init_p = inherited_estimator_init(
+            est_rt, live, est_inherit
         )
         (
             obc_work,
@@ -623,7 +598,6 @@ class CoupledRK4Propagator:
                 sensor_config,
                 estimates[0],
             )
-            goal_y = goal_state(y, orbit)
             kind = estimator_tick(
                 est_idx,
                 active_adcs_mode,
@@ -756,6 +730,7 @@ class CoupledRK4Propagator:
                     cmd_dipole_log,
                     sensor_errors,
                     orbit_rt,
+                    history_every,
                     stages,
                 )
                 bar.update(1)
@@ -810,6 +785,7 @@ class CoupledRK4Propagator:
                         cmd_dipole_log,
                         sensor_errors,
                         orbit_rt,
+                        history_every,
                         stages,
                     )
                     bar.update(count)
@@ -865,6 +841,7 @@ class CoupledRK4Propagator:
                     cmd_dipole_log,
                     sensor_errors,
                     orbit_rt,
+                    history_every,
                     stages,
                 )
         base_out = (

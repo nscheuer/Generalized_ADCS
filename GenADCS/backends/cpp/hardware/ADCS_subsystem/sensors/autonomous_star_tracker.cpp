@@ -21,7 +21,7 @@ AutonomousStarTracker::AutonomousStarTracker(
       noise_cholesky(kernels::cholesky(covariance)),
       saturation_value(saturation), fov_half_angle(fov),
       earth_limb_margin(limb_margin), estimate_bias(est_bias) {
-  if (!(saturation_value > 0.0) || !std::isfinite(saturation_value)) {
+  if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
   }
   if (!std::isfinite(fov_half_angle) || fov_half_angle <= 0.0 ||

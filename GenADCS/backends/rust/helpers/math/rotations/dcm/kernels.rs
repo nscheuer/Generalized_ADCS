@@ -1,3 +1,5 @@
+// Direction cosine matrices act on column vectors: v_body = R @ v_gcrf.
+// See docs/source/CONVENTIONS.md.
 pub fn axis_angle_to_dcm_native(axis: [f64; 3], angle: f64) -> Result<M, &'static str> {
     let quaternion = axis_angle_to_quaternion_native(axis, angle)?;
     Ok(quaternion_to_dcm_native(quaternion))

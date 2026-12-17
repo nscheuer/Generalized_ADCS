@@ -220,7 +220,8 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
     x_dot_raw = radial_dot;
     break;
   }
-  case OrbitGoalMode::Sun: {
+  case OrbitGoalMode::Sun:
+  case OrbitGoalMode::SunOrbitNormal: {
     const double tdb_jd = omni::time::utc_jd_to_tdb_jd(epoch_jd);
     const omni::environment::DE421 &ephem =
         runtime.ephemeris != nullptr ? *runtime.ephemeris : default_de421();
@@ -230,8 +231,9 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
         unit_rate(sun - position, sun_velocity - velocity);
     z = sun_unit;
     z_dot = sun_dot;
-    x_raw = tangent;
-    x_dot_raw = tangent_dot;
+    const bool normal = mode_ == OrbitGoalMode::SunOrbitNormal;
+    x_raw = normal ? orbit_normal : tangent;
+    x_dot_raw = normal ? orbit_normal_dot : tangent_dot;
     const Vector3 projected = x_raw - x_raw.dot(z) * z;
     if (projected.norm() < 1e-10) {
       x_raw = radial;

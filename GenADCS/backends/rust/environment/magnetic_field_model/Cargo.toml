@@ -1,6 +1,6 @@
 [package]
 name = "adcs-omni-rust-magnetic-field"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 [lib]
@@ -15,6 +15,7 @@ python-extension = ["pyo3/extension-module"]
 [dependencies]
 pyo3 = { version = "0.20" }
 numpy = { version = "0.20", features = ["nalgebra"] }
+math_native = { package = "adcs-omni-rust-math", path = "../../helpers/math" }
 
 
 [dev-dependencies]

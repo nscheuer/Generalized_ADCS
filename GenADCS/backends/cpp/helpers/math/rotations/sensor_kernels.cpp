@@ -56,7 +56,11 @@ M outer(const V &a, const V &b) {
   return matrix(EM(ev(a) * ev(b).transpose()));
 }
 M cholesky(const M &a) {
-  Eigen::LLT<EM> factor(em(a));
+  const EM covariance = em(a);
+  if (!covariance.allFinite()) {
+    throw std::invalid_argument("noise covariance must be finite");
+  }
+  Eigen::LLT<EM> factor(covariance);
   if (factor.info() != Eigen::Success) {
     throw std::invalid_argument("noise covariance must be positive definite");
   }
@@ -75,14 +79,17 @@ Q rotation_vector_quaternion(const V &v) {
   const double factor = std::sin(0.5 * angle) / angle;
   return {{std::cos(0.5 * angle), factor * v[0], factor * v[1], factor * v[2]}};
 }
+M mounting_dcm(const Q &orientation, const Q &misalignment) {
+  return quaternion_matrix(multiply(misalignment, orientation));
+}
 V rotate_inertial_to_sensor(const V &field, const Q &attitude,
                             const Q &orientation, const Q &misalignment) {
-  return multiply(quaternion_matrix(multiply(misalignment, orientation)),
+  return multiply(mounting_dcm(orientation, misalignment),
                   multiply(quaternion_matrix(normalize(attitude)), field));
 }
 V rotate_body_to_sensor(const V &body, const Q &orientation,
                         const Q &misalignment) {
-  return multiply(quaternion_matrix(multiply(misalignment, orientation)), body);
+  return multiply(mounting_dcm(orientation, misalignment), body);
 }
 M attitude_vector_jacobian_quaternion(const V &vector, const Q &delta) {
   const Q q = normalize(delta);

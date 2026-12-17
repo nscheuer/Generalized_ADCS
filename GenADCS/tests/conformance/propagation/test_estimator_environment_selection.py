@@ -45,9 +45,7 @@ def _satellite(torque: str, mode: bool = False) -> g.Satellite:
     else:
         adcs = g.ADCSSubsystem(estimator=estimator, N=1)
     panel = g.SatellitePanel((0.2, 0, 0), (0, 0, 0), (0.3, 0.6), cd=2.2)
-    return g.Satellite(
-        g.SatelliteGeometry(4.0, np.diag([0.08, 0.06, 0.05]), [panel]), adcs
-    )
+    return g.Satellite(g.SatelliteGeometry(4.0, np.diag([0.08, 0.06, 0.05]), [panel]), adcs)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -80,9 +78,7 @@ def test_estimator_cannot_ignore_a_custom_environment(
                 backend=backend,
             )
         else:
-            g.simulate(
-                satellite, environment, dynamics, _state(), solver, backend=backend
-            )
+            g.simulate(satellite, environment, dynamics, _state(), solver, backend=backend)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -110,15 +106,13 @@ def test_estimator_drag_keeps_the_default_density_when_atmosphere_is_absent(
         return rate
 
     implicit = predict(g.Environment())
-    explicit = predict(
-        g.Environment(atmosphere=g.NRLMSISE00(f107=150.0, f107a=150.0, ap=4.0))
-    )
+    explicit = predict(g.Environment(atmosphere=g.NRLMSISE00(f107=150.0, f107a=150.0, ap=4.0)))
     assert implicit[-1, 1] > 0.0
     np.testing.assert_array_equal(implicit, explicit)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("where", ("subsystem", "mode", "fleet"))
+@pytest.mark.parametrize("where", ("subsystem", "mode", "fleet", "fleet-dop853", "fleet-split"))
 @pytest.mark.parametrize(
     "day, estimated, expected",
     [
@@ -134,14 +128,23 @@ def test_estimator_only_drag_warns_once_for_weather(
     # every sample or has already expired. No plant uses drag.
     weather = g.SpaceWeather.from_arrays(day, [240.0], [230.0], [180.0], estimated=[estimated])
     environment = g.Environment(atmosphere=g.NRLMSISE00(space_weather=weather))
-    solver = g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=1.5, progress=False)
+    if where == "fleet-split":
+        solver = g.Solver(
+            orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(0.25)),
+            attitude=g.AttitudeSolver(g.RK4AttitudePropagator(0.25)),
+            tf=1.5,
+            progress=False,
+        )
+    else:
+        method = g.CoupledDOP853Propagator if where == "fleet-dop853" else g.CoupledRK4Propagator
+        solver = g.CoupledSolver(method(0.25), tf=1.5, progress=False)
     active = _satellite("drag", mode=where == "mode")
     passive = g.Satellite(active.geometry)
 
     def weather_warnings(satellite: g.Satellite) -> list[str]:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            if where == "fleet":
+            if where.startswith("fleet"):
                 # Only later members need the record, and two consumers must
                 # not issue the same warning twice.
                 g.simulate_constellation(
@@ -153,7 +156,9 @@ def test_estimator_only_drag_warns_once_for_weather(
                     backend=backend,
                 )
             else:
-                g.simulate(satellite, environment, g.DynamicsConfig(), _state(), solver, backend=backend)
+                g.simulate(
+                    satellite, environment, g.DynamicsConfig(), _state(), solver, backend=backend
+                )
         return [str(w.message) for w in caught if "NRLMSISE00:" in str(w.message)]
 
     assert not weather_warnings(passive)

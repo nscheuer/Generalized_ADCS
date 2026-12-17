@@ -170,9 +170,25 @@ def rerun(result, backend: str | None = None):
 _ACTIVE = threading.local()
 
 
+def first_binding_check(mission: Any) -> bool:
+    """Check each mission once when public entry points dispatch to one another."""
+    if not getattr(_ACTIVE, "depth", 0):
+        return True
+    if id(mission) in _ACTIVE.binding_checks:
+        return False
+    _ACTIVE.binding_checks.add(id(mission))
+    return True
+
+
 def snapshot_taken() -> bool:
     """Whether the running ``simulate()`` call already holds its satellite blocks."""
     return bool(getattr(_ACTIVE, "depth", 0)) and bool(getattr(_ACTIVE, "taken", False))
+
+
+def share_recording() -> Any:
+    """A thread initializer, so that nested ``simulate()`` calls there take no new snapshot."""
+    state = dict(_ACTIVE.__dict__)
+    return lambda: _ACTIVE.__dict__.update(state)
 
 
 def _needs_reattachment(block) -> str | None:
@@ -217,6 +233,14 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         # Python's default warning filter shows each message once per call site.
         warnings.warn(f"simulate() did not record its configuration: {exc}", ConfigurationWarning, stacklevel=4)
         return not_rerunnable(header, f"unexpected error while recording: {exc}"), blocks
+    # Version 1 stores the plant only. Keep the satellite blocks for inspection
+    # but omit the run inputs so to_inputs() cannot rebuild the wrong model.
+    # Do not consume a one-shot iterator of estimator overrides here.
+    model = arguments.get("model_satellite")
+    if ((model is not None and model is not given)
+            or arguments.get("model_satellites") is not None
+            or arguments.get("estimator_models") is not None):
+        return not_rerunnable(header, "the model satellite inputs were not stored"), blocks
     if blocks is None:
         return not_rerunnable(run, "the satellite configuration could not be recorded"), blocks
     unsaved = [block["unsaved"] for block in blocks if "unsaved" in block]
@@ -272,10 +296,12 @@ def records_configuration(constellation: bool = False):
                 return function(*args, **kwargs)  # the call itself reports its arguments
             configuration, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth, _ACTIVE.taken = 1, blocks is not None
+            _ACTIVE.binding_checks = set()
             try:
                 result = function(*args, **kwargs)
             finally:
                 _ACTIVE.depth, _ACTIVE.taken = 0, False
+                del _ACTIVE.binding_checks
             if blocks is not None:
                 _attach_satellite_blocks(result, blocks)
             if hasattr(result, "configuration"):

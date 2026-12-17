@@ -1,15 +1,16 @@
-"""simulate() sensor noise follows the documented Philox layout on every backend.
+"""Direct and simulated sensor noise follow the documented Philox layout on every backend.
 
 The reference is a Philox4x32-10 + Box-Muller written here from the Random123
 specification, independent of all three backends: the noise of sensor ``i``
 at subsystem tick ``t`` is ``L z`` with ``z`` drawn from key = seed and
 counter = (tick low, tick high, i, block), where ``i`` is the sensor's
-position in ``adcs.sensors``.
+position in ``adcs.sensors``. Direct reads use instrument-specific streams.
 """
 
 from __future__ import annotations
 
 import math
+from importlib import import_module
 
 import numpy as np
 import pytest
@@ -106,7 +107,7 @@ def _run(backend: str, seed: int):
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_simulate_noise_is_keyed_by_seed_tick_and_list_index(backend: str, seed: int) -> None:
     run = _run(backend, seed)
-    ticks = np.rint(run.times_s / DT).astype(int)
+    ticks = np.rint(run.times_s / DT).astype(int).tolist()
     gyro = (run.gyroscope_reading - run.gyroscope_clean) / np.repeat(GYRO_SIGMA, 3)
     gnss = (run.gnss_reading - run.gnss_clean) / GNSS_SIGMA
     expected_gyro = np.array(
@@ -116,3 +117,76 @@ def test_simulate_noise_is_keyed_by_seed_tick_and_list_index(backend: str, seed:
     np.testing.assert_allclose(gyro, expected_gyro, rtol=0.0, atol=1e-12)
     # GNSS readings are ~7e6 m, so reading - clean carries ~1e-9 m rounding.
     np.testing.assert_allclose(gnss, expected_gnss, rtol=0.0, atol=1e-8)
+
+
+def _instrument(backend: str, name: str):
+    """Unit walks and isotropic noise give a direct check of the Philox keys."""
+    api = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.sensors")
+    bias = import_module(f"GenADCS.backends.{backend}.bias").RandomWalkBias(1.0)
+    q, zero = np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)
+    axis = np.array([0.0, 0.0, 1.0])
+    mount = (zero, q, q)
+    build = getattr(api, name)
+    if name == "GNSS":
+        return build(np.eye(6), bias), (zero, zero)
+    if name == "CoarseSunSensor":
+        return build(*mount, axis, 5.0, 10.0, 0.01, bias, 1.0), (axis, q)
+    if name in ("FineSunSensor", "FineEarthSensor"):
+        return build(*mount, 0.01 * np.eye(2), bias, np.ones(2)), (axis, q)
+    if name == "AutonomousStarTracker":
+        return build(*mount, 100.0, 0.01 * np.eye(3), zero), (q,)
+    args = {"Gyroscope": (zero,), "Magnetometer": (zero, q), "Accelerometer": (zero, zero, q)}
+    return build(*mount, 100.0, 0.01 * np.eye(3), bias), args[name]
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+@pytest.mark.parametrize(
+    "name,kind,width",
+    [
+        ("Gyroscope", 0, 3),
+        ("Magnetometer", 1, 3),
+        ("AutonomousStarTracker", 2, 3),
+        ("CoarseSunSensor", 3, 1),
+        ("FineSunSensor", 4, 2),
+        ("FineEarthSensor", 5, 2),
+        ("GNSS", 6, 6),
+        ("Accelerometer", 7, 3),
+    ],
+)
+def test_direct_measurements_and_bias_walks_use_separate_device_streams(
+    backend: str, name: str, kind: int, width: int,
+) -> None:
+    primary, args = _instrument(backend, name)
+    other, _ = _instrument(backend, name)
+    replay, _ = _instrument(backend, name)
+    # Reordering construction or interleaving reads cannot change a device.
+    assert primary.seed == 0
+    seed = 0xFEDCBA9876543210
+    other.seed = seed
+    replay.seed = seed
+    devices = [(primary, 0), (other, seed), (replay, seed)]
+    for tick in range(4):
+        order = devices if tick % 2 == 0 else reversed(devices)
+        for device, key in order:
+            expected = _normals(key, tick, 0x40000100 + kind, width)
+            if name != "GNSS":
+                expected *= 0.1
+            if name == "CoarseSunSensor":
+                expected += 5.0
+            elif name == "AutonomousStarTracker":
+                expected = np.r_[1.0, expected / 2.0]
+                expected /= np.linalg.norm(expected)
+            measured = device.noisy_biasfree_measurement(*args)
+            np.testing.assert_allclose(np.atleast_1d(measured), expected, atol=1e-13, rtol=0)
+            if name == "AutonomousStarTracker":
+                continue
+            # Advance only every other read. An explicit draw must not consume a tick.
+            if tick % 2 == 0:
+                device.advance_bias(1.0, np.zeros(width))
+            else:
+                previous = np.atleast_1d(device.bias).copy()
+                device.advance_bias(1.0)
+                walk = _normals(key, tick // 2, 0xC0000100 + kind, width)
+                np.testing.assert_allclose(
+                    np.atleast_1d(device.bias), previous + walk, atol=1e-13, rtol=0
+                )

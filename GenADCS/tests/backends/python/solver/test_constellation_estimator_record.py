@@ -1,6 +1,7 @@
 """Estimator diagnostics requested on the filter must reach each satellite."""
 
 import numpy as np
+import pytest
 
 from GenADCS import (
     ADCSSubsystem,
@@ -10,6 +11,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     OrbitalState,
+    ResultsFormat,
     Satellite,
     SatelliteGeometry,
     State,
@@ -19,7 +21,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeME
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import FineEarthSensor
 
 
-def test_constellation_records_missing_earth_reading_from_first_tick():
+@pytest.mark.parametrize("every", [1, 5])
+def test_constellation_records_missing_earth_reading_from_first_tick(every):
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     # The estimated boresight is +x, toward Earth. Only the second member
     # actually faces away from Earth and should lack a predicted reading.
@@ -52,11 +55,15 @@ def test_constellation_records_missing_earth_reading_from_first_tick():
         Environment(),
         DynamicsConfig(),
         states,
-        CoupledSolver(CoupledRK4Propagator(0.25), tf=0.5, progress=False),
+        CoupledSolver(CoupledRK4Propagator(0.25), tf=5.0, progress=False),
         seed=17,
+        resultsformat=ResultsFormat(N=every),
     )
     for index in (0, 1):
         missing = result.satellites[f"sat_{index:03d}"].fields[
             "expected_reading_missing"
         ]
-        np.testing.assert_array_equal(missing, [[index], [np.nan], [2 * index]])
+        # Even when rows are discarded, the counter advances at every ADCS tick.
+        steps = np.arange(0, 21, every)
+        expected = np.where(steps % 2 == 0, index * (1 + steps // 2), np.nan)
+        np.testing.assert_array_equal(missing[:, 0], expected)

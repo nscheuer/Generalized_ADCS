@@ -64,5 +64,13 @@ int main() {
   }
   std::filesystem::remove(bad_path);
   CHECK(malformed_kernel);
+
+  // At outer contact the Sun is fully visible. These stored coordinates
+  // lie 1.52e-16 rad outside tangency in high-precision geometry.
+  const Eigen::Vector3d r(-6728137.0, 0.0, 0.0);
+  const Eigen::Vector3d sun(47719554684.01043, 144312861270.53583, 0.0);
+  const auto [light, umbra, penumbra] =
+      eclipse_state(r, sun, 6378137.0, 695700000.0);
+  CHECK(light == 1.0 && !umbra && !penumbra);
   return 0;
 }

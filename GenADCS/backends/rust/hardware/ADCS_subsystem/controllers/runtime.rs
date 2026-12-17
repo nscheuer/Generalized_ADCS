@@ -10,9 +10,9 @@ use super::controller::{
     CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
 };
 use super::feedback::Mat3;
-use super::lovera::step as lovera_step;
-use super::magspin::step as magspin_step;
-use super::wisniewski::step as wisniewski_step;
+use super::lovera::step_with_gyro as lovera_step;
+use super::magspin::step_with_goal_axis as magspin_step;
+use super::wisniewski::step_with_gyro as wisniewski_step;
 
 pub const CTRL_PARAM_WIDTH: usize = 8;
 
@@ -382,6 +382,41 @@ pub fn step_controller(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
 ) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+    step_controller_with_goal_axis(
+        ctrl_idx,
+        dt_ctrl,
+        q,
+        omega,
+        q_goal,
+        w_goal,
+        wheel_momenta,
+        readings,
+        sensor_config,
+        ctrl_rt,
+        ctrl_work,
+        wheel_commands,
+        dipole_commands,
+        [0.0, 0.0, 1.0],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn step_controller_with_goal_axis(
+    ctrl_idx: usize,
+    dt_ctrl: f64,
+    q: [f64; 4],
+    omega: [f64; 3],
+    q_goal: [f64; 4],
+    w_goal: [f64; 3],
+    wheel_momenta: &[f64],
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    ctrl_rt: &ControllerRuntime,
+    ctrl_work: &mut [f64],
+    wheel_commands: &mut [f64],
+    dipole_commands: &mut [f64],
+    goal_axis: [f64; 3],
+) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
     let nan_q = [f64::NAN; 4];
     let nan_3 = [f64::NAN; 3];
     let kind = ctrl_rt.kinds.get(ctrl_idx).copied().unwrap_or(-1);
@@ -424,6 +459,19 @@ pub fn step_controller(
         return (nan_3, nan_q, nan_3, nan_3);
     }
 
+    let gyro_torque =
+        if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI) && ctrl_rt.params[ctrl_idx][1] != 0.0 {
+            let mut momentum = super::controller::mat3_vec(&ctrl_rt.total_inertia, omega);
+            for (axis, &h) in ctrl_rt.wheel_axes.iter().zip(wheel_momenta) {
+                for j in 0..3 {
+                    momentum[j] += axis[j] * h;
+                }
+            }
+            Some(super::controller::cross3(omega, momentum))
+        } else {
+            None
+        };
+
     if kind == CTRL_LOVERA {
         wheel_commands.fill(0.0);
         if !dipole_commands.is_empty() {
@@ -440,6 +488,7 @@ pub fn step_controller(
                 &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                gyro_torque,
             );
             return (nan_3, q_goal, w_goal, tau_des);
         }
@@ -461,6 +510,7 @@ pub fn step_controller(
                 &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                gyro_torque,
             );
             return (nan_3, q_goal, w_goal, tau_des);
         }
@@ -487,6 +537,7 @@ pub fn step_controller(
                 &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                goal_axis,
             );
             return (nan_3, q_goal, w_goal, tau_des);
         }
@@ -495,7 +546,7 @@ pub fn step_controller(
 
     if kind == CTRL_ATTITUDE {
         let p = &ctrl_rt.params[ctrl_idx];
-        let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim).into_owned();
+        let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim);
         return attitude_step(
             q,
             omega,

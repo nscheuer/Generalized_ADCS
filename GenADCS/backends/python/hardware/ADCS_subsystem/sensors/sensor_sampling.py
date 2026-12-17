@@ -654,6 +654,7 @@ def count_missing_expected_readings(
     config: SensorConfig,
     estimates: np.ndarray,
     index: int,
+    previous_index: int = -1,
 ) -> None:
     """Count consecutive ticks on which an expected fine-sensor reading is missing.
 
@@ -711,7 +712,8 @@ def count_missing_expected_readings(
             illumination > 0 if kind == 4 else True,
         )
         arrived = np.all(np.isfinite(reading[offsets[i] : offsets[i] + 2]))
-        previous = estimates[index - 1, column] if index > 0 else 0.0
+        prior = index - 1 if previous_index < 0 else previous_index
+        previous = estimates[prior, column] if prior >= 0 else 0.0
         if not np.isfinite(previous):
             previous = 0.0
         estimates[index, column] = previous + 1.0 if expected and not arrived else 0.0
@@ -727,10 +729,8 @@ def attitude_references(pos, jd, p, config):
     """
     code = config[0]
     sun = np.zeros(3)
-    sun_dir = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
-    specific = np.zeros(3)
     if np.any((code == 2) | (code == 3) | (code == 4)) and p.ephemeris_segments.size:
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
@@ -740,9 +740,6 @@ def attitude_references(pos, jd, p, config):
             p.ephemeris_data,
         )
         sun = sun_position - pos
-        sun_norm = np.sqrt(np.dot(sun, sun))
-        if sun_norm > 0.0:
-            sun_dir = sun / sun_norm
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
     if np.any(code == 1):
         if p.magnetic_kind == 1:

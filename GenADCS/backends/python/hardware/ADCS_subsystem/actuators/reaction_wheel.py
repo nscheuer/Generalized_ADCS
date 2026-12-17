@@ -13,6 +13,11 @@ def reaction_wheel_axis(orientation: tuple[float, float, float]) -> np.ndarray:
     return np.array([x / norm, y / norm, z / norm], dtype=np.float64)
 
 
+def max_torque_limits(wheels) -> np.ndarray:
+    """Return the ``max_torque`` of every wheel as a contiguous float64 array."""
+    return np.asarray([wheel.max_torque for wheel in wheels], dtype=np.float64)
+
+
 @dataclass(slots=True)
 class ReactionWheel:
     """Reaction wheel mounted at body-frame ``position`` in metres.

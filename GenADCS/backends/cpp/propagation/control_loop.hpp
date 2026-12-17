@@ -21,6 +21,9 @@ struct ControlLoopContext {
   bool active = false;
 
   int obc_every = 0;
+  bool recover_estimator = false;
+  int estimator_hold_ticks = 0;
+  int hold_remaining = 0;
   omni::hardware::obc::OBCRuntime obc_rt;
   std::vector<double> obc_work =
       std::vector<double>(omni::hardware::obc::OBC_WORK_BASE, 0.0);
@@ -41,6 +44,9 @@ struct ControlLoopContext {
   std::vector<bool> thruster_enabled;
   Eigen::VectorXd base_wheel_max;
   Eigen::VectorXd base_mtq_max;
+  Eigen::VectorXd plant_wheel_max;
+  Eigen::VectorXd plant_mtq_max;
+  void apply_plant_limits(Runtime &runtime) const;
 
   int ctrl_log_flags = 0;
   bool record_obc_mode = false;
@@ -67,9 +73,16 @@ struct ControlLoopContext {
   void allocate(Eigen::Index rows, Eigen::Index n_wheels, Eigen::Index n_mtqs,
                 const std::set<std::string> &fields);
 
+  // The model satellite each estimator assumes (see EstimatorModels); the
+  // simulation loops hand it to the sampler. Empty: all assume the plant.
+  EstimatorModels estimator_models;
+
   // The estimators of the ADCS modes (null entries: none), for the sampler.
   std::vector<const omni::hardware::estimator::AttitudeEstimator *>
   mode_estimators() const;
+
+  void run_controller(const Vector &y, double epoch, double dt_adcs, Runtime &runtime,
+                      const SimulationSampler &sampler);
 
   void on_init(const Vector &y, double initial_jd, double dt, int sensor_every,
                Runtime &runtime, SimulationSampler &sampler);

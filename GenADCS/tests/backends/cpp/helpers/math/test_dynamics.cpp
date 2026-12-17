@@ -70,5 +70,25 @@ void test_dynamics() {
             .isApprox(wheel_torques - three_axes * alpha, 1e-14));
   CHECK(math::wheel_momentum_derivative(Eigen::VectorXd(0), alpha, no_axes)
             .size() == 0);
+
+  Eigen::VectorXd motor(2), rotor(2);
+  motor << 0.003, -0.001;
+  rotor << 0.002, 0.005;
+  // Axis projections of alpha are 0.3 and -0.08 rad/s^2.
+  const auto rates = math::relative_wheel_momentum_derivative(
+      motor, alpha, axes, rotor);
+  CHECK_NEAR(rates[0], 0.0024, 1e-16);
+  CHECK_NEAR(rates[1], -0.0006, 1e-16);
+  CHECK(math::relative_wheel_momentum_derivative(
+            Eigen::VectorXd(0), alpha, no_axes, Eigen::VectorXd(0))
+            .size() == 0);
+  rotor[0] = 0.0;
+  bool rejected = false;
+  try {
+    math::relative_wheel_momentum_derivative(motor, alpha, axes, rotor);
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  CHECK(rejected);
 }
-int main() { void test_dynamics(); }
+int main() { test_dynamics(); }

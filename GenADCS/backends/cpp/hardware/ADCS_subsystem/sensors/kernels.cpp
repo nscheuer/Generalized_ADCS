@@ -44,11 +44,11 @@ M magnetometer_information(const V &field, const Q &attitude,
                            const Q &orientation, const Q &misalignment,
                            const M &noise, const M &field_covariance) {
   const M mounting = quaternion_matrix(multiply(misalignment, orientation));
-  const V sensor_field =
-      rotate_inertial_to_sensor(field, attitude, orientation, misalignment);
-  const M cross = skew(sensor_field);
-  const M inverse =
-      inverse_from_cholesky(cholesky(add(noise, field_covariance)));
+  const M body = quaternion_matrix(normalize(attitude));
+  const M rotation = multiply(mounting, body);
+  const M cross = skew(multiply(mounting, multiply(body, field)));
+  const M covariance = multiply(multiply(rotation, field_covariance), transpose(rotation));
+  const M inverse = inverse_from_cholesky(cholesky(add(noise, covariance)));
   return multiply(
       transpose(mounting),
       multiply(transpose(cross), multiply(inverse, multiply(cross, mounting))));

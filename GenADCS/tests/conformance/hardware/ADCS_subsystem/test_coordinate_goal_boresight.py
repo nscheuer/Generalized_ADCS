@@ -121,13 +121,15 @@ def test_boresight_points_at_the_coordinate(
     goals: Any, runtime: Any, boresight: tuple[float, float, float]
 ) -> None:
     b = np.asarray(boresight) / np.linalg.norm(boresight)
-    goal = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight)
+    goal = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight, constrain_roll=True)
     np.testing.assert_allclose(goal._boresight, b, rtol=0, atol=1e-15)
     q, w = goal.reference(STATE, EPOCH_JD, runtime)
     dcm = _hamilton_dcm(np.asarray(q))
     np.testing.assert_allclose(dcm.T @ b, _line_of_sight(), rtol=0, atol=1e-9)
     # The rotated frame and rate are rot * default for the same rotation.
-    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM).reference(STATE, EPOCH_JD, runtime)
+    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM, constrain_roll=True).reference(
+        STATE, EPOCH_JD, runtime
+    )
     rot = dcm @ _hamilton_dcm(np.asarray(q0)).T
     np.testing.assert_allclose(rot @ [0.0, 0.0, 1.0], b, rtol=0, atol=1e-12)
     np.testing.assert_allclose(np.asarray(w), rot @ np.asarray(w0), rtol=0, atol=1e-15)
@@ -139,10 +141,12 @@ def test_boresight_points_at_the_coordinate(
 def test_boresight_rotation_matches_closed_form(
     goals: Any, runtime: Any, boresight: tuple[float, float, float], rot: np.ndarray
 ) -> None:
-    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM).reference(STATE, EPOCH_JD, runtime)
-    q, w = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight).reference(
+    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM, constrain_roll=True).reference(
         STATE, EPOCH_JD, runtime
     )
+    q, w = goals.CoordinateGoal(
+        LAT, LON, ALT_KM, boresight=boresight, constrain_roll=True
+    ).reference(STATE, EPOCH_JD, runtime)
     np.testing.assert_allclose(
         _hamilton_dcm(np.asarray(q)),
         rot @ _hamilton_dcm(np.asarray(q0)),

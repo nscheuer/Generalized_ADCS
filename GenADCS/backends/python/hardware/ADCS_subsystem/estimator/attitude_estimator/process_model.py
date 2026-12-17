@@ -1,14 +1,13 @@
-"""Estimator-side rigid-body process model for the plain attitude filters.
+"""Estimator-side rigid-body process model for the attitude filters.
 
-The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate their
-mean with this model by default, as v0.2.2 did through
-``EstimatedSatellite.noiseless_rk4``: the nominal inertia, the commanded
+The plain and augmented attitude filters propagate their
+mean by default using nominal inertia, the commanded
 wheel torques and magnetorquer dipoles held over the step, the simulated
 (true) wheel momentum as the augmented filters use (there is no wheel-speed
 sensor model yet), and the disturbance torques the estimator is configured with.
 Covariance uses the continuous error-state Jacobian, Van Loan discretization
 of the angular-acceleration PSD, and the zero-order-hold actuator-noise term
-(v0.2.2 ``process_noise.py``; Markley and Crassidis 2014,
+(Markley and Crassidis 2014,
 doi:10.1007/978-1-4939-0802-8; Van Loan 1978, doi:10.1109/TAC.1978.1101743).
 
 Everything here is a Numba kernel on plain arrays. ``model`` is the tuple
@@ -74,6 +73,38 @@ def _owned(value, dtype=np.float64) -> np.ndarray:
     return np.array(value, dtype=dtype, order="C", copy=True)
 
 
+def _positive_definite(j: np.ndarray) -> bool:
+    if not np.isfinite(j).all():
+        return False
+    try:
+        factor = np.linalg.cholesky(j)
+    except np.linalg.LinAlgError:
+        return False
+    # A singular pivot can round upward. Use the covariance roundoff scale.
+    tol = 64 * 3 * np.finfo(np.float64).eps
+    return bool(np.all(np.diag(factor) ** 2 > tol * np.diag(j)))
+
+
+def _validated_inertia(value: np.ndarray) -> np.ndarray:
+    """Use the handoff relative Frobenius tolerance, then test the tensor we store."""
+    error = "inertia must be a finite symmetric positive definite 3x3 matrix"
+    j = _owned(value)
+    if j.shape != (3, 3) or not np.isfinite(j).all():
+        raise ValueError(error)
+    scale = np.max(np.abs(j))
+    if scale == 0.0:
+        raise ValueError(error)
+    scaled = j / scale
+    if np.linalg.norm(scaled - scaled.T) > 1e-8 * np.linalg.norm(scaled):
+        raise ValueError(error)
+    for i in range(3):
+        for k in range(i):
+            j[i, k] = j[k, i] = 0.5 * j[i, k] + 0.5 * j[k, i]
+    if not _positive_definite(j):
+        raise ValueError(error)
+    return j
+
+
 def disturbance_flags(names: tuple[str, ...]) -> int:
     """Return the bit mask for validated disturbance-torque names."""
     flags = 0
@@ -102,16 +133,16 @@ def process_model(
 
     ``mode`` is 1 for dynamics propagation and 0 for constant rate. The
     angular-acceleration solve uses the inertia without the wheel rotors'
-    spin-axis terms, as the truth dynamics and v0.2.2 do.
+    spin-axis terms, matching the truth dynamics.
     """
-    inertia = _owned(inertia, dtype=np.float64)
+    inertia = _validated_inertia(inertia)
     wheel_axes = _owned(wheel_axes, dtype=np.float64).reshape((-1, 3))
     wheel_inertias = _owned(wheel_inertias, dtype=np.float64).reshape(-1)
     mtq_axes = _owned(mtq_axes, dtype=np.float64).reshape((-1, 3))
     bus = inertia.copy()
     for i in range(wheel_axes.shape[0]):
         bus -= wheel_inertias[i] * np.outer(wheel_axes[i], wheel_axes[i])
-    if mode == 1 and np.linalg.eigvalsh(bus).min() <= 0.0:
+    if mode == 1 and not _positive_definite(bus):
         raise ValueError("estimator inertia excluding wheel rotors must be positive definite")
     noise = _owned(control_noise, dtype=np.float64).reshape(-1)
     return (
@@ -277,7 +308,7 @@ def _rk4_span(q, w, h, model, inputs, dt: float, f0: float, f1: float):
 
 @njit(cache=True, nogil=True)
 def rk4_step(q: np.ndarray, w: np.ndarray, h: np.ndarray, model, inputs, dt: float):
-    """Normalized component RK4 of ``(q, w, h)`` over ``dt`` (v0.2.2 ``"rk4"``)."""
+    """Normalized component RK4 of ``(q, w, h)`` over ``dt``."""
     return _rk4_span(q, w, h, model, inputs, dt, 0.0, 1.0)
 
 
@@ -333,12 +364,14 @@ def error_jacobians(q: np.ndarray, w: np.ndarray, model, inputs):
     for i in range(n_w):
         momentum += wheel_axes[i] * h[i]
     f[3:, 3:] = inverse_bus @ (skew(momentum) - skew(w) @ inertia)
-    for j in range(3):
-        d = np.zeros(3)
-        d[j] = _JACOBIAN_STEP
-        plus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(d), q)), model, inputs, 0.0)
-        minus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(-d), q)), model, inputs, 0.0)
-        f[3:, j] = inverse_bus @ ((plus - minus) / (2.0 * _JACOBIAN_STEP))
+    # With only body-fixed wheel torques, the attitude derivative is zero.
+    if model[0][1] != 0 or n_m > 0:
+        for j in range(3):
+            d = np.zeros(3)
+            d[j] = _JACOBIAN_STEP
+            plus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(d), q)), model, inputs, 0.0)
+            minus = body_torque(normalize_quaternion(multiply(rotation_vector_to_quaternion(-d), q)), model, inputs, 0.0)
+            f[3:, j] = inverse_bus @ ((plus - minus) / (2.0 * _JACOBIAN_STEP))
     b = np.zeros((6, n_w + n_m))
     for i in range(n_w):
         b[3:, i] = inverse_bus @ wheel_axes[i]
@@ -357,8 +390,8 @@ def discrete_noise(q: np.ndarray, w: np.ndarray, acceleration_psd: np.ndarray, m
     """Return ``(Phi, Qd)`` for the 6-state left error over ``dt``.
 
     ``Qc = blkdiag(0, acceleration_psd)`` is discretized with Van Loan, then the
-    held actuator-noise term ``Gamma Q_u Gamma^T`` is added (v0.2.2
-    ``discretize_process_noise`` with ``include_control_noise=True``).
+    held actuator-noise term ``Gamma Q_u Gamma^T`` is added when actuator
+    variances are supplied.
     """
     f, b = error_jacobians(q, w, model, inputs)
     qc = np.zeros((6, 6))

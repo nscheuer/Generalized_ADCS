@@ -113,7 +113,7 @@ impl PyAttitudeSequentialSRUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialSRUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -223,7 +223,7 @@ fn srukf_predict(
 /// sensor is used as "target outside the field of view"; `sun_lit` defaults
 /// to false, which turns off the update of the fine Sun sensor only.
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=false, no_reading_update=false, sun_lit=false))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=true, no_reading_update=false, sun_lit=false))]
 #[allow(clippy::too_many_arguments)]
 fn srukf_step(
     py: Python<'_>,

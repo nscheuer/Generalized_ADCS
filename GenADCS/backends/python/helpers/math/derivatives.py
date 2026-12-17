@@ -1,3 +1,7 @@
+"""Attitude kinematics. The scalar-first quaternion maps GCRF to body and the
+rate is in body axes. See docs/source/CONVENTIONS.md.
+"""
+
 import numpy as np
 from numba import njit
 

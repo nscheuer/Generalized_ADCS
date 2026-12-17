@@ -7,6 +7,9 @@ parses the file and looks up indices natively.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import warnings
 from pathlib import Path
@@ -238,6 +241,19 @@ def warn_if_outside_space_weather(
     return warn_space_weather_use(model, start_jd, end_jd, stacklevel=5)
 
 
+_checked_member: ContextVar[tuple[Any, Any] | None] = ContextVar("checked_member", default=None)
+
+
+@contextmanager
+def fleet_weather_checked(environment: Any, state: Any) -> Iterator[None]:
+    """Skip the fleet's weather check inside this member's simulate call."""
+    token = _checked_member.set((environment, state))
+    try:
+        yield
+    finally:
+        _checked_member.reset(token)
+
+
 def warn_if_simulation_leaves_space_weather(
     environment: Any, dynamics: Any, state: Any, solver: Any, *, satellite: Any = None
 ) -> None:
@@ -254,6 +270,9 @@ def warn_if_simulation_leaves_space_weather(
     :param satellite: Spacecraft whose attitude estimators may use drag.
     :type satellite: Any
     """
+    member = _checked_member.get()
+    if member is not None and member[0] is environment and member[1] is state:
+        return
     epoch = getattr(getattr(state, "orbit", None), "julian_date", None)
     tf = getattr(solver, "tf", None)
     if tf is None:
@@ -261,7 +280,10 @@ def warn_if_simulation_leaves_space_weather(
     if epoch is None or tf is None:
         return
     warn_if_outside_space_weather(
-        environment, dynamics, float(epoch), float(epoch) + float(tf) / 86400.0,
+        environment,
+        dynamics,
+        float(epoch),
+        float(epoch) + float(tf) / 86400.0,
         estimator_drag=estimator_needs_drag(getattr(satellite, "adcs", None)),
     )
 

@@ -10,16 +10,14 @@
 
 namespace omni::hardware::controllers {
 
-Eigen::Vector3d magspin_step(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
-    const Eigen::Vector4d &q_goal, const Eigen::Matrix3d &inertia,
-    const Eigen::Vector3d &axis, double target_momentum, double tol_ss,
-    double tol_p, double k, double max_dipole,
-    const Eigen::Ref<const Eigen::VectorXd> &readings,
-    const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
-    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
-    Eigen::Ref<Eigen::VectorXd> dipole_commands) {
+Eigen::Vector3d
+magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen::Vector4d &q_goal,
+             const Eigen::Matrix3d &inertia, const Eigen::Vector3d &axis, double target_momentum,
+             double tol_ss, double tol_p, double k, double max_dipole,
+             const Eigen::Ref<const Eigen::VectorXd> &readings, const SensorConfig &sensor_config,
+             const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
+             const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
+             Eigen::Ref<Eigen::VectorXd> dipole_commands, const Eigen::Vector3d &goal_axis) {
   const double nan_val = std::numeric_limits<double>::quiet_NaN();
   const Eigen::Vector3d nan_3 = Eigen::Vector3d::Constant(nan_val);
 
@@ -35,9 +33,9 @@ Eigen::Vector3d magspin_step(
     return nan_3;
   }
 
-  // Goal quaternion is body-from-inertial with body +Z aligned to target vector.
+  // The goal DCM maps the inertial target to its body boresight.
   const Eigen::Vector3d target_inertial =
-      omni::rotations::quaternion_to_dcm(q_goal).row(2).transpose();
+      omni::rotations::quaternion_to_dcm(q_goal).transpose() * goal_axis;
   const Eigen::Vector3d target_body =
       omni::rotations::quaternion_to_dcm(q) * target_inertial;
   const double target_norm = target_body.norm();

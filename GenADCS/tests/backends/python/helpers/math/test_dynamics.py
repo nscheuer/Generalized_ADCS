@@ -87,3 +87,25 @@ def test_wheel_momentum_derivative_supports_zero_wheels() -> None:
         np.zeros(0), np.array([1.0, 2.0, 3.0]), np.zeros((0, 3))
     )
     assert result.shape == (0,)
+
+
+def test_wheel_helpers_compile_inside_a_numba_caller() -> None:
+    from numba import njit
+
+    from GenADCS.backends.python.helpers.math.dynamics import (
+        relative_wheel_momentum_derivative,
+    )
+
+    @njit
+    def rates(torque, alpha, axes, inertia):
+        return (
+            wheel_momentum_derivative(torque, alpha, axes),
+            relative_wheel_momentum_derivative(torque, alpha, axes, inertia),
+        )
+
+    legacy, current = rates(
+        np.array([0.003]), np.array([0.3, 0.0, 0.0]), np.array([[1.0, 0.0, 0.0]]),
+        np.array([0.002]),
+    )
+    np.testing.assert_allclose(legacy, [-0.297])
+    np.testing.assert_allclose(current, [0.0024])

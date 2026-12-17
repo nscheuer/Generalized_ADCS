@@ -59,8 +59,16 @@ fn context_errors_vector_roundtrip_and_frame_parse() {
         assert!(
             frame_rotation(py, "invalid", "GCRF", None, None, 0., 0., None, None, None).is_err()
         );
-        assert!(gcrf_to_ecef_matrix(py, f64::NAN, 2451545., 0., 0.).is_ok());
-        assert!(gcrf_to_ecef_matrix(py, 2451545., 2451545., f64::INFINITY, 0.).is_ok());
+        for (ut1, tt, xp, yp, argument) in [
+            (f64::NAN, 2451545., 0., 0., "jd_ut1"),
+            (2451545., f64::INFINITY, 0., 0., "jd_tt"),
+            (2451545., 2451545., f64::INFINITY, 0., "xp"),
+            (2451545., 2451545., 0., f64::NEG_INFINITY, "yp"),
+        ] {
+            let err = gcrf_to_ecef_matrix(py, ut1, tt, xp, yp).unwrap_err();
+            assert!(err.is_instance_of::<PyValueError>(py));
+            assert!(err.to_string().contains(argument));
+        }
         let v = vec![1., -2., 3.].into_py(py);
         let converted = convert_vector(
             py,

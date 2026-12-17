@@ -303,6 +303,7 @@ docs/source/api/
 
 # Default output folder of GenADCS/examples/learning_genadcs/plotting.py
 learning_genadcs_output/
+/GenADCS/examples/input_output/*_simulationresult.h5
 
 # Local docs build (sphinx-build -b html docs/source _site)
 _site/

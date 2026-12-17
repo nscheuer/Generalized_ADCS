@@ -26,12 +26,17 @@ from .attitude_sequential_ukf import (
     _cholesky_psd,
     _fine_deviations,
     _identical_attitudes,
+    _record_measurement_diagnostics,
     _sensor_noise_matrix,
     _sigma_attitudes,
     _ukf_scale,
     _ukf_weights,
+    _wrap_angles,
 )
+from . import augmented_process
 from .augmented_attitude_mekf import (
+    _check_augmented_layout,
+    _check_bias_map,
     _direction_measurement,
     _rk4_propagate_state,
     _to_inertia_vec6,
@@ -93,12 +98,12 @@ class _AugmentedUKFBase(AttitudeFilter):
         external_torque_psd: Random-walk spectral density of the torque
             [(N m)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose diagonal
             is used. Default 0.
-        inertia: Known inertia matrix [kg m^2], a symmetric 3x3 matrix, used
-            in Euler's equations when an inertia, dipole or torque block is
-            enabled and the inertia itself is not estimated. Default None:
-            the simulation passes the spacecraft's own inertia (the identity
-            if none is given). Unused when no dynamics block is enabled,
-            because the rate is then propagated as constant.
+        propagation, inertia, disturbance_torques, control_noise: Simulation
+            process model as in ``AttitudeEstimator``. The default is
+            ``"dynamics"``. Use ``"constant_rate"`` for the previous bias-only
+            prediction. Estimating inertia, dipole or torque requires dynamics.
+            Estimated inertia and dipole replace their fixed model values.
+            Estimated external torque adds to the specified disturbances.
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
         beta: Prior-distribution parameter of the scaled unscented transform
@@ -146,7 +151,10 @@ class _AugmentedUKFBase(AttitudeFilter):
         estimate_external_torque: bool = False,
         initial_external_torque: np.ndarray | None = None,
         external_torque_psd: float | np.ndarray = 0.0,
+        propagation: str = "dynamics",
         inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float | None = None,
@@ -158,6 +166,10 @@ class _AugmentedUKFBase(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -209,13 +221,10 @@ class _AugmentedUKFBase(AttitudeFilter):
             self.initial_external_torque = np.zeros(3, dtype=np.float64)
             self.external_torque_psd = np.zeros(3, dtype=np.float64)
 
-        if inertia is not None:
-            j = np.asarray(inertia, dtype=np.float64)
-            if j.shape != (3, 3) or not np.all(np.isfinite(j)) or not np.allclose(j, j.T):
-                raise ValueError("inertia must be a finite symmetric 3x3 matrix")
-            self.inertia: np.ndarray | None = np.ascontiguousarray(j)
-        else:
-            self.inertia = None
+        if propagation == "constant_rate" and (
+            self.estimate_inertia or self.estimate_residual_dipole or self.estimate_external_torque
+        ):
+            raise ValueError("estimating inertia, dipole or external torque requires dynamics propagation")
 
         min_aug = (
             (6 if self.estimate_inertia else 0)
@@ -401,6 +410,30 @@ def _ungated_direction_measurement(q, i, config, references, bias_override, use_
 
 
 @njit(cache=True, nogil=True)
+def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_map, references):
+    """Evaluate the accepted sensor model at the updated state, including its fitted bias."""
+    kind = config[0][i]
+    offset = sensor_bias_map[i, 0]
+    if kind == 0 or kind == 2:
+        mount = normalize_quaternion(multiply(config[2][i], config[1][i]))
+        if kind == 0:
+            bias = aug_state[offset : offset + 3] if offset >= 0 else config[3][i, :3]
+            return observed - (quaternion_to_dcm(mount) @ w + bias)
+        predicted = normalize_quaternion(multiply(mount, q))
+        return quaternion_to_rotation_vector(
+            multiply(normalize_quaternion(observed), conjugate(predicted))
+        )
+    if references is None:
+        return np.full(observed.size, np.nan)
+    bias = aug_state[offset : offset + observed.size] if offset >= 0 else config[3][i, :observed.size]
+    predicted = _ungated_direction_measurement(q, i, config, references, bias, offset >= 0)
+    if not np.all(np.isfinite(predicted)):
+        return np.full(observed.size, np.nan)
+    residual = observed - predicted
+    return _wrap_angles(residual) if kind == 4 or kind == 5 else residual
+
+
+@njit(cache=True, nogil=True)
 def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
     if aug_meta[1] == 1:
         idx_j = aug_meta[2]
@@ -483,6 +516,7 @@ def _propagate_sigma_points_augmented(
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
     dt: float,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     count = q_pts.shape[0]
     n_aug = aug_pts.shape[1]
@@ -497,7 +531,11 @@ def _propagate_sigma_points_augmented(
             for m in range(3):
                 if aug_prop[k, idx_j + m] < 1.0e-5:
                     aug_prop[k, idx_j + m] = 1.0e-5
-        if not dynamic_mode:
+        if dynamics is not None:
+            q_prop[k], w_prop[k] = augmented_process.propagate_point(
+                q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
+            )
+        elif not dynamic_mode:
             increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
             q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
             w_prop[k] = w_pts[k]
@@ -557,14 +595,16 @@ def predict_augmented_ukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points and add process noise."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
         kappa_n = kappa
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         if not np.all(np.isfinite(p)):
             raise ValueError("UKF covariance must be finite")
@@ -585,8 +625,14 @@ def predict_augmented_ukf(
         wheel_momentum,
         mag_field_i,
         dt,
+        dynamics,
     )
-    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    if dynamics is None:
+        noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    else:
+        _, noise = augmented_process.process_noise(
+            q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
+        )
     p_pred = (deviations.T * w_c) @ deviations + noise
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
 
@@ -603,7 +649,7 @@ def _correct_unscented_augmented(
     r: np.ndarray,
     residual: np.ndarray,
     aug_meta: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_total = p.shape[0]
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
@@ -624,7 +670,7 @@ def _correct_unscented_augmented(
     reset = np.eye(n_total)
     reset[:3, :3] = so3_left_jacobian(delta[:3])
     p_next = reset @ p_raw @ reset.T
-    return q_next, w_next, aug_next, 0.5 * (p_next + p_next.T)
+    return q_next, w_next, aug_next, 0.5 * (p_next + p_next.T), p_zz, gain
 
 
 @njit(cache=True, nogil=True)
@@ -648,7 +694,25 @@ def step_augmented_ukf(
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF."""
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
+    return _step_augmented_ukf(
+        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+        references, alpha, beta, kappa, 0, None,
+    )
+
+
+@njit(cache=True, nogil=True)
+def _step_augmented_ukf(
+    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
+    references, alpha, beta, kappa, flags, diagnostics,
+):
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -774,10 +838,18 @@ def step_augmented_ukf(
                 residual = observed - z_mean
 
         try:
-            q, w, aug_state, p = _correct_unscented_augmented(
+            q, w, aug_state, p, s, gain = _correct_unscented_augmented(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
         except Exception:
             print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
+            continue
+        if diagnostics is not None and flags & 0x370:
+            post = residual
+            if flags & 256:
+                post = _augmented_post_residual(
+                    q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
+                )
+            _record_measurement_diagnostics(diagnostics, flags, meas_width, residual, s, post, gain[:6])
 
     return q, w, aug_state, p

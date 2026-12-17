@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 import math
-from typing import cast
 
 
 class FDIRMonitor:
@@ -15,7 +15,7 @@ class FDIRMonitor:
 
 @dataclass(frozen=True, slots=True)
 class AngularRateMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when body angular rate magnitude exceeds ``max_rate`` (rad/s)."""
+    """Trigger an FDIR fault when the magnitude of the simulated body rate exceeds ``max_rate`` (rad/s)."""
 
     max_rate: float
     name: str = "angular_rate"
@@ -30,7 +30,7 @@ class AngularRateMonitor(FDIRMonitor):
 
 @dataclass(frozen=True, slots=True)
 class WheelSaturationMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when max reaction-wheel saturation exceeds ``max_fraction``."""
+    """Trigger an FDIR fault when the magnitude of any simulated wheel momentum exceeds ``max_fraction`` of its limit."""
 
     max_fraction: float
     name: str = "wheel_saturation"
@@ -68,8 +68,12 @@ class ACEMonitor(FDIRMonitor):
             raise ValueError("monitor name must be nonempty")
         if not math.isfinite(self.duration) or self.duration < 0.0:
             raise ValueError("duration must be finite and nonnegative seconds")
+        if isinstance(self.modes, (str, bytes)):
+            raise TypeError("modes must be a sequence of mode names, such as ('SCIENCE',)")
         if self.modes is not None:
             object.__setattr__(self, "modes", tuple(self.modes))
+            if any(not isinstance(mode, str) for mode in self.modes):
+                raise TypeError("modes must contain only mode names")
             if not self.modes or any(not m for m in self.modes):
                 raise ValueError("modes must be a nonempty tuple of mode names")
 
@@ -89,16 +93,15 @@ class CovarianceMonitor(FDIRMonitor):
             raise ValueError("monitor name must be nonempty")
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class FDIR:
     """FDIR supervisor running on the OBC to detect faults and command safe mode."""
 
-    monitors: list[FDIRMonitor] = field(
-        default_factory=lambda: cast(list[FDIRMonitor], [])
-    )
+    monitors: Sequence[FDIRMonitor] = ()
     safe_mode: str = "safe_mode"
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "monitors", tuple(self.monitors))
         if not self.safe_mode:
             raise ValueError("safe_mode must be a nonempty mode name")
         seen: set[str] = set()

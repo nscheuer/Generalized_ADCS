@@ -1,11 +1,21 @@
 //! Rust-native two-axis fine Earth sensor.
 
 use super::bias_model;
+use super::kernels::MeasurementNoise;
 use super::kernels::{self, Mat2, Mat3, Vec2, Vec3};
+use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
+use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
+use math_native::{
+    matmul3 as matmul, skew3 as skew, so3_left_jacobian as left_jacobian, transpose3 as transpose,
+};
 
+pub type FineEarthSensor = FineDirectionSensor<{ super::noise_stream::FINE_EARTH_SENSOR }>;
+
+/// Sun and Earth heads share one angular model, each with its own Philox stream.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FineEarthSensor {
+pub struct FineDirectionSensor<const STREAM: u32> {
+    pub(super) noise_stream: NoiseStream,
     pub position: Vec3,
     pub orientation: [f64; 4],
     pub misalignment: [f64; 4],
@@ -17,7 +27,13 @@ pub struct FineEarthSensor {
     pub enabled: bool,
     pub estimate_bias: bool,
 }
-impl FineEarthSensor {
+impl<const STREAM: u32> FineDirectionSensor<STREAM> {
+    /// Select the device seed and restart only the measurement counter.
+    /// Use distinct seeds for independent streams. Simulation draws are unaffected.
+    pub fn reset_noise_seed(&mut self, seed: u64) {
+        self.noise_stream.reset(seed);
+    }
+
     pub fn new(
         position: Vec3,
         orientation: [f64; 4],
@@ -27,7 +43,13 @@ impl FineEarthSensor {
         fov_half_angles: Vec2,
     ) -> Result<Self, &'static str> {
         let l = cholesky(noise)?;
+        for angle in fov_half_angles {
+            if !(angle > 0.0 && angle <= std::f64::consts::FRAC_PI_2) {
+                return Err("FOV half-angles must be positive and <= pi/2");
+            }
+        }
         Ok(Self {
+            noise_stream: NoiseStream::new(STREAM),
             position,
             orientation: normalize(orientation),
             misalignment: normalize(misalignment),
@@ -50,41 +72,51 @@ impl FineEarthSensor {
         Ok(())
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
-    /// model's own Philox stream is used.
+    /// sensor's Philox bias stream is used.
     pub fn advance_bias(
         &mut self,
         elapsed_seconds: f64,
         standard_normal_draw: Option<&[f64]>,
     ) -> Result<(), String> {
         let mut bias = self.bias;
-        bias_model::advance(
+        bias_model::advance_with_key(
             &mut self.bias_model,
             &mut bias,
             elapsed_seconds,
             standard_normal_draw,
+            self.noise_stream.bias_key(),
         )?;
         self.bias = bias;
         Ok(())
     }
     pub fn noiseless_biasfree_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, false, false, None)
+        self.measure(earth, attitude, false, MeasurementNoise::Off)
     }
     pub fn noiseless_biased_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, true, false, None)
+        self.measure(earth, attitude, true, MeasurementNoise::Off)
     }
     pub fn noisy_biasfree_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, false, true, Some(next_noise()))
+        self.measure(
+            earth,
+            attitude,
+            false,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     pub fn noisy_biased_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
-        self.measure(earth, attitude, true, true, Some(next_noise()))
+        self.measure(
+            earth,
+            attitude,
+            true,
+            MeasurementNoise::Draw(self.noise_stream.next()),
+        )
     }
     fn measure(
         &self,
         earth: Vec3,
         attitude: [f64; 4],
         bias: bool,
-        noise: bool,
-        draw: Option<Vec2>,
+        noise: MeasurementNoise<Vec2>,
     ) -> Vec2 {
         let applied = if bias {
             bias_model::effective(&self.bias_model, self.bias, || {
@@ -96,8 +128,7 @@ impl FineEarthSensor {
                     self.bias,
                     self.noise_cholesky,
                     false,
-                    false,
-                    None,
+                    MeasurementNoise::Off,
                 )
             })
         } else {
@@ -112,7 +143,6 @@ impl FineEarthSensor {
             self.noise_cholesky,
             bias,
             noise,
-            draw,
         )
     }
     pub fn jacobian_bias(&self) -> Mat2 {
@@ -210,17 +240,7 @@ fn cholesky(a: Mat2) -> Result<Mat2, &'static str> {
     }
     Ok(l)
 }
-fn next_noise() -> Vec2 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static TICK: AtomicU64 = AtomicU64::new(0);
-    let tick = TICK.fetch_add(1, Ordering::Relaxed);
-    let z = philox_native::philox::standard_normals(0, tick, 0, 2);
-    [z[0], z[1]]
-}
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
+
 fn fine_attitude_jacobian(
     earth: Vec3,
     attitude: [f64; 4],
@@ -314,15 +334,6 @@ fn inverse2(a: Mat2) -> Mat2 {
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
-fn transpose(a: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-fn mul3v(a: Mat3, v: Vec3) -> Vec3 {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
-}
-fn matmul(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
 fn add3(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
 }
@@ -334,22 +345,4 @@ fn identity() -> Mat3 {
 }
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i] * b[j]))
-}
-fn skew(v: Vec3) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn left_jacobian(d: Vec3) -> Mat3 {
-    let t = dot(d, d).sqrt();
-    let a = if t < 1e-5 {
-        0.5 - t * t / 24.
-    } else {
-        (1. - t.cos()) / (t * t)
-    };
-    let b = if t < 1e-5 {
-        1. / 6. - t * t / 120.
-    } else {
-        (t - t.sin()) / (t * t * t)
-    };
-    let x = skew(d);
-    add3(identity(), add3(scale(x, a), scale(matmul(x, x), b)))
 }

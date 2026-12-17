@@ -117,7 +117,7 @@ impl PyAttitudeEstimator {
             .with_options(options);
         Ok(Self { inner })
     }
-    /// ``"dynamics"`` or ``"constant_rate"`` mean propagation (plain filters).
+    /// ``"dynamics"`` or ``"constant_rate"`` mean propagation.
     #[getter]
     fn propagation(&self) -> &'static str {
         self.inner.options.propagation.name()

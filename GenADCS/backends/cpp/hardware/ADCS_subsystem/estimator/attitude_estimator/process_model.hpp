@@ -2,14 +2,13 @@
 // Estimator-side rigid-body process model for the plain attitude filters.
 //
 // The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate their
-// mean with this model by default, as v0.2.2 did through
-// EstimatedSatellite.noiseless_rk4: nominal inertia, the commanded wheel
+// mean by default using nominal inertia, the commanded wheel
 // torques and magnetorquer dipoles held over the step, the simulated (true)
 // wheel momentum, as the augmented filters use (there is no wheel-speed sensor
 // model yet), and the disturbance torques the estimator is configured with.
 // Covariance uses the continuous left-error Jacobian, Van Loan discretization
-// of the angular-acceleration PSD and the held actuator-noise term (v0.2.2
-// process_noise.py; Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
+// of the angular-acceleration PSD and the held actuator-noise term
+// (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
 // Van Loan 1978, doi:10.1109/TAC.1978.1101743).
 //
 // Environment layout (kEnvironmentSize entries, inertial frame): [0,3)
@@ -74,7 +73,7 @@ public:
                Eigen::VectorXd drag_coefficients = Eigen::VectorXd(0),
                Eigen::MatrixXd optical_coefficients = Eigen::MatrixXd(0, 3),
                Eigen::Vector3d dipole = Eigen::Vector3d::Zero(),
-               double mu = 3.986004418e14);
+               double mu = 3.986004415e14);
   /// Inputs of the step ending now; remembers its end values. The first call
   /// uses the current values at both ends (exact for the zero-length first
   /// prediction).
@@ -112,7 +111,7 @@ struct ProcessState {
   Eigen::Vector3d rate;
   Eigen::VectorXd momentum;
 };
-/// Normalized component RK4 of (q, w, h) over dt (v0.2.2 "rk4").
+/// Normalized component RK4 of (q, w, h) over dt.
 ProcessState rk4_step(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                       const Eigen::VectorXd &h, const ProcessModel &model,
                       const ProcessInputs &inputs, double dt);
