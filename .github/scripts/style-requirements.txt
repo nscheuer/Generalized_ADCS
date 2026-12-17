@@ -1,0 +1,5 @@
+# Keep the checker versions consistent between CI and the opt-in hook.
+clang-format==19.1.7
+pyright[nodejs]==1.1.414
+ruff==0.17.6
+pytest
