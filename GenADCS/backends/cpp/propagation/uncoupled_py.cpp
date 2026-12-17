@@ -763,10 +763,10 @@ std::shared_ptr<hardware::obc::OBCSubsystem> extract_obc_subsystem(const py::obj
       extract_obc_timeline(obc_obj.attr("timeline")));
 }
 
-omni::propagation::ControlLoopContext build_control_context(
-    const py::object &adcs, const py::object &obc_obj, double mu,
-    omni::propagation::Runtime &runtime, const std::vector<hardware::Sensor> &sensors,
-    const omni::propagation::ModelSatellite *model = nullptr, std::size_t member = 0) {
+// Throw unless the model satellite lists the same devices as the satellite.
+void check_model_devices(const omni::propagation::ModelSatellite *model,
+                         const omni::propagation::Runtime &runtime,
+                         const std::vector<hardware::Sensor> &sensors) {
   if (model &&
       !std::equal(model->sensors.begin(), model->sensors.end(), sensors.begin(), sensors.end(),
                   [](const auto &a, const auto &b) { return a.index() == b.index(); }))
@@ -777,17 +777,11 @@ omni::propagation::ControlLoopContext build_control_context(
                 model->mtq_axes.rows() != runtime.mtq_axes.rows() ||
                 model->mtq_max_dipole.size() != runtime.mtq_axes.rows()))
     throw py::value_error("model satellite must list the same actuators as the satellite");
-  omni::propagation::ControlLoopContext ctx;
-  const py::object adcs_sm_obj = adcs.attr("state_machine");
-  const py::object adcs_ctrl_obj = adcs.attr("controller");
-  const bool has_obc = !obc_obj.is_none() && !obc_obj.attr("state_machine").is_none();
-  const bool has_sm = !adcs_sm_obj.is_none();
-  const bool has_ctrl = !adcs_ctrl_obj.is_none();
-  if (!has_obc && !has_sm && !has_ctrl) {
-    return ctx;
-  }
-  ctx.active = true;
+}
 
+// Set the enable flag of each sensor. Returns the sensor type names.
+std::vector<std::string> set_sensor_enabled(const std::vector<hardware::Sensor> &sensors,
+                                            omni::propagation::ControlLoopContext &ctx) {
   std::vector<std::string> sensor_names;
   ctx.sensor_enabled.reserve(sensors.size());
   for (std::size_t i = 0; i < sensors.size(); ++i) {
@@ -831,7 +825,14 @@ omni::propagation::ControlLoopContext build_control_context(
       // offset will be matched below
     }
   }
+  return sensor_names;
+}
 
+// Set where each gyroscope and magnetometer reading is and how it is mounted.
+// The mountings are those of the model satellite when there is one.
+void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
+                       const omni::propagation::ModelSatellite *model,
+                       omni::propagation::ControlLoopContext &ctx) {
   // Build ctrl_sensor_config matching SimulationSampler reading_layout_ offsets.
   // Masks index the whole plant sensor list. Keep a default (code -1)
   // entry for sensors the controller does not read.
@@ -877,7 +878,13 @@ omni::propagation::ControlLoopContext build_control_context(
         s);
     ++sensor_i;
   }
+}
 
+// Set the enable flags and limits of the wheels, magnetorquers and thrusters.
+// Returns the maximum momentum of each wheel.
+std::vector<double> set_actuators(const py::object &adcs, const omni::propagation::Runtime &runtime,
+                                  const omni::propagation::ModelSatellite *model,
+                                  omni::propagation::ControlLoopContext &ctx) {
   std::vector<double> rw_max_momentum;
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
@@ -908,71 +915,82 @@ omni::propagation::ControlLoopContext build_control_context(
                                                                  : true);
     }
   }
+  return rw_max_momentum;
+}
 
-  // Device keys in ADCS modes, OBC bindings and telecommands are resolved by
-  // the shared Python layer, the same for every backend. An unknown key raises
-  // there, before anything is integrated.
-  const py::object masks =
-      py::module_::import("GenADCS.backends.shared.device_masks").attr("DeviceMaskResolver")(adcs);
-  const auto mask_sensor_names = masks.attr("sensor_names").cast<std::vector<std::string>>();
-  const auto rw_names = masks.attr("reaction_wheel_names").cast<std::vector<std::string>>();
-  const auto mtq_names = masks.attr("magnetorquer_names").cast<std::vector<std::string>>();
-  const auto thruster_names = masks.attr("thruster_names").cast<std::vector<std::string>>();
+// The canonical device names that the compiled masks are ordered by.
+struct DeviceNames {
+  std::vector<std::string> sensors;
+  std::vector<std::string> wheels;
+  std::vector<std::string> mtqs;
+  std::vector<std::string> thrusters;
+};
 
-  hardware::GoalTable goal_table;
-  hardware::controllers::ControllerTable ctrl_table;
+// Read the device names from the shared device mask resolver.
+DeviceNames device_names(const py::object &masks) {
+  auto mask_sensor_names = masks.attr("sensor_names").cast<std::vector<std::string>>();
+  auto rw_names = masks.attr("reaction_wheel_names").cast<std::vector<std::string>>();
+  auto mtq_names = masks.attr("magnetorquer_names").cast<std::vector<std::string>>();
+  auto thruster_names = masks.attr("thruster_names").cast<std::vector<std::string>>();
+  return {std::move(mask_sensor_names), std::move(rw_names), std::move(mtq_names),
+          std::move(thruster_names)};
+}
 
-  std::shared_ptr<hardware::ADCSStateMachine> native_adcs_sm;
-  if (has_sm) {
-    native_adcs_sm = extract_adcs_sm(adcs_sm_obj, masks);
-  }
-  auto default_est = extract_default_estimator(adcs);
-  ctx.adcs_sm_rt =
-      hardware::prepare_adcs_sm(native_adcs_sm.get(), &goal_table, &ctrl_table, mask_sensor_names,
-                                rw_names, mtq_names, thruster_names, std::move(default_est));
-  ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
-  ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
-
-  if (has_obc) {
-    auto native_obc = extract_obc_subsystem(obc_obj, masks);
-
-    std::map<std::string, int> adcs_mode_to_id;
-    for (std::size_t i = 0; i < ctx.adcs_sm_rt.mode_names.size(); ++i) {
-      adcs_mode_to_id[ctx.adcs_sm_rt.mode_names[i]] = static_cast<int>(i);
+// Add the OBC goals to the ADCS goal table, which evaluates them, and renumber
+// the goals in the OBC runtime to match.
+void merge_obc_goals(const hardware::obc::GoalTable &obc_gt, hardware::GoalTable &goal_table,
+                     hardware::obc::OBCRuntime &obc_rt) {
+  if (obc_gt.objects.size() > 1) {
+    std::vector<int> remap(obc_gt.objects.size(), 0);
+    for (std::size_t i = 1; i < obc_gt.objects.size(); ++i) {
+      remap[i] = goal_table.register_goal(obc_gt.objects[i]);
     }
-    // Map OBC goals through ADCS GoalTable so ADCSSMRuntime can evaluate them!
-    hardware::obc::GoalTable obc_gt;
-    ctx.obc_rt = hardware::obc::prepare_obc(
-        native_obc.get(), adcs_mode_to_id, &obc_gt, mask_sensor_names,
-        rw_names, mtq_names, thruster_names, rw_max_momentum);
-    if (obc_gt.objects.size() > 1) {
-      std::vector<int> remap(obc_gt.objects.size(), 0);
-      for (std::size_t i = 1; i < obc_gt.objects.size(); ++i) {
-        remap[i] = goal_table.register_goal(obc_gt.objects[i]);
-      }
-      for (auto &g : ctx.obc_rt.state_adcs_goal)
-        if (g >= 0)
-          g = remap[static_cast<std::size_t>(g)];
-      for (auto &g : ctx.obc_rt.tc_trans_goal)
-        if (g >= 0)
-          g = remap[static_cast<std::size_t>(g)];
-      for (auto &g : ctx.obc_rt.fov_goal)
-        if (g >= 0)
-          g = remap[static_cast<std::size_t>(g)];
-      for (auto &g : ctx.obc_rt.tc_goals)
-        if (g >= 0)
-          g = remap[static_cast<std::size_t>(g)];
-    }
-    ctx.adcs_sm_rt.goal_kinds = goal_table.kinds;
-    ctx.adcs_sm_rt.goal_params = goal_table.params;
-    ctx.adcs_sm_rt.goal_objects = goal_table.objects;
-    ctx.adcs_sm_rt.goal_names = goal_table.names;
-
-    attach_command_session(ctx.obc_rt, member);
-    ctx.obc_work = hardware::obc::init_obc_work(ctx.obc_rt);
-    ctx.obc_every = native_obc->N;
+    for (auto &g : obc_rt.state_adcs_goal)
+      if (g >= 0)
+        g = remap[static_cast<std::size_t>(g)];
+    for (auto &g : obc_rt.tc_trans_goal)
+      if (g >= 0)
+        g = remap[static_cast<std::size_t>(g)];
+    for (auto &g : obc_rt.fov_goal)
+      if (g >= 0)
+        g = remap[static_cast<std::size_t>(g)];
+    for (auto &g : obc_rt.tc_goals)
+      if (g >= 0)
+        g = remap[static_cast<std::size_t>(g)];
   }
+}
 
+// Set up the OBC runtime and its work array, and add its goals to the ADCS.
+void set_obc(const hardware::obc::OBCSubsystem &obc, const DeviceNames &devices,
+             const std::vector<double> &rw_max_momentum, std::size_t member,
+             hardware::GoalTable &goal_table, omni::propagation::ControlLoopContext &ctx) {
+
+  std::map<std::string, int> adcs_mode_to_id;
+  for (std::size_t i = 0; i < ctx.adcs_sm_rt.mode_names.size(); ++i) {
+    adcs_mode_to_id[ctx.adcs_sm_rt.mode_names[i]] = static_cast<int>(i);
+  }
+  // Map OBC goals through ADCS GoalTable so ADCSSMRuntime can evaluate them!
+  hardware::obc::GoalTable obc_gt;
+  ctx.obc_rt =
+      hardware::obc::prepare_obc(&obc, adcs_mode_to_id, &obc_gt, devices.sensors, devices.wheels,
+                                 devices.mtqs, devices.thrusters, rw_max_momentum);
+  merge_obc_goals(obc_gt, goal_table, ctx.obc_rt);
+  ctx.adcs_sm_rt.goal_kinds = goal_table.kinds;
+  ctx.adcs_sm_rt.goal_params = goal_table.params;
+  ctx.adcs_sm_rt.goal_objects = goal_table.objects;
+  ctx.adcs_sm_rt.goal_names = goal_table.names;
+
+  attach_command_session(ctx.obc_rt, member);
+  ctx.obc_work = hardware::obc::init_obc_work(ctx.obc_rt);
+  ctx.obc_every = obc.N;
+}
+
+// Set up the control laws of the ADCS modes and the default controller.
+void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::string> &sensor_names,
+                     const omni::propagation::Runtime &runtime,
+                     const omni::propagation::ModelSatellite *model,
+                     hardware::controllers::ControllerTable &ctrl_table,
+                     omni::propagation::ControlLoopContext &ctx) {
   auto default_ctrl = extract_controller(adcs_ctrl_obj);
   ctx.default_ctrl_idx = ctrl_table.register_controller(default_ctrl);
   // The controllers assume the model satellite's inertia and actuators.
@@ -995,7 +1013,13 @@ omni::propagation::ControlLoopContext build_control_context(
   // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
   ctx.ctrl_rt.bus_inertia = assumed.bus_inertia();
   ctx.ctrl_work = hardware::controllers::init_controller_work();
+}
 
+// Set what the goals need at run time: mu, the ephemeris and the field model.
+// Loads an ephemeris into the runtime when a Sun goal or an OBC condition
+// needs one and the environment has none.
+void set_goal_runtime(double mu, omni::propagation::Runtime &runtime,
+                      omni::propagation::ControlLoopContext &ctx) {
   ctx.goal_runtime.mu = mu;
   if (runtime.ephemeris) {
     ctx.goal_runtime.ephemeris = runtime.ephemeris.get();
@@ -1013,6 +1037,57 @@ omni::propagation::ControlLoopContext build_control_context(
     }
   }
   ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
+}
+
+// Build everything the control loop needs from the Python ADCS and OBC objects.
+// The context stays inactive when there is nothing to control with.
+omni::propagation::ControlLoopContext build_control_context(
+    const py::object &adcs, const py::object &obc_obj, double mu,
+    omni::propagation::Runtime &runtime, const std::vector<hardware::Sensor> &sensors,
+    const omni::propagation::ModelSatellite *model = nullptr, std::size_t member = 0) {
+  check_model_devices(model, runtime, sensors);
+  omni::propagation::ControlLoopContext ctx;
+  const py::object adcs_sm_obj = adcs.attr("state_machine");
+  const py::object adcs_ctrl_obj = adcs.attr("controller");
+  const bool has_obc = !obc_obj.is_none() && !obc_obj.attr("state_machine").is_none();
+  const bool has_sm = !adcs_sm_obj.is_none();
+  const bool has_ctrl = !adcs_ctrl_obj.is_none();
+  if (!has_obc && !has_sm && !has_ctrl) {
+    return ctx;
+  }
+  ctx.active = true;
+
+  const std::vector<std::string> sensor_names = set_sensor_enabled(sensors, ctx);
+  set_sensor_config(sensors, model, ctx);
+  const std::vector<double> rw_max_momentum = set_actuators(adcs, runtime, model, ctx);
+
+  // Device keys in ADCS modes, OBC bindings and telecommands are resolved by
+  // the shared Python layer, the same for every backend. An unknown key raises
+  // there, before anything is integrated.
+  const py::object masks =
+      py::module_::import("GenADCS.backends.shared.device_masks").attr("DeviceMaskResolver")(adcs);
+  const DeviceNames devices = device_names(masks);
+
+  hardware::GoalTable goal_table;
+  hardware::controllers::ControllerTable ctrl_table;
+
+  std::shared_ptr<hardware::ADCSStateMachine> native_adcs_sm;
+  if (has_sm) {
+    native_adcs_sm = extract_adcs_sm(adcs_sm_obj, masks);
+  }
+  auto default_est = extract_default_estimator(adcs);
+  ctx.adcs_sm_rt = hardware::prepare_adcs_sm(native_adcs_sm.get(), &goal_table, &ctrl_table,
+                                             devices.sensors, devices.wheels, devices.mtqs,
+                                             devices.thrusters, std::move(default_est));
+  ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
+  ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
+
+  if (has_obc) {
+    const auto native_obc = extract_obc_subsystem(obc_obj, masks);
+    set_obc(*native_obc, devices, rw_max_momentum, member, goal_table, ctx);
+  }
+  set_controllers(adcs_ctrl_obj, sensor_names, runtime, model, ctrl_table, ctx);
+  set_goal_runtime(mu, runtime, ctx);
   return ctx;
 }
 
