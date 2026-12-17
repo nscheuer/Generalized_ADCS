@@ -35,6 +35,13 @@ struct Runtime {
   Eigen::VectorXd zonals, areas, drag_coefficients, wheel_inertias,
       wheel_commands, wheel_max_momentum, mtq_max_dipole, dipole_commands,
       thruster_thrust;
+  // Keep the existing command storage for native callers. Telemetry and
+  // the estimator read the controller requests before plant limits.
+  Vector &requested_wheel() { return wheel_commands; }
+  const Vector &requested_wheel() const { return wheel_commands; }
+  Vector &requested_dipole() { return dipole_commands; }
+  const Vector &requested_dipole() const { return dipole_commands; }
+
   // Held physical inputs when a model requests more than the plant can
   // deliver. Empty vectors mean the requests can be used directly.
   Eigen::VectorXd applied_wheel, applied_dipole;

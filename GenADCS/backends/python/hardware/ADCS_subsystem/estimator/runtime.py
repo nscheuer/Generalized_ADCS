@@ -332,11 +332,11 @@ def end_thruster_interval(history, old, elapsed, y, runtime):
     row = history[slot]
     row[0] = elapsed
     row[1:4] = old
-    w = 4 + runtime.requested_wheel.size
-    c = w + runtime.requested_dipole.size
-    row[4:w] = runtime.requested_wheel
-    row[w:c] = runtime.requested_dipole
-    row[c:] = y[:row.size - c]
+    dipole_start = 4 + runtime.requested_wheel.size
+    state_start = dipole_start + runtime.requested_dipole.size
+    row[4:dipole_start] = runtime.requested_wheel
+    row[dipole_start:state_start] = runtime.requested_dipole
+    row[state_start:] = y[:row.size - state_start]
 
 
 @njit(cache=True, nogil=True)

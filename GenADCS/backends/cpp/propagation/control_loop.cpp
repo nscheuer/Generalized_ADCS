@@ -91,8 +91,8 @@ void ControlLoopContext::apply_plant_limits(Runtime &runtime) const {
     for (Eigen::Index i = 0; i < limits.size(); ++i)
       applied[i] = std::clamp(request[i], -limits[i], limits[i]);
   };
-  deliver(runtime.wheel_commands, plant_wheel_max, runtime.applied_wheel);
-  deliver(runtime.dipole_commands, plant_mtq_max, runtime.applied_dipole);
+  deliver(runtime.requested_wheel(), plant_wheel_max, runtime.applied_wheel);
+  deliver(runtime.requested_dipole(), plant_mtq_max, runtime.applied_dipole);
 }
 
 void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
@@ -532,12 +532,12 @@ void ControlLoopContext::record_row(Eigen::Index row, const Vector &y,
     output.at("feedforward_rate").row(row) = last_ff_w.transpose();
   if (ctrl_log_flags & 16)
     output.at("reference_torque").row(row) = last_ref_torque.transpose();
-  if ((ctrl_log_flags & 32) && runtime.wheel_commands.size() > 0)
+  if ((ctrl_log_flags & 32) && runtime.requested_wheel().size() > 0)
     output.at("commanded_wheel_torque").row(row) =
-        runtime.wheel_commands.transpose();
-  if ((ctrl_log_flags & 64) && runtime.dipole_commands.size() > 0)
+        runtime.requested_wheel().transpose();
+  if ((ctrl_log_flags & 64) && runtime.requested_dipole().size() > 0)
     output.at("commanded_magnetic_dipole").row(row) =
-        runtime.dipole_commands.transpose();
+        runtime.requested_dipole().transpose();
   if (record_thruster_enabled) {
     // The flags the dynamics use over the step that starts at this row.
     Eigen::MatrixXd &log = output.at("thruster_enabled");

@@ -240,6 +240,8 @@ pub struct ControlLoopContext {
     pub n_thrusters: usize,
     pub recorded_rows: usize,
 
+    // Requested actuator values for feedback, fault recovery and logging.
+    // The plant runtime owns the commands after the hardware limits.
     wheel_commands: Vec<f64>,
     dipole_commands: Vec<f64>,
     sensor_enabled: Vec<bool>,
@@ -448,8 +450,12 @@ impl ControlLoopContext {
                 }
             }
         }
-        deliver(&self.wheel_commands, &self.plant_wheel_max, &mut runtime.wheel_commands);
-        deliver(&self.dipole_commands, &self.plant_mtq_max, &mut runtime.dipole_commands);
+        let requested_wheel = &self.wheel_commands;
+        let requested_dipole = &self.dipole_commands;
+        let applied_wheel = &mut runtime.wheel_commands;
+        let applied_dipole = &mut runtime.dipole_commands;
+        deliver(requested_wheel, &self.plant_wheel_max, applied_wheel);
+        deliver(requested_dipole, &self.plant_mtq_max, applied_dipole);
     }
 
     fn sync_hardware(

@@ -126,10 +126,12 @@ pub struct Runtime {
     pub wheel_axes: Vec<[f64; 3]>,
     pub wheel_inertias: Vec<f64>,
     pub inverse_bus_inertia: [[f64; 3]; 3],
+    /// Applied wheel torques [N m] after plant torque limits.
     pub wheel_commands: Vec<f64>,
     pub wheel_max_momentum: Vec<f64>,
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
+    /// Applied magnetorquer dipoles [A m^2] after plant dipole limits.
     pub dipole_commands: Vec<f64>,
     pub thruster_axes: Vec<[f64; 3]>,
     pub thruster_arms: Vec<[f64; 3]>,
