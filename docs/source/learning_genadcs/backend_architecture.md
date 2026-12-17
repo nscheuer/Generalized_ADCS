@@ -45,6 +45,21 @@ components, and control loop, organized into parallel directory trees under
    gravity forces from the sampled states and model settings at each recording
    time. The intermediate Runge–Kutta stages are omitted.
 
+## Filter step functions are internal
+
+Each backend also exposes the single steps of its attitude filters, such as
+`predict`, `correct` and `step` for the MEKF, `ekf_step`, `ukf_step`,
+`batched_ukf_step`, `srukf_step` and the `_augmented` variants. GenADCS uses
+them to test one backend against another. They are not part of the public
+interface and their arguments differ: Python and Rust take the sensors as a
+`sensor_config` tuple with separate `references`, while C++ takes a list of
+`Sensor` objects that each hold their reference direction. The arguments can
+change without notice.
+
+To run a filter, put an estimator such as `AttitudeMEKF` or
+`AttitudeSequentialUKF` in `ADCSSubsystem(estimator=...)` and call
+`simulate()`. Those classes take the same arguments on every backend.
+
 ## Switching backends seamlessly
 
 Because the model classes (`Satellite`, `Environment`, `DynamicsConfig`,
