@@ -79,3 +79,35 @@ def test_invalid_condition_codes_are_rejected(tmp_path: Path, invalid: dict[str,
     source.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="condition"):
         list(generate(source))
+
+
+@pytest.mark.parametrize(
+    ("section", "index", "key", "value"),
+    [
+        ("sensors", 0, "kind", False),
+        ("sensors", 1, "kind", 1.0),
+        ("sensors", 2, "width", 0),
+        ("sensors", 1, "width", -1),
+        ("sensors", 1, "width", True),
+        ("sensors", 1, "name", "gyroscope"),
+        ("sensors", 1, "cls", "Gyroscope"),
+        ("state", None, "POSITION", -3),
+        ("state", None, "RATES", 3.0),
+        ("magnetic", None, "IGRF14", 3),
+        ("magnetic", None, "WMM", True),
+    ],
+)
+def test_invalid_runtime_layout_fails_before_writing(
+    tmp_path: Path, section: str, index: int | None, key: str, value: object
+) -> None:
+    tools = Path(__file__).resolve().parents[4] / "tools"
+    generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
+    data = json.loads((tools / "runtime_spec.json").read_text())
+    block = data[section]
+    if index is not None:
+        block = block[index]
+    block[key] = value
+    source = tmp_path / "runtime_spec.json"
+    source.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=section):
+        next(generate(source))

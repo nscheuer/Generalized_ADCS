@@ -15,8 +15,21 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
     earth = runpy.run_path(str(BACKENDS / "shared/earth_constants.py"))
     radius = earth["EARTH_EQUATORIAL_RADIUS_M"]
     sensors = spec["sensors"]
-    if [s["kind"] for s in sensors] != list(range(len(sensors))):
-        raise ValueError("sensor IDs must start at zero and match the variant order")
+    # Fail before yielding any files. A bad width would shift later fields.
+    if not sensors or any(
+        type(s["kind"]) is not int or s["kind"] != i for i, s in enumerate(sensors)
+    ):
+        raise ValueError("sensors must have integer IDs in variant order starting at zero")
+    if any(type(s["width"]) is not int or s["width"] < 1 for s in sensors):
+        raise ValueError("sensors must have positive integer widths")
+    for key in ("name", "cls"):
+        if len({s[key] for s in sensors}) != len(sensors):
+            raise ValueError(f"sensors must have unique {key} entries")
+    if any(type(width) is not int or width < 1 for width in spec["state"].values()):
+        raise ValueError("state widths must be positive integers")
+    magnetic = list(spec["magnetic"].values())
+    if any(type(code) is not int for code in magnetic) or len(set(magnetic)) != len(magnetic):
+        raise ValueError("magnetic IDs must be unique integers")
     conditions = {}
     for group, prefix in (("conditions", "COND"), ("monitors", "FDIR")):
         values = spec[group]
