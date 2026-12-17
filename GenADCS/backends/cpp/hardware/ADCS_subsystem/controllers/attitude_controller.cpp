@@ -76,7 +76,9 @@ attitude_controller_step(
   Eigen::VectorXd u_0;
   if (desat_kind == DESAT_HOGAN_SCHAUB) {
     u_0 = hogan_schaub_u0(wheel_momenta, desat_gain, desat_target);
-    hogan_schaub_mtq_dump(wheel_momenta, wheel_axes, desat_mtq_gain,
+    // LP and QP point with the magnetorquers first and dump afterwards.
+    const bool pointing_first = alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP;
+    hogan_schaub_mtq_dump(wheel_momenta, wheel_axes, pointing_first ? 0.0 : desat_mtq_gain,
                           desat_target, readings, sensor_config, mtq_pinv,
                           mtq_max_dipole, dipole_commands);
   } else {
@@ -108,27 +110,18 @@ attitude_controller_step(
   }
 
   if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP) {
-    const Eigen::MatrixXd empty_mtq_axes = Eigen::MatrixXd::Zero(3, 0);
-    const Eigen::VectorXd empty_mtq_max = Eigen::VectorXd::Zero(0);
-    const Eigen::MatrixXd a_mtq_alloc =
-        mtq_dump_active ? empty_mtq_axes : mtq_axes.transpose();
-    const Eigen::Ref<const Eigen::VectorXd> mtq_max_alloc =
-        mtq_dump_active ? Eigen::Ref<const Eigen::VectorXd>(empty_mtq_max)
-                        : Eigen::Ref<const Eigen::VectorXd>(mtq_max_dipole);
-    const auto [u_rw_raw, u_mtq] =
-        (alloc_kind == ALLOC_LP)
-            ? allocate_lp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
-                          b_body, wheel_max_torque, mtq_max_alloc)
-            : allocate_qp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
-                          b_body, wheel_max_torque, mtq_max_alloc);
-    wheel_commands =
-        (desat_kind == DESAT_HOGAN_SCHAUB)
-            ? desaturate_nullspace(u_rw_raw, null_basis, null_proj, u_0,
-                                   wheel_max_torque)
-            : u_rw_raw;
-    if (!mtq_dump_active) {
-      dipole_commands = u_mtq;
+    auto [u_rw, u_mtq] = (alloc_kind == ALLOC_LP)
+                             ? allocate_lp(tau_rw_req, wheel_axes.transpose(), mtq_axes.transpose(),
+                                           b_body, wheel_max_torque, mtq_max_dipole)
+                             : allocate_qp(tau_rw_req, wheel_axes.transpose(), mtq_axes.transpose(),
+                                           b_body, wheel_max_torque, mtq_max_dipole);
+    if (desat_kind == DESAT_HOGAN_SCHAUB) {
+      add_leftover_mtq_dump(u_rw, u_mtq, wheel_momenta, wheel_axes, a_pinv, desat_mtq_gain,
+                            desat_target, b_body, mtq_axes, wheel_max_torque, mtq_max_dipole);
+      u_rw = desaturate_nullspace(u_rw, null_basis, null_proj, u_0, wheel_max_torque);
     }
+    wheel_commands = u_rw;
+    dipole_commands = u_mtq;
   } else if (alloc_kind == ALLOC_L2) {
     wheel_commands =
         allocate_l2(tau_rw_req, a_pinv, null_proj, u_0, wheel_max_torque);

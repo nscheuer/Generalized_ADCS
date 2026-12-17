@@ -8,6 +8,15 @@ import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.shared.preparation import prepare_run, run_options
+from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
+from GenADCS.backends.shared.sensor_records import (
+    CoarseSun,
+    FineDirection,
+    Receiver,
+    StarTracker,
+    VectorSensor,
+    lower_sensor,
+)
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
@@ -24,68 +33,67 @@ from GenADCS.backends.shared.validation import (
 )
 
 
-def _sensor_bias(sensor):
-    """The sensor's bias model when it has one (drift, random walk or scale factor), else its constant bias."""
-    model = getattr(sensor, "bias_model", None)
-    if model is None or not (
-        np.any(model.drift_rate) or np.any(model.std_bias) or np.any(model.scale_factor_error)
-    ):
-        return sensor.bias
-    model = model.copy()
-    model.bias = np.atleast_1d(np.array(sensor.bias, dtype=float))
-    return model
-
-
-def _to_cpp_sensor(sensor, sensors_mod):
-    name = type(sensor).__name__
-    cls = getattr(sensors_mod, name, None)
-    if cls is None:
-        raise TypeError(f"unsupported sensor {name!r}")
+def _to_cpp_sensor(sensor, index, sensors_mod):
+    """The sensor itself when it is already native, else a native copy of its record."""
+    record = lower_sensor(sensor, index)
+    cls = getattr(sensors_mod, SENSOR_SPECS[record.kind].name)
     if isinstance(sensor, cls):
         return sensor
-    if name in ("Gyroscope", "Magnetometer", "Accelerometer"):
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-        )
-    elif name == "CoarseSunSensor":
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.normal, sensor.sensitivity, sensor.saturation_value,
-            sensor.noise_variance, _sensor_bias(sensor), sensor.fov_half_angle,
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-            albedo=float(getattr(sensor, "albedo", 0.0)),
-            earth_radius=float(getattr(sensor, "earth_radius", 6378137.0)),
-        )
-    elif name in ("FineSunSensor", "FineEarthSensor"):
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.noise, _sensor_bias(sensor), sensor.fov_half_angles,
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-        )
-    elif name == "GNSS":
-        converted = cls(
-            sensor.noise, _sensor_bias(sensor),
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-        )
-    elif name == "AutonomousStarTracker":
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
-            fov_half_angle=sensor.fov_half_angle,
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-            earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
-            min_stars=int(getattr(sensor, "min_stars", 0)),
-            star_fov_half_angle=getattr(sensor, "star_fov_half_angle", np.deg2rad(10.0)),
-            star_catalogue=(None if getattr(sensor, "use_environment_catalogue", False)
-                            else getattr(sensor, "star_catalogue", None)),
-            moon_exclusion_half_angle=getattr(sensor, "moon_exclusion_half_angle", 0.0),
-        )
+    if isinstance(record, StarTracker):
+        # A tracker applies no bias; the constructor only stores it.
+        bias = record.bias
     else:
-        raise TypeError(f"unsupported sensor {name!r}")
-    if not getattr(sensor, "enabled", True):
-        converted.enabled = False
+        bias = record.bias if record.bias_model.is_constant else record.bias_model
+    if isinstance(record, Receiver):
+        converted = cls(record.noise, bias, estimate_bias=record.estimate_bias)
+    else:
+        mounting = (record.position, record.orientation, record.misalignment)
+        if isinstance(record, VectorSensor):
+            converted = cls(
+                *mounting,
+                record.saturation_value,
+                record.noise,
+                bias,
+                estimate_bias=record.estimate_bias,
+            )
+        elif isinstance(record, FineDirection):
+            converted = cls(
+                *mounting,
+                record.noise,
+                bias,
+                record.fov_half_angles,
+                estimate_bias=record.estimate_bias,
+            )
+        elif isinstance(record, CoarseSun):
+            converted = cls(
+                *mounting,
+                record.normal,
+                record.sensitivity,
+                record.saturation_value,
+                record.noise_variance,
+                record.bias[0] if bias is record.bias else bias,
+                record.fov_half_angle,
+                estimate_bias=record.estimate_bias,
+                albedo=record.albedo,
+                earth_radius=record.earth_radius,
+            )
+        else:
+            converted = cls(
+                *mounting,
+                record.saturation_value,
+                record.noise,
+                bias,
+                fov_half_angle=record.fov_half_angle,
+                estimate_bias=record.estimate_bias,
+                earth_limb_margin=record.earth_limb_margin,
+                min_stars=record.min_stars,
+                star_fov_half_angle=record.star_fov_half_angle,
+                star_catalogue=(
+                    None if record.use_environment_catalogue else record.star_catalogue
+                ),
+                moon_exclusion_half_angle=record.moon_exclusion_half_angle,
+            )
+    converted.enabled = record.enabled
     return converted
 
 
@@ -253,7 +261,10 @@ def _as_cpp_adcs(adcs, estimator_adcs=None, native_estimators=None):
             converted[key] = _to_cpp_orbit_estimator(source, orbit_mod)
         return converted[key]
 
-    sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
+    sensors = tuple(
+        _to_cpp_sensor(sensor, index, sensors_mod)
+        for index, sensor in enumerate(getattr(adcs, "sensors", ()))
+    )
     estimator = convert_estimator(getattr(adcs, "estimator", None))
     orbit_estimator = convert_orbit_estimator(getattr(adcs, "orbit_estimator", None))
     sm = getattr(adcs, "state_machine", None)

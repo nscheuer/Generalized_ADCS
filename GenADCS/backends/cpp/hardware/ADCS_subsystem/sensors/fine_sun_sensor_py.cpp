@@ -125,6 +125,7 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
       .def_readwrite("estimate_bias", &native_sensors::FineSunSensor::estimate_bias)
       .def_readwrite("seed", &native_sensors::FineSunSensor::seed)
       .def_readonly("noise", &native_sensors::FineSunSensor::noise)
+      .def_readonly("noise_cholesky", &native_sensors::FineSunSensor::noise_cholesky)
       .def_readonly("bias", &native_sensors::FineSunSensor::bias)
       .def_readonly("fov_half_angles",
                     &native_sensors::FineSunSensor::fov_half_angles)
