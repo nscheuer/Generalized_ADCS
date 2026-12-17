@@ -1,29 +1,13 @@
 name: Test source and wheel distributions
 
 on:
+  # PRs skip these builds; the normal CI matrix already compiles both backends
+  # there. Build and test the distributions on main, on demand, and when the
+  # publish workflow calls this file for a release tag.
   workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
-  pull_request:
-    # The normal CI matrix already compiles both backends on every PR.
-    # Repeat those builds for changes to packaging and the native inputs.
-    paths:
-      - '.github/workflows/ci-distributions.yml'
-      - '.github/workflows/publish.yml'
-      - '.github/scripts/distribution_smoke.py'
-      - '.github/scripts/check_candidate.py'
-      - 'GenADCS/tests/backends/shared/test_distribution_set.py'
-      - '.github/scripts/rewrite_readme_links.py'
-      - 'setup.py'
-      - 'pyproject.toml'
-      - 'MANIFEST.in'
-      - 'LICENSE'
-      - 'NOTICE'
-      - 'GenADCS/backends/cpp/CMakeLists.txt'
-      - 'GenADCS/backends/rust/**/Cargo.toml'
-      - 'GenADCS/backends/rust/Cargo.lock'
-      - 'GenADCS/kernels/**'
 
 permissions:
   contents: read
