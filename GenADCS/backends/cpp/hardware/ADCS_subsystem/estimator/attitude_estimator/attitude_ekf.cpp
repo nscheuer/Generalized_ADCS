@@ -29,6 +29,7 @@ using Vector7d = Eigen::Matrix<double, 7, 1>;
 
 Eigen::Vector4d propagate_quaternion(const Eigen::Vector4d &q,
                                      const Eigen::Vector3d &w, double dt) {
+  // q maps inertial to body, so a body rate w turns it by -w * dt.
   return vec(expmap(-w * dt) * quat(q));
 }
 Vector7d transition(const Vector7d &x, double dt) {
@@ -175,7 +176,7 @@ EKFCorrection AttitudeEKF::correct(const State &state,
   const Vector7d delta = gain * residual;
   Eigen::Vector4d q = state.quaternion + delta.head<4>();
   if (!q.allFinite() || q.norm() == 0.0) {
-    throw std::invalid_argument("EKF quaternion correction is invalid");
+    throw EstimatorFailure("EKF quaternion correction is invalid");
   }
   q.normalize();
   const Eigen::Matrix<double, 7, 7> remainder =
@@ -266,6 +267,8 @@ State AttitudeEKF::step(const State &state,
             correct_star_tracker(current, value.head<4>(), vec(mount), noise)
                 .state;
       }
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: EKF measurement update skipped (" << e.what()
                 << ")\n";
@@ -430,6 +433,8 @@ void AttitudeEKF::update_sample(State &current,
                               correction.innovation));
       }
       current = correction.state;
+    } catch (const EstimatorFailure &) {
+      throw;
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: EKF measurement update skipped (" << e.what()
                 << ")\n";

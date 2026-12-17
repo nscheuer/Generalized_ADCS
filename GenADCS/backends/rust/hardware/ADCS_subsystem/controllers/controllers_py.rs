@@ -553,12 +553,24 @@ pub struct PyLovera {
 #[pymethods]
 impl PyLovera {
     #[new]
-    #[pyo3(signature = (kp, kd, epsilon=1.0))]
-    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny, epsilon: f64) -> PyResult<(Self, PyController)> {
+    #[pyo3(signature = (kp, kd, epsilon=1.0, gyro_compensation=false))]
+    fn new(
+        py: Python<'_>,
+        kp: &PyAny,
+        kd: &PyAny,
+        epsilon: f64,
+        gyro_compensation: bool,
+    ) -> PyResult<(Self, PyController)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let inner = NativeLovera::new(kp_in, kd_in, epsilon).map_err(PyValueError::new_err)?;
+        let mut inner = NativeLovera::new(kp_in, kd_in, epsilon).map_err(PyValueError::new_err)?;
+        inner.gyro_compensation = gyro_compensation;
         Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn gyro_compensation(&self) -> bool {
+        self.inner.gyro_compensation
     }
 
     #[getter]
@@ -603,11 +615,23 @@ pub struct PyWisniewski {
 #[pymethods]
 impl PyWisniewski {
     #[new]
-    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyController)> {
+    #[pyo3(signature = (kp, kd, gyro_compensation=false))]
+    fn new(
+        py: Python<'_>,
+        kp: &PyAny,
+        kd: &PyAny,
+        gyro_compensation: bool,
+    ) -> PyResult<(Self, PyController)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let inner = NativeWisniewski::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        let mut inner = NativeWisniewski::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        inner.gyro_compensation = gyro_compensation;
         Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn gyro_compensation(&self) -> bool {
+        self.inner.gyro_compensation
     }
 
     #[getter]

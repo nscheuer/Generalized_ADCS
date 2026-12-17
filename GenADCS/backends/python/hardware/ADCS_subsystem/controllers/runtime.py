@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared.controller_records import snapshot_controller
+
 from .attitude_controller import AttitudeController
 from .attitude_controller import step as attitude_step
-from .bcross import BCross
 from .bcross import step as bcross_step
-from .bdot import BDot
 from .bdot import step as bdot_step
 from .controller import (
     CTRL_ATTITUDE,
@@ -29,7 +29,6 @@ from .controller import (
 from .custom import CustomController, CustomRuntime, prepare_custom, step_custom
 from .lovera import Lovera
 from .lovera import step as lovera_step
-from .magspin import MagSpin
 from .magspin import step as magspin_step
 from .wisniewski import Wisniewski
 from .wisniewski import step as wisniewski_step
@@ -40,9 +39,6 @@ if TYPE_CHECKING:
     )
 
 _CTRL_PARAM_WIDTH = 8
-_BUILTINS = {
-    cls.kind: cls for cls in (NoController, BDot, BCross, Lovera, Wisniewski, MagSpin, AttitudeController)
-}
 
 
 class ControllerTable:
@@ -64,21 +60,14 @@ class ControllerTable:
             if controller.kind != CTRL_CUSTOM:
                 raise TypeError("CustomController subclasses must keep the custom controller kind")
         else:
-            builtin = _BUILTINS.get(getattr(controller, "kind", None))
-            if (
-                builtin is None
-                or not isinstance(controller, builtin)
-                or getattr(controller, "kernel", None) is not getattr(builtin, "kernel", None)
-            ):
-                raise TypeError("Use CustomController(kernel) to supply a custom control law")
+            controller = snapshot_controller(controller, "Python")
             if isinstance(controller, NoController):
                 return 0
         p = controller.to_params()
         if isinstance(controller, AttitudeController):
             kp_mat, kd_mat = controller.feedback.to_matrices()
         elif isinstance(controller, (Lovera, Wisniewski)):
-            kp_mat = controller._kp_mat.copy()
-            kd_mat = controller._kd_mat.copy()
+            kp_mat, kd_mat = controller.to_matrices()
         else:
             kp_mat = np.zeros((3, 3), dtype=np.float64)
             kd_mat = np.zeros((3, 3), dtype=np.float64)
@@ -376,6 +365,8 @@ def step_controller(
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
     time_s: float = 0.0,
+    goal_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    roll: int = -1,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Dispatch to the compiled control law for ``ctrl_idx``."""
     kind = ctrl_rt.kinds[ctrl_idx]
@@ -384,8 +375,22 @@ def step_controller(
 
     if kind == CTRL_CUSTOM:
         step_custom(
-            ctrl_idx, time_s, dt_ctrl, q, omega, q_goal, w_goal, wheel_momenta,
-            readings, sensor_config[9], ctrl_rt, ctrl_work, wheel_commands, dipole_commands,
+            ctrl_idx,
+            time_s,
+            dt_ctrl,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            readings,
+            sensor_config[9],
+            ctrl_rt,
+            ctrl_work,
+            wheel_commands,
+            dipole_commands,
+            goal_axis,
+            roll,
         )
         return nan_3, nan_q, nan_3, nan_3
 
@@ -431,6 +436,13 @@ def step_controller(
             )
         return nan_3, nan_q, nan_3, nan_3
 
+    gyro_torque = None
+    if kind in (CTRL_LOVERA, CTRL_WISNIEWSKI) and ctrl_rt.params[ctrl_idx, 1] != 0.0:
+        momentum = ctrl_rt.total_inertia @ omega
+        for w in range(ctrl_rt.wheel_axes.shape[0]):
+            momentum += ctrl_rt.wheel_axes[w] * wheel_momenta[w]
+        gyro_torque = np.cross(omega, momentum)
+
     if kind == CTRL_LOVERA:
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
@@ -448,6 +460,7 @@ def step_controller(
                 ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                gyro_torque,
             )
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3
@@ -468,6 +481,7 @@ def step_controller(
                 ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                gyro_torque,
             )
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3
@@ -492,6 +506,7 @@ def step_controller(
                 ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
+                goal_axis,
             )
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3

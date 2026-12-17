@@ -6,10 +6,32 @@ This code runs during setup. Each simulation compiles its own command table.
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 Command = tuple[float, str] | tuple[float, str, Any]
+
+
+def trigger_kind(trigger: object) -> str:
+    """Return the registered trigger name without loading optional extensions.
+
+    A subclass can override the condition in Python. The compiled tables have
+    no way to run that override, even when its name matches a built-in class.
+    """
+    cls = type(trigger)
+    for backend in ("python", "cpp", "rust"):
+        module = sys.modules.get(f"GenADCS.backends.{backend}.hardware.OBC_subsystem")
+        if module is None or not isinstance(trigger, module.Trigger):
+            continue
+        if (
+            cls is not module.Trigger
+            and cls.__name__ in module.__all__
+            and getattr(module, cls.__name__, None) is cls
+        ):
+            return cls.__name__
+        raise NotImplementedError(f"Unsupported OBC trigger: {cls.__name__}")
+    raise TypeError(f"Expected an OBC trigger, got {cls.__name__}")
 
 
 class _Bindings(dict):

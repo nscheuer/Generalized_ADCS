@@ -591,13 +591,12 @@ private:
            static_cast<int>(hold_sources.size()));
       hold_sources.push_back(sources);
     } else if (const auto *fov = dynamic_cast<const InFOV *>(t)) {
-      emit_place(COND_IN_FOV, fov->lat(), fov->lon(), fov->alt(),
+      emit_place(COND_IN_FOV, fov->lat(), fov->lon(), fov->alt_km(),
                  std::cos(radians(fov->max_off_nadir_deg())), fov->negate());
     } else if (const auto *station =
                    dynamic_cast<const GroundStationElevationAbove *>(t)) {
-      emit_place(COND_GS_ELEV_ABOVE, station->lat(), station->lon(),
-                 station->alt(), std::sin(radians(station->min_el_deg())),
-                 station->negate());
+      emit_place(COND_GS_ELEV_ABOVE, station->lat(), station->lon(), station->alt_km(),
+                 std::sin(radians(station->min_el_deg())), station->negate());
     } else if (const auto *below = dynamic_cast<const SunAngleBelow *>(t)) {
       emit_sun(COND_SUN_ANGLE_BELOW, *below, below->max_deg());
     } else if (const auto *above = dynamic_cast<const SunAngleAbove *>(t)) {
@@ -665,6 +664,9 @@ private:
     }
     if (const auto *c = dynamic_cast<const EstimatorValid *>(t)) {
       return emit_flag(COND_EST_VALID, c->negate());
+    }
+    if (const auto *c = dynamic_cast<const EstimatorFailed *>(t)) {
+      return emit_flag(COND_EST_FAILED, c->negate());
     }
     throw std::invalid_argument("unsupported condition trigger");
   }
@@ -790,9 +792,8 @@ Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
                              devices.sensor_mask(command->sensors()),
                              devices.actuator_masks(command->actuators())});
     } else if (const auto *fov = dynamic_cast<const InFOV *>(trigger)) {
-      const auto place =
-          std::make_shared<omni::hardware::goals::CoordinateGoal>(
-              fov->lat(), fov->lon(), fov->alt());
+      const auto place = std::make_shared<omni::hardware::goals::CoordinateGoal>(
+          fov->lat(), fov->lon(), fov->alt_km());
       int goal = -1;
       if (fov->goal()) {
         goal = goals.register_goal(fov->goal());
@@ -1077,6 +1078,7 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   work[3] = 0.0;
   work[4] = 0.0;
   work[5] = 0.0;
+  work[ESTIMATOR_FAILED_SLOT] = 0.0;
   const auto ns = static_cast<std::size_t>(runtime.n_states);
   const auto init = static_cast<std::size_t>(runtime.initial_state);
   for (std::size_t i = 0; i < n_after; ++i) {
@@ -1281,8 +1283,11 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_RATE_ERR_ABOVE:
       stack[sp++] = rate_err > param;
       break;
+    case COND_EST_FAILED:
+      stack[sp++] = work[ESTIMATOR_FAILED_SLOT] != 0.0;
+      break;
     case COND_EST_VALID:
-      stack[sp++] = est_valid;
+      stack[sp++] = est_valid && work[ESTIMATOR_FAILED_SLOT] == 0.0;
       break;
     default:
       break;

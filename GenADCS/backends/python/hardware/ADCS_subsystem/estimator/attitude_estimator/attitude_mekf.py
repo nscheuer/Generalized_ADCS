@@ -57,6 +57,7 @@ def predict(
     """Propagate the nominal state and its left/body attitude error."""
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     rotation = -w * dt
     increment = rotation_vector_to_quaternion(rotation)
     q_next = normalize_quaternion(multiply(increment, q))

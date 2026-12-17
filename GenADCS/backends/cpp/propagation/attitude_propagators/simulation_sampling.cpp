@@ -5,8 +5,7 @@
 #include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include <array>
-#include <tuple>
-#include <iostream>
+#include <cmath>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -640,18 +639,89 @@ void SimulationSampler::sample(const Vector &state, double time,
   }
   if (orbit_estimator_)
     update_orbit(time);
-  // Keep the last relative momentum per wheel, even in modes without an
-  // augmented filter. After a switch both samples use the new model's axes.
-  const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
-  if (!uses_wheel_impulse() && previous_wheel_momenta_.size() > 0)
+  // Only a running impulse-based prediction needs the previous sample.
+  // During recovery, keep the latest value for the replacement filter.
+  const bool blocked = health_ == Health::Blocked;
+  if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
     previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
-  if (!estimator_) {
-    // A mode without an estimator still advances the clock, so the next
-    // estimator predicts over one sensor interval, as in Python.
-    thruster_boundaries_.clear();
-    previous_time_ = time;
+  if (estimator_ && !blocked) {
+    try {
+      update_attitude(state, time);
+    } catch (const est::EstimatorFailure &failure) {
+      if (!recover_)
+        throw est::EstimatorFailure("C++ satellite " + std::to_string(satellite_index_) + " " +
+                                    estimator_name() +
+                                    " estimator failure at t=" + std::to_string(time) +
+                                    " s (tick " + std::to_string(tick) + "): " + failure.what());
+      health_ = Health::Blocked;
+      // Discard any partially written estimate, keeping this tick's actual
+      // sensor readings and the independent orbit solution.
+      for (const auto &name : est_fields_)
+        if (auto it = scratch_.find(name); it != scratch_.end())
+          it->second.setConstant(std::numeric_limits<double>::quiet_NaN());
+      if (previous_wheel_momenta_.size() > 0)
+        previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
+    }
+  }
+  // Keep advancing time and the sensor history even when a filter is
+  // disabled or blocked. Its replacement predicts just one interval.
+  thruster_boundaries_.clear();
+  previous_time_ = time;
+  if (!estimator_ || !estimator_valid())
+    std::fill(expected_missing_.begin(), expected_missing_.end(), 0.0);
+}
+
+const char *SimulationSampler::estimator_name() const {
+  if (quest_)
+    return "AttitudeQUEST";
+  if (triad_)
+    return "AttitudeTRIAD";
+  if (request_)
+    return "AttitudeREQUEST";
+  if (ekf_)
+    return "AttitudeEKF";
+  if (ukf_)
+    return "AttitudeSequentialUKF";
+  if (batched_ukf_)
+    return "AttitudeBatchedUKF";
+  if (srukf_)
+    return "AttitudeSequentialSRUKF";
+  if (aug_mekf_)
+    return "AugmentedAttitudeMEKF";
+  if (aug_ukf_)
+    return "AugmentedAttitudeUKF";
+  if (aug_srukf_)
+    return "AugmentedAttitudeSRUKF";
+  return "AttitudeMEKF";
+}
+
+void SimulationSampler::check_solution() {
+  if (!estimate_.quaternion.allFinite() || estimate_.quaternion.isZero(0.0))
+    throw est::EstimatorFailure("invalid quaternion");
+  if (!estimate_.rate.allFinite())
+    throw est::EstimatorFailure("non-finite angular rate");
+  if ((aug_mekf_ || aug_ukf_ || aug_srukf_) && !aug_estimate_.aug_state.allFinite())
+    throw est::EstimatorFailure("non-finite augmented state");
+
+  // Determinations supply only the attitude block. Nine NaNs indicate
+  // insufficient geometry, so a new reading can still restore the solution.
+  const bool determination = quest_ || triad_ || request_;
+  const Eigen::Index size = determination ? 3 : estimate_.covariance.rows();
+  const auto covariance = estimate_.covariance.topLeftCorner(size, size);
+  if (determination && covariance.array().isNaN().all()) {
+    if (health_ != Health::Acquiring)
+      health_ = Health::Lost;
     return;
   }
+  if (!covariance.allFinite())
+    throw est::EstimatorFailure("non-finite covariance");
+  if ((covariance.diagonal().array() < -1e-12).any())
+    throw est::EstimatorFailure("negative variance");
+  health_ = Health::Valid;
+}
+
+void SimulationSampler::update_attitude(const Vector &state, double time) {
+  const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const Eigen::Vector3d pos = orbit_reference(state).head<3>();
   const double jd = epoch_ + time / 86400.0;
   Eigen::Vector3d field = Eigen::Vector3d::Constant(
@@ -700,17 +770,18 @@ void SimulationSampler::sample(const Vector &state, double time,
       if (!uses_wheel_impulse() || n_w == 0)
         return process_->advance(env, std::move(commands), std::move(momentum));
 
-      // Relative wheel impulse already includes rotor acceleration and any
-      // saturation. Project it through the assumed axes once. The actuator
-      // axes still enter the held-input covariance through the Jacobian.
+      // The observed change already includes rotor acceleration and any
+      // saturation. With rotor inertias zeroed in load_process_model, this
+      // equivalent command applies the impulse once and advances momentum
+      // linearly between the two samples at every RK4 stage.
       if (end_time > previous_time_)
-        env.segment<3>(14) += process_->wheel_axes.transpose() *
-                               (previous_wheel_momenta_ - momentum) /
-                               (end_time - previous_time_);
-      commands.head(n_w).setZero();
-      previous_wheel_momenta_ = momentum;
-      auto part = process_->advance(env, std::move(commands), std::move(momentum));
+        commands.head(n_w) = (previous_wheel_momenta_ - momentum) / (end_time - previous_time_);
+      else
+        commands.head(n_w).setZero();
+      auto part = process_->advance(env, std::move(commands), momentum);
+      // A newly switched model has no memory of the previous sample.
       part.momentum = previous_wheel_momenta_;
+      previous_wheel_momenta_ = std::move(momentum);
       return part;
     };
     // Predict only at changes inside this interval. The regular update below
@@ -734,109 +805,89 @@ void SimulationSampler::sample(const Vector &state, double time,
       inputs.emplace(advance(state, time, held_commands(runtime_), torque));
     }
   }
-  thruster_boundaries_.clear();
   const est::ProcessModel *model = process_ ? &*process_ : nullptr;
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;
-  try {
-    if (augmented) {
-      if (inputs)
-        predict_augmented_interval(time - previous_time_, *inputs);
-      // In constant-rate mode update_sample also handles the prediction.
-      const double dt = inputs ? 0.0 : time - previous_time_;
-      const Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
-      const Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
-      if (aug_mekf_) {
-        est::AugmentedAttitudeMEKF::update_sample(
-            aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, dt, state,
-            readings_, devices_, scratch_, 0);
-      } else if (aug_ukf_) {
-        est::AugmentedAttitudeUKF::update_sample(
-            aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, dt, state,
-            readings_, devices_, scratch_, 0, aug_ukf_->alpha, aug_ukf_->beta,
-            aug_ukf_->kappa);
-      } else {
-        est::AugmentedAttitudeSRUKF::update_sample(
-            aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, dt, state,
-            readings_, devices_, scratch_, 0, aug_srukf_->alpha,
-            aug_srukf_->beta, aug_srukf_->kappa);
-      }
-      estimate_.quaternion = aug_estimate_.quaternion;
-      estimate_.rate = aug_estimate_.rate;
-      estimate_.covariance = aug_estimate_.covariance;
-    } else if (ekf_)
-      est::AttitudeEKF::update_sample(estimate_, estimator_->acceleration_psd,
-                                      time - previous_time_, state, readings_,
-                                      devices_, scratch_, 0, model,
-                                      process_inputs);
-    else if (ukf_)
-      est::AttitudeSequentialUKF::update_sample(
-          estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-          readings_, devices_, diagnostics(), 0, ukf_->alpha, ukf_->beta,
-          ukf_->kappa, ukf_->fine_sensor_underweighting, no_reading_update,
-          sun_lit, model, process_inputs);
-    else if (batched_ukf_)
-      diagnostics().update_sample(
-          estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-          readings_, devices_, 0, batched_ukf_->alpha, batched_ukf_->beta,
-          batched_ukf_->kappa, model, process_inputs);
-    else if (srukf_)
-      est::AttitudeSequentialSRUKF::update_sample(
-          estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-          readings_, devices_, diagnostics(), 0, srukf_->alpha, srukf_->beta,
-          srukf_->kappa, srukf_->fine_sensor_underweighting, no_reading_update,
-          sun_lit, model, process_inputs);
-    else if (quest_ || triad_ || request_) {
-      // One weight per ADCS sensor (validated in switch_estimator); empty
-      // weights count as 1.0 for every sensor.
-      const Eigen::VectorXd det_weights =
-          (quest_ && quest_->weights.has_value())       ? *quest_->weights
-          : (request_ && request_->weights.has_value()) ? *request_->weights
-                                                        : Eigen::VectorXd();
-      if (request_)
-        est::step_request(estimate_.quaternion, estimate_.rate,
-                          estimate_.covariance, request_memory_, request_->rho,
-                          time - previous_time_, readings_, devices_, field,
-                          sun, -pos, det_weights);
-      else
-        est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
-                                estimate_.rate, estimate_.covariance,
-                                readings_, devices_, field, sun, -pos,
-                                det_weights);
-      if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
-        it->second.row(0) = estimate_.quaternion.transpose();
-      if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
-        it->second.row(0) = estimate_.rate.transpose();
-      if (auto it = scratch_.find("estimated_covariance"); it != scratch_.end())
-        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
-            estimate_.covariance.data(), estimate_.covariance.size());
-      if (auto it = scratch_.find("estimated_attitude_covariance");
-          it != scratch_.end()) {
-        const Eigen::Matrix3d p_att = estimate_.covariance.topLeftCorner<3, 3>();
-        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(p_att.data(), 9);
-      }
-      if (auto it = scratch_.find("estimated_rate_covariance");
-          it != scratch_.end()) {
-        const Eigen::Matrix3d p_rate = estimate_.covariance.block<3, 3>(3, 3);
-        it->second.row(0) =
-            Eigen::Map<const Eigen::RowVectorXd>(p_rate.data(), 9);
-      }
-    } else
-      est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
-                                       time - previous_time_, state, readings_,
-                                       devices_, scratch_, 0, model,
-                                       process_inputs);
-  } catch (const std::invalid_argument &e) {
-    if (augmented)
-      throw;
-    std::cerr << "WARNING: estimator update skipped (" << e.what() << ")\n";
-  }
-  if (!expected_missing_.empty())
+  if (augmented) {
+    if (inputs)
+      predict_augmented_interval(time - previous_time_, *inputs);
+    // In constant-rate mode update_sample also handles the prediction.
+    const double dt = inputs ? 0.0 : time - previous_time_;
+    const Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
+    const Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
+    if (aug_mekf_) {
+      est::AugmentedAttitudeMEKF::update_sample(aug_estimate_, estimator_->acceleration_psd,
+                                                aug_config_, applied_torque, wheel_momentum, field,
+                                                dt, state, readings_, devices_, scratch_, 0);
+    } else if (aug_ukf_) {
+      est::AugmentedAttitudeUKF::update_sample(aug_estimate_, estimator_->acceleration_psd,
+                                               aug_config_, applied_torque, wheel_momentum, field,
+                                               dt, state, readings_, devices_, scratch_, 0,
+                                               aug_ukf_->alpha, aug_ukf_->beta, aug_ukf_->kappa);
+    } else {
+      est::AugmentedAttitudeSRUKF::update_sample(
+          aug_estimate_, estimator_->acceleration_psd, aug_config_, applied_torque, wheel_momentum,
+          field, dt, state, readings_, devices_, scratch_, 0, aug_srukf_->alpha, aug_srukf_->beta,
+          aug_srukf_->kappa);
+    }
+    estimate_.quaternion = aug_estimate_.quaternion;
+    estimate_.rate = aug_estimate_.rate;
+    estimate_.covariance = aug_estimate_.covariance;
+  } else if (ekf_)
+    est::AttitudeEKF::update_sample(estimate_, estimator_->acceleration_psd, time - previous_time_,
+                                    state, readings_, devices_, scratch_, 0, model, process_inputs);
+  else if (ukf_)
+    est::AttitudeSequentialUKF::update_sample(
+        estimate_, estimator_->acceleration_psd, time - previous_time_, state, readings_, devices_,
+        diagnostics(), 0, ukf_->alpha, ukf_->beta, ukf_->kappa, ukf_->fine_sensor_underweighting,
+        no_reading_update, sun_lit, model, process_inputs);
+  else if (batched_ukf_)
+    diagnostics().update_sample(estimate_, estimator_->acceleration_psd, time - previous_time_,
+                                state, readings_, devices_, 0, batched_ukf_->alpha,
+                                batched_ukf_->beta, batched_ukf_->kappa, model, process_inputs);
+  else if (srukf_)
+    est::AttitudeSequentialSRUKF::update_sample(
+        estimate_, estimator_->acceleration_psd, time - previous_time_, state, readings_, devices_,
+        diagnostics(), 0, srukf_->alpha, srukf_->beta, srukf_->kappa,
+        srukf_->fine_sensor_underweighting, no_reading_update, sun_lit, model, process_inputs);
+  else if (quest_ || triad_ || request_) {
+    // One weight per ADCS sensor (validated in switch_estimator); empty
+    // weights count as 1.0 for every sensor.
+    const Eigen::VectorXd det_weights = (quest_ && quest_->weights.has_value()) ? *quest_->weights
+                                        : (request_ && request_->weights.has_value())
+                                            ? *request_->weights
+                                            : Eigen::VectorXd();
+    if (request_)
+      est::step_request(estimate_.quaternion, estimate_.rate, estimate_.covariance, request_memory_,
+                        request_->rho, time - previous_time_, readings_, devices_, field, sun, -pos,
+                        det_weights);
+    else
+      est::step_determination(quest_ ? 9 : 10, estimate_.quaternion, estimate_.rate,
+                              estimate_.covariance, readings_, devices_, field, sun, -pos,
+                              det_weights);
+    if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
+      it->second.row(0) = estimate_.quaternion.transpose();
+    if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
+      it->second.row(0) = estimate_.rate.transpose();
+    if (auto it = scratch_.find("estimated_covariance"); it != scratch_.end())
+      it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(estimate_.covariance.data(),
+                                                               estimate_.covariance.size());
+    if (auto it = scratch_.find("estimated_attitude_covariance"); it != scratch_.end()) {
+      const Eigen::Matrix3d p_att = estimate_.covariance.topLeftCorner<3, 3>();
+      it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(p_att.data(), 9);
+    }
+    if (auto it = scratch_.find("estimated_rate_covariance"); it != scratch_.end()) {
+      const Eigen::Matrix3d p_rate = estimate_.covariance.block<3, 3>(3, 3);
+      it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(p_rate.data(), 9);
+    }
+  } else
+    est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd, time - previous_time_,
+                                     state, readings_, devices_, scratch_, 0, model,
+                                     process_inputs);
+  check_solution();
+  if (!expected_missing_.empty() && estimator_valid())
     count_missing_expected_readings(pos, sun);
-  previous_time_ = time;
 }
+
 void SimulationSampler::update_orbit(double time) {
   std::vector<est::orbit::OrbitMeasurement> measurements;
   measurements.reserve(gnss_devices_.size());
@@ -924,8 +975,10 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       estimate_.quaternion, estimate_.rate,
       source_augmented ? aug_estimate_.aug_state : Eigen::VectorXd(),
       estimate_.covariance};
+  const bool failed = estimator_failed();
   estimator_ = new_estimator;
   if (!estimator_) {
+    health_ = failed ? Health::Lost : Health::Valid;
     process_.reset();
     ekf_ = false;
     ukf_ = nullptr;
@@ -977,7 +1030,12 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       process_->flags |= est::kResidualDipole;
     }
   }
-  if (!first_load && !reset) {
+  // A disabled mode cannot acknowledge a fault. Load a replacement
+  // from its prior and keep the latch until the first validated update.
+  health_ = failed                           ? Health::Lost
+            : (quest_ || triad_ || request_) ? Health::Acquiring
+                                             : Health::Valid;
+  if (!first_load && !reset && !failed) {
     if (source_none || quest_ || triad_ || request_) {
       // After a mode without an estimator the held attitude and rate carry
       // and the covariance is the prior. A determination (QUEST, TRIAD or

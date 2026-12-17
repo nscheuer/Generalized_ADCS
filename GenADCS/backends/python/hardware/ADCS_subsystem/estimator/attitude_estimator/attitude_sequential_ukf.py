@@ -213,6 +213,8 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
             for j in range(i + 1, n):
                 if d[j] > 0.0:
                     val = p_sym[i, j] / (d[i] * d[j])
+                    if not np.isfinite(val):
+                        raise ValueError("UKF covariance correlation must be finite")
                     c_mat[i, j] = val
                     c_mat[j, i] = val
     try:
@@ -229,9 +231,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
                 l_c[i, j] *= d[i]
         return l_c
     except Exception:
-        # TODO(#662) Agree on a recovery policy before dropping correlations.
-        print("WARNING: Cholesky decomposition failed; using diagonal fallback")
-        return np.diag(d)
+        raise ValueError("UKF covariance factorization failed after correlation repair")
 
 
 @njit(cache=True, nogil=True)

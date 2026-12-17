@@ -4,25 +4,63 @@ The `noise` backend domain provides noise model classes: correlated Gaussian cov
 
 Only two of them take part in a simulation. `Noise` (covariance noise) and `GaussianWhiteNoise` are accepted by `ConstantTorqueModel` and `BodyFixedForceModel`. Sensors use zero-mean Gaussian white noise on every backend. Pass a scalar variance as `noise_variance` to `CoarseSunSensor` and a covariance matrix as `noise` to the other sensors. No sensor or model applies the uniform, quantization, Gauss-Markov or flicker classes yet.
 
-## Replaying direct Rust noise calls
+## Replaying standalone draws
 
-The Rust bindings for `Noise.apply` and `GaussianWhiteNoise.apply` use
-separate Philox streams. Each class shares a call counter across instances.
-The default draws have changed to eliminate repeated values across calls.
-For repeatable experiments that interleave instruments, give each one a
-persistent generator. For example, these two calls continue the same stream.
+Set `noise.seed` to an integer from zero through `2**64 - 1` before
+calling `Noise.apply`. This works through the Python API on the Python,
+C++ and Rust backends. Assigning a seed restarts the sequence at draw zero,
+even when you assign the same seed. Assign it once per run. Assigning it
+on every call repeats the first sample.
 
 ```python
 import numpy as np
-from GenADCS.backends.rust.noise import GaussianWhiteNoise
+from GenADCS import Noise
 
-rng = np.random.default_rng(7)
-noise = GaussianWhiteNoise(0.01)
-first = noise.apply(np.zeros(3), 1.0, rng=rng)
-second = noise.apply(np.zeros(3), 1.0, rng=rng)
+noise = Noise(1e-4 * np.eye(3))
+value = np.zeros(3)
+noise.seed = 7
+first = noise.apply(value, 1.0)
+second = noise.apply(value, 1.0)
+
+noise.seed = 7
+np.testing.assert_array_equal(noise.apply(value, 1.0), first)
+np.testing.assert_array_equal(noise.apply(value, 1.0), second)
 ```
 
-The coupled simulation uses its own sensor indices and simulation seed.
+For a fixed seed and covariance, each backend uses the same Philox stream
+for standalone draws. Small floating-point differences can occur in the
+normal transform and covariance multiplication. Equivalent models given
+the same seed produce the same sequence. Choose different seeds for
+independent instruments.
+
+Python and C++ start each standalone covariance model at seed zero. In
+the Rust bindings, leaving `seed` unset or assigning `None` uses a shared
+counter for each class, so interleaving other instances changes the
+results. Rust's unseeded `Noise` and `GaussianWhiteNoise` have separate
+streams. With an explicit seed, Rust's `GaussianWhiteNoise(sigma)` uses
+the same draws as `Noise(sigma**2 * np.eye(n))` for positive `sigma`.
+
+Passing `rng=` uses the supplied NumPy generator for that call. It leaves
+the object's draw counter unchanged. Reuse the generator for consecutive
+draws.
+
+```python
+rng = np.random.default_rng(7)
+first = noise.apply(value, 1.0, rng=rng)
+second = noise.apply(value, 1.0, rng=rng)
+```
+
+### Compatibility with earlier development builds
+
+C++ standalone covariance draws now use Philox stream `0x40000000`
+instead of stream zero. This changes even the default C++ sequence.
+Earlier Python and C++ bindings also kept the old draw position when
+reassigning the seed. Keep the original build for exact replay of old
+standalone sequences. Rust's default draws have changed to prevent reuse
+across samples.
+
+The integrated sensor sampler still uses the simulation seed, tick and
+sensor index. Its streams are unchanged by these standalone settings.
 
 ```{toctree}
 :maxdepth: 1
