@@ -1755,6 +1755,30 @@ pub fn step_obc_core(
     sun_pos: [f64; 3],
     est_valid: bool,
 ) -> (usize, i64, i64, i64, i64) {
+    step_obc_with_matches(
+        y, elapsed_s, epoch_jd, dt_obc, obc, work, ace_rad, cov_trace, in_eclipse,
+        rate_err, sun_pos, est_valid, None,
+    )
+}
+
+/// Record which arrivals fired a transition, including multiple commands in
+/// one tick. A fault can return before the command cursor advances at all.
+#[allow(clippy::too_many_arguments)]
+pub fn step_obc_with_matches(
+    y: &[f64],
+    elapsed_s: f64,
+    epoch_jd: f64,
+    dt_obc: f64,
+    obc: &OBCRuntime,
+    work: &mut [f64],
+    ace_rad: f64,
+    cov_trace: f64,
+    in_eclipse: bool,
+    rate_err: f64,
+    sun_pos: [f64; 3],
+    est_valid: bool,
+    mut matches: Option<&mut [bool]>,
+) -> (usize, i64, i64, i64, i64) {
     let mut state = work[0] as usize;
     let mut cmd_mode = -1_i64;
     let mut cmd_goal = -1_i64;
@@ -1858,6 +1882,9 @@ pub fn step_obc_core(
                     state = st;
                     entered_state = st as i64;
                     fired_tc_idx = k as i64;
+                    if let Some(flags) = matches.as_deref_mut() {
+                        flags[tc_idx - 1] = true;
+                    }
                     (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                     break;
                 }

@@ -1010,6 +1010,29 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   return rt;
 }
 
+void OBCRuntime::pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
+                                    const std::vector<double> &work) {
+  if (!session || !time_reached(elapsed_s, session->next_pause_s)) return;
+  const auto [next, arrivals] =
+      session->pause(elapsed_s, y, static_cast<int>(work[0]));
+  session->next_pause_s = next;
+
+  auto &sequences = session->sequences;
+  if (sequences.empty()) sequences.assign(tc_times.size(), -1);
+  const auto cursor = static_cast<std::size_t>(work[1]);
+  for (const auto &[time, code, sequence] : arrivals) {
+    // Keep the consumed prefix untouched. A tie follows all pending commands
+    // at that time, including earlier submissions, before the +inf sentinel.
+    const auto pos = std::upper_bound(tc_times.begin() + cursor,
+                                      tc_times.end() - 1, time);
+    const auto i = pos - tc_times.begin();
+    tc_times.insert(pos, time);
+    tc_codes.insert(tc_codes.begin() + i, code);
+    tc_goals.insert(tc_goals.begin() + i, -1);
+    sequences.insert(sequences.begin() + i, sequence);
+  }
+}
+
 std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   // Layout: [state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
   // *hold_t, *after_t, *ace_t]. after_t[i] is the start time of timed
@@ -1359,6 +1382,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     while (time_reached(elapsed_s, obc.tc_times[tc_idx])) {
       const int cmd = obc.tc_codes[tc_idx];
       const int tl_goal = obc.tc_goals[tc_idx];
+      bool matched = false;
       ++tc_idx;
       work[1] = static_cast<double>(tc_idx);
       const int start = obc.tc_trans_start[static_cast<std::size_t>(state)];
@@ -1377,9 +1401,14 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           state = st;
           entered_state = state;
           fired_tc_idx = k;
+          matched = true;
           merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
           break;
         }
+      }
+      if (obc.session) {
+        const int sequence = obc.session->sequences[tc_idx - 1];
+        if (sequence >= 0) obc.session->handled(sequence, elapsed_s, matched);
       }
     }
 
