@@ -62,8 +62,6 @@ from ._coupled_dynamics import (
     refresh_body_disturbances,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
-    _estimator_actuator_state,
-    _estimator_references,
     allocate_estimates,
     estimator_tick,
 )

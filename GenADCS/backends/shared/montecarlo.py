@@ -169,6 +169,8 @@ _GEOMETRY_MODEL_FIELDS: dict[str, tuple[str, ...]] = {
     "StaticGravityGradientModel": ("inertia",),
     "ProjectedAreaDragForceModel": ("panels", "center_of_mass"),
     "ProjectedAreaDragTorqueModel": ("panels", "center_of_mass"),
+    "SentmanDragForceModel": ("panels", "center_of_mass"),
+    "SentmanDragTorqueModel": ("panels", "center_of_mass"),
     "ProjectedAreaSRPForceModel": ("center_of_mass",),
     "ProjectedAreaSRPTorqueModel": ("center_of_mass",),
     "LunisolarForceModel": ("mass",),
@@ -191,6 +193,14 @@ def _rebuild_geometry_model(
         return type(model)(geom, environment, model.degrees)
     if name == "LunisolarForceModel":
         return type(model)(geom, model.ephemeris)
+    if name in ("SentmanDragForceModel", "SentmanDragTorqueModel"):
+        return type(model)(
+            geom,
+            gas_temperature=model.gas_temperature,
+            wall_temperature=model.wall_temperature,
+            accommodation=model.accommodation,
+            molecular_mass_amu=model.molecular_mass_amu,
+        )
     return type(model)(geom)
 
 

@@ -129,6 +129,7 @@ def test_split_prepares_one_stage_view_for_all_chunks(monkeypatch) -> None:
         stage = select(runtime)
         assert not hasattr(stage, "magnetic_g")
         assert not hasattr(stage, "disturbance_factors")
+        assert not hasattr(stage, "disturbance_profiles")
         assert stage.wheel_commands is runtime.wheel_commands
         assert stage.disturbance_torque_b is runtime.disturbance_torque_b
         stages.append(stage)

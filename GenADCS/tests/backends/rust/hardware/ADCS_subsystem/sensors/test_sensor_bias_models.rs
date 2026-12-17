@@ -65,6 +65,26 @@ fn gyroscope_reads_scaled_rate_plus_bias() {
 }
 
 #[test]
+fn changing_the_device_seed_keeps_the_bias_and_its_tick() {
+    let mut gyro = gyroscope(100.0, [0.; 3]);
+    gyro.set_bias_model(&RandomWalkBias::new(1.0, 0.0).unwrap().to_bias(1))
+        .unwrap();
+    // Independent reference from test_sensor_noise_keying.py, stream 0xC0000100.
+    let first = [0.6265900952715426, -0.32938360584603615, 1.4391787022470361];
+    let second = [0.24886572610192337, 0.5517534402567172, -0.8888258919800915];
+    gyro.reset_noise_seed(17);
+    gyro.advance_bias(1.0, None).unwrap();
+    for (value, expected) in gyro.sensor.bias.iter().zip(first) {
+        assert!(close(*value, expected));
+    }
+    gyro.reset_noise_seed(41);
+    gyro.advance_bias(1.0, None).unwrap();
+    for i in 0..3 {
+        assert!(close(gyro.sensor.bias[i], first[i] + second[i]));
+    }
+}
+
+#[test]
 fn advance_bias_is_drift_plus_scaled_draw() {
     let source = Bias::new(
         vec![1e-3, 2e-3, 3e-3],
@@ -218,14 +238,25 @@ fn fine_direction_sensors_scale_both_angles() {
         FineEarthSensor::new([0.; 3], IDENTITY, IDENTITY, covariance, [0.; 2], [1.0; 2]).unwrap();
     let mut sun =
         FineSunSensor::new([0.; 3], IDENTITY, IDENTITY, covariance, [0.; 2], [1.0; 2]).unwrap();
-    for sensor in [&mut earth, &mut sun] {
-        let ideal = sensor.noiseless_biasfree_measurement(direction, IDENTITY);
+    let check_angles = |ideal: [f64; 2], biased: [f64; 2]| {
         assert!(ideal[0].abs() > 0.05 && ideal[1].abs() > 0.05);
-        sensor.set_bias_model(&source, "FineSunSensor").unwrap();
-        let biased = sensor.noiseless_biased_measurement(direction, IDENTITY);
         assert!(close(biased[0], 1.01 * ideal[0] + 1e-3));
         assert!(close(biased[1], 0.97 * ideal[1] - 2e-3));
-    }
+    };
+    earth.set_bias_model(&source, "FineEarthSensor").unwrap();
+    sun.set_bias_model(&source, "FineSunSensor").unwrap();
+    check_angles(
+        earth.noiseless_biasfree_measurement(direction, IDENTITY),
+        earth.noiseless_biased_measurement(direction, IDENTITY),
+    );
+    check_angles(
+        sun.noiseless_biasfree_measurement(direction, IDENTITY),
+        sun.noiseless_biased_measurement(direction, IDENTITY),
+    );
+    assert_ne!(
+        earth.noisy_biasfree_measurement(direction, IDENTITY),
+        sun.noisy_biasfree_measurement(direction, IDENTITY)
+    );
 }
 
 #[test]

@@ -1040,7 +1040,11 @@ class CoupledDOP853Propagator:
                 result = (*result, clean, reading, estimates)
             elif sensor_every:
                 result = (*result, clean, reading)
-            return (*result, init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole)
+            if has_sm:
+                result = (*result, init_sm_trace)
+            if ctrl_log_flags:
+                result = (*result, init_ctrl_log, init_cmd_wheel, init_cmd_dipole)
+            return result
 
         if record_every is not None and (
             isinstance(record_every, bool)

@@ -1,3 +1,7 @@
+"""Scalar-first Hamilton quaternions. Rotation vectors are in radians.
+See docs/source/CONVENTIONS.md for composition and frame direction.
+"""
+
 import numpy as np
 from numba import njit
 

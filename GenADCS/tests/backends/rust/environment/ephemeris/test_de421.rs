@@ -133,3 +133,15 @@ fn de421_rejects_out_of_coverage_epochs_and_malformed_kernel() {
     assert!(Kernel::load(&path).is_err());
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn sun_is_fully_visible_at_outer_contact() {
+    // These stored coordinates lie 1.52e-16 rad outside tangency in
+    // high-precision geometry.
+    let r = [-6728137.0, 0.0, 0.0];
+    let sun = [47719554684.01043, 144312861270.53583, 0.0];
+    assert_eq!(
+        native_eclipse(r, sun, 6378137.0, 695700000.0),
+        (1.0, false, false)
+    );
+}

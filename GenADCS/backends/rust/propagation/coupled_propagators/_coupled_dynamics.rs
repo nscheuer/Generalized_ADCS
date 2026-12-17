@@ -1,18 +1,6 @@
+use math_native::{cross3, dot3, transpose3};
 fn vec3(a: &[f64]) -> [f64; 3] {
     [a[0], a[1], a[2]]
-}
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn norm3(a: [f64; 3]) -> f64 {
-    dot3(a, a).sqrt()
 }
 fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -25,13 +13,6 @@ fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
 }
 fn mv3(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     [dot3(a[0], v), dot3(a[1], v), dot3(a[2], v)]
-}
-fn transpose3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    [
-        [a[0][0], a[1][0], a[2][0]],
-        [a[0][1], a[1][1], a[2][1]],
-        [a[0][2], a[1][2], a[2][2]],
-    ]
 }
 fn rotation(q: &[f64]) -> [[f64; 3]; 3] {
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
@@ -74,6 +55,8 @@ pub struct BodyDisturbances {
     pub torque_nominal: [f64; 3],
     pub force_nominal: [f64; 3],
     pub factors: Vec<[[f64; 3]; 3]>,
+    /// Empty for covariance-only disturbances.
+    pub profiles: Vec<body_disturbances::Profile>,
     pub arms: Vec<[f64; 3]>,
     pub is_force: Vec<bool>,
     pub streams: Vec<u32>,
@@ -94,25 +77,18 @@ impl BodyDisturbances {
         let mut torque = self.torque_nominal;
         let mut force = self.force_nominal;
         for k in 0..self.factors.len() {
-            // The model kernels with a zero nominal value return the noise alone.
+            let draw = body_disturbances::body_load(
+                [0.; 3],
+                self.factors[k],
+                self.seed,
+                tick,
+                self.streams[k],
+                self.profiles.get(k),
+            );
             if self.is_force[k] {
-                let draw = body_fixed_force_kernel::body_fixed_force_body(
-                    [0.; 3],
-                    self.factors[k],
-                    self.seed,
-                    tick,
-                    self.streams[k],
-                );
                 force = add3(force, draw);
                 torque = add3(torque, cross3(self.arms[k], draw));
             } else {
-                let draw = constant_torque_kernel::constant_torque(
-                    [0.; 3],
-                    self.factors[k],
-                    self.seed,
-                    tick,
-                    self.streams[k],
-                );
                 torque = add3(torque, draw);
             }
         }
@@ -150,10 +126,12 @@ pub struct Runtime {
     pub wheel_axes: Vec<[f64; 3]>,
     pub wheel_inertias: Vec<f64>,
     pub inverse_bus_inertia: [[f64; 3]; 3],
+    /// Applied wheel torques [N m] after plant torque limits.
     pub wheel_commands: Vec<f64>,
     pub wheel_max_momentum: Vec<f64>,
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
+    /// Applied magnetorquer dipoles [A m^2] after plant dipole limits.
     pub dipole_commands: Vec<f64>,
     pub thruster_axes: Vec<[f64; 3]>,
     pub thruster_arms: Vec<[f64; 3]>,
@@ -305,25 +283,24 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
     Ok(())
 }
 
+use dynamics_native::{
+    drag_model::projected_area::projected_area_drag,
+    gravity_gradient_model::static_model::static_gravity_gradient_torque,
+    residual_dipole_model::static_residual_dipole_torque,
+    srp_model::projected_area_srp,
+};
+
 /// Solar and lunar third-body acceleration at ``pos`` for inertial Sun and
 /// Moon positions [m]; a free-falling accelerometer does not sense it.
-// GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
-// Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
 fn lunisolar_acceleration(pos: [f64; 3], sun: [f64; 3], moon: [f64; 3]) -> Result<[f64; 3], String> {
-    let mut accel = [0.; 3];
-    for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
-        let rel = sub3(body, pos);
-        let d = norm3(body);
-        let r = norm3(rel);
-        if d == 0. || r == 0. {
-            return Err("third-body distance must be nonzero".to_owned());
-        }
-        accel = add3(
-            accel,
-            sub3(scale3(rel, mu / r.powi(3)), scale3(body, mu / d.powi(3))),
-        );
-    }
-    Ok(accel)
+    dynamics_native::lunisolar_acceleration_native(
+        pos,
+        sun,
+        moon,
+        dynamics_native::SUN_MU_M3_S2,
+        dynamics_native::MOON_MU_M3_S2,
+    )
+    .map_err(str::to_owned)
 }
 
 /// Third-body acceleration of a run with the third-body model, from the
@@ -391,23 +368,23 @@ pub fn derivative_into(y: &[f64], jd: f64, p: &Runtime, dy: &mut [f64]) -> Resul
                 torque = add3(torque, torque_b);
             }
         }
-        let v = mv3(rot, relative);
-        let speed = norm3(v);
-        if speed > 0. && density > 0. {
-            for i in 0..p.areas.len() {
-                let incidence = dot3(p.normals[i], v) / speed;
-                if incidence > 0. {
-                    let panel = scale3(
-                        v,
-                        -0.5 * density * speed * p.areas[i] * p.drag_coefficients[i] * incidence,
-                    );
-                    if p.drag_force && !sentman_force {
-                        force = add3(force, mv3(rot_t, panel));
-                    }
-                    if p.drag_torque && !sentman_torque {
-                        torque = add3(torque, cross3(p.arms[i], panel));
-                    }
-                }
+        let projected_force = p.drag_force && !sentman_force;
+        let projected_torque = p.drag_torque && !sentman_torque;
+        if projected_force || projected_torque {
+            let (force_i, torque_b) = projected_area_drag(
+                relative,
+                q,
+                density,
+                &p.normals,
+                projected_torque.then_some(p.arms.as_slice()),
+                &p.areas,
+                &p.drag_coefficients,
+            )?;
+            if projected_force {
+                force = add3(force, force_i);
+            }
+            if projected_torque {
+                torque = add3(torque, torque_b);
             }
         }
     }
@@ -426,54 +403,39 @@ pub fn derivative_into(y: &[f64], jd: f64, p: &Runtime, dy: &mut [f64]) -> Resul
             accel = add3(accel, lunisolar_acceleration(pos, sun, moon)?);
         }
         if p.srp_force || p.srp_torque {
-            let delta = sub3(sun, pos);
-            let distance = norm3(delta);
-            if distance == 0. {
-                return Err("spacecraft and Sun positions coincide".to_owned());
+            let illumination = ephemeris_native::native_eclipse(
+                pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M,
+            ).0;
+            let (force_i, torque_b) = projected_area_srp(
+                pos,
+                sun,
+                q,
+                &p.normals,
+                p.srp_torque.then_some(p.arms.as_slice()),
+                &p.areas,
+                &p.optical_coefficients,
+                illumination,
+            )?;
+            if p.srp_force {
+                force = add3(force, force_i);
             }
-            let direction = mv3(rot, scale3(delta, 1. / distance));
-            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M).0;
-            let pressure = (1361. / 299792458.) * (149597870700. / distance).powi(2) * illumination;
-            for i in 0..p.areas.len() {
-                let normal = p.normals[i];
-                let cosine = dot3(normal, direction);
-                if cosine > 0. {
-                    let [spec, diff, abs] = p.optical_coefficients[i];
-                    let panel = scale3(
-                        add3(
-                            scale3(direction, abs + diff),
-                            scale3(normal, 2. * spec * cosine + 2. * diff / 3.),
-                        ),
-                        -pressure * p.areas[i] * cosine,
-                    );
-                    if p.srp_force {
-                        force = add3(force, mv3(rot_t, panel));
-                    }
-                    if p.srp_torque {
-                        torque = add3(torque, cross3(p.arms[i], panel));
-                    }
-                }
+            if p.srp_torque {
+                torque = add3(torque, torque_b);
             }
         }
     }
     if p.gravity_gradient {
-        let r = norm3(pos);
-        let radial = mv3(rot, scale3(pos, 1. / r));
-        torque = add3(
-            torque,
-            scale3(
-                cross3(radial, mv3(p.inertia, radial)),
-                3. * p.mu / r.powi(3),
-            ),
-        );
+        let gradient = static_gravity_gradient_torque(pos, q, p.inertia, p.mu)?;
+        torque = add3(torque, gradient);
     }
     if let Some(magnetic) = &p.magnetic {
         let field = magnetic
             .field_inertial_tesla(pos, jd)
             .map_err(|error| error.to_string())?;
-        let b_body = mv3(rot, field);
-        torque = add3(torque, cross3(p.dipole, b_body));
+        let residual = static_residual_dipole_torque(p.dipole, field, q)?;
+        torque = add3(torque, residual);
         if !p.dipole_commands.is_empty() {
+            let b_body = mv3(rot, field);
             let mut mtq_dipole = [0.0; 3];
             for (axis, &cmd) in p.mtq_axes.iter().zip(&p.dipole_commands) {
                 mtq_dipole = add3(mtq_dipole, scale3(*axis, cmd));

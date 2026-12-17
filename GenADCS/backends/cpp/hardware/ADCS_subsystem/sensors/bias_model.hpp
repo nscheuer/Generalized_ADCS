@@ -36,16 +36,17 @@ omni::bias::Bias adopt(const omni::bias::Bias &model,
 }
 
 /// Advance @p bias by the model's drift and random walk. A null @p draw uses
-/// the model's own Philox stream with @p seed.
+/// the sensor's Philox bias stream with @p seed.
 template <std::size_t N>
 void advance(omni::bias::Bias &model, std::array<double, N> &bias,
              double elapsed_seconds, const std::vector<double> *draw,
-             std::uint64_t seed) {
+             std::uint64_t seed, std::uint32_t measurement_stream = 0) {
   model.set_bias(std::vector<double>(bias.begin(), bias.end()));
   if (draw != nullptr) {
     model.advance(elapsed_seconds, *draw);
   } else {
-    model.advance(elapsed_seconds, seed);
+    model.advance(elapsed_seconds, seed,
+                  measurement_stream | omni::bias::BIAS_STREAM);
   }
   for (std::size_t i = 0; i < N; ++i) {
     bias[i] = model.bias()[i];

@@ -255,6 +255,7 @@ pub(super) fn simulate_coupled(
         runtime_py,
         estimator_models,
         &mut ephemerides,
+        0,
     )?;
     let result = py.allow_threads(move || {
         let mut poll = || -> PyResult<()> {
@@ -487,6 +488,7 @@ pub(super) fn simulate_constellation_coupled(
             runtimes[i],
             member_models,
             &mut ephemerides,
+            i,
         )?;
         state_vecs.push(y);
         samplers.push(sampler);

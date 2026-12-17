@@ -1,1 +1,1 @@
-"""Rust-backed mathematical helpers for ADCS Omni."""
+"""Rust-backed mathematical helpers for GenADCS."""
