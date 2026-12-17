@@ -13,6 +13,25 @@ from numba import njit
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.shared import goal_records as records
 from GenADCS.backends.shared.device_masks import resolve_actuator_masks, resolve_sensor_mask
+# Re-export the existing goal constants for callers of the state-machine module.
+from GenADCS.backends.shared.goal_records import (
+    GOAL_ALONG_TRACK as GOAL_ALONG_TRACK,
+    GOAL_ANGULAR_RATE,
+    GOAL_ANTI_BFIELD as GOAL_ANTI_BFIELD,
+    GOAL_BFIELD,
+    GOAL_COORDINATE,
+    GOAL_COORDINATE_FMC,
+    GOAL_CROSS_TRACK as GOAL_CROSS_TRACK,
+    GOAL_NADIR,
+    GOAL_NONE,
+    GOAL_PERP_BFIELD,
+    GOAL_QUATERNION,
+    GOAL_SUN,
+    GOAL_TWO_VECTOR,
+    GOAL_VECTOR,
+    GOAL_VELOCITY as GOAL_VELOCITY,
+    GOAL_ZENITH as GOAL_ZENITH,
+)
 from GenADCS.backends.shared.mission import adcs_timeline, freeze_mapping
 
 from .controllers import Controller, NoController
@@ -45,7 +64,9 @@ GOAL_BFIELD = records.GOAL_BFIELD
 GOAL_ANTI_BFIELD = records.GOAL_ANTI_BFIELD
 GOAL_PERP_BFIELD = records.GOAL_PERP_BFIELD
 
-_GOAL_PARAM_WIDTH = 7
+# Keep the pointing axis even when the compiled goal is only a fixed quaternion.
+_GOAL_AXIS = 7
+_GOAL_PARAM_WIDTH = _GOAL_AXIS + 3
 
 
 class GoalTable:
@@ -104,6 +125,14 @@ class GoalTable:
                 np.asarray(config.inertial_second),
                 np.asarray(config.body_second),
             )
+        if isinstance(config, (records.Pointing, records.Sun, records.Coordinate)):
+            p[_GOAL_AXIS:] = config.boresight
+        elif isinstance(config, records.Axis):
+            p[_GOAL_AXIS:] = config.body_axis
+        elif isinstance(config, records.Triad):
+            p[_GOAL_AXIS:] = config.body_first
+        else:
+            p[_GOAL_AXIS + 2] = 1.0
         idx = len(self.kinds)
         self.kinds.append(kind)
         self.params.append(p)
@@ -413,6 +442,33 @@ def step_adcs_sm(
     work[0] = mode
     work[1] = goal
     return mode, goal
+
+
+@njit(cache=True, nogil=True)
+def goal_pointing_axis(index: int, params: np.ndarray) -> tuple[float, float, float]:
+    """Body direction aligned to the primary target by the active goal."""
+    if index <= 0 or index >= params.shape[0]:
+        return (0.0, 0.0, 1.0)
+    return (
+        params[index, _GOAL_AXIS],
+        params[index, _GOAL_AXIS + 1],
+        params[index, _GOAL_AXIS + 2],
+    )
+
+
+@njit(cache=True, nogil=True)
+def pointing_roll(index: int, kinds: np.ndarray, params: np.ndarray) -> int:
+    """Return -1 for a goal without a sightline, 0 for free roll or 1 for fixed roll."""
+    if index <= 0 or index >= kinds.size:
+        return -1
+    kind = kinds[index]
+    if kind == GOAL_TWO_VECTOR:
+        return 1
+    if kind in (GOAL_VECTOR, GOAL_COORDINATE, GOAL_COORDINATE_FMC):
+        return int(params[index, 6])
+    if GOAL_NADIR <= kind <= GOAL_SUN or GOAL_BFIELD <= kind <= GOAL_PERP_BFIELD:
+        return int(params[index, 3])
+    return -1
 
 
 @njit(cache=True, nogil=True)

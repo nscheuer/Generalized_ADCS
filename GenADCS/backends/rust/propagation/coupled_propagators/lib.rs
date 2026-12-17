@@ -9,6 +9,7 @@ include!("_dop853_coefficients.rs");
 include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
+mod member_threads;
 pub use dynamics_native::drag_model::sentman as sentman_kernel;
 
 #[path = "../attitude_propagators/mod.rs"]
@@ -75,6 +76,9 @@ mod handoff;
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
 mod sensor_sampling;
+
+mod estimator_health;
+
 mod simulation_sampling;
 mod control_loop;
 mod control_loop_py;
@@ -111,11 +115,19 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
 #[path = "../../../../tests/backends/rust/propagation/test_obc_without_state_machine.rs"]
 mod test_obc_without_state_machine;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_member_threads.rs"]
+mod test_member_threads;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_sgp4_orbital_propagator.rs"]
 mod test_sgp4_orbital_propagator;
+
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_estimator_health.rs"]
+mod test_estimator_health;
+
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
 mod test_control_loop_hold;

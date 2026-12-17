@@ -37,7 +37,7 @@ inline double wrap_angle(double value) {
 inline Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   const double n = q.norm();
   if (n == 0.0 || !std::isfinite(n)) {
-    throw std::invalid_argument("quaternion must have nonzero finite norm");
+    throw EstimatorFailure("quaternion must have nonzero finite norm");
   }
   return q / n;
 }
@@ -89,7 +89,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   }
   const Eigen::MatrixXd p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    throw std::invalid_argument("UKF covariance must be finite");
+    throw EstimatorFailure("UKF covariance must be finite");
   }
   Eigen::VectorXd d = Eigen::VectorXd::Zero(n);
   bool has_positive = false;
@@ -108,6 +108,8 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
       for (Eigen::Index j = i + 1; j < n; ++j) {
         if (d[j] > 0.0) {
           const double val = p_sym(i, j) / (d[i] * d[j]);
+          if (!std::isfinite(val))
+            throw EstimatorFailure("UKF correlation must be finite");
           c_mat(i, j) = val;
           c_mat(j, i) = val;
         }
@@ -123,8 +125,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
     }
   }
   if (es.info() != Eigen::Success) {
-    std::cerr << "WARNING: Cholesky decomposition failed; using diagonal fallback\n";
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF covariance eigensolver failed before repair");
   }
   const Eigen::VectorXd vals = es.eigenvalues().cwiseMax(0.0);
   const Eigen::MatrixXd rec =
@@ -133,8 +134,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   const Eigen::MatrixXd rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Eigen::MatrixXd> llt(rec_sym);
   if (llt.info() != Eigen::Success) {
-    std::cerr << "WARNING: Cholesky decomposition failed; using diagonal fallback\n";
-    return d.asDiagonal();
+    throw EstimatorFailure("UKF Cholesky failed after covariance repair");
   }
   const Eigen::MatrixXd l_c = llt.matrixL();
   return d.asDiagonal() * l_c;
@@ -474,19 +474,20 @@ inline int sensor_bias_width(int code) {
   }
 }
 
-/// Validate quaternion, rate, augmented state, and covariance dimensions.
+/// A numerical failure can surface between two sensor updates. Preserve
+/// the recovery policy for a nonfinite state, but reject a malformed layout.
 inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
                                              const Eigen::Vector3d &w,
                                              const Eigen::VectorXd &aug_state,
                                              const Eigen::MatrixXd &p) {
   if (!q.allFinite() || q.norm() == 0.0) {
-    throw std::invalid_argument("quaternion must be finite and nonzero");
+    throw EstimatorFailure("quaternion must be finite and nonzero");
   }
   if (!w.allFinite()) {
-    throw std::invalid_argument("rate must be finite");
+    throw EstimatorFailure("rate must be finite");
   }
   if (!aug_state.allFinite()) {
-    throw std::invalid_argument("aug_state must be finite");
+    throw EstimatorFailure("aug_state must be finite");
   }
   if (p.rows() != p.cols() || p.rows() < 6) {
     throw std::invalid_argument(
@@ -501,7 +502,7 @@ inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
         std::to_string(expected_dim) + ")");
   }
   if (!p.allFinite()) {
-    throw std::invalid_argument("covariance p must be finite");
+    throw EstimatorFailure("covariance p must be finite");
   }
 }
 

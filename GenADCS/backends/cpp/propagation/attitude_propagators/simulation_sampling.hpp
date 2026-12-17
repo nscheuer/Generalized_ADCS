@@ -65,6 +65,10 @@ public:
   void remember_thruster_switch(const Vector &state, double time,
                                 const std::vector<bool> &next_enabled);
   const Eigen::VectorXd &readings() const { return readings_; }
+  void set_estimator_recovery(bool enabled) { recover_ = enabled; }
+  void set_satellite_index(std::size_t index) { satellite_index_ = index; }
+  bool estimator_valid() const { return health_ == Health::Valid; }
+  bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
   /// Position and velocity the attitude references and the goal use: the
@@ -88,6 +92,16 @@ public:
   SampleRows output;
 
 private:
+  // A determination can retry after losing a solution. A numerically
+  // corrupted filter must wait for a fresh prior before it can run again.
+  enum class Health { Valid, Acquiring, Lost, Blocked };
+  Health health_ = Health::Valid;
+  bool recover_ = false;
+  std::size_t satellite_index_ = 0;
+  void update_attitude(const Vector &state, double time);
+  void check_solution();
+  const char *estimator_name() const;
+
   Runtime &runtime_;
   double epoch_;
   SensorSampler sensors_;

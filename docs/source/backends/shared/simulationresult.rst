@@ -233,6 +233,9 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
      - Consecutive missed ADCS ticks for each fine Sun or Earth sensor
        when the estimate predicts a reading. Resets to zero on receipt
        or when the sensor is no longer expected to see the target.
+       A tick without an active estimator ends the streak. After
+       re-enabling estimation, the first missed reading counts as one
+       even if no output row was saved during the gap.
 
 Modes and commands
 ------------------
@@ -264,7 +267,7 @@ API reference
 Augmented attitude filter diagnostics
 -------------------------------------
 
-For an augmented MEKF, UKF or SRUKF, request the following fields with
+For an augmented MEKF, UKF or square-root UKF (SRUKF), request the following fields with
 ``ResultsFormat``. Each recorded estimator tick reports its last successful
 sensor correction. The MEKF processes direction sensors first, then gyros
 and trackers. The unscented filters follow sensor order. A skipped reading

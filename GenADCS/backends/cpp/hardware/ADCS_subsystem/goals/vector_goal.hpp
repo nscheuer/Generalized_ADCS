@@ -23,6 +23,7 @@ public:
                           const GoalRuntime &runtime = {}) const override;
 
   const Vector3 &inertial_vector() const { return inertial_vector_; }
+  Vector3 pointing_axis() const override { return body_axis_; }
   const Vector3 &body_axis() const { return body_axis_; }
   const std::optional<Vector3> &inertial_roll() const { return inertial_roll_; }
   const std::optional<Vector3> &body_roll() const { return body_roll_; }

@@ -49,6 +49,18 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
 
+## Magnetic controllers
+
+Version 0.2 always added the gyroscopic torque in these two laws. `Lovera` and
+`Wisniewski` now leave it out by default. Magnetorquers can only produce the
+part perpendicular to the magnetic field, and that part can slow down settling
+or, with stored wheel momentum, worsen the pointing. Pass
+`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+larger wheel momentum, so compare both. Saved configurations without the option
+load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
+gyroscopic torque. The option does not add feedforward for a changing
+reference rate.
+
 ## The simulation call
 
 0.2.2:
