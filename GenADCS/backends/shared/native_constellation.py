@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from typing import NamedTuple
 
 import numpy as np
@@ -22,7 +21,7 @@ from .simulationresult.record import (
     record_samples,
     with_actuator_logs,
 )
-from .simulationresult.resultsformat import ResultsFormat, with_orbit_record
+from .simulationresult.resultsformat import ResultsFormat, fleet_results_format, with_orbit_record
 from .space_weather import warn_if_constellation_leaves_space_weather
 from .validation import (
     normalize_model_satellites,
@@ -70,22 +69,23 @@ def simulate_native_constellation(
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     model_list = normalize_model_satellites(model_satellites, sat_list)
+    resultsformat = fleet_results_format(resultsformat, sat_list)
+    coupled_solver = solver.coupled if type(solver).__name__ == "Solver" else solver
+    synchronous = (
+        coupled_solver is not None
+        and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator"
+    )
+    # The single-satellite solvers check each member's hardware. Apply their
+    # checks here before launching the first worker. RK4 has a shared log.
     for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
-        prepare_run(sat, environment, dyn, solver, resultsformat, backend, model_sat, fleet=True)
-
-    if resultsformat is None:
-        resultsformat = ResultsFormat()
-    for sat in sat_list:
-        est = getattr(getattr(sat, "adcs", None), "estimator", None)
-        if est is not None and est.record:
-            resultsformat = replace(resultsformat, **{name: True for name in est.record})
+        prepare_run(
+            sat, environment, dyn, solver, resultsformat, backend, model_sat, fleet=synchronous
+        )
 
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
     members = Members(sat_list, dyn_list, state_list, model_list, seeds)
 
-    is_solver = type(solver).__name__ == "Solver"
-    coupled_solver = solver.coupled if is_solver else solver
-    if coupled_solver is not None and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator":
+    if synchronous:
         return _run_rk4(members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4)
 
     # Adaptive DOP853 and the split Solver run one satellite at a time.

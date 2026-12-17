@@ -1,5 +1,6 @@
 """Select recorded fields and full-dt sampling interval for a simulation."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -140,6 +141,22 @@ class ResultsFormat:
         for name in FIELD_SPECS:
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a bool")
+
+
+def fleet_results_format(
+    resultsformat: ResultsFormat | None, satellites: Sequence[Any]
+) -> ResultsFormat:
+    """Collect shared attitude requests before checking the first satellite.
+
+    Orbit diagnostics stay local to the member that requested them.
+    """
+    fmt = ResultsFormat() if resultsformat is None else resultsformat
+    fields: dict[str, bool] = {}
+    for satellite in satellites:
+        estimator = getattr(getattr(satellite, "adcs", None), "estimator", None)
+        if estimator is not None and estimator.record:
+            fields.update(dict.fromkeys(estimator.record, True))
+    return replace(fmt, **fields) if fields else fmt
 
 
 def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFormat:

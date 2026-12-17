@@ -31,7 +31,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoa
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 
 
-def _scenario(every):
+def _scenario(every: int, *, record: tuple[str, ...] = ()) -> tuple[Satellite, list[State]]:
     q = np.array([1.0, 0.0, 0.0, 0.0])
     w = np.array([0.0, 0.0, 0.03])
     mode = ADCSMode(
@@ -45,7 +45,7 @@ def _scenario(every):
             ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.001, 0.004, 0.01)
         ],
         sensors=[Gyroscope(np.zeros(3), q, q, 10.0, 4e-6 * np.eye(3), np.zeros(3))],
-        estimator=AttitudeMEKF(q, w, np.eye(6) * 1e-5, 0.0),
+        estimator=AttitudeMEKF(q, w, np.eye(6) * 1e-5, 0.0, record=record),
         state_machine=ADCSStateMachine(initial="track", modes=[mode]),
     )
     sat = Satellite(SatelliteGeometry(4.0, np.diag([0.08, 0.09, 0.1])), adcs=adcs)
@@ -252,6 +252,68 @@ def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
                     np.testing.assert_allclose(
                         values, reference[i, name], atol=1e-11, rtol=1e-12, err_msg=name
                     )
+
+
+@pytest.mark.parametrize("kind", ["dop853", "nested", "split"])
+@pytest.mark.parametrize("module,backend", [("python", "Python"), ("cpp", "C"), ("rust", "Rust")])
+def test_fleet_checks_shared_estimator_fields_before_any_member(
+    kind: str, module: str, backend: str
+) -> None:
+    from unittest.mock import patch
+
+    first, states = _scenario(2, record=("kalman_gain",))
+    second, _ = _scenario(2)
+    second.adcs.estimator = None
+    # A diagnostic requested on the first estimator enters the common format.
+    # Member two cannot supply it, so even member one's initial tick must wait.
+    with patch(
+        f"GenADCS.backends.{module}.simulate_constellation.simulate",
+        side_effect=AssertionError("single member started before fleet validation"),
+    ) as run_member:
+        with pytest.raises(ValueError, match="kalman_gain requires an estimator"):
+            simulate_constellation(
+                [first, second],
+                Environment(),
+                DynamicsConfig(),
+                states,
+                _solver(kind),
+                backend=backend,
+            )
+        run_member.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["dop853", "nested", "split", "rk4"])
+def test_fleet_shares_estimator_requests_from_the_last_member(kind: str) -> None:
+    first, states = _scenario(2)
+    second, _ = _scenario(2, record=("kalman_gain",))
+    result = simulate_constellation(
+        [first, second], Environment(), DynamicsConfig(), states, _solver(kind)
+    )
+    # The first gyro update has a 1e-5 rate variance and 4e-6 measurement variance.
+    expected = np.vstack((np.zeros((3, 3)), np.eye(3) * (5.0 / 7.0)))
+    for key in ("sat_000", "sat_001"):
+        gain = result.satellites[key].fields["kalman_gain"][0].reshape(6, 3)
+        np.testing.assert_allclose(gain, expected, atol=1e-13, rtol=0.0)
+
+
+@pytest.mark.parametrize("kind", ["dop853", "split", "rk4"])
+def test_shared_core_estimate_allows_an_unfiltered_member(kind: str) -> None:
+    first, states = _scenario(2, record=("kalman_gain",))
+    second, _ = _scenario(2)
+    second.adcs.estimator = None
+    result = simulate_constellation(
+        [first, second],
+        Environment(),
+        DynamicsConfig(),
+        states,
+        _solver(kind),
+        resultsformat=ResultsFormat(estimated_rate=True),
+    )
+    # A requested core estimate allows missing diagnostic rows on an unfiltered member.
+    fields = result.satellites["sat_001"].fields
+    for name, width in (("estimated_rate", 3), ("kalman_gain", 18)):
+        assert fields[name].shape == (7, width)
+        assert np.isnan(fields[name]).all()
 
 
 def _counting_estimator(ticks):

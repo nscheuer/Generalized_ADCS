@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import nullcontext
-from dataclasses import replace
 import math
 
 import numpy as np
@@ -20,7 +19,10 @@ from GenADCS.backends.shared.simulationresult.record import (
     record_samples,
     with_actuator_logs,
 )
-from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    fleet_results_format,
+    with_orbit_record,
+)
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
@@ -277,6 +279,7 @@ def simulate_constellation(
         warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
         warn_if_j_gravity_unused(environment, dyn_list, solver)
 
+    resultsformat = fleet_results_format(resultsformat, sat_list)
     entries_by_satellite = []
     for sat, dyn, model in zip(sat_list, dyn_list, model_list, strict=True):
         entries_by_satellite.append(prepare_run(
@@ -292,13 +295,6 @@ def simulate_constellation(
                 "simulations; give each satellite one subsystem estimator"
             )
 
-    if resultsformat is None:
-        resultsformat = ResultsFormat()
-    for sat in sat_list:
-        if sat.adcs.estimator is not None and sat.adcs.estimator.record:
-            resultsformat = replace(
-                resultsformat, **{name: True for name in sat.adcs.estimator.record}
-            )
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     if synchronous:
