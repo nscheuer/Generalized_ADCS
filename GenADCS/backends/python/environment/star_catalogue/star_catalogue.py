@@ -23,9 +23,11 @@ from pathlib import Path
 
 import numpy as np
 
+from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M
+
 from .kernels import count_visible_stars, visible_star_mask
 
-EARTH_RADIUS_M = 6378137.0
+EARTH_RADIUS_M = EARTH_EQUATORIAL_RADIUS_M
 
 # GenADCS 0.2.2 StarCatalog: (HIP id, name, RA [deg], Dec [deg], Vmag).
 DEFAULT_STARS = (

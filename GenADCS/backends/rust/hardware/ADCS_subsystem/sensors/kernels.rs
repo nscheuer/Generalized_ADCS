@@ -221,7 +221,7 @@ pub fn star_tracker_available(
     fov_half_angle: f64,
     earth_limb_margin: f64,
 ) -> bool {
-    const EARTH_RADIUS_M: f64 = 6_378_137.0;
+    const EARTH_RADIUS_M: f64 = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
     // Include roundoff at tangency in the exclusion.
     const LIMB_TOLERANCE_RAD: f64 = 1e-14;
     let angle = |v: Vec3| {

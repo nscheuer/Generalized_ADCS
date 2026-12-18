@@ -18,6 +18,8 @@ Paths in the checklist start at `GenADCS/backends/`. Each backend has a
 2. **Register the sensor.** Append its kind, class, field name and reading width to
    `tools/runtime_spec.json` at the repository root. Run
    `python tools/generate_runtime_spec.py` and commit all generated files.
+   Compare kinds against the generated `SENSOR_*` names in every backend; a
+   test fails on a bare integer such as `kind == 3`.
    In `shared/sensor_records.py`, associate its generated kind with a typed
    record and the number of independent error components. Reuse an
    existing record when its fields match. All three simulators accept the exact

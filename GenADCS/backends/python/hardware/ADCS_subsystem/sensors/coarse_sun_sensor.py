@@ -7,6 +7,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
+from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M
 from GenADCS.backends.shared.validation import check_shape
 
 from .kernels import (
@@ -19,7 +20,7 @@ from .kernels import (
 from .sensor import StandaloneStream, advance_sensor_bias
 
 #: WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
-EARTH_RADIUS_M = 6378137.0
+EARTH_RADIUS_M = EARTH_EQUATORIAL_RADIUS_M
 
 
 def _checked_albedo(albedo: float) -> float:

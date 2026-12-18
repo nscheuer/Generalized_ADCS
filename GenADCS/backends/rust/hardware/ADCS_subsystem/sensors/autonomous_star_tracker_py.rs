@@ -304,7 +304,7 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Check sensor enablement and any applicable visibility limits.
-    #[pyo3(signature=(attitude=None,earth_inertial=None,sun_inertial=None,moon_inertial=None,position=None,earth_radius=6378137.0))]
+    #[pyo3(signature=(attitude=None,earth_inertial=None,sun_inertial=None,moon_inertial=None,position=None,earth_radius=crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M))]
     fn availability(
         &self,
         py: Python<'_>,

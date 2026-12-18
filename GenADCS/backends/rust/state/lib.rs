@@ -1,4 +1,9 @@
 #![allow(non_local_definitions)]
+
+#[allow(dead_code)]
+#[path = "../helpers/earth_constants.rs"]
+mod earth_constants;
+
 mod attitude_state;
 mod attitude_state_py;
 mod bindings;

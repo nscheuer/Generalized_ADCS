@@ -1,6 +1,7 @@
 #ifndef ADCS_OMNI_ORBITAL_STATE_HPP
 #define ADCS_OMNI_ORBITAL_STATE_HPP
 
+#include "../helpers/earth_constants.hpp"
 #include "state_types.hpp"
 
 #include <map>
@@ -12,7 +13,7 @@
 namespace omni {
 /// Standard Earth gravitational parameter $\mu$ in m^3/s^2, the IERS
 /// Conventions (2010) section 1.2 TT-compatible value.
-inline constexpr double kEarthMu = 3.986004415e14;
+inline constexpr double kEarthMu = omni::constants::EARTH_MU_M3_S2;
 
 /// Convert classical Keplerian elements `[a, e, i, raan, argp, nu]` (m, rad) to
 /// Cartesian `(position, velocity)` (Vallado 2013, Algorithm 10, COE2RV).
