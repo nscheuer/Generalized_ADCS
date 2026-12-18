@@ -17,6 +17,13 @@ fn arr<const N: usize>(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; 
 fn result(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
 }
+
+/// Scalar-first quaternion from inertial to tracker axes.
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Angles are in radians. The Sun exclusion uses
+/// fov_half_angle (default pi/6). The star count uses star_fov_half_angle. Supply noise as a 3
+/// x 3 rotation-vector covariance in rad^2. The tracker ignores a constant bias.
 #[pyclass(name = "AutonomousStarTracker")]
 pub struct PyAutonomousStarTracker {
     inner: AutonomousStarTracker,

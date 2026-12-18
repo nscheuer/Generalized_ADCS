@@ -47,7 +47,13 @@ py::array_t<double> matrix_array(const Matrix &values) {
 } // namespace
 
 void bind_sensors_coarse_sun_sensor(py::module_ &module) {
-  py::class_<native_sensors::CoarseSunSensor>(module, "CoarseSunSensor")
+  py::class_<native_sensors::CoarseSunSensor>(
+      module, "CoarseSunSensor",
+      "Photodiode with its normal in sensor axes.\n\n"
+      "Position is in body-frame metres. The scalar-first quaternions orientation "
+      "and misalignment map body axes to sensor axes in that order. Supply "
+      "fov_half_angle in radians and noise_variance as the variance of one scalar "
+      "reading.")
       .def(py::init([](py::object p, py::object q, py::object m, py::object n,
                        double sensitivity, double saturation, double variance,
                        py::object bias, double fov, bool estimate_bias,
