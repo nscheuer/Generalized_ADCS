@@ -2,6 +2,7 @@
 #include "_coupled_dynamics.hpp"
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <vector>
 namespace omni::propagation {
 /// Cooperative Ctrl-C flag checked by native integration loops.
@@ -20,7 +21,7 @@ struct Trajectory {
   std::vector<double> times;
   std::vector<Vector> states;
 };
-/// Observer of an accepted step: elapsed time (s), state, whether the row is
+/// Observer of a step or interpolated output: elapsed time (s), state, whether the row is
 /// recorded, and the whole number of dt steps completed (-1 when the step ends
 /// between stops or on a tf that is not one). Returns true if it changed the
 /// runtime.
@@ -35,13 +36,15 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
                          const SignalCheck &check_signal = {});
 /// Integrate coupled 6-DOF dynamics with adaptive DOP853.
 /// Start at UTC Julian date jd with state y. Times and step limits are in seconds.
-/// An optional stop_every lets the observer update the plant between
-/// recorded rows. It must divide record_every. Zero uses the recording grid.
+/// stop_every sets the clock for physical events, independently of output.
+/// Zero means no scheduled events. If omitted, a user-supplied observer
+/// may change the plant on each recorded row, as in earlier versions.
+/// Interpolated rows get step -1 and must not change the plant.
 Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
                             const Runtime &p, double rtol, Vector atol,
                             double max_step, double min_step,
                             const Progress &progress, std::size_t record_every,
                             const Observer &observe = {},
                             const SignalCheck &check_signal = {},
-                            std::size_t stop_every = 0);
+                            std::optional<std::size_t> stop_every = std::nullopt);
 } // namespace omni::propagation

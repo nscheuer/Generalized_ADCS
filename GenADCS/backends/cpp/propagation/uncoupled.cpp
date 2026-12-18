@@ -477,7 +477,9 @@ SeparateSimulation simulate_coupled(
     throw std::invalid_argument("invalid coupled simulation interval");
   // Only DOP853 needs extra stops for the flight-computer clocks.
   // Every RK4 step already reaches the observer, recorded or not.
-  int stop_every = record_every;
+  // Observation times are handled by dense output. Only the physical
+  // clocks determine when integration must stop for a control update.
+  int stop_every = 0;
   if (adaptive) {
     if (sensor_every > 0) stop_every = std::gcd(stop_every, sensor_every);
     if (ctrl_ctx && ctrl_ctx->active) {

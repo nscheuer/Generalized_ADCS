@@ -312,24 +312,8 @@ def simulate(
         or satellite.adcs.state_machine is not None
         else 0
     )
-    # RK4 samples sensors directly at completed steps, without storing those
-    # states. DOP853 must stop at sensor boundaries, even between result rows.
-    record_every = (
-        math.gcd(resultsformat.N, sensor_every)
-        if sensor_every
-        and not separate
-        and not isinstance(solver.propagator, CoupledRK4Propagator)
-        else resultsformat.N
-    )
-    # The OBC state machine ticks every obc.N steps, which DOP853 only reaches
-    # if they are stops too. The ADCS state machine ticks with the sensors.
-    if (
-        not separate
-        and not isinstance(solver.propagator, CoupledRK4Propagator)
-        and satellite.obc is not None
-        and satellite.obc.state_machine is not None
-    ):
-        record_every = math.gcd(record_every, satellite.obc.N)
+    # Propagators own their physical clocks. Output stride only selects rows.
+    record_every = requested_format.N
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, (satellite,))
     if separate:
         assert tf is not None
