@@ -1854,36 +1854,29 @@ pub fn step_obc_with_matches(
                 {
                     work[UNAVAILABLE_SLOT] = (k + 1) as f64;
                 }
-                if decision == Decision::True {
-                    if entered_state < 0 {
-                        let cond_target = obc.cond_trans_target[k];
-                        if cond_target != state {
-                            work[3] = 0.0;
-                        }
-                        let (st, cm, cg) = enter_state(
-                            cond_target,
-                            elapsed_s,
-                            obc,
-                            work,
-                            obc.cond_trans_goal[k],
-                        );
-                        state = st;
-                        restart_fired_timers(
-                            obc.cond_trans_op_start[k],
-                            obc.cond_trans_op_end[k],
-                            state,
-                            elapsed_s,
-                            obc,
-                            work,
-                        );
-                        entered_state = st as i64;
-                        (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-                        eval_entry_conditions(
-                            state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                            in_eclipse, rate_err, sun_pos, est_valid, body_rate,
-                        );
-                        return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
+                if decision == Decision::True && entered_state < 0 {
+                    let cond_target = obc.cond_trans_target[k];
+                    if cond_target != state {
+                        work[3] = 0.0;
                     }
+                    let (st, cm, cg) =
+                        enter_state(cond_target, elapsed_s, obc, work, obc.cond_trans_goal[k]);
+                    state = st;
+                    restart_fired_timers(
+                        obc.cond_trans_op_start[k],
+                        obc.cond_trans_op_end[k],
+                        state,
+                        elapsed_s,
+                        obc,
+                        work,
+                    );
+                    entered_state = st as i64;
+                    (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
+                    eval_entry_conditions(
+                        state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                        rate_err, sun_pos, est_valid, body_rate,
+                    );
+                    return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
                 }
             }
         }
