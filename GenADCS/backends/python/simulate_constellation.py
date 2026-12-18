@@ -372,7 +372,9 @@ def simulate_constellation(
             s_cfg,
             environment,
             model_sat,
-            entry_models if model_sat is not None else None,
+            entry_models
+            if model_sat is not None or any(model is not None for _, model in entry_models)
+            else None,
             member=i,
         )
         orbit_rt = prepare_orbit_runtime(
