@@ -156,7 +156,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                        std::optional<Eigen::Matrix3d> inertia,
                        py::object record_obj, const std::string &propagation,
                        std::vector<std::string> disturbance_torques,
-                       std::optional<Eigen::VectorXd> control_noise) {
+                       std::optional<Eigen::VectorXd> control_noise,
+                       const std::string &saturation_policy,
+                       std::optional<double> saturation_inflation) {
              std::set<std::string> record;
              if (!record_obj.is_none()) {
                for (py::handle item : record_obj) {
@@ -196,13 +198,15 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                t_psd = to_psd_fixed<3>(external_torque_psd, "external_torque_psd");
              }
 
-             return AugmentedAttitudeMEKF(
+             auto filter = AugmentedAttitudeMEKF(
                  q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec,
                  initial_sensor_bias, estimate_inertia, init_j, j_psd,
                  estimate_residual_dipole, initial_residual_dipole, d_psd,
                  estimate_external_torque, initial_external_torque, t_psd,
                  inertia, record, propagation,
                  std::move(disturbance_torques), std::move(control_noise));
+             filter.saturation = SaturationSettings(saturation_policy, saturation_inflation);
+             return filter;
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(),
@@ -221,7 +225,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
            py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("disturbance_torques") = std::vector<std::string>{},
-           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
+           py::arg("saturation_policy") = "discard",
+           py::arg("saturation_inflation") = std::optional<double>{})
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeMEKF &self) -> py::object {
                                if (self.sensor_bias_psd_is_scalar) {

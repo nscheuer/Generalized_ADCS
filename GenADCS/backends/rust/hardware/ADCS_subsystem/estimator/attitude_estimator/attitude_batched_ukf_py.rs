@@ -114,7 +114,7 @@ impl PyAttitudeBatchedUKF {
     const COVARIANCE_SIZE: usize = AttitudeBatchedUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -130,14 +130,19 @@ impl PyAttitudeBatchedUKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;

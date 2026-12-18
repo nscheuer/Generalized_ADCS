@@ -25,6 +25,7 @@ pub mod handoff;
 mod handoff_py;
 pub mod process_model;
 pub(crate) mod innovation;
+mod saturation;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
 pub use attitude_determination::{

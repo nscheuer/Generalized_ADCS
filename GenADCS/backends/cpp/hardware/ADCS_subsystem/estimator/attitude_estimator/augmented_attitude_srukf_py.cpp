@@ -143,33 +143,32 @@ void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
 
 void bind_estimator_augmented_srukf(py::module_ &m) {
   py::class_<AugmentedAttitudeSRUKF, AttitudeEstimator>(m, "AugmentedAttitudeSRUKF")
-      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p,
-                       py::object a, py::object sensor_bias_psd,
-                       std::optional<Eigen::VectorXd> initial_sensor_bias,
-                       bool estimate_inertia, py::object initial_inertia,
-                       py::object inertia_psd, bool estimate_residual_dipole,
-                       std::optional<Eigen::Vector3d> initial_residual_dipole,
-                       py::object residual_dipole_psd,
-                       bool estimate_external_torque,
-                       std::optional<Eigen::Vector3d> initial_external_torque,
-                       py::object external_torque_psd,
-                       std::optional<Eigen::Matrix3d> inertia,
-                       double alpha, double beta, std::optional<double> kappa,
-                       py::object record_obj, const std::string &propagation,
-                       std::vector<std::string> disturbance_torques,
-                       std::optional<Eigen::VectorXd> control_noise) {
-             std::set<std::string> record;
-             if (!record_obj.is_none()) {
-               for (py::handle item : record_obj) {
-                 record.insert(item.cast<std::string>());
-               }
-             }
-             Eigen::Matrix3d psd;
-             if (py::isinstance<py::float_>(a) || py::isinstance<py::int_>(a)) {
-               psd = Eigen::Matrix3d::Identity() * a.cast<double>();
-             } else {
-               psd = a.cast<Eigen::Matrix3d>();
-             }
+      .def(
+          py::init(
+              [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p, py::object a,
+                 py::object sensor_bias_psd, std::optional<Eigen::VectorXd> initial_sensor_bias,
+                 bool estimate_inertia, py::object initial_inertia, py::object inertia_psd,
+                 bool estimate_residual_dipole,
+                 std::optional<Eigen::Vector3d> initial_residual_dipole,
+                 py::object residual_dipole_psd, bool estimate_external_torque,
+                 std::optional<Eigen::Vector3d> initial_external_torque,
+                 py::object external_torque_psd, std::optional<Eigen::Matrix3d> inertia,
+                 double alpha, double beta, std::optional<double> kappa, py::object record_obj,
+                 const std::string &propagation, std::vector<std::string> disturbance_torques,
+                 std::optional<Eigen::VectorXd> control_noise, const std::string &saturation_policy,
+                 std::optional<double> saturation_inflation) {
+                std::set<std::string> record;
+                if (!record_obj.is_none()) {
+                  for (py::handle item : record_obj) {
+                    record.insert(item.cast<std::string>());
+                  }
+                }
+                Eigen::Matrix3d psd;
+                if (py::isinstance<py::float_>(a) || py::isinstance<py::int_>(a)) {
+                  psd = Eigen::Matrix3d::Identity() * a.cast<double>();
+                } else {
+                  psd = a.cast<Eigen::Matrix3d>();
+                }
 
              bool bias_is_scalar = true;
              double bias_scalar = 0.0;
@@ -197,35 +196,30 @@ void bind_estimator_augmented_srukf(py::module_ &m) {
                t_psd = to_psd_fixed<3>(external_torque_psd, "external_torque_psd");
              }
 
-             return AugmentedAttitudeSRUKF(
-                 q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec,
-                 initial_sensor_bias, estimate_inertia, init_j, j_psd,
-                 estimate_residual_dipole, initial_residual_dipole, d_psd,
-                 estimate_external_torque, initial_external_torque, t_psd,
-                 inertia, alpha, beta, kappa, record, propagation,
-                 std::move(disturbance_torques), std::move(control_noise));
-           }),
-           py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
-           py::arg("acceleration_psd"), py::kw_only(),
-           py::arg("sensor_bias_psd") = 0.0,
-           py::arg("initial_sensor_bias") = std::nullopt,
-           py::arg("estimate_inertia") = false,
-           py::arg("initial_inertia") = py::none(),
-           py::arg("inertia_psd") = 0.0,
-           py::arg("estimate_residual_dipole") = false,
-           py::arg("initial_residual_dipole") = std::nullopt,
-           py::arg("residual_dipole_psd") = 0.0,
-           py::arg("estimate_external_torque") = false,
-           py::arg("initial_external_torque") = std::nullopt,
-           py::arg("external_torque_psd") = 0.0,
-           py::arg("inertia") = std::nullopt,
-           py::arg("alpha") = 1.0,
-           py::arg("beta") = 2.0,
-           py::arg("kappa") = py::none(),
-           py::arg("record") = py::tuple(),
-           py::arg("propagation") = "dynamics",
-           py::arg("disturbance_torques") = std::vector<std::string>{},
-           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
+                auto filter = AugmentedAttitudeSRUKF(
+                    q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec, initial_sensor_bias,
+                    estimate_inertia, init_j, j_psd, estimate_residual_dipole,
+                    initial_residual_dipole, d_psd, estimate_external_torque,
+                    initial_external_torque, t_psd, inertia, alpha, beta, kappa, record,
+                    propagation, std::move(disturbance_torques), std::move(control_noise));
+                filter.saturation = SaturationSettings(saturation_policy, saturation_inflation);
+                return filter;
+              }),
+          py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
+          py::arg("acceleration_psd"), py::kw_only(), py::arg("sensor_bias_psd") = 0.0,
+          py::arg("initial_sensor_bias") = std::nullopt, py::arg("estimate_inertia") = false,
+          py::arg("initial_inertia") = py::none(), py::arg("inertia_psd") = 0.0,
+          py::arg("estimate_residual_dipole") = false,
+          py::arg("initial_residual_dipole") = std::nullopt, py::arg("residual_dipole_psd") = 0.0,
+          py::arg("estimate_external_torque") = false,
+          py::arg("initial_external_torque") = std::nullopt, py::arg("external_torque_psd") = 0.0,
+          py::arg("inertia") = std::nullopt, py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
+          py::arg("kappa") = py::none(), py::arg("record") = py::tuple(),
+          py::arg("propagation") = "dynamics",
+          py::arg("disturbance_torques") = std::vector<std::string>{},
+          py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
+          py::arg("saturation_policy") = "discard",
+          py::arg("saturation_inflation") = std::optional<double>{})
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeSRUKF &self) -> py::object {
                                if (self.sensor_bias_psd_is_scalar) {

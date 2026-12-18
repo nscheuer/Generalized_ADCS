@@ -16,7 +16,9 @@ void bind_estimator_ekf(py::module_ &m) {
                        std::set<std::string> record, std::string propagation,
                        std::optional<Eigen::Matrix3d> inertia,
                        std::vector<std::string> disturbance_torques,
-                       std::optional<Eigen::VectorXd> control_noise) {
+                       std::optional<Eigen::VectorXd> control_noise,
+                       const std::string &saturation_policy,
+                       std::optional<double> saturation_inflation) {
              Eigen::Matrix3d psd;
              if (py::isinstance<py::float_>(acceleration_psd) ||
                  py::isinstance<py::int_>(acceleration_psd)) {
@@ -25,9 +27,12 @@ void bind_estimator_ekf(py::module_ &m) {
              } else {
                psd = acceleration_psd.cast<Eigen::Matrix3d>();
              }
-             return AttitudeEKF(q, w, p, psd, record,
-                 PropagationOptions::make(propagation, inertia,
-                                          disturbance_torques, control_noise));
+             auto filter =
+                 AttitudeEKF(q, w, p, psd, record,
+                             PropagationOptions::make(propagation, inertia, disturbance_torques,
+                                                      control_noise));
+             filter.saturation = SaturationSettings(saturation_policy, saturation_inflation);
+             return filter;
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(),
@@ -35,7 +40,9 @@ void bind_estimator_ekf(py::module_ &m) {
            py::arg("propagation") = "dynamics",
            py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
            py::arg("disturbance_torques") = std::vector<std::string>{},
-           py::arg("control_noise") = std::optional<Eigen::VectorXd>{});
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
+           py::arg("saturation_policy") = "discard",
+           py::arg("saturation_inflation") = std::optional<double>{});
   m.def("ekf_predict", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p,
                           Eigen::Matrix3d acceleration_psd, double dt) {
     const State state{q, w, p};

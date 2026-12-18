@@ -24,11 +24,13 @@ from .base import AttitudeFilter
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from .direction_updates import (
     coarse_sun_censoring,
+    latent_field,
     ungated_latent_measurement as latent_measurement,
     ungated_measurement as direction_measurement,
     non_detection_sigma_terms,
 )
 from .process_model import discrete_noise, propagate
+from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
 # Radians. Keep the sigma quaternion vector norm <= 0.95, away from the
 # half-turn where the rotation vector changes branch.
@@ -115,6 +117,8 @@ class AttitudeSequentialUKF(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -126,6 +130,8 @@ class AttitudeSequentialUKF(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -701,6 +707,9 @@ def step(
         meas_width = 3 if kind in (0, 1, 2) else obs_width
         r = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
 
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
+        keep = None
         if kind == 0:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
@@ -709,6 +718,14 @@ def step(
             z_mean = mount @ w_pts[0] + bias[i, :3]
             dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
+            effective = observed
+            if on_rail:
+                residual, r, keep = sigma_observation(
+                    observed, scalars[i], residual, r, dz_pts, w_c, mount
+                )
+                if not np.any(keep):
+                    continue
+                effective = z_mean + residual
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual, mount
@@ -720,10 +737,11 @@ def step(
                     report_skipped_update(i)
                 continue
             if diagnostics is not None:
-                post_res = observed - (mount @ w_next + bias[i, :3])
+                post_res = effective - (mount @ w_next + bias[i, :3])
                 _record_measurement_diagnostics(
                     diagnostics, flags, 3, residual, innovation, post_res, gain
                 )
+                mask_discarded(diagnostics, flags, keep)
             q, w, p = q_next, w_next, p_next
         elif kind == 2:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
@@ -768,13 +786,17 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
+                if latent_magnetic:
+                    z_k = latent_field(q_pts[k], i, sensor_config, references, bias[i, :3])
+                else:
+                    z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
                 z_pts[k] = z_k
             if not all_finite:
                 continue
+            effective = observed
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 r += extra
@@ -799,6 +821,13 @@ def step(
                     )
                     dz_pts *= slope
                 residual = observed - z_mean
+                if on_rail:
+                    residual, r, keep = sigma_observation(
+                        observed, scalars[i], residual, r, dz_pts, w_c
+                    )
+                    if not np.any(keep):
+                        continue
+                    effective = z_mean + residual
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
@@ -810,9 +839,12 @@ def step(
                     report_skipped_update(i)
                 continue
             if diagnostics is not None:
-                post_pred = direction_measurement(q_next, i, sensor_config, references)
+                if latent_magnetic:
+                    post_pred = latent_field(q_next, i, sensor_config, references, bias[i, :3])
+                else:
+                    post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):
-                    post_res = observed - post_pred
+                    post_res = effective - post_pred
                     if kind == 4 or kind == 5:
                         post_res = _wrap_angles(post_res)
                 else:
@@ -820,6 +852,7 @@ def step(
                 _record_measurement_diagnostics(
                     diagnostics, flags, meas_width, residual, innovation, post_res, gain
                 )
+                mask_discarded(diagnostics, flags, keep)
             q, w, p = q_next, w_next, p_next
 
     if diagnostics is not None:

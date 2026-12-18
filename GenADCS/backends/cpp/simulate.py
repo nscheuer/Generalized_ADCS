@@ -60,6 +60,8 @@ def _propagation_kwargs(estimator, model_adcs):
             float(m.noise) for m in getattr(model_adcs, "magnetorquers", ())
         ]
     return dict(
+        saturation_policy=estimator.saturation_policy,
+        saturation_inflation=estimator.saturation_inflation,
         propagation=estimator.propagation,
         inertia=estimator.inertia,
         disturbance_torques=list(estimator.disturbance_torques),

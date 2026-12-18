@@ -253,19 +253,19 @@ State AttitudeEKF::step(const State &state,
     try {
       if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
           sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite())
           continue;
         current = correct_direction(current, sensor, value).state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
       if (sensor.code == 0) {
-        current = correct_gyro(current, value.head<3>() - sensor.bias,
-                               mount.toRotationMatrix(), noise)
-                      .state;
+        Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+        Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+        if (!condition_gyro(current, sensor, value, gyro_mount, reading, noise).any())
+          continue;
+        current = correct_gyro(current, reading, gyro_mount, noise).state;
       } else {
         current =
             correct_star_tracker(current, value.head<4>(), vec(mount), noise)
@@ -387,11 +387,14 @@ void AttitudeEKF::update_sample(State &current,
     try {
       if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
           sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite())
           continue;
+        SaturationAdjustment adjustment;
         const DirectionCorrection correction =
             correct_direction(current, sensor, value,
-                              output.count("normalized_innovation_squared") != 0);
+                              output.count("normalized_innovation_squared") != 0, &adjustment);
+        if (!adjustment.any())
+          continue;
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -412,18 +415,23 @@ void AttitudeEKF::update_sample(State &current,
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
           scalar("normalized_innovation_squared", correction.nis);
+        adjustment.mask(row, output);
         current = correction.state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      SaturationAdjustment adjustment;
+      Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+      Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+      if (sensor.code == 0) {
+        adjustment = condition_gyro(current, sensor, value, gyro_mount, reading, noise);
+        if (!adjustment.any())
+          continue;
+      }
       const EKFCorrection correction =
-          sensor.code == 0
-              ? correct_gyro(current, value.head<3>() - sensor.bias,
-                             mount.toRotationMatrix(), noise)
-              : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
+          sensor.code == 0 ? correct_gyro(current, reading, gyro_mount, noise)
+                           : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
       store("measurement_innovation", correction.innovation);
       store("measurement_innovation_covariance",
             correction.innovation_covariance);
@@ -435,6 +443,7 @@ void AttitudeEKF::update_sample(State &current,
                innovation_nis(correction.innovation_covariance,
                               correction.innovation));
       }
+      adjustment.mask(row, output);
       current = correction.state;
     } catch (const EstimatorFailure &) {
       throw;

@@ -24,6 +24,10 @@ struct Sensor {
   /// Skipped updates of this sensor are counted here: by a simulation, or by
   /// the Python binding of a direct filter call, which then warns.
   double *skipped = nullptr;
+  // Bare step calls have no estimator settings, matching zero-initialized
+  // Python and Rust sensor tables. Simulation installs the active policy.
+  int saturation_policy = 0; // 0 as reported, 1 discard, 2 censored, 3 inflate
+  double saturation_inflation = 1.0;
 };
 /// Count a finite reading that a filter could not use. The update and the
 /// reason only document the call site: every backend reports the same text.

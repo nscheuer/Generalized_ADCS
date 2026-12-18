@@ -23,13 +23,17 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("fov", &Sensor::fov)
       .def_readwrite("sensitivity", &Sensor::sensitivity)
       .def_readwrite("saturation", &Sensor::saturation)
+      .def_readwrite("saturation_policy", &Sensor::saturation_policy)
+      .def_readwrite("saturation_inflation", &Sensor::saturation_inflation)
       .def_readwrite("noise_std", &Sensor::noise_std);
   py::class_<AttitudeMEKF, AttitudeEstimator>(m, "AttitudeMEKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object a,
                        py::iterable record, std::string propagation,
                        std::optional<Eigen::Matrix3d> inertia,
                        std::vector<std::string> disturbance_torques,
-                       std::optional<Eigen::VectorXd> control_noise) {
+                       std::optional<Eigen::VectorXd> control_noise,
+                       const std::string &saturation_policy,
+                       std::optional<double> saturation_inflation) {
              Eigen::Matrix3d psd;
              if (py::isinstance<py::float_>(a) || py::isinstance<py::int_>(a)) {
                psd = Eigen::Matrix3d::Identity() * a.cast<double>();
@@ -39,16 +43,21 @@ void bind_estimator_mekf(py::module_ &m) {
              std::set<std::string> fields;
              for (const auto name : record)
                fields.insert(py::cast<std::string>(name));
-             return AttitudeMEKF(q, w, p, psd, std::move(fields),
-                 PropagationOptions::make(propagation, inertia,
-                                          disturbance_torques, control_noise));
+             auto filter =
+                 AttitudeMEKF(q, w, p, psd, std::move(fields),
+                              PropagationOptions::make(propagation, inertia, disturbance_torques,
+                                                       control_noise));
+             filter.saturation = SaturationSettings(saturation_policy, saturation_inflation);
+             return filter;
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
            py::arg("disturbance_torques") = std::vector<std::string>{},
-           py::arg("control_noise") = std::optional<Eigen::VectorXd>{});
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
+           py::arg("saturation_policy") = "discard",
+           py::arg("saturation_inflation") = std::optional<double>{});
   m.def("predict", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                       Eigen::Matrix3d a, double dt) {
     auto s = AttitudeMEKF::predict({q, w, p}, a, dt);

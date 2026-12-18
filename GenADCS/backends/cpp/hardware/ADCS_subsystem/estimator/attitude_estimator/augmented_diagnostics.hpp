@@ -67,10 +67,10 @@ struct AugmentedDiagnostics {
   }
 };
 
-inline Eigen::VectorXd
-augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
-                  const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                  const Eigen::VectorXd &aug_state, Eigen::Index bias_offset) {
+inline Eigen::VectorXd augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
+                                         const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                         const Eigen::VectorXd &aug_state, Eigen::Index bias_offset,
+                                         bool clipped) {
   if (sensor.code == 0 || sensor.code == 2) {
     const Q mount =
         (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -89,7 +89,7 @@ augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
   // Match the ungated sigma-point model even if the corrected mean is
   // outside the field of view.
   const Eigen::VectorXd expected =
-      direction_prediction_aug(sensor, q, bias, bias_offset >= 0);
+      direction_prediction_aug(sensor, q, bias, bias_offset >= 0, clipped);
   Eigen::VectorXd post(observed.size());
   for (Eigen::Index j = 0; j < observed.size(); ++j) {
     const double value = observed[j] - expected[j];
@@ -107,10 +107,15 @@ struct UnscentedMeasurement {
               const Eigen::VectorXd &observed, const Eigen::VectorXd &r,
               const Eigen::Vector4d &q, const Eigen::Vector3d &w,
               const Eigen::VectorXd &aug_state, Eigen::Index bias_offset,
-              bool square_root) const {
+              bool square_root, const SaturationAdjustment &adjustment) const {
     Eigen::VectorXd post;
-    if (log.residual)
-      post = augmented_postfit(sensor, observed, q, w, aug_state, bias_offset);
+    if (log.residual) {
+      const bool saturated = saturated_vector(sensor, observed);
+      post =
+          augmented_postfit(sensor, observed, q, w, aug_state, bias_offset, !latent_field(sensor));
+      if (saturated)
+        post += adjustment.shift;
+    }
     double nis = std::numeric_limits<double>::quiet_NaN();
     if (log.nis) {
       if (square_root) {
@@ -132,6 +137,7 @@ struct UnscentedMeasurement {
       log.store(r, innovation * innovation.transpose(), gain, post, nis);
     else
       log.store(r, innovation, gain, post, nis);
+    adjustment.mask(log.row, log.innovation, log.covariance, log.residual);
   }
 };
 

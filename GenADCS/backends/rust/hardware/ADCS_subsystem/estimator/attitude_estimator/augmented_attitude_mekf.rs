@@ -2,19 +2,22 @@
 
 use std::f64::consts::PI;
 
-use super::innovation::innovation_solve;
 use super::attitude_mekf::{tracker_jacobian, tracker_residual, SensorConfig};
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{
-    direction_attitude_jacobian, direction_bias_jacobian, direction_prediction, magnetic_projection,
+    direction_bias_jacobian, direction_prediction, magnetic_projection, measurement_jacobian,
+    raw_magnetic_prediction,
 };
-pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
+use super::innovation::innovation_solve;
 use math_native::qnorm as norm4;
 use math_native::{
     cross3 as cross, dot3, quat_to_mat3 as dcm,
     quaternion_derivative_native as quaternion_derivative, rotvec_to_quat as rotation_to_q,
     skew3 as skew, so3_left_jacobian,
 };
+pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
+
+use super::saturation::{mask_diagnostics, Saturation};
 
 // kg m^2. Keep estimated diagonal moments away from zero in the rate
 // dynamics. The floor alone cannot ensure a positive definite tensor.
@@ -1042,9 +1045,13 @@ fn step_impl(
             vec![0.0; width]
         };
 
-        let Ok((_, expected)) =
+        let mut saturation = Saturation::new(sensor_config, i, observed);
+        let prediction = if saturation.latent_field {
+            raw_magnetic_prediction(sensor_config, i, q, if use_override { &b_est } else { &[] })
+        } else {
             direction_measurement_with_bias(q, i, sensor_config, &b_est, use_override)
-        else {
+        };
+        let Ok((_, expected)) = prediction else {
             continue;
         };
         if expected[..width].iter().any(|x| !x.is_finite()) {
@@ -1052,9 +1059,14 @@ fn step_impl(
         }
 
         let mut h = vec![0.0; width * n_total];
-        let Ok((_, attitude)) =
-            direction_attitude_jacobian(sensor_config, i, q, &expected, true, false)
-        else {
+        let Ok((_, attitude)) = measurement_jacobian(
+            sensor_config,
+            i,
+            q,
+            &expected,
+            !saturation.latent_field,
+            false,
+        ) else {
             continue;
         };
         if attitude[..width]
@@ -1074,7 +1086,11 @@ fn step_impl(
             };
             let u = b_off as usize;
             for j in 0..width {
-                h[j * n_total + 6 + u + j] = columns[j];
+                h[j * n_total + 6 + u + j] = if saturation.latent_field {
+                    1.0
+                } else {
+                    columns[j]
+                };
             }
         }
 
@@ -1100,6 +1116,9 @@ fn step_impl(
             residual[j] = r;
         }
 
+        if !saturation.linear(&p, &mut h, &mut residual, &mut r_cov) {
+            continue;
+        }
         let mut projected = None;
         // A fitted bias makes the radial observation informative about the state.
         if !use_override {
@@ -1143,6 +1162,7 @@ fn step_impl(
                 } else {
                     corr.record(out, &residual, &h);
                 }
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             let (qn, wn, an, pn) = corr.next;
             q = qn;
@@ -1194,7 +1214,7 @@ fn step_impl(
         }
 
         let mut h = vec![0.0; 3 * n_total];
-        let residual = if kind == 0 {
+        let mut residual = if kind == 0 {
             for a in 0..3 {
                 for b in 0..3 {
                     h[a * n_total + 3 + b] = mount[a][b];
@@ -1230,9 +1250,14 @@ fn step_impl(
             residual
         };
 
+        let mut saturation = Saturation::new(sensor_config, i, value);
+        if !saturation.linear(&p, &mut h, &mut residual, &mut noise) {
+            continue;
+        }
         if let Ok(corr) = correct_detail(q, w, &aug_state, &p, n_total, &residual, &h, &noise) {
             if let Some(out) = diagnostics.as_deref_mut() {
                 corr.record(out, &residual, &h);
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             let (qn, wn, mut an, pn) = corr.next;
             clamp_inertia_augmented(&mut an, aug_meta);

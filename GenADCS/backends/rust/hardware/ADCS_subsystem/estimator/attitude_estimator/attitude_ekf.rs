@@ -4,10 +4,13 @@ use super::attitude_mekf::SensorConfig;
 use super::base::{is_psd, Mat3, Mat6, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, ProcessInputs, ProcessModel, PropagationOptions};
-use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
-    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, skew3 as skew,
 };
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+
+use super::saturation::{mask_diagnostics, Saturation};
 
 pub type Mat7 = [[f64; 7]; 7];
 
@@ -445,12 +448,24 @@ pub fn step_process(
             }
         }
         let res = if kind == 0 {
-            let measured = [
-                value[0] - config.bias[i][0],
-                value[1] - config.bias[i][1],
-                value[2] - config.bias[i][2],
-            ];
-            correct_gyro(q, w, p, measured, dcm(mounting_q), covariance)
+            let mount = dcm(mounting_q);
+            let predicted = mul3v(mount, w);
+            let mut h = [[0.0; 7]; 3];
+            let mut residual = [0.0; 3];
+            for a in 0..3 {
+                h[a][4..].copy_from_slice(&mount[a]);
+                residual[a] = value[a] - config.bias[i][a] - predicted[a];
+            }
+            let mut saturation = Saturation::new(config, i, value);
+            if !saturation.linear(
+                p.as_flattened(),
+                h.as_flattened_mut(),
+                &mut residual,
+                covariance.as_flattened_mut(),
+            ) {
+                continue;
+            }
+            correct(q, w, p, residual, h, covariance)
         } else {
             correct_star_tracker(
                 q,
@@ -581,6 +596,7 @@ pub fn step_diagnostics_process(
                     };
                 }
             }
+            mask_diagnostics(&mut out, 56, corr.discarded);
             q = corr.quaternion;
             w = corr.rate;
             p = corr.covariance;
@@ -596,7 +612,7 @@ pub fn step_diagnostics_process(
             }
         }
         let mut h = [[0.0; 7]; 3];
-        let residual = if kind == 0 {
+        let mut residual = if kind == 0 {
             let rot = dcm(mount);
             for a in 0..3 {
                 for b in 0..3 {
@@ -614,6 +630,15 @@ pub fn step_diagnostics_process(
             }
             residual
         };
+        let mut saturation = Saturation::new(config, i, value);
+        if !saturation.linear(
+            p.as_flattened(),
+            h.as_flattened_mut(),
+            &mut residual,
+            r.as_flattened_mut(),
+        ) {
+            continue;
+        }
         let corr = match correct_detailed(q, w, p, residual, h, r) {
             Ok(corr) => corr,
             Err(msg) => {
@@ -639,6 +664,7 @@ pub fn step_diagnostics_process(
                 out[73 + a * 3 + b] = (0..7).map(|k| err_j[a][k] * corr.gain[k][b]).sum();
             }
         }
+        mask_diagnostics(&mut out, 56, saturation.discarded());
         q = corr.q;
         w = corr.w;
         p = corr.p;

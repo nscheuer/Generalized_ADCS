@@ -107,9 +107,52 @@ impl Propagation {
     }
 }
 
+/// Gyroscope and magnetometer measurements share one policy per estimator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SaturationSettings {
+    pub name: &'static str,
+    pub code: u8,
+    pub inflation: Option<f64>,
+}
+
+impl Default for SaturationSettings {
+    fn default() -> Self {
+        Self {
+            name: "discard",
+            code: 1,
+            inflation: None,
+        }
+    }
+}
+
+impl SaturationSettings {
+    pub fn new(policy: &str, inflation: Option<f64>) -> Result<Self, &'static str> {
+        let (name, code) = match policy {
+            "as_reported" => ("as_reported", 0),
+            "discard" => ("discard", 1),
+            "censored" => ("censored", 2),
+            "inflate" => ("inflate", 3),
+            _ => return Err("invalid saturation_policy"),
+        };
+        if code == 3 {
+            if !inflation.is_some_and(|v| v.is_finite() && v > 1.) {
+                return Err("saturation_inflation must be finite and greater than 1 for inflate");
+            }
+        } else if inflation.is_some() {
+            return Err("saturation_inflation requires saturation_policy='inflate'");
+        }
+        Ok(Self {
+            name,
+            code,
+            inflation,
+        })
+    }
+}
+
 /// User options shared by the plain filters.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct PropagationOptions {
+    pub saturation: SaturationSettings,
     pub propagation: Propagation,
     /// Estimator inertia including wheel rotors; `None` uses the satellite's.
     pub inertia: Option<Mat3>,
@@ -143,6 +186,7 @@ impl PropagationOptions {
             }
         }
         Ok(Self {
+            saturation: SaturationSettings::default(),
             propagation,
             inertia,
             disturbance_torques,

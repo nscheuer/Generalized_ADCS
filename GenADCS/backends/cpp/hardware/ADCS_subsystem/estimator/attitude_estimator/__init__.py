@@ -106,14 +106,26 @@ def _options(value):
         value.inertia,
         tuple(value.disturbance_torques),
         value.control_noise,
+        value.saturation_policy,
+        value.saturation_inflation,
     )
 
 
 def _restore_estimator(cls, q, w, p, a, record, options=("dynamics", None, (), None)):
-    propagation, inertia, disturbances, noise = options
+    propagation, inertia, disturbances, noise, *settings = options
+    policy, inflation = settings or ("as_reported", None)
     return cls(
-        q, w, p, a, record=record, propagation=propagation, inertia=inertia,
-        disturbance_torques=list(disturbances), control_noise=noise,
+        q,
+        w,
+        p,
+        a,
+        record=record,
+        propagation=propagation,
+        inertia=inertia,
+        disturbance_torques=list(disturbances),
+        control_noise=noise,
+        saturation_policy=policy,
+        saturation_inflation=inflation,
     )
 
 
@@ -122,7 +134,8 @@ def _reduce_estimator(value):
 
 
 def _restore_ukf_kind(cls, q, w, p, a, alpha, beta, kappa, record, options, fine=None):
-    propagation, inertia, disturbances, noise = options
+    propagation, inertia, disturbances, noise, *settings = options
+    policy, inflation = settings or ("as_reported", None)
     # The sequential UKF and SRUKF also carry the fine Sun/Earth sensor flags.
     fine_kwargs = {}
     if fine is not None:
@@ -131,9 +144,20 @@ def _restore_ukf_kind(cls, q, w, p, a, alpha, beta, kappa, record, options, fine
             "fine_sensor_no_reading_update": fine[1],
         }
     return cls(
-        q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
-        propagation=propagation, inertia=inertia,
-        disturbance_torques=list(disturbances), control_noise=noise,
+        q,
+        w,
+        p,
+        a,
+        alpha=alpha,
+        beta=beta,
+        kappa=kappa,
+        record=record,
+        propagation=propagation,
+        inertia=inertia,
+        disturbance_torques=list(disturbances),
+        control_noise=noise,
+        saturation_policy=policy,
+        saturation_inflation=inflation,
         **fine_kwargs,
     )
 
@@ -152,11 +176,28 @@ def _reduce_ukf_kind(value):
 
 
 def _restore_augmented_mekf(
-    q, w, p, a, sensor_bias_psd, initial_sensor_bias, estimate_inertia,
-    initial_inertia, inertia_psd, estimate_residual_dipole,
-    initial_residual_dipole, residual_dipole_psd, estimate_external_torque,
-    initial_external_torque, external_torque_psd, inertia, record,
-    propagation="dynamics", disturbances=(), noise=None,
+    q,
+    w,
+    p,
+    a,
+    sensor_bias_psd,
+    initial_sensor_bias,
+    estimate_inertia,
+    initial_inertia,
+    inertia_psd,
+    estimate_residual_dipole,
+    initial_residual_dipole,
+    residual_dipole_psd,
+    estimate_external_torque,
+    initial_external_torque,
+    external_torque_psd,
+    inertia,
+    record,
+    propagation="dynamics",
+    disturbances=(),
+    noise=None,
+    policy="as_reported",
+    inflation=None,
 ):
     return AugmentedAttitudeMEKF(
         q, w, p, a,
@@ -172,8 +213,12 @@ def _restore_augmented_mekf(
         initial_external_torque=initial_external_torque,
         external_torque_psd=external_torque_psd,
         inertia=inertia,
-        record=record, propagation=propagation,
-        disturbance_torques=list(disturbances), control_noise=noise,
+        record=record,
+        propagation=propagation,
+        disturbance_torques=list(disturbances),
+        control_noise=noise,
+        saturation_policy=policy,
+        saturation_inflation=inflation,
     )
 
 
@@ -194,18 +239,43 @@ def _reduce_augmented_mekf(value):
             value.initial_external_torque,
             value.external_torque_psd,
             value.inertia,
-            value.record, value.propagation, tuple(value.disturbance_torques),
+            value.record,
+            value.propagation,
+            tuple(value.disturbance_torques),
             value.control_noise,
+            value.saturation_policy,
+            value.saturation_inflation,
         ),
     )
 
 
 def _restore_augmented_ukf(
-    cls, q, w, p, a, sensor_bias_psd, initial_sensor_bias, estimate_inertia,
-    initial_inertia, inertia_psd, estimate_residual_dipole,
-    initial_residual_dipole, residual_dipole_psd, estimate_external_torque,
-    initial_external_torque, external_torque_psd, inertia, alpha, beta, kappa,
-    record, propagation="dynamics", disturbances=(), noise=None,
+    cls,
+    q,
+    w,
+    p,
+    a,
+    sensor_bias_psd,
+    initial_sensor_bias,
+    estimate_inertia,
+    initial_inertia,
+    inertia_psd,
+    estimate_residual_dipole,
+    initial_residual_dipole,
+    residual_dipole_psd,
+    estimate_external_torque,
+    initial_external_torque,
+    external_torque_psd,
+    inertia,
+    alpha,
+    beta,
+    kappa,
+    record,
+    propagation="dynamics",
+    disturbances=(),
+    noise=None,
+    policy="as_reported",
+    inflation=None,
 ):
     return cls(
         q, w, p, a,
@@ -224,8 +294,12 @@ def _restore_augmented_ukf(
         alpha=alpha,
         beta=beta,
         kappa=kappa,
-        record=record, propagation=propagation,
-        disturbance_torques=list(disturbances), control_noise=noise,
+        record=record,
+        propagation=propagation,
+        disturbance_torques=list(disturbances),
+        control_noise=noise,
+        saturation_policy=policy,
+        saturation_inflation=inflation,
     )
 
 
@@ -250,8 +324,12 @@ def _reduce_augmented_ukf(value):
             value.alpha,
             value.beta,
             value.kappa,
-            value.record, value.propagation, tuple(value.disturbance_torques),
+            value.record,
+            value.propagation,
+            tuple(value.disturbance_torques),
             value.control_noise,
+            value.saturation_policy,
+            value.saturation_inflation,
         ),
     )
 

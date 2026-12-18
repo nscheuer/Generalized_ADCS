@@ -311,9 +311,9 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   const Eigen::Vector3d direction =
       mount_rot * (attitude.normalized().toRotationMatrix() * sensor.reference);
   if constexpr (M == 3) {
-    out = (direction + sensor.bias)
-              .cwiseMax(-sensor.saturation)
-              .cwiseMin(sensor.saturation);
+    out = direction + sensor.bias;
+    if (clipped)
+      out = out.cwiseMax(-sensor.saturation).cwiseMin(sensor.saturation);
     return out.allFinite();
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
@@ -352,7 +352,7 @@ bool append_direction_sensor(const Sensor &sensor,
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
     if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
-                                        sensor.code != 3)) {
+                                        sensor.code != 3 && !latent_field(sensor))) {
       return false;
     }
     z_pts.row(k) = z_k.transpose();
@@ -548,6 +548,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   Eigen::Index m_total = 0;
   // (sensor index, first row, width) of each stacked measurement block.
   std::vector<std::array<Eigen::Index, 3>> blocks;
+  std::vector<Eigen::Index> discarded;
 
   for (std::size_t sensor_index = 0; sensor_index < sensors.size();
        ++sensor_index) {
@@ -626,6 +627,23 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
                        "predicted measurement is not finite");
       }
+    }
+    if (m_total > block_start && saturated_vector(sensor, observed_seg)) {
+      Eigen::Matrix<double, kSigmaCount, 3> dz =
+          dz_buf.template middleRows<3>(block_start).transpose();
+      auto residual = res_buf.template segment<3>(block_start);
+      auto noise = r_buf.template block<3, 3>(block_start, block_start);
+      const auto adjustment =
+          condition_sigma(sensor, observed_seg, w_c, dz, residual, noise, false);
+      if (!adjustment.any()) {
+        m_total = block_start;
+        r_buf.template block<3, 3>(block_start, block_start).setZero();
+        continue;
+      }
+      dz_buf.template middleRows<3>(block_start) = dz.transpose();
+      for (int i = 0; i < 3; ++i)
+        if (!adjustment.keep[i])
+          discarded.push_back(block_start + i);
     }
     if (m_total > block_start) {
       blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
@@ -756,6 +774,14 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           it->second.row(row).setConstant(nan);
           it->second.row(row).head(diag_w) = post_res.head(diag_w).transpose();
         }
+      }
+      if (!discarded.empty()) {
+        SaturationAdjustment adjustment;
+        for (Eigen::Index i = 0; i < diag_w; ++i) {
+          const auto original = rows.empty() ? i : rows[i];
+          adjustment.keep[i] = !std::binary_search(discarded.begin(), discarded.end(), original);
+        }
+        adjustment.mask(row, *output);
       }
       if (auto *it = output->gain) {
         Eigen::Matrix<double, kDim, 3> block =

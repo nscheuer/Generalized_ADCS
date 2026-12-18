@@ -33,6 +33,21 @@ def _validate_psd(value: np.ndarray, name: str) -> None:
         raise ValueError(f"{name} must be finite, symmetric and positive semidefinite")
 
 
+SATURATION_POLICIES = ("as_reported", "discard", "censored", "inflate")
+
+
+def saturation_settings(policy: str, inflation: float | None) -> tuple[int, float]:
+    """Validate the onboard interpretation independently of the hardware."""
+    if policy not in SATURATION_POLICIES:
+        raise ValueError(f"saturation_policy must be one of {SATURATION_POLICIES}")
+    if policy == "inflate":
+        if inflation is None or not np.isfinite(inflation) or inflation <= 1.0:
+            raise ValueError("saturation_inflation must be finite and greater than 1 for inflate")
+    elif inflation is not None:
+        raise ValueError("saturation_inflation requires saturation_policy='inflate'")
+    return SATURATION_POLICIES.index(policy), 1.0 if inflation is None else float(inflation)
+
+
 class AttitudeEstimator:
     """Shared validated inputs for attitude estimators with variable covariance size.
 
@@ -57,6 +72,11 @@ class AttitudeEstimator:
         of ``"gravity_gradient"``, ``"residual_dipole"``, ``"drag"``,
         ``"srp"`` and ``"thruster"``. Evaluated with the simulated satellite's
         nominal parameters. Default none.
+    :param saturation_policy: At a gyro or magnetometer rail, discard just
+        the affected axes (default), use the reported values ("as_reported"),
+        apply a one-sided update ("censored") or inflate their noise ("inflate").
+    :param saturation_inflation: Variance multiplier greater than one, required
+        only with "inflate". Raw readings and physical biases are unaffected.
     :param control_noise: One-sigma command noise per actuator, wheels first
         [N m] then magnetorquers [A m^2], entered as a held input error.
         ``None`` uses each actuator's ``noise`` from the estimator model.
@@ -95,7 +115,12 @@ class AttitudeEstimator:
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
+        saturation_settings(saturation_policy, saturation_inflation)
+        self.saturation_policy = saturation_policy
+        self.saturation_inflation = saturation_inflation
         q = np.asarray(quaternion, dtype=np.float64)
         w = np.asarray(rate, dtype=np.float64)
         p = np.asarray(covariance, dtype=np.float64)

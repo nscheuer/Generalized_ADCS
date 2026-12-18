@@ -88,6 +88,8 @@ impl PyAugmentedAttitudeSRUKF {
         inertia=None,
         disturbance_torques=None,
         control_noise=None,
+        saturation_policy="discard",
+        saturation_inflation=None,
         alpha=1.0,
         beta=2.0,
         kappa=None,
@@ -114,6 +116,8 @@ impl PyAugmentedAttitudeSRUKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
         alpha: f64,
         beta: f64,
         kappa: Option<f64>,
@@ -145,9 +149,12 @@ impl PyAugmentedAttitudeSRUKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py, propagation, inertia, disturbance_torques, control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         if options.propagation == super::process_model::Propagation::ConstantRate
             && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
         {

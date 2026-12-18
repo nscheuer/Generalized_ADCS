@@ -17,6 +17,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
+from .saturated_updates import linear_observation, mask_discarded, saturated
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
@@ -268,6 +269,11 @@ def step(
         else:
             residual = _tracker_residual(q, value, mount_q)
             h[:, :4] = tracker_jacobian(q, residual, mount_q)
+        keep = None
+        if saturated(kind, value, _scalars[i]):
+            residual, r, keep = linear_observation(value, _scalars[i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         innovation = h @ p @ h.T + r
         solved, ok = innovation_solve(innovation, h @ p)
         if not ok:
@@ -298,6 +304,7 @@ def step(
                 diagnostics[14:17] = residual - h @ delta
             if flags & 512:
                 diagnostics[17:35] = tangent_gain.ravel()
+            mask_discarded(diagnostics, flags, keep)
         q, w, p = q_next, w_next, p_next
     if diagnostics is not None:
         if flags & 4:

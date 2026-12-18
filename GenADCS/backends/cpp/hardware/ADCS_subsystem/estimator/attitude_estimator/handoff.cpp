@@ -243,7 +243,9 @@ import_augmented(const T &estimator, const AttitudeEstimate &estimate,
   AugmentedState state{base.quaternion, base.rate, config.aug_state,
                        base.covariance};
   EstimateHandoffReport report = import_estimate(state, config, estimate);
-  return {rebuild_augmented(estimator, state, config), report};
+  auto rebuilt = rebuild_augmented(estimator, state, config);
+  rebuilt.saturation = estimator.saturation;
+  return {std::move(rebuilt), report};
 }
 
 template <class T, class Make>
@@ -253,7 +255,9 @@ std::pair<T, EstimateHandoffReport> import_plain(const T &estimator,
   State state = estimator.prepare();
   EstimateHandoffReport report =
       import_estimate(state, estimate, std::is_same_v<T, AttitudeEKF>);
-  return {make(state), report};
+  auto rebuilt = make(state);
+  rebuilt.saturation = estimator.saturation;
+  return {std::move(rebuilt), report};
 }
 
 } // namespace

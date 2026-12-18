@@ -90,7 +90,7 @@ pub struct PyAttitudeEstimator {
 #[pymethods]
 impl PyAttitudeEstimator {
     #[new]
-    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None))]
+    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -103,9 +103,14 @@ impl PyAttitudeEstimator {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<Self> {
-        let options =
+        let mut options =
             propagation_options(py, propagation, inertia, disturbance_torques, control_noise)?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6>(py, covariance, "covariance")?;
@@ -142,6 +147,14 @@ impl PyAttitudeEstimator {
     #[getter]
     fn disturbance_torques(&self, py: Python<'_>) -> PyObject {
         pyo3::types::PyTuple::new(py, self.inner.options.disturbance_torques.clone()).into()
+    }
+    #[getter]
+    fn saturation_policy(&self) -> &'static str {
+        self.inner.options.saturation.name
+    }
+    #[getter]
+    fn saturation_inflation(&self) -> Option<f64> {
+        self.inner.options.saturation.inflation
     }
     #[getter]
     fn control_noise(&self, py: Python<'_>) -> PyResult<PyObject> {

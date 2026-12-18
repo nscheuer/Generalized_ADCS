@@ -15,6 +15,8 @@ use super::base::Mat3;
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
 use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
+use super::saturation::{mask_diagnostics, Saturation};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeSRUKF {
     pub base: AugmentedAttitudeMEKF,
@@ -580,7 +582,7 @@ fn step_impl(
             }
         }
 
-        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
+        let Some((mut dz_pts, mut residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -596,6 +598,16 @@ fn step_impl(
             );
             continue;
         };
+
+        let mut saturation = Saturation::new(sensor_config, i, observed);
+        if !saturation.square_root(
+            dz_pts.as_chunks_mut::<3>().0,
+            &pts.w_c,
+            &mut residual,
+            &mut s_r,
+        ) {
+            continue;
+        }
 
         if extra[0] > 0.0 || extra[1] > 0.0 {
             let noise = super::attitude_sequential_srukf::noise_sqrt_plus(
@@ -621,7 +633,10 @@ fn step_impl(
             aug_meta,
         ))? {
             if let Some(out) = diagnostics.as_deref_mut() {
-                let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                let mut post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                for a in 0..3 {
+                    post[a] += saturation.shift[a];
+                }
                 // Use the accepted lower factor after the signed central update.
                 // NIS = ||Sz^-1 r||², without factoring the reconstructed Pzz.
                 let m = meas_width;
@@ -643,6 +658,7 @@ fn step_impl(
                     }
                 }
                 record_augmented_measurement(out, &residual, &covariance, nis, &post, &corr.gain);
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             (q, w, aug_state, s_mat) = corr.next;
         } else {

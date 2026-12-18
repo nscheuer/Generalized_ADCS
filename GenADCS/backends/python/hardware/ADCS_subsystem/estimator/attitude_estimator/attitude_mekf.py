@@ -24,6 +24,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate
+from .saturated_updates import linear_observation, mask_discarded, saturated
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
@@ -250,10 +251,18 @@ def step(
                 for k in range(3):
                     noise[row, column] += chol[i, row, k] * chol[i, column, k]
         if kind == 0:
-            try:
-                q, w, p = correct_gyro(
-                    q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
+            mount = quaternion_to_dcm(mounting_q)
+            h = np.zeros((3, 6))
+            h[:, 3:] = mount
+            residual = value - bias[i, :3] - mount @ w
+            if saturated(kind, value, _scalars[i]):
+                residual, noise, keep = linear_observation(
+                    value, _scalars[i], residual, noise, h, p
                 )
+                if not np.any(keep):
+                    continue
+            try:
+                q, w, p = correct(q, w, p, residual, h, noise)
             except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
@@ -340,6 +349,11 @@ def step_with_diagnostics(
         else:
             residual = tracker_residual(q, value, mount_q)
             h[:, :3] = tracker_jacobian(residual, mount_q)
+        keep = None
+        if saturated(kind, value, _scalars[i]):
+            residual, r, keep = linear_observation(value, _scalars[i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         s = h @ p @ h.T + r
         solved, ok = innovation_solve(s, h @ p)
         if not ok:
@@ -360,6 +374,8 @@ def step_with_diagnostics(
             diagnostics[14:17] = residual - h @ delta
         if flags & 512:
             diagnostics[17:35] = gain.ravel()
+        if diagnostics is not None:
+            mask_discarded(diagnostics, flags, keep)
         try:
             q, w, p = correct(q, w, p, residual, h, r)
         except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading

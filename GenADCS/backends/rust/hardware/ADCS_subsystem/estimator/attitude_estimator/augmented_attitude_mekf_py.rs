@@ -214,6 +214,8 @@ impl PyAugmentedAttitudeMEKF {
         inertia=None,
         disturbance_torques=None,
         control_noise=None,
+        saturation_policy="discard",
+        saturation_inflation=None,
         record=None
     ))]
     fn new(
@@ -237,6 +239,8 @@ impl PyAugmentedAttitudeMEKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
         record: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
@@ -263,9 +267,12 @@ impl PyAugmentedAttitudeMEKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py, propagation, inertia, disturbance_torques, control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         if options.propagation == super::process_model::Propagation::ConstantRate
             && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
         {
