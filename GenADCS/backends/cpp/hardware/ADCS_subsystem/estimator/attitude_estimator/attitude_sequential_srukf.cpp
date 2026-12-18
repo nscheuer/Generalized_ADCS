@@ -419,7 +419,8 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
                    const Eigen::Matrix<double, M, M> &s_r,
                    const Eigen::Matrix<double, M, 1> &residual,
                    Eigen::Matrix<double, M, M> &innovation_out,
-                   Eigen::Matrix<double, kDim, M> &gain_out) {
+                   Eigen::Matrix<double, kDim, M> &gain_out,
+                   const Eigen::Matrix<double, M, 3> *gyro_mount = nullptr) {
   Eigen::Matrix<double, kSigmaCount - 1 + M, M> compound;
   for (int k = 1; k < kSigmaCount; ++k) {
     compound.row(k - 1) = std::sqrt(w_c[k]) * dz_pts.row(k);
@@ -450,16 +451,26 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   const Q q_next = (expmap(delta.head<3>()) * q).normalized();
   const Eigen::Vector3d w_next = w + delta.tail<3>();
 
-  const Eigen::Matrix<double, kDim, M> u_mat = gain * s_z;
-  Matrix6 s_raw = s_mat;
-  for (int j = 0; j < M; ++j) {
-    s_raw = cholupdate<kDim>(s_raw, u_mat.col(j), -1.0);
-  }
-
   Matrix6 reset = Matrix6::Identity();
   reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
-  const Matrix6 s_next =
-      qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
+  Matrix6 s_next;
+  if (gyro_mount) {
+    // Factor the Joseph update directly. Downdating a much larger prior
+    // can lose the entire posterior rate variance.
+    Matrix6 a = Matrix6::Identity();
+    a.rightCols<3>() -= gain * (*gyro_mount);
+    Eigen::Matrix<double, kDim, kDim + M> factors;
+    factors.template leftCols<kDim>() = a * s_mat;
+    factors.template rightCols<M>() = gain * s_r;
+    s_next = qr_lower_triangular<kDim + M, kDim>((reset * factors).transpose());
+  } else {
+    const Eigen::Matrix<double, kDim, M> u_mat = gain * s_z;
+    Matrix6 s_raw = s_mat;
+    for (int j = 0; j < M; ++j) {
+      s_raw = cholupdate<kDim>(s_raw, u_mat.col(j), -1.0);
+    }
+    s_next = qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
+  }
 
   Eigen::Matrix<double, M, M> innovation = s_z * s_z.transpose();
   innovation = 0.5 * (innovation + innovation.transpose());
@@ -733,21 +744,16 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
         const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
 
-        Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-        for (int k = 0; k < kSigmaCount; ++k) {
-          z_pts.row(k) =
-              (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
-        }
-        const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
+        // A fixed bias shifts only the mean. Rotate deviations directly.
+        const Eigen::Vector3d z_mean = mount * w + sensor.bias;
         const Eigen::Matrix<double, kSigmaCount, 3> dz_pts =
-            z_pts.rowwise() - z_mean.transpose();
+            dx_pts.rightCols<3>() * mount.transpose();
         const Eigen::Vector3d residual = observed - z_mean;
         const Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
 
         Eigen::Matrix3d innovation;
         Eigen::Matrix<double, kDim, 3> gain;
-        correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual,
-                         innovation, gain);
+        correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, innovation, gain, &mount);
         if (output != nullptr) {
           const Eigen::Vector3d post_res = observed - (mount * w + sensor.bias);
           record_measurement_diagnostics<3>(*output, row, residual, innovation,
@@ -837,6 +843,7 @@ State AttitudeSequentialSRUKF::predict(const State &state,
                                        const Eigen::Matrix3d &acceleration_psd,
                                        double dt, double alpha, double beta,
                                        double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");
@@ -855,6 +862,7 @@ State AttitudeSequentialSRUKF::predict_dynamics(const State &state,
                                 double dt, const ProcessModel &model,
                                 const ProcessInputs &inputs, double alpha,
                                 double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");
@@ -876,6 +884,7 @@ State AttitudeSequentialSRUKF::step(const State &state,
                                     double alpha, double beta, double kappa,
                                     bool fine_sensor_underweighting, bool no_reading_update,
                                     bool sun_lit) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");

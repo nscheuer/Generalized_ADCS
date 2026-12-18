@@ -227,7 +227,8 @@ package "hardware" {
     abstract class Controller <<ABC>>
     note bottom of Controller
       Subclasses: NoController, BDot, BCross,
-      Lovera, MagSpin, Wisniewski, AttitudeController.
+      Lovera, MagSpin, Wisniewski, WisniewskiPD,
+      AttitudeController.
       AttitudeController combines Feedback, Feedforward,
       Allocator and Desaturation parts.
     end note

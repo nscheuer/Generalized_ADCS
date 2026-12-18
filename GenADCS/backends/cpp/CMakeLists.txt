@@ -606,6 +606,7 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/lovera.cpp
     hardware/ADCS_subsystem/controllers/magspin.cpp
     hardware/ADCS_subsystem/controllers/wisniewski.cpp
+    hardware/ADCS_subsystem/controllers/wisniewski_pd.cpp
     hardware/ADCS_subsystem/controllers/attitude_controller.cpp
     hardware/ADCS_subsystem/controllers/runtime.cpp
     hardware/ADCS_subsystem/controllers/feedforward/passthrough.cpp
@@ -648,6 +649,7 @@ if(BUILD_TESTING)
         test_lovera
         test_magspin
         test_wisniewski
+        test_wisniewski_pd
         test_attitudecontroller
         feedforward/test_passthrough
         feedback/test_mrpfeedbacklinearization

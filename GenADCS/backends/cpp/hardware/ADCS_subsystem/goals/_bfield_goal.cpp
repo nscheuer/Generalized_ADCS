@@ -12,7 +12,6 @@ namespace omni::hardware::goals {
 
 namespace {
 
-constexpr double kSecondsPerDay = 86400.0;
 constexpr const char *kMissingModel =
     "BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
     "environment.magnetic_field (IGRF14, CHAOS8 or WMM)";
@@ -79,27 +78,6 @@ GoalReference bfield_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                     boresight, constrain_roll);
 }
 
-std::pair<Vector3, Vector3>
-field_and_rate(const omni::environment::MagneticFieldModel &model,
-               const Vector3 &position, const Vector3 &velocity,
-               double epoch_jd, double mu) {
-  const double radius = position.norm();
-  if (radius <= 0.0) {
-    throw std::invalid_argument("orbital frame is undefined at zero position");
-  }
-  const Vector3 acceleration = -mu * position / (radius * radius * radius);
-  const double h = kFieldRateStepS;
-  const Vector3 step = velocity * h;
-  const Vector3 bend = 0.5 * acceleration * h * h;
-  const double dt_days = h / kSecondsPerDay;
-  const Vector3 b = model.field_inertial_tesla(position, epoch_jd);
-  const Vector3 b_plus =
-      model.field_inertial_tesla(position + step + bend, epoch_jd + dt_days);
-  const Vector3 b_minus =
-      model.field_inertial_tesla(position - step + bend, epoch_jd - dt_days);
-  return {b, (b_plus - b_minus) / (2.0 * h)};
-}
-
 MagneticFieldGoal::MagneticFieldGoal(MagneticFieldGoalMode mode,
                                      std::optional<Vector3> boresight,
                                      bool constrain_roll)
@@ -117,9 +95,12 @@ MagneticFieldGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &state,
   if (!runtime.magnetic) {
     throw std::invalid_argument(kMissingModel);
   }
-  const auto [b, b_dot] =
-      field_and_rate(*runtime.magnetic, state.segment<3>(7),
-                     state.segment<3>(10), epoch_jd, runtime.mu);
+  if (state.segment<3>(7).norm() <= 0.0) {
+    throw std::invalid_argument("orbital frame is undefined at zero position");
+  }
+  // B and its exact rate along the motion (no finite difference).
+  const auto [b, b_dot] = runtime.magnetic->field_and_rate_inertial_tesla(
+      state.segment<3>(7), state.segment<3>(10), epoch_jd);
   return bfield_reference(state, b, b_dot, mode_, boresight_, runtime.mu,
                           constrain_roll_);
 }

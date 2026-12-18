@@ -1,17 +1,27 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
-from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    ResultsFormat,
+    single_results_format,
+)
+from GenADCS.backends.shared.simulationresult import (
+    MonteCarloResult,
+    SatelliteResult,
+    SimulationResult,
+)
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     with_actuator_logs,
 )
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 
@@ -62,8 +72,20 @@ def _model_kwargs(satellite, model_satellite, entries, environment):
 
 
 @records_configuration()
-def simulate(satellite, environment, dynamics, state, solver, backend="Rust", resultsformat=None, seed=0,
-             model_satellite=None, estimator_models=None):
+def simulate(
+    satellite,
+    environment,
+    dynamics,
+    state,
+    solver,
+    backend="Rust",
+    resultsformat=None,
+    seed=0,
+    model_satellite=None,
+    estimator_models=None,
+    *,
+    onboard_inputs: OnboardInputs | None = None,
+):
     """Validate configuration and run the Rust simulation entrypoint.
 
     ``model_satellite`` is the hardware the controllers and estimators assume
@@ -92,12 +114,13 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
         environment, dynamics, state, solver, satellite=satellite
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
-    logged_format = resultsformat
-    if resultsformat is not None:
-        logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
+    logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
     result = _rust_simulate(
-        satellite,
+        flight_view(satellite, onboard_inputs),
         environment,
         dynamics,
         state,
@@ -107,4 +130,4 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
         seed=seed,
         **model_kwargs,
     )
-    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat, logged_format)
+    return drop_unrequested_fields(result, resultsformat, logged_format)

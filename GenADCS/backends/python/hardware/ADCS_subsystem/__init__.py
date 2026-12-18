@@ -52,5 +52,6 @@ from .controllers import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
 )
 from .state_machine import ADCSMode as ADCSMode, ADCSStateMachine as ADCSStateMachine

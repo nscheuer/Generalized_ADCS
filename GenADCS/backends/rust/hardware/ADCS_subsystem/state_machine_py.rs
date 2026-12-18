@@ -8,6 +8,7 @@ use pyo3::types::{PyDict, PyTuple};
 use super::controllers::{Controller, NoController};
 use super::controllers::controllers_py::{
     PyAttitudeController, PyBCross, PyBDot, PyLovera, PyMagSpin, PyNoController, PyWisniewski,
+    PyWisniewskiPD,
 };
 use crate::estimator::attitude_estimator::PyAttitudeEstimator;
 use super::goals::{Goal, NoGoal};
@@ -69,6 +70,7 @@ impl PyADCSMode {
                     || c_ref.extract::<PyRef<PyBCross>>().is_ok()
                     || c_ref.extract::<PyRef<PyLovera>>().is_ok()
                     || c_ref.extract::<PyRef<PyWisniewski>>().is_ok()
+                    || c_ref.extract::<PyRef<PyWisniewskiPD>>().is_ok()
                     || c_ref.extract::<PyRef<PyMagSpin>>().is_ok()
                     || c_ref.extract::<PyRef<PyAttitudeController>>().is_ok();
                 if !is_ctrl {

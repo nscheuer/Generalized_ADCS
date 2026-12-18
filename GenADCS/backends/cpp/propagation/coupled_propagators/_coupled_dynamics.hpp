@@ -6,8 +6,11 @@
 #include <Eigen/Dense>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 namespace omni::environment {
@@ -27,8 +30,20 @@ private:
            std::shared_ptr<const omni::environment::DE421>> models_;
 };
 
+// A missing policy preserves the legacy input selection for native callers.
+struct OnboardInputs {
+  bool ideal_attitude, ideal_rate, ideal_orbit, inhibit;
+  std::size_t member;
+
+  [[noreturn]] void missing(double time, const char *subsystem, const std::string &mode,
+                            const std::string &reason) const;
+};
+
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
+  /// Called at the first reading an attitude filter could not use in a run,
+  /// with the sensor index and the time. Python sets it to raise a warning.
+  std::function<void(std::size_t, double)> report_first_skip;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
                   inverse_inertia = Eigen::Matrix3d::Identity(),
                   inverse_bus_inertia = Eigen::Matrix3d::Identity();
@@ -85,6 +100,7 @@ struct Runtime {
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
   std::unique_ptr<omni::environment::WMM> wmm;
+  std::optional<OnboardInputs> onboard_inputs;
   Runtime() = default;
   void initialize_models();
 };

@@ -83,7 +83,7 @@ struct ControlLoopContext {
   mode_estimators() const;
 
   void run_controller(const Vector &y, double epoch, double dt_adcs, Runtime &runtime,
-                      const SimulationSampler &sampler);
+                      const SimulationSampler &sampler, double time = 0.0);
 
   void on_init(const Vector &y, double initial_jd, double dt, int sensor_every,
                Runtime &runtime, SimulationSampler &sampler);
