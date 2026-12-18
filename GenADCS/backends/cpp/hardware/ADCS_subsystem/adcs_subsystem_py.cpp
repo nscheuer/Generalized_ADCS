@@ -186,10 +186,12 @@ void bind_adcs_subsystem(py::module_ &module) {
             }
             self.native.N = n.cast<int>();
           })
-      .def("every_step",
-           [](const BoundADCSSubsystem &self, std::uint64_t tick) {
-             return self.native.every_step(tick);
-           })
+      .def(
+          "every_step",
+          [](const BoundADCSSubsystem &self, std::uint64_t tick) {
+            return self.native.every_step(tick);
+          },
+          py::arg("tick"))
       .def_property(
           "reaction_wheels",
           [](BoundADCSSubsystem &self) { return self.reaction_wheels; },

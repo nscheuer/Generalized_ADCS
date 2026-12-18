@@ -19,6 +19,8 @@
 // [12] density [kg/m^3], [13] illumination, [14,17) thruster torque in body
 // axes [N m]. Position, relative velocity and field are interpolated linearly
 // over the step; the rest is held at the end value.
+#include "../../../../helpers/earth_constants.hpp"
+
 #include <Eigen/Dense>
 #include <optional>
 #include <string>
@@ -75,7 +77,7 @@ public:
                Eigen::VectorXd drag_coefficients = Eigen::VectorXd(0),
                Eigen::MatrixXd optical_coefficients = Eigen::MatrixXd(0, 3),
                Eigen::Vector3d dipole = Eigen::Vector3d::Zero(),
-               double mu = 3.986004415e14);
+               double mu = omni::constants::EARTH_MU_M3_S2);
   /// Inputs of the step ending now; remembers its end values. The first call
   /// uses the current values at both ends (exact for the zero-length first
   /// prediction).

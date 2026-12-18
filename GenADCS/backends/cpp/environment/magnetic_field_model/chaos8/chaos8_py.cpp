@@ -26,6 +26,7 @@ void bind_magnetic_field_model_chaos8_chaos8(py::module_ &module) {
                       throw py::attribute_error(
                           "include_static is read-only after construction");
                     })
-      .def("field", &env::CHAOS8::field)
-      .def("field_inertial_tesla", &env::CHAOS8::field_inertial_tesla);
+      .def("field", &env::CHAOS8::field, py::arg("position_inertial_m"), py::arg("epoch_jd"))
+      .def("field_inertial_tesla", &env::CHAOS8::field_inertial_tesla,
+           py::arg("position_inertial_m"), py::arg("epoch_jd"));
 }

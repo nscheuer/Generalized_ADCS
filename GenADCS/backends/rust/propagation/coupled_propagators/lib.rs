@@ -1,6 +1,10 @@
 #![allow(non_local_definitions)]
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
+
 #[path = "../../dynamics/_body_disturbances.rs"]
 mod body_disturbances;
 
@@ -28,6 +32,10 @@ mod dynamics_py;
 mod propagators_py;
 #[path = "../separate_solver_py.rs"]
 mod separate_solver_py;
+
+#[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/runtime_codes.rs"]
+mod runtime_codes;
 
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/base.rs"]

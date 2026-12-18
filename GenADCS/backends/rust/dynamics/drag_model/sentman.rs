@@ -339,9 +339,10 @@ fn rotation([w, x, y, z]: Quaternion) -> [[f64; 3]; 3] {
 /// about the center of mass [N m].
 ///
 /// `arms_b` is required only for the torque; without it the torque is zero.
-pub fn sentman_drag(
+/// Compute Sentman drag force in inertial frame and torque in body frame using a precomputed DCM.
+pub fn sentman_drag_with_rot(
     relative_velocity_i: Vector3,
-    q_b_from_i: Quaternion,
+    rot: [[f64; 3]; 3],
     density_kg_m3: f64,
     normals_b: &[Vector3],
     arms_b: Option<&[Vector3]>,
@@ -351,7 +352,6 @@ pub fn sentman_drag(
     if arms_b.is_some_and(|arms| arms.len() != areas_m2.len()) {
         return Err("panel arrays must have matching row counts");
     }
-    let rot = rotation(q_b_from_i);
     let v = relative_velocity_i;
     let velocity_b = [
         rot[0][0] * v[0] + rot[0][1] * v[1] + rot[0][2] * v[2],
@@ -379,4 +379,24 @@ pub fn sentman_drag(
         rot[0][2] * force_b[0] + rot[1][2] * force_b[1] + rot[2][2] * force_b[2],
     ];
     Ok((force_i, torque_b))
+}
+
+pub fn sentman_drag(
+    relative_velocity_i: Vector3,
+    q_b_from_i: Quaternion,
+    density_kg_m3: f64,
+    normals_b: &[Vector3],
+    arms_b: Option<&[Vector3]>,
+    areas_m2: &[f64],
+    p: &SentmanParameters,
+) -> Result<(Vector3, Vector3), &'static str> {
+    sentman_drag_with_rot(
+        relative_velocity_i,
+        rotation(q_b_from_i),
+        density_kg_m3,
+        normals_b,
+        arms_b,
+        areas_m2,
+        p,
+    )
 }

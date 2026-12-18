@@ -4,6 +4,7 @@
 # just recipes. Run from the repository root:
 #
 #     bash benchmarks/setup.sh
+#     bash benchmarks/setup.sh genadcs3-python basilisk
 #
 # Needs: python3 (>= 3.10) with venv, git, and for the 3.0 native backends the
 # toolchain the build recipes expect:
@@ -13,13 +14,37 @@
 # the jdk4py wheel, so no system Java is needed.
 set -euo pipefail
 
+if [[ $# -eq 0 ]]; then
+    set -- genadcs3-python genadcs3-cpp genadcs3-rust genadcs2 basilisk orekit
+fi
+for key in "$@"; do
+    case "$key" in
+        genadcs3-python|genadcs3-cpp|genadcs3-rust|genadcs2|basilisk|orekit) ;;
+        *) echo "unknown benchmark tool: $key" >&2; exit 2 ;;
+    esac
+done
+
+selected() {
+    local wanted=$1
+    shift
+    local key
+    for key in "$@"; do
+        if [[ "$key" == "$wanted" ]]; then return 0; fi
+    done
+    return 1
+}
+
+require_tools() {
+    local tool
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null || { echo "missing: $tool (see the header of this script)" >&2; exit 1; }
+    done
+}
+
+require_tools git python3
 cd "$(git rev-parse --show-toplevel)"
 BENCH=.bench
 mkdir -p "$BENCH"
-
-for tool in python3 cargo just ninja sccache cmake; do
-    command -v "$tool" >/dev/null || { echo "missing: $tool (see the header of this script)"; exit 1; }
-done
 
 new_venv() {
     local name=$1
@@ -29,27 +54,42 @@ new_venv() {
     fi
 }
 
-echo "==> Generalized ADCS 3.0 (Python, C++, Rust backends)"
-new_venv genadcs3
-(
-    # The just recipes use the active environment's python.
-    source "$BENCH/genadcs3/bin/activate"
-    just -f build.python.just build
-    just -f build.cpp.just build
-    just -f build.rust.just build
-)
+if selected genadcs3-python "$@" || selected genadcs3-cpp "$@" || selected genadcs3-rust "$@"; then
+    echo "==> Generalized ADCS 3.0"
+    require_tools just
+    new_venv genadcs3
+    (
+        source "$BENCH/genadcs3/bin/activate"
+        just -f build.python.just build
+        # The Python recipe installs CMake in this environment.
+        if selected genadcs3-cpp "$@"; then
+            require_tools ninja sccache cmake
+            just -f build.cpp.just build
+        fi
+        if selected genadcs3-rust "$@"; then
+            require_tools cargo sccache
+            just -f build.rust.just build
+        fi
+    )
+fi
 
-echo "==> Generalized ADCS 2.x (PyPI release)"
-new_venv adcs2
-"$BENCH/adcs2/bin/pip" install -q "generalized-adcs==0.2.2"
+if selected genadcs2 "$@"; then
+    echo "==> Generalized ADCS 2.x (PyPI release)"
+    new_venv adcs2
+    "$BENCH/adcs2/bin/pip" install -q "generalized-adcs==0.2.2"
+fi
 
-echo "==> Basilisk"
-new_venv basilisk
-"$BENCH/basilisk/bin/pip" install -q "bsk==2.12.2"
+if selected basilisk "$@"; then
+    echo "==> Basilisk"
+    new_venv basilisk
+    "$BENCH/basilisk/bin/pip" install -q "bsk==2.12.2"
+fi
 
-echo "==> Orekit"
-new_venv orekit
-"$BENCH/orekit/bin/pip" install -q "orekit-jpype==13.1.9" jdk4py numpy
+if selected orekit "$@"; then
+    echo "==> Orekit"
+    new_venv orekit
+    "$BENCH/orekit/bin/pip" install -q "orekit-jpype==13.1.9" jdk4py numpy
+fi
 
 echo
-echo "Done. Run the suite with:  python3 benchmarks/run_all.py"
+echo "Run the selected tools with python3 benchmarks/run_all.py --only $*"

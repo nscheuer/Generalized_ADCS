@@ -76,7 +76,8 @@ Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68), the first run of
 Build a simulation with ``from GenADCS import ...`` and select
 ``backend="Python"``, ``backend="C"``, or ``backend="Rust"`` when calling
 ``simulate()``. An editable checkout requires a local
-build to use the latter two.
+build to use the latter two. For the pinned test environment, follow
+:doc:`the contributor setup <../contributing/index>`.
 
 The older 0.2.x ``ADCS`` package is on PyPI as
 `generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its guide

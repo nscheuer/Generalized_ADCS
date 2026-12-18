@@ -18,6 +18,8 @@ namespace py = pybind11;
 namespace env = omni::environment;
 
 void bind_ephemeris_ephemeris_model(py::module_ &module) {
-  module.def("eclipse_state", &env::eclipse_state);
+  module.def("eclipse_state", &env::eclipse_state, py::arg("spacecraft_position_m"),
+             py::arg("sun_position_m"), py::arg("occulting_body_radius_m"),
+             py::arg("sun_radius_m"));
   module.attr("SUN_RADIUS_M") = env::kSunRadiusM;
 }

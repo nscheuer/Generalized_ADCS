@@ -581,7 +581,7 @@ void process_direction_sensor(
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
     if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
-                                        sensor.code != 3)) {
+                                        sensor.code != SENSOR_COARSE_SUN_SENSOR)) {
       return;
     }
     z_pts.row(k) = z_k.transpose();
@@ -590,7 +590,7 @@ void process_direction_sensor(
   Eigen::Matrix<double, M, 1> z_mean;
   Eigen::Matrix<double, kSigmaCount, M> dz_pts;
   Eigen::Matrix<double, M, 1> residual;
-  if (sensor.code == 4 || sensor.code == 5) {
+  if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
     for (int j = 0; j < M; ++j) {
       z_mean[j] = circular_mean(
           kSigmaCount, [&](int k) { return z_pts(k, j); },
@@ -642,7 +642,7 @@ void process_direction_sensor(
     Eigen::Matrix<double, M, 1> post_res;
     if (direction_measurement_fixed<M>(sensor, mount_rot, q, post_pred)) {
       post_res = observed - post_pred;
-      if (sensor.code == 4 || sensor.code == 5) {
+      if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         for (int j = 0; j < M; ++j) {
           post_res[j] = wrap_angle(post_res[j]);
         }
@@ -705,19 +705,16 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   SigmaDeviations dx_pts;
 
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index obs_width =
-        sensor.code == 2                            ? 4
-        : (sensor.code == 0 || sensor.code == 1)    ? 3
-        : sensor.code == 3                          ? 1
-                                                    : 2;
+    const Eigen::Index obs_width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
-    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (observed_seg.array() == 0.0).all()) {
       continue;
     }
     if (!observed_seg.allFinite()) {
@@ -738,7 +735,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     state_deviations(q_pts, w_pts, q, w, dx_pts);
 
     try {
-      if (sensor.code == 0) {
+      if (sensor.code == SENSOR_GYROSCOPE) {
         const Eigen::Vector3d observed = observed_seg;
         const Q mount_q =
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -759,7 +756,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           record_measurement_diagnostics<3>(*output, row, residual, innovation,
                                             post_res, gain);
         }
-      } else if (sensor.code == 2) {
+      } else if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
         const Eigen::Vector4d observed = observed_seg;
         const Q mount_q =
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -789,12 +786,12 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           record_measurement_diagnostics<3>(*output, row, residual, innovation,
                                             post_res, gain);
         }
-      } else if (sensor.code == 1) {
+      } else if (sensor.code == SENSOR_MAGNETOMETER) {
         const Eigen::Vector3d observed = observed_seg;
         process_direction_sensor<3>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
                                     w_m, w_c, fine_sensor_underweighting, output,
                                     row);
-      } else if (sensor.code == 3) {
+      } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
         const Eigen::Matrix<double, 1, 1> observed = observed_seg;
         process_direction_sensor<1>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
                                     w_m, w_c, fine_sensor_underweighting, output,

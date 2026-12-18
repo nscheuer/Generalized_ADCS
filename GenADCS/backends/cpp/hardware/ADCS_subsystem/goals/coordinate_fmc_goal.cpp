@@ -1,5 +1,6 @@
 #include "coordinate_fmc_goal.hpp"
 
+#include "../../../helpers/earth_constants.hpp"
 #include "_orbit_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 #include "propagation/orbital_propagators/keplerian_orbit_propagator.hpp"
@@ -16,9 +17,9 @@ constexpr double kPi = 3.14159265358979323846;
 // Earth rotation rate relative to inertial space, as in the atmosphere model.
 constexpr double kEarthRotationRateRadPerS =
     omni::frames::kEarthRotationRateRadPerS;
-constexpr double kWgs84SemiMajorM = 6378137.0;
+constexpr double kWgs84SemiMajorM = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
 constexpr double kWgs84SemiMinorM =
-    kWgs84SemiMajorM * (1.0 - 1.0 / 298.257223563);
+    kWgs84SemiMajorM * (1.0 - 1.0 / omni::constants::WGS84_INVERSE_FLATTENING);
 // Limb margin: the spacecraft is at least 1 degree above the horizon as seen
 // from the aim point (sin(1 deg)).
 constexpr double kMinSinElevation = 0.01745240643728351;
