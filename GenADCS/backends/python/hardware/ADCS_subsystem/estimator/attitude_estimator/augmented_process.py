@@ -5,12 +5,25 @@ The simulation can instead evaluate actuator and disturbance torques at every
 RK4 stage, using the estimator's own model and each sigma point's parameters.
 """
 
+from typing import Any
+
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
 from GenADCS.backends.python.helpers.math.matrix_exponential import matrix_exponential
+from GenADCS.backends.python.helpers.math.vector import skew
 
-from .process_model import THRUSTER, discrete_noise, error_jacobians, propagate, rates
+from .process_model import (
+    GRAVITY_GRADIENT,
+    RESIDUAL_DIPOLE,
+    THRUSTER,
+    discrete_noise,
+    error_jacobians,
+    interpolate,
+    propagate,
+    rates,
+)
 
 
 @njit(cache=True, nogil=True)
@@ -29,21 +42,29 @@ def _build_inertia(j6: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
-def _at_parameters(state, meta, model, inputs):
+def at_parameters(state: np.ndarray, meta: np.ndarray, model: Any, inputs: Any) -> tuple[Any, Any]:
     """Substitute the estimated parameters without mutating the row model."""
     inertia, inverse = model[1], model[2]
     if meta[1]:
         inertia = _build_inertia(state[meta[2] : meta[2] + 6])
-        inverse = np.ascontiguousarray(np.linalg.inv(inertia))
+        bus = inertia.copy()
+        wheel_axes = model[3]
+        wheel_inertias = model[4]
+        for i in range(wheel_axes.shape[0]):
+            bus -= wheel_inertias[i] * np.outer(wheel_axes[i], wheel_axes[i])
+        inverse = np.ascontiguousarray(np.linalg.inv(bus))
+    # Estimating the dipole switches its torque on; the simulation sets the
+    # same flag. The last environment block is held body torque. Add the
+    # unknown torque only to a copy, never to the next sigma point's input.
     dipole = model[12]
-    if meta[3]:
-        dipole = state[meta[4] : meta[4] + 3]
-    # The last environment block is held body torque. Add the unknown
-    # torque only to a copy, never to the next sigma point's input.
     flags = model[0]
     end = inputs[3]
-    if meta[5]:
+    if meta[3] or meta[5]:
         flags = flags.copy()
+    if meta[3]:
+        dipole = state[meta[4] : meta[4] + 3]
+        flags[1] |= RESIDUAL_DIPOLE
+    if meta[5]:
         flags[1] |= THRUSTER
         end = end.copy()
         end[14:17] += state[meta[6] : meta[6] + 3]
@@ -57,18 +78,28 @@ def propagate_point(
     w: np.ndarray,
     state: np.ndarray,
     meta: np.ndarray,
-    model: tuple[np.ndarray, ...],
-    inputs: tuple[np.ndarray, ...],
+    model: Any,
+    inputs: Any,
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    local, interval = _at_parameters(state, meta, model, inputs)
+    local, interval = at_parameters(state, meta, model, inputs)
     return propagate(q, w, local, interval, dt)
 
 
 @njit(cache=True, nogil=True)
-def process_noise(q, w, state, meta, psd, aug_psd, model, inputs, dt):
+def process_noise(
+    q: np.ndarray,
+    w: np.ndarray,
+    state: np.ndarray,
+    meta: np.ndarray,
+    psd: np.ndarray,
+    aug_psd: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray]:
     """Discretize acceleration and held command noise once, at the prior mean."""
-    local, interval = _at_parameters(state, meta, model, inputs)
+    local, interval = at_parameters(state, meta, model, inputs)
     phi, qd = discrete_noise(q, w, psd, local, interval, dt)
     noise = np.zeros((6 + state.size, 6 + state.size))
     noise[:6, :6] = qd
@@ -78,9 +109,67 @@ def process_noise(q, w, state, meta, psd, aug_psd, model, inputs, dt):
 
 
 @njit(cache=True, nogil=True)
-def _acceleration(q, w, state, meta, model, inputs):
-    local, interval = _at_parameters(state, meta, model, inputs)
+def acceleration(
+    q: np.ndarray, w: np.ndarray, state: np.ndarray, meta: np.ndarray, model: Any, inputs: Any
+) -> np.ndarray:
+    """Angular acceleration at the step start with the parameters ``state``."""
+    local, interval = at_parameters(state, meta, model, inputs)
     return rates(q, w, interval[1], local, interval, 0.0)[0]
+
+
+@njit(cache=True, nogil=True)
+def _inertia_basis(k: int) -> np.ndarray:
+    """``d J / d j6[k]`` for ``j6 = [Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]``."""
+    basis = np.zeros(6)
+    basis[k] = 1.0
+    return _build_inertia(basis)
+
+
+@njit(cache=True, nogil=True)
+def parameter_jacobian(
+    q: np.ndarray, w: np.ndarray, state: np.ndarray, meta: np.ndarray, model: Any, inputs: Any
+) -> np.ndarray:
+    r"""``d wdot / d state`` (3 x ``state.size``) of :func:`acceleration`.
+
+    With ``wdot = M (tau - w x (J w + sum a_i h_i))``, ``M`` the inverse of the
+    bus inertia ``J - sum J_i a_i a_i^T`` (rebuilt from the estimated ``J``
+    when the inertia is estimated, so ``dM^-1/dp_k = E_k``), ``E_k = dJ/dp_k``:
+
+    * inertia: ``M (-E_k wdot - w x E_k w + k r_b x E_k r_b)``, the last
+      term only with gravity gradient (``k = 3 mu / r^3``);
+    * residual dipole: ``-M [B_b]x``, when the field is defined;
+    * external torque: ``M``;
+    * sensor biases: zero.
+    """
+    local, interval = at_parameters(state, meta, model, inputs)
+    inverse = local[2]
+    start, end = interval[2], interval[3]
+    columns = np.zeros((3, state.size))
+    if meta[1]:
+        wdot = rates(q, w, interval[1], local, interval, 0.0)[0]
+        gravity = local[0][1] & GRAVITY_GRADIENT
+        radial = np.zeros(3)
+        scale = 0.0
+        if gravity:
+            position = interpolate(start[0:3], end[0:3], 0.0)
+            radius = np.sqrt(np.dot(position, position))
+            if radius == 0.0:
+                raise ValueError("gravity gradient is undefined at the body's centre")
+            radial = inertial_to_body(position / radius, q)
+            scale = 3.0 * local[13][0] / radius**3
+        for k in range(6):
+            basis = _inertia_basis(k)
+            term = -(basis @ wdot) - np.cross(w, basis @ w)
+            if gravity:
+                term += scale * np.cross(radial, basis @ radial)
+            columns[:, meta[2] + k] = inverse @ term
+    if meta[3]:
+        field = interpolate(start[6:9], end[6:9], 0.0)
+        if np.all(np.isfinite(field)):
+            columns[:, meta[4] : meta[4] + 3] = -(inverse @ skew(inertial_to_body(field, q)))
+    if meta[5]:
+        columns[:, meta[6] : meta[6] + 3] = inverse
+    return columns
 
 
 @njit(cache=True, nogil=True)
@@ -92,13 +181,13 @@ def predict_mekf(
     psd: np.ndarray,
     aug_psd: np.ndarray,
     meta: np.ndarray,
-    model: tuple[np.ndarray, ...],
-    inputs: tuple[np.ndarray, ...],
+    model: Any,
+    inputs: Any,
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Linearize the same dynamics used for the mean, including parameter errors."""
     q_next, w_next = propagate_point(q, w, state, meta, model, inputs, dt)
-    local, interval = _at_parameters(state, meta, model, inputs)
+    local, interval = at_parameters(state, meta, model, inputs)
     phi6, qd = discrete_noise(q, w, psd, local, interval, dt)
     n = 6 + state.size
     # Only these six rows are built: a parameter is a random walk.
@@ -109,14 +198,7 @@ def predict_mekf(
     if first < n:
         f = np.zeros((n, n))
         f[:6, :6] = error_jacobians(q, w, local, interval)[0]
-        for j in range(meta[0], state.size):
-            delta = 1e-6 * max(1.0, abs(state[j]))
-            plus, minus = state.copy(), state.copy()
-            plus[j] += delta
-            minus[j] -= delta
-            fp = _acceleration(q, w, plus, meta, model, inputs)
-            fm = _acceleration(q, w, minus, meta, model, inputs)
-            f[3:6, 6 + j] = (fp - fm) / (2.0 * delta)
+        f[3:6, 6:] = parameter_jacobian(q, w, state, meta, model, inputs)
         top[:, first:] = matrix_exponential(f * dt)[:6, first:]
     walk = aug_psd[: state.size] * dt
     return q_next, w_next, state.copy(), propagate_covariance(top, p, qd, walk)

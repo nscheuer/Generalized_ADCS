@@ -123,7 +123,8 @@ fn test_magspin_stabilizes_spin_and_points_momentum() {
                 &mut ctrl_work,
                 &mut wheel_cmd,
                 &mut dipole_cmd,
-            );
+            )
+            .unwrap();
             if dipole_cmd.iter().any(|&v| v.abs() > 0.0) {
                 any_nonzero = true;
             }

@@ -230,8 +230,10 @@ fn internal_wheel_torque_conserves_total_inertial_momentum() {
     assert!((h[0] - (0.002 - 1e-5 * 100.0)).abs() < 5e-4);
 }
 
-/// Phi by central differences of the propagated mean over left errors.
-fn central_difference_transition(
+/// Phi as the numerical derivative of the propagated mean over left errors:
+/// central differences with steps h, h/2, h/4 (h = 1e-3), Richardson
+/// extrapolated, good to about 1e-10 here.
+fn numerical_transition(
     q: [f64; 4],
     w: [f64; 3],
     m: &ProcessModel,
@@ -239,37 +241,55 @@ fn central_difference_transition(
     dt: f64,
 ) -> Mat6 {
     let (q1, w1) = propagate(q, w, m, u, dt).unwrap();
-    let eps = 1e-6;
+    let error = |d: [f64; 6]| -> [f64; 6] {
+        let angle = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let s = (0.5 * angle).sin();
+        let dq = if angle > 0.0 {
+            [
+                (0.5 * angle).cos(),
+                s * d[0] / angle,
+                s * d[1] / angle,
+                s * d[2] / angle,
+            ]
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
+        let perturbed = [w[0] + d[3], w[1] + d[4], w[2] + d[5]];
+        let (qp, wp) = propagate(q_mul(dq, q), perturbed, m, u, dt).unwrap();
+        // Left error of the perturbed result: Log(qp q1^*).
+        let rel = q_mul(qp, [q1[0], -q1[1], -q1[2], -q1[3]]);
+        let rel = if rel[0] < 0.0 { rel.map(|x| -x) } else { rel };
+        let vnorm = (rel[1] * rel[1] + rel[2] * rel[2] + rel[3] * rel[3]).sqrt();
+        let scale = if vnorm > 0.0 {
+            2.0 * vnorm.atan2(rel[0]) / vnorm
+        } else {
+            2.0
+        };
+        [
+            rel[1] * scale,
+            rel[2] * scale,
+            rel[3] * scale,
+            wp[0] - w1[0],
+            wp[1] - w1[1],
+            wp[2] - w1[2],
+        ]
+    };
     let mut phi = [[0.0; 6]; 6];
     for j in 0..6 {
-        for sign in [1.0_f64, -1.0] {
-            let mut d = [0.0_f64; 6];
-            d[j] = sign * eps;
-            let angle = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            let s = (0.5 * angle).sin();
-            let dq = if angle > 0.0 {
-                [(0.5 * angle).cos(), s * d[0] / angle, s * d[1] / angle, s * d[2] / angle]
-            } else {
-                [1.0, 0.0, 0.0, 0.0]
-            };
-            let perturbed = [w[0] + d[3], w[1] + d[4], w[2] + d[5]];
-            let (qp, wp) = propagate(q_mul(dq, q), perturbed, m, u, dt).unwrap();
-            // Left error of the perturbed result: Log(qp q1^*).
-            let rel = q_mul(qp, [q1[0], -q1[1], -q1[2], -q1[3]]);
-            let rel = if rel[0] < 0.0 { rel.map(|x| -x) } else { rel };
-            let vnorm = (rel[1] * rel[1] + rel[2] * rel[2] + rel[3] * rel[3]).sqrt();
-            let scale = if vnorm > 0.0 { 2.0 * vnorm.atan2(rel[0]) / vnorm } else { 2.0 };
-            let e = [
-                rel[1] * scale,
-                rel[2] * scale,
-                rel[3] * scale,
-                wp[0] - w1[0],
-                wp[1] - w1[1],
-                wp[2] - w1[2],
-            ];
-            for i in 0..6 {
-                phi[i][j] += sign * e[i] / (2.0 * eps);
-            }
+        let central = |h: f64| -> [f64; 6] {
+            let mut d = [0.0; 6];
+            d[j] = h;
+            let plus = error(d);
+            d[j] = -h;
+            let minus = error(d);
+            std::array::from_fn(|i| (plus[i] - minus[i]) / (2.0 * h))
+        };
+        let h = 1e-3;
+        let (d1, d2, d3) = (central(h), central(h / 2.0), central(h / 4.0));
+        for i in 0..6 {
+            let r1 = (4.0 * d2[i] - d1[i]) / 3.0;
+            let r2 = (4.0 * d3[i] - d2[i]) / 3.0;
+            phi[i][j] = (16.0 * r2 - r1) / 15.0;
         }
     }
     phi
@@ -288,8 +308,10 @@ fn assert_mat6_close(actual: &Mat6, expected: &Mat6, tol: f64) {
     }
 }
 
+/// Van Loan's exp(F dt) against the RK4 step's own derivative: the gap,
+/// 3.6e-7 here, is exp(F dt) with F frozen at the step start, not F.
 #[test]
-fn error_transition_matches_central_differences_of_the_rk4_step() {
+fn error_transition_matches_the_derivative_of_the_rk4_step() {
     let inertia = diag3(0.12, 0.09, 0.05);
     let m = model(inertia);
     let u = inputs([1e-5, -2e-5, 3e-5]);
@@ -299,7 +321,7 @@ fn error_transition_matches_central_differences_of_the_rk4_step() {
     let w = [0.04, -0.03, 0.05];
     let dt = 0.02;
     let (phi, _) = discrete_noise(q, w, diag3(0.0, 0.0, 0.0), &m, &u, dt).unwrap();
-    assert_mat6_close(&phi, &central_difference_transition(q, w, &m, &u, dt), 1e-6);
+    assert_mat6_close(&phi, &numerical_transition(q, w, &m, &u, dt), 5e-7);
 }
 
 #[test]
@@ -592,14 +614,15 @@ fn magnetorquer_columns_of_the_jacobian() {
 }
 
 #[test]
-fn attitude_dependent_torque_block_of_the_transition_matches_central_differences() {
+fn attitude_dependent_torque_block_of_the_transition_matches_the_rk4_step() {
     // The rate-from-attitude block of Phi for magnetorquer, residual dipole
     // and gravity gradient. The commanded moment plus the residual dipole is
     // 1.5 A m^2 along the body field, so the step-start torque is only the
     // 1e-7 N m gravity gradient and the start-of-step Jacobian holds over the
     // step, while d(m x R B)/dtheta is still |m| |B| / J ~ 5e-4 s^-2. With
-    // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3, the
-    // linearization by < 1e-5.
+    // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3.
+    // exp(F dt) differs from the RK4 step's own derivative by 8.9e-6, the
+    // linearization over the step.
     let q = torque_q();
     let m = torque_model(RESIDUAL_DIPOLE | GRAVITY_GRADIENT);
     let mut u = torque_inputs();
@@ -615,11 +638,11 @@ fn attitude_dependent_torque_block_of_the_transition_matches_central_differences
     let w = [0.002, -0.0015, 0.0025];
     let dt = 2.0;
     let (phi, _) = discrete_noise(q, w, diag3(0.0, 0.0, 0.0), &m, &u, dt).unwrap();
-    let expected = central_difference_transition(q, w, &m, &u, dt);
+    let expected = numerical_transition(q, w, &m, &u, dt);
     let block = expected[3..6]
         .iter()
         .flat_map(|row| row[0..3].iter())
         .fold(0.0_f64, |a, x| a.max(x.abs()));
     assert!(block > 8e-4, "rate-from-attitude block {block}");
-    assert_mat6_close(&phi, &expected, 2e-5);
+    assert_mat6_close(&phi, &expected, 1.2e-5);
 }

@@ -24,7 +24,7 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_mrp_kernels(py::module_ &module) {
-  module.def("mrp_to_quaternion", &rotations::mrp_to_quaternion_parameters);
-  module.def("quaternion_to_mrp", &rotations::quaternion_to_mrp_parameters);
-  module.def("mrp_shadow_set", &rotations::mrp_shadow_set);
+  module.def("mrp_to_quaternion", &rotations::mrp_to_quaternion_parameters, py::arg("parameters"));
+  module.def("quaternion_to_mrp", &rotations::quaternion_to_mrp_parameters, py::arg("quaternion"));
+  module.def("mrp_shadow_set", &rotations::mrp_shadow_set, py::arg("parameters"));
 }

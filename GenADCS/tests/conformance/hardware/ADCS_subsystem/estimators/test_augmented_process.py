@@ -116,3 +116,61 @@ def test_augmented_options_survive_estimate_handoff(adcs_api, kind):
     np.testing.assert_array_equal(copy.control_noise, [0.001])
     with pytest.raises(ValueError, match="dynamics"):
         cls(IDENTITY, ZERO, np.eye(9), 0.0, propagation="constant_rate", estimate_external_torque=True)
+
+
+def test_estimate_inertia_wheel_command_vs_observed_impulse():  # pyright: ignore[reportUnknownParameterType]
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.augmented_process import (
+        propagate_point,  # pyright: ignore[reportUnknownVariableType]
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
+        ENVIRONMENT_SIZE,
+        process_model,  # pyright: ignore[reportUnknownVariableType]
+    )
+
+    state = np.array([0.05, 0.06, 0.07, 0.0, 0.0, 0.0])
+    meta = np.array([0, 1, 0, 0, 0, 0, 0], dtype=np.int64)
+    env = np.full(ENVIRONMENT_SIZE, np.nan)
+    env[14:17] = 0.0
+    expected = 0.001 / (0.05 - 0.003)
+
+    # Raw motor command (+0.001 N m) with non-zero rotor inertia (0.003 kg m^2).
+    model_raw = process_model(  # pyright: ignore[reportUnknownVariableType]
+        1,
+        0,
+        np.eye(3),
+        np.array([[1.0, 0.0, 0.0]]),
+        np.array([0.003]),
+        np.zeros((0, 3)),
+        np.zeros(1),
+        np.zeros((0, 3)),
+        np.zeros((0, 3)),
+        np.zeros(0),
+        np.zeros(0),
+        np.zeros((0, 3)),
+        np.zeros(3),
+        3.986004415e14,
+    )
+    inputs_raw = (np.array([0.001]), np.array([0.0]), env, env)
+    _, w_raw = propagate_point(IDENTITY, ZERO, state, meta, model_raw, inputs_raw, 1.0)  # pyright: ignore[reportUnknownVariableType]
+    np.testing.assert_allclose(w_raw, [expected, 0.0, 0.0], atol=1e-13, rtol=0)  # pyright: ignore[reportUnknownArgumentType]
+
+    # Observed impulse (+0.001 * 50/47 N m) with zeroed rotor inertia.
+    model_imp = process_model(  # pyright: ignore[reportUnknownVariableType]
+        1,
+        0,
+        np.eye(3),
+        np.array([[1.0, 0.0, 0.0]]),
+        np.array([0.0]),
+        np.zeros((0, 3)),
+        np.zeros(1),
+        np.zeros((0, 3)),
+        np.zeros((0, 3)),
+        np.zeros(0),
+        np.zeros(0),
+        np.zeros((0, 3)),
+        np.zeros(3),
+        3.986004415e14,
+    )
+    inputs_imp = (np.array([0.001 * 50.0 / 47.0]), np.array([0.0]), env, env)
+    _, w_imp = propagate_point(IDENTITY, ZERO, state, meta, model_imp, inputs_imp, 1.0)  # pyright: ignore[reportUnknownVariableType]
+    np.testing.assert_allclose(w_imp, [expected, 0.0, 0.0], atol=1e-13, rtol=0)  # pyright: ignore[reportUnknownArgumentType]

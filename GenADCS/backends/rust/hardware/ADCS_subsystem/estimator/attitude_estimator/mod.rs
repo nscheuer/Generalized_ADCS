@@ -16,6 +16,9 @@ pub mod augmented_attitude_srukf;
 mod augmented_attitude_srukf_py;
 pub mod augmented_attitude_ukf;
 mod augmented_attitude_ukf_py;
+// The simulation path; built here for the Python bindings and tests.
+#[allow(dead_code)]
+pub(crate) mod augmented_process;
 pub mod base;
 mod base_py;
 pub mod censored_measurement;
@@ -68,9 +71,6 @@ mod test_augmented_attitude_mekf;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_base.rs"]
 mod test_base;
 #[cfg(test)]
-#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_process_model.rs"]
-mod test_process_model;
-#[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_censored_measurement.rs"]
 mod test_censored_measurement;
 #[cfg(test)]
@@ -80,11 +80,20 @@ mod test_coarse_sun_censoring;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_direction_correction.rs"]
 mod test_direction_correction;
 #[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_dynamics_jacobians.rs"]
+mod test_dynamics_jacobians;
+#[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_fine_sensor_no_reading.rs"]
 mod test_fine_sensor_no_reading;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_handoff.rs"]
 mod test_handoff;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_measurement_jacobians.rs"]
+mod test_measurement_jacobians;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_process_model.rs"]
+mod test_process_model;
 
 pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;

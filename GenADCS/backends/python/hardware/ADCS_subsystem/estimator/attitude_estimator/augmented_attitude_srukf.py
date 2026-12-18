@@ -1,6 +1,16 @@
 """Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -43,7 +53,7 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
-from .innovation import report_skipped_update
+from .innovation import report_skipped_update, whiten_in_place
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -358,11 +368,18 @@ def _step_augmented_srukf(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             continue
@@ -374,10 +391,10 @@ def _step_augmented_srukf(
         dx_pts = _state_deviations_augmented(
             q_pts, w_pts, aug_pts, q, w, aug_state
         )
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         s_r = _sensor_noise_sqrt(kind, meas_width, chol[i], scalars[i])
 
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
             b_off = sensor_bias_map[i, 0]
@@ -388,7 +405,7 @@ def _step_augmented_srukf(
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
             residual = observed - z_mean
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -432,7 +449,7 @@ def _step_augmented_srukf(
                 else:
                     report_skipped_update(i)
                 continue
-            if kind == 4 or kind == 5:
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
@@ -459,7 +476,8 @@ def _step_augmented_srukf(
                 )
             if flags & 64:
                 # The accepted lower factor already passed the scaled pivot test.
-                whitened = np.linalg.solve(s_z, residual)
+                whitened = residual.copy()
+                whiten_in_place(s_z, whitened)
                 diagnostics[12] = np.dot(whitened, whitened)
             innovation = s_z @ s_z.T if flags & 32 else s_z
             _record_measurement_diagnostics(

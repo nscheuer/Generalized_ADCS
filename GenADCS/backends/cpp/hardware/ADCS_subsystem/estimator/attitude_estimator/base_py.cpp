@@ -9,7 +9,8 @@ namespace py = pybind11;
 using namespace omni::hardware::estimator;
 void bind_estimator_base(py::module_ &m) {
   py::class_<State>(m, "State")
-      .def(py::init<Eigen::Vector4d, Eigen::Vector3d, Eigen::MatrixXd>())
+      .def(py::init<Eigen::Vector4d, Eigen::Vector3d, Eigen::MatrixXd>(), py::arg("quaternion"),
+           py::arg("rate"), py::arg("covariance"))
       .def_readwrite("quaternion", &State::quaternion)
       .def_readwrite("rate", &State::rate)
       .def_readwrite("covariance", &State::covariance);

@@ -6,7 +6,9 @@
 // torques and magnetorquer dipoles held over the step, the simulated (true)
 // wheel momentum, as the augmented filters use (there is no wheel-speed sensor
 // model yet), and the disturbance torques the estimator is configured with.
-// Covariance uses the continuous left-error Jacobian, Van Loan discretization
+// Covariance uses the continuous left-error Jacobian (analytic in every block,
+// including the attitude derivative of the disturbance torques), Van Loan
+// discretization
 // of the angular-acceleration PSD and the held actuator-noise term
 // (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
 // Van Loan 1978, doi:10.1109/TAC.1978.1101743).
@@ -17,6 +19,8 @@
 // [12] density [kg/m^3], [13] illumination, [14,17) thruster torque in body
 // axes [N m]. Position, relative velocity and field are interpolated linearly
 // over the step; the rest is held at the end value.
+#include "../../../../helpers/earth_constants.hpp"
+
 #include <Eigen/Dense>
 #include <optional>
 #include <string>
@@ -73,7 +77,7 @@ public:
                Eigen::VectorXd drag_coefficients = Eigen::VectorXd(0),
                Eigen::MatrixXd optical_coefficients = Eigen::MatrixXd(0, 3),
                Eigen::Vector3d dipole = Eigen::Vector3d::Zero(),
-               double mu = 3.986004415e14);
+               double mu = omni::constants::EARTH_MU_M3_S2);
   /// Inputs of the step ending now; remembers its end values. The first call
   /// uses the current values at both ends (exact for the zero-length first
   /// prediction).
@@ -97,9 +101,21 @@ private:
   Eigen::VectorXd memory_momentum_;
 };
 
+/// Environment entries [k, k+3) at t0 + fraction dt, linear between the ends.
+Eigen::Vector3d interpolate(const ProcessEnvironment &start, const ProcessEnvironment &end, int k,
+                            double fraction);
 /// Actuator plus modelled disturbance torque [N m] at t0 + fraction dt.
 Eigen::Vector3d body_torque(const Eigen::Vector4d &q, const ProcessModel &model,
                             const ProcessInputs &inputs, double fraction);
+/// d body_torque / d dtheta (3x3) in the left error q_true = Exp(dtheta) q,
+/// from d(R(q) v)/d dtheta = -[R(q) v]x: magnetic -[m]x[B_b]x; gravity
+/// gradient k([r_b]x J - [J r_b]x)(-[r_b]x); per drag panel with n.v_b > 0,
+/// d f/d v_b = -c (v_b n^T + (n.v_b) I); per SRP panel with n.s_b > 0,
+/// d f/d s_b = -P A ((a+d)(s_b n^T + cos I) + (4 s cos + 2d/3) n n^T); each
+/// panel torque arm x f. A panel exactly at zero incidence is off, as in
+/// body_torque.
+Eigen::Matrix3d body_torque_attitude_jacobian(const Eigen::Vector4d &q, const ProcessModel &model,
+                                              const ProcessInputs &inputs, double fraction);
 /// (wdot, hdot) with wdot = J_bus^-1 (tau - w x (J w + sum a_i h_i)) and
 /// hdot_i = -u_i - J_r,i a_i . wdot, as the truth dynamics.
 std::pair<Eigen::Vector3d, Eigen::VectorXd>

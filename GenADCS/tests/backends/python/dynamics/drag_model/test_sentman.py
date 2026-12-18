@@ -158,3 +158,19 @@ def test_invalid_parameters_are_rejected(kwargs: dict) -> None:
     values.update(kwargs)
     with pytest.raises(ValueError):
         sentman_drag_coefficients(_velocity(0.0), NORMAL, *values.values())
+
+
+def test_reemission_ratio_small_speed_and_invalid_speeds() -> None:
+    small_speed = 0.5
+    mass = 16.0 * 1.66053906660e-27
+    expected = math.sqrt(
+        0.5 * (1.0 + 0.93 * (4.0 * 1.380649e-23 * 300.0 / (mass * small_speed**2) - 1.0))
+    )
+    assert math.isclose(
+        sentman_reemission_ratio(small_speed, 300.0, 0.93, 16.0),
+        expected,
+        rel_tol=1e-15,
+    )
+    for bad_speed in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            sentman_reemission_ratio(bad_speed, 300.0, 0.93, 16.0)

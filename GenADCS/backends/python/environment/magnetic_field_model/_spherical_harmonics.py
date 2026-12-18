@@ -1,7 +1,7 @@
 r"""Numba spherical harmonic helpers shared by geomagnetic field models.
 
 The coefficients passed to these kernels are already Schmidt semi-normalized.
-All field components are geocentric spherical and measured in nanotesla.
+The spherical kernels use nanotesla. The polar kernel returns ECEF vectors in SI units.
 """
 
 from __future__ import annotations
@@ -303,3 +303,78 @@ def eval_one_with_rate(
     partials[2, 2] = q_p / sinth
     coefficient_rate = np.array((br_c, bt_c, q_c / sinth))
     return field, partials, coefficient_rate
+
+
+# For sin(theta) below 1e-4, acos(z/r) and the spherical derivatives both
+# lose precision. The Cartesian expansion is regular all the way to the axis.
+POLAR_SIN_SQUARED = 1e-8
+
+
+@njit(cache=True, nogil=True)
+def polar_field_and_rate(
+    fixed: np.ndarray,
+    velocity: np.ndarray,
+    radius: float,
+    g: np.ndarray,
+    h: np.ndarray,
+    nmax: int,
+    rates: tuple[np.ndarray, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Earth-fixed magnetic field and rate [T, T/s] without longitude.
+
+    For unit position u = (x, y, z) and w = x + i y, each angular term is
+    F_nm(z) Re[(g_nm - i h_nm) w**m]. Removing sin(theta)**m from P_nm
+    leaves F_nn = 1 and the same off-diagonal Legendre recurrence.
+    The rows store F and its first two z derivatives. For the degree sum H
+    the field is proportional to ((n+1) H + u dot grad H) u - grad H.
+    """
+    u = fixed / radius
+    dilation = np.dot(u, velocity) / radius
+    du = velocity / radius - dilation * u
+    z, dz = u[2], du[2]
+    w, dw = complex(u[0], u[1]), complex(du[0], du[1])
+    previous = np.zeros((nmax + 1, 3))
+    current = np.zeros_like(previous)
+    current[0, 0] = 1.0
+    field, rate = np.zeros(3), np.zeros(3)
+    ar = RE / (radius / 1000.0)
+    weight = ar * ar * 1e-9
+    for n in range(1, nmax + 1):
+        weight *= ar
+        angular = d_angular = grad_z = d_grad_z = 0.0
+        # The complex gradient stores dH/dx - i dH/dy.
+        grad_xy = d_grad_xy = 0j
+        power, first, second = 1.0 + 0j, 0j, 0j
+        for m in range(n + 1):
+            if n == m:
+                f, fp, fpp = 1.0, 0.0, 0.0
+            else:
+                k = ((n - 1.0) ** 2 - m * m) / ((2 * n - 1) * (2 * n - 3))
+                f = z * current[m, 0] - k * previous[m, 0]
+                fp = z * current[m, 1] + current[m, 0] - k * previous[m, 1]
+                fpp = z * current[m, 2] + 2 * current[m, 1] - k * previous[m, 2]
+            previous[m, 0], previous[m, 1], previous[m, 2] = f, fp, fpp
+
+            c = complex(g[n, m], -h[n, m])
+            dc = 0j if rates is None else complex(rates[0][n, m], -rates[1][n, m])
+            value = (c * power).real
+            change = (dc * power + c * first * dw).real
+            angular += f * value
+            d_angular += fp * dz * value + f * change
+            grad_z += fp * value
+            d_grad_z += fpp * dz * value + fp * change
+            grad_xy += f * c * first
+            d_grad_xy += (fp * dz * c + f * dc) * first + f * c * second * dw
+            # w**(m+1) and its first two derivatives with respect to w.
+            second = w * second + 2 * first
+            first = w * first + power
+            power *= w
+        previous, current = current, previous
+        grad = np.array((grad_xy.real, -grad_xy.imag, grad_z))
+        d_grad = np.array((d_grad_xy.real, -d_grad_xy.imag, d_grad_z))
+        radial = (n + 1) * angular + np.dot(u, grad)
+        d_radial = (n + 1) * d_angular + np.dot(du, grad) + np.dot(u, d_grad)
+        term = radial * u - grad
+        field += weight * term
+        rate += weight * (d_radial * u + radial * du - d_grad - (n + 2) * dilation * term)
+    return field, rate

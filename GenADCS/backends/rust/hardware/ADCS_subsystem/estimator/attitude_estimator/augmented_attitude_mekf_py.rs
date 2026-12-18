@@ -1,3 +1,7 @@
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
@@ -7,11 +11,13 @@ use super::augmented_attitude_mekf::{
     self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, PsdSpec,
     AUGMENTED_DIAGNOSTIC_FIELDS,
 };
+use super::augmented_process::AugmentedProcess;
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
 use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
+use super::process_model::{ProcessInputs, ProcessModel, ENVIRONMENT_SIZE};
 
 pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -513,9 +519,9 @@ pub(crate) fn parse_bias_map(
             continue;
         }
         let expected = match *code {
-            0 | 1 => 3,
-            3 => 1,
-            4 | 5 => 2,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_COARSE_SUN_SENSOR => 1,
+            SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => 2,
             _ => 0,
         };
         if expected == 0 || width != expected || offset < 0 || offset > n_bias as isize - width {
@@ -742,10 +748,175 @@ fn step_augmented(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Rows of an `(n, 3)` array.
+fn rows3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<[f64; 3]>> {
+    let rows: Vec<Vec<f64>> = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?
+        .call_method1("reshape", (-1, 3))?
+        .call_method0("tolist")?
+        .extract()?;
+    rows.into_iter()
+        .map(|row| {
+            row.try_into()
+                .map_err(|_| PyValueError::new_err(format!("{label} must have shape (n, 3)")))
+        })
+        .collect()
+}
+
+fn meta_of(py: Python<'_>, value: &PyAny, n: usize) -> PyResult<AugmentedMeta> {
+    parse_meta(py, value, n, 6 + n, n)
+}
+
+/// Angular acceleration of the standalone augmented prediction.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn omega_dot(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+) -> PyResult<PyObject> {
+    let state = dyn_vector(py, aug_state, "aug_state")?;
+    let value = augmented_attitude_mekf::omega_dot(
+        vector::<4>(py, q, "q")?,
+        vector::<3>(py, w, "w")?,
+        &state,
+        &meta_of(py, aug_meta, state.len())?,
+        matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?,
+        vector::<3>(py, applied_torque, "applied_torque")?,
+        vector::<3>(py, wheel_momentum, "wheel_momentum")?,
+        vector::<3>(py, mag_field_i, "mag_field_i")?,
+    )
+    .map_err(PyValueError::new_err)?;
+    out(py, value.to_vec())
+}
+
+/// `d omega_dot / d [dtheta, w, aug_state]`, 3 x (6 + n).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn omega_dot_jacobian(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+) -> PyResult<PyObject> {
+    let state = dyn_vector(py, aug_state, "aug_state")?;
+    let jacobian = augmented_attitude_mekf::omega_dot_jacobian(
+        vector::<4>(py, q, "q")?,
+        vector::<3>(py, w, "w")?,
+        &state,
+        &meta_of(py, aug_meta, state.len())?,
+        matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?,
+        vector::<3>(py, applied_torque, "applied_torque")?,
+        vector::<3>(py, wheel_momentum, "wheel_momentum")?,
+        vector::<3>(py, mag_field_i, "mag_field_i")?,
+    )
+    .map_err(PyValueError::new_err)?;
+    let cols = 6 + state.len();
+    out(
+        py,
+        jacobian
+            .chunks(cols)
+            .map(|c| c.to_vec())
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The simulation's process model at the step start with the augmented
+/// parameters `state`: (angular acceleration, its Jacobian
+/// `[d/d dtheta, d/d w, d/d state]`, 3 x (6 + n)).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn process_rate(
+    py: Python<'_>,
+    flags: u32,
+    inertia: &PyAny,
+    wheel_axes: &PyAny,
+    wheel_inertias: &PyAny,
+    mtq_axes: &PyAny,
+    normals: &PyAny,
+    arms: &PyAny,
+    areas: &PyAny,
+    drag_coefficients: &PyAny,
+    optical_coefficients: &PyAny,
+    dipole: &PyAny,
+    mu: f64,
+    commands: &PyAny,
+    momentum: &PyAny,
+    start: &PyAny,
+    end: &PyAny,
+    meta: &PyAny,
+    q: &PyAny,
+    w: &PyAny,
+    state: &PyAny,
+) -> PyResult<PyObject> {
+    let wheel_axes = rows3(py, wheel_axes, "wheel_axes")?;
+    let mtq_axes = rows3(py, mtq_axes, "mtq_axes")?;
+    let noise = vec![0.0; wheel_axes.len() + mtq_axes.len()];
+    let model = ProcessModel::new(
+        flags,
+        matrix::<3, 3>(py, inertia, "inertia")?,
+        wheel_axes,
+        dyn_vector(py, wheel_inertias, "wheel_inertias")?,
+        mtq_axes,
+        &noise,
+        rows3(py, normals, "normals")?,
+        rows3(py, arms, "arms")?,
+        dyn_vector(py, areas, "areas")?,
+        dyn_vector(py, drag_coefficients, "drag_coefficients")?,
+        rows3(py, optical_coefficients, "optical_coefficients")?,
+        vector::<3>(py, dipole, "dipole")?,
+        mu,
+    )
+    .map_err(PyValueError::new_err)?;
+    let inputs = ProcessInputs {
+        commands: dyn_vector(py, commands, "commands")?,
+        momentum: dyn_vector(py, momentum, "momentum")?,
+        start: vector::<ENVIRONMENT_SIZE>(py, start, "start")?,
+        end: vector::<ENVIRONMENT_SIZE>(py, end, "end")?,
+    };
+    let state = dyn_vector(py, state, "state")?;
+    let (q, w) = (vector::<4>(py, q, "q")?, vector::<3>(py, w, "w")?);
+    let mut process = AugmentedProcess::new(&model, inputs, meta_of(py, meta, state.len())?);
+    let rate = process
+        .acceleration(q, w, &state)
+        .map_err(PyValueError::new_err)?;
+    let columns = process
+        .parameter_jacobian(q, w, &state)
+        .map_err(PyValueError::new_err)?;
+    let (f, _) = process
+        .error_jacobians(q, w)
+        .map_err(PyValueError::new_err)?;
+    let n = state.len();
+    let jacobian: Vec<Vec<f64>> = (0..3)
+        .map(|i| {
+            let mut row = f[i + 3].to_vec();
+            row.extend_from_slice(&columns[i * n..(i + 1) * n]);
+            row
+        })
+        .collect();
+    let tuple = [out(py, rate.to_vec())?, out(py, jacobian)?];
+    Ok(pyo3::types::PyTuple::new(py, tuple).into())
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAugmentedAttitudeMEKF>()?;
     module.add_function(wrap_pyfunction!(predict_augmented, module)?)?;
     module.add_function(wrap_pyfunction!(correct_augmented, module)?)?;
     module.add_function(wrap_pyfunction!(step_augmented, module)?)?;
+    module.add_function(wrap_pyfunction!(omega_dot, module)?)?;
+    module.add_function(wrap_pyfunction!(omega_dot_jacobian, module)?)?;
+    module.add_function(wrap_pyfunction!(process_rate, module)?)?;
     Ok(())
 }
