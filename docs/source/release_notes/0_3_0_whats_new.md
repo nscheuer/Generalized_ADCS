@@ -81,6 +81,12 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 ### Mission logic (3.0 series)
 
+- **Onboard inputs.** New runs use onboard estimates for attitude, angular
+  rate and orbit. A missing required signal stops the run by default.
+  Select ideal inputs explicitly, including wheel readings when needed.
+  See the [migration guide](migrating_from_0_2.md).
+
+
 - **Target visibility.** `InFOV` now checks the target's local horizontal and the spacecraft's off-nadir cone on each OBC tick. Direct transitions could previously miss the start of visibility on a climbing orbit.
 - **Ground contact.** `GroundStationElevationAbove` now uses the WGS84 local vertical. Earlier builds used the radial direction, which could shift the elevation by about 0.19° at 45° latitude. Recheck contact times and remove any mask adjustment made to compensate for the old calculation.
 - **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269). An OBC event can change the ADCS mode and the sensors sampled on that same tick. If both machines switch a device, the entering ADCS mode applies its mask last (#426).

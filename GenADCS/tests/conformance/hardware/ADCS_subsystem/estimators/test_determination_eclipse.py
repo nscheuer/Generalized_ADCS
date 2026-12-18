@@ -13,6 +13,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -113,6 +114,7 @@ def test_nadir_tracking_across_eclipse(backend: str, kind: str) -> None:
         DynamicsConfig(),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=5.0), tf=3400.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal", on_missing="inhibit"),
         backend=backend,
         seed=3,
         resultsformat=ResultsFormat(
@@ -185,6 +187,7 @@ def test_request_waits_for_a_solution_when_starting_in_shadow(backend: str) -> N
         DynamicsConfig(),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=30.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal", on_missing="inhibit"),
         backend=backend,
         seed=3,
         resultsformat=ResultsFormat(

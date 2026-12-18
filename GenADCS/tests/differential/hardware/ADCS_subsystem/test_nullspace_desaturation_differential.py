@@ -14,6 +14,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -178,9 +179,18 @@ def test_stationary_spacecraft_saturated_nullspace_desat_zero_excursion(
     )
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites[
-            "sat_000"
-        ]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
 

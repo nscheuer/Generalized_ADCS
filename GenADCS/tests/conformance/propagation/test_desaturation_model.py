@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
@@ -49,6 +50,9 @@ def _run(backend: str, actual: float, assumed: float | None):
         backend=backend,
         model_satellite=None if assumed is None else _satellite(assumed),
         resultsformat=g.ResultsFormat(satellite_wheel_momenta=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
 
 

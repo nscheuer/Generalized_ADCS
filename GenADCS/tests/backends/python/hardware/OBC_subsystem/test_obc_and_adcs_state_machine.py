@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import (
@@ -515,6 +516,9 @@ def test_state_machine_toggles_sensors_and_actuators_and_telecommands() -> None:
             magnetometer_reading=True,
             commanded_wheel_torque=True,
             commanded_magnetic_dipole=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     )
     sat_res = res.satellites["sat_000"]

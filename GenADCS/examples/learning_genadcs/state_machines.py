@@ -26,6 +26,7 @@ from GenADCS import (
     IGRF14,
     KeplerianOrbitalPropagator,
     Magnetorquer,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ReactionWheel,
@@ -153,6 +154,9 @@ solver = Solver(
 result = simulate(
     satellite, environment, dynamics, initial, solver, backend=backend,
     resultsformat=ResultsFormat(N=20, obc_mode=True, adcs_mode=True, satellite_rate=True),
+    onboard_inputs=OnboardInputs(
+        attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+    ),
 )
 
 # --- Print every mode change ---------------------------------------------
