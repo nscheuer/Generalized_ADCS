@@ -86,7 +86,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     logged_format = resultsformat

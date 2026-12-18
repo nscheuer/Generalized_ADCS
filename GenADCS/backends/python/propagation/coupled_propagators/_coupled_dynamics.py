@@ -39,13 +39,9 @@ from GenADCS.backends.python.environment.atmosphere.atmospheric_model import (
     co_rotating_atmosphere_velocity,
 )
 from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import (
-    NRLMSISE00,
     nrlmsise00_density,
 )
-from GenADCS.backends.python.environment.atmosphere.SMAD.smad import (
-    SMADAtmosphere,
-    smad_density,
-)
+from GenADCS.backends.python.environment.atmosphere.SMAD.smad import smad_density
 from GenADCS.backends.python.environment.atmosphere.space_weather import (
     space_weather_indices,
 )
@@ -812,7 +808,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.ephemeris import ephemeris_path
     from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+    from GenADCS.backends.shared.validation import is_builtin_environment_model
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
@@ -1007,11 +1005,21 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
     atmosphere = environment.atmosphere
-    if has_drag and type(atmosphere) not in (NRLMSISE00, SMADAtmosphere):
+    # Both native SMAD bindings expose the same altitude and log-density arrays.
+    # Identify them even when only an estimator uses drag, otherwise it would
+    # silently select the fallback NRLMSISE-00 predictor.
+    uses_smad = is_builtin_environment_model(atmosphere, ("SMADAtmosphere",))
+    uses_nrl = is_builtin_environment_model(atmosphere, ("NRLMSISE00",))
+    if has_drag and not (uses_smad or uses_nrl):
         raise ValueError(
             "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
         )
-    if (has_srp or third_body) and type(environment.ephemeris) is not DE421:
+    ephemeris = environment.ephemeris
+    if not isinstance(ephemeris, DE421) and is_builtin_environment_model(ephemeris, ("DE421",)):
+        # Use the configured native file, including when only the predictor
+        # needs the Sun. The C++ model does not expose the SPK arrays.
+        ephemeris = DE421(ephemeris_path(ephemeris, third_body_model, mass))
+    if (has_srp or third_body) and type(ephemeris) is not DE421:
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
@@ -1062,7 +1070,6 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError(
             "gravity_gradient_model inertia differs from satellite.geometry"
         )
-    ephemeris = environment.ephemeris
     if third_body_model is not None and isinstance(ephemeris, DE421):
         model = third_body_model
         if (
@@ -1076,15 +1083,15 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     atmosphere_kind = 0
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
-    if isinstance(atmosphere, NRLMSISE00):
+    if uses_nrl:
         atmosphere_kind = ATMOSPHERE_NRLMSISE00
-    elif isinstance(atmosphere, SMADAtmosphere):
+    elif uses_smad:
         atmosphere_kind = ATMOSPHERE_SMAD
         atmosphere_altitude_km = np.ascontiguousarray(
-            atmosphere.altitude_range, dtype=np.float64
+            _prepared_array(atmosphere, "altitude_range"), dtype=np.float64
         )
         atmosphere_log_density = np.ascontiguousarray(
-            atmosphere.log_density, dtype=np.float64
+            _prepared_array(atmosphere, "log_density"), dtype=np.float64
         )
     zonals = np.zeros(5)
     if zonal_model is not None:

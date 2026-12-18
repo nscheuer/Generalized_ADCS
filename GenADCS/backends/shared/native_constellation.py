@@ -22,7 +22,10 @@ from .simulationresult.record import (
     with_actuator_logs,
 )
 from .simulationresult.resultsformat import ResultsFormat, fleet_results_format, with_orbit_record
-from .space_weather import warn_if_constellation_leaves_space_weather
+from .space_weather import (
+    fleet_weather_checked,
+    warn_if_constellation_leaves_space_weather,
+)
 from .validation import (
     normalize_model_satellites,
     warn_if_j_gravity_unused,
@@ -65,7 +68,9 @@ def simulate_native_constellation(
 
     sat_list, dyn_list, state_list = normalize_native_inputs(satellites, dynamics, states)
     epoch_jd = constellation_epoch(state_list)
-    warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_constellation_leaves_space_weather(
+        environment, dyn_list, epoch_jd, solver, satellites=sat_list
+    )
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     model_list = normalize_model_satellites(model_satellites, sat_list)
@@ -97,17 +102,18 @@ def simulate_native_constellation(
 
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
-        return simulate(
-            sat,
-            environment,
-            dyn_list[i],
-            state_list[i],
-            quiet,
-            backend=backend,
-            resultsformat=with_orbit_record(resultsformat, sat),
-            seed=seeds[i],
-            **({} if model_sat is None else {"model_satellite": model_sat}),
-        )
+        with fleet_weather_checked(environment, state_list[i]):
+            return simulate(
+                sat,
+                environment,
+                dyn_list[i],
+                state_list[i],
+                quiet,
+                backend=backend,
+                resultsformat=with_orbit_record(resultsformat, sat),
+                seed=seeds[i],
+                **({} if model_sat is None else {"model_satellite": model_sat}),
+            )
 
     singles = run_members(run, len(sat_list), backend, progress)
     return _result(epoch_jd, resultsformat, backend, singles)
