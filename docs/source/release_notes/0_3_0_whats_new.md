@@ -77,7 +77,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 - **Onboard inputs.** New runs use onboard estimates for attitude, angular
   rate and orbit. A missing required signal stops the run by default.
   Select ideal inputs explicitly, including wheel readings when needed.
-  See the [migration guide](migrating_from_0_2.md#choosing-what-the-flight-computer-knows).
+  See the [migration guide](migrating_from_0_2.md).
 
 
 - **Target visibility.** `InFOV` now checks the target's local horizontal and the spacecraft's off-nadir cone on each OBC tick. Direct transitions could previously miss the start of visibility on a climbing orbit.
