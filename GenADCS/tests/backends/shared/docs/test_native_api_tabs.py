@@ -1,4 +1,4 @@
-"""Generated pages must expose each goal through the native package that exports it."""
+"""Generated native tabs must point to classes and functions their modules expose."""
 
 from pathlib import Path
 
@@ -45,7 +45,7 @@ def test_wrapper_documents_public_classes_without_internal_imports(
     wrapper.write_text(
         "from ._native import Sensor, Internal\n__all__ = ['Sensor']\n", encoding="utf-8"
     )
-    reference = generator.reexported_classes(source, wrapper)
+    reference = generator.native_wrapper_docs(source, wrapper, "")
     assert ".. autoclass:: cpp.sensor.Sensor\n" in reference
     assert "Internal" not in reference
 
@@ -100,3 +100,55 @@ def test_registered_devices_and_filters_have_usable_tabs(tmp_path: Path) -> None
                     assert name in tab, (name, backend)
                 elif not wrapper.exists() or name in generator.package_exports(wrapper):
                     assert f".{name}\n" in tab, (name, backend)
+
+
+@pytest.mark.parametrize(
+    ("relative", "name"),
+    [
+        ("helpers/math/rotations/dcm/dcm", "DCM"),
+        (
+            "helpers/math/rotations/mrp/modified_rodrigues_parameters",
+            "Modified_Rodriguez_Parameters",
+        ),
+        ("helpers/math/rotations/quaternion/quaternion", "Quaternion"),
+        ("helpers/math/rotations/rodrigues/rodrigues_parameters", "Rodriguez_Parameters"),
+        ("environment/ephemeris/ephemeris_model", "EphemerisModel"),
+    ],
+)
+def test_imports_and_aliases_are_documented(tmp_path: Path, relative: str, name: str) -> None:
+    generator.write_module_page(generator.SOURCE / f"{relative}.py", tmp_path)
+    page = (tmp_path / f"{relative}.md").read_text(encoding="utf-8")
+    for backend in ("cpp", "rust"):
+        module = ".".join(("GenADCS", "backends", backend, *Path(relative).parts))
+        assert page.count(f".. autoclass:: {module}.{name}\n") == 1
+
+
+@pytest.mark.parametrize(
+    ("relative", "name"),
+    [
+        ("frames/conversions", "convert_vector"),
+        ("time/conversions", "calendar_to_jd"),
+        ("rotations/dcm/kernels", "compose_dcm"),
+        ("rotations/quaternion/interpolation", "slerp"),
+    ],
+)
+def test_function_wrappers_exclude_python_only_members(
+    tmp_path: Path, relative: str, name: str
+) -> None:
+    path = Path("helpers/math") / relative
+    generator.write_module_page(generator.SOURCE / path.with_suffix(".py"), tmp_path)
+    page = (tmp_path / path.with_suffix(".md")).read_text(encoding="utf-8")
+    for backend in ("cpp", "rust"):
+        module = ".".join(("GenADCS", "backends", backend, *path.parts))
+        assert page.count(f".. autofunction:: {module}.{name}\n") == 1
+    assert ".FrameContext" not in page
+    assert ".quaternion_mean" not in page
+
+
+def test_private_only_wrapper_has_no_empty_native_tab(tmp_path: Path) -> None:
+    path = Path("helpers/math/rotations/quaternion/algebra.py")
+    generator.write_module_page(generator.SOURCE / path, tmp_path)
+    page = (tmp_path / path.with_suffix(".md")).read_text(encoding="utf-8")
+    assert ":sync: python" in page
+    assert ":sync: cpp" not in page
+    assert ":sync: rust" not in page

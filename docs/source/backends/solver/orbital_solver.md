@@ -32,7 +32,8 @@ fit and the use of a supplied element set.
 Both paths reject additional nonzero zonal gravity terms, solar radiation
 pressure forces, third-body forces and nonzero body-fixed forces.
 Use a `CoupledSolver` to integrate these forces or a separate drag force.
-The [thruster opt-in](solver.md) allows attitude control while leaving the orbit unaffected by thrust.
+The [thruster opt-in](solver.md) lets RK4 apply thruster torque while leaving
+the orbit unaffected by thrust.
 
 ## API Reference
 

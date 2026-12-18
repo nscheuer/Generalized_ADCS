@@ -66,8 +66,8 @@ the 12 h and 24 h resonances).
   `RK4AttitudePropagator` or `ReferenceAttitudePropagator`; `CoupledSolver`
   has no orbital-propagator slot. SGP4 has its own WGS-72 $J_2$-$J_4$ gravity
   and B\* drag. Additional zonal, SRP and third-body forces raise
-  `ValueError`. For attitude control with thrusters, the
-  [split solver opt-in](../solver/solver.md) omits their orbital force.
+  `ValueError`. The [split solver opt-in](../solver/solver.md) lets RK4
+  apply thruster torque while omitting the thrust force from the orbit.
   A projected-area drag model can supply B\* for a fit. Torque models
   are unaffected. Standalone `integrate` and `step`
   apply the same rule to `dynamics.forces` (thrusters are on the satellite,

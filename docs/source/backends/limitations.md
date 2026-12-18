@@ -22,6 +22,11 @@ it. Assigning a custom estimator directly to a mode raises `NotImplementedError`
 Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
 controller or estimator, then pass the rebuilt arguments to `simulate()`.
 
+Pass `onboard_inputs=OnboardInputs()` explicitly to require onboard estimates.
+Under the legacy defaults, omitting `onboard_inputs` lets a controller without
+an estimator receive the simulated true attitude and rate. Check the input
+policy when comparing an older run with a new one.
+
 (solver-backend-support)=
 ### Choosing an execution path
 
@@ -58,9 +63,6 @@ wrap the whole control law in `CustomController` on Python.
   propagation supports sensor biases only. Select dynamics to estimate
   inertia, residual dipole or external torque. Select the terms to include
   in `disturbance_torques`. None are included by default.
-- **Batched UKF.** The Rust six-state filter sizes its measurement workspace
-  at runtime. The former 256-component limit was removed in
-  [#707](https://github.com/nscheuer/Generalized_ADCS/pull/707).
 - **Pointing goals.** Use an exported goal class. All three backends reject
   subclasses with `NotImplementedError` during setup, even when they inherit
   `reference()` unchanged. To change the pointing axis, use `boresight` on

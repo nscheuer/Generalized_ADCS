@@ -60,31 +60,65 @@ def package_exports(initializer: Path) -> frozenset[str]:
     )
 
 
-def reexported_classes(source: Path, wrapper: Path) -> str:
-    """Document public classes that a native wrapper imports from its extension.
+def wrapper_exports(wrapper: Path, tree: ast.Module) -> set[str]:
+    """Find public imports and simple aliases without importing native code."""
+    names: set[str] = set()
+    public = None
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+                    continue
+                # Frame and time wrappers import * from a larger extension.
+                # Trust only names the package imports from that same module.
+                initializer = wrapper.parent / "__init__.py"
+                if initializer.is_file():
+                    package = ast.parse(initializer.read_text(encoding="utf-8"))
+                    names.update(
+                        item.name
+                        for entry in package.body
+                        if isinstance(entry, ast.ImportFrom)
+                        and (entry.level, entry.module) == (node.level, node.module)
+                        for item in entry.names
+                    )
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if target.id == "__all__" and isinstance(node.value, (ast.Tuple, ast.List)):
+                    public = {
+                        item.value
+                        for item in node.value.elts
+                        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+                    }
+                elif isinstance(node.value, ast.Name) and node.value.id in names:
+                    names.add(target.id)
+    if public is not None:
+        names.intersection_update(public)
+    return {name for name in names if not name.startswith("_")}
 
-    The Sphinx module directive skips re-exports. Request these classes directly
-    while leaving the module directive in place for locally defined functions.
-    """
+
+def native_wrapper_docs(source: Path, wrapper: Path, module_docs: str) -> str:
+    """Keep local definitions and explicitly document matching public re-exports."""
     tree = ast.parse(wrapper.read_text(encoding="utf-8"))
-    names = {
-        elt.value
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
-        and isinstance(node.value, (ast.List, ast.Tuple))
-        for elt in node.value.elts
-        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-    }
-    names.intersection_update(package_exports(wrapper))
-    if not names:
-        return ""
+    names = wrapper_exports(wrapper, tree)
     module = ".".join(wrapper.relative_to(ROOT).with_suffix("").parts)
-    return "".join(
-        f"\n.. autoclass:: {module}.{node.name}\n   :members:\n   :undoc-members:\n   :no-index:\n"
-        for node in ast.parse(source.read_text(encoding="utf-8")).body
-        if isinstance(node, ast.ClassDef) and node.name in names
-    )
+    members = []
+    for node in ast.parse(source.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.ClassDef) and node.name in names:
+            members.append(
+                f"\n.. autoclass:: {module}.{node.name}\n   :members:\n   :undoc-members:\n   :no-index:\n"
+            )
+        elif isinstance(node, ast.FunctionDef) and node.name in names:
+            members.append(f"\n.. autofunction:: {module}.{node.name}\n   :no-index:\n")
+    if not members and not any(
+        isinstance(node, (ast.ClassDef, ast.FunctionDef)) and not node.name.startswith("_")
+        for node in tree.body
+    ):
+        # A compatibility shim with only private helpers has no public API tab.
+        return ""
+    return module_docs + "".join(members)
 
 
 def native_class_docs(source: Path, counterpart: Path) -> str:
@@ -137,11 +171,11 @@ def write_module_page(source: Path, output: Path, title: str | None = None) -> N
                 "   :no-index:\n"
             )
             if backend != "python":
-                reference += reexported_classes(source, counterpart)
+                reference = native_wrapper_docs(source, counterpart, reference)
         else:
             reference = native_class_docs(source, counterpart)
-            if not reference:
-                continue
+        if not reference:
+            continue
         label = "C++" if backend == "cpp" else backend.capitalize()
         text += (
             f":::{{tab-item}} {label}\n:sync: {backend}\n\n"
