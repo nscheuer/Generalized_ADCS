@@ -33,8 +33,9 @@ controller or estimator, then pass the rebuilt arguments to `simulate()`.
 | Constellation, DOP853 or split | Run one member at a time. Use one subsystem estimator per satellite. | Built-in laws only |
 | Split attitude with `AdaptiveRK45AttitudePropagator` | Unimplemented | Unavailable |
 
-For a controller that uses attitude feedback, set an estimator explicitly.
-When there is no estimator the controller can receive simulated truth. Check
+For attitude feedback, configure an estimator or explicitly select the
+ideal inputs required by the controller. Choosing an ideal attitude leaves
+the rate source unchanged. Check
 the first active command, held command, reset after a mode change and actuator
 limits against independently calculated values. Test replay with the law
 reattached, including any initial state it needs.
