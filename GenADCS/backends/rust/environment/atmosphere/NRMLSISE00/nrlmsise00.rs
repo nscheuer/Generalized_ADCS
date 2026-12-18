@@ -1,4 +1,12 @@
-/// Density from geodetic position and UTC time using NRLMSISE-00.
+fn checked_nrlmsise_density(density: f64) -> Result<f64, String> {
+    if !density.is_finite() || density < 0.0 {
+        return Err("NRLMSISE-00 returned a negative or nonfinite density".to_owned());
+    }
+    Ok(density)
+}
+
+/// Raw NRLMSISE-00 density from geodetic position and UTC time.
+/// This scalar interface leaves validation of extrapolated density to callers.
 pub fn density_geodetic(
     day_of_year_utc: i32,
     seconds_utc: f64,
