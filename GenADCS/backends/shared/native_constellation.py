@@ -106,7 +106,10 @@ def simulate_native_constellation(
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
         member_format = with_orbit_record(resultsformat, sat)
-        with fleet_weather_checked(environment, state_list[i]), fleet_member_biases(sat, member_format):
+        with (
+            fleet_weather_checked(environment, state_list[i]),
+            fleet_member_biases(sat, member_format),
+        ):
             return simulate(
                 sat,
                 environment,
