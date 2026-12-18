@@ -110,7 +110,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &runtime);
 /// allocate once @p dy has the size of the state.
 /// An RK4 trial supplies @p step_start to distinguish existing wheel stops.
 void derivative(const Vector &y, double jd, const Runtime &runtime, Vector &dy,
-                const Vector *step_start = nullptr);
+                const Vector *step_start = nullptr, bool ignore_thruster_force = false);
 void project(Vector &y, const Runtime &runtime);
 /// Draw the constant-torque and body-fixed force noise for plant step @p tick
 /// with the runtime's disturbance_seed. The held values stay fixed until the
