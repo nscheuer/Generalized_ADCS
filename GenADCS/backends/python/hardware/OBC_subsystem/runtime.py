@@ -1010,8 +1010,9 @@ def _enter_state(
         else:
             work[after_base + i] = -1.0
     _refresh_next_timed(target, obc, work)
-    # ACE debounce timers restart when the top-level mode changes.
-    if obc.state_root[prev] != obc.state_root[target]:
+    # A latched fault suspends monitoring, so no ACE window can span it.
+    # Keep uninterrupted windows across normal submode switches.
+    if work[3] != 0.0 or obc.state_root[prev] != obc.state_root[target]:
         for i in range(after_base + obc.n_after_timers, work.size):
             work[i] = -1.0
     adcs_m = obc.state_adcs_mode[target]
