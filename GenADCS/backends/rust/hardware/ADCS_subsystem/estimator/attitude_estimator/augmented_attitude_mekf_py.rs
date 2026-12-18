@@ -14,7 +14,7 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
 use super::process_model::{ProcessInputs, ProcessModel, ENVIRONMENT_SIZE};
-use super::{attitude_ekf, attitude_mekf};
+use super::{attitude_ekf, attitude_mekf, attitude_sequential_srukf, attitude_sequential_ukf};
 
 pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -921,7 +921,10 @@ fn rows_of(data: &[f64], rows: usize, cols: usize) -> Vec<Vec<f64>> {
 /// Phi, Gamma, parameter columns) of `error_transition`; "ekf_transition"
 /// -> (q+, w+, F, Gamma) of the EKF's dynamics transition; "predict_mekf",
 /// "predict_ekf", "predict_augmented" -> (q+, w+, P+) of the filters'
-/// dynamics predictions with covariance `p`.
+/// dynamics predictions with covariance `p`; "predict_ukf", "predict_srukf",
+/// "predict_batched_ukf", "predict_augmented_ukf", "predict_augmented_srukf"
+/// -> the same of the unscented filters (default alpha, beta, kappa; the
+/// batched UKF predicts with the sequential UKF's prediction).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (
@@ -1058,7 +1061,38 @@ fn process_jacobians(
             .map_err(err)?;
             (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
         }
-        "predict_augmented" => {
+        "predict_ukf" | "predict_batched_ukf" => {
+            let (qn, wn, next) = attitude_sequential_ukf::predict_with(
+                q,
+                w,
+                matrix::<6, 6>(py, p, "p")?,
+                psd,
+                dt,
+                1.0,
+                2.0,
+                0.0,
+                Some((local, interval)),
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_srukf" => {
+            let (qn, wn, next) = attitude_sequential_srukf::predict_dynamics(
+                q,
+                w,
+                matrix::<6, 6>(py, p, "p")?,
+                psd,
+                dt,
+                1.0,
+                2.0,
+                0.0,
+                local,
+                interval,
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_augmented" | "predict_augmented_ukf" | "predict_augmented_srukf" => {
             let size = 6 + n;
             let (covariance, columns) = flat_matrix(py, p, "p")?;
             if columns != size || covariance.len() != size * size {
@@ -1080,7 +1114,15 @@ fn process_jacobians(
                 sensor_bias_map: Vec::new(),
                 nominal_inertia: matrix::<3, 3>(py, inertia, "inertia")?,
             };
-            process.predict_mekf(&mut runtime, dt).map_err(err)?;
+            if kind == "predict_augmented" {
+                process.predict_mekf(&mut runtime, dt).map_err(err)?;
+            } else {
+                // The augmented filters' default kappa is 3 - (6 + n).
+                let tuning = [1.0, 2.0, 3.0 - size as f64];
+                process
+                    .predict_ukf(&mut runtime, dt, tuning, kind == "predict_augmented_srukf")
+                    .map_err(err)?;
+            }
             (
                 runtime.quaternion,
                 runtime.rate,
