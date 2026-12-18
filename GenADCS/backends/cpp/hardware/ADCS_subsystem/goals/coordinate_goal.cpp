@@ -151,7 +151,7 @@ GoalReference CoordinateGoal::reference(const Eigen::Ref<const Eigen::VectorXd> 
       "coordinate goal is undefined at zero position");
   if (boresight_[2] < 1.0 - 1e-12) {
     const Eigen::Matrix3d rot = coordinate_boresight_rotation(boresight_);
-    const Eigen::Matrix3d dcm = omni::rotations::quaternion_to_dcm(ref.first);
+    const Eigen::Matrix3d dcm = omni::rotations::quaternion_to_dcm(ref.first.value());
     ref.first = omni::rotations::dcm_to_quaternion(rot * dcm);
     ref.second = rot * *ref.second;
   }

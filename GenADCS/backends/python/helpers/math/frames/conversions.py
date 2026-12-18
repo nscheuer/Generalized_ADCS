@@ -218,13 +218,13 @@ def frame_rotation(
         raise ValueError(f"unsupported target frame {target!r}")
     if source == target:
         return np.eye(3)
-    if (source, target) == ("TEME", "ECEF"):
+    if (source, target) in (("TEME", "ECEF"), ("ECEF", "TEME")):
         if jd_ut1 is None or jd_tt is None:
-            raise ValueError("jd_ut1 and jd_tt are required for TEME/ECEF conversions")
-        return teme_to_ecef_matrix(float(jd_ut1), float(xp), float(yp))
-    if (source, target) == ("ECEF", "TEME"):
-        if jd_ut1 is None or jd_tt is None:
-            raise ValueError("jd_ut1 and jd_tt are required for ECEF/TEME conversions")
+            raise ValueError(f"jd_ut1 and jd_tt are required for {source}/{target} conversions")
+        if not np.isfinite(float(jd_tt)):
+            raise ValueError("jd_tt must be finite")
+        if source == "TEME":
+            return teme_to_ecef_matrix(float(jd_ut1), float(xp), float(yp))
         return ecef_to_teme_matrix(float(jd_ut1), float(xp), float(yp))
     r_target_from_gcrf = _gcrf_to_frame_matrix(
         target,

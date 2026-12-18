@@ -44,11 +44,20 @@ fn from_gcrf(
         Frame::Ecef => {
             let ut1 = jd_ut1.ok_or("jd_ut1 is required for ECEF or TEME conversions")?;
             let tt = jd_tt.ok_or("jd_tt is required for ECEF or TEME conversions")?;
+            if !ut1.is_finite() {
+                return Err("jd_ut1 must be finite".to_owned());
+            }
+            if !tt.is_finite() {
+                return Err("jd_tt must be finite".to_owned());
+            }
             Ok(mm(teme_ecef(ut1, xp, yp), gcrf_teme(tt)))
         }
         Frame::Teme => {
             let _ut1 = jd_ut1.ok_or("jd_ut1 is required for ECEF or TEME conversions")?;
             let tt = jd_tt.ok_or("jd_tt is required for ECEF or TEME conversions")?;
+            if !tt.is_finite() {
+                return Err("jd_tt must be finite".to_owned());
+            }
             Ok(gcrf_teme(tt))
         }
         Frame::Lvlh => {
