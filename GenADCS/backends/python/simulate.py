@@ -102,12 +102,16 @@ def _record_attitude_estimates(
 ) -> None:
     """Unpack one satellite's estimator log, including fields that move with its layout."""
     columns = packed_columns("estimate", "diagnostic")
-    # All modes share the space needed for the largest covariance. Missed
-    # readings occupy one column per fine sensor, just before the orbit log.
+    # All modes share the space needed for the largest covariance. The trailing
+    # blocks are missing fine readings, skipped updates and the orbit estimate.
     start, width = table.record_layout()
     columns["estimated_covariance"] = slice(start, start + width)
     end = estimates.shape[1] - orbit_width
-    columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
+    if resultsformat.skipped_measurements:
+        columns["skipped_measurements"] = slice(end - config[0].size, end)
+        end -= config[0].size
+    if resultsformat.expected_reading_missing:
+        columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
 
     meta = table.augmented_meta()
     if meta is not None:
@@ -213,7 +217,11 @@ def simulate(
     ``adcs.estimator`` or a mode's ``estimator`` by the object itself; an
     estimator it does not name assumes ``model_satellite``. A ``None`` model
     is the truth satellite. The controllers always assume
-    ``model_satellite``. With neither argument the result is unchanged.
+    ``model_satellite``.
+
+    With neither argument every estimator assumes ``satellite`` with zero
+    sensor misalignment and zero sensor bias. Pass
+    ``model_satellite=satellite`` to give the estimators the true values.
     """
     backend, seed = run_options(backend, seed)
     entry_models = prepare_run(
@@ -226,16 +234,9 @@ def simulate(
         model_satellite,
         estimator_models,
     )
-    if model_satellite is satellite:
-        model_satellite = None
     # Forward the resolved pairs. A generator has already been exhausted
     # by validation, and a None entry must still override the default.
-    has_model = model_satellite is not None or any(m is not None for _, m in entry_models)
-    model_kwargs = (
-        {"model_satellite": model_satellite, "estimator_models": entry_models}
-        if has_model
-        else {}
-    )
+    model_kwargs = {"model_satellite": model_satellite, "estimator_models": entry_models}
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
@@ -252,6 +253,10 @@ def simulate(
             backend=backend, resultsformat=resultsformat, seed=seed,
             **model_kwargs,
         )
+    if model_satellite is satellite:
+        model_satellite = None
+    if model_satellite is None and all(model is None for _, model in entry_models):
+        model_kwargs = {}
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
         assert isinstance(solver, Solver)
@@ -279,7 +284,9 @@ def simulate(
             solver = solver.coupled
         dt = solver.propagator.dt
         tf = solver.tf
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
@@ -448,7 +455,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     estimator_flags, ctrl_log_flags = python_log_flags(resultsformat)
     # Validate the full set before any member of a constellation gets its first tick.
-    if estimator_flags & 0x3F0 and any(
+    if estimator_flags & 0x13F0 and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")

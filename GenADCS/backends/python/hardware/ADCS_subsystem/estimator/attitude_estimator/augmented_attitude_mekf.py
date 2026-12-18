@@ -33,6 +33,19 @@ from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 
+# kg m^2. Keep estimated diagonal moments away from zero in the rate
+# dynamics. The floor alone cannot ensure a positive definite tensor.
+_INERTIA_FLOOR = 1e-5
+
+
+@njit(cache=True, nogil=True)
+def clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
+    if aug_meta[1] == 1:
+        idx_j = aug_meta[2]
+        for k in range(3):
+            aug_state[idx_j + k] = max(aug_state[idx_j + k], _INERTIA_FLOOR)
+
+
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
     arr = np.asarray(value, dtype=np.float64)
     if arr.shape == (6,):
@@ -416,7 +429,7 @@ def _check_augmented_layout(aug_state, p, aug_psd, aug_meta):
 
 
 @njit(cache=True, nogil=True)
-def _check_bias_map(sensor_bias_map, codes, n_bias):
+def _check_bias_map(sensor_bias_map: np.ndarray, codes: np.ndarray, n_bias: int) -> np.ndarray:
     """Omitted trailing rows denote sensors with no bias estimate."""
     rows = sensor_bias_map.shape[0]
     if rows > codes.size or sensor_bias_map.shape[1] != 2:
@@ -546,7 +559,15 @@ def correct_augmented(
 
 
 @njit(cache=True, nogil=True)
-def _correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov):
+def _correct_augmented_detail(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    residual: np.ndarray,
+    h: np.ndarray,
+    r_cov: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_total, m = 6 + aug_state.size, residual.size
     if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
         raise ValueError("inconsistent augmented correction dimensions")
@@ -642,7 +663,7 @@ def step_augmented(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF.
 
@@ -651,18 +672,48 @@ def step_augmented(
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, 0, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        0,
+        None,
+        None,
     )
 
 
 @njit(cache=True, nogil=True)
 def _step_augmented(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, flags, diagnostics,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     q, w, aug_state, p = predict_augmented(
         q,
@@ -757,7 +808,12 @@ def _step_augmented(
                 q, w, aug_state, p, r_update, h_update, noise
             )
         except Exception:
-            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print(
+                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
 
         if diagnostics is not None and flags & 0x370:
@@ -815,13 +871,14 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, residual, h, noise
             )
-            if aug_meta[1] == 1:
-                idx_j = aug_meta[2]
-                for k in range(3):
-                    if aug_state[idx_j + k] < 1e-5:
-                        aug_state[idx_j + k] = 1e-5
+            clamp_inertia_augmented(aug_state, aug_meta)
         except Exception:
-            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                print(
+                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
+                )
             continue
 
         if diagnostics is not None and flags & 0x370:

@@ -24,7 +24,10 @@ from GenADCS.backends.shared.simulationresult.resultsformat import (
     fleet_results_format,
     with_orbit_record,
 )
-from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
+from GenADCS.backends.shared.space_weather import (
+    fleet_weather_checked,
+    warn_if_constellation_leaves_space_weather,
+)
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
@@ -46,12 +49,12 @@ from .propagation._control_loop import (
 from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
 from .hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
 from .hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
+    EstimatorRuntime,
     new_estimator_work,
     switch_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
+    SensorConfig,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
@@ -289,8 +292,10 @@ def simulate_constellation(
     model_list = normalize_model_satellites(model_satellites, sat_list)
 
     epoch_jd = constellation_epoch(state_list)
+    warn_if_constellation_leaves_space_weather(
+        environment, dyn_list, epoch_jd, solver, satellites=sat_list
+    )
     if synchronous:
-        warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
         warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     resultsformat = fleet_results_format(resultsformat, sat_list)
@@ -334,7 +339,7 @@ def simulate_constellation(
 
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
     seeds = np.empty(n_sats, dtype=np.uint64)
-    prepared = []
+    prepared: list[tuple[np.ndarray, int, SensorConfig, Any, Any, Any]] = []
     # Check the entire fleet before sampling or controlling its first member.
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list, strict=True)):
         rt = _prepare(sat, environment, dyn)
@@ -372,13 +377,15 @@ def simulate_constellation(
             s_cfg,
             environment,
             model_sat,
-            entry_models if model_sat is not None else None,
+            entry_models
+            if model_sat is not None or any(model is not None for _, model in entry_models)
+            else None,
             member=i,
         )
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
-            sat.adcs.sensors,
+            (model_sat if model_sat is not None else sat).adcs.sensors,
         )
         if synchronous:
             prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))
@@ -390,11 +397,17 @@ def simulate_constellation(
         for i, (sat, dyn, st, model) in enumerate(
             zip(sat_list, dyn_list, state_list, model_list, strict=True)
         ):
-            single = simulate(
-                sat, environment, dyn, st, configured_solver,
-                resultsformat=with_orbit_record(requested_format, sat),
-                seed=seeds[i], model_satellite=model,
-            )
+            with fleet_weather_checked(environment, st):
+                single = simulate(
+                    sat,
+                    environment,
+                    dyn,
+                    st,
+                    configured_solver,
+                    resultsformat=with_orbit_record(requested_format, sat),
+                    seed=seeds[i],
+                    model_satellite=model,
+                )
             satellites_out[f"sat_{i:03d}"] = single.satellites["sat_000"]
         return SimulationResult(
             epoch_jd=epoch_jd, N=record_every, backend="Python", satellites=satellites_out
@@ -462,18 +475,17 @@ def simulate_constellation(
         est_inherits[i] = est_inherit
         live = est_table.allocate_live(rt.wheel_commands.size)
         cov_start, estimates = allocate_estimates(
-            s_rows, est_table, s_cfg,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            s_rows,
+            est_table,
+            s_cfg,
+            estimator_flags,
+            orbit_record_width(orbit_rt),
         )
         cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].
         est_work = new_estimator_work(getattr(sat_list[i], "obc", None))
         est_works.append(est_work)
         est_tables.append(est_table)
-
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
-        )
 
         (
             obc_work,
@@ -499,9 +511,8 @@ def simulate_constellation(
             mtq_en,
             base_w_max,
             base_m_max,
-            init_kind,
-            init_q,
-            init_p,
+            cast(EstimatorRuntime, est_rt),
+            cast(int, est_inherit),
         )
         sm_scalars = np.array(
             [-1, act_obc_mode, act_adcs_mode, act_adcs_goal, pend_cmd_mode, pend_cmd_goal],

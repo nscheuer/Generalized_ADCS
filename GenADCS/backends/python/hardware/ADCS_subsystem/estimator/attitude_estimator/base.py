@@ -68,6 +68,7 @@ class AttitudeEstimator:
         (
             "estimated_attitude",
             "estimated_rate",
+            "estimated_covariance",
             "estimated_attitude_covariance",
             "estimated_rate_covariance",
             "measurement_innovation",
@@ -77,6 +78,7 @@ class AttitudeEstimator:
             "measurement_residual",
             "kalman_gain",
             "expected_reading_missing",
+            "skipped_measurements",
         )
     )
     COVARIANCE_SIZE: int | None = 6

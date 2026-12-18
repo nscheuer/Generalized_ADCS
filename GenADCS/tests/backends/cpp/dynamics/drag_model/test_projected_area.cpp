@@ -10,7 +10,7 @@ int main() {
   areas << 2;
   cd << 2.2;
   V v(0, 0, 7500);
-  Q q(1, 0, 0, 0);
+  QuatVector q(1, 0, 0, 0);
   auto f = drag(v, q, 1e-11, n, areas, cd, arms, false);
   CHECK(f.z() < 0 && f.allFinite());
   CHECK(drag(-v, q, 1e-11, n, areas, cd, arms, false).norm() == 0);

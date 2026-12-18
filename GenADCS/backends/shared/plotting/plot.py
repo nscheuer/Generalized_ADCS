@@ -8,6 +8,10 @@ from typing import Sequence
 import numpy as np
 
 from GenADCS.backends.shared.simulationresult import SimulationResult
+from GenADCS.backends.shared.simulationresult.satellite_configuration import (
+    UNREADABLE_CONFIGURATION,
+    saved_part,
+)
 
 MODES = ("single", "spaghetti", "1sigma", "10-90")
 
@@ -1471,12 +1475,11 @@ def _extract_sm_metadata(sat_res):
     obc = None
     adcs_sm = None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
         if cfg.get("adcs_state_machine") is not None:
             adcs_sm = saved_part(cfg, "adcs_state_machine")
         if cfg.get("obc") is not None:
             obc = saved_part(cfg, "obc")
-    except Exception:
+    except UNREADABLE_CONFIGURATION:
         pass
 
     obc_names = ()
@@ -1497,7 +1500,7 @@ def _extract_sm_metadata(sat_res):
             obc_rt = prepare_obc(obc, adcs_rt if adcs_rt.enabled else None, gt)
             obc_names = obc_rt.mode_names
         _, _, goal_names = gt.to_arrays()
-    except Exception:
+    except UNREADABLE_CONFIGURATION:
         pass
     return obc, adcs_sm, obc_names, adcs_names, goal_names
 

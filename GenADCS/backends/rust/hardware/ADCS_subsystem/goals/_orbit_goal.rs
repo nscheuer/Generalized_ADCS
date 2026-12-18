@@ -45,29 +45,25 @@ pub fn validate_boresight(boresight: Option<[f64; 3]>) -> Result<[f64; 3], Strin
     }
 }
 
-fn boresight_rotation(boresight: [f64; 3]) -> [[f64; 3]; 3] {
+pub(super) fn boresight_rotation(boresight: [f64; 3]) -> [[f64; 3]; 3] {
     let [bx, by, bz] = boresight;
-    if bz > 1.0 - 1e-12 {
-        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let scale = bx.abs().max(by.abs());
+    // Roundoff such as sin(pi) must not select the roll at the -Z antipode.
+    const POLE_TOLERANCE: f64 = 4.0 * f64::EPSILON;
+    if scale == 0.0 || (bz < 0.0 && bx.hypot(by) <= POLE_TOLERANCE) {
+        let sign = if bz < 0.0 { -1.0 } else { 1.0 };
+        return [[1.0, 0.0, 0.0], [0.0, sign, 0.0], [0.0, 0.0, sign]];
     }
-    if bz < -1.0 + 1e-12 {
-        return [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
-    }
-    let vx = -by;
-    let vy = bx;
-    let inv_one_plus_c = 1.0 / (1.0 + bz);
+
+    // Rodrigues about (-by, bx, 0). Scale before squaring and use 1 - cos
+    // directly, since 1 + bz can round to zero for a tilted boresight.
+    let x = bx / scale;
+    let y = by / scale;
+    let k = (1.0 - bz) / (x * x + y * y);
     [
-        [
-            1.0 - vy * vy * inv_one_plus_c,
-            vx * vy * inv_one_plus_c,
-            vy,
-        ],
-        [
-            vx * vy * inv_one_plus_c,
-            1.0 - vx * vx * inv_one_plus_c,
-            -vx,
-        ],
-        [-vy, vx, 1.0 - (vx * vx + vy * vy) * inv_one_plus_c],
+        [1.0 - k * x * x, -k * x * y, bx],
+        [-k * x * y, 1.0 - k * y * y, by],
+        [-bx, -by, bz],
     ]
 }
 
@@ -165,7 +161,7 @@ pub(super) fn frame_reference(
         vec_dot(z_dot, body_x),
         vec_dot(body_x_dot, body_y),
     ];
-    if boresight[2] < 1.0 - 1e-12 {
+    if boresight != [0.0, 0.0, 1.0] {
         let rot = boresight_rotation(boresight);
         rows = mat3_mul(rot, rows);
         rate = mat3_vec(rot, rate);
@@ -321,6 +317,10 @@ macro_rules! define_orbit_goal {
         }
 
         impl super::goal::Goal for $name {
+            fn rate_requires_attitude(&self) -> bool {
+                !self.constrain_roll()
+            }
+
             fn pointing_axis(&self) -> [f64; 3] {
                 self.boresight()
             }

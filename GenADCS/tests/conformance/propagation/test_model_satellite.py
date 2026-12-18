@@ -18,6 +18,8 @@ inertial-to-body DCM, ``C(q) = (w^2 - v.v) I + 2 v v^T + 2 w [v x]``.
 from __future__ import annotations
 
 import copy
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -104,7 +106,7 @@ def _sensors(
     sensors = [
         Gyroscope(zero, unit, unit, 10.0, np.eye(3) * 1e-14, zero),
         Magnetometer(zero, unit, unit, 1e-3, np.eye(3) * 1e-16, zero),
-        # A 0.1 rad Sun and Earth exclusion cone (the default pi blanks it).
+        # A narrow Sun exclusion keeps the tracker available for this update.
         AutonomousStarTracker(
             zero, unit, tracker_mis, 10.0, np.eye(3) * 1e-14, zero, fov_half_angle=0.1
         ),
@@ -239,25 +241,32 @@ def test_no_model_and_equal_model_are_bit_identical(backend: str, solver: str) -
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("source", ["plant", "controller", "estimator", "constellation"])
-def test_saved_run_never_silently_substitutes_plant_for_model(backend, source, tmp_path):
+@pytest.mark.parametrize(
+    "source", ["plant", "controller", "estimator", "constellation", "broadcast"]
+)
+def test_saved_run_never_silently_substitutes_plant_for_model(
+    backend: str, source: str, tmp_path: Path
+) -> None:
     from GenADCS.backends.shared.simulationresult import SimulationResult
     from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
 
     estimator = _mekf()
     truth = _satellite(estimator=estimator)
     model = _satellite(1.1 * INERTIA)
-    common = dict(
-        environment=_environment(),
-        dynamics=DynamicsConfig(forces=[], torques=[]),
-        solver=_solver("coupled_rk4", 0.2),
-        backend=backend,
-        resultsformat=LOGS,
-        seed=7,
-    )
-    if source == "constellation":
+    common: dict[str, Any] = {
+        "environment": _environment(),
+        "dynamics": DynamicsConfig(forces=[], torques=[]),
+        "solver": _solver("coupled_rk4", 0.2),
+        "backend": backend,
+        "resultsformat": LOGS,
+        "seed": 7,
+    }
+    if source in ("constellation", "broadcast"):
         result = simulate_constellation(
-            truth, states=[_state(), _state(0.3)], model_satellites=[None, model], **common
+            truth,
+            states=[_state(), _state(0.3)],
+            model_satellites=[None, model] if source == "constellation" else model,
+            **common,
         )
     elif source == "estimator":
         pairs = iter([(estimator, model)])
@@ -267,11 +276,15 @@ def test_saved_run_never_silently_substitutes_plant_for_model(backend, source, t
         result = simulate(truth, state=_state(), model_satellite=assumed, **common)
 
     loaded = SimulationResult.load(result.save(tmp_path / "model.h5"))
-    if source == "plant":
-        np.testing.assert_array_equal(
-            loaded.rerun().satellites["sat_000"].estimated_rate,
-            result.satellites["sat_000"].estimated_rate,
-        )
+    if source != "estimator":
+        for recorded in (result, loaded):
+            assert recorded.rerunnable
+            repeated = recorded.rerun()
+            for key, original in result.satellites.items():
+                for name in ("estimated_rate", "commanded_wheel_torque", "satellite_rate"):
+                    np.testing.assert_array_equal(
+                        repeated.satellites[key].fields[name], original.fields[name]
+                    )
         return
     for recorded in (result, loaded):
         assert recorded.configuration["rerunnable"] is False

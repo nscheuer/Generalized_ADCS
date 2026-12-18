@@ -96,6 +96,8 @@ BIAS_STREAM = 0x80000000
 EXPECTED_READING_MARGIN_SIGMA = 3.0
 # Bit of the estimator flags that requests ``expected_reading_missing``.
 EXPECTED_READING_FLAG = 2048
+# Bit of the estimator flags that requests ``skipped_measurements``.
+SKIPPED_MEASUREMENTS_FLAG = 4096
 
 
 def prepare_sensors(
@@ -194,8 +196,8 @@ def prepare_sensor_errors(
 ) -> SensorErrors:
     """Pack each sensor's bias model and its initial bias for one simulation run.
 
-    The arrays are the truth side only: estimators keep reading the configured
-    initial bias from :func:`prepare_sensors`. ``sample_sensors`` advances the
+    The arrays are the truth side only: estimators read the bias
+    their own model satellite has (zero by default). ``sample_sensors`` advances the
     current bias in place, so prepare a fresh tuple for every run. Earthshine
     (a coarse Sun sensor's ``albedo``) is truth-side too, so it is only
     sampled when these arrays are passed.

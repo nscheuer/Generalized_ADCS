@@ -1,11 +1,11 @@
 #include "attitude_batched_ukf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
-#include "batched_ukf_diagnostics.hpp"
-#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
+#include "batched_ukf_diagnostics.hpp"
 #include "direction_correction.hpp"
+#include "filter_limits.hpp"
+#include "innovation.hpp"
 
-#include <vector>
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace omni::hardware::estimator {
 namespace {
@@ -23,7 +24,6 @@ constexpr int kDim = AttitudeBatchedUKF::COVARIANCE_SIZE;
 constexpr int kSigmaCount = 2 * kDim + 1;
 constexpr int kStackMaxMeas = 48;
 constexpr double kPi = 3.14159265358979323846;
-const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
 using omni::math::expmap;
@@ -75,8 +75,8 @@ inline double chart_limited_alpha(double alpha, double kappa,
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
   const double root = std::sqrt(kDim + kappa);
   const double spread = alpha * root * largest;
-  if (std::isfinite(spread) && spread > kChartLimitAngle) {
-    return kChartLimitAngle / (root * largest);
+  if (std::isfinite(spread) && spread > detail::kChartLimitRad) {
+    return detail::kChartLimitRad / (root * largest);
   }
   return alpha;
 }
@@ -426,8 +426,8 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       z_pts.row(k) = z_k.transpose();
     }
     if (!all_finite) {
-      std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                << " update skipped (predicted measurement is not finite)\n";
+      report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
+                     "predicted measurement is not finite");
       continue;
     }
 
@@ -455,8 +455,8 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
     const auto solved = innovation_solve(p_zz, p_xz.transpose());
     if (!solved) {
-      std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                << " update skipped (innovation covariance is singular)\n";
+      report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
+                     "innovation covariance is singular");
       continue;
     }
     const Eigen::Matrix<double, kDim, 2> gain = solved->transpose();
@@ -628,8 +628,8 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                                               m_total);
       }
       if (!appended) {
-        std::cerr << "WARNING: batched UKF sensor " << sensor_index
-                  << " update skipped (predicted measurement is not finite)\n";
+        report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
+                       "predicted measurement is not finite");
       }
     }
     if (m_total > block_start) {
@@ -665,8 +665,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         if (innovation_solve(sub, Eigen::MatrixXd::Zero(n, 1))) {
           rows = std::move(trial);
         } else {
-          std::cerr << "WARNING: batched UKF sensor " << block[0]
-                    << " update skipped (innovation covariance is singular)\n";
+          report_skipped(sensors[static_cast<std::size_t>(block[0])],
+                         "batched UKF sensor " + std::to_string(block[0]),
+                         "innovation covariance is singular");
         }
       }
       if (rows.empty()) {
@@ -728,7 +729,6 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       if (auto *it = output->residual) {
         const auto p_inv_xz = innovation_solve(p_prior, p_xz);
         if (!p_inv_xz) {
-          std::cerr << "WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic\n";
           it->second.row(row).setConstant(nan);
         } else {
           const Eigen::VectorXd post_res =
@@ -937,9 +937,6 @@ void detail::BatchedUKFDiagnostics::update_sample(
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
     const double score = attitude_nees(p, error);
-    if (std::isnan(score)) {
-      std::cerr << "WARNING: batched UKF NEES skipped (estimator covariance is singular)\n";
-    }
     it->second(row, 0) = score;
   }
 }

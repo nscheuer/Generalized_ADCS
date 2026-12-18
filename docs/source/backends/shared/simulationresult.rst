@@ -30,6 +30,12 @@ returned times are 0, 1 and 2 seconds. Only full recording intervals count.
 The recording clock is independent of the sensor and controller clock
 set by ``ADCSSubsystem.N``.
 
+With coupled DOP853, recording times also constrain the adaptive steps.
+Changing ``ResultsFormat.N`` can change the numerical result at a shared
+time. To compare different output rates on exactly the same trajectory,
+record once and take a subset of the rows. See
+:ref:`dop853-recording` for step limits and a convergence check.
+
 * ``sat.fields`` maps each recorded name to a two-dimensional array with
   one row per time. A scalar has one column. For example, use
   ``sat.eclipse_state[:, 0]`` for a one-dimensional illumination history.
@@ -236,6 +242,13 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        A tick without an active estimator ends the streak. After
        re-enabling estimation, the first missed reading counts as one
        even if no output row was saved during the gap.
+   * - ``skipped_measurements``
+     - Running count, per sensor in ``satellite.adcs.sensors`` order, of
+       finite readings that the attitude filter could not use because the
+       innovation covariance was singular or the prediction was not finite.
+       The count includes ticks between saved rows and continues when the
+       estimator changes. NaN without a valid estimator update. One warning
+       is printed at the first skip, whether or not this field is recorded.
 
 Modes and commands
 ------------------
@@ -260,6 +273,11 @@ Modes and commands
      - Signed body torque command per wheel (N m) and dipole command per
        magnetorquer (A m²) along the mounted axes. Commands are held
        between ADCS ticks. Saturation can limit the actual effect.
+
+When neither a controller nor an ADCS or OBC state machine is configured,
+requested goal, feedforward and reference fields contain ``NaN``. Wheel and
+magnetic commands are zero, with one column per installed device. Thrusters
+retain their configured enable flags.
 
 API reference
 -------------

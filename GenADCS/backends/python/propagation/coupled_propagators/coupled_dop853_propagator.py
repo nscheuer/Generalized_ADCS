@@ -30,13 +30,11 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -686,9 +684,11 @@ def _integrate_adaptive_chunk(
 class CoupledDOP853Propagator:
     r"""Adaptive DOP853 for the same coupled dynamics as RK4.
 
-    ``dt`` is the initial proposed step in seconds. ``max_step`` caps later
-    accepted steps. Error is controlled with componentwise absolute tolerance
-    and a common relative tolerance.
+    ``dt`` sets the initial proposed step and the base clock in seconds.
+    ``max_step`` caps every trial. In ``simulate()``, the integrator stops
+    at recording times, so changing ``ResultsFormat.N`` can change the
+    accepted steps and the trajectory. Check convergence at common times
+    with a smaller ``max_step`` and tighter tolerances.
 
     :param dt: Initial proposed integration step size in seconds.
     :type dt: float
@@ -854,14 +854,14 @@ class CoupledDOP853Propagator:
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
-            satellite.adcs.sensors,
+            (model_satellite if model_satellite is not None else satellite).adcs.sensors,
         )
         cov_start, estimates = allocate_estimates(
-            sensor_rows, est_table, sensor_config,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
-        )
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
+            sensor_rows,
+            est_table,
+            sensor_config,
+            estimator_flags,
+            orbit_record_width(orbit_rt),
         )
         (
             obc_work,
@@ -887,9 +887,8 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            init_kind,
-            init_q,
-            init_p,
+            est_rt,
+            est_inherit,
         )
         sm_scalars = np.array(
             [

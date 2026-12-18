@@ -3,7 +3,8 @@ use super::{
     sensor_kernels as k,
     simulation_sampling::{
         advance_biases, earthshine, estimator_config, gate_moon, scaled_bias, EstimateState,
-        ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES, SENSOR_WIDTH,
+        ModelDisturbances, ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES,
+        SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -149,6 +150,7 @@ fn build_process_model(
     if wheel_impulse {
         wheel_inertias.fill(0.0);
     }
+    let d = model.map(|m| &m.disturbances);
     ProcessModel::new(
         options.flags(),
         options.inertia.unwrap_or(inertia),
@@ -156,12 +158,14 @@ fn build_process_model(
         wheel_inertias,
         mtq_axes,
         &noise,
-        r.normals.clone(),
-        r.arms.clone(),
-        r.areas.clone(),
-        r.drag_coefficients.clone(),
-        r.optical_coefficients.clone(),
-        r.dipole,
+        d.map_or(&r.normals, |m| &m.normals).clone(),
+        d.map_or(&r.arms, |m| &m.arms).clone(),
+        d.map_or(&r.areas, |m| &m.areas).clone(),
+        d.map_or(&r.drag_coefficients, |m| &m.drag_coefficients)
+            .clone(),
+        d.map_or(&r.optical_coefficients, |m| &m.optical_coefficients)
+            .clone(),
+        d.and_then(|m| m.residual_dipole).unwrap_or(r.dipole),
         r.mu,
     )
     .map_err(PyValueError::new_err)
@@ -673,6 +677,21 @@ pub(super) fn model_satellite(
         wheel_max_torque,
         mtq_axes: rows("mtq_axes")?,
         mtq_max_dipole: values("mtq_max_dipole")?,
+        disturbances: ModelDisturbances {
+            normals: rows("normals")?,
+            arms: rows("arms")?,
+            areas: values("areas")?,
+            drag_coefficients: values("drag_coefficients")?,
+            optical_coefficients: rows("optical_coefficients")?,
+            residual_dipole: if model_runtime.hasattr("model_residual_dipole")? {
+                model_runtime.getattr("model_residual_dipole")?.extract()?
+            } else {
+                None
+            },
+            thruster_axes: rows("thruster_axes")?,
+            thruster_arms: rows("thruster_arms")?,
+            thruster_thrust: values("thruster_thrust")?,
+        },
     })
 }
 
@@ -934,6 +953,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
+        let skipped = Array2::from_shape_vec(
+            (rows, sampler.specs.len()),
+            sampler.recorded_skipped.clone(),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        result.set_item("skipped_measurements", skipped.into_pyarray(py))?;
         if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));

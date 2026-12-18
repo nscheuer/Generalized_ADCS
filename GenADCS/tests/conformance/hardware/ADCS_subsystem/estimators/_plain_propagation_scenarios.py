@@ -100,6 +100,7 @@ def regression_run(backend: str, kind: str, **kwargs: Any) -> dict[str, np.ndarr
         backend=backend,
         resultsformat=ResultsFormat(N=2, estimated_attitude=True, estimated_rate=True),
         seed=11,
+        model_satellite=satellite,  # the stored runs knew the gyro bias
     )
     fields = next(iter(result.satellites.values())).fields
     return {

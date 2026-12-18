@@ -882,7 +882,7 @@ fn record_measurement_diagnostics(
     p_zz: Mat3,
     post_residual: [f64; 3],
     gain: [[f64; 3]; 6],
-) -> Result<(), &'static str> {
+) {
     for a in 0..3 {
         out[43 + a] = if a < width { residual[a] } else { f64::NAN };
         out[57 + a] = if a < width { post_residual[a] } else { f64::NAN };
@@ -894,13 +894,12 @@ fn record_measurement_diagnostics(
             };
         }
     }
-    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
+    out[55] = innovation_nis(p_zz, width, residual).unwrap_or(f64::NAN);
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
         }
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1071,7 +1070,11 @@ fn step_impl(
                 None,
             ))?
             else {
-                eprintln!("WARNING: sequential SRUKF gyro update skipped (innovation covariance is singular)");
+                config.report_skipped(
+                    i,
+                    "sequential SRUKF gyro",
+                    "innovation covariance is singular",
+                );
                 continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
@@ -1081,9 +1084,7 @@ fn step_impl(
                     observed[1] - (post_rot[1] + config.bias[i][1]),
                     observed[2] - (post_rot[2] + config.bias[i][2]),
                 ];
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential SRUKF gyro diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -1117,15 +1118,17 @@ fn step_impl(
                 None,
             ))?
             else {
-                eprintln!("WARNING: sequential SRUKF star tracker update skipped (innovation covariance is singular)");
+                config.report_skipped(
+                    i,
+                    "sequential SRUKF star tracker",
+                    "innovation covariance is singular",
+                );
                 continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
                 let post_res = quaternion_to_rotation_vector(mul(obs_q, conjugate(post_pred)));
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential SRUKF star tracker diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -1215,7 +1218,11 @@ fn step_impl(
                 extra_noise,
             ))?
             else {
-                eprintln!("WARNING: sequential SRUKF direction update skipped (innovation covariance is singular)");
+                config.report_skipped(
+                    i,
+                    "sequential SRUKF direction",
+                    "innovation covariance is singular",
+                );
                 continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
@@ -1231,16 +1238,14 @@ fn step_impl(
                         };
                     }
                 }
-                if let Err(msg) = record_measurement_diagnostics(
+                record_measurement_diagnostics(
                     out,
                     meas_width,
                     residual,
                     corr.p_zz,
                     post_res,
                     corr.gain,
-                ) {
-                    eprintln!("WARNING: sequential SRUKF direction diagnostics skipped ({msg})");
-                }
+                );
             }
             q = corr.q;
             w = corr.w;
@@ -1476,9 +1481,6 @@ pub fn step_diagnostics_process(
             truth[6] - w[2],
         ];
         out[56] = super::innovation::attitude_nees(&p, &error);
-        if out[56].is_nan() {
-            eprintln!("WARNING: sequential SRUKF NEES skipped (estimator covariance is singular)");
-        }
     }
     state.base.quaternion = q;
     state.base.rate = w;

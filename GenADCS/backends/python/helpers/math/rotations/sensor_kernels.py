@@ -1,4 +1,8 @@
-"""Compiled rotation and measurement geometry kernels shared by sensors."""
+"""Compiled rotation and measurement geometry kernels shared by sensors.
+
+The body-to-sensor rotation applies orientation first, then misalignment.
+See docs/source/CONVENTIONS.md.
+"""
 
 import numpy as np
 from numba import njit

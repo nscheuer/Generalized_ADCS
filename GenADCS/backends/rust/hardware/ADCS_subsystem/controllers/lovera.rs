@@ -4,7 +4,7 @@ use super::controller::{
     allocate_dipoles, cross3, magnetic_attitude_error, mat3_vec, read_first_sensor_body,
     Controller, SensorConfig, CTRL_LOVERA,
 };
-use super::feedback::{to_gain_matrix, GainInput, Mat3};
+use super::feedback::{finite_gain_matrix, GainInput, Mat3};
 
 #[allow(clippy::too_many_arguments)]
 pub fn step(
@@ -95,8 +95,8 @@ pub struct Lovera {
 
 impl Lovera {
     pub fn new(kp: GainInput, kd: GainInput, epsilon: f64) -> Result<Self, String> {
-        let kp_mat = to_gain_matrix(kp, "kp", true)?;
-        let kd_mat = to_gain_matrix(kd, "kd", false)?;
+        let kp_mat = finite_gain_matrix(kp, "kp")?;
+        let kd_mat = finite_gain_matrix(kd, "kd")?;
         if !epsilon.is_finite() || epsilon <= 0.0 {
             return Err("Lovera epsilon must be finite and positive".into());
         }

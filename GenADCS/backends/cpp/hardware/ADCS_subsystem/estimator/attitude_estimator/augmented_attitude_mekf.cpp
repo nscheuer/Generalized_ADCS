@@ -1,9 +1,10 @@
 #include "augmented_attitude_mekf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
-#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "augmented_diagnostics.hpp"
 #include "direction_correction.hpp"
+#include "filter_limits.hpp"
+#include "innovation.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -695,8 +696,7 @@ AugmentedState step_impl(
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: augmented MEKF measurement update skipped ("
-                << e.what() << ")\n";
+      report_skipped(sensor, "augmented MEKF measurement", e.what());
     }
   }
 
@@ -749,19 +749,11 @@ AugmentedState step_impl(
 
     try {
       st = correct_sensor(st, residual, h, noise, log);
-      if (aug_meta[1] == 1) {
-        const Eigen::Index idx_j = aug_meta[2];
-        for (Eigen::Index k = 0; k < 3; ++k) {
-          if (st.aug_state[idx_j + k] < 1e-5) {
-            st.aug_state[idx_j + k] = 1e-5;
-          }
-        }
-      }
+      detail::clamp_inertia_augmented(st.aug_state, aug_meta);
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: augmented MEKF measurement update skipped ("
-                << e.what() << ")\n";
+      report_skipped(sensor, "augmented MEKF measurement", e.what());
     }
   }
 
@@ -886,11 +878,6 @@ void AugmentedAttitudeMEKF::update_sample(
     error.tail<3>() = truth.segment<3>(4) - current.rate;
     const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
     const double score = attitude_nees(p6, error);
-    if (std::isnan(score)) {
-      std::cerr
-          << "WARNING: AugmentedMEKF NEES skipped (estimator covariance is "
-             "singular)\n";
-    }
     scalar("normalized_estimation_error_squared", score);
   }
 }

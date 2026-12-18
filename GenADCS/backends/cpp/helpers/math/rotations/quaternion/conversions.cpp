@@ -1,3 +1,6 @@
+// For attitude, a scalar-first Hamilton quaternion maps GCRF to body axes.
+// See docs/source/CONVENTIONS.md.
+
 #include "conversions.hpp"
 #include "../../vector.hpp"
 #include <cmath>

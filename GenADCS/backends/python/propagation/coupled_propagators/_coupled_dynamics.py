@@ -1,6 +1,7 @@
 """Prepared numerical model and compiled coupled equations of motion."""
 
 from collections import namedtuple
+from collections.abc import Callable
 from dataclasses import replace
 from operator import attrgetter
 from typing import NamedTuple, cast
@@ -38,13 +39,9 @@ from GenADCS.backends.python.environment.atmosphere.atmospheric_model import (
     co_rotating_atmosphere_velocity,
 )
 from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import (
-    NRLMSISE00,
     nrlmsise00_density,
 )
-from GenADCS.backends.python.environment.atmosphere.SMAD.smad import (
-    SMADAtmosphere,
-    smad_density,
-)
+from GenADCS.backends.python.environment.atmosphere.SMAD.smad import smad_density
 from GenADCS.backends.python.environment.atmosphere.space_weather import (
     space_weather_indices,
 )
@@ -71,25 +68,16 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     WMM,
     wmm_field_inertial_tesla,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem import ReactionWheel, Thruster
-from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer import (
-    magnetorquer_axis,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
-    max_torque_limits,
-    reaction_wheel_axis,
-)
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
     thruster_body_torque,
-    thruster_direction_with_misalignment,
     thruster_inertial_force,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
-from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
 from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
@@ -588,19 +576,23 @@ def _wheel_derivative(
     angular_momentum: np.ndarray,
     angular_acceleration: np.ndarray,
     p: _Runtime,
+    step_start: np.ndarray,
 ) -> None:
     """Fill the wheel momentum rates, holding wheels at their momentum limit.
 
     A wheel at its limit that would be pushed further out is held
     (``hdot = 0``) and none of its command reaches the body, which also
     replaces the angular acceleration in ``dy[4:7]``. Shared by the coupled
-    and the attitude-only derivatives.
+    and the attitude-only derivatives. During RK4, a stage estimate can
+    reach a new stop before the accepted state does. Only hold wheels
+    already at that stop when the substep began. The angular momentum
+    in the gyroscopic term always uses the actual stage state.
     """
     applied_wheel = p.wheel_commands
     n_wheels = applied_wheel.size
     any_at_limit = False
     for wheel in range(n_wheels):
-        if abs(y[13 + wheel]) >= p.wheel_max_momentum[wheel]:
+        if abs(step_start[13 + wheel]) >= p.wheel_max_momentum[wheel]:
             any_at_limit = True
             break
     if any_at_limit:
@@ -616,8 +608,9 @@ def _wheel_derivative(
                 )
                 momentum = y[13 + wheel]
                 limit = p.wheel_max_momentum[wheel]
-                if (momentum >= limit and rate > 0.0) or (
-                    momentum <= -limit and rate < 0.0
+                before = step_start[13 + wheel]
+                if (before >= limit and momentum >= limit and rate > 0.0) or (
+                    before <= -limit and momentum <= -limit and rate < 0.0
                 ):
                     active[wheel] = False
                     eff_torque -= p.wheel_axes[wheel] * applied_wheel[wheel]
@@ -656,7 +649,9 @@ def _wheel_derivative(
 
 
 @njit(cache=True, nogil=True)
-def _derivative(y: np.ndarray, epoch_jd: float, plant: _Runtime) -> np.ndarray:
+def _derivative(
+    y: np.ndarray, epoch_jd: float, plant: _Runtime, step_start: np.ndarray | None = None
+) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
     omega = y[4:7]
@@ -698,8 +693,103 @@ def _derivative(y: np.ndarray, epoch_jd: float, plant: _Runtime) -> np.ndarray:
             angular_momentum,
             angular_acceleration,
             plant,
+            y if step_start is None else step_start,
         )
     return dy
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _wheel_step_fraction(start: np.ndarray, trial: np.ndarray, p: _Runtime) -> float:
+    """Estimate the earliest crossing, transferring roundoff at a stop to the body."""
+    fraction = 1.0
+    correction = np.zeros(3)
+    for i in range(p.wheel_commands.size):
+        before, after = start[13 + i], trial[13 + i]
+        if not np.isfinite(after):
+            raise ValueError("RK4 produced non-finite wheel momentum")
+        limit = p.wheel_max_momentum[i]
+        if not np.isfinite(limit):
+            continue
+        tol = 32.0 * np.finfo(np.float64).eps * max(limit, abs(after))
+        stop = np.copysign(limit, after)
+        excess = abs(after) - limit
+        crossing = before < stop if stop > 0.0 else before > stop
+        approaching = after > before if stop > 0.0 else after < before
+        if excess > tol and crossing:
+            fraction = min(fraction, (stop - before) / (after - before))
+        elif excess > 0.0 or (excess >= -tol and approaching):
+            correction += p.wheel_axes[i] * (after - stop)
+            trial[13 + i] = stop
+    if correction[0] != 0.0 or correction[1] != 0.0 or correction[2] != 0.0:
+        trial[4:7] += p.inverse_inertia @ correction
+    return fraction
+
+
+@njit(cache=True, nogil=True, inline="always")
+def rk4_with_wheel_events(
+    y: np.ndarray,
+    epoch_jd: float,
+    dt: float,
+    p: _Runtime,
+    rates: Callable[[np.ndarray, float, _Runtime, np.ndarray], np.ndarray],
+    orbit_after: Callable[..., tuple[np.ndarray, np.ndarray]] | None = None,
+    orbit_data: tuple[float, np.ndarray, float, float] | None = None,
+) -> np.ndarray:
+    """Resolve wheel stops within one command interval.
+
+    The coupled and frozen-orbit kernels supply their own derivatives. The
+    split solver also samples its independent orbit at offsets from the
+    original step, including on retries. All callbacks compile with Numba.
+    """
+    start = y
+    elapsed = 0.0
+    h = dt
+    for _ in range(64 * (1 + p.wheel_commands.size)):
+        end = dt if h == dt - elapsed else elapsed + h
+        if not np.isfinite(end) or end <= elapsed:
+            raise ValueError("RK4 wheel saturation event made no progress")
+        epoch = epoch_jd + elapsed / SECONDS_PER_DAY
+        mid_jd = epoch + 0.5 * h / SECONDS_PER_DAY
+        midpoint = endpoint = None
+        if orbit_after is not None and orbit_data is not None:
+            mu, record, initial_jd, orbit_elapsed = orbit_data
+            midpoint = orbit_after(y, mu, record, initial_jd, orbit_elapsed, elapsed + 0.5 * h)
+            endpoint = orbit_after(y, mu, record, initial_jd, orbit_elapsed, end)
+
+        k1 = rates(start, epoch, p, start)
+        stage = start + 0.5 * h * k1
+        if midpoint is not None:
+            stage[7:10], stage[10:13] = midpoint
+        k2 = rates(stage, mid_jd, p, start)
+        stage = start + 0.5 * h * k2
+        if midpoint is not None:
+            stage[7:10], stage[10:13] = midpoint
+        k3 = rates(stage, mid_jd, p, start)
+        stage = start + h * k3
+        if endpoint is not None:
+            stage[7:10], stage[10:13] = endpoint
+        k4 = rates(stage, epoch + h / SECONDS_PER_DAY, p, start)
+        trial = start + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        if endpoint is not None:
+            trial[7:10], trial[10:13] = endpoint
+
+        # Retry from the same accepted state. Nonconstant wheel rates
+        # can take more than one trial to locate the first stop.
+        if p.wheel_commands.size:
+            fraction = _wheel_step_fraction(start, trial, p)
+            if fraction < 1.0:
+                shorter = h * fraction
+                if shorter <= 0.0 or shorter >= h or elapsed + shorter == elapsed:
+                    raise ValueError("RK4 wheel saturation event made no progress")
+                h = shorter
+                continue
+        trial[:4] /= np.sqrt(np.dot(trial[:4], trial[:4]))
+        if end == dt:
+            return trial
+        start = trial
+        elapsed = end
+        h = dt - elapsed
+    raise ValueError("RK4 wheel saturation events did not converge within one step")
 
 
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
@@ -724,7 +814,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.ephemeris import ephemeris_path
     from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+    from GenADCS.backends.shared.validation import is_builtin_environment_model
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
@@ -822,44 +914,8 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     inertia = symmetric_geometry_inertia(geometry.inertia)
     if np.linalg.eigvalsh(inertia).min() <= 0:
         raise ValueError("geometry.inertia must be positive definite")
-    # ADCS wheel axes, rotor inertias, momentum and torque sign conventions.
-    wheels = satellite.adcs.reaction_wheels
-    if any(
-        not isinstance(wheel, ReactionWheel)
-        for wheel in cast(list[object], wheels)
-    ):
-        raise TypeError("reaction wheels must be ReactionWheel instances")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
-
-    validate_wheel_misalignment(wheels)
-    validate_wheel_torque(wheels, is_model=is_model)
-    wheel_axes = np.ascontiguousarray(
-        np.array(
-            [reaction_wheel_axis(wheel.orientation) for wheel in wheels], dtype=np.float64
-        ).reshape((-1, 3))
-    )
-    wheel_inertias = np.ascontiguousarray(
-        np.array([wheel.rotational_inertia for wheel in wheels], dtype=np.float64)
-    )
-    wheel_torque_limits = max_torque_limits(wheels)
-    wheel_max_momentum = np.asarray(
-        [wheel.max_momentum for wheel in wheels], dtype=np.float64
-    )
-    if (
-        not np.all(np.isfinite(wheel_axes))
-        or not np.all(np.isfinite(wheel_inertias))
-        or np.any(wheel_inertias <= 0.0)
-        or not np.all(np.isfinite(wheel_torque_limits))
-        or np.any(wheel_torque_limits <= 0.0)
-        or not np.all(np.isfinite(wheel_max_momentum))
-        or np.any(wheel_max_momentum <= 0.0)
-    ):
-        raise ValueError("wheel axes, inertias and limits must be finite and valid")
-    # Before the first control update all motor torques are zero.
-    commands = np.zeros(len(wheels), dtype=np.float64)
-    bus_inertia = bus_inertia_excluding_rotors(inertia, wheel_axes, wheel_inertias)
-    if np.linalg.eigvalsh(bus_inertia).min() <= 0:
-        raise ValueError("inertia excluding wheel rotors must be positive definite")
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    actuators = prepare_actuators(satellite.adcs, inertia, com, is_model=is_model)
     body = environment.planetary_body
     mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
     if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
@@ -919,11 +975,21 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
     atmosphere = environment.atmosphere
-    if has_drag and type(atmosphere) not in (NRLMSISE00, SMADAtmosphere):
+    # Both native SMAD bindings expose the same altitude and log-density arrays.
+    # Identify them even when only an estimator uses drag, otherwise it would
+    # silently select the fallback NRLMSISE-00 predictor.
+    uses_smad = is_builtin_environment_model(atmosphere, ("SMADAtmosphere",))
+    uses_nrl = is_builtin_environment_model(atmosphere, ("NRLMSISE00",))
+    if has_drag and not (uses_smad or uses_nrl):
         raise ValueError(
             "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
         )
-    if (has_srp or third_body) and type(environment.ephemeris) is not DE421:
+    ephemeris = environment.ephemeris
+    if not isinstance(ephemeris, DE421) and is_builtin_environment_model(ephemeris, ("DE421",)):
+        # Use the configured native file, including when only the predictor
+        # needs the Sun. The C++ model does not expose the SPK arrays.
+        ephemeris = DE421(ephemeris_path(ephemeris, third_body_model, mass))
+    if (has_srp or third_body) and type(ephemeris) is not DE421:
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
@@ -974,7 +1040,6 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError(
             "gravity_gradient_model inertia differs from satellite.geometry"
         )
-    ephemeris = environment.ephemeris
     if third_body_model is not None and isinstance(ephemeris, DE421):
         model = third_body_model
         if (
@@ -988,15 +1053,15 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     atmosphere_kind = 0
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
-    if isinstance(atmosphere, NRLMSISE00):
+    if uses_nrl:
         atmosphere_kind = ATMOSPHERE_NRLMSISE00
-    elif isinstance(atmosphere, SMADAtmosphere):
+    elif uses_smad:
         atmosphere_kind = ATMOSPHERE_SMAD
         atmosphere_altitude_km = np.ascontiguousarray(
-            atmosphere.altitude_range, dtype=np.float64
+            _prepared_array(atmosphere, "altitude_range"), dtype=np.float64
         )
         atmosphere_log_density = np.ascontiguousarray(
-            atmosphere.log_density, dtype=np.float64
+            _prepared_array(atmosphere, "log_density"), dtype=np.float64
         )
     zonals = np.zeros(5)
     if zonal_model is not None:
@@ -1052,46 +1117,6 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_times = _prepared_array(magnetic, "_epochs")
         magnetic_g = _prepared_array(magnetic, "_g")
         magnetic_h = _prepared_array(magnetic, "_h")
-    mtqs = satellite.adcs.magnetorquers
-    mtq_axes = np.ascontiguousarray(
-        np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape(
-            (-1, 3)
-        )
-    )
-    mtq_max_dipole = np.ascontiguousarray(
-        np.array([m.max_dipole for m in mtqs], dtype=np.float64)
-    )
-    if not np.all(np.isfinite(mtq_max_dipole)) or np.any(mtq_max_dipole <= 0.0):
-        raise ValueError("max_dipole must be finite and positive")
-    dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
-    thrusters = satellite.adcs.thrusters
-    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
-    if thrusters:
-        for thr in thrusters:
-            if not isinstance(thr, Thruster):
-                raise TypeError("thrusters must be Thruster instances")
-        thruster_axes = np.ascontiguousarray(
-            np.vstack(
-                [
-                    thruster_direction_with_misalignment(thr.orientation, thr.misalignment)
-                    for thr in thrusters
-                ]
-            )
-        )
-        thruster_arms = np.ascontiguousarray(
-            np.array([thr.position for thr in thrusters], dtype=np.float64) - com
-        )
-        thruster_thrust = np.ascontiguousarray(
-            np.array([max(0.0, thr.thrust + thr.bias) for thr in thrusters], dtype=np.float64)
-        )
-        thruster_enabled = np.ascontiguousarray(
-            np.array([thr.enabled for thr in thrusters], dtype=np.bool_)
-        )
-    else:
-        thruster_axes = np.zeros((0, 3), dtype=np.float64)
-        thruster_arms = np.zeros((0, 3), dtype=np.float64)
-        thruster_thrust = np.zeros(0, dtype=np.float64)
-        thruster_enabled = np.zeros(0, dtype=np.bool_)
     disturbances = prepare_body_disturbances(force_models, torque_models, com)
     return _Runtime(
         mu,
@@ -1135,22 +1160,22 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_static_g,
         magnetic_static_h,
         magnetic_include_static,
-        wheel_axes,
-        wheel_inertias,
-        np.ascontiguousarray(np.linalg.inv(bus_inertia)),
-        commands,
-        commands,
-        dipole_commands,
-        wheel_torque_limits,
+        actuators.wheel_axes,
+        actuators.wheel_inertias,
+        actuators.inverse_bus_inertia,
+        actuators.wheel_commands,
+        actuators.wheel_commands,
+        actuators.dipole_commands,
+        actuators.wheel_max_torque,
         False,
-        np.ascontiguousarray(wheel_max_momentum),
-        mtq_axes,
-        mtq_max_dipole,
-        dipole_commands,
-        thruster_axes,
-        thruster_arms,
-        thruster_thrust,
-        thruster_enabled,
+        actuators.wheel_max_momentum,
+        actuators.mtq_axes,
+        actuators.mtq_max_dipole,
+        actuators.dipole_commands,
+        actuators.thruster_axes,
+        actuators.thruster_arms,
+        actuators.thruster_thrust,
+        actuators.thruster_enabled,
         disturbances["disturbance_torque_nominal"],
         disturbances["disturbance_force_nominal"],
         disturbances["disturbance_factors"],

@@ -1,6 +1,7 @@
 #include "attitude_sequential_ukf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "ukf_diagnostics.hpp"
+#include "filter_limits.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
@@ -21,7 +22,6 @@ namespace {
 constexpr int kDim = AttitudeSequentialUKF::COVARIANCE_SIZE;
 constexpr int kSigmaCount = 2 * kDim + 1;
 constexpr double kPi = 3.14159265358979323846;
-const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
 using omni::math::expmap;
@@ -73,8 +73,8 @@ inline double chart_limited_alpha(double alpha, double kappa,
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
   const double root = std::sqrt(kDim + kappa);
   const double spread = alpha * root * largest;
-  if (std::isfinite(spread) && spread > kChartLimitAngle) {
-    return kChartLimitAngle / (root * largest);
+  if (std::isfinite(spread) && spread > detail::kChartLimitRad) {
+    return detail::kChartLimitRad / (root * largest);
   }
   return alpha;
 }
@@ -713,8 +713,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
-      std::cerr << "WARNING: sequential UKF measurement update skipped ("
-                << e.what() << ")\n";
+      report_skipped(sensor, "sequential UKF measurement", e.what());
     }
   }
 }
@@ -875,9 +874,6 @@ void AttitudeSequentialUKF::update_sample(
     error.head<3>() = logmap(quat(truth.head<4>()) * q.conjugate());
     error.tail<3>() = truth.segment<3>(4) - w;
     const double score = attitude_nees(p, error);
-    if (std::isnan(score)) {
-      std::cerr << "WARNING: sequential UKF NEES skipped (estimator covariance is singular)\n";
-    }
     it->second(row, 0) = score;
   }
 }

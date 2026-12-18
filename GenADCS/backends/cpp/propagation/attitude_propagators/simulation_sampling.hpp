@@ -30,6 +30,12 @@ struct ModelSatellite {
   /// Magnetorquer axes (one row each) and dipole limits.
   Eigen::MatrixXd mtq_axes;
   Eigen::VectorXd mtq_max_dipole;
+  /// Panel geometry and optical and drag coefficients used in prediction.
+  Eigen::MatrixXd normals, arms, optical_coefficients;
+  Eigen::VectorXd areas, drag_coefficients;
+  std::optional<Eigen::Vector3d> residual_dipole;
+  Eigen::MatrixXd thruster_axes, thruster_arms;
+  Eigen::VectorXd thruster_thrust;
   /// Inertia without the wheel rotors' spin-axis inertia.
   Eigen::Matrix3d bus_inertia() const;
 };
@@ -38,6 +44,9 @@ struct ModelSatellite {
 using EstimatorModels =
     std::map<const omni::hardware::estimator::AttitudeEstimator *,
              ModelSatellite>;
+
+// One assumed noise factor per GNSS receiver in plant order.
+using GNSSNoiseFactors = std::vector<omni::hardware::sensors::GNSS::M6>;
 
 // Owned by one simulation. No Python objects or callbacks enter this runtime.
 /// Per-simulation sensor sampler and attitude estimator runner.
@@ -49,14 +58,12 @@ public:
   // inertia and actuator axes. The plant sensors always sample the truth.
   SimulationSampler(
       Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
-      const omni::hardware::estimator::AttitudeEstimator *estimator,
-      double epoch, std::uint64_t seed, std::set<std::string> fields,
-      std::vector<const omni::hardware::estimator::AttitudeEstimator *>
-          mode_estimators = {},
-      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
-          nullptr,
-      bool use_estimated_orbit = true,
-      const EstimatorModels *models = nullptr);
+      const omni::hardware::estimator::AttitudeEstimator *estimator, double epoch,
+      std::uint64_t seed, std::set<std::string> fields,
+      std::vector<const omni::hardware::estimator::AttitudeEstimator *> mode_estimators = {},
+      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator = nullptr,
+      bool use_estimated_orbit = true, const EstimatorModels *models = nullptr,
+      const GNSSNoiseFactors *gnss_model = nullptr);
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
@@ -127,7 +134,7 @@ private:
     double time;
     Vector state;
     Vector commands;
-    Eigen::Vector3d torque;
+    std::vector<bool> enabled;
   };
   // Only changes since the last estimator tick. The filter selected at the
   // next tick decides whether to replay these prediction intervals.
@@ -206,6 +213,12 @@ private:
   // although the estimate, after that tick's update, expected one; empty when
   // not recorded. The estimate itself is not changed.
   std::vector<double> expected_missing_;
+  // Updates each sensor lost since the start of the run because a filter could
+  // not use its reading. The filters count through est::Sensor::skipped, which
+  // each update points here, so a copied sampler keeps its own counts.
+  std::vector<double> skipped_;
+  bool any_skipped() const;
+  void report_first_skip(double time) const;
   void count_missing_expected_readings(const Eigen::Vector3d &pos,
                                        const Eigen::Vector3d &sun);
   struct GNSSDevice {

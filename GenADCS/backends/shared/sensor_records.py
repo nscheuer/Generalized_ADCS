@@ -262,3 +262,95 @@ def lower_sensor(sensor: object, index: int) -> SensorRecord:
 def lower_sensors(sensors: Iterable[object]) -> list[SensorRecord]:
     """Snapshot every sensor of one subsystem, in order."""
     return [lower_sensor(sensor, index) for index, sensor in enumerate(sensors)]
+
+
+def build_sensor(cls: Any, record: SensorRecord) -> Any:
+    """Construct a sensor of one backend's class ``cls`` from its record."""
+    if isinstance(record, StarTracker) or record.bias_model.is_constant:
+        # A tracker applies no bias; the constructor only stores it.
+        bias: Any = np.array(record.bias)
+    else:
+        bias = record.bias_model
+    if isinstance(record, Receiver):
+        built = cls(np.array(record.noise), bias, estimate_bias=record.estimate_bias)
+    else:
+        mounting = tuple(
+            np.array(value) for value in (record.position, record.orientation, record.misalignment)
+        )
+        if isinstance(record, VectorSensor):
+            built = cls(
+                *mounting,
+                record.saturation_value,
+                np.array(record.noise),
+                bias,
+                estimate_bias=record.estimate_bias,
+            )
+        elif isinstance(record, FineDirection):
+            built = cls(
+                *mounting,
+                np.array(record.noise),
+                bias,
+                np.array(record.fov_half_angles),
+                estimate_bias=record.estimate_bias,
+            )
+        elif isinstance(record, CoarseSun):
+            built = cls(
+                *mounting,
+                np.array(record.normal),
+                record.sensitivity,
+                record.saturation_value,
+                record.noise_variance,
+                record.bias[0] if record.bias_model.is_constant else bias,
+                record.fov_half_angle,
+                estimate_bias=record.estimate_bias,
+                albedo=record.albedo,
+                earth_radius=record.earth_radius,
+            )
+        else:
+            built = cls(
+                *mounting,
+                record.saturation_value,
+                np.array(record.noise),
+                bias,
+                fov_half_angle=record.fov_half_angle,
+                estimate_bias=record.estimate_bias,
+                earth_limb_margin=record.earth_limb_margin,
+                min_stars=record.min_stars,
+                star_fov_half_angle=record.star_fov_half_angle,
+                star_catalogue=(
+                    None if record.use_environment_catalogue else record.star_catalogue
+                ),
+                moon_exclusion_half_angle=record.moon_exclusion_half_angle,
+            )
+    built.enabled = record.enabled
+    return built
+
+
+def nominal_sensors(sensors: Iterable[object]) -> list[Any] | None:
+    """The sensors without their misalignment and bias, or ``None`` if none has either.
+
+    Each replaced sensor is a new object of the same class. Noise, limits,
+    ``estimate_bias`` and the nominal ``orientation`` stay as configured.
+    """
+    nominal: list[Any] = []
+    changed = False
+    for index, sensor in enumerate(sensors):
+        record = lower_sensor(sensor, index)
+        # q and -q are the same rotation, so only the vector part matters.
+        misaligned = not isinstance(record, Receiver) and any(record.misalignment[1:])
+        if not misaligned and not any(record.bias):
+            nominal.append(sensor)
+            continue
+        zeros = (0.0,) * len(record.bias)
+        fields: dict[str, Any] = {"bias": zeros}
+        if not isinstance(record, Receiver):
+            fields["misalignment"] = (1.0, 0.0, 0.0, 0.0)
+        if not isinstance(record, StarTracker):
+            fields["bias_model"] = BiasModel(zeros, zeros, (zeros, zeros), zeros, zeros)
+        built = build_sensor(type(sensor), record._replace(**fields))
+        name = getattr(sensor, "name", None)
+        if name is not None:
+            built.name = name
+        nominal.append(built)
+        changed = True
+    return nominal if changed else None
