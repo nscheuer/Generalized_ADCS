@@ -107,7 +107,7 @@ omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
       const Eigen::Matrix3d e = build_inertia(unit);
       // Fixed-size temporary, as in AugmentedProcess (GCC 15 -Wstringop-overread).
       const Eigen::Vector3d column = -(e * wdot) - w.cross(e * w);
-      jacobian.col(6 + aug_meta[2] + k) = column;
+      jacobian.block<3, 1>(0, 6 + aug_meta[2] + k) = column;
     }
   }
   if (aug_meta[5] == 1) {
