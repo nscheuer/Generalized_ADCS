@@ -16,7 +16,7 @@ using omni::hardware::sensors::Accelerometer;
   } while (false)
 
 namespace {
-const Accelerometer::Q identity{{1, 0, 0, 0}};
+const Accelerometer::QuatArray identity{{1, 0, 0, 0}};
 Accelerometer::M covariance(double variance = 1e-6) {
   Accelerometer::M result{};
   for (int i = 0; i < 3; ++i)
@@ -25,8 +25,8 @@ Accelerometer::M covariance(double variance = 1e-6) {
 }
 Accelerometer make_sensor(double limit = 100,
                           Accelerometer::V bias = {{0, 0, 0}},
-                          Accelerometer::Q orientation = identity,
-                          Accelerometer::Q misalignment = identity,
+                          Accelerometer::QuatArray orientation = identity,
+                          Accelerometer::QuatArray misalignment = identity,
                           Accelerometer::M noise = covariance()) {
   return {{{0, 0, 0}}, orientation, misalignment, limit, noise, bias};
 }
@@ -35,9 +35,9 @@ void specific_force_and_mounting() {
   const double c_y = std::cos(.3), s_y = std::sin(.3);
   const double c_z = std::cos(.5), s_z = std::sin(.5);
   const double c_x = std::cos(-.2), s_x = std::sin(-.2);
-  const Accelerometer::Q attitude{{std::cos(.15), 0, std::sin(.15), 0}};
-  const Accelerometer::Q orientation{{std::cos(.25), 0, 0, std::sin(.25)}};
-  const Accelerometer::Q misalignment{{std::cos(-.1), std::sin(-.1), 0, 0}};
+  const Accelerometer::QuatArray attitude{{std::cos(.15), 0, std::sin(.15), 0}};
+  const Accelerometer::QuatArray orientation{{std::cos(.25), 0, 0, std::sin(.25)}};
+  const Accelerometer::QuatArray misalignment{{std::cos(-.1), std::sin(-.1), 0, 0}};
   auto sensor = make_sensor(100, {{0, 0, 0}}, orientation, misalignment);
 
   // Independent rotations: (a-g), then body y, mounting z, and sensor x.
@@ -92,14 +92,12 @@ void bias_noise_and_jacobians() {
 void nonzero_jacobians_saturation_and_availability() {
   auto sensor = make_sensor();
   const Accelerometer::V acceleration{{1, 1, 1}}, gravity{{.1, .2, .3}};
-  const Accelerometer::Q delta{{std::cos(.05), std::sin(.05) / std::sqrt(5.),
-                                2 * std::sin(.05) / std::sqrt(5.), 0}};
-  const auto jq = sensor.jacobian_relative_quaternion(acceleration, gravity,
-                                                      identity, delta);
-  const auto jm = sensor.jacobian_relative_mrp(acceleration, gravity, identity,
-                                               {{.01, -.02, .03}});
-  const auto ja = sensor.jacobian_relative_angle_vector(
-      acceleration, gravity, identity, {{.01, -.02, .03}});
+  const Accelerometer::QuatArray delta{
+      {std::cos(.05), std::sin(.05) / std::sqrt(5.), 2 * std::sin(.05) / std::sqrt(5.), 0}};
+  const auto jq = sensor.jacobian_relative_quaternion(acceleration, gravity, identity, delta);
+  const auto jm = sensor.jacobian_relative_mrp(acceleration, gravity, identity, {{.01, -.02, .03}});
+  const auto ja =
+      sensor.jacobian_relative_angle_vector(acceleration, gravity, identity, {{.01, -.02, .03}});
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j)
       CHECK(std::isfinite(jq[i][j]) && std::isfinite(jm[i][j]) &&

@@ -1,8 +1,8 @@
 #include "projected_area.hpp"
 namespace omni::dynamics {
-V drag(const V &velocity, const Q &q, double density,
-       const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
-       const Eigen::VectorXd &cd, const Eigen::MatrixXd &arms, bool torque) {
+V drag(const V &velocity, const QuatVector &q, double density, const Eigen::MatrixXd &normals,
+       const Eigen::VectorXd &areas, const Eigen::VectorXd &cd, const Eigen::MatrixXd &arms,
+       bool torque) {
   V v = rotation(q) * velocity;
   const double speed = v.norm();
   V out = V::Zero();

@@ -3,7 +3,8 @@ use super::{
     sensor_kernels as k,
     simulation_sampling::{
         advance_biases, earthshine, estimator_config, gate_moon, scaled_bias, EstimateState,
-        ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES, SENSOR_WIDTH,
+        ModelDisturbances, ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES,
+        SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -149,6 +150,7 @@ fn build_process_model(
     if wheel_impulse {
         wheel_inertias.fill(0.0);
     }
+    let d = model.map(|m| &m.disturbances);
     ProcessModel::new(
         options.flags(),
         options.inertia.unwrap_or(inertia),
@@ -156,12 +158,14 @@ fn build_process_model(
         wheel_inertias,
         mtq_axes,
         &noise,
-        r.normals.clone(),
-        r.arms.clone(),
-        r.areas.clone(),
-        r.drag_coefficients.clone(),
-        r.optical_coefficients.clone(),
-        r.dipole,
+        d.map_or(&r.normals, |m| &m.normals).clone(),
+        d.map_or(&r.arms, |m| &m.arms).clone(),
+        d.map_or(&r.areas, |m| &m.areas).clone(),
+        d.map_or(&r.drag_coefficients, |m| &m.drag_coefficients)
+            .clone(),
+        d.map_or(&r.optical_coefficients, |m| &m.optical_coefficients)
+            .clone(),
+        d.and_then(|m| m.residual_dipole).unwrap_or(r.dipole),
         r.mu,
     )
     .map_err(PyValueError::new_err)
@@ -592,15 +596,18 @@ fn sampling_magnetic_model(
     has_magnetometer: bool,
     need_aug_mag: bool,
 ) -> PyResult<Option<magnetic_native::NativeMagneticField>> {
+    use super::simulation_sampling::{MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
     use magnetic_native::NativeMagneticField;
 
     if runtime.magnetic.is_some() || !(has_magnetometer || need_aug_mag) {
         return Ok(None);
     }
     let model = match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
-        1 => NativeMagneticField::igrf14(),
-        2 => NativeMagneticField::chaos8(runtime_py.getattr("magnetic_include_static")?.extract()?),
-        3 => NativeMagneticField::wmm(),
+        MAGNETIC_IGRF14 => NativeMagneticField::igrf14(),
+        MAGNETIC_CHAOS8 => {
+            NativeMagneticField::chaos8(runtime_py.getattr("magnetic_include_static")?.extract()?)
+        }
+        MAGNETIC_WMM => NativeMagneticField::wmm(),
         _ if has_magnetometer => {
             return Err(PyValueError::new_err(
                 "magnetometer requires a magnetic model",
@@ -671,6 +678,21 @@ pub(super) fn model_satellite(
         wheel_max_momentum: values("wheel_max_momentum")?,
         mtq_axes: rows("mtq_axes")?,
         mtq_max_dipole: values("mtq_max_dipole")?,
+        disturbances: ModelDisturbances {
+            normals: rows("normals")?,
+            arms: rows("arms")?,
+            areas: values("areas")?,
+            drag_coefficients: values("drag_coefficients")?,
+            optical_coefficients: rows("optical_coefficients")?,
+            residual_dipole: if model_runtime.hasattr("model_residual_dipole")? {
+                model_runtime.getattr("model_residual_dipole")?.extract()?
+            } else {
+                None
+            },
+            thruster_axes: rows("thruster_axes")?,
+            thruster_arms: rows("thruster_arms")?,
+            thruster_thrust: values("thruster_thrust")?,
+        },
     })
 }
 

@@ -142,6 +142,7 @@ fn model(specs: Vec<SensorSpec>, wheels: usize) -> ModelSatellite {
         wheel_max_momentum: vec![0.1; wheels],
         mtq_axes: Vec::new(),
         mtq_max_dipole: Vec::new(),
+        disturbances: Default::default(),
     }
 }
 
@@ -296,6 +297,7 @@ fn bus_inertia_removes_rotor_spin_inertia() {
         wheel_max_momentum: vec![0.1, 0.1],
         mtq_axes: Vec::new(),
         mtq_max_dipole: Vec::new(),
+        disturbances: Default::default(),
     };
     // J - 2e-4 [0.36 0 0.48; 0 0 0; 0.48 0 0.64] - 1e-4 e_y e_y^T.
     let expected = [

@@ -5,7 +5,7 @@ V body_fixed_force_body(const V &force, const M &noise_factor,
                         std::uint32_t stream, const M *profile) {
   return constant_torque(force, noise_factor, seed, tick, stream, profile);
 }
-std::pair<V, V> body_fixed_force(const Q &q, const V &force, const V &arm,
+std::pair<V, V> body_fixed_force(const QuatVector &q, const V &force, const V &arm,
                                  const M &noise_factor, std::uint64_t seed,
                                  std::uint64_t tick, std::uint32_t stream,
                                  const M *profile) {

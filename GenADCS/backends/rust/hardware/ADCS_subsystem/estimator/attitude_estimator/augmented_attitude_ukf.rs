@@ -4,17 +4,19 @@ use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
-use super::augmented_attitude_mekf::{diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec};
+use super::attitude_sequential_ukf::{
+    chart_limit_angle, fine_deviations, sensor_noise_matrix, wrap_angle,
+};
+use super::augmented_attitude_mekf::{
+    clamp_inertia_augmented, diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn,
+    matmul_dyn, matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement,
+    rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState,
+    PsdSpec,
+};
 use super::base::Mat3;
 use math_native::{
     qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
 };
-
-#[inline]
-pub(crate) fn chart_limit_angle() -> f64 {
-    2.0 * 0.95_f64.asin()
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeUKF {
@@ -351,18 +353,6 @@ pub(crate) fn quaternion_mean_dyn(quaternions: &[[f64; 4]], weights: &[f64]) -> 
         }
     }
     mean
-}
-
-#[inline]
-pub(crate) fn clamp_inertia_augmented(aug_state: &mut [f64], aug_meta: &AugmentedMeta) {
-    if aug_meta.estimate_inertia {
-        let idx_j = aug_meta.idx_inertia;
-        for k in 0..3 {
-            if aug_state[idx_j + k] < 1.0e-5 {
-                aug_state[idx_j + k] = 1.0e-5;
-            }
-        }
-    }
 }
 
 pub(crate) struct AugmentedSigmaPoints {

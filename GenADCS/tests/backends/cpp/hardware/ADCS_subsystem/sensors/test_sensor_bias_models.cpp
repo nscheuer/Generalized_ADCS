@@ -29,9 +29,9 @@ using omni::bias::Bias;
 
 namespace {
 using V = std::array<double, 3>;
-using Q = std::array<double, 4>;
+using QuatArray = std::array<double, 4>;
 using M = std::array<std::array<double, 3>, 3>;
-const Q identity{{1, 0, 0, 0}};
+const QuatArray identity{{1, 0, 0, 0}};
 const M noise{{{{1e-8, 0, 0}}, {{0, 1e-8, 0}}, {{0, 0, 1e-8}}}};
 
 bool close(double a, double b, double relative = 1e-14) {

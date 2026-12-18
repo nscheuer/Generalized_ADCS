@@ -7,6 +7,9 @@ parses the file and looks up indices natively.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import warnings
 from pathlib import Path
@@ -210,7 +213,7 @@ def warn_space_weather_use(
 
 
 def warn_if_outside_space_weather(
-    environment: Any, dynamics: Any, start_jd: float, end_jd: float
+    environment: Any, dynamics: Any, start_jd: float, end_jd: float, *, estimator_drag: bool = False
 ) -> bool:
     r"""Apply :func:`warn_space_weather_use` to a drag run.
 
@@ -222,13 +225,15 @@ def warn_if_outside_space_weather(
     :type start_jd: float
     :param end_jd: Last simulated UTC Julian date.
     :type end_jd: float
+    :param estimator_drag: An attitude estimator also uses drag in its prediction.
+    :type estimator_drag: bool
     :return: True if a warning was issued.
     :rtype: bool
     """
     models = tuple(getattr(dynamics, "forces", ())) + tuple(
         getattr(dynamics, "torques", ())
     )
-    if not any("Drag" in type(m).__name__ for m in models):
+    if not estimator_drag and not any("Drag" in type(m).__name__ for m in models):
         return False
     model = getattr(environment, "atmosphere", None)
     if model is None:
@@ -236,8 +241,21 @@ def warn_if_outside_space_weather(
     return warn_space_weather_use(model, start_jd, end_jd, stacklevel=5)
 
 
+_checked_member: ContextVar[tuple[Any, Any] | None] = ContextVar("checked_member", default=None)
+
+
+@contextmanager
+def fleet_weather_checked(environment: Any, state: Any) -> Iterator[None]:
+    """Skip the fleet's weather check inside this member's simulate call."""
+    token = _checked_member.set((environment, state))
+    try:
+        yield
+    finally:
+        _checked_member.reset(token)
+
+
 def warn_if_simulation_leaves_space_weather(
-    environment: Any, dynamics: Any, state: Any, solver: Any
+    environment: Any, dynamics: Any, state: Any, solver: Any, *, satellite: Any = None
 ) -> None:
     r"""Apply :func:`warn_if_outside_space_weather` to a ``simulate`` call.
 
@@ -249,7 +267,12 @@ def warn_if_simulation_leaves_space_weather(
     :type state: Any
     :param solver: Solver; its ``tf`` [s] gives the run length.
     :type solver: Any
+    :param satellite: Spacecraft whose attitude estimators may use drag.
+    :type satellite: Any
     """
+    member = _checked_member.get()
+    if member is not None and member[0] is environment and member[1] is state:
+        return
     epoch = getattr(getattr(state, "orbit", None), "julian_date", None)
     tf = getattr(solver, "tf", None)
     if tf is None:
@@ -257,12 +280,16 @@ def warn_if_simulation_leaves_space_weather(
     if epoch is None or tf is None:
         return
     warn_if_outside_space_weather(
-        environment, dynamics, float(epoch), float(epoch) + float(tf) / 86400.0
+        environment,
+        dynamics,
+        float(epoch),
+        float(epoch) + float(tf) / 86400.0,
+        estimator_drag=estimator_needs_drag(getattr(satellite, "adcs", None)),
     )
 
 
 def warn_if_constellation_leaves_space_weather(
-    environment: Any, dynamics: Any, epoch_jd: float, solver: Any
+    environment: Any, dynamics: Any, epoch_jd: float, solver: Any, *, satellites: Any = ()
 ) -> None:
     r"""Apply :func:`warn_if_outside_space_weather` to ``simulate_constellation``.
 
@@ -276,6 +303,8 @@ def warn_if_constellation_leaves_space_weather(
     :type epoch_jd: float
     :param solver: Solver; its ``tf`` [s] gives the run length.
     :type solver: Any
+    :param satellites: Spacecraft sharing the atmosphere and start epoch.
+    :type satellites: Any
     """
     tf = getattr(solver, "tf", None)
     if tf is None:
@@ -283,6 +312,9 @@ def warn_if_constellation_leaves_space_weather(
     if tf is None:
         return
     end = float(epoch_jd) + float(tf) / 86400.0
+    estimator_drag = any(estimator_needs_drag(sat.adcs) for sat in satellites)
     for config in dynamics:
-        if warn_if_outside_space_weather(environment, config, float(epoch_jd), end):
+        if warn_if_outside_space_weather(
+            environment, config, float(epoch_jd), end, estimator_drag=estimator_drag
+        ):
             return

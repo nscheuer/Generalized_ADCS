@@ -34,6 +34,72 @@ until the call returns. Native cancellation still uses a process-wide flag.
 If you need to interrupt one native ensemble independently, run it in a
 separate process.
 
+What does flight software know?
+--------------------------------
+
+Use the spacecraft passed to ``simulate_mc`` as the design. For example,
+suppose a CAD model predicts a principal inertia of 0.040 kg m² and a
+particular build has 0.050 kg m². The controller and estimator still use
+0.040 kg m². The plant responds to torque with the actual 0.050 kg m².
+
+.. code-block:: python
+
+   # Same inertia draw in each comparison. Start both with the same seed.
+   config = MCConfig(inertia=lambda rng: design.geometry.inertia * rng.uniform(0.95, 1.05))
+   args = (design, environment, dynamics, state, solver, config)
+   uncertain = simulate_mc(*args, seed=42)
+   calibrated = simulate_mc(*args, seed=42, model_satellite="as_built")
+
+Choose the model to match the question.
+
+- Omit ``model_satellite`` to study manufacturing uncertainty. The model
+  keeps the original geometry, wheel axes, rotor inertias, torque limits
+  and sensor orientations. It assumes zero sensor and thruster bias and
+  misalignment. An explicit inertia on a filter still takes precedence.
+- Pass ``model_satellite=calibration`` to supply the particular hardware
+  values known to flight software. The model and the plant must describe
+  the same devices in the same order.
+- Pass ``model_satellite="as_built"`` to give flight software the sampled
+  hardware and calibration for each trial. This reproduces the earlier
+  Monte Carlo assumption for hardware draws.
+
+For fleets, ``model_satellites`` takes one choice to broadcast or one
+per member. For instance, ``model_satellites=[None, "as_built"]`` leaves
+the first member on its own design and calibrates the second to its draw.
+Each run keeps its sampled initial state, estimator prior, goals and timing.
+The physical GNSS receiver generates the observations. With a prior variance
+of 100 m² and a design measurement variance of 1 m², the first direct
+position update in ``OrbitEKF`` gives about 0.99 m². A draw with 25 m²
+measurement variance gives 20 m² only if the filter also assumes 25 m²,
+for instance with ``model_satellite="as_built"``.
+
+The allocator plans with the expected motor limit. The plant clips to its
+physical limit and applies torque about the actual wheel axes. A wheel
+model can therefore request 0.02 N m while a weaker motor delivers 0.015 N m.
+Set a tilted wheel's actual ``orientation`` in a custom draw. The existing
+unsupported wheel and magnetorquer bias and misalignment fields still raise.
+
+When a filter predicts disturbance torques, it uses the model's panels and
+thruster geometry, along with the commanded thruster schedule. A sampled
+static residual magnetic dipole changes the plant. Its prediction uses
+the original dynamics setting unless the trial uses ``"as_built"``.
+The environment and the filter's choice of prediction terms stay shared.
+
+An ``MCConfig.custom`` sampler receives an independent copy of each trial's
+hardware, dynamics and initial state. A Python controller or estimator
+keeps its callable, including any captured objects. Use the callback's
+state vector for memory that should reset between runs. For Python callbacks
+that cannot be sent to a worker process, use ``max_workers=1``.
+A callback that changes
+the device layout must supply compatible hardware or use the as-built
+choice. Saved results retain separate hardware models for replay when
+their components can be stored. Check ``rerunnable`` before replaying a
+result with custom components.
+
+Sampling inputs
+---------------
+
+
 Fields accept either a sampler callable ``fn(rng) -> value`` (drawn once per
 run) or a fixed value reused for every run. Short aliases ``q`` (``attitude``),
 ``w`` (``rate``), and ``h`` (``wheel_momentum``) are supported.

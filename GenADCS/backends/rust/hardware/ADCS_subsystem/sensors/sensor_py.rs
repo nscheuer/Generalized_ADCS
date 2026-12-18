@@ -1,8 +1,53 @@
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
 
 use super::Sensor;
 use bias_native::bias::Bias;
+
+/// Bind required inputs before converting any arrays or advancing sensor noise.
+/// Each pair holds a public parameter name and its original Rust spelling.
+/// The two names share one slot. Explicit None is a supplied argument.
+pub(super) fn bind_inputs<'py, const N: usize>(
+    args: &'py PyTuple,
+    kwargs: Option<&'py PyDict>,
+    names: [(&str, &str); N],
+) -> PyResult<[&'py PyAny; N]> {
+    if args.len() > N {
+        return Err(PyTypeError::new_err(format!(
+            "expected {N} positional arguments, got {}",
+            args.len()
+        )));
+    }
+    let mut slots = [None; N];
+    for (slot, value) in slots.iter_mut().zip(args) {
+        *slot = Some(value);
+    }
+    if let Some(kwargs) = kwargs {
+        for (key, value) in kwargs {
+            let name: &str = key.extract()?;
+            let index = names
+                .iter()
+                .position(|&(preferred, legacy)| name == preferred || name == legacy)
+                .ok_or_else(|| {
+                    PyTypeError::new_err(format!("unexpected keyword argument '{name}'"))
+                })?;
+            if slots[index].replace(value).is_some() {
+                return Err(PyTypeError::new_err(format!(
+                    "multiple values for argument '{}'",
+                    names[index].0
+                )));
+            }
+        }
+    }
+    if let Some(index) = slots.iter().position(Option::is_none) {
+        return Err(PyTypeError::new_err(format!(
+            "missing required argument '{}'",
+            names[index].0
+        )));
+    }
+    Ok(slots.map(|slot| slot.expect("all required arguments were checked")))
+}
 
 fn model_values(py: Python<'_>, value: &PyAny) -> PyResult<Vec<f64>> {
     py.import("numpy")?

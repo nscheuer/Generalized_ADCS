@@ -6,7 +6,7 @@ use super::goal::{
     dcm_from_rows, validate_reference_state, validate_vector, vec_add, vec_cross, vec_dot,
     vec_norm, vec_scale, vec_sub, Goal, GoalReference,
 };
-use super::orbit_goal_base::pointing_reference;
+use super::orbit_goal_base::{boresight_rotation, pointing_reference};
 
 #[inline]
 pub(crate) fn ecef_target_to_gcrf(epoch_jd: f64, target_ecef: [f64; 3]) -> [f64; 3] {
@@ -143,29 +143,6 @@ fn free_roll_reference(
     pointing_reference(state, z, z_dot, unused, unused, boresight, false)
 }
 
-/// Minimal rotation taking +Z to the unit `boresight` (Rodrigues), with the
-/// 180 degree flip about +X for -Z. Same matrix as the orbit goals use.
-fn coordinate_boresight_rotation(boresight: [f64; 3]) -> Matrix3<f64> {
-    let [bx, by, bz] = boresight;
-    if bz < -1.0 + 1e-12 {
-        return Matrix3::from_diagonal(&Vector3::new(1.0, -1.0, -1.0));
-    }
-    let vx = -by;
-    let vy = bx;
-    let k = 1.0 / (1.0 + bz);
-    Matrix3::new(
-        1.0 - vy * vy * k,
-        vx * vy * k,
-        vy,
-        vx * vy * k,
-        1.0 - vx * vx * k,
-        -vx,
-        -vy,
-        vx,
-        1.0 - (vx * vx + vy * vy) * k,
-    )
-}
-
 /// Track a fixed WGS84 latitude/longitude/altitude coordinate.
 ///
 /// The body boresight (default +Z) points at the coordinate. A boresight
@@ -289,10 +266,11 @@ impl Goal for CoordinateGoal {
             "coordinate goal is undefined at zero position",
             |pos, vel, jd| coordinate_dcm(pos, vel, jd, self.target_ecef_m),
         )?;
-        if self.boresight[2] >= 1.0 - 1e-12 {
+        if self.boresight == [0.0, 0.0, 1.0] {
             return Ok(reference);
         }
-        let rot = coordinate_boresight_rotation(self.boresight);
+        let [x, y, z] = boresight_rotation(self.boresight);
+        let rot = dcm_from_rows(x, y, z);
         let dcm = coordinate_dcm(position, velocity, epoch_jd, self.target_ecef_m)?;
         let quaternion = dcm_to_quaternion_native(rot * dcm).map_err(|e| e.to_string())?;
         let rate = reference.1.map(|w| {

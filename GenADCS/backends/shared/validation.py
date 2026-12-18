@@ -443,8 +443,8 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
 
     ``Environment.j_gravity`` only supplies the zonal coefficients that a
     ``ZonalForceModel`` reads when it is built. The propagators apply zonal
-    gravity only through a ``ZonalForceModel`` in ``dynamics.forces``, so
-    ``j_gravity`` alone leaves the orbit two-body.
+    gravity only through a ``ZonalForceModel`` in ``dynamics.forces``.
+    Other forces can still perturb the orbit.
 
     :param environment: Simulation environment.
     :type environment: Any
@@ -464,7 +464,7 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
         if not any(type(model).__name__ == "ZonalForceModel" for model in forces):
             warnings.warn(
                 "Environment.j_gravity is set, but dynamics.forces has no ZonalForceModel, "
-                "so no zonal gravity is applied and the orbit is two-body. j_gravity only "
+                "so no zonal gravity is applied. Other forces still apply. j_gravity only "
                 "supplies the coefficients: add ZonalForceModel(satellite.geometry, "
                 "environment) to dynamics.forces.",
                 UserWarning,
