@@ -88,4 +88,8 @@ void bind_estimator_ekf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"), py::arg("dt"),
       py::arg("readings"), py::arg("sensor_config"));
+  m.def("ekf_tracker_residual", &AttitudeEKF::tracker_residual, py::arg("quaternion"),
+        py::arg("measured"), py::arg("mounting_quaternion"));
+  m.def("ekf_tracker_jacobian", &AttitudeEKF::tracker_jacobian, py::arg("quaternion"),
+        py::arg("residual"), py::arg("mounting_quaternion"));
 }

@@ -10,10 +10,13 @@ from ...sensors.kernels import (
     fine_direction_available,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    fine_sun_direction_jacobian,
     mounting_dcm,
+    quaternion_error_jacobian,
     rotate_inertial_to_sensor,
     sun_in_body,
 )
+from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
     normalize_quaternion,
@@ -124,11 +127,91 @@ def coarse_sun_censoring(mean, variance, reading, i, config):
 
 
 @njit(cache=True, nogil=True)
-def latent_measurement(q, i, config, references):
+def latent_measurement(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
+) -> np.ndarray:
     """``measurement`` with the coarse Sun sensor left unclipped."""
     if config[0][i] == 3:
         return np.array([coarse_sun_latent(q, i, config, references)])
     return measurement(q, i, config, references)
+
+
+@njit(cache=True, nogil=True)
+def attitude_jacobian(
+    q: np.ndarray,
+    i: int,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    expected: np.ndarray,
+    clipped: bool,
+) -> np.ndarray:
+    """Jacobian of the prediction of direction sensor ``i`` in the left attitude error.
+
+    The derivative of ``latent_measurement`` (``clipped`` false) or
+    ``measurement`` (``clipped`` true) at ``Exp(e) * q`` with respect to
+    ``e`` at zero, one row per reading. ``expected`` is that prediction at
+    ``q``: a row that a saturation or clip holds constant is zero.
+
+    The reference turns into the sensor frame as ``M R(q) v``, which moves by
+    ``-M [R(q) v x] e``. The magnetometer reads it directly; the coarse Sun
+    sensor reads ``sensitivity * normal . M R(q) v / |v|`` (the cosine law,
+    held at zero behind the sensor when clipped); the fine sensors read the
+    two ``atan2`` angles, chained through ``fine_sun_direction_jacobian``.
+    """
+    kind = config[0][i]
+    if kind == 1:
+        reference = references[0]
+    elif kind == 5:
+        reference = references[2]
+    else:
+        reference = references[1]
+    mount = mounting_dcm(config[1][i], config[2][i])
+    body = sun_in_body(reference, q)
+    rotated = -mount @ skew(body)
+    if kind == 1:
+        for row in range(3):
+            if not abs(expected[row]) < config[7][i, 0]:
+                rotated[row, :] = 0.0
+        return rotated
+    if kind == 3:
+        h = np.zeros((1, 3))
+        norm = np.sqrt(np.dot(reference, reference))
+        if norm <= 0.0:
+            return h
+        normal = config[5][i]
+        if clipped:
+            lit = np.dot(normal, mount @ body) > 0.0
+            if not (lit and 0.0 < expected[0] < config[7][i, 0]):
+                return h
+        h[0] = config[7][i, 1] * (normal @ rotated) / norm
+        return h
+    return fine_sun_direction_jacobian(mount @ body) @ rotated
+
+
+@njit(cache=True, nogil=True)
+def bias_jacobian(i: int, config: tuple[np.ndarray, ...], expected: np.ndarray) -> np.ndarray:
+    """Derivative of the clipped prediction of direction sensor ``i`` in its bias.
+
+    The diagonal: reading ``k`` depends only on bias ``k``. ``expected`` is
+    the clipped prediction (``measurement``, with the bias estimate). The bias
+    adds before the clamp, so the derivative is one inside the limits and
+    zero where the clamp holds the reading: a magnetometer axis with
+    ``|expected| >= saturation``, a coarse Sun reading at zero or at
+    saturation. Behind the coarse Sun sensor the cosine is cut to zero, but
+    the bias still adds: the reading is the bias, clamped. The fine sensors
+    add their bias to the angles without a clamp.
+    """
+    kind = config[0][i]
+    saturation = config[7][i, 0]
+    if kind == 1:
+        h = np.ones(3)
+        for row in range(3):
+            if not abs(expected[row]) < saturation:
+                h[row] = 0.0
+        return h
+    if kind == 3:
+        return np.array([1.0 if 0.0 < expected[0] < saturation else 0.0])
+    return np.ones(2)
 
 
 @njit(cache=True, nogil=True)
@@ -300,22 +383,12 @@ def update(
         if not np.all(np.isfinite(expected)):
             continue
         h = np.zeros((width, p.shape[0]))
-        eps = 1e-7
-        for j in range(4 if full else 3):
-            if full:
-                qp, qm = q.copy(), q.copy()
-                qp[j] += eps
-                qm[j] -= eps
-                qp, qm = normalize_quaternion(qp), normalize_quaternion(qm)
-            else:
-                d = np.zeros(3)
-                d[j] = eps
-                qp = multiply(rotation_vector_to_quaternion(d), q)
-                qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                latent_measurement(qp, i, config, references)
-                - latent_measurement(qm, i, config, references)
-            ) / (2 * eps)
+        attitude = attitude_jacobian(q, i, config, references, expected, False)
+        if full:
+            # Raw quaternion components, through the normalisation.
+            h[:, :4] = attitude @ quaternion_error_jacobian(q)
+        else:
+            h[:, :3] = attitude
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T

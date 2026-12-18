@@ -1,4 +1,5 @@
 #include "attitude_mekf.hpp"
+#include "direction_correction.hpp"
 #include "skipped_updates_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -95,4 +96,14 @@ void bind_estimator_mekf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"), py::arg("dt"),
       py::arg("readings"), py::arg("sensor_config"));
+  m.def("direction_prediction", &direction_prediction, py::arg("sensor"), py::arg("quaternion"),
+        py::arg("clipped") = true, py::arg("fov_gate") = true);
+  m.def("direction_attitude_jacobian", &direction_attitude_jacobian, py::arg("sensor"),
+        py::arg("quaternion"), py::arg("expected"), py::arg("clipped"), py::arg("full"));
+  m.def("direction_bias_jacobian", &direction_bias_jacobian, py::arg("sensor"),
+        py::arg("expected"));
+  m.def("mekf_tracker_residual", &AttitudeMEKF::tracker_residual, py::arg("quaternion"),
+        py::arg("measured"), py::arg("mounting_quaternion"));
+  m.def("mekf_tracker_jacobian", &AttitudeMEKF::tracker_jacobian, py::arg("residual"),
+        py::arg("mounting_quaternion"));
 }
