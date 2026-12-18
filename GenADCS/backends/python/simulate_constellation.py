@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
+from dataclasses import dataclass
 import math
 from typing import Any, cast
 
@@ -58,20 +59,22 @@ from .propagation._control_loop import (
     step_ctrl,
 )
 from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
-from .hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
 from .hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorRuntime,
+    EstimatorTable,
     new_estimator_work,
     switch_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
+    SensorErrors,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     sensor_ticks,
 )
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
     goal_state,
     missing_goal_orbit,
     orbit_record_width,
@@ -81,6 +84,7 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import split_duration
 from .helpers.random.philox import validate_seed
+from .propagation.coupled_propagators._control_history import control_history
 from .propagation.coupled_propagators._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
     check_integration_state,
@@ -112,7 +116,12 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
-def _custom_groups(members):
+# The validation pass prepares every member before the first OBC or sensor tick.
+_PreparedMember = tuple[np.ndarray, int, SensorConfig, SensorErrors, Any, OrbitRuntime]
+_KernelArgs = tuple[tuple[Any, ...], tuple[Any, ...]]
+
+
+def _custom_groups(members: list[_KernelArgs]) -> tuple[tuple[Any, ...], np.ndarray]:
     """Group like Numba signatures without changing the tick order."""
     groups = {}
     route = np.empty((len(members), 2), dtype=np.int64)
@@ -143,7 +152,7 @@ def _integrate_custom_chunk(groups, route, stride, start, count):
 
 
 def _integrate_constellation_chunk(
-    members: Sequence[tuple[tuple[Any, ...], tuple[Any, ...]]],
+    members: Sequence[_KernelArgs],
     start: int,
     count: int,
     pool: ThreadPoolExecutor | None = None,
@@ -374,7 +383,7 @@ def simulate_constellation(
 
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
     seeds = np.empty(n_sats, dtype=np.uint64)
-    prepared: list[tuple[np.ndarray, int, SensorConfig, Any, Any, Any]] = []
+    prepared: list[_PreparedMember] = []
     # Check the entire fleet before sampling or controlling its first member.
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list, strict=True)):
         rt = _prepare(sat, environment, dyn)
@@ -468,35 +477,101 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    # Per-satellite workspaces
-    ys, runtimes, outputs = [], [], []
-    sensor_everys = np.zeros(n_sats, dtype=np.int64)
-    history_everys = np.ones(n_sats, dtype=np.int64)
-    sensor_configs, cleans, readings = [], [], []
-    est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
-    lives, estimates_all, est_tables = [], [], []
-    cov_starts = np.zeros(n_sats, dtype=np.int64)
-    ctrl_rts: list[ControllerRuntime] = []
-    adcs_sm_runtimes, obc_runtimes = [], []
-    obc_works, adcs_works, ctrl_works = [], [], []
-    default_ctrl_idxs = np.zeros(n_sats, dtype=np.int64)
-    obc_everys = np.zeros(n_sats, dtype=np.int64)
-    adcs_sm_everys = np.zeros(n_sats, dtype=np.int64)
-    rw_enableds, mtq_enableds, base_wheel_maxs, base_mtq_maxs = [], [], [], []
-    sm_scalars_all = []
-    last_ff_torques, last_ff_qs, last_ff_ws, last_ref_torques = [], [], [], []
-    sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
-    sensor_errorss = []
-    orbit_rts = []
+    workspaces = [
+        _RK4Member.initialize(
+            sat,
+            member,
+            seeds[i],
+            epoch_jd,
+            dt,
+            full_steps,
+            remainder,
+            len(elapsed),
+            record_every,
+            estimator_flags,
+            ctrl_log_flags,
+        )
+        for i, (sat, member) in enumerate(zip(sat_list, prepared, strict=True))
+    ]
+    _advance_rk4_fleet(workspaces, solver, step_count)
 
-    for i, (y, s_every, s_cfg, s_err, control, orbit_rt) in enumerate(prepared):
-        sensor_everys[i] = s_every
-        sat_seed = seeds[i]
-        out = np.empty((len(elapsed), y.size), dtype=np.float64)
+    sat_results: dict[str, SatelliteResult] = {}
+    on_grid = recorded_rows(elapsed, dt, record_every)
+    times_out = elapsed[on_grid]
+
+    for i, (sat, dyn, workspace) in enumerate(zip(sat_list, dyn_list, workspaces, strict=True)):
+        sat_results[f"sat_{i:03d}"] = workspace.result(
+            sat,
+            dyn,
+            environment,
+            int(seeds[i]),
+            epoch_jd,
+            dt,
+            on_grid,
+            times_out,
+            requested_format,
+            cast(ResultsFormat, resultsformat),
+            ctrl_log_flags,
+        )
+
+    return drop_unrequested_fields(
+        SimulationResult(
+            epoch_jd=epoch_jd,
+            N=record_every,
+            backend="Python",
+            satellites=sat_results,
+        ),
+        requested_format,
+        resultsformat,
+    )
+
+
+@dataclass(slots=True)
+class _RK4Member:
+    """Host-side workspace for one member, including its views of the recorded histories.
+
+    Only the two argument tuples cross the compiled boundary. They surround the variable
+    start and count arguments in _integrate_chunk, exactly as for a single spacecraft.
+    """
+
+    kernel: _KernelArgs
+    custom: bool
+    states: np.ndarray
+    sensor_every: int
+    history_every: int
+    sensors: SensorConfig
+    clean: np.ndarray
+    readings: np.ndarray
+    estimates: np.ndarray
+    estimators: EstimatorTable
+    orbit: OrbitRuntime
+    modes: np.ndarray
+    controls: np.ndarray
+    wheels: np.ndarray
+    dipoles: np.ndarray
+
+    @classmethod
+    def initialize(
+        cls,
+        sat: Satellite,
+        prepared: _PreparedMember,
+        sat_seed: int,
+        epoch_jd: float,
+        dt: float,
+        full_steps: int,
+        remainder: float,
+        samples: int,
+        record_every: int,
+        estimator_flags: int,
+        ctrl_log_flags: int,
+    ) -> _RK4Member:
+        """Allocate this member's histories and execute its initial tick in the selected mode."""
+        y, s_every, s_cfg, s_err, control, orbit_rt = prepared
+        out = np.empty((samples, y.size), dtype=np.float64)
         out[0, :] = y
         width = max(1, int(np.sum(s_cfg[-2])))
-        history_everys[i] = history_stride(s_every, record_every)
-        s_rows = history_rows(full_steps, s_every, history_everys[i])
+        history_every = history_stride(s_every, record_every)
+        s_rows = history_rows(full_steps, s_every, history_every)
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         (
@@ -515,8 +590,6 @@ def simulate_constellation(
             est_table,
             rt,
         ) = control
-        est_rts.append(est_rt)
-        est_inherits[i] = est_inherit
         live = est_table.allocate_live(rt.wheel_commands.size)
         cov_start, estimates = allocate_estimates(
             s_rows,
@@ -525,11 +598,8 @@ def simulate_constellation(
             estimator_flags,
             orbit_record_width(orbit_rt),
         )
-        cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].
-        est_work = new_estimator_work(getattr(sat_list[i], "obc", None))
-        est_works.append(est_work)
-        est_tables.append(est_table)
+        est_work = new_estimator_work(getattr(sat, "obc", None))
 
         (
             obc_work,
@@ -567,33 +637,18 @@ def simulate_constellation(
         last_ff_q = np.full(4, np.nan, dtype=np.float64)
         last_ff_w = np.full(3, np.nan, dtype=np.float64)
         last_ref_t = np.full(3, np.nan, dtype=np.float64)
-        sm_trace = (
-            np.full((len(elapsed), 4), -1, dtype=np.int64)
-            if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 4), dtype=np.int64)
-        )
-        ctrl_log = (
-            np.full((len(elapsed), 20), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 31)
-            else np.empty((0, 20), dtype=np.float64)
-        )
-        cmd_wheel_log = (
-            np.full((len(elapsed), rt.wheel_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 32)
-            else np.empty((0, 0), dtype=np.float64)
-        )
-        cmd_dipole_log = (
-            np.full((len(elapsed), rt.dipole_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 64)
-            else np.empty((0, 0), dtype=np.float64)
+        sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log = control_history(
+            samples,
+            obc_every > 0 or adcs_sm_every > 0,
+            ctrl_log_flags,
+            rt.wheel_commands.size,
+            rt.dipole_commands.size,
         )
 
         # The estimator of the initial mode starts from its own prior, as in
         # the single-satellite propagators.
         est_idx = (
-            adcs_sm_rt.mode_default_estimator[act_adcs_mode]
-            if adcs_sm_rt.enabled
-            else est_inherit
+            adcs_sm_rt.mode_default_estimator[act_adcs_mode] if adcs_sm_rt.enabled else est_inherit
         )
         switch_estimator(est_idx, act_adcs_mode, True, est_work, est_rt, live)
         if rt.disturbance_factors.shape[0]:
@@ -602,20 +657,57 @@ def simulate_constellation(
             sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
             orbit = orbit_tick(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
             est_kind = estimator_tick(
-                est_idx, act_adcs_mode, False, est_work, est_rt, live, y, epoch_jd, 0.0,
-                rt, s_cfg, reading[0], estimator_flags, estimates, 0, cov_start,
-                orbit[0:3], orbit_record_width(orbit_rt),
+                est_idx,
+                act_adcs_mode,
+                False,
+                est_work,
+                est_rt,
+                live,
+                y,
+                epoch_jd,
+                0.0,
+                rt,
+                s_cfg,
+                reading[0],
+                estimator_flags,
+                estimates,
+                0,
+                cov_start,
+                orbit[0:3],
+                orbit_record_width(orbit_rt),
                 orbit_state=orbit,
                 orbit_rt=orbit_rt,
             )
             if ctrl_rt.enabled:
                 (
-                    sm_scalars[0], ff_t, ff_q, ff_w, ref_t,
+                    sm_scalars[0],
+                    ff_t,
+                    ff_q,
+                    ff_w,
+                    ref_t,
                 ) = step_ctrl(
-                    y, 0.0, epoch_jd, dt * s_every, True, rt, s_cfg, reading[0],
-                    est_kind, live.q, live.w, ctrl_rt, adcs_sm_rt, ctrl_work,
-                    def_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]), int(sm_scalars[3]),
-                    last_ff_t, last_ff_q, last_ff_w, last_ref_t,
+                    y,
+                    0.0,
+                    epoch_jd,
+                    dt * s_every,
+                    True,
+                    rt,
+                    s_cfg,
+                    reading[0],
+                    est_kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_rt,
+                    ctrl_work,
+                    def_ctrl_idx,
+                    int(sm_scalars[0]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    last_ff_t,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_t,
                     goal_state(y, orbit),
                     missing_goal_orbit(orbit_rt),
                     orbit_rt=orbit_rt,
@@ -629,88 +721,188 @@ def simulate_constellation(
 
         if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
             record_control_row(
-                0, y, epoch_jd, rt, adcs_sm_rt, obc_every, adcs_sm_every,
-                int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                last_ff_t, last_ff_q, last_ff_w, last_ref_t,
+                0,
+                y,
+                epoch_jd,
+                rt,
+                adcs_sm_rt,
+                obc_every,
+                adcs_sm_every,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                ctrl_log_flags,
+                sm_trace,
+                ctrl_log,
+                cmd_wheel_log,
+                cmd_dipole_log,
+                last_ff_t,
+                last_ff_q,
+                last_ff_w,
+                last_ref_t,
             )
 
-        ys.append(y)
-        runtimes.append(rt)
-        outputs.append(out)
-        sensor_configs.append(s_cfg)
-        cleans.append(clean)
-        readings.append(reading)
-        lives.append(live)
-        estimates_all.append(estimates)
-        ctrl_rts.append(ctrl_rt)
-        # Name lookup is complete. Keep labels out of the compiled signature
-        # so varying mode counts do not create a layout per spacecraft.
-        adcs_sm_runtimes.append(adcs_sm_rt._replace(mode_names=(), goal_names=()))
-        obc_runtimes.append(obc_rt._replace(mode_names=()))
-        obc_works.append(obc_work)
-        adcs_works.append(adcs_work)
-        ctrl_works.append(ctrl_work)
-        default_ctrl_idxs[i] = def_ctrl_idx
-        obc_everys[i] = obc_every
-        adcs_sm_everys[i] = adcs_sm_every
-        rw_enableds.append(rw_en)
-        mtq_enableds.append(mtq_en)
-        base_wheel_maxs.append(base_w_max)
-        base_mtq_maxs.append(base_m_max)
-        sm_scalars_all.append(sm_scalars)
-        last_ff_torques.append(last_ff_t)
-        last_ff_qs.append(last_ff_q)
-        last_ff_ws.append(last_ff_w)
-        last_ref_torques.append(last_ref_t)
-        sm_traces.append(sm_trace)
-        ctrl_logs.append(ctrl_log)
-        cmd_wheel_logs.append(cmd_wheel_log)
-        cmd_dipole_logs.append(cmd_dipole_log)
-        sensor_errorss.append(s_err)
-        orbit_rts.append(orbit_rt)
-
-    members = [
-        (
-            (ys[i], epoch_jd, dt, full_steps, remainder, runtimes[i], outputs[i]),
-            (
-                record_every, int(sensor_everys[i]), sensor_configs[i], cleans[i], readings[i],
-                seeds[i], est_rts[i], int(est_inherits[i]), est_works[i],
-                lives[i], int(cov_starts[i]), estimates_all[i], estimator_flags,
-                ctrl_rts[i], adcs_sm_runtimes[i], obc_runtimes[i],
-                obc_works[i], adcs_works[i], ctrl_works[i],
-                int(default_ctrl_idxs[i]), int(obc_everys[i]), int(adcs_sm_everys[i]),
-                rw_enableds[i], mtq_enableds[i], base_wheel_maxs[i], base_mtq_maxs[i],
-                sm_scalars_all[i], last_ff_torques[i], last_ff_qs[i], last_ff_ws[i],
-                last_ref_torques[i], ctrl_log_flags,
-                sm_traces[i], ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i],
-                sensor_errorss[i],
-                orbit_rts[i],
-                int(history_everys[i]),
-                _stage_runtime(runtimes[i]),
-            ),
+        # Keep labels outside the compiled signature so mode counts can differ.
+        head = (y, epoch_jd, dt, full_steps, remainder, rt, out)
+        tail = (
+            record_every,
+            int(s_every),
+            s_cfg,
+            clean,
+            reading,
+            sat_seed,
+            est_rt,
+            int(est_inherit),
+            est_work,
+            live,
+            int(cov_start),
+            estimates,
+            estimator_flags,
+            ctrl_rt,
+            adcs_sm_rt._replace(mode_names=(), goal_names=()),
+            obc_rt._replace(mode_names=()),
+            obc_work,
+            adcs_work,
+            ctrl_work,
+            int(def_ctrl_idx),
+            int(obc_every),
+            int(adcs_sm_every),
+            rw_en,
+            mtq_en,
+            base_w_max,
+            base_m_max,
+            sm_scalars,
+            last_ff_t,
+            last_ff_q,
+            last_ff_w,
+            last_ref_t,
+            ctrl_log_flags,
+            sm_trace,
+            ctrl_log,
+            cmd_wheel_log,
+            cmd_dipole_log,
+            s_err,
+            orbit_rt,
+            int(history_every),
+            _stage_runtime(rt),
         )
-        for i in range(n_sats)
-    ]
+        # Check prepared tables so custom laws in selectable modes count too.
+        custom = bool(
+            len(ctrl_rt.custom.kernels)
+            or len(live.custom.kernels)
+            or len(ctrl_rt.custom.pointing_kernels)
+            or obc_rt.session_times.size
+        )
+        return cls(
+            kernel=(head, tail),
+            custom=custom,
+            states=out,
+            sensor_every=int(s_every),
+            history_every=history_every,
+            sensors=s_cfg,
+            clean=clean,
+            readings=reading,
+            estimates=estimates,
+            estimators=est_table,
+            orbit=orbit_rt,
+            modes=sm_trace,
+            controls=ctrl_log,
+            wheels=cmd_wheel_log,
+            dipoles=cmd_dipole_log,
+        )
+
+    def result(
+        self,
+        sat: Satellite,
+        dyn: DynamicsConfig,
+        environment: Environment,
+        seed: int,
+        epoch_jd: float,
+        dt: float,
+        on_grid: np.ndarray,
+        times_out: np.ndarray,
+        requested_format: ResultsFormat,
+        resultsformat: ResultsFormat,
+        ctrl_log_flags: int,
+    ) -> SatelliteResult:
+        """Select this member's recorded rows after the shared integration."""
+        s_every = self.sensor_every
+        ticks = sensor_ticks(times_out, dt, s_every)
+        ticks //= self.history_every
+        sensor_rows = _record_sensors(
+            resultsformat,
+            self.sensors,
+            ticks,
+            self.clean if s_every else None,
+            self.readings if s_every else None,
+        )
+
+        if len(self.estimators.kinds) > 1:
+            _record_attitude_estimates(
+                sensor_rows,
+                resultsformat,
+                self.estimates,
+                ticks,
+                self.estimators,
+                self.sensors,
+                orbit_record_width(self.orbit),
+            )
+
+        if getattr(resultsformat, "obc_mode", False):
+            sensor_rows["obc_mode"] = self.modes[on_grid, 0:1].astype(np.float64)
+        if getattr(resultsformat, "adcs_mode", False):
+            sensor_rows["adcs_mode"] = self.modes[on_grid, 1:2].astype(np.float64)
+        if getattr(resultsformat, "adcs_goal", False):
+            sensor_rows["adcs_goal"] = self.modes[on_grid, 2:3].astype(np.float64)
+        # Integration collects the union of logs. Each member needs only its own.
+        member_format = with_orbit_record(
+            with_actuator_logs(requested_format, sat, environment, "Python"), sat
+        )
+        if member_format.thruster_enabled and self.modes.shape[0]:
+            sensor_rows["thruster_enabled"] = thruster_enabled_rows(
+                self.modes[on_grid, 3], len(sat.adcs.thrusters)
+            )
+
+        if getattr(sat.adcs, "orbit_estimator", None) is not None:
+            _record_orbit_estimates(sensor_rows, member_format, self.estimates, ticks)
+        if ctrl_log_flags:
+            _record_controls(
+                sensor_rows, member_format, on_grid, self.controls, self.wheels, self.dipoles
+            )
+        single = record_samples(
+            times_out,
+            self.states[on_grid],
+            member_format,
+            sat,
+            environment,
+            dyn,
+            epoch_jd,
+            "Python",
+            sensor_rows,
+            seed=seed,
+            dt=dt,
+        )
+        return single.satellites["sat_000"]
+
+
+def _advance_rk4_fleet(
+    workspaces: Sequence[_RK4Member], solver: CoupledSolver | Solver, step_count: int
+) -> None:
+    """Route custom laws in tick order and advance independent members side by side."""
+    n_sats = len(workspaces)
+    members = [member.kernel for member in workspaces]
 
     # Custom laws may share a callback or the thread's random stream.
     # A live OBC needs the same thread that owns its command session.
-    # Check the prepared tables so selectable modes count too.
-    custom = {
-        i for i in range(n_sats)
-        if len(ctrl_rts[i].custom.kernels) or len(lives[i].custom.kernels)
-        or len(ctrl_rts[i].custom.pointing_kernels)
-        or obc_runtimes[i].session_times.size
-    }
+    custom = {i for i, member in enumerate(workspaces) if member.custom}
     if len(custom) > 1:
         # An interval (start, end] this long contains at most one distinct
         # sensor tick time, even when a progress chunk starts off-grid.
-        stride = math.gcd(*(int(sensor_everys[i]) for i in custom))
+        stride = math.gcd(*(workspaces[i].sensor_every for i in custom))
         groups, route = _custom_groups([m for i, m in enumerate(members) if i in custom])
-        independent = [m for i, m in enumerate(members) if i not in custom]
+        independent_members = [m for i, m in enumerate(members) if i not in custom]
     else:
-        stride, groups, route, independent = 0, (), None, members
-    independent_members = cast(Sequence[tuple[tuple[Any, ...], tuple[Any, ...]]], independent)
+        stride, groups, route, independent_members = 0, (), None, members
 
     # A single custom member stays on this thread, whose random stream its
     # compiled law may use. Without Numba the threads would only take turns.
@@ -745,72 +937,3 @@ def simulate_constellation(
             for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
                 count = min(SIGNAL_CHUNK_STEPS, step_count - start)
                 advance(start, count)
-
-    sat_results: dict[str, SatelliteResult] = {}
-    on_grid = recorded_rows(elapsed, dt, resultsformat.N)
-    times_out = elapsed[on_grid]
-
-    for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):
-        s_every = int(sensor_everys[i])
-        ticks = sensor_ticks(times_out, dt, s_every)
-        ticks //= history_everys[i]
-        sensor_rows = _record_sensors(
-            resultsformat,
-            sensor_configs[i],
-            ticks,
-            cleans[i] if s_every else None,
-            readings[i] if s_every else None,
-        )
-
-        if len(est_tables[i].kinds) > 1:
-            _record_attitude_estimates(
-                sensor_rows, resultsformat, estimates_all[i], ticks, est_tables[i],
-                sensor_configs[i], orbit_record_width(orbit_rts[i]),
-            )
-
-        if getattr(resultsformat, "obc_mode", False):
-            sensor_rows["obc_mode"] = sm_traces[i][on_grid, 0:1].astype(np.float64)
-        if getattr(resultsformat, "adcs_mode", False):
-            sensor_rows["adcs_mode"] = sm_traces[i][on_grid, 1:2].astype(np.float64)
-        if getattr(resultsformat, "adcs_goal", False):
-            sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
-        # Integration collects the union of logs. Each member needs only its own.
-        member_format = with_orbit_record(
-            with_actuator_logs(requested_format, sat, environment, "Python"), sat
-        )
-        if member_format.thruster_enabled and sm_traces[i].shape[0]:
-            sensor_rows["thruster_enabled"] = thruster_enabled_rows(
-                sm_traces[i][on_grid, 3], len(sat.adcs.thrusters)
-            )
-
-        if getattr(sat.adcs, "orbit_estimator", None) is not None:
-            _record_orbit_estimates(sensor_rows, member_format, estimates_all[i], ticks)
-        if ctrl_log_flags:
-            _record_controls(
-                sensor_rows, member_format, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
-            )
-        single = record_samples(
-            times_out,
-            outputs[i][on_grid],
-            member_format,
-            sat,
-            environment,
-            dyn,
-            epoch_jd,
-            "Python",
-            sensor_rows,
-            seed=int(seeds[i]),
-            dt=dt,
-        )
-        sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
-
-    return drop_unrequested_fields(
-        SimulationResult(
-            epoch_jd=epoch_jd,
-            N=resultsformat.N,
-            backend="Python",
-            satellites=sat_results,
-        ),
-        requested_format,
-        resultsformat,
-    )
