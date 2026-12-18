@@ -38,9 +38,10 @@ from GenADCS import (
     Solver,
     State,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.dynamics import BodyFixedForceModel, ConstantTorqueModel
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Accelerometer, Gyroscope
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.noise import GaussianWhiteNoise, Noise
 
@@ -161,6 +162,60 @@ def _held_draws(seed: int, sigma: float, count: int, stream: int = STREAM) -> np
     return np.array([sigma * standard_normals(np.uint64(seed), k, stream, 3) for k in range(count)])
 
 
+@pytest.mark.parametrize("kind", ("coupled_rk4", "coupled_dop853", "fleet"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_accelerometer_uses_current_plant_draw(backend: str, kind: str) -> None:
+    """Sample every other plant tick, including the start and final endpoint."""
+    sensor = Accelerometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-30 * np.eye(3), np.zeros(3))
+    mass, sigma, seed = 4.0, 1e-3, 5
+    satellite = Satellite(
+        SatelliteGeometry(mass, np.eye(3), []), ADCSSubsystem(sensors=[sensor], N=2)
+    )
+    state = State(
+        AttitudeState(IDENTITY, np.zeros(3)),
+        OrbitalState.from_cartesian((R0, 0.0, 0.0), (0.0, np.sqrt(MU / R0), 0.0), 2_461_000.5),
+    )
+    nominal = np.array([0.01, 0.0, 0.0])
+    dynamics = DynamicsConfig(
+        forces=[BodyFixedForceModel(nominal, noise=GaussianWhiteNoise(sigma))]
+    )
+    results = ResultsFormat(
+        N=1, accelerometer_clean=True, accelerometer_reading=True, body_fixed_force=True
+    )
+    if kind == "fleet":
+        result = simulate_constellation(
+            satellite,
+            Environment(),
+            dynamics,
+            [state, state],
+            _solver("coupled_rk4", 0.25, 2.0),
+            backend=backend,
+            seed=seed,
+            resultsformat=results,
+        )
+    else:
+        result = simulate(
+            satellite,
+            Environment(),
+            dynamics,
+            state,
+            _solver(kind, 0.25, 2.0),
+            backend=backend,
+            seed=seed,
+            resultsformat=results,
+        )
+    for i, sat in enumerate(result.satellites.values()):
+        member_seed = seed + i * 0x9E3779B97F4A7C15
+        force = nominal + _held_draws(member_seed, sigma, 9)
+        # The force acts through the centre of mass. All frames stay aligned.
+        assert sat.body_fixed_force is not None
+        np.testing.assert_allclose(sat.body_fixed_force, force, rtol=0, atol=1e-13)
+        for samples in (sat.accelerometer_clean, sat.accelerometer_reading):
+            assert samples is not None
+            np.testing.assert_allclose(samples[::2], force[::2] / mass, rtol=0, atol=1e-13)
+            assert np.isnan(samples[1::2]).all()
+
+
 @pytest.mark.parametrize("kind", SOLVERS)
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_noise_is_held_over_each_plant_step(backend: str, kind: str) -> None:
@@ -232,7 +287,6 @@ def test_placement_and_split_solver_errors(backend: str) -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_constellation_records_the_draw_each_satellite_flies(backend: str) -> None:
     """Each satellite's recorded draw equals its own J dw / dt (isotropic J)."""
-    from GenADCS import simulate_constellation
 
     j, dt, n_steps = 0.2, 0.5, 40
     speed = np.sqrt(MU / R0)

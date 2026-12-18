@@ -1,5 +1,9 @@
 """Mission definitions are fixed at construction. OBC command schedules are editable."""
 
+from enum import Enum
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -184,6 +188,42 @@ def test_edit_commands_between_runs(api, owner, tmp_path):
     replay = loaded.rerun().satellites["sat_000"]
     for field in ("obc_mode", "adcs_mode"):
         np.testing.assert_array_equal(getattr(replay, field), getattr(first.satellites["sat_000"], field))
+
+
+class _Command(str, Enum):
+    ARM = "ARM"
+
+
+@pytest.mark.parametrize("name", [np.str_("ARM"), _Command.ARM])
+def test_command_text_survives_replay(api: SimpleNamespace, name: str, tmp_path: Path) -> None:
+    """Construction and edits preserve the command value even when str(name) differs."""
+    h = api.hardware
+    machine = h.OBCStateMachine(
+        "idle",
+        [h.Mode("idle"), h.Mode("armed")],
+        [h.Transition("idle", "armed", h.Telecommand(name))],
+        timeline=[(0.5, name)],
+    )
+    obc = h.OBCSubsystem(machine)
+    obc.timeline.append((1.0, name))
+    for owner in (machine, obc):
+        assert type(owner.timeline[0][1]) is str and owner.timeline[0][1] == "ARM"
+        with pytest.raises(ValueError):
+            owner.timeline[0] = (0.0, 1)
+    satellite, state, solver = _scenario(api, h.ADCSSubsystem(), obc)
+    result = api.simulate(
+        satellite,
+        api.env.Environment(),
+        api.config.DynamicsConfig(forces=[], torques=[]),
+        state,
+        solver,
+        backend=api.backend,
+        resultsformat=api.ResultsFormat(N=1, obc_mode=True),
+    )
+    loaded = SimulationResult.load(result.save(tmp_path / "commands.h5"))
+    for source in (result, loaded.rerun()):
+        samples = source.satellites["sat_000"]
+        np.testing.assert_array_equal(samples.fields["obc_mode"][:, 0], samples.times_s >= 0.5)
 
 
 def test_schedule_owns_and_validates_edits(api):
