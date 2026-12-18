@@ -3,19 +3,25 @@
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER
+
 from .saturation import AS_REPORTED, CENSORED, INFLATE, condition_saturated
 
 
 @njit(cache=True, nogil=True)
 def use_latent_field(kind: int, scalars: np.ndarray) -> bool:
     """An in-range observation still constrains a prediction beyond the limit."""
-    return kind == 1 and scalars.size >= 3 and scalars[1] != AS_REPORTED
+    return kind == SENSOR_MAGNETOMETER and scalars.size >= 3 and scalars[1] != AS_REPORTED
 
 
 @njit(cache=True, nogil=True)
 def saturated(kind: int, observed: np.ndarray, scalars: np.ndarray) -> bool:
     """Use the latent gyro or field only for an observed rail and an opt-in policy."""
-    if kind not in (0, 1) or scalars.size < 3 or scalars[1] == AS_REPORTED:
+    if (
+        kind not in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER)
+        or scalars.size < 3
+        or scalars[1] == AS_REPORTED
+    ):
         return False
     limit = scalars[0]
     if limit > 0.0:

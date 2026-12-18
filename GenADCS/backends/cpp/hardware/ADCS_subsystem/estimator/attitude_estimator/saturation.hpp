@@ -9,15 +9,16 @@ namespace omni::hardware::estimator {
 // An in-range reading measures the latent field even if a prior or
 // sigma point lies outside the range. Only as_reported clips predictions.
 inline bool latent_field(const Sensor &sensor) {
-  return sensor.code == 1 && sensor.saturation_policy != 0;
+  return sensor.code == SENSOR_MAGNETOMETER && sensor.saturation_policy != 0;
 }
 
 // Work in the instrument axes, before subtracting a fixed or estimated bias.
 // A zero range is the legacy default for a low-level sensor without limits.
 template <class Derived>
 inline bool saturated_vector(const Sensor &sensor, const Eigen::MatrixBase<Derived> &observed) {
-  return (sensor.code == 0 || sensor.code == 1) && sensor.saturation_policy != 0 &&
-         sensor.saturation > 0.0 && observed.cwiseAbs().maxCoeff() >= sensor.saturation;
+  return (sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_MAGNETOMETER) &&
+         sensor.saturation_policy != 0 && sensor.saturation > 0.0 &&
+         observed.cwiseAbs().maxCoeff() >= sensor.saturation;
 }
 
 struct SaturationAdjustment {

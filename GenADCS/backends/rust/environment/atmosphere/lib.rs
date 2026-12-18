@@ -2,6 +2,10 @@
 use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
+
 include!("NRMLSISE00/_nrlmsise00_core.rs");
 include!("NRMLSISE00/nrlmsise00.rs");
 include!("NRMLSISE00/nrlmsise00_py.rs");

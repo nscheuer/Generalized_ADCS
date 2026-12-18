@@ -9,7 +9,9 @@ namespace py = pybind11;
 using namespace omni::hardware::estimator;
 
 void bind_estimator_batched_ukf(py::module_ &m) {
-  m.def("sample_batched_ukf", counted_sample(&AttitudeBatchedUKF::sample));
+  m.def("sample_batched_ukf", counted_sample(&AttitudeBatchedUKF::sample), py::arg("estimator"),
+        py::arg("times"), py::arg("truth"), py::arg("readings"), py::arg("sensors"),
+        py::arg("interval"), py::arg("fields"));
   py::class_<AttitudeBatchedUKF, AttitudeEstimator>(m, "AttitudeBatchedUKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                        py::object acceleration_psd, double alpha, double beta,

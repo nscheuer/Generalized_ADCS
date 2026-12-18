@@ -83,8 +83,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
-    OBC_EST_FAILED,
-    OBC_UNAVAILABLE,
     _rate_norm,
     _step_obc_core,
     init_obc_work,
@@ -92,6 +90,12 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.shared._runtime_spec import (
+    ESTIMATOR_FAILED_SLOT,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+    UNAVAILABLE_SLOT,
+)
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
     prepare_runtime,
@@ -371,7 +375,8 @@ def _estimator_runtime(
         # Only estimator-owned gyro/magnetometer rows use these two slots.
         policy = saturation_settings(estimator.saturation_policy, estimator.saturation_inflation)
         scalars = config.scalars.copy()
-        scalars[(config.code == 0) | (config.code == 1), 1:3] = policy
+        vector_sensor = (config.code == SENSOR_GYROSCOPE) | (config.code == SENSOR_MAGNETOMETER)
+        scalars[vector_sensor, 1:3] = policy
         sensor_models[row] = config._replace(scalars=scalars)
     models = est_table.build_models(satellite, runtime, model_runtimes)
     return est_table.to_runtime(
@@ -426,15 +431,15 @@ def _orbital_goal(goal: int) -> bool:
 def check_obc_inputs(
     rules: OBCRuntime, work: np.ndarray, mode: int, time: float, orbit: OrbitRuntime | None
 ) -> None:
-    if orbit is not None and orbit.sources.strict and work[OBC_UNAVAILABLE] != 0:
+    if orbit is not None and orbit.sources.strict and work[UNAVAILABLE_SLOT] != 0:
         raise ValueError(
             "OBC condition needs "
-            + unavailable_signal(rules, int(work[OBC_UNAVAILABLE]))
+            + unavailable_signal(rules, int(work[UNAVAILABLE_SLOT]))
             + ". satellite, mode, t=, condition",
             orbit.sources.member,
             mode,
             time,
-            int(work[OBC_UNAVAILABLE]),
+            int(work[UNAVAILABLE_SLOT]),
         )
 
 
@@ -809,7 +814,7 @@ def step_obc_and_sm(
             orbit_rt,
         )
         if est_work is not None:
-            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            obc_work[ESTIMATOR_FAILED_SLOT] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
             if est_work[UNAVAILABLE]:
                 cov_trace = np.nan
         previous_obc_mode = active_obc_mode

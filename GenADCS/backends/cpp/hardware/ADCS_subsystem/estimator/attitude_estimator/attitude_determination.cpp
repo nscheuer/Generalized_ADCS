@@ -181,7 +181,7 @@ bool coarse_sun_direction(const Eigen::VectorXd &readings,
                           Eigen::Vector3d &unit_out, double &sigma_out) {
   std::vector<CssRow> rows;
   for (const auto &s : sensors) {
-    if (!s.enabled || s.code != 3) {
+    if (!s.enabled || s.code != SENSOR_COARSE_SUN_SENSOR) {
       continue;
     }
     if (s.offset >= readings.size()) {
@@ -244,7 +244,7 @@ determination_observations(const Eigen::VectorXd &readings,
     if (!s.enabled) {
       continue;
     }
-    if (s.code == 0) {
+    if (s.code == SENSOR_GYROSCOPE) {
       if (s.offset + 3 <= readings.size()) {
         const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
         if (value.allFinite()) {
@@ -252,7 +252,7 @@ determination_observations(const Eigen::VectorXd &readings,
           has_rate = true;
         }
       }
-    } else if (s.code == 1) {
+    } else if (s.code == SENSOR_MAGNETOMETER) {
       if (s.offset + 3 > readings.size()) {
         continue;
       }
@@ -272,7 +272,7 @@ determination_observations(const Eigen::VectorXd &readings,
       out.push_back({rotate_back(s.orientation, s.misalignment, value / length),
                      mag_ref / ref_length,
                      sigma / std::sqrt(sensor_weight(weights, s))});
-    } else if (s.code == 4 || s.code == 5) {
+    } else if (s.code == SENSOR_FINE_SUN_SENSOR || s.code == SENSOR_FINE_EARTH_SENSOR) {
       if (s.offset + 2 > readings.size()) {
         continue;
       }
@@ -284,7 +284,7 @@ determination_observations(const Eigen::VectorXd &readings,
       if (std::abs(a0) >= HALF_PI || std::abs(a1) >= HALF_PI) {
         continue;
       }
-      const Eigen::Vector3d &ref = (s.code == 4) ? sun_ref : earth_ref;
+      const Eigen::Vector3d &ref = (s.code == SENSOR_FINE_SUN_SENSOR) ? sun_ref : earth_ref;
       const double ref_length = ref.norm();
       if (!(ref_length > 0.0)) {
         continue;
@@ -650,7 +650,7 @@ void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
   }
   Eigen::Vector4d q_new;
   Eigen::Matrix3d p_att;
-  if (kind == 9) {
+  if (kind == EST_QUEST) {
     std::vector<Eigen::Vector3d> bodies;
     std::vector<double> sigmas;
     for (const auto &o : obs) {
@@ -745,7 +745,7 @@ Eigen::Matrix3d gyro_noise(const Eigen::VectorXd &readings,
                            const std::vector<Sensor> &sensors) {
   Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
   for (const auto &s : sensors) {
-    if (!s.enabled || s.code != 0 || s.offset + 3 > readings.size()) {
+    if (!s.enabled || s.code != SENSOR_GYROSCOPE || s.offset + 3 > readings.size()) {
       continue;
     }
     const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;

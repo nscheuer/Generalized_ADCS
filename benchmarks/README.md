@@ -6,6 +6,13 @@ and [Orekit](https://www.orekit.org/), on one shared scenario.
 
 ## Run it
 
+To set up a subset, pass the same keys as `run_all.py --only`. For example, use
+`bash benchmarks/setup.sh genadcs3-python basilisk` followed by
+`python3 benchmarks/run_all.py --only genadcs3-python basilisk`.
+The other keys are `genadcs3-cpp`, `genadcs3-rust`, `genadcs2` and `orekit`.
+The three 3.0 variants share a Python environment. Select only the native
+builds you need. With no arguments, setup prepares all six tools.
+
 ```bash
 bash benchmarks/setup.sh            # once: per-tool environments + 3.0 native builds
 python3 benchmarks/run_all.py       # ~5-15 min, writes benchmarks/results/results.json

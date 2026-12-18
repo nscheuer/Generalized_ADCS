@@ -18,11 +18,9 @@ use self::time_grid::time_reached;
 include!("condition_codes.rs");
 
 pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
-// Signed, one-based index of the first unresolved decision on this tick.
-// Monitors are negative. Conditions then direct InFOV transitions are positive.
-pub const UNAVAILABLE_SLOT: usize = 4;
-pub const ESTIMATOR_FAILED_SLOT: usize = 5;
-pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
+// UNAVAILABLE_SLOT holds the signed, one-based index of the first unresolved
+// decision on this tick. Monitors are negative. Conditions then direct InFOV
+// transitions are positive. The work slots come from condition_codes.rs.
 
 const CONDITION_STACK_SIZE: usize = 32;
 
