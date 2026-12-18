@@ -615,11 +615,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index obs_width =
-        sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER                             ? 4
-        : (sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_MAGNETOMETER) ? 3
-        : sensor.code == SENSOR_COARSE_SUN_SENSOR                                 ? 1
-                                                                                  : 2;
+    const Eigen::Index obs_width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }

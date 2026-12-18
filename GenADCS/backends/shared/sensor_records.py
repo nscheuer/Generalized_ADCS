@@ -143,15 +143,19 @@ class SensorSpec(NamedTuple):
 
 # Names select exports when building the registry. Only the class object can
 # select a schema at runtime, including when a subclass reuses a built-in name.
+# The error width is the generated residual width of the kind.
 SPECS = {
-    GYROSCOPE: SensorSpec(layout.SENSOR_CLASSES[GYROSCOPE], VectorSensor, 3),
-    MAGNETOMETER: SensorSpec(layout.SENSOR_CLASSES[MAGNETOMETER], VectorSensor, 3),
-    STAR_TRACKER: SensorSpec(layout.SENSOR_CLASSES[STAR_TRACKER], StarTracker, 3),
-    COARSE_SUN_SENSOR: SensorSpec(layout.SENSOR_CLASSES[COARSE_SUN_SENSOR], CoarseSun, 1),
-    FINE_SUN_SENSOR: SensorSpec(layout.SENSOR_CLASSES[FINE_SUN_SENSOR], FineDirection, 2),
-    FINE_EARTH_SENSOR: SensorSpec(layout.SENSOR_CLASSES[FINE_EARTH_SENSOR], FineDirection, 2),
-    GNSS: SensorSpec(layout.SENSOR_CLASSES[GNSS], Receiver, 6),
-    ACCELEROMETER: SensorSpec(layout.SENSOR_CLASSES[ACCELEROMETER], VectorSensor, 3),
+    kind: SensorSpec(layout.SENSOR_CLASSES[kind], schema, layout.SENSOR_RESIDUAL_WIDTHS[kind])
+    for kind, schema in (
+        (GYROSCOPE, VectorSensor),
+        (MAGNETOMETER, VectorSensor),
+        (STAR_TRACKER, StarTracker),
+        (COARSE_SUN_SENSOR, CoarseSun),
+        (FINE_SUN_SENSOR, FineDirection),
+        (FINE_EARTH_SENSOR, FineDirection),
+        (GNSS, Receiver),
+        (ACCELEROMETER, VectorSensor),
+    )
 }
 
 _MODULES = (

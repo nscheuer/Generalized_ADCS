@@ -10,8 +10,8 @@ use math_native::{
 };
 
 use crate::runtime_codes::{
-    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
 };
 
 pub type Mat7 = [[f64; 7]; 7];
@@ -421,12 +421,7 @@ pub fn step_process(
         if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let width = match kind {
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let offset = config.offsets[i];
         let Some(value) = readings.get(offset..offset + width) else {
             return Err("sensor reading offset is out of range");
@@ -542,12 +537,7 @@ pub fn step_diagnostics_process(
         if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let width = match kind {
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let offset = config.offsets[i];
         let value = readings
             .get(offset..offset + width)

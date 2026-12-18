@@ -91,6 +91,7 @@ def test_invalid_condition_codes_are_rejected(tmp_path: Path, invalid: dict[str,
         ("sensors", 2, "width", 0),
         ("sensors", 1, "width", -1),
         ("sensors", 1, "width", True),
+        ("sensors", 2, "residual_width", 0),
         ("earth", None, "EARTH_MU_M3_S2", 0.0),
         ("earth", None, "EARTH_EQUATORIAL_RADIUS_M", 6378137),
         ("sensors", 1, "name", "gyroscope"),
@@ -315,6 +316,16 @@ def test_earth_constants_are_stable():
     assert spec.EARTH_GRAVITY_RADIUS_M == 6378136.3
     assert spec.WGS84_INVERSE_FLATTENING == 298.257223563
     assert spec.EARTH_ROTATION_RATE_RAD_S == 7.292115e-5
+
+
+def test_sensor_width_tables_agree():
+    """Readings and residuals differ only for the star tracker (quaternion vs rotation)."""
+    assert spec.SENSOR_WIDTHS == spec.WIDTHS
+    for kind, (reading, residual) in enumerate(
+        zip(spec.SENSOR_WIDTHS, spec.SENSOR_RESIDUAL_WIDTHS, strict=True)
+    ):
+        expected = 3 if kind == spec.SENSOR_AUTONOMOUS_STAR_TRACKER else reading
+        assert residual == expected
 
 
 _BACKENDS = Path(__file__).resolve().parents[3] / "backends"

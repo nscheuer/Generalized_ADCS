@@ -233,11 +233,7 @@ State AttitudeEKF::step(const State &state,
         sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index width = sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_MAGNETOMETER
-                                   ? 3
-                               : sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER ? 4
-                               : sensor.code == SENSOR_COARSE_SUN_SENSOR       ? 1
-                                                                               : 2;
+    const Eigen::Index width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -369,10 +365,7 @@ void AttitudeEKF::update_sample(State &current,
         sensor.code < SENSOR_GYROSCOPE) {
       continue;
     }
-    const int width = sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_MAGNETOMETER ? 3
-                      : sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER                       ? 4
-                      : sensor.code == SENSOR_COARSE_SUN_SENSOR                             ? 1
-                                                                                            : 2;
+    const int width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }

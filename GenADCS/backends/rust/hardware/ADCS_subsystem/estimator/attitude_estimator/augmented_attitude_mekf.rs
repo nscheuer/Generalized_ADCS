@@ -1,8 +1,8 @@
 //! Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation.
 
 use crate::runtime_codes::{
-    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
 };
 use std::f64::consts::PI;
 
@@ -1025,11 +1025,7 @@ fn step_impl(
         {
             continue;
         }
-        let width = match kind {
-            SENSOR_MAGNETOMETER => 3,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + width > readings.len() {
             continue;
@@ -1192,7 +1188,7 @@ fn step_impl(
         if kind != SENSOR_GYROSCOPE && kind != SENSOR_AUTONOMOUS_STAR_TRACKER {
             continue;
         }
-        let width = if kind == SENSOR_GYROSCOPE { 3 } else { 4 };
+        let width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + width > readings.len() {
             continue;

@@ -418,11 +418,7 @@ AugmentedState step_impl(
     if (!sensor.enabled || kind < SENSOR_GYROSCOPE || kind > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const int obs_width = kind == SENSOR_AUTONOMOUS_STAR_TRACKER
-                              ? 4
-                              : ((kind == SENSOR_GYROSCOPE || kind == SENSOR_MAGNETOMETER)
-                                     ? 3
-                                     : (kind == SENSOR_COARSE_SUN_SENSOR ? 1 : 2));
+    const int obs_width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -456,10 +452,7 @@ AugmentedState step_impl(
     const Eigen::MatrixXd dx_pts = detail::state_deviations_augmented(
         q_pts, w_pts, aug_pts, q, w, aug_state);
 
-    const int meas_width = (kind == SENSOR_GYROSCOPE || kind == SENSOR_MAGNETOMETER ||
-                            kind == SENSOR_AUTONOMOUS_STAR_TRACKER)
-                               ? 3
-                               : obs_width;
+    const int meas_width = sensor_residual_width(kind);
     Eigen::MatrixXd s_r = sensor_noise_sqrt_dyn(sensor, meas_width);
 
     Eigen::MatrixXd dz_pts(count, meas_width);

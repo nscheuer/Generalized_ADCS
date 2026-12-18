@@ -2,6 +2,7 @@
 
 import numpy as np
 from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
     SENSOR_FINE_SUN_SENSOR,
@@ -299,7 +300,7 @@ def update(
             SENSOR_FINE_EARTH_SENSOR,
         ):
             continue
-        width = 3 if kind == SENSOR_MAGNETOMETER else (1 if kind == SENSOR_COARSE_SUN_SENSOR else 2)
+        width = SENSOR_WIDTHS[kind]
         observed = readings[config[9][i] : config[9][i] + width]
         if not np.all(np.isfinite(observed)):
             continue

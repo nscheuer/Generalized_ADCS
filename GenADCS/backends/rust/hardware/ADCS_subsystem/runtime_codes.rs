@@ -8,6 +8,17 @@ pub const SENSOR_FINE_SUN_SENSOR: i64 = 4;
 pub const SENSOR_FINE_EARTH_SENSOR: i64 = 5;
 pub const SENSOR_GNSS: i64 = 6;
 pub const SENSOR_ACCELEROMETER: i64 = 7;
+pub const SENSOR_WIDTHS: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
+pub const SENSOR_RESIDUAL_WIDTHS: [usize; 8] = [3, 3, 3, 1, 2, 2, 6, 3];
+/// Reading width of a sensor kind: entries in the sensor's reading vector.
+pub fn sensor_width(kind: i64) -> usize {
+    SENSOR_WIDTHS[kind as usize]
+}
+/// Residual width of a sensor kind: a star tracker reading is a quaternion,
+/// its residual a rotation vector.
+pub fn sensor_residual_width(kind: i64) -> usize {
+    SENSOR_RESIDUAL_WIDTHS[kind as usize]
+}
 pub const GOAL_NONE: i32 = 0;
 pub const GOAL_NADIR: i32 = 1;
 pub const GOAL_ZENITH: i32 = 2;

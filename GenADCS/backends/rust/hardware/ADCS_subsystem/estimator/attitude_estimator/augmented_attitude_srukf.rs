@@ -14,8 +14,8 @@ use super::augmented_attitude_ukf::{
 use super::base::Mat3;
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
 use crate::runtime_codes::{
-    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
 };
 use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
@@ -540,12 +540,7 @@ fn step_impl(
         {
             continue;
         }
-        let obs_width = match kind {
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + obs_width > readings.len() {
             continue;
@@ -573,14 +568,7 @@ fn step_impl(
         )?;
         let dx_pts =
             state_deviations_augmented(&pts.q_pts, &pts.w_pts, &pts.aug_pts, q, w, &aug_state);
-        let meas_width = if matches!(
-            kind,
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER | SENSOR_AUTONOMOUS_STAR_TRACKER
-        ) {
-            3
-        } else {
-            obs_width
-        };
+        let meas_width = sensor_residual_width(kind);
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let chol_i = &sensor_config.noise_cholesky[i];
         let mut s_r = vec![0.0; meas_width * meas_width];

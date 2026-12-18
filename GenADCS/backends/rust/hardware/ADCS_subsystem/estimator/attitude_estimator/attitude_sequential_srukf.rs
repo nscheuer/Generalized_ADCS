@@ -1,8 +1,8 @@
 //! Six-error-state square-root unscented Kalman filter (SR-UKF) with stack-allocated arrays.
 
 use crate::runtime_codes::{
-    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
 };
 use std::f64::consts::PI;
 
@@ -995,12 +995,7 @@ fn step_impl(
         if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let obs_width = match kind {
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let offset = config.offsets[i];
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
@@ -1027,14 +1022,7 @@ fn step_impl(
         let (q_pts, w_pts, w_m, w_c) =
             sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
-        let meas_width = if matches!(
-            kind,
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER | SENSOR_AUTONOMOUS_STAR_TRACKER
-        ) {
-            3
-        } else {
-            obs_width
-        };
+        let meas_width = sensor_residual_width(kind);
         let mut scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
 
         if kind == SENSOR_GYROSCOPE {

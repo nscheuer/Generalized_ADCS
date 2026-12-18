@@ -1,8 +1,8 @@
 //! Six-state multiplicative EKF prediction and measurement corrections.
 
 use crate::runtime_codes::{
-    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
 };
 use std::cell::Cell;
 use std::fmt::Display;
@@ -247,12 +247,7 @@ pub fn step_process(
             continue;
         }
         let offset = config.offsets[i];
-        let width = match kind {
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let Some(value) = readings.get(offset..offset + width) else {
             continue;
         };
@@ -397,12 +392,7 @@ pub fn step_diagnostics_process(
             continue;
         }
         let offset = config.offsets[i];
-        let width = match kind {
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;

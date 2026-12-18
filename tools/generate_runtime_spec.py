@@ -20,8 +20,9 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
         type(s["kind"]) is not int or s["kind"] != i for i, s in enumerate(sensors)
     ):
         raise ValueError("sensors must have integer IDs in variant order starting at zero")
-    if any(type(s["width"]) is not int or s["width"] < 1 for s in sensors):
-        raise ValueError("sensors must have positive integer widths")
+    for key in ("width", "residual_width"):
+        if any(type(s[key]) is not int or s[key] < 1 for s in sensors):
+            raise ValueError(f"sensors must have positive integer {key} entries")
     for key in ("name", "cls"):
         if len({s[key] for s in sensors}) != len(sensors):
             raise ValueError(f"sensors must have unique {key} entries")
@@ -161,13 +162,40 @@ def _code_families(spec):
 
 def _code_files(spec, families, sensors, py):
     """Return the ADCS code headers and extend the Python table in place."""
-    cpp = [f"// {NOTICE}", "#pragma once", "", "namespace omni::hardware {"]
+    cpp = [f"// {NOTICE}", "#pragma once", "#include <array>", "#include <cstddef>", ""]
+    cpp.append("namespace omni::hardware {")
     rust = [f"// {NOTICE}", "// Sensor kinds use i64, the type of the estimator measurement codes."]
     for sensor in sensors:
         name = f"SENSOR_{sensor['name'].upper()}"
         cpp.append(f"inline constexpr int {name} = {sensor['kind']};")
         rust.append(f"pub const {name}: i64 = {sensor['kind']};")
         py.append(f"{name} = {sensor['kind']}")
+    n = len(sensors)
+    for key, name in (("width", "SENSOR_WIDTHS"), ("residual_width", "SENSOR_RESIDUAL_WIDTHS")):
+        values = ", ".join(str(s[key]) for s in sensors)
+        cpp.append(f"inline constexpr std::array<int, {n}> {name} = {{{values}}};")
+        rust.append(f"pub const {name}: [usize; {n}] = [{values}];")
+        py.append(f"{name} = ({values}{',' if n == 1 else ''})")
+    cpp += [
+        "/// Reading width of a sensor kind: entries in the sensor's reading vector.",
+        "inline int sensor_width(int kind) { return SENSOR_WIDTHS.at(static_cast<std::size_t>(kind)); }",
+        "/// Residual width of a sensor kind: a star tracker reading is a quaternion,",
+        "/// its residual a rotation vector.",
+        "inline int sensor_residual_width(int kind) {",
+        "  return SENSOR_RESIDUAL_WIDTHS.at(static_cast<std::size_t>(kind));",
+        "}",
+    ]
+    rust += [
+        "/// Reading width of a sensor kind: entries in the sensor's reading vector.",
+        "pub fn sensor_width(kind: i64) -> usize {",
+        "    SENSOR_WIDTHS[kind as usize]",
+        "}",
+        "/// Residual width of a sensor kind: a star tracker reading is a quaternion,",
+        "/// its residual a rotation vector.",
+        "pub fn sensor_residual_width(kind: i64) -> usize {",
+        "    SENSOR_RESIDUAL_WIDTHS[kind as usize]",
+        "}",
+    ]
     for key, prefix, rust_type in CODE_FAMILIES:
         if prefix == "CTRL":
             continue

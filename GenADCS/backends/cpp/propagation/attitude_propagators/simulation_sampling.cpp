@@ -66,12 +66,10 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
             entry.misalignment[i] = device.misalignment[i];
           }
           if constexpr (!std::is_same_v<T, omni::hardware::sensors::CoarseSunSensor>) {
-            for (int i = 0;
-                 i < (entry.code == hardware::SENSOR_AUTONOMOUS_STAR_TRACKER ? 3 : width); ++i) {
+            for (int i = 0; i < hardware::sensor_residual_width(entry.code); ++i) {
               if (entry.code != hardware::SENSOR_AUTONOMOUS_STAR_TRACKER)
                 entry.bias[i] = device.bias[i];
-              for (int j = 0;
-                   j < (entry.code == hardware::SENSOR_AUTONOMOUS_STAR_TRACKER ? 3 : width); ++j)
+              for (int j = 0; j < hardware::sensor_residual_width(entry.code); ++j)
                 entry.noise_cholesky(i, j) = device.noise_cholesky[i][j];
             }
           } else {

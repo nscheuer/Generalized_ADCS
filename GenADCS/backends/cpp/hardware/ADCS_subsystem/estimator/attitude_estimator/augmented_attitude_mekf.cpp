@@ -631,7 +631,7 @@ AugmentedState step_impl(
                             kind != SENSOR_FINE_SUN_SENSOR && kind != SENSOR_FINE_EARTH_SENSOR)) {
       continue;
     }
-    const int width = kind == SENSOR_MAGNETOMETER ? 3 : (kind == SENSOR_COARSE_SUN_SENSOR ? 1 : 2);
+    const int width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -710,7 +710,7 @@ AugmentedState step_impl(
     if (kind != SENSOR_GYROSCOPE && kind != SENSOR_AUTONOMOUS_STAR_TRACKER) {
       continue;
     }
-    const int width = kind == SENSOR_GYROSCOPE ? 3 : 4;
+    const int width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }

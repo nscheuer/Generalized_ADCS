@@ -2,6 +2,7 @@
 
 import numpy as np
 from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
@@ -772,7 +773,7 @@ def _step_augmented(
             SENSOR_FINE_EARTH_SENSOR,
         ):
             continue
-        width = 3 if kind == SENSOR_MAGNETOMETER else (1 if kind == SENSOR_COARSE_SUN_SENSOR else 2)
+        width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -864,7 +865,7 @@ def _step_augmented(
         kind = code[i]
         if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
             continue
-        width = 3 if kind == SENSOR_GYROSCOPE else 4
+        width = SENSOR_WIDTHS[kind]
         value = readings[offsets[i] : offsets[i] + width]
         if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue

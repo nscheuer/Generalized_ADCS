@@ -31,8 +31,8 @@ use math_native::{
 };
 
 use crate::runtime_codes::{
-    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
 };
 
 pub const COVARIANCE_SIZE: usize = 6;
@@ -143,12 +143,7 @@ fn predict_and_stack(
         if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let obs_width = match kind {
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
-            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
-            SENSOR_COARSE_SUN_SENSOR => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let offset = config.offsets[i];
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
@@ -163,14 +158,7 @@ fn predict_and_stack(
             // Applied one at a time after the stacked update (fine_sensor_updates).
             continue;
         }
-        let meas_width = if matches!(
-            kind,
-            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER | SENSOR_AUTONOMOUS_STAR_TRACKER
-        ) {
-            3
-        } else {
-            obs_width
-        };
+        let meas_width = sensor_residual_width(kind);
         dz_t.resize(m_total + meas_width, [0.0; SIGMA_COUNT]);
         res_all.resize(m_total + meas_width, 0.0);
         let mut coarse_sun_noise = None;

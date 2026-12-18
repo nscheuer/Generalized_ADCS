@@ -2,6 +2,8 @@
 
 import numpy as np
 from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
@@ -671,15 +673,7 @@ def step(
             SENSOR_FINE_EARTH_SENSOR,
         ):
             continue
-        obs_width = (
-            4
-            if kind == SENSOR_AUTONOMOUS_STAR_TRACKER
-            else (
-                3
-                if kind in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER)
-                else (1 if kind == SENSOR_COARSE_SUN_SENSOR else 2)
-            )
-        )
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
         if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
@@ -713,11 +707,7 @@ def step(
         q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
         count = q_pts.shape[0]
         dx_pts = _state_deviations(q_pts, w_pts, q, w)
-        meas_width = (
-            3
-            if kind in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER, SENSOR_AUTONOMOUS_STAR_TRACKER)
-            else obs_width
-        )
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         r = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
 
         if kind == SENSOR_GYROSCOPE:

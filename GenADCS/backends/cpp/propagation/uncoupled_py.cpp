@@ -806,18 +806,18 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
           int width = 0;
           if constexpr (std::is_same_v<T, hardware::sensors::Gyroscope>) {
             code = hardware::SENSOR_GYROSCOPE;
-            width = 3;
+            width = hardware::sensor_width(code);
           } else if constexpr (std::is_same_v<T, hardware::sensors::Magnetometer>) {
             code = hardware::SENSOR_MAGNETOMETER;
-            width = 3;
+            width = hardware::sensor_width(code);
           } else if constexpr (std::is_same_v<T, hardware::sensors::AutonomousStarTracker>) {
-            width = 4;
+            width = hardware::sensor_width(hardware::SENSOR_AUTONOMOUS_STAR_TRACKER);
           } else if constexpr (std::is_same_v<T, hardware::sensors::CoarseSunSensor>) {
-            width = 1;
+            width = hardware::sensor_width(hardware::SENSOR_COARSE_SUN_SENSOR);
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineSunSensor>) {
-            width = 2;
+            width = hardware::sensor_width(hardware::SENSOR_FINE_SUN_SENSOR);
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineEarthSensor>) {
-            width = 2;
+            width = hardware::sensor_width(hardware::SENSOR_FINE_EARTH_SENSOR);
           }
           if (width > 0) {
             if (code == hardware::SENSOR_GYROSCOPE || code == hardware::SENSOR_MAGNETOMETER) {

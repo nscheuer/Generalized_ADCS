@@ -50,49 +50,57 @@
       "kind": 0,
       "cls": "Gyroscope",
       "name": "gyroscope",
-      "width": 3
+      "width": 3,
+      "residual_width": 3
     },
     {
       "kind": 1,
       "cls": "Magnetometer",
       "name": "magnetometer",
-      "width": 3
+      "width": 3,
+      "residual_width": 3
     },
     {
       "kind": 2,
       "cls": "AutonomousStarTracker",
       "name": "autonomous_star_tracker",
-      "width": 4
+      "width": 4,
+      "residual_width": 3
     },
     {
       "kind": 3,
       "cls": "CoarseSunSensor",
       "name": "coarse_sun_sensor",
-      "width": 1
+      "width": 1,
+      "residual_width": 1
     },
     {
       "kind": 4,
       "cls": "FineSunSensor",
       "name": "fine_sun_sensor",
-      "width": 2
+      "width": 2,
+      "residual_width": 2
     },
     {
       "kind": 5,
       "cls": "FineEarthSensor",
       "name": "fine_earth_sensor",
-      "width": 2
+      "width": 2,
+      "residual_width": 2
     },
     {
       "kind": 6,
       "cls": "GNSS",
       "name": "gnss",
-      "width": 6
+      "width": 6,
+      "residual_width": 6
     },
     {
       "kind": 7,
       "cls": "Accelerometer",
       "name": "accelerometer",
-      "width": 3
+      "width": 3,
+      "residual_width": 3
     }
   ],
   "state": {
