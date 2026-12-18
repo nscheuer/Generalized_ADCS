@@ -15,6 +15,14 @@ from GenADCS.backends.shared._runtime_spec import (
     VELOCITY,
     MAGNETIC_IGRF14,
     MAGNETIC_WMM,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GNSS,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+    EST_EKF,
 )
 
 from GenADCS.backends.python.bias.bias import advance_bias
@@ -141,10 +149,14 @@ def prepare_sensors(
             fov[i] = record.fov_half_angles
         elif isinstance(record, StarTracker):
             fov[i] = record.fov_half_angle, record.earth_limb_margin
-    if np.any(code == 1) and environment.magnetic_field is None:
+    if np.any(code == SENSOR_MAGNETOMETER) and environment.magnetic_field is None:
         raise ValueError("magnetometer requires an environment magnetic model")
     if (
-        np.any((code == 2) | (code == 3) | (code == 4))
+        np.any(
+            (code == SENSOR_AUTONOMOUS_STAR_TRACKER)
+            | (code == SENSOR_COARSE_SUN_SENSOR)
+            | (code == SENSOR_FINE_SUN_SENSOR)
+        )
         and environment.ephemeris is None
     ):
         raise ValueError("Sun and star tracker sensors require an ephemeris")
@@ -458,14 +470,14 @@ def sample_sensors(
         c = chol[i]
         s = scalars[i]
         draw_count = 3
-        if kind == 3:
+        if kind == SENSOR_COARSE_SUN_SENSOR:
             draw_count = 1
-        elif kind == 4 or kind == 5:
+        elif kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             draw_count = 2
-        elif kind == 6:
+        elif kind == SENSOR_GNSS:
             draw_count = 6
         draw = standard_normals(seed, tick, i, draw_count)
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             a = rate_measurement(w, ori, mis, b[:3], c[:3, :3], s[0], False, False)
             if scaled:
                 b = _scaled_bias(
@@ -476,7 +488,7 @@ def sample_sensors(
                     ),
                 )
             v = rate_measurement(w, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw)
-        elif kind == 1:
+        elif kind == SENSOR_MAGNETOMETER:
             a = vector_measurement(
                 field, q, ori, mis, b[:3], c[:3, :3], s[0], False, False
             )
@@ -491,7 +503,7 @@ def sample_sensors(
             v = vector_measurement(
                 field, q, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw
             )
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             if star_tracker_earth_excluded(
                 -pos, q, ori, mis, fov[i, 1]
             ) or star_tracker_sun_excluded(sun, q, ori, mis, fov[i, 0]):
@@ -517,7 +529,7 @@ def sample_sensors(
                         continue
             a = star_tracker_measurement(q, ori, mis, c[:3, :3], False)
             v = star_tracker_measurement(q, ori, mis, c[:3, :3], True, draw)
-        elif kind == 3:
+        elif kind == SENSOR_COARSE_SUN_SENSOR:
             if illumination <= 0.0:
                 clean[offset] = np.nan
                 reading[offset] = np.nan
@@ -597,8 +609,8 @@ def sample_sensors(
                     )
                 ]
             )
-        elif kind == 4 or kind == 5:
-            direction = sun if kind == 4 else -pos
+        elif kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
+            direction = sun if kind == SENSOR_FINE_SUN_SENSOR else -pos
             if not fine_direction_available(
                 direction,
                 q,
@@ -606,7 +618,7 @@ def sample_sensors(
                 mis,
                 fov[i],
                 True,
-                illumination > 0 if kind == 4 else True,
+                illumination > 0 if kind == SENSOR_FINE_SUN_SENSOR else True,
             ):
                 continue
             a = fine_direction_measurement(
@@ -617,7 +629,7 @@ def sample_sensors(
             v = fine_direction_measurement(
                 direction, q, ori, mis, b[:2], c[:2, :2], True, True, draw
             )
-        elif kind == 6:
+        elif kind == SENSOR_GNSS:
             a = gnss_measurement(pos, vel, b, c, False, False)
             if scaled:
                 b = _scaled_bias(b, scale[i], a)
@@ -643,7 +655,11 @@ def sample_sensors(
 
 def expected_reading_width(config: SensorConfig) -> int:
     """Number of fine Sun and fine Earth sensors, one diagnostic column each."""
-    return int(np.count_nonzero((config.code == 4) | (config.code == 5)))
+    return int(
+        np.count_nonzero(
+            (config.code == SENSOR_FINE_SUN_SENSOR) | (config.code == SENSOR_FINE_EARTH_SENSOR)
+        )
+    )
 
 
 @njit(cache=True, nogil=True)
@@ -674,11 +690,11 @@ def count_missing_expected_readings(
     fov, enabled, offsets = config.fov, config.enabled, config.offsets
     width = 0
     for i in range(code.size):
-        if code[i] == 4 or code[i] == 5:
+        if code[i] == SENSOR_FINE_SUN_SENSOR or code[i] == SENSOR_FINE_EARTH_SENSOR:
             width += 1
     if width == 0:
         return
-    if estimator_kind == 2:
+    if estimator_kind == EST_EKF:
         # The EKF carries a quaternion covariance; map it to the rotation error.
         jacobian = np.zeros((3, 4))
         jacobian[:, 0] = -2.0 * q[1:]
@@ -688,7 +704,7 @@ def count_missing_expected_readings(
         attitude_covariance = np.ascontiguousarray(covariance[:3, :3])
     sun = np.zeros(3)
     illumination = 0.0
-    if np.any(code == 4) and p.ephemeris_segments.size:
+    if np.any(code == SENSOR_FINE_SUN_SENSOR) and p.ephemeris_segments.size:
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
             utc_jd_to_tdb_jd(jd),
@@ -702,10 +718,10 @@ def count_missing_expected_readings(
     column = start
     for i in range(code.size):
         kind = code[i]
-        if kind != 4 and kind != 5:
+        if kind != SENSOR_FINE_SUN_SENSOR and kind != SENSOR_FINE_EARTH_SENSOR:
             continue
         expected = fine_direction_expected(
-            sun if kind == 4 else -pos,
+            sun if kind == SENSOR_FINE_SUN_SENSOR else -pos,
             q,
             orientation[i],
             misalignment[i],
@@ -713,7 +729,7 @@ def count_missing_expected_readings(
             attitude_covariance,
             EXPECTED_READING_MARGIN_SIGMA,
             enabled[i],
-            illumination > 0 if kind == 4 else True,
+            illumination > 0 if kind == SENSOR_FINE_SUN_SENSOR else True,
         )
         arrived = np.all(np.isfinite(reading[offsets[i] : offsets[i] + 2]))
         prior = index - 1 if previous_index < 0 else previous_index
@@ -737,7 +753,14 @@ def attitude_references(
     sun = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
-    if np.any((code == 2) | (code == 3) | (code == 4)) and p.ephemeris_segments.size:
+    if (
+        np.any(
+            (code == SENSOR_AUTONOMOUS_STAR_TRACKER)
+            | (code == SENSOR_COARSE_SUN_SENSOR)
+            | (code == SENSOR_FINE_SUN_SENSOR)
+        )
+        and p.ephemeris_segments.size
+    ):
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
             utc_jd_to_tdb_jd(jd),
@@ -747,7 +770,7 @@ def attitude_references(
         )
         sun = sun_position - pos
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
-    if np.any(code == 1):
+    if np.any(code == SENSOR_MAGNETOMETER):
         if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h

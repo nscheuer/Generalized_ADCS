@@ -1149,8 +1149,8 @@ impl PySunAngleAbove {
     }
 }
 
-/// Trigger that holds while the spherical altitude, the norm of the position minus the Earth radius
-/// of 6378137 m, is below alt_m.
+/// Trigger that holds while the spherical altitude, the norm of the position minus the WGS 84
+/// equatorial radius, is below alt_m.
 ///
 /// Create the trigger with alt_m in m (finite and nonnegative).
 #[pyclass(name = "AltitudeBelow", extends = PyTrigger)]
@@ -1174,8 +1174,8 @@ impl PyAltitudeBelow {
     }
 }
 
-/// Trigger that holds while the spherical altitude, the norm of the position minus the Earth radius
-/// of 6378137 m, is above alt_m.
+/// Trigger that holds while the spherical altitude, the norm of the position minus the WGS 84
+/// equatorial radius, is above alt_m.
 ///
 /// Create the trigger with alt_m in m (finite and nonnegative).
 #[pyclass(name = "AltitudeAbove", extends = PyTrigger)]

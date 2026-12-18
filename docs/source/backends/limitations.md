@@ -22,6 +22,11 @@ it. Assigning a custom estimator directly to a mode raises `NotImplementedError`
 Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
 controller or estimator, then pass the rebuilt arguments to `simulate()`.
 
+Pass `onboard_inputs=OnboardInputs()` explicitly to require onboard estimates.
+Under the legacy defaults, omitting `onboard_inputs` lets a controller without
+an estimator receive the simulated true attitude and rate. Check the input
+policy when comparing an older run with a new one.
+
 (solver-backend-support)=
 ### Choosing an execution path
 
@@ -33,8 +38,9 @@ controller or estimator, then pass the rebuilt arguments to `simulate()`.
 | Constellation, DOP853 or split | Run one member at a time. Use one subsystem estimator per satellite. | Built-in laws only |
 | Split attitude with `AdaptiveRK45AttitudePropagator` | Unimplemented | Unavailable |
 
-For a controller that uses attitude feedback, set an estimator explicitly.
-When there is no estimator the controller can receive simulated truth. Check
+For attitude feedback, configure an estimator or explicitly select the
+ideal inputs required by the controller. Choosing an ideal attitude leaves
+the rate source unchanged. Check
 the first active command, held command, reset after a mode change and actuator
 limits against independently calculated values. Test replay with the law
 reattached, including any initial state it needs.
@@ -55,7 +61,8 @@ wrap the whole control law in `CustomController` on Python.
 
 - **[Augmented attitude filters](hardware/estimator.md).** Constant-rate
   propagation supports sensor biases only. Select dynamics to estimate
-  inertia, residual dipole or external torque.
+  inertia, residual dipole or external torque. Select the terms to include
+  in `disturbance_torques`. None are included by default.
 - **Pointing goals.** Use an exported goal class. All three backends reject
   subclasses with `NotImplementedError` during setup, even when they inherit
   `reference()` unchanged. To change the pointing axis, use `boresight` on
@@ -63,6 +70,10 @@ wrap the whole control law in `CustomController` on Python.
   [Adding a pointing goal](../contributing/adding_a_goal.md).
 - **Sensors.** Use built-in sensor types. The compiled sampler evaluates
   the built-in measurement models. It cannot call a Python override.
+- **Fine Sun and Earth sensors.** Give each axis a field-of-view half-angle
+  in radians greater than zero and at most π/2. All three backends enforce
+  these bounds. An unavailable reading and a finite reading near the edge
+  have different [filter behavior](hardware/estimator.md).
 - **Sensor errors.** Supply a covariance matrix for Gaussian noise, or
   scalar `noise_variance` for `CoarseSunSensor`. Sensors accept
   [bias models](bias/index.md) except `AutonomousStarTracker`, which applies
@@ -87,9 +98,10 @@ wrap the whole control law in `CustomController` on Python.
   Nonzero noise raises `NotImplementedError` at setup. Positive specific
   impulse (`isp`, seconds) is stored for reference. Mass stays constant
   and the simulation does not track propellant consumption.
-- **Standalone noise.** Use `Noise(covariance=...)` or
-  `GaussianWhiteNoise(sigma)` for direct Gaussian samples. Each object
-  starts at seed zero and keeps its own draw count on every backend.
+- **Standalone noise.** Use `Noise(covariance=...)` for direct Gaussian
+  samples on any backend. Python and Rust also expose
+  `GaussianWhiteNoise(sigma)`. Each object starts at seed zero and keeps
+  its own draw count.
   The flicker, Gauss–Markov, quantization and uniform parameter objects
   do not implement sampling: their `apply` raises `NotImplementedError`.
   Invalid parameters, such as a negative standard deviation or step size,

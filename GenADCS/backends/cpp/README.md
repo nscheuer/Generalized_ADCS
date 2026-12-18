@@ -127,8 +127,9 @@ points remain available for callers that do not need simulation sampling.
 
 Coupled RK4 and DOP853 simulations also sample sensors and update persistent
 estimator state inside native integration, with the GIL released. DOP853 stops
-at the common recording/sensor grid; rejected trial steps do not sample sensors
-or advance the estimator. Native progress uses the same completed/total and
+for scheduled control and sensor updates. It interpolates output times inside
+accepted steps. Rejected trial steps do not sample sensors or advance the
+estimator. Native progress uses the same completed/total and
 step/s display as Keplerian + RK4 and includes sampling and estimation work.
 Python performs result assembly after the native simulation returns.
 

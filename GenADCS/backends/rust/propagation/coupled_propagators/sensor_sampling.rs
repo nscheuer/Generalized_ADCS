@@ -3,8 +3,10 @@ use super::{
     sensor_kernels as k,
     simulation_sampling::{
         advance_biases, earthshine, estimator_config, gate_moon, scaled_bias, EstimateState,
-        ModelDisturbances, ModelSatellite, SensorSpec, SimulationSampler, StarGate, SENSOR_NAMES,
-        SENSOR_WIDTH,
+        ModelDisturbances, ModelSatellite, SensorSpec, SimulationSampler, StarGate,
+        SENSOR_ACCELEROMETER, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+        SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GNSS, SENSOR_GYROSCOPE,
+        SENSOR_MAGNETOMETER, SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -299,7 +301,7 @@ fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpe
     };
     // A star tracker applies no bias. For the others `bias` is the current
     // value, which is also what the estimator is told.
-    if kind != 2 {
+    if kind != SENSOR_AUTONOMOUS_STAR_TRACKER {
         let model = record.getattr("bias_model")?;
         let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
         fill(&mut c.bias, record.getattr("bias")?)?;
@@ -309,11 +311,11 @@ fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpe
         fill(&mut c.bias_upper, upper)?;
         fill(&mut c.bias_scale, model.getattr("scale_factor_error")?)?;
     }
-    if kind != 6 {
+    if kind != SENSOR_GNSS {
         c.ori = record.getattr("orientation")?.extract()?;
         c.mis = record.getattr("misalignment")?.extract()?;
     }
-    if kind == 3 {
+    if kind == SENSOR_COARSE_SUN_SENSOR {
         c.normal = record.getattr("normal")?.extract()?;
         c.sensitivity = record.getattr("sensitivity")?.extract()?;
         c.std = record.getattr("noise_std")?.extract()?;
@@ -325,16 +327,23 @@ fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpe
             fill(target, row)?;
         }
     }
-    if [0, 1, 3, 7].contains(&kind) {
+    if [
+        SENSOR_GYROSCOPE,
+        SENSOR_MAGNETOMETER,
+        SENSOR_COARSE_SUN_SENSOR,
+        SENSOR_ACCELEROMETER,
+    ]
+    .contains(&kind)
+    {
         c.saturation = record.getattr("saturation_value")?.extract()?;
     }
-    if kind == 2 || kind == 3 {
+    if kind == SENSOR_AUTONOMOUS_STAR_TRACKER || kind == SENSOR_COARSE_SUN_SENSOR {
         c.fov[0] = record.getattr("fov_half_angle")?.extract()?;
     }
-    if kind == 2 {
+    if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
         c.fov[1] = record.getattr("earth_limb_margin")?.extract()?;
     }
-    if kind == 4 || kind == 5 {
+    if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
         c.fov = record.getattr("fov_half_angles")?.extract()?;
     }
     Ok(c)
@@ -382,7 +391,7 @@ fn star_gates(
         .iter()
         .zip(specs)
         .map(|(record, spec)| {
-            if spec.kind == 2 {
+            if spec.kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
                 star_gate(py, record, environment)
             } else {
                 Ok(None)
@@ -596,7 +605,7 @@ fn sampling_magnetic_model(
     has_magnetometer: bool,
     need_aug_mag: bool,
 ) -> PyResult<Option<magnetic_native::NativeMagneticField>> {
-    use super::simulation_sampling::{MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
+    use crate::runtime_codes::{MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
     use magnetic_native::NativeMagneticField;
 
     if runtime.magnetic.is_some() || !(has_magnetometer || need_aug_mag) {
@@ -915,14 +924,20 @@ pub(super) fn attach_orbit_estimator(
         .map_err(PyValueError::new_err)
 }
 
-pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> PyResult<PyObject> {
+/// Consume the completed histories once. Each sensor pair moves into NumPy,
+/// while the packed orbit and attitude histories are split into independent fields.
+pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> PyResult<PyObject> {
     let result = PyDict::new(py);
     let rows = sampler.recorded_rows;
-    for k in 0..8 {
+    let sensors = sampler
+        .recorded_clean
+        .into_iter()
+        .zip(sampler.recorded_reading);
+    for (k, (clean, reading)) in sensors.enumerate() {
         let cols = sampler.counts[k];
-        let clean = Array2::from_shape_vec((rows, cols), sampler.recorded_clean[k].clone())
+        let clean = Array2::from_shape_vec((rows, cols), clean)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let reading = Array2::from_shape_vec((rows, cols), sampler.recorded_reading[k].clone())
+        let reading = Array2::from_shape_vec((rows, cols), reading)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item(format!("{}_clean", SENSOR_NAMES[k]), clean.into_pyarray(py))?;
         result.set_item(
@@ -930,9 +945,9 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             reading.into_pyarray(py),
         )?;
     }
-    if let Some(orbit) = sampler.orbit.as_ref() {
+    if let Some(orbit) = sampler.orbit {
         let width = adcs_subsystem::estimator::orbit_estimator::base::ORBIT_RECORD_WIDTH;
-        let values = Array2::from_shape_vec((rows, width), orbit.recorded.clone())
+        let values = Array2::from_shape_vec((rows, width), orbit.recorded)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         for (name, start, end) in [
             ("estimated_position", 0, 3),
@@ -947,7 +962,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
     }
     let layout = &sampler.layout;
     if layout.width > 0 {
-        let e = Array2::from_shape_vec((rows, layout.width), sampler.recorded_estimates.clone())
+        let e = Array2::from_shape_vec((rows, layout.width), sampler.recorded_estimates)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         // One layout for every estimator of the run (see RecordLayout).
         let slices: [(&str, usize, usize); 11] = [
@@ -977,15 +992,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         }
         let expected = Array2::from_shape_vec(
             (rows, sampler.expected_width),
-            sampler.recorded_expected_missing.clone(),
+            sampler.recorded_expected_missing,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
-        let skipped = Array2::from_shape_vec(
-            (rows, sampler.specs.len()),
-            sampler.recorded_skipped.clone(),
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let skipped = Array2::from_shape_vec((rows, sampler.specs.len()), sampler.recorded_skipped)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("skipped_measurements", skipped.into_pyarray(py))?;
         if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
@@ -1231,7 +1243,7 @@ impl<'a> Truth<'a> {
 
     /// The direction a fine Sun (kind 4) or fine Earth sensor (kind 5) measures.
     fn fine_target(&self, kind: usize) -> [f64; 3] {
-        if kind == 4 {
+        if kind == SENSOR_FINE_SUN_SENSOR {
             self.sun
         } else {
             self.earth
@@ -1243,16 +1255,16 @@ impl<'a> Truth<'a> {
 /// field of view, a blinded star tracker or a closed star gate prevents one.
 fn sensor_available(s: &SensorSpec, gate: Option<&StarGate>, truth: &Truth) -> bool {
     let available = match s.kind {
-        2 => s.tracker_available(truth.earth, truth.sun, truth.q),
-        3 => truth.visible,
-        4 | 5 => k::fine_direction_available(
+        SENSOR_AUTONOMOUS_STAR_TRACKER => s.tracker_available(truth.earth, truth.sun, truth.q),
+        SENSOR_COARSE_SUN_SENSOR => truth.visible,
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => k::fine_direction_available(
             truth.fine_target(s.kind),
             truth.q,
             s.ori,
             s.mis,
             s.fov,
             true,
-            s.kind == 5 || truth.visible,
+            s.kind == SENSOR_FINE_EARTH_SENSOR || truth.visible,
         ),
         _ => true,
     };
@@ -1408,12 +1420,14 @@ fn store_measurement(
             }
         };
         match s.kind {
-            0 => store(&measure_gyroscope(s, truth, errors, noisy)),
-            1 => store(&measure_vector(s, truth.field, truth, errors, noisy)),
-            2 => store(&measure_star_tracker(s, truth, errors, noisy)),
-            3 => store(&[measure_coarse_sun(s, truth, errors, noisy)]),
-            4 | 5 => store(&measure_fine_direction(s, truth, errors, noisy)),
-            7 => store(&measure_vector(s, truth.specific, truth, errors, noisy)),
+            SENSOR_GYROSCOPE => store(&measure_gyroscope(s, truth, errors, noisy)),
+            SENSOR_MAGNETOMETER => store(&measure_vector(s, truth.field, truth, errors, noisy)),
+            SENSOR_AUTONOMOUS_STAR_TRACKER => store(&measure_star_tracker(s, truth, errors, noisy)),
+            SENSOR_COARSE_SUN_SENSOR => store(&[measure_coarse_sun(s, truth, errors, noisy)]),
+            SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
+                store(&measure_fine_direction(s, truth, errors, noisy))
+            }
+            SENSOR_ACCELEROMETER => store(&measure_vector(s, truth.specific, truth, errors, noisy)),
             _ => store(&measure_gnss(s, truth, errors, noisy)),
         }
     }
@@ -1507,9 +1521,9 @@ impl EstimatorRun {
         self.readings.fill(f64::NAN);
         for (i, s) in specs.iter().enumerate() {
             self.config.reference[i] = match s.kind {
-                1 => truth.field,
-                3 | 4 => truth.sun,
-                5 => truth.earth,
+                SENSOR_MAGNETOMETER => truth.field,
+                SENSOR_COARSE_SUN_SENSOR | SENSOR_FINE_SUN_SENSOR => truth.sun,
+                SENSOR_FINE_EARTH_SENSOR => truth.earth,
                 _ => [0.0; 3],
             };
             for j in 0..SENSOR_WIDTH[s.kind] {

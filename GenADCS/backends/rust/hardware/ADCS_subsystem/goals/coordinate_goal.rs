@@ -89,7 +89,7 @@ impl CoordinateGoal {
         if !(-180.0..=180.0).contains(&lon) {
             return Err("longitude must be between -180 and 180 degrees".into());
         }
-        if alt_km < -6378.137 {
+        if alt_km < -crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M / 1000.0 {
             return Err("altitude is below the WGS84 ellipsoid center".into());
         }
         let target_ecef_m = Self::geodetic_to_ecef(lat, lon, alt_km);
@@ -130,8 +130,8 @@ impl CoordinateGoal {
     pub fn geodetic_to_ecef(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
         let lat = lat_deg.to_radians();
         let lon = lon_deg.to_radians();
-        let semi_major = 6378137.0;
-        let flattening = 1.0 / 298.257223563;
+        let semi_major = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
+        let flattening = 1.0 / crate::earth_constants::WGS84_INVERSE_FLATTENING;
         let eccentricity_sq = flattening * (2.0 - flattening);
         let altitude_m = alt_km * 1000.0;
         let sin_lat = lat.sin();

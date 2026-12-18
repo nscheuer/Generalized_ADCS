@@ -20,25 +20,6 @@
 
 namespace omni::hardware {
 
-inline constexpr int GOAL_NONE = 0;
-inline constexpr int GOAL_NADIR = 1;
-inline constexpr int GOAL_ZENITH = 2;
-inline constexpr int GOAL_ALONG_TRACK = 3;
-inline constexpr int GOAL_CROSS_TRACK = 4;
-inline constexpr int GOAL_VELOCITY = 5;
-inline constexpr int GOAL_SUN = 6;
-inline constexpr int GOAL_COORDINATE = 7;
-inline constexpr int GOAL_COORDINATE_FMC = 8;
-inline constexpr int GOAL_QUATERNION = 9;
-inline constexpr int GOAL_ANGULAR_RATE = 10;
-inline constexpr int GOAL_VECTOR = 11;
-inline constexpr int GOAL_TWO_VECTOR = 12;
-inline constexpr int GOAL_BFIELD = 13;
-inline constexpr int GOAL_ANTI_BFIELD = 14;
-inline constexpr int GOAL_PERP_BFIELD = 15;
-
-inline constexpr int GOAL_PARAM_WIDTH = 4;
-
 class GoalTable {
 public:
   GoalTable();

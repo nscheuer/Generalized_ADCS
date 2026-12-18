@@ -1,5 +1,8 @@
 use std::cell::Cell;
 
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_MAGNETOMETER,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
@@ -181,9 +184,9 @@ pub(crate) fn parse_sensor_config(
             let ref_mat = reference_rows(py, refs)?;
             code.iter()
                 .map(|&k| match k {
-                    1 => ref_mat[0],
-                    3 | 4 => ref_mat[1],
-                    5 => ref_mat[2],
+                    SENSOR_MAGNETOMETER => ref_mat[0],
+                    SENSOR_COARSE_SUN_SENSOR | SENSOR_FINE_SUN_SENSOR => ref_mat[1],
+                    SENSOR_FINE_EARTH_SENSOR => ref_mat[2],
                     _ => [0.0, 0.0, 0.0],
                 })
                 .collect()

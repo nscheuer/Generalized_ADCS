@@ -22,15 +22,16 @@ propagator's base step `dt`:
 
 | Clock | Configured by | Runs every | What runs |
 |---|---|---|---|
-| Integrator step | `propagator.dt` | 1 step (`dt`) | State integration (orbit, attitude, wheel momentum) |
+| Base clock | `propagator.dt` | `dt` | Fixed RK4 step or scheduling interval for adaptive DOP853 |
 | ADCS tick | `ADCSSubsystem(N=...)` | `N_adcs` steps (`N_sensor = N_est = N_sm = N_ctrl`) | ADCS mode and masks, sensor sampling, estimator update, controller |
 | OBC tick | `OBCSubsystem(N=...)` | `N_obc` steps | FDIR monitors, OBC state machine, telecommand timeline |
 | Recording | `ResultsFormat(N=...)` | `N_save` steps | Saves a state and telemetry row to `SimulationResult` |
 
 Between ADCS ticks, actuator commands (wheel torques and magnetorquer dipoles)
 are held constant. In `simulate()`, `CoupledDOP853Propagator` stops at
-scheduled ADCS updates and result rows. The `obc.N` clock adds stops when
-the OBC has a state machine.
+scheduled ADCS updates. The `obc.N` clock adds stops when the OBC has a
+state machine. A recording between these updates can use
+{ref}`dense output <dop853-recording>` without interrupting the integrator.
 
 ```{image} /_static/diagrams/every_n_steps-light.svg
 :class: only-light

@@ -1,5 +1,6 @@
 #include "goals.hpp"
 
+#include "../runtime_codes.hpp"
 #include "environment/native_models.hpp"
 #include "hardware/renamed_alt_py.hpp"
 
@@ -103,20 +104,20 @@ shared_field_model(int kind, bool include_static) {
   static std::shared_ptr<const omni::environment::MagneticFieldModel> chaos[2];
   static std::shared_ptr<const omni::environment::MagneticFieldModel> wmm;
   const std::lock_guard<std::mutex> guard(lock);
-  if (kind == 1) {
+  if (kind == omni::hardware::MAGNETIC_IGRF14) {
     if (!igrf) {
       igrf = std::make_shared<omni::environment::IGRF14>();
     }
     return igrf;
   }
-  if (kind == 2) {
+  if (kind == omni::hardware::MAGNETIC_CHAOS8) {
     auto &model = chaos[include_static ? 1 : 0];
     if (!model) {
       model = std::make_shared<omni::environment::CHAOS8>(include_static);
     }
     return model;
   }
-  if (kind == 3) {
+  if (kind == omni::hardware::MAGNETIC_WMM) {
     if (!wmm) {
       wmm = std::make_shared<omni::environment::WMM>();
     }

@@ -45,6 +45,26 @@ $$J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T).$$
 
 Set `center_of_mass` to the same offset. It determines the lever arms for panels, thrusters and body-fixed forces without changing the inertia. A [body-fixed force](../backends/dynamics/body_fixed_force_model.md) at `point_b` has lever arm `point_b - center_of_mass`. With `point_b=None` it acts through the centre of mass and produces no torque. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
 
+### Check inputs that still have the right shape
+
+| Input | What to check in the new simulation |
+| --- | --- |
+| Orbit elements | `OrbitalState.from_keplerian` and `to_keplerian` use metres and radians. Convert any old kilometre and degree inputs. The TLE methods are `from_tle` and `to_tle`. |
+| Panel normal | `SatellitePanel.orientation` takes XYZ Euler angles in radians. For a normal along body +X, use `(0, np.pi / 2, 0)`. Passing `(1, 0, 0)` rotates the local +Z normal by one radian around X. Check the defaults `cd=2.2` and `eta_a=1.0`. |
+| Six-state covariance | The MEKF and six-state UKFs take attitude error first and body rate second. To move from rate-first order, permute both rows and columns, including the cross terms. This permutation alone does not convert units or attitude-error conventions. |
+| Estimator hardware | Pass your design as `model_satellite` in place of the old `est_satellite`. Use [per-filter overrides](../backends/hardware/satellite.md) when the filters have different calibrations. |
+
+For a coupled run with J2 alone, include
+`ZonalForceModel(geometry, environment, degrees=(2,))` in `DynamicsConfig.forces`.
+With no zonal model the orbit has central gravity only unless you add other forces.
+`NRLMSISE00()` uses fixed solar fluxes of 150 sfu and Ap of 4. Supply
+[`space_weather`](../backends/environment/atmosphere.md) to use recorded values.
+
+The [attitude filters](../backends/hardware/estimator.md) include only the
+disturbance torques you select in `disturbance_torques`. The default is empty.
+For an estimated sensor bias, set `sensor_bias_psd` to model random walk
+in the filter. Its default is zero even when the simulated sensor drifts.
+
 ### Desaturation targets are per wheel
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).

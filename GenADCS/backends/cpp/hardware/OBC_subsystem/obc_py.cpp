@@ -472,16 +472,16 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<obc::AltitudeBelow, obc::Trigger, std::shared_ptr<obc::AltitudeBelow>>(
       module, "AltitudeBelow",
-      "Trigger that holds while the spherical altitude, the norm of the position minus the Earth "
-      "radius of 6378137 m, is below alt_m.")
+      "Trigger that holds while the spherical altitude, the norm of the position minus the WGS 84 "
+      "equatorial radius, is below alt_m.")
       .def(py::init<double>(), py::arg("alt_m"),
            "Create the trigger with alt_m in m (finite and nonnegative).")
       .def_property_readonly("alt_m", &obc::AltitudeBelow::alt_m);
 
   py::class_<obc::AltitudeAbove, obc::Trigger, std::shared_ptr<obc::AltitudeAbove>>(
       module, "AltitudeAbove",
-      "Trigger that holds while the spherical altitude, the norm of the position minus the Earth "
-      "radius of 6378137 m, is above alt_m.")
+      "Trigger that holds while the spherical altitude, the norm of the position minus the WGS 84 "
+      "equatorial radius, is above alt_m.")
       .def(py::init<double>(), py::arg("alt_m"),
            "Create the trigger with alt_m in m (finite and nonnegative).")
       .def_property_readonly("alt_m", &obc::AltitudeAbove::alt_m);
