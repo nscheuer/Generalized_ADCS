@@ -4,6 +4,7 @@ use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -285,7 +286,7 @@ fn predict(
     dt: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         matrix::<3, 3>(py, acceleration_psd, "acceleration_psd")?,
@@ -305,7 +306,7 @@ fn correct(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, residual, "residual")?,
@@ -326,7 +327,7 @@ fn correct_gyro(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct_gyro(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, measured_rate, "measured_rate")?,
@@ -347,7 +348,7 @@ fn correct_star_tracker(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct_star_tracker(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, measured_quaternion, "measured quaternion")?,
@@ -377,7 +378,7 @@ fn step(
         .call_method0("ravel")?
         .extract()?;
     let state = attitude_mekf::step(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix(py, p, "covariance")?,
         matrix(py, acceleration_psd, "acceleration_psd")?,

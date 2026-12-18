@@ -154,6 +154,8 @@ def correct(
     h: np.ndarray,
     covariance: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    # The additive update could turn a zero quaternion into a nonzero one.
+    normalize_quaternion(q)
     s = h @ p @ h.T + covariance
     solved, ok = innovation_solve(s, h @ p)
     if not ok:

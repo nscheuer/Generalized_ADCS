@@ -5,6 +5,7 @@ use pyo3::pyclass_init::PyClassInitializer;
 use super::attitude_mekf_py::parse_sensor_config;
 use super::attitude_sequential_ukf::{self, AttitudeSequentialUKF};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -207,7 +208,7 @@ fn ukf_predict(
     kappa: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_sequential_ukf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
@@ -249,7 +250,7 @@ fn ukf_step(
         .call_method0("ravel")?
         .extract()?;
     let state = attitude_sequential_ukf::step_with_switches(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
