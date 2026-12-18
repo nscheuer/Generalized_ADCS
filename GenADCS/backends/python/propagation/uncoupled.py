@@ -99,7 +99,10 @@ from GenADCS.backends.python.propagation._sensor_history import (
     prepare_history_row,
 )
 from GenADCS.backends.python.state import State
-from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
+from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import (
+    set_reference_attitude,
+    set_reference_with_rates,
+)
 
 
 @njit(cache=True, nogil=True)
@@ -390,6 +393,29 @@ def _orbit_after(
 
 
 @njit(cache=True, nogil=True)
+def _set_orbit_reference(
+    y: np.ndarray,
+    epoch_jd: float,
+    mode: int,
+    runtime: RuntimeParameters,
+    sgp4_record: np.ndarray,
+    initial_jd: float,
+    elapsed: float,
+) -> None:
+    if sgp4_record.size == 0:
+        set_reference_attitude(y, epoch_jd, mode, runtime)
+        return
+    # SGP4's reported velocity defines the tangent but can differ from dr/dt.
+    # Differentiate both channels at fixed offsets, independent of solver dt.
+    h = 0.2
+    r0, v0 = _orbit_after(y, runtime.mu, sgp4_record, initial_jd, elapsed, -h)
+    r1, v1 = _orbit_after(y, runtime.mu, sgp4_record, initial_jd, elapsed, h)
+    set_reference_with_rates(
+        y, epoch_jd, mode, runtime, (r1 - r0) / (2.0 * h), (v1 - v0) / (2.0 * h)
+    )
+
+
+@njit(cache=True, nogil=True)
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,
@@ -480,7 +506,15 @@ def _simulate_uncoupled_loop(
             )
         check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
-            set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
+            _set_orbit_reference(
+                y,
+                epoch_jd + step_dt / SECONDS_PER_DAY,
+                reference_mode,
+                runtime,
+                sgp4_record,
+                initial_jd,
+                orbit_elapsed + step_dt,
+            )
         completed = row + 1
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
@@ -868,7 +902,15 @@ def simulate_uncoupled(
         elapsed[-1] = tf
     output = np.empty((elapsed.size, y.size), dtype=np.float64)
     if reference_mode >= 0:
-        set_reference_attitude(y, state.orbit.julian_date, reference_mode, runtime)
+        _set_orbit_reference(
+            y,
+            state.orbit.julian_date,
+            reference_mode,
+            runtime,
+            sgp4_record,
+            state.orbit.julian_date,
+            sgp4_residual_s,
+        )
     output[0] = y
     sensor_config = prepare_sensors(
         satellite.adcs.sensors if sensor_every else [], environment
