@@ -24,6 +24,16 @@ from .base import (
 GNSS_CODE = 6
 
 
+class FlightSources(NamedTuple):
+    """Compile the per-satellite selection once, independently of plant dynamics."""
+
+    selected: bool = False
+    ideal_attitude: bool = False
+    ideal_rate: bool = False
+    strict: bool = False
+    member: int = 0
+
+
 class OrbitRuntime(NamedTuple):
     """Numeric orbit-estimator state for one run (``kind`` 0 means none)."""
 
@@ -36,18 +46,31 @@ class OrbitRuntime(NamedTuple):
     process_noise: np.ndarray
     status: np.ndarray
     gnss_noise: np.ndarray
+    sources: FlightSources = FlightSources()
 
 
 def prepare_orbit_runtime(
     estimator: OrbitEstimator | None,
     use_estimated: bool = True,
     sensors: Sequence[Any] = (),
+    satellite: Any = None,
 ) -> OrbitRuntime:
     """Validate the estimator against the sensors and copy its numeric state."""
+    policy = getattr(satellite, "_onboard_inputs", None)
+    sources = FlightSources()
+    if policy is not None:
+        sources = FlightSources(
+            True,
+            policy.attitude == "ideal",
+            policy.angular_rate == "ideal",
+            policy.on_missing == "raise",
+            getattr(satellite, "_onboard_member", 0),
+        )
+        use_estimated = policy.orbit == "estimated"
     if estimator is None:
         return OrbitRuntime(
             ORBIT_NONE,
-            False,
+            sources.selected and use_estimated,
             0,
             False,
             np.zeros(6),
@@ -55,6 +78,7 @@ def prepare_orbit_runtime(
             np.zeros((6, 6)),
             np.zeros(2, dtype=np.int64),
             np.empty((0, 6, 6)),
+            sources,
         )
     if not isinstance(estimator, OrbitEstimator):
         raise TypeError("orbit_estimator must be an OrbitEstimator")
@@ -75,6 +99,7 @@ def prepare_orbit_runtime(
         estimator.process_noise.copy(),
         np.array([int(state.valid), int(state.predicted)], dtype=np.int64),
         gnss_noise,
+        sources,
     )
 
 
@@ -136,12 +161,15 @@ def orbit_tick(
     """Update the orbit estimate at a sensor tick and return the GNC orbit.
 
     The returned 6-vector is the estimated ``[r, v]`` when the estimate exists
-    and ``use_estimated`` is set, otherwise the true ``y[7:13]``. A controller
+    and ``use_estimated`` is set. With explicit estimated navigation, missing
+    data yield NaNs. Ideal or legacy sources allow ``y[7:13]``. A controller
     that needs an orbit must also check :func:`missing_goal_orbit` before
     using that vector. With an estimate the last 42 columns of ``estimates_row`` receive position,
     velocity and the row-major covariance.
     """
     if rt.kind == ORBIT_NONE:
+        if rt.sources.selected and rt.use_estimated:
+            return np.full(6, np.nan)
         return y[7:13].copy()
     z, noise = gnss_measurements(reading_row, sensor_config, rt.gnss_noise)
     orbit_update(
@@ -163,6 +191,8 @@ def orbit_tick(
         estimates_row[n - 36 : n] = rt.covariance.ravel()
         if rt.use_estimated:
             return rt.x.copy()
+    if rt.sources.selected and rt.use_estimated:
+        return np.full(6, np.nan)
     return y[7:13].copy()
 
 

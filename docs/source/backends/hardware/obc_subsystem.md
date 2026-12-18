@@ -166,6 +166,56 @@ epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
 seconds as tied. Two genuinely different deadlines can fall on the same tick
 and still be ordered by time.
 
+## What the flight software can see
+
+Pass an `OnboardInputs` selection to `simulate`, `simulate_constellation`,
+`simulate_mc` or a simulation session. For example, to test a controller
+with a real attitude filter, a perfectly known orbit and ideal wheel readings,
+add this argument to the simulation.
+
+```python
+from GenADCS import OnboardInputs
+
+inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
+# Pass onboard_inputs=inputs alongside the usual simulation arguments.
+```
+
+| Input | Default in `OnboardInputs()` | Explicit alternative |
+| --- | --- | --- |
+| `attitude` | Active estimator's quaternion | `"ideal"` gives the simulated orientation |
+| `angular_rate` | Active rate estimate or an available gyro reading for a determination method | `"ideal"` gives the simulated body rate |
+| `orbit` | Navigation prior or latest solution | `"ideal"` gives the simulated position and velocity |
+| `wheel_momentum` | No telemetry | `"ideal"` supplies simulated rotor momentum |
+
+Each choice is independent. An ideal orbit leaves the attitude and rate
+estimates in use. A fixed quaternion controller can work without an orbit.
+For an idealized pointing experiment without an estimator, set
+`attitude="ideal"` and `angular_rate="ideal"` and supply the other signals
+the experiment needs. A passive spacecraft needs none of these choices.
+
+Hardware knowledge is a separate question. Passing `model_satellite=satellite`
+gives the onboard models the spacecraft's hardware parameters. It cannot supply
+a missing orbit, attitude, rate or wheel reading. Wheel users must opt into
+ideal momentum readings at setup, including consumers in later modes.
+A noisy wheel telemetry model is not implemented.
+
+With `on_missing="raise"`, a required input that is unavailable stops the run.
+For a mission that deliberately waits for acquisition, choose
+`on_missing="inhibit"`. Unknown comparisons cannot select a mode, and a
+dependent controller requests zero until it has the inputs it needs.
+Independent telecommands, valid alternative transitions and sensor-only
+controllers can still run. A numerical estimator failure follows the separate
+fault policy below. The OBC uses the prior or the most recent completed
+update. A controller can use a measurement made later on that same tick.
+
+For a fleet, pass one selection or a list with one per member. The saved run
+configuration records the selection for replay. Physics, sensor generation
+and truth logs continue to use the simulated state.
+
+During migration, omitting `onboard_inputs` preserves the previous implicit
+sources. Pass `OnboardInputs()` to check that a scenario can run without any
+ideal state reads.
+
 ## Body rate for transitions and fault monitors
 
 `RateAbove`, `RateBelow` and `AngularRateMonitor` compare the magnitude of
@@ -181,7 +231,8 @@ rate before the first attitude solution, starting at the OBC tick after the
 sample. Without a finite gyro reading on the last sample, rate comparisons
 are unavailable. A moving free-roll reference also needs an attitude fix.
 A failed filter leaves these comparisons unavailable. Use `EstimatorFailed()`
-for recovery. Modes without an estimator retain their ideal-rate behavior.
+for recovery. With explicit inputs, a mode without a rate estimate needs an ideal
+rate if it uses a rate condition.
 
 ### When a reading is unavailable
 
@@ -220,8 +271,9 @@ estimate-dependent requests are zero.
   for a solution. Their missing attitude covariance is an all-NaN $3 \times 3$
   block. Before the first fix, `EstimatorValid()` and `EstimatorFailed()` are
   both false. Losing a fix sets `EstimatorFailed()` until a usable solution
-  returns. A mode without an estimator still counts as valid for truth
-  feedback unless a previous fault is outstanding.
+  returns. With explicit inputs, ideal feedback alone cannot make
+  `EstimatorValid()` true. Older runs with implicit sources count a mode
+  without an estimator as valid unless a fault is outstanding.
 - **Numerical failure.** The post-update checks reject a zero or non-finite
   quaternion, non-finite rates or augmented states, non-finite entries in
   the required covariance block and variances below $-10^{-12}$. A large

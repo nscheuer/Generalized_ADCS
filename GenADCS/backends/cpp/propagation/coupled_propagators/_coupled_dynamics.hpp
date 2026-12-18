@@ -9,6 +9,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 namespace omni::environment {
@@ -26,6 +28,15 @@ public:
 private:
   std::map<std::filesystem::path,
            std::shared_ptr<const omni::environment::DE421>> models_;
+};
+
+// A missing policy preserves the legacy input selection for native callers.
+struct OnboardInputs {
+  bool ideal_attitude, ideal_rate, ideal_orbit, inhibit;
+  std::size_t member;
+
+  [[noreturn]] void missing(double time, const char *subsystem, const std::string &mode,
+                            const std::string &reason) const;
 };
 
 struct Runtime {
@@ -89,6 +100,7 @@ struct Runtime {
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
   std::unique_ptr<omni::environment::WMM> wmm;
+  std::optional<OnboardInputs> onboard_inputs;
   Runtime() = default;
   void initialize_models();
 };

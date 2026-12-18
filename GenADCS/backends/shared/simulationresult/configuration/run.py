@@ -18,11 +18,13 @@ import functools
 import inspect
 import threading
 import warnings
+from dataclasses import asdict, fields
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from collections.abc import Mapping
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, member_inputs
 
 from . import codecs, satellite_codec
 from .codecs import NotStoredError
@@ -33,6 +35,8 @@ __all__ = ["ConfigurationWarning", "NotStoredError", "inputs", "records_configur
 # would silently substitute the plant while replaying it.
 VERSION = 1
 MODEL_VERSION = 2
+# Readers without onboard input policies must refuse to replay them.
+INPUTS_VERSION = 3
 PARTS = ("environment", "dynamics", "states", "solver", "resultsformat")
 
 
@@ -117,10 +121,10 @@ def check(configuration: Any) -> dict:
     if not isinstance(configuration, dict):
         raise ValueError("this result holds no run configuration: it was not made by simulate(), "
                          "or its file was saved without one")
-    if configuration.get("version") not in (VERSION, MODEL_VERSION):
+    if configuration.get("version") not in (VERSION, MODEL_VERSION, INPUTS_VERSION):
         raise ValueError(
             f"Unsupported run configuration version {configuration.get('version')!r}; "
-            f"this GenADCS reads versions {VERSION} and {MODEL_VERSION}"
+            f"this GenADCS reads versions {VERSION}, {MODEL_VERSION} and {INPUTS_VERSION}"
         )
     return configuration
 
@@ -183,6 +187,8 @@ def _restore_models(configuration, satellites, target, common) -> None:
             return satellites[index]
         return satellite_codec.decode_satellite(entry, target, default_backend=target)
 
+    if configuration["version"] == INPUTS_VERSION and name not in configuration:
+        return
     models = configuration.get(name)
     if fleet and isinstance(models, list):
         if len(models) != len(configuration["states"]):
@@ -216,6 +222,26 @@ def _restore_legacy_dipoles(satellites, dynamics, count, fleet, common):
             stacklevel=3,
         )
         common[key] = models if fleet else models[0]
+
+
+def _restore_onboard_inputs(configuration):
+    """Reject incomplete source selections instead of inventing defaults."""
+    value = configuration.get("onboard_inputs")
+    keys = {field.name for field in fields(OnboardInputs)}
+
+    def decode(entry):
+        if not isinstance(entry, dict) or entry.keys() != keys:
+            raise NotStoredError("invalid onboard_inputs configuration")
+        try:
+            return OnboardInputs(**entry)
+        except (TypeError, ValueError) as exc:
+            raise NotStoredError(f"invalid onboard_inputs configuration: {exc}") from exc
+
+    if configuration["constellation"] and isinstance(value, list):
+        if len(value) != len(configuration["states"]):
+            raise NotStoredError("missing onboard_inputs for constellation members")
+        return [decode(entry) for entry in value]
+    return decode(value)
 
 
 def inputs(result, backend: str | None = None) -> dict:
@@ -252,6 +278,8 @@ def inputs(result, backend: str | None = None) -> dict:
     common = {"environment": environment, "solver": solver, "backend": run_backend,
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
+    if configuration["version"] == INPUTS_VERSION:
+        common["onboard_inputs"] = _restore_onboard_inputs(configuration)
     _restore_models(configuration, satellites, target, common)
     if not configuration["constellation"] and configuration.get("model_is_satellite", False):
         common["model_satellite"] = satellites[0]
@@ -338,6 +366,16 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         blocks = None
     environment = arguments["environment"]
     header = _header(backend, object_backend(environment, backend), constellation, 0)
+    policy = arguments.get("onboard_inputs")
+    if policy is not None:
+        if constellation:
+            member_inputs(policy, len(arguments["states"]))
+        elif not isinstance(policy, OnboardInputs):
+            raise TypeError("onboard_inputs must be OnboardInputs")
+        header["onboard_inputs"] = (
+            asdict(policy) if isinstance(policy, OnboardInputs) else [asdict(p) for p in policy]
+        )
+        header["version"] = INPUTS_VERSION
     try:
         header["seed"] = int(arguments["seed"])
         # Do not consume a one-shot iterator of per-estimator overrides.
@@ -361,6 +399,9 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         if models is not None and not run["model_is_satellite"]:
             run[name] = _encode_models(models, given, backend)
             run["version"] = MODEL_VERSION
+        if policy is not None:
+            run["version"] = INPUTS_VERSION
+            run["onboard_inputs"] = header["onboard_inputs"]
     except NotStoredError as exc:
         return not_rerunnable(header, str(exc)), blocks
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation

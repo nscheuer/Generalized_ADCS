@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .onboard_inputs import FleetInputs, flight_view, member_inputs, member_scope
 from .preparation import prepare_run, run_options
 from .constellation import (
     constellation_epoch,
@@ -58,6 +59,7 @@ def simulate_native_constellation(
     model_satellites,
     *,
     estimator_models=None,
+    onboard_inputs: FleetInputs = None,
     expected: str,
     integrate_rk4: Callable,
     simulate: Callable,
@@ -87,25 +89,33 @@ def simulate_native_constellation(
         and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator"
     )
     # Even with one shared RK4 log, every member must supply the requested fields.
+    policies = member_inputs(onboard_inputs, len(sat_list))
+    flights = []
     assumed = []
     for sat, dyn, model_sat, pairs in zip(sat_list, dyn_list, model_list, overrides, strict=True):
+        i = len(flights)
+        flight = flight_view(sat, policies[i], i)
+        flights.append(flight)
         entries = prepare_run(
             sat, environment, dyn, solver, resultsformat, backend, model_sat, pairs
         )
         # Only the batched path uses this shared hardware. Its controllers
         # read the nominal mounting and actuators, unchanged by default.
-        assumed.append(entries[0][1] if model_sat is None and entries else model_sat)
+        assumed.append(
+            entries[0][1]
+            if model_sat is None and entries
+            else (flight if model_sat is sat else model_sat)
+        )
         # Other solvers delegate to simulate(), which issues its own warning.
         if synchronous:
             warn_if_mekf_step_unreliable(sat, solver)
 
     check_fleet_biases(resultsformat, sat_list, model_list)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
-    members = Members(sat_list, dyn_list, state_list, assumed, seeds)
-
     # The batched RK4 kernel has only one model slot per spacecraft.
     # The native single-member kernels support separate estimator models.
     if synchronous and not any(overrides):
+        members = Members(flights, dyn_list, state_list, assumed, seeds)
         return _run_rk4(
             members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4
         )
@@ -118,6 +128,7 @@ def simulate_native_constellation(
         sat, model_sat = sat_list[i], model_list[i]
         member_format = with_orbit_record(resultsformat, sat)
         with (
+            member_scope(i),
             fleet_weather_checked(environment, state_list[i]),
             fleet_member_biases(sat, member_format),
         ):
@@ -131,6 +142,7 @@ def simulate_native_constellation(
                 resultsformat=member_format,
                 seed=seeds[i],
                 **({"estimator_models": overrides[i]} if overrides[i] else {}),
+                onboard_inputs=policies[i],
                 **({} if model_sat is None else {"model_satellite": model_sat}),
             )
 

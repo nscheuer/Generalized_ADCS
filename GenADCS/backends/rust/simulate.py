@@ -1,6 +1,7 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import (
@@ -71,8 +72,20 @@ def _model_kwargs(satellite, model_satellite, entries, environment):
 
 
 @records_configuration()
-def simulate(satellite, environment, dynamics, state, solver, backend="Rust", resultsformat=None, seed=0,
-             model_satellite=None, estimator_models=None):
+def simulate(
+    satellite,
+    environment,
+    dynamics,
+    state,
+    solver,
+    backend="Rust",
+    resultsformat=None,
+    seed=0,
+    model_satellite=None,
+    estimator_models=None,
+    *,
+    onboard_inputs: OnboardInputs | None = None,
+):
     """Validate configuration and run the Rust simulation entrypoint.
 
     ``model_satellite`` is the hardware the controllers and estimators assume
@@ -107,7 +120,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     resultsformat = single_results_format(resultsformat, satellite)
     logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
     result = _rust_simulate(
-        satellite,
+        flight_view(satellite, onboard_inputs),
         environment,
         dynamics,
         state,
