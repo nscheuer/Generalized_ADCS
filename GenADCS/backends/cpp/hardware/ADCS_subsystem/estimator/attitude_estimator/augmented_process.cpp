@@ -14,8 +14,8 @@ void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
   // rotor acceleration) with zeroed wheel_inertias in the process model.
   // Direct callers passing raw motor commands keep non-zero wheel_inertias,
   // so subtract the rotor spin-axis inertia here to match process_model.
-  if (layout_[1]) {
-    const auto j = state.segment<6>(layout_[2]);
+  if (layout_.estimate_inertia) {
+    const auto j = state.segment<6>(layout_.idx_inertia);
     model_.inertia << j[0], j[3], j[4], j[3], j[1], j[5], j[4], j[5], j[2];
     Eigen::Matrix3d bus = model_.inertia;
     for (Eigen::Index i = 0; i < model_.wheel_axes.rows(); ++i) {
@@ -26,11 +26,11 @@ void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
     if (!model_.inverse_bus.allFinite())
       throw std::runtime_error("singular estimated inertia during prediction");
   }
-  if (layout_[3])
-    model_.dipole = state.segment<3>(layout_[4]);
-  if (layout_[5]) {
+  if (layout_.estimate_residual_dipole)
+    model_.dipole = state.segment<3>(layout_.idx_dipole);
+  if (layout_.estimate_external_torque) {
     model_.flags |= kThruster;
-    inputs_.end.segment<3>(14) = known_torque_ + state.segment<3>(layout_[6]);
+    inputs_.end.segment<3>(14) = known_torque_ + state.segment<3>(layout_.idx_torque);
   }
 }
 
@@ -58,7 +58,7 @@ Eigen::MatrixXd AugmentedProcess::noise(const Eigen::Vector4d &q, const Eigen::V
 
   transition->setIdentity(n, n);
   transition->topLeftCorner<6, 6>() = phi;
-  const auto bias_count = layout_[0];
+  const auto bias_count = layout_.n_bias;
   if (bias_count == state.size())
     return noise;
 

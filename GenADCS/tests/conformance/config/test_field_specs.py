@@ -53,6 +53,29 @@ def test_held_control_masks_preserve_the_two_native_layouts():
     assert rust_control_flags(fmt) == 3
 
 
+def test_compiled_estimator_log_uses_the_documented_column_order():
+    from GenADCS.backends.shared.simulationresult import estimator_log as log
+
+    # The kernels receive a view after the quaternion, rate and 6x6 covariance.
+    row = np.arange(96)
+    view = row[log.DIAGNOSTIC_START :]
+    assert view[log.NIS] == 55
+    assert view[log.NEES] == 56
+    for block, start, end in (
+        (log.INNOVATION, 43, 46),
+        (log.INNOVATION_COV, 46, 55),
+        (log.RESIDUAL, 57, 60),
+        (log.GAIN, 60, 78),
+        (log.DIAG_ATTITUDE_COV, 78, 87),
+        (log.DIAG_RATE_COV, 87, 96),
+    ):
+        np.testing.assert_array_equal(view[block], np.arange(start, end))
+    assert log.AUGMENTED_START == row.size
+    assert log.DIAGNOSTICS_MASK == 0x3FC
+    assert log.MEASUREMENT_MASK == 0x370
+    assert log.KALMAN_ONLY == 0x13F0
+
+
 def test_estimator_mask_follows_the_compiled_update():
     for index, name in enumerate(
         (

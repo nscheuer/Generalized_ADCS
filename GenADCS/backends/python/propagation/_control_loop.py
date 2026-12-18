@@ -90,6 +90,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._runtime_spec import ESTIMATOR_FAILED_SLOT, UNAVAILABLE_SLOT
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
@@ -393,7 +394,7 @@ def _pointing_state(
     if estimator_kind > 0 and pointing_roll(goal, machine.goal_kinds, machine.goal_params) == 0:
         # Retain the caller's orbit and leave both the plant and the log reference intact.
         state = state.copy()
-        state[:4] = estimate_q
+        state[layout.QUATERNION] = estimate_q
     return state
 
 
@@ -447,9 +448,9 @@ def compute_obc_cond_inputs(
     # A valid gyro observation and a two-direction fix are independent.
     determination = estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
     rate_valid = not failed and (gyro_valid if determination else est_valid)
-    rate = estimate_w if estimator_kind else y[4:7]
+    rate = estimate_w if estimator_kind else y[layout.RATES]
     onboard = y
-    q = estimate_q if estimator_kind else y[:4]
+    q = estimate_q if estimator_kind else y[layout.QUATERNION]
     attitude_valid = est_valid
     has_orbit = True
     if orbit is not None and orbit.sources.selected:
@@ -459,26 +460,26 @@ def compute_obc_cond_inputs(
         est_valid = est_valid and estimator_kind > 0
         attitude_valid = orbit.sources.ideal_attitude or est_valid
         if orbit.sources.ideal_attitude:
-            q = y[:4]
+            q = y[layout.QUATERNION]
         if attitude_valid:
-            onboard[:4] = q
+            onboard[layout.QUATERNION] = q
         else:
-            onboard[:4] = np.nan
+            onboard[layout.QUATERNION] = np.nan
         if orbit.sources.ideal_rate:
-            rate = y[4:7]
+            rate = y[layout.RATES]
             rate_valid = True
         elif not estimator_kind:
             rate_valid = False
         if rate_valid:
-            onboard[4:7] = rate
+            onboard[layout.RATES] = rate
         else:
-            onboard[4:7] = np.nan
+            onboard[layout.RATES] = np.nan
         if orbit.use_estimated:
             has_orbit = orbit.status[0] != 0
             if has_orbit:
-                onboard[7:13] = orbit.x
+                onboard[layout.ORBIT] = orbit.x
             else:
-                onboard[7:13] = np.nan
+                onboard[layout.ORBIT] = np.nan
     body_rate = _rate_norm(rate[0], rate[1], rate[2]) if rate_valid else np.nan
     # A moving direction needs a roll reference to express its rate in body axes.
     if (
@@ -531,7 +532,9 @@ def compute_obc_cond_inputs(
         sun_y = sun_pos[1]
         sun_z = sun_pos[2]
         if obc_runtime.has_eclipse_cond:
-            _, in_u, in_p = eclipse_state(onboard[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
+            _, in_u, in_p = eclipse_state(
+                onboard[layout.POSITION], sun_pos, runtime.radius, SUN_RADIUS_M
+            )
             in_eclipse = in_u or in_p
     if not est_valid:
         cov_trace = np.nan
@@ -970,18 +973,18 @@ def step_ctrl(
         independent = law in (CTRL_NONE, CTRL_BDOT, CTRL_BCROSS)
         selected = orbit_rt is not None and orbit_rt.sources.selected
         target = adcs_sm_runtime.goal_kinds[active_adcs_goal] if active_adcs_goal > 0 else GOAL_NONE
-        ctrl_q = estimate_q if estimator_kind else y[0:4]
-        ctrl_w = estimate_w if estimator_kind else y[4:7]
+        ctrl_q = estimate_q if estimator_kind else y[layout.QUATERNION]
+        ctrl_w = estimate_w if estimator_kind else y[layout.RATES]
         inhibit = estimator_kind < 0
         if orbit_rt is not None and selected and not independent:
             options = orbit_rt.sources
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
             if options.ideal_attitude:
-                ctrl_q = y[:4]
+                ctrl_q = y[layout.QUATERNION]
             elif estimator_kind <= 0 and not needs_attitude:
                 ctrl_q = np.array([1.0, 0.0, 0.0, 0.0])
             if options.ideal_rate:
-                ctrl_w = y[4:7]
+                ctrl_w = y[layout.RATES]
             rate_valid = estimator_kind > 0
             if loaded_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
                 rate_valid = est_work is not None and est_work[GYRO_VALID] != 0
@@ -1045,14 +1048,14 @@ def step_ctrl(
             cur_jd,
             runtime,
         )
-        last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
+        output = step_controller(
             ctrl_idx,
             dt_ctrl,
             ctrl_q,
             ctrl_w,
             q_g,
             w_g,
-            y[13:],
+            y[layout.WHEEL_MOMENTUM],
             reading_row,
             sensor_config,
             ctrl_rt,
@@ -1063,6 +1066,10 @@ def step_ctrl(
             goal_axis,
             roll,
         )
+        last_ff_torque = output.feedforward_torque
+        last_ff_q = output.feedforward_attitude
+        last_ff_w = output.feedforward_rate
+        last_ref_torque = output.reference_torque
         apply_plant_limits(runtime)
     return (
         prev_ctrl_idx,

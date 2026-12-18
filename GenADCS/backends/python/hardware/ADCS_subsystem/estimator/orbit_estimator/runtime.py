@@ -14,6 +14,7 @@ import numpy as np
 from numba import njit
 
 from ...sensors.sensor_config import SensorConfig
+from GenADCS.backends.shared import _runtime_spec as layout
 from .base import (
     ORBIT_NONE,
     ORBIT_RECORD_WIDTH,
@@ -162,7 +163,7 @@ def orbit_tick(
 
     The returned 6-vector is the estimated ``[r, v]`` when the estimate exists
     and ``use_estimated`` is set. With explicit estimated navigation, missing
-    data yield NaNs. Ideal or legacy sources allow ``y[7:13]``. A controller
+    data yield NaNs. Ideal or legacy sources allow ``y[layout.ORBIT]``. A controller
     that needs an orbit must also check :func:`missing_goal_orbit` before
     using that vector. With an estimate the last 42 columns of ``estimates_row`` receive position,
     velocity and the row-major covariance.
@@ -170,7 +171,7 @@ def orbit_tick(
     if rt.kind == ORBIT_NONE:
         if rt.sources.selected and rt.use_estimated:
             return np.full(6, np.nan)
-        return y[7:13].copy()
+        return y[layout.ORBIT].copy()
     z, noise = gnss_measurements(reading_row, sensor_config, rt.gnss_noise)
     orbit_update(
         rt.kind,
@@ -193,7 +194,7 @@ def orbit_tick(
             return rt.x.copy()
     if rt.sources.selected and rt.use_estimated:
         return np.full(6, np.nan)
-    return y[7:13].copy()
+    return y[layout.ORBIT].copy()
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -206,5 +207,5 @@ def missing_goal_orbit(rt: OrbitRuntime | None) -> bool:
 def goal_state(y: np.ndarray, orbit: np.ndarray) -> np.ndarray:
     """The state seen by goal evaluation: ``y`` with ``[7:13]`` set to ``orbit``."""
     out = y.copy()
-    out[7:13] = orbit
+    out[layout.ORBIT] = orbit
     return out

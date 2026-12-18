@@ -9,6 +9,7 @@ Ordinary Differential Equations I: Nonstiff Problems", 2nd rev. ed., Springer,
 import math
 
 import numpy as np
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._runtime_spec import (
     EST_NONE,
 )
@@ -212,7 +213,7 @@ def _dense_state(
         for k in range(6, -1, -1):
             value = (value + coeff[k, j]) * (x if k % 2 == 0 else 1.0 - x)
         out[j] = start[j] + value
-    out[:4] /= np.sqrt(np.dot(out[:4], out[:4]))
+    out[layout.QUATERNION] /= np.sqrt(np.dot(out[layout.QUATERNION], out[layout.QUATERNION]))
     if runtime.wheel_commands.size:
         _project_wheel_momentum(out, runtime)
 
@@ -241,23 +242,31 @@ def _wheel_saturation_step(
         changed = False
         for wheel in range(p.wheel_commands.size):
             limit = p.wheel_max_momentum[wheel]
-            rate = f[13 + wheel]
-            gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
-            if rate != 0.0 and 0.0 < gap <= atol[13 + wheel] + rtol * limit:
+            rate = f[layout.BASE_SIZE + wheel]
+            gap = (
+                limit - y[layout.BASE_SIZE + wheel]
+                if rate > 0.0
+                else limit + y[layout.BASE_SIZE + wheel]
+            )
+            if rate != 0.0 and 0.0 < gap <= atol[layout.BASE_SIZE + wheel] + rtol * limit:
                 held = limit if rate > 0.0 else -limit
-                moved = p.wheel_axes[wheel] * (y[13 + wheel] - held)
-                y[4:7] += p.inverse_inertia @ moved
-                y[13 + wheel] = held
+                moved = p.wheel_axes[wheel] * (y[layout.BASE_SIZE + wheel] - held)
+                y[layout.RATES] += p.inverse_inertia @ moved
+                y[layout.BASE_SIZE + wheel] = held
                 changed = True
         if changed:
             f = _derivative(y, epoch_jd, p)
     step = np.inf
     for wheel in range(p.wheel_commands.size):
         limit = p.wheel_max_momentum[wheel]
-        rate = f[13 + wheel]
-        gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
+        rate = f[layout.BASE_SIZE + wheel]
+        gap = (
+            limit - y[layout.BASE_SIZE + wheel]
+            if rate > 0.0
+            else limit + y[layout.BASE_SIZE + wheel]
+        )
         if rate != 0.0 and gap > 0.0:
-            band = atol[13 + wheel] + rtol * limit
+            band = atol[layout.BASE_SIZE + wheel] + rtol * limit
             step = min(step, (gap - 0.5 * band) / abs(rate))
     return f, step
 
@@ -833,8 +842,8 @@ class CoupledDOP853Propagator:
         absolute = np.asarray(atol, dtype=np.float64)
         self._scalar_atol = absolute.ndim == 0
         if self._scalar_atol:
-            absolute = np.full(13, float(absolute), dtype=np.float64)
-        if absolute.ndim != 1 or absolute.size < 13:
+            absolute = np.full(layout.BASE_SIZE, float(absolute), dtype=np.float64)
+        if absolute.ndim != 1 or absolute.size < layout.BASE_SIZE:
             raise ValueError(
                 "atol must be a scalar or vector with at least 13 elements"
             )

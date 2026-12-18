@@ -9,6 +9,7 @@
 #include "sensors/gnss.hpp"
 #include "sensors/gyroscope.hpp"
 #include "sensors/magnetometer.hpp"
+#include "state_layout.hpp"
 #include <array>
 #include <variant>
 
@@ -37,10 +38,5 @@ inline constexpr std::array<const char *, 8> sensor_names = {
     "accelerometer",
 };
 inline constexpr std::array<int, 8> sensor_widths = {3, 3, 4, 1, 2, 2, 6, 3};
-inline constexpr int QUATERNION = 0;
-inline constexpr int RATES = 4;
-inline constexpr int POSITION = 7;
-inline constexpr int VELOCITY = 10;
-inline constexpr int BASE_SIZE = 13;
 } // namespace layout
 } // namespace omni::hardware

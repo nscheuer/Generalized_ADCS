@@ -182,7 +182,12 @@ def propagation_mode(model) -> int:
 
 
 @njit(cache=True, nogil=True)
-def advance_inputs(model, environment: np.ndarray, commands: np.ndarray, momentum: np.ndarray):
+def advance_inputs(
+    model: tuple[np.ndarray, ...],
+    environment: np.ndarray,
+    commands: np.ndarray,
+    momentum: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return the inputs for the step ending now and remember the end values.
 
     The first call (no stored start) uses the current values for both ends,

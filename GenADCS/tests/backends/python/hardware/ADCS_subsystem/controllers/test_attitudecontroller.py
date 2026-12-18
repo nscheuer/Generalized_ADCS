@@ -385,7 +385,7 @@ def test_rw_null_basis_generalizability_and_disable_enable() -> None:
     # Step controller -> disabled wheels must stay at 0.0 torque
     sc = prepare_sensors([], Environment(planetary_body=Earth()))
     work = init_controller_work()
-    step_controller(
+    output = step_controller(
         idx,
         0.05,
         np.array([np.cos(0.1), np.sin(0.1), 0.0, 0.0]),
@@ -400,6 +400,11 @@ def test_rw_null_basis_generalizability_and_disable_enable() -> None:
         rw_cmd,
         mtq_cmd,
     )
+    # Passthrough has no feedforward torque and preserves the stated trajectory.
+    np.testing.assert_array_equal(output.feedforward_torque, np.zeros(3))
+    np.testing.assert_array_equal(output.feedforward_attitude, [1.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(output.feedforward_rate, np.zeros(3))
+    assert np.linalg.norm(output.reference_torque) > 0.0
     assert rw_cmd[1] == 0.0
     assert rw_cmd[3] == 0.0
 

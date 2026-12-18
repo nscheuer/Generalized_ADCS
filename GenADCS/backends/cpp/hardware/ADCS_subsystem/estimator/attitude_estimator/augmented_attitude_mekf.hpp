@@ -21,7 +21,7 @@ struct AugmentedState {
 struct AugmentedConfig {
   Eigen::VectorXd aug_state;
   Eigen::VectorXd aug_psd;
-  std::array<Eigen::Index, 8> aug_meta{};
+  AugmentedLayout aug_meta{};
   Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> sensor_bias_map;
   Eigen::Matrix3d nominal_inertia = Eigen::Matrix3d::Identity();
 };
@@ -55,16 +55,14 @@ public:
       const std::vector<Sensor> &sensors = {},
       std::optional<Eigen::Matrix3d> satellite_inertia = std::nullopt) const;
 
-  static AugmentedState predict_augmented(
-      const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-      const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
-      const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-      const std::array<Eigen::Index, 8> &aug_meta,
-      const Eigen::Matrix3d &nominal_inertia,
-      const Eigen::Vector3d &applied_torque,
-      const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-      double dt,
-      AugmentedProcess *process = nullptr);
+  static AugmentedState
+  predict_augmented(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                    const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
+                    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+                    const AugmentedLayout &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+                    const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+                    const Eigen::Vector3d &mag_field_i, double dt,
+                    AugmentedProcess *process = nullptr);
 
   static AugmentedState correct_augmented(
       const Eigen::Vector4d &q, const Eigen::Vector3d &w,
@@ -73,10 +71,9 @@ public:
       const Eigen::MatrixXd &r_cov);
 
   static AugmentedState step_augmented(
-      const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-      const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
-      const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-      const std::array<Eigen::Index, 8> &aug_meta,
+      const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+      const Eigen::MatrixXd &p, const Eigen::Matrix3d &acceleration_psd,
+      const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
       const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
       const Eigen::Matrix3d &nominal_inertia,
       const Eigen::Vector3d &applied_torque,

@@ -1,3 +1,5 @@
+#include "../ADCS_subsystem/state_layout.hpp"
+
 #include "runtime.hpp"
 
 #include "hardware/ADCS_subsystem/goals/coordinate_goal.hpp"
@@ -1128,22 +1130,22 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
   Decision stack[kConditionStackSize] = {};
   int sp = 0;
   double w_sq = 0.0;
-  for (Eigen::Index j = 13; j < y.size(); ++j) {
+  for (Eigen::Index j = layout::BASE_SIZE; j < y.size(); ++j) {
     w_sq += y[j] * y[j];
   }
   const double wheel_norm = std::sqrt(w_sq);
   double max_sat = 0.0;
-  bool has_sat = y.size() > 13 &&
-                 obc.rw_max_momentum.size() == static_cast<std::size_t>(y.size() - 13) &&
-                 !std::isnan(wheel_norm);
+  bool has_sat =
+      y.size() > layout::BASE_SIZE &&
+      obc.rw_max_momentum.size() == static_cast<std::size_t>(y.size() - layout::BASE_SIZE) &&
+      !std::isnan(wheel_norm);
   if (has_sat) {
-    const std::size_t n_check = std::min(
-        static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
+    const std::size_t n_check = std::min(static_cast<std::size_t>(y.size() - layout::BASE_SIZE),
+                                         obc.rw_max_momentum.size());
     for (std::size_t j = 0; j < n_check; ++j) {
       const double h_max = obc.rw_max_momentum[j];
       if (h_max > 0.0) {
-        const double sat =
-            std::abs(y[13 + static_cast<Eigen::Index>(j)]) / h_max;
+        const double sat = std::abs(y[layout::BASE_SIZE + static_cast<Eigen::Index>(j)]) / h_max;
         if (sat > max_sat) {
           max_sat = sat;
         }
@@ -1153,7 +1155,7 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
       }
     }
   }
-  const Eigen::Vector3d r_sat = y.segment<3>(7);
+  const Eigen::Vector3d r_sat = y.segment<3>(layout::POSITION);
   const double r_norm = r_sat.norm();
   const double alt_m = r_norm - R_EARTH_M;
   for (int op_i = op_start; op_i < op_end; ++op_i) {
@@ -1186,10 +1188,12 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
       stack[sp++] = condition(ace_rad > param, std::isfinite(ace_rad));
       break;
     case COND_WHEEL_ABOVE:
-      stack[sp++] = condition(wheel_norm > param, y.size() > 13 && !std::isnan(wheel_norm));
+      stack[sp++] =
+          condition(wheel_norm > param, y.size() > layout::BASE_SIZE && !std::isnan(wheel_norm));
       break;
     case COND_WHEEL_BELOW:
-      stack[sp++] = condition(wheel_norm < param, y.size() > 13 && !std::isnan(wheel_norm));
+      stack[sp++] =
+          condition(wheel_norm<param, y.size()> layout::BASE_SIZE && !std::isnan(wheel_norm));
       break;
     // NaN means unavailable. A positive overflow exceeds every finite threshold.
     case COND_COV_ABOVE:
@@ -1345,13 +1349,14 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         tripped = body_rate > limit;
       } else if (mkind == FDIR_WHEEL_SAT) {
         missing =
-            y.size() <= 13 || obc.rw_max_momentum.size() != static_cast<std::size_t>(y.size() - 13);
-        if (y.size() > 13 && !obc.rw_max_momentum.empty()) {
+            y.size() <= layout::BASE_SIZE ||
+            obc.rw_max_momentum.size() != static_cast<std::size_t>(y.size() - layout::BASE_SIZE);
+        if (y.size() > layout::BASE_SIZE && !obc.rw_max_momentum.empty()) {
           const std::size_t n_check = std::min(
-              static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
+              static_cast<std::size_t>(y.size() - layout::BASE_SIZE), obc.rw_max_momentum.size());
           for (std::size_t j = 0; j < n_check; ++j) {
             const double h_max = obc.rw_max_momentum[j];
-            const double momentum = y[13 + static_cast<Eigen::Index>(j)];
+            const double momentum = y[layout::BASE_SIZE + static_cast<Eigen::Index>(j)];
             if (h_max <= 0.0 || std::isnan(momentum)) {
               missing = true;
             } else if (std::abs(momentum) / h_max > limit) {
@@ -1511,13 +1516,13 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
   // 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
-  if (fov_start < fov_end && !y.segment<3>(7).allFinite()) {
+  if (fov_start < fov_end && !y.segment<3>(layout::POSITION).allFinite()) {
     if (work[UNAVAILABLE_SLOT] == 0.0)
       work[UNAVAILABLE_SLOT] = static_cast<double>(obc.cond_trans_target.size() +
                                                    static_cast<std::size_t>(fov_start) + 1);
   } else if (fov_start < fov_end) {
     const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
-    const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(7);
+    const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(layout::POSITION);
     for (int k = fov_start; k < fov_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
       const bool in_cone = visible(sat_ecef, obc.fov_ecef[ku], obc.fov_limit_rad[ku], COND_IN_FOV);

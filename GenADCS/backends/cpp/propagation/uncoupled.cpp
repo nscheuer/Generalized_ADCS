@@ -1,3 +1,5 @@
+#include "../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "uncoupled.hpp"
 #include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
@@ -21,6 +23,7 @@
 #include <string>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 // Set once, when the Python module is imported.
 ProgressWriter progress_writer = nullptr;
@@ -136,7 +139,7 @@ SeparateTrajectory integrate_uncoupled(
   if (record_every < 1) {
     throw std::invalid_argument("record_every must be a positive integer");
   }
-  if (initial.size() < 13) {
+  if (initial.size() < layout::BASE_SIZE) {
     throw std::invalid_argument("packed state must contain at least 13 values");
   }
 
@@ -155,7 +158,8 @@ SeparateTrajectory integrate_uncoupled(
   auto orbit_after = [&](const Eigen::VectorXd &from, double elapsed, double h,
                          Eigen::Vector3d &next_velocity) -> Eigen::Vector3d {
     if (!sgp4) {
-      return keplerian_position_velocity_step(from.segment<3>(7), from.segment<3>(10), mu, h,
+      return keplerian_position_velocity_step(from.segment<3>(layout::POSITION),
+                                              from.segment<3>(layout::VELOCITY), mu, h,
                                               next_velocity);
     }
     Eigen::Vector3d next_position;
@@ -182,15 +186,16 @@ SeparateTrajectory integrate_uncoupled(
       Eigen::Vector3d v0, v1;
       const auto r0 = orbit_after(state, elapsed, -h, v0);
       const auto r1 = orbit_after(state, elapsed, h, v1);
-      attitude = reference.attitude_with_rates(state.segment<3>(7), state.segment<3>(10),
-                                               (r1 - r0) / (2.0 * h), (v1 - v0) / (2.0 * h),
-                                               sun_position, sun_velocity);
+      attitude = reference.attitude_with_rates(
+          state.segment<3>(layout::POSITION), state.segment<3>(layout::VELOCITY),
+          (r1 - r0) / (2.0 * h), (v1 - v0) / (2.0 * h), sun_position, sun_velocity);
     } else {
-      attitude = reference.attitude(state.segment<3>(7), state.segment<3>(10), mu, sun_position,
-                                    sun_velocity);
+      attitude =
+          reference.attitude(state.segment<3>(layout::POSITION), state.segment<3>(layout::VELOCITY),
+                             mu, sun_position, sun_velocity);
     }
     state.head<4>() = attitude.quaternion;
-    state.segment<3>(4) = attitude.angular_velocity;
+    state.segment<3>(layout::RATES) = attitude.angular_velocity;
   };
 
   Eigen::VectorXd state = initial;
@@ -202,11 +207,11 @@ SeparateTrajectory integrate_uncoupled(
   if (sgp4) {
     if (runtime) require_sgp4_orbit(*runtime, ignore_thruster_force);
     Eigen::Vector3d v0;
-    state.segment<3>(7) = orbit_after(state, 0.0, 0.0, v0);
-    state.segment<3>(10) = v0;
+    state.segment<3>(layout::POSITION) = orbit_after(state, 0.0, 0.0, v0);
+    state.segment<3>(layout::VELOCITY) = v0;
   }
   if (runtime && runtime->wheel_commands.size() != 0) {
-    if (state.size() != 13 + runtime->wheel_commands.size()) {
+    if (state.size() != layout::BASE_SIZE + runtime->wheel_commands.size()) {
       throw std::invalid_argument("state has incompatible wheel momentum size");
     }
     project(state, *runtime);
@@ -258,8 +263,8 @@ SeparateTrajectory integrate_uncoupled(
                                          *runtime, mid_position, mid_velocity, next_position,
                                          next_velocity, sample);
     }
-    state.segment<3>(7) = next_position;
-    state.segment<3>(10) = next_velocity;
+    state.segment<3>(layout::POSITION) = next_position;
+    state.segment<3>(layout::VELOCITY) = next_velocity;
     const double elapsed = std::min(static_cast<double>(step + 1) * dt, tf);
     check_integration_state(state, runtime ? runtime->radius : 0.0, elapsed);
     if (!rk4) apply_reference(state, elapsed);
@@ -322,7 +327,7 @@ SeparateTrajectory integrate_separate_rk4(
   if (record_every < 1) {
     throw std::invalid_argument("record_every must be a positive integer");
   }
-  if (initial.size() != 13 + runtime.wheel_commands.size()) {
+  if (initial.size() != layout::BASE_SIZE + runtime.wheel_commands.size()) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
   reject_body_fixed_force(runtime);
@@ -366,22 +371,24 @@ SeparateTrajectory integrate_separate_rk4(
     // and each attitude RK4 stage sees that orbit at its own stage time.
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position = keplerian_position_velocity_step(
-        state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+        state.segment<3>(layout::POSITION), state.segment<3>(layout::VELOCITY), mu, step_dt,
+        next_velocity);
     Eigen::Vector3d mid_velocity;
     const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
-        state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
+        state.segment<3>(layout::POSITION), state.segment<3>(layout::VELOCITY), mu, 0.5 * step_dt,
         mid_velocity);
     const auto sample = [&](double offset) {
       Eigen::Vector3d velocity;
-      const auto position = keplerian_position_velocity_step(
-          state.segment<3>(7), state.segment<3>(10), mu, offset, velocity);
+      const auto position = keplerian_position_velocity_step(state.segment<3>(layout::POSITION),
+                                                             state.segment<3>(layout::VELOCITY), mu,
+                                                             offset, velocity);
       return orbit_sample(position, velocity);
     };
     state = rk4_attitude_step_on_orbit(
         state, initial_julian_date + static_cast<double>(step) * dt / 86400.0, step_dt, runtime,
         mid_position, mid_velocity, next_position, next_velocity, sample);
-    state.segment<3>(7) = next_position;
-    state.segment<3>(10) = next_velocity;
+    state.segment<3>(layout::POSITION) = next_position;
+    state.segment<3>(layout::VELOCITY) = next_velocity;
     check_integration_state(state, runtime.radius,
                             std::min(static_cast<double>(step + 1) * dt, tf));
 

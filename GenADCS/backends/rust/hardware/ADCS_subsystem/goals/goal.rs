@@ -1,3 +1,5 @@
+use crate::state_layout::BASE_SIZE;
+
 use std::sync::Arc;
 
 use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native};
@@ -48,7 +50,7 @@ pub trait Goal {
 
 /// Validate that `state` has a finite 13-element prefix with nonzero quaternion.
 pub fn validate_reference_state(state: &[f64]) -> Result<(), String> {
-    if state.len() < 13 || !state.iter().all(|v| v.is_finite()) {
+    if state.len() < BASE_SIZE || !state.iter().all(|v| v.is_finite()) {
         return Err("goal state must have a finite 13-element spacecraft-state prefix".into());
     }
     let q_norm_sq =

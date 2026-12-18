@@ -1,3 +1,5 @@
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "_coupled_dynamics.hpp"
 #include "../../dynamics/body_fixed_force_model/body_fixed.hpp"
 #include "../../dynamics/constant_torque_model/constant.hpp"
@@ -15,6 +17,7 @@
 #include <cmath>
 #include <stdexcept>
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 using V = Eigen::Vector3d;
 using QuatVector = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
@@ -57,11 +60,12 @@ void project(Vector &y, const Runtime &r) {
   // unchanged.
   V clipped = V::Zero();
   for (Eigen::Index i = 0; i < r.wheel_max_momentum.size(); ++i) {
-    const double momentum = y[13 + i];
-    y[13 + i] = std::clamp(y[13 + i], -r.wheel_max_momentum[i], r.wheel_max_momentum[i]);
-    clipped += r.wheel_axes.row(i).transpose() * (momentum - y[13 + i]);
+    const double momentum = y[layout::BASE_SIZE + i];
+    y[layout::BASE_SIZE + i] =
+        std::clamp(y[layout::BASE_SIZE + i], -r.wheel_max_momentum[i], r.wheel_max_momentum[i]);
+    clipped += r.wheel_axes.row(i).transpose() * (momentum - y[layout::BASE_SIZE + i]);
   }
-  y.segment<3>(4) += r.inverse_inertia * clipped;
+  y.segment<3>(layout::RATES) += r.inverse_inertia * clipped;
 }
 void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
   if (r.disturbance_factors.empty()) {
@@ -95,7 +99,8 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
                 bool ignore_thruster_force) {
   QuatVector q = y.segment<4>(0);
   q.normalize();
-  const V omega = y.segment<3>(4), pos = y.segment<3>(7), vel = y.segment<3>(10);
+  const V omega = y.segment<3>(layout::RATES), pos = y.segment<3>(layout::POSITION),
+          vel = y.segment<3>(layout::VELOCITY);
   double density = 0, illumination = 0;
   V relative = vel, sun = V::Zero(), moon = V::Zero(), field = V::Zero();
   if (r.drag_force || r.drag_torque) {
@@ -202,7 +207,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
   }
   V h = r.inertia * omega;
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-    h += r.wheel_axes.row(i).transpose() * y[13 + i];
+    h += r.wheel_axes.row(i).transpose() * y[layout::BASE_SIZE + i];
   }
   V omegadot = (applied_wheel.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
                (torque - omega.cross(h));
@@ -211,44 +216,47 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
   dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
   dy[2] = -0.5 * (q[0] * omega[1] + omega[2] * q[1] - omega[0] * q[3]);
   dy[3] = -0.5 * (q[0] * omega[2] + omega[0] * q[2] - omega[1] * q[1]);
-  dy.segment<3>(4) = omegadot;
-  dy.segment<3>(7) = vel;
-  dy.segment<3>(10) = accel + force / r.mass;
+  dy.segment<3>(layout::RATES) = omegadot;
+  dy.segment<3>(layout::POSITION) = vel;
+  dy.segment<3>(layout::VELOCITY) = accel + force / r.mass;
   // An RK4 trial can reach a stop before the accepted state does. Only
   // enforce a stop already reached at the start of this substep. The gyro
   // term above still uses the actual stage momenta.
   const Vector &start = step_start ? *step_start : y;
   bool any_at_limit = false;
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-    if (std::abs(start[13 + i]) >= r.wheel_max_momentum[i]) {
+    if (std::abs(start[layout::BASE_SIZE + i]) >= r.wheel_max_momentum[i]) {
       any_at_limit = true;
       break;
     }
   }
   if (!any_at_limit) {
     for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-      dy[13 + i] = -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+      dy[layout::BASE_SIZE + i] =
+          -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
     }
     return;
   }
   const Eigen::Index n_wheels = applied_wheel.size();
   // Until the rates are known, the wheel slots of dy mark the wheels that are
   // still free (1) or held at their limit (0).
-  dy.segment(13, n_wheels).setOnes();
+  dy.segment(layout::BASE_SIZE, n_wheels).setOnes();
   V eff_torque = torque;
   const V gyro = omega.cross(h);
   while (true) {
     bool changed = false;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (dy[13 + i] == 0.0) {
+      if (dy[layout::BASE_SIZE + i] == 0.0) {
         continue;
       }
       const double rate =
           -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
       const double limit = r.wheel_max_momentum[i];
-      if ((start[13 + i] >= limit && y[13 + i] >= limit && rate > 0.0) ||
-          (start[13 + i] <= -limit && y[13 + i] <= -limit && rate < 0.0)) {
-        dy[13 + i] = 0.0;
+      if ((start[layout::BASE_SIZE + i] >= limit && y[layout::BASE_SIZE + i] >= limit &&
+           rate > 0.0) ||
+          (start[layout::BASE_SIZE + i] <= -limit && y[layout::BASE_SIZE + i] <= -limit &&
+           rate < 0.0)) {
+        dy[layout::BASE_SIZE + i] = 0.0;
         eff_torque -= r.wheel_axes.row(i).transpose() * applied_wheel[i];
         changed = true;
       }
@@ -258,18 +266,19 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
     }
     M eff_inertia = r.inertia;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (dy[13 + i] != 0.0) {
+      if (dy[layout::BASE_SIZE + i] != 0.0) {
         const V axis = r.wheel_axes.row(i).transpose();
         eff_inertia -= r.wheel_inertias[i] * (axis * axis.transpose());
       }
     }
     omegadot = eff_inertia.ldlt().solve(eff_torque - gyro);
   }
-  dy.segment<3>(4) = omegadot;
+  dy.segment<3>(layout::RATES) = omegadot;
   for (Eigen::Index i = 0; i < n_wheels; ++i) {
-    dy[13 + i] = dy[13 + i] != 0.0
-                     ? (-applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
-                     : 0.0;
+    dy[layout::BASE_SIZE + i] =
+        dy[layout::BASE_SIZE + i] != 0.0
+            ? (-applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
+            : 0.0;
   }
 }
 } // namespace omni::propagation

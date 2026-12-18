@@ -1,3 +1,5 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, RATES, VELOCITY};
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -86,93 +88,127 @@ pub struct PlaceEcef {
     pub up: Vector3<f64>,
 }
 
+/// Each mode uses -1 to inherit an ADCS mode or goal. Hardware masks use -1 to keep the
+/// previous setting.
+#[derive(Clone, Debug, Default)]
+pub struct StateBindings {
+    pub adcs_mode: Vec<i64>,
+    pub adcs_goal: Vec<i64>,
+    pub sensor_mask: Vec<Vec<i8>>,
+    pub rw_mask: Vec<Vec<i8>>,
+    pub mtq_mask: Vec<Vec<i8>>,
+    pub thruster_mask: Vec<Vec<i8>>,
+    /// Parent mode index for each leaf state.
+    pub root: Vec<usize>,
+}
+
+/// Transition targets by source state and command code. Goal and mask entries of -1 mean no
+/// override.
+#[derive(Clone, Debug, Default)]
+pub struct CommandTransitions {
+    pub start: Vec<usize>,
+    pub end: Vec<usize>,
+    pub code: Vec<i64>,
+    pub target: Vec<usize>,
+    pub goal: Vec<i64>,
+    pub sensor_mask: Vec<Vec<i8>>,
+    pub rw_mask: Vec<Vec<i8>>,
+    pub mtq_mask: Vec<Vec<i8>>,
+    pub thruster_mask: Vec<Vec<i8>>,
+}
+
+/// Time-ordered commands end at +infinity with code and goal -1. A goal of -1 leaves the
+/// current goal unchanged.
+#[derive(Clone, Debug, Default)]
+pub struct CommandTimeline {
+    pub times: Vec<f64>,
+    pub codes: Vec<i64>,
+    pub goals: Vec<i64>,
+}
+
+/// Visibility transitions by source state. A goal of -1 keeps the active goal.
+#[derive(Clone, Debug, Default)]
+pub struct VisibilityTransitions {
+    pub trans_start: Vec<usize>,
+    pub trans_end: Vec<usize>,
+    pub ecef: Vec<PlaceEcef>,
+    pub limit_rad: Vec<f64>,
+    pub negate: Vec<bool>,
+    pub target: Vec<usize>,
+    pub goal: Vec<i64>,
+}
+
+/// Each clock runs while its source set contains the current state. Target -1 denotes a
+/// clock used in a condition.
+#[derive(Clone, Debug, Default)]
+pub struct TransitionTimers {
+    pub count: usize,
+    /// Timer-major membership, indexed by timer * n_states + state.
+    pub src_mask: Vec<bool>,
+    pub duration: Vec<f64>,
+    pub target: Vec<i64>,
+    pub priority: Vec<i32>,
+}
+
+/// Monitor scopes, actions and overrides. A debounce slot of -1 means no timer is required.
+#[derive(Clone, Debug, Default)]
+pub struct FaultMonitors {
+    pub enabled: bool,
+    pub safe_state: usize,
+    pub monitor_kinds: Vec<i64>,
+    pub monitor_thresholds: Vec<f64>,
+    pub monitor_targets: Vec<usize>,
+    pub monitor_durations: Vec<f64>,
+    pub monitor_ace_slot: Vec<i64>,
+    pub monitor_scope: Vec<Vec<bool>>,
+    pub trans_start: Vec<usize>,
+    pub trans_end: Vec<usize>,
+    pub trans_monitor: Vec<i64>,
+    pub trans_target: Vec<usize>,
+}
+
+/// Postfix expressions indexed by source state and transition. Goal -1 means no override.
+/// Operand index -1 means no auxiliary data. HoldFor timers restart on leaving their source
+/// set.
+#[derive(Clone, Debug, Default)]
+pub struct ConditionProgram {
+    pub trans_start: Vec<usize>,
+    pub trans_end: Vec<usize>,
+    pub trans_op_start: Vec<usize>,
+    pub trans_op_end: Vec<usize>,
+    pub trans_target: Vec<usize>,
+    pub trans_goal: Vec<i64>,
+    pub op_kind: Vec<i64>,
+    pub op_param: Vec<f64>,
+    pub op_fov_idx: Vec<i64>,
+    pub fov_ecef: Vec<PlaceEcef>,
+    pub fov_limit_rad: Vec<f64>,
+    pub fov_negate: Vec<bool>,
+    pub sun_boresights: Vec<[f64; 3]>,
+    pub sun_cos: Vec<f64>,
+    pub n_hold_timers: usize,
+    /// Timer-major membership, indexed by timer * n_states + state.
+    pub hold_src_mask: Vec<bool>,
+    pub has_ace: bool,
+    pub has_eclipse: bool,
+    pub has_sun: bool,
+    pub has_rate_err: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct OBCRuntime {
     pub enabled: bool,
     pub initial_state: usize,
     pub n_states: usize,
-    pub tc_trans_start: Vec<usize>,
-    pub tc_trans_end: Vec<usize>,
-    pub tc_trans_code: Vec<i64>,
-    pub tc_trans_target: Vec<usize>,
-    pub tc_trans_goal: Vec<i64>,
-    pub fov_trans_start: Vec<usize>,
-    pub fov_trans_end: Vec<usize>,
-    pub fov_ecef: Vec<PlaceEcef>,
-    pub fov_limit_rad: Vec<f64>,
-    pub fov_negate: Vec<bool>,
-    pub fov_target: Vec<usize>,
-    pub fov_goal: Vec<i64>,
-    /// Timed transitions, one clock each: a top-level After, a Completion, a
-    /// Mode.duration with auto_target, or an After inside a condition (target
-    /// -1, only its clock is used). `after_src_mask[i * n_states + s]` is true
-    /// when timer `i` belongs to a transition (or mode) whose source set
-    /// contains leaf state `s`. A clock starts when its source set is entered
-    /// and keeps running while the old and the new state are both in the set (a
-    /// parent-level timer across a submode switch), the rule of the HoldFor
-    /// timers below.
-    pub n_after_timers: usize,
-    pub after_src_mask: Vec<bool>,
-    pub after_duration: Vec<f64>,
-    pub after_target: Vec<i64>,
-    pub after_priority: Vec<i32>,
-    pub state_adcs_mode: Vec<i64>,
-    pub state_adcs_goal: Vec<i64>,
-    pub state_sensor_mask: Vec<Vec<i8>>,
-    pub state_rw_mask: Vec<Vec<i8>>,
-    pub state_mtq_mask: Vec<Vec<i8>>,
-    pub state_thruster_mask: Vec<Vec<i8>>,
-    /// Top-level mode index per OBC state; an ACE debounce timer resets when the
-    /// top-level mode changes.
-    pub state_root: Vec<usize>,
-    pub tc_trans_sensor_mask: Vec<Vec<i8>>,
-    pub tc_trans_rw_mask: Vec<Vec<i8>>,
-    pub tc_trans_mtq_mask: Vec<Vec<i8>>,
-    pub tc_trans_thruster_mask: Vec<Vec<i8>>,
-    pub tc_times: Vec<f64>,
-    pub tc_codes: Vec<i64>,
-    pub tc_goals: Vec<i64>,
-    pub fdir_enabled: bool,
-    pub fdir_safe_state: usize,
-    pub fdir_monitor_kinds: Vec<i64>,
-    pub fdir_monitor_thresholds: Vec<f64>,
-    pub fdir_monitor_targets: Vec<usize>,
-    /// Per-monitor ACE debounce (seconds, 0 = trip immediately) and the work
-    /// slot holding "above threshold since" (-1 when no debounce timer needed).
-    pub fdir_monitor_durations: Vec<f64>,
-    pub fdir_monitor_ace_slot: Vec<i64>,
-    /// Per (monitor, state) scope: true while the monitor is evaluated there.
-    pub fdir_monitor_scope: Vec<Vec<bool>>,
-    pub fdir_trans_start: Vec<usize>,
-    pub fdir_trans_end: Vec<usize>,
-    pub fdir_trans_monitor: Vec<i64>,
-    pub fdir_trans_target: Vec<usize>,
-    pub cond_trans_start: Vec<usize>,
-    pub cond_trans_end: Vec<usize>,
-    pub cond_trans_op_start: Vec<usize>,
-    pub cond_trans_op_end: Vec<usize>,
-    pub cond_trans_target: Vec<usize>,
-    pub cond_trans_goal: Vec<i64>,
-    pub cond_op_kind: Vec<i64>,
-    pub cond_op_param: Vec<f64>,
-    pub cond_op_fov_idx: Vec<i64>,
-    pub cond_fov_ecef: Vec<PlaceEcef>,
-    pub cond_fov_limit_rad: Vec<f64>,
-    pub cond_fov_negate: Vec<bool>,
-    pub cond_sun_boresights: Vec<[f64; 3]>,
-    pub cond_sun_cos: Vec<f64>,
     pub rw_max_momentum: Vec<f64>,
-    pub n_hold_timers: usize,
-    /// `hold_src_mask[i * n_states + s]` is true when HoldFor timer `i` belongs to
-    /// a transition whose source set contains leaf state `s`. Entering a state
-    /// restarts every timer except those whose transition is active in both the
-    /// old and the new state (a parent-level HoldFor across a submode switch).
-    pub hold_src_mask: Vec<bool>,
-    pub has_ace_cond: bool,
-    pub has_eclipse_cond: bool,
-    pub has_sun_cond: bool,
-    pub has_rate_err_cond: bool,
     pub mode_names: Vec<String>,
+    pub states: StateBindings,
+    pub commands: CommandTransitions,
+    pub timeline: CommandTimeline,
+    pub visibility: VisibilityTransitions,
+    pub timers: TransitionTimers,
+    pub faults: FaultMonitors,
+    pub conditions: ConditionProgram,
 }
 
 fn disabled_runtime() -> OBCRuntime {
@@ -180,71 +216,19 @@ fn disabled_runtime() -> OBCRuntime {
         enabled: false,
         initial_state: 0,
         n_states: 0,
-        tc_trans_start: Vec::new(),
-        tc_trans_end: Vec::new(),
-        tc_trans_code: Vec::new(),
-        tc_trans_target: Vec::new(),
-        tc_trans_goal: Vec::new(),
-        fov_trans_start: Vec::new(),
-        fov_trans_end: Vec::new(),
-        fov_ecef: Vec::new(),
-        fov_limit_rad: Vec::new(),
-        fov_negate: Vec::new(),
-        fov_target: Vec::new(),
-        fov_goal: Vec::new(),
-        n_after_timers: 0,
-        after_src_mask: Vec::new(),
-        after_duration: Vec::new(),
-        after_target: Vec::new(),
-        after_priority: Vec::new(),
-        state_adcs_mode: Vec::new(),
-        state_adcs_goal: Vec::new(),
-        state_sensor_mask: Vec::new(),
-        state_rw_mask: Vec::new(),
-        state_mtq_mask: Vec::new(),
-        state_thruster_mask: Vec::new(),
-        state_root: Vec::new(),
-        tc_trans_sensor_mask: Vec::new(),
-        tc_trans_rw_mask: Vec::new(),
-        tc_trans_mtq_mask: Vec::new(),
-        tc_trans_thruster_mask: Vec::new(),
-        tc_times: vec![f64::INFINITY],
-        tc_codes: vec![-1],
-        tc_goals: vec![-1],
-        fdir_enabled: false,
-        fdir_safe_state: 0,
-        fdir_monitor_kinds: Vec::new(),
-        fdir_monitor_thresholds: Vec::new(),
-        fdir_monitor_targets: Vec::new(),
-        fdir_monitor_durations: Vec::new(),
-        fdir_monitor_ace_slot: Vec::new(),
-        fdir_monitor_scope: Vec::new(),
-        fdir_trans_start: Vec::new(),
-        fdir_trans_end: Vec::new(),
-        fdir_trans_monitor: Vec::new(),
-        fdir_trans_target: Vec::new(),
-        cond_trans_start: Vec::new(),
-        cond_trans_end: Vec::new(),
-        cond_trans_op_start: Vec::new(),
-        cond_trans_op_end: Vec::new(),
-        cond_trans_target: Vec::new(),
-        cond_trans_goal: Vec::new(),
-        cond_op_kind: Vec::new(),
-        cond_op_param: Vec::new(),
-        cond_op_fov_idx: Vec::new(),
-        cond_fov_ecef: Vec::new(),
-        cond_fov_limit_rad: Vec::new(),
-        cond_fov_negate: Vec::new(),
-        cond_sun_boresights: Vec::new(),
-        cond_sun_cos: Vec::new(),
         rw_max_momentum: Vec::new(),
-        n_hold_timers: 0,
-        hold_src_mask: Vec::new(),
-        has_ace_cond: false,
-        has_eclipse_cond: false,
-        has_sun_cond: false,
-        has_rate_err_cond: false,
         mode_names: Vec::new(),
+        states: StateBindings::default(),
+        commands: CommandTransitions::default(),
+        timeline: CommandTimeline {
+            times: vec![f64::INFINITY],
+            codes: vec![-1],
+            goals: vec![-1],
+        },
+        visibility: VisibilityTransitions::default(),
+        timers: TransitionTimers::default(),
+        faults: FaultMonitors::default(),
+        conditions: ConditionProgram::default(),
     }
 }
 
@@ -536,36 +520,36 @@ fn set_state_bindings(
     };
     let n_states = tree.len();
     let unset = |names: &[&str]| vec![vec![-1_i8; names.len()]; n_states];
-    rt.state_root = tree.roots.clone();
-    rt.state_adcs_mode = vec![-1; n_states];
-    rt.state_adcs_goal = vec![-1; n_states];
-    rt.state_sensor_mask = unset(devices.sensors);
-    rt.state_rw_mask = unset(devices.rws);
-    rt.state_mtq_mask = unset(devices.mtqs);
-    rt.state_thruster_mask = unset(devices.thrusters);
+    rt.states.root = tree.roots.clone();
+    rt.states.adcs_mode = vec![-1; n_states];
+    rt.states.adcs_goal = vec![-1; n_states];
+    rt.states.sensor_mask = unset(devices.sensors);
+    rt.states.rw_mask = unset(devices.rws);
+    rt.states.mtq_mask = unset(devices.mtqs);
+    rt.states.thruster_mask = unset(devices.thrusters);
 
     for idx in 0..n_states {
         match tree.binding(idx, |b| b.adcs.as_ref()) {
             None => {}
-            Some(ADCSBinding::ModeName(name)) => rt.state_adcs_mode[idx] = adcs_mode(name)?,
+            Some(ADCSBinding::ModeName(name)) => rt.states.adcs_mode[idx] = adcs_mode(name)?,
             Some(ADCSBinding::GoalOnly(goal)) => {
-                rt.state_adcs_goal[idx] = register_goal(goals, goal);
+                rt.states.adcs_goal[idx] = register_goal(goals, goal);
             }
             Some(ADCSBinding::ModeAndGoal(name, goal)) => {
-                rt.state_adcs_mode[idx] = adcs_mode(name)?;
-                rt.state_adcs_goal[idx] = register_goal(goals, goal);
+                rt.states.adcs_mode[idx] = adcs_mode(name)?;
+                rt.states.adcs_goal[idx] = register_goal(goals, goal);
             }
         }
         let sensors = tree.binding(idx, |b| b.sensors.as_ref());
         if sensors.is_some() {
-            rt.state_sensor_mask[idx] = devices.sensor_mask(sensors)?;
+            rt.states.sensor_mask[idx] = devices.sensor_mask(sensors)?;
         }
         let actuators = tree.binding(idx, |b| b.actuators.as_ref());
         if actuators.is_some() {
             let masks = devices.actuator_masks(actuators)?;
-            rt.state_rw_mask[idx] = masks.rw;
-            rt.state_mtq_mask[idx] = masks.mtq;
-            rt.state_thruster_mask[idx] = masks.thruster;
+            rt.states.rw_mask[idx] = masks.rw;
+            rt.states.mtq_mask[idx] = masks.mtq;
+            rt.states.thruster_mask[idx] = masks.thruster;
         }
     }
     Ok(())
@@ -589,10 +573,10 @@ impl ConditionCompiler {
         sources: &[usize],
         rt: &mut OBCRuntime,
     ) -> Result<(usize, usize), String> {
-        let start = rt.cond_op_kind.len();
+        let start = rt.conditions.op_kind.len();
         self.visit(trigger, sources, rt)?;
-        let end = rt.cond_op_kind.len();
-        check_condition_stack(&rt.cond_op_kind[start..end])?;
+        let end = rt.conditions.op_kind.len();
+        check_condition_stack(&rt.conditions.op_kind[start..end])?;
         Ok((start, end))
     }
 
@@ -655,7 +639,7 @@ impl ConditionCompiler {
                 emit_sun(rt, COND_SUN_ANGLE_ABOVE, t.boresight, t.min_deg);
             }
             Trigger::InEclipse(t) => {
-                rt.has_eclipse_cond = true;
+                rt.conditions.has_eclipse = true;
                 emit_flag(rt, COND_IN_ECLIPSE, t.negate);
             }
             Trigger::EstimatorValid(t) => emit_flag(rt, COND_EST_VALID, t.negate),
@@ -663,8 +647,9 @@ impl ConditionCompiler {
             Trigger::MissionTimeAfter(t) => emit(rt, COND_MISSION_TIME_AFTER, t.time_s, -1),
             other => {
                 let (kind, threshold) = threshold_condition(other)?;
-                rt.has_ace_cond |= matches!(kind, COND_ACE_BELOW | COND_ACE_ABOVE);
-                rt.has_rate_err_cond |= matches!(kind, COND_RATE_ERR_BELOW | COND_RATE_ERR_ABOVE);
+                rt.conditions.has_ace |= matches!(kind, COND_ACE_BELOW | COND_ACE_ABOVE);
+                rt.conditions.has_rate_err |=
+                    matches!(kind, COND_RATE_ERR_BELOW | COND_RATE_ERR_ABOVE);
                 emit(rt, kind, threshold, -1);
             }
         }
@@ -695,9 +680,9 @@ fn threshold_condition(trigger: &Trigger) -> Result<(i64, f64), String> {
 }
 
 fn emit(rt: &mut OBCRuntime, kind: i64, parameter: f64, index: i64) {
-    rt.cond_op_kind.push(kind);
-    rt.cond_op_param.push(parameter);
-    rt.cond_op_fov_idx.push(index);
+    rt.conditions.op_kind.push(kind);
+    rt.conditions.op_param.push(parameter);
+    rt.conditions.op_fov_idx.push(index);
 }
 
 fn emit_flag(rt: &mut OBCRuntime, kind: i64, negate: bool) {
@@ -721,19 +706,21 @@ impl From<&CoordinateGoal> for PlaceEcef {
 
 /// InFOV and GroundStationElevationAbove share one table of places.
 fn emit_place(rt: &mut OBCRuntime, kind: i64, place: &CoordinateGoal, limit: f64, negate: bool) {
-    emit(rt, kind, 0.0, rt.cond_fov_ecef.len() as i64);
-    rt.cond_fov_ecef.push(place.into());
-    rt.cond_fov_limit_rad.push(limit);
-    rt.cond_fov_negate.push(negate);
+    emit(rt, kind, 0.0, rt.conditions.fov_ecef.len() as i64);
+    rt.conditions.fov_ecef.push(place.into());
+    rt.conditions.fov_limit_rad.push(limit);
+    rt.conditions.fov_negate.push(negate);
 }
 
 fn emit_sun(rt: &mut OBCRuntime, kind: i64, boresight: [f64; 3], angle_deg: f64) {
     let [x, y, z] = boresight;
     let norm = (x * x + y * y + z * z).sqrt();
-    rt.has_sun_cond = true;
-    emit(rt, kind, 0.0, rt.cond_sun_boresights.len() as i64);
-    rt.cond_sun_boresights.push(boresight.map(|v| v / norm));
-    rt.cond_sun_cos.push(angle_deg.to_radians().cos());
+    rt.conditions.has_sun = true;
+    emit(rt, kind, 0.0, rt.conditions.sun_boresights.len() as i64);
+    rt.conditions
+        .sun_boresights
+        .push(boresight.map(|v| v / norm));
+    rt.conditions.sun_cos.push(angle_deg.to_radians().cos());
 }
 
 #[derive(Clone)]
@@ -915,31 +902,31 @@ fn collect_transitions(
 }
 
 fn set_transitions(table: Transitions, rt: &mut OBCRuntime) {
-    (rt.tc_trans_start, rt.tc_trans_end) = table.telecommand.flatten(|row| {
-        rt.tc_trans_code.push(row.code);
-        rt.tc_trans_target.push(row.target);
-        rt.tc_trans_goal.push(row.goal);
-        rt.tc_trans_sensor_mask.push(row.sensor_mask);
-        rt.tc_trans_rw_mask.push(row.actuators.rw);
-        rt.tc_trans_mtq_mask.push(row.actuators.mtq);
-        rt.tc_trans_thruster_mask.push(row.actuators.thruster);
+    (rt.commands.start, rt.commands.end) = table.telecommand.flatten(|row| {
+        rt.commands.code.push(row.code);
+        rt.commands.target.push(row.target);
+        rt.commands.goal.push(row.goal);
+        rt.commands.sensor_mask.push(row.sensor_mask);
+        rt.commands.rw_mask.push(row.actuators.rw);
+        rt.commands.mtq_mask.push(row.actuators.mtq);
+        rt.commands.thruster_mask.push(row.actuators.thruster);
     });
-    (rt.fov_trans_start, rt.fov_trans_end) = table.fov.flatten(|row| {
-        rt.fov_ecef.push(row.ecef);
-        rt.fov_limit_rad.push(row.limit_rad);
-        rt.fov_negate.push(row.negate);
-        rt.fov_target.push(row.target);
-        rt.fov_goal.push(row.goal);
+    (rt.visibility.trans_start, rt.visibility.trans_end) = table.fov.flatten(|row| {
+        rt.visibility.ecef.push(row.ecef);
+        rt.visibility.limit_rad.push(row.limit_rad);
+        rt.visibility.negate.push(row.negate);
+        rt.visibility.target.push(row.target);
+        rt.visibility.goal.push(row.goal);
     });
-    (rt.fdir_trans_start, rt.fdir_trans_end) = table.fdir.flatten(|row| {
-        rt.fdir_trans_monitor.push(row.monitor);
-        rt.fdir_trans_target.push(row.target);
+    (rt.faults.trans_start, rt.faults.trans_end) = table.fdir.flatten(|row| {
+        rt.faults.trans_monitor.push(row.monitor);
+        rt.faults.trans_target.push(row.target);
     });
-    (rt.cond_trans_start, rt.cond_trans_end) = table.condition.flatten(|row| {
-        rt.cond_trans_op_start.push(row.operations.0);
-        rt.cond_trans_op_end.push(row.operations.1);
-        rt.cond_trans_target.push(row.target);
-        rt.cond_trans_goal.push(-1);
+    (rt.conditions.trans_start, rt.conditions.trans_end) = table.condition.flatten(|row| {
+        rt.conditions.trans_op_start.push(row.operations.0);
+        rt.conditions.trans_op_end.push(row.operations.1);
+        rt.conditions.trans_target.push(row.target);
+        rt.conditions.trans_goal.push(-1);
     });
 }
 
@@ -953,15 +940,18 @@ fn set_command_timeline(
 ) {
     let mut entries: Vec<_> = sm.timeline.iter().chain(&obc.timeline).collect();
     entries.sort_by(|a, b| time_grid::compare_times(a.0, b.0));
-    rt.tc_times = entries.iter().map(|entry| entry.0).collect();
-    rt.tc_codes = entries.iter().map(|entry| commands.code(&entry.1)).collect();
-    rt.tc_goals = entries
+    rt.timeline.times = entries.iter().map(|entry| entry.0).collect();
+    rt.timeline.codes = entries
+        .iter()
+        .map(|entry| commands.code(&entry.1))
+        .collect();
+    rt.timeline.goals = entries
         .iter()
         .map(|entry| entry.2.as_ref().map_or(-1, |goal| register_goal(goals, goal)))
         .collect();
-    rt.tc_times.push(f64::INFINITY);
-    rt.tc_codes.push(-1);
-    rt.tc_goals.push(-1);
+    rt.timeline.times.push(f64::INFINITY);
+    rt.timeline.codes.push(-1);
+    rt.timeline.goals.push(-1);
 }
 
 /// Marks states whose full name, own name or top-level mode is in `names`.
@@ -987,8 +977,8 @@ fn set_fdir(
     let Some(fdir) = obc.fdir.as_ref().filter(|f| !f.monitor_specs.is_empty()) else {
         return Ok(());
     };
-    rt.fdir_enabled = true;
-    rt.fdir_safe_state = tree.target(&fdir.safe_mode)?;
+    rt.faults.enabled = true;
+    rt.faults.safe_state = tree.target(&fdir.safe_mode)?;
     let mut next_ace_slot = ace_timer_base as i64;
     for spec in &fdir.monitor_specs {
         let mut duration = 0.0;
@@ -999,7 +989,7 @@ fn set_fdir(
             FdirMonitorSpec::WheelSaturation(m) => (FDIR_WHEEL_SAT, m.max_fraction, &m.target_mode),
             FdirMonitorSpec::Covariance(m) => (FDIR_COV, m.max_trace, &m.target_mode),
             FdirMonitorSpec::ACE(m) => {
-                rt.has_ace_cond = true;
+                rt.conditions.has_ace = true;
                 duration = m.duration;
                 if duration > 0.0 {
                     ace_slot = next_ace_slot;
@@ -1011,15 +1001,15 @@ fn set_fdir(
                 (FDIR_ACE, m.max_ace, &m.target_mode)
             }
         };
-        rt.fdir_monitor_kinds.push(kind);
-        rt.fdir_monitor_thresholds.push(threshold);
-        rt.fdir_monitor_targets.push(match target {
+        rt.faults.monitor_kinds.push(kind);
+        rt.faults.monitor_thresholds.push(threshold);
+        rt.faults.monitor_targets.push(match target {
             Some(name) => tree.target(name)?,
-            None => rt.fdir_safe_state,
+            None => rt.faults.safe_state,
         });
-        rt.fdir_monitor_durations.push(duration);
-        rt.fdir_monitor_ace_slot.push(ace_slot);
-        rt.fdir_monitor_scope.push(scope);
+        rt.faults.monitor_durations.push(duration);
+        rt.faults.monitor_ace_slot.push(ace_slot);
+        rt.faults.monitor_scope.push(scope);
     }
     Ok(())
 }
@@ -1032,13 +1022,13 @@ fn source_mask<'a>(sources: impl Iterator<Item = &'a Vec<usize>>, n_states: usiz
 }
 
 fn set_timers(timers: &[Timer], hold_sources: &[Vec<usize>], rt: &mut OBCRuntime) {
-    rt.n_after_timers = timers.len();
-    rt.after_src_mask = source_mask(timers.iter().map(|t| &t.sources), rt.n_states);
-    rt.after_duration = timers.iter().map(|t| t.duration).collect();
-    rt.after_target = timers.iter().map(|t| t.target).collect();
-    rt.after_priority = timers.iter().map(|t| t.priority).collect();
-    rt.n_hold_timers = hold_sources.len();
-    rt.hold_src_mask = source_mask(hold_sources.iter(), rt.n_states);
+    rt.timers.count = timers.len();
+    rt.timers.src_mask = source_mask(timers.iter().map(|t| &t.sources), rt.n_states);
+    rt.timers.duration = timers.iter().map(|t| t.duration).collect();
+    rt.timers.target = timers.iter().map(|t| t.target).collect();
+    rt.timers.priority = timers.iter().map(|t| t.priority).collect();
+    rt.conditions.n_hold_timers = hold_sources.len();
+    rt.conditions.hold_src_mask = source_mask(hold_sources.iter(), rt.n_states);
 }
 
 /// The Python and C++ versions have the same steps under the same names. Goals
@@ -1101,7 +1091,7 @@ pub fn prepare_obc_with_rw_limits(
     let mut timers = conditions.after_timers;
     timers.extend(mode_timers);
     set_timers(&timers, &conditions.hold_sources, &mut rt);
-    let ace_timer_base = OBC_WORK_BASE + rt.n_hold_timers + rt.n_after_timers;
+    let ace_timer_base = OBC_WORK_BASE + rt.conditions.n_hold_timers + rt.timers.count;
     set_fdir(obc, &tree, ace_timer_base, &mut rt)?;
     Ok(rt)
 }
@@ -1112,20 +1102,25 @@ pub fn prepare_obc_with_rw_limits(
 /// `next_timed_t` is the earliest deadline among the ones that can fire in the
 /// current state. `unavailable` is zero when no decision lacks an input.
 pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
-    let n_ace = runtime.fdir_monitor_ace_slot.iter().filter(|&&s| s >= 0).count();
-    let after_base = OBC_WORK_BASE + runtime.n_hold_timers;
-    let mut work = vec![-1.0; after_base + runtime.n_after_timers + n_ace];
+    let n_ace = runtime
+        .faults
+        .monitor_ace_slot
+        .iter()
+        .filter(|&&s| s >= 0)
+        .count();
+    let after_base = OBC_WORK_BASE + runtime.conditions.n_hold_timers;
+    let mut work = vec![-1.0; after_base + runtime.timers.count + n_ace];
     work[0] = runtime.initial_state as f64;
     work[1] = 0.0;
     work[2] = f64::INFINITY;
     work[3] = 0.0;
     work[UNAVAILABLE_SLOT] = 0.0;
     work[ESTIMATOR_FAILED_SLOT] = 0.0;
-    for i in 0..runtime.n_after_timers {
-        if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
+    for i in 0..runtime.timers.count {
+        if runtime.timers.src_mask[i * runtime.n_states + runtime.initial_state] {
             work[after_base + i] = 0.0;
-            if runtime.after_target[i] >= 0 {
-                work[2] = work[2].min(runtime.after_duration[i]);
+            if runtime.timers.target[i] >= 0 {
+                work[2] = work[2].min(runtime.timers.duration[i]);
             }
         }
     }
@@ -1135,11 +1130,11 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
 /// Store the earliest deadline of the timed transitions of `state`.
 #[inline]
 fn refresh_next_timed(state: usize, obc: &OBCRuntime, work: &mut [f64]) {
-    let after_base = OBC_WORK_BASE + obc.n_hold_timers;
+    let after_base = OBC_WORK_BASE + obc.conditions.n_hold_timers;
     let mut next_t = f64::INFINITY;
-    for i in 0..obc.n_after_timers {
-        if obc.after_target[i] >= 0 && obc.after_src_mask[i * obc.n_states + state] {
-            let deadline = work[after_base + i] + obc.after_duration[i];
+    for i in 0..obc.timers.count {
+        if obc.timers.target[i] >= 0 && obc.timers.src_mask[i * obc.n_states + state] {
+            let deadline = work[after_base + i] + obc.timers.duration[i];
             if deadline < next_t {
                 next_t = deadline;
             }
@@ -1161,17 +1156,17 @@ fn restart_fired_timers(
     obc: &OBCRuntime,
     work: &mut [f64],
 ) {
-    let after_base = OBC_WORK_BASE + obc.n_hold_timers;
+    let after_base = OBC_WORK_BASE + obc.conditions.n_hold_timers;
     for idx in op_start..op_end {
-        match obc.cond_op_kind[idx] {
+        match obc.conditions.op_kind[idx] {
             COND_AFTER => {
-                let timer = obc.cond_op_fov_idx[idx] as usize;
-                if obc.after_src_mask[timer * obc.n_states + state] {
+                let timer = obc.conditions.op_fov_idx[idx] as usize;
+                if obc.timers.src_mask[timer * obc.n_states + state] {
                     work[after_base + timer] = elapsed_s;
                 }
             }
             COND_HOLD_FOR => {
-                work[OBC_WORK_BASE + obc.cond_op_fov_idx[idx] as usize] = -1.0;
+                work[OBC_WORK_BASE + obc.conditions.op_fov_idx[idx] as usize] = -1.0;
             }
             _ => {}
         }
@@ -1205,11 +1200,11 @@ fn enter_state(
     // whose transition is active in both the old and the new state (a
     // parent-level HoldFor across a submode switch) keeps running.
     let ns = obc.n_states;
-    let n_hold = obc.n_hold_timers;
+    let n_hold = obc.conditions.n_hold_timers;
     for i in 0..n_hold {
         let keep = prev != target
-            && obc.hold_src_mask[i * ns + prev]
-            && obc.hold_src_mask[i * ns + target];
+            && obc.conditions.hold_src_mask[i * ns + prev]
+            && obc.conditions.hold_src_mask[i * ns + target];
         if !keep {
             work[OBC_WORK_BASE + i] = -1.0;
         }
@@ -1217,9 +1212,9 @@ fn enter_state(
     // The clocks of the timed transitions follow the same rule: one starts when
     // its source set is entered and stops when the set is left.
     let after_base = OBC_WORK_BASE + n_hold;
-    for i in 0..obc.n_after_timers {
-        if obc.after_src_mask[i * ns + target] {
-            let keep = prev != target && obc.after_src_mask[i * ns + prev];
+    for i in 0..obc.timers.count {
+        if obc.timers.src_mask[i * ns + target] {
+            let keep = prev != target && obc.timers.src_mask[i * ns + prev];
             if !keep {
                 work[after_base + i] = elapsed_s;
             }
@@ -1229,16 +1224,16 @@ fn enter_state(
     }
     refresh_next_timed(target, obc, work);
     // ACE debounce timers restart when the top-level mode changes.
-    if obc.state_root[prev] != obc.state_root[target] {
-        for slot in work.iter_mut().skip(after_base + obc.n_after_timers) {
+    if obc.states.root[prev] != obc.states.root[target] {
+        for slot in work.iter_mut().skip(after_base + obc.timers.count) {
             *slot = -1.0;
         }
     }
-    let adcs_m = obc.state_adcs_mode[target];
+    let adcs_m = obc.states.adcs_mode[target];
     let adcs_g = if goal_override >= 0 {
         goal_override
     } else {
-        obc.state_adcs_goal[target]
+        obc.states.adcs_goal[target]
     };
     (target, adcs_m, adcs_g)
 }
@@ -1304,22 +1299,23 @@ fn eval_cond_rpn(
     let mut stack = [Decision::False; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
     let mut wheel_norm = 0.0;
-    if y.len() > 13 {
+    if y.len() > BASE_SIZE {
         let mut h_sq = 0.0;
-        for &h in &y[13..] {
+        for &h in &y[BASE_SIZE..] {
             h_sq += h * h;
         }
         wheel_norm = h_sq.sqrt();
     }
     let mut max_sat = 0.0;
-    let mut has_sat =
-        y.len() > 13 && obc.rw_max_momentum.len() == y.len() - 13 && !wheel_norm.is_nan();
+    let mut has_sat = y.len() > BASE_SIZE
+        && obc.rw_max_momentum.len() == y.len() - BASE_SIZE
+        && !wheel_norm.is_nan();
     if has_sat {
-        let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
+        let n_check = (y.len() - BASE_SIZE).min(obc.rw_max_momentum.len());
         for j in 0..n_check {
             let h_max = obc.rw_max_momentum[j];
             if h_max > 0.0 {
-                let sat = y[13 + j].abs() / h_max;
+                let sat = y[BASE_SIZE + j].abs() / h_max;
                 if sat > max_sat {
                     max_sat = sat;
                 }
@@ -1329,11 +1325,14 @@ fn eval_cond_rpn(
             }
         }
     }
-    let r_norm = (y[7] * y[7] + y[8] * y[8] + y[9] * y[9]).sqrt();
+    let r_norm = (y[POSITION] * y[POSITION]
+        + y[POSITION + 1] * y[POSITION + 1]
+        + y[POSITION + 2] * y[POSITION + 2])
+        .sqrt();
     let alt_m = r_norm - R_EARTH_M;
     for idx in op_start..op_end {
-        let kind = obc.cond_op_kind[idx];
-        let param = obc.cond_op_param[idx];
+        let kind = obc.conditions.op_kind[idx];
+        let param = obc.conditions.op_param[idx];
         match kind {
             COND_AND => {
                 sp -= 1;
@@ -1367,11 +1366,17 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_WHEEL_ABOVE => {
-                stack[sp] = condition(wheel_norm > param, y.len() > 13 && !wheel_norm.is_nan());
+                stack[sp] = condition(
+                    wheel_norm > param,
+                    y.len() > BASE_SIZE && !wheel_norm.is_nan(),
+                );
                 sp += 1;
             }
             COND_WHEEL_BELOW => {
-                stack[sp] = condition(wheel_norm < param, y.len() > 13 && !wheel_norm.is_nan());
+                stack[sp] = condition(
+                    wheel_norm < param,
+                    y.len() > BASE_SIZE && !wheel_norm.is_nan(),
+                );
                 sp += 1;
             }
             // NaN means unavailable. A positive overflow exceeds every finite threshold.
@@ -1389,8 +1394,9 @@ fn eval_cond_rpn(
             }
             COND_AFTER => {
                 // The clock of this transition, started when its source set was entered.
-                let start_t =
-                    work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[idx] as usize];
+                let start_t = work[OBC_WORK_BASE
+                    + obc.conditions.n_hold_timers
+                    + obc.conditions.op_fov_idx[idx] as usize];
                 stack[sp] = condition(
                     start_t >= 0.0 && time_reached(elapsed_s, start_t + param),
                     true,
@@ -1398,7 +1404,7 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_HOLD_FOR => {
-                let slot = OBC_WORK_BASE + obc.cond_op_fov_idx[idx] as usize;
+                let slot = OBC_WORK_BASE + obc.conditions.op_fov_idx[idx] as usize;
                 if stack[sp - 1] == Decision::True {
                     if work[slot] < 0.0 {
                         work[slot] = elapsed_s;
@@ -1413,24 +1419,25 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_IN_FOV | COND_GS_ELEV_ABOVE => {
-                let site = obc.cond_op_fov_idx[idx] as usize;
+                let site = obc.conditions.op_fov_idx[idx] as usize;
                 let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-                let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
+                let sat_ecef =
+                    rot.transpose() * Vector3::new(y[POSITION], y[POSITION + 1], y[POSITION + 2]);
                 let seen = visible(
                     sat_ecef,
-                    &obc.cond_fov_ecef[site],
-                    obc.cond_fov_limit_rad[site],
-                    obc.cond_op_kind[idx],
+                    &obc.conditions.fov_ecef[site],
+                    obc.conditions.fov_limit_rad[site],
+                    obc.conditions.op_kind[idx],
                 );
-                stack[sp] = condition(seen != obc.cond_fov_negate[site], r_norm.is_finite());
+                stack[sp] = condition(seen != obc.conditions.fov_negate[site], r_norm.is_finite());
                 sp += 1;
             }
             COND_SUN_ANGLE_BELOW | COND_SUN_ANGLE_ABOVE => {
                 let mut result = Decision::Unknown;
                 if sun_pos[0].is_finite() && sun_pos[1].is_finite() && sun_pos[2].is_finite() {
-                    let sx = sun_pos[0] - y[7];
-                    let sy = sun_pos[1] - y[8];
-                    let sz = sun_pos[2] - y[9];
+                    let sx = sun_pos[0] - y[POSITION];
+                    let sy = sun_pos[1] - y[POSITION + 1];
+                    let sz = sun_pos[2] - y[POSITION + 2];
                     let s_norm = (sx * sx + sy * sy + sz * sz).sqrt();
                     if s_norm > 0.0 && s_norm.is_finite() {
                         let ux = sx / s_norm;
@@ -1446,13 +1453,13 @@ fn eval_cond_rpn(
                         let bz = 2.0 * (qx * qz - qw * qy) * ux
                             + 2.0 * (qy * qz + qw * qx) * uy
                             + (qw * qw - qx * qx - qy * qy + qz * qz) * uz;
-                        let sidx = obc.cond_op_fov_idx[idx] as usize;
-                        let bore = obc.cond_sun_boresights[sidx];
+                        let sidx = obc.conditions.op_fov_idx[idx] as usize;
+                        let bore = obc.conditions.sun_boresights[sidx];
                         let cos_ang = bore[0] * bx + bore[1] * by + bore[2] * bz;
                         let matches = if kind == COND_SUN_ANGLE_BELOW {
-                            cos_ang > obc.cond_sun_cos[sidx]
+                            cos_ang > obc.conditions.sun_cos[sidx]
                         } else {
-                            cos_ang < obc.cond_sun_cos[sidx]
+                            cos_ang < obc.conditions.sun_cos[sidx]
                         };
                         result = condition(matches, cos_ang.is_finite());
                     }
@@ -1523,10 +1530,10 @@ fn eval_entry_conditions(
     est_valid: bool,
     body_rate: f64,
 ) {
-    for k in obc.cond_trans_start[state]..obc.cond_trans_end[state] {
+    for k in obc.conditions.trans_start[state]..obc.conditions.trans_end[state] {
         let _ = eval_cond_rpn(
-            obc.cond_trans_op_start[k],
-            obc.cond_trans_op_end[k],
+            obc.conditions.trans_op_start[k],
+            obc.conditions.trans_op_end[k],
             y,
             elapsed_s,
             epoch_jd,
@@ -1582,7 +1589,7 @@ pub fn step_obc_core(
         rate_err,
         sun_pos,
         est_valid,
-        rate_norm(y[4], y[5], y[6]),
+        rate_norm(y[RATES], y[RATES + 1], y[RATES + 2]),
         None,
     )
 }
@@ -1613,10 +1620,10 @@ pub fn step_obc_with_matches(
     let mut entered_state = -1_i64;
     let mut fired_tc_idx = -1_i64;
 
-    if obc.fdir_enabled && work[3] == 0.0 {
-        for i in 0..obc.fdir_monitor_kinds.len() {
-            let mkind = obc.fdir_monitor_kinds[i];
-            let limit = obc.fdir_monitor_thresholds[i];
+    if obc.faults.enabled && work[3] == 0.0 {
+        for i in 0..obc.faults.monitor_kinds.len() {
+            let mkind = obc.faults.monitor_kinds[i];
+            let limit = obc.faults.monitor_thresholds[i];
             let mut missing = false;
             let tripped = match mkind {
                 FDIR_ANGULAR_RATE => {
@@ -1625,14 +1632,15 @@ pub fn step_obc_with_matches(
                 }
                 FDIR_WHEEL_SAT => {
                     let mut hit = false;
-                    missing = y.len() <= 13 || obc.rw_max_momentum.len() != y.len() - 13;
-                    if y.len() > 13 && !obc.rw_max_momentum.is_empty() {
-                        let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
+                    missing =
+                        y.len() <= BASE_SIZE || obc.rw_max_momentum.len() != y.len() - BASE_SIZE;
+                    if y.len() > BASE_SIZE && !obc.rw_max_momentum.is_empty() {
+                        let n_check = (y.len() - BASE_SIZE).min(obc.rw_max_momentum.len());
                         for j in 0..n_check {
                             let h_max = obc.rw_max_momentum[j];
-                            if h_max <= 0.0 || y[13 + j].is_nan() {
+                            if h_max <= 0.0 || y[BASE_SIZE + j].is_nan() {
                                 missing = true;
-                            } else if (y[13 + j].abs() / h_max) > limit {
+                            } else if (y[BASE_SIZE + j].abs() / h_max) > limit {
                                 hit = true;
                                 break;
                             }
@@ -1641,8 +1649,8 @@ pub fn step_obc_with_matches(
                     hit
                 }
                 FDIR_ACE => {
-                    let ace_slot = obc.fdir_monitor_ace_slot[i];
-                    if !obc.fdir_monitor_scope[i][state] {
+                    let ace_slot = obc.faults.monitor_ace_slot[i];
+                    if !obc.faults.monitor_scope[i][state] {
                         if ace_slot >= 0 {
                             work[ace_slot as usize] = -1.0;
                         }
@@ -1659,7 +1667,7 @@ pub fn step_obc_with_matches(
                                 }
                                 time_reached(
                                     elapsed_s,
-                                    work[ace_slot as usize] + obc.fdir_monitor_durations[i],
+                                    work[ace_slot as usize] + obc.faults.monitor_durations[i],
                                 )
                             } else {
                                 work[ace_slot as usize] = -1.0;
@@ -1681,13 +1689,13 @@ pub fn step_obc_with_matches(
             }
             if tripped {
                 work[3] = 1.0;
-                let mut fdir_target = obc.fdir_monitor_targets[i];
-                let f_start = obc.fdir_trans_start[state];
-                let f_end = obc.fdir_trans_end[state];
+                let mut fdir_target = obc.faults.monitor_targets[i];
+                let f_start = obc.faults.trans_start[state];
+                let f_end = obc.faults.trans_end[state];
                 for k in f_start..f_end {
-                    let mon_filter = obc.fdir_trans_monitor[k];
+                    let mon_filter = obc.faults.trans_monitor[k];
                     if mon_filter < 0 || mon_filter == i as i64 {
-                        fdir_target = obc.fdir_trans_target[k];
+                        fdir_target = obc.faults.trans_target[k];
                         break;
                     }
                 }
@@ -1702,23 +1710,23 @@ pub fn step_obc_with_matches(
     }
 
     let mut tc_idx = work[1] as usize;
-    let next_tc_t = obc.tc_times[tc_idx];
+    let next_tc_t = obc.timeline.times[tc_idx];
     let auto_t = work[2];
     if time_reached(elapsed_s, next_tc_t) || time_reached(elapsed_s, auto_t) {
-        while time_reached(elapsed_s, obc.tc_times[tc_idx]) {
-            let cmd = obc.tc_codes[tc_idx];
-            let tl_goal = obc.tc_goals[tc_idx];
+        while time_reached(elapsed_s, obc.timeline.times[tc_idx]) {
+            let cmd = obc.timeline.codes[tc_idx];
+            let tl_goal = obc.timeline.goals[tc_idx];
             tc_idx += 1;
             work[1] = tc_idx as f64;
-            let start = obc.tc_trans_start[state];
-            let end = obc.tc_trans_end[state];
+            let start = obc.commands.start[state];
+            let end = obc.commands.end[state];
             for k in start..end {
-                if obc.tc_trans_code[k] == cmd {
-                    let target = obc.tc_trans_target[k];
+                if obc.commands.code[k] == cmd {
+                    let target = obc.commands.target[k];
                     if target != state {
                         work[3] = 0.0;
                     }
-                    let tr_goal = obc.tc_trans_goal[k];
+                    let tr_goal = obc.commands.goal[k];
                     let override_goal = if tl_goal >= 0 { tl_goal } else { tr_goal };
                     let (st, cm, cg) = enter_state(target, elapsed_s, obc, work, override_goal);
                     state = st;
@@ -1740,19 +1748,19 @@ pub fn step_obc_with_matches(
         // already switched the state.
         if entered_state < 0 && time_reached(elapsed_s, work[2]) {
             let ns = obc.n_states;
-            let after_base = OBC_WORK_BASE + obc.n_hold_timers;
+            let after_base = OBC_WORK_BASE + obc.conditions.n_hold_timers;
             // (timer, priority, deadline, start)
             let mut best: Option<(usize, i32, f64, f64)> = None;
-            for i in 0..obc.n_after_timers {
-                if obc.after_target[i] < 0 || !obc.after_src_mask[i * ns + state] {
+            for i in 0..obc.timers.count {
+                if obc.timers.target[i] < 0 || !obc.timers.src_mask[i * ns + state] {
                     continue;
                 }
                 let start_t = work[after_base + i];
-                let deadline = start_t + obc.after_duration[i];
+                let deadline = start_t + obc.timers.duration[i];
                 if start_t < 0.0 || !time_reached(elapsed_s, deadline) {
                     continue;
                 }
-                let prio = obc.after_priority[i];
+                let prio = obc.timers.priority[i];
                 let better = match best {
                     None => true,
                     Some((_, bp, bd, bs)) => {
@@ -1767,7 +1775,7 @@ pub fn step_obc_with_matches(
                 }
             }
             if let Some((timer, _, _, _)) = best {
-                let tgt = obc.after_target[timer] as usize;
+                let tgt = obc.timers.target[timer] as usize;
                 if tgt != state {
                     work[3] = 0.0;
                 }
@@ -1775,7 +1783,7 @@ pub fn step_obc_with_matches(
                 state = st;
                 // The transition that fired starts again even when its target
                 // lies inside its own source set.
-                if obc.after_src_mask[timer * ns + state] {
+                if obc.timers.src_mask[timer * ns + state] {
                     work[after_base + timer] = elapsed_s;
                     refresh_next_timed(state, obc, work);
                 }
@@ -1786,29 +1794,35 @@ pub fn step_obc_with_matches(
     }
 
     // Check each OBC tick. As the spacecraft climbs the horizon moves too.
-    let fov_start = obc.fov_trans_start[state];
-    let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && !y[7..10].iter().all(|v| v.is_finite()) {
+    let fov_start = obc.visibility.trans_start[state];
+    let fov_end = obc.visibility.trans_end[state];
+    if fov_start < fov_end && !y[POSITION..VELOCITY].iter().all(|v| v.is_finite()) {
         if work[UNAVAILABLE_SLOT] == 0.0 {
-            work[UNAVAILABLE_SLOT] = (obc.cond_trans_target.len() + fov_start + 1) as f64;
+            work[UNAVAILABLE_SLOT] = (obc.conditions.trans_target.len() + fov_start + 1) as f64;
         }
     } else if fov_start < fov_end {
         let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-        let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
+        let sat_ecef =
+            rot.transpose() * Vector3::new(y[POSITION], y[POSITION + 1], y[POSITION + 2]);
         for k in fov_start..fov_end {
             let in_cone = visible(
                 sat_ecef,
-                &obc.fov_ecef[k],
-                obc.fov_limit_rad[k],
+                &obc.visibility.ecef[k],
+                obc.visibility.limit_rad[k],
                 COND_IN_FOV,
             );
-            let triggered = if obc.fov_negate[k] { !in_cone } else { in_cone };
+            let triggered = if obc.visibility.negate[k] {
+                !in_cone
+            } else {
+                in_cone
+            };
             if triggered {
-                let fov_target = obc.fov_target[k];
+                let fov_target = obc.visibility.target[k];
                 if fov_target != state {
                     work[3] = 0.0;
                 }
-                let (st, cm, cg) = enter_state(fov_target, elapsed_s, obc, work, obc.fov_goal[k]);
+                let (st, cm, cg) =
+                    enter_state(fov_target, elapsed_s, obc, work, obc.visibility.goal[k]);
                 state = st;
                 entered_state = st as i64;
                 (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
@@ -1826,13 +1840,13 @@ pub fn step_obc_with_matches(
     // the transition itself only fires when the state was not entered this tick.
     // A state entered here gets the same entry-tick evaluation.
     {
-        let c_start = obc.cond_trans_start[state];
-        let c_end = obc.cond_trans_end[state];
+        let c_start = obc.conditions.trans_start[state];
+        let c_end = obc.conditions.trans_end[state];
         if c_start < c_end {
             for k in c_start..c_end {
                 let decision = eval_cond_rpn(
-                    obc.cond_trans_op_start[k],
-                    obc.cond_trans_op_end[k],
+                    obc.conditions.trans_op_start[k],
+                    obc.conditions.trans_op_end[k],
                     y,
                     elapsed_s,
                     epoch_jd,
@@ -1853,16 +1867,21 @@ pub fn step_obc_with_matches(
                     work[UNAVAILABLE_SLOT] = (k + 1) as f64;
                 }
                 if decision == Decision::True && entered_state < 0 {
-                    let cond_target = obc.cond_trans_target[k];
+                    let cond_target = obc.conditions.trans_target[k];
                     if cond_target != state {
                         work[3] = 0.0;
                     }
-                    let (st, cm, cg) =
-                        enter_state(cond_target, elapsed_s, obc, work, obc.cond_trans_goal[k]);
+                    let (st, cm, cg) = enter_state(
+                        cond_target,
+                        elapsed_s,
+                        obc,
+                        work,
+                        obc.conditions.trans_goal[k],
+                    );
                     state = st;
                     restart_fired_timers(
-                        obc.cond_trans_op_start[k],
-                        obc.cond_trans_op_end[k],
+                        obc.conditions.trans_op_start[k],
+                        obc.conditions.trans_op_end[k],
                         state,
                         elapsed_s,
                         obc,

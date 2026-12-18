@@ -57,6 +57,7 @@ from .augmented_attitude_mekf import (
 )
 from .base import AttitudeFilter
 from .innovation import innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class _AugmentedUKFBase(AttitudeFilter):
@@ -416,7 +417,16 @@ def _ungated_direction_measurement(q, i, config, references, bias_override, use_
 
 
 @njit(cache=True, nogil=True)
-def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_map, references):
+def _augmented_post_residual(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    i: int,
+    observed: np.ndarray,
+    config: tuple[np.ndarray, ...],
+    sensor_bias_map: np.ndarray,
+    references: np.ndarray | None,
+) -> np.ndarray:
     """Evaluate the accepted sensor model at the updated state, including its fitted bias."""
     kind = config[0][i]
     offset = sensor_bias_map[i, 0]
@@ -884,9 +894,9 @@ def _step_augmented_ukf(
             else:
                 report_skipped_update(i)
             continue
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual
-            if flags & 256:
+            if flags & log_fields.LOG_RESIDUAL:
                 post = _augmented_post_residual(
                     q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
                 )

@@ -54,6 +54,7 @@ from .augmented_attitude_ukf import (
     _ungated_direction_measurement,
 )
 from .innovation import report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -468,19 +469,25 @@ def _step_augmented_srukf(
                 report_skipped_update(i)
             continue
         q, w, aug_state, s_mat, s_z, gain = correction
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual
-            if flags & 256:
+            if flags & log_fields.LOG_RESIDUAL:
                 post = _augmented_post_residual(
                     q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
                 )
-            if flags & 64:
+            if flags & log_fields.LOG_NIS:
                 # The accepted lower factor already passed the scaled pivot test.
                 whitened = np.linalg.solve(s_z, residual)
-                diagnostics[12] = np.dot(whitened, whitened)
-            innovation = s_z @ s_z.T if flags & 32 else s_z
+                diagnostics[log_fields.NIS] = np.dot(whitened, whitened)
+            innovation = s_z @ s_z.T if flags & log_fields.LOG_INNOVATION_COV else s_z
             _record_measurement_diagnostics(
-                diagnostics, flags & ~64, meas_width, residual, innovation, post, gain[:6]
+                diagnostics,
+                flags & ~log_fields.LOG_NIS,
+                meas_width,
+                residual,
+                innovation,
+                post,
+                gain[:6],
             )
 
     p_out = s_mat @ s_mat.T

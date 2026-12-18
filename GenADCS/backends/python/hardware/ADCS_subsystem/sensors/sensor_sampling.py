@@ -93,6 +93,8 @@ from GenADCS.backends.shared.sensor_records import (
     lower_sensors,
 )
 
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+
 from .sensor_config import SensorConfig
 
 DEFAULT_SEED = np.uint64(0)
@@ -104,9 +106,9 @@ BIAS_STREAM = 0x80000000
 # target inside the field of view by this many predicted standard deviations.
 EXPECTED_READING_MARGIN_SIGMA = 3.0
 # Bit of the estimator flags that requests ``expected_reading_missing``.
-EXPECTED_READING_FLAG = 2048
+EXPECTED_READING_FLAG = log_fields.LOG_MISSING
 # Bit of the estimator flags that requests ``skipped_measurements``.
-SKIPPED_MEASUREMENTS_FLAG = 4096
+SKIPPED_MEASUREMENTS_FLAG = log_fields.LOG_SKIPPED
 
 
 def prepare_sensors(

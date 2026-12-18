@@ -7,7 +7,9 @@ use super::allocator::{
     allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, desaturate_nullspace, Allocator,
     L2Allocator, ALLOC_L2, ALLOC_LP, ALLOC_QP,
 };
-use super::controller::{cross3, read_first_sensor_body, Controller, SensorConfig, CTRL_ATTITUDE};
+use super::controller::{
+    cross3, read_first_sensor_body, Controller, ControllerOutput, SensorConfig, CTRL_ATTITUDE,
+};
 use super::desaturation::{
     add_leftover_mtq_dump, hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, NoDesaturation,
     DESAT_HOGAN_SCHAUB,
@@ -48,7 +50,7 @@ pub fn step(
     mtq_max_dipole: &[f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
-) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+) -> ControllerOutput {
     let (q_d, w_d, w_d_dot, ff_torque) = if ff_kind == FF_PASSTHROUGH {
         passthrough_step(q_goal, w_goal, q)
     } else {
@@ -93,7 +95,12 @@ pub fn step(
     {
         wheel_commands.fill(0.0);
         dipole_commands.fill(0.0);
-        return (ff_torque, q_d, w_d, tau_c);
+        return ControllerOutput {
+            feedforward_torque: ff_torque,
+            feedforward_attitude: q_d,
+            feedforward_rate: w_d,
+            reference_torque: tau_c,
+        };
     }
 
     // LP and QP point with the magnetorquers first and dump afterwards.
@@ -205,7 +212,12 @@ pub fn step(
         wheel_commands.copy_from_slice(&u_rw);
     };
 
-    (ff_torque, q_d, w_d, tau_c)
+    ControllerOutput {
+        feedforward_torque: ff_torque,
+        feedforward_attitude: q_d,
+        feedforward_rate: w_d,
+        reference_torque: tau_c,
+    }
 }
 
 #[derive(Clone)]

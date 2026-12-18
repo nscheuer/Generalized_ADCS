@@ -207,19 +207,19 @@ inline Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
 
 inline Eigen::Vector3d
 omega_dot_aug(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
-              const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &j,
+              const AugmentedLayout &aug_meta, const Eigen::Matrix3d &j,
               const Eigen::LDLT<Eigen::Matrix3d> &factor, const Eigen::Vector3d &applied_torque,
               const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
   Eigen::Vector3d torque = applied_torque;
-  if (aug_meta[3] == 1) {
-    const Eigen::Vector3d dipole_b = aug_state.segment<3>(aug_meta[4]);
+  if (aug_meta.estimate_residual_dipole == 1) {
+    const Eigen::Vector3d dipole_b = aug_state.segment<3>(aug_meta.idx_dipole);
     if (mag_field_i.allFinite()) {
       const Eigen::Matrix3d r_bi = quat(q).normalized().toRotationMatrix();
       torque += dipole_b.cross(r_bi * mag_field_i);
     }
   }
-  if (aug_meta[5] == 1) {
-    torque += aug_state.segment<3>(aug_meta[6]);
+  if (aug_meta.estimate_external_torque == 1) {
+    torque += aug_state.segment<3>(aug_meta.idx_torque);
   }
 
   const Eigen::Vector3d h_total = j * w + wheel_momentum;
@@ -228,7 +228,7 @@ omega_dot_aug(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::V
 
 inline std::pair<Eigen::Vector4d, Eigen::Vector3d> rk4_propagate_state_aug(
     const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
-    const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &j,
+    const AugmentedLayout &aug_meta, const Eigen::Matrix3d &j,
     const Eigen::LDLT<Eigen::Matrix3d> &factor, const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt) {
   const Eigen::Vector4d k1_q = quaternion_derivative(q, w);
@@ -335,26 +335,25 @@ inline Eigen::MatrixXd state_deviations_augmented(
 }
 
 inline void propagate_sigma_points_augmented(
-    const std::vector<Q> &q_pts, const Eigen::MatrixXd &w_pts,
-    const Eigen::MatrixXd &aug_pts, const Eigen::VectorXd &w_m,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, Q &q_mean, Eigen::Vector3d &w_mean, Eigen::VectorXd &aug_mean,
-    Eigen::MatrixXd &deviations, AugmentedProcess *process) {
+    const std::vector<Q> &q_pts, const Eigen::MatrixXd &w_pts, const Eigen::MatrixXd &aug_pts,
+    const Eigen::VectorXd &w_m, const AugmentedLayout &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt, Q &q_mean,
+    Eigen::Vector3d &w_mean, Eigen::VectorXd &aug_mean, Eigen::MatrixXd &deviations,
+    AugmentedProcess *process) {
   const Eigen::Index count = static_cast<Eigen::Index>(q_pts.size());
   const Eigen::Index n_aug = aug_pts.cols();
   std::vector<Q> q_prop(static_cast<std::size_t>(count));
   Eigen::MatrixXd w_prop(count, 3);
   Eigen::MatrixXd aug_prop = aug_pts;
-  const bool dynamic_mode =
-      (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
+  const bool dynamic_mode = (aug_meta.estimate_inertia == 1) ||
+                            (aug_meta.estimate_residual_dipole == 1) ||
+                            (aug_meta.estimate_external_torque == 1);
 
   // The standalone dynamics hold inertia fixed through all four RK4 stages.
   // Only an estimated inertia can differ between sigma points.
   Eigen::LDLT<Eigen::Matrix3d> factor;
-  if (!process && dynamic_mode && aug_meta[1] != 1) {
+  if (!process && dynamic_mode && aug_meta.estimate_inertia != 1) {
     factor.compute(nominal_inertia);
   }
   for (Eigen::Index k = 0; k < count; ++k) {
@@ -376,8 +375,8 @@ inline void propagate_sigma_points_augmented(
       const Eigen::VectorXd aug_k =
           n_aug > 0 ? Eigen::VectorXd(aug_prop.row(k).transpose()) : Eigen::VectorXd(0);
       Eigen::Matrix3d j = nominal_inertia;
-      if (aug_meta[1] == 1) {
-        j = build_inertia(aug_k.segment<6>(aug_meta[2]));
+      if (aug_meta.estimate_inertia == 1) {
+        j = build_inertia(aug_k.segment<6>(aug_meta.idx_inertia));
         factor.compute(j);
       }
       auto [q_next, w_next] = rk4_propagate_state_aug(
@@ -480,47 +479,47 @@ inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
 }
 
 /// Validate aug_meta block flags and offsets against aug_state size.
-inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
-                              Eigen::Index n_aug) {
-  if (aug_meta[0] < 0 || aug_meta[0] > n_aug) {
+inline void validate_aug_meta(const AugmentedLayout &aug_meta, Eigen::Index n_aug) {
+  if (aug_meta.n_bias < 0 || aug_meta.n_bias > n_aug) {
     throw std::invalid_argument(
         "aug_meta[0] (n_bias) must be in [0, aug_state.size()]");
   }
   // Biases occupy the prefix. Other active blocks may occur in any order.
-  for (std::size_t i = 1; i <= 5; i += 2) {
-    if (aug_meta[i] == 0) {
+  struct Block {
+    Eigen::Index enabled, start, width;
+  };
+  const std::array<Block, 3> blocks{{
+      {aug_meta.estimate_inertia, aug_meta.idx_inertia, 6},
+      {aug_meta.estimate_residual_dipole, aug_meta.idx_dipole, 3},
+      {aug_meta.estimate_external_torque, aug_meta.idx_torque, 3},
+  }};
+  for (std::size_t i = 0; i < blocks.size(); ++i) {
+    const auto [enabled, start, width] = blocks[i];
+    if (enabled == 0) {
       continue;
     }
-    const auto start = aug_meta[i + 1];
-    const int width = i == 1 ? 6 : 3;
-    if (aug_meta[i] != 1 || start < aug_meta[0] || start > n_aug - width) {
+    if (enabled != 1 || start < aug_meta.n_bias || start > n_aug - width) {
       throw std::invalid_argument("invalid aug_meta block layout");
     }
-    for (std::size_t j = 1; j < i; j += 2) {
-      if (aug_meta[j] == 1) {
-        const auto other = aug_meta[j + 1];
-        const int other_width = j == 1 ? 6 : 3;
-        if (start < other + other_width && other < start + width) {
-          throw std::invalid_argument("overlapping aug_meta blocks");
-        }
+    for (std::size_t j = 0; j < i; ++j) {
+      const auto &other = blocks[j];
+      if (other.enabled && start < other.start + other.width && other.start < start + width) {
+        throw std::invalid_argument("overlapping aug_meta blocks");
       }
     }
   }
-  if (aug_meta[7] != n_aug) {
-    throw std::invalid_argument(
-        "aug_meta[7] (" + std::to_string(aug_meta[7]) +
-        ") must match aug_state.size() (" + std::to_string(n_aug) + ")");
+  if (aug_meta.n_aug != n_aug) {
+    throw std::invalid_argument("aug_meta[7] (" + std::to_string(aug_meta.n_aug) +
+                                ") must match aug_state.size() (" + std::to_string(n_aug) + ")");
   }
 }
 
 /// Validate all inputs for augmented predict functions before Eigen math.
 inline void validate_augmented_predict_inputs(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-    const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
-    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+    const Eigen::MatrixXd &p, const Eigen::Matrix3d &acceleration_psd,
+    const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, double dt) {
   validate_augmented_state_and_cov(q, w, aug_state, p);
   if (!std::isfinite(dt) || dt < 0.0) {
@@ -727,14 +726,14 @@ inline AugmentedConfig build_augmented_config_impl(
     cfg.aug_psd.segment<3>(idx_torque) = external_torque_psd;
   }
 
-  cfg.aug_meta = {n_bias,
-                  estimate_inertia ? 1 : 0,
-                  idx_inertia,
-                  estimate_residual_dipole ? 1 : 0,
-                  idx_dipole,
-                  estimate_external_torque ? 1 : 0,
-                  idx_torque,
-                  n_aug};
+  cfg.aug_meta.n_bias = n_bias;
+  cfg.aug_meta.estimate_inertia = estimate_inertia;
+  cfg.aug_meta.idx_inertia = idx_inertia;
+  cfg.aug_meta.estimate_residual_dipole = estimate_residual_dipole;
+  cfg.aug_meta.idx_dipole = idx_dipole;
+  cfg.aug_meta.estimate_external_torque = estimate_external_torque;
+  cfg.aug_meta.idx_torque = idx_torque;
+  cfg.aug_meta.n_aug = n_aug;
 
   if (inertia.has_value()) {
     cfg.nominal_inertia = *inertia;
@@ -781,21 +780,18 @@ inline void store_augmented_sample_diagnostics(const AugmentedState &current,
   store("estimated_rate_covariance",
         current.covariance.block<3, 3>(3, 3));
 
-  const Eigen::Index n_bias = config.aug_meta[0];
+  const Eigen::Index n_bias = config.aug_meta.n_bias;
   if (n_bias > 0) {
     store("estimated_sensor_biases", current.aug_state.head(n_bias));
   }
-  if (config.aug_meta[1] == 1) {
-    store("estimated_inertia",
-          current.aug_state.segment<6>(config.aug_meta[2]));
+  if (config.aug_meta.estimate_inertia == 1) {
+    store("estimated_inertia", current.aug_state.segment<6>(config.aug_meta.idx_inertia));
   }
-  if (config.aug_meta[3] == 1) {
-    store("estimated_residual_dipole",
-          current.aug_state.segment<3>(config.aug_meta[4]));
+  if (config.aug_meta.estimate_residual_dipole == 1) {
+    store("estimated_residual_dipole", current.aug_state.segment<3>(config.aug_meta.idx_dipole));
   }
-  if (config.aug_meta[5] == 1) {
-    store("estimated_external_torque",
-          current.aug_state.segment<3>(config.aug_meta[6]));
+  if (config.aug_meta.estimate_external_torque == 1) {
+    store("estimated_external_torque", current.aug_state.segment<3>(config.aug_meta.idx_torque));
   }
 
   if (output.count("normalized_estimation_error_squared")) {

@@ -39,6 +39,7 @@ from .direction_updates import (
     non_detection_sigma_terms,
 )
 from .process_model import discrete_noise, propagate
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 # Radians. Keep the sigma quaternion vector norm <= 0.95, away from the
 # half-turn where the rotation vector changes branch.
@@ -594,22 +595,22 @@ def _record_measurement_diagnostics(
     post_residual: np.ndarray,
     gain: np.ndarray,
 ) -> None:
-    if flags & 16:
-        diagnostics[:3] = np.nan
-        diagnostics[:width] = residual
-    if flags & 32:
+    if flags & log_fields.LOG_INNOVATION:
+        diagnostics[log_fields.INNOVATION] = np.nan
+        diagnostics[log_fields.INNOVATION.start : log_fields.INNOVATION.start + width] = residual
+    if flags & log_fields.LOG_INNOVATION_COV:
         block = np.full((3, 3), np.nan)
         block[:width, :width] = innovation
-        diagnostics[3:12] = block.ravel()
-    if flags & 64:
-        diagnostics[12] = innovation_nis(innovation, residual)
-    if flags & 256:
-        diagnostics[14:17] = np.nan
-        diagnostics[14 : 14 + width] = post_residual
-    if flags & 512:
+        diagnostics[log_fields.INNOVATION_COV] = block.ravel()
+    if flags & log_fields.LOG_NIS:
+        diagnostics[log_fields.NIS] = innovation_nis(innovation, residual)
+    if flags & log_fields.LOG_RESIDUAL:
+        diagnostics[log_fields.RESIDUAL] = np.nan
+        diagnostics[log_fields.RESIDUAL.start : log_fields.RESIDUAL.start + width] = post_residual
+    if flags & log_fields.LOG_GAIN:
         block = np.full((6, 3), np.nan)
         block[:, :width] = gain
-        diagnostics[17:35] = block.ravel()
+        diagnostics[log_fields.GAIN] = block.ravel()
 
 
 @njit(cache=True, nogil=True)
@@ -840,14 +841,14 @@ def step(
             q, w, p = q_next, w_next, p_next
 
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = p[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = p[3:, 3:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = attitude_nees(p, error)
+            diagnostics[log_fields.NEES] = attitude_nees(p, error)
 
     return q, w, p

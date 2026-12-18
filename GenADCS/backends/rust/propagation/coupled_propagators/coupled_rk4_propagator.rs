@@ -35,26 +35,29 @@ fn wheel_step_fraction(start: &[f64], trial: &mut [f64], p: &Runtime) -> Result<
     let mut fraction: f64 = 1.0;
     let mut moved = [0.0; 3];
     for (i, &limit) in p.wheel_max_momentum.iter().enumerate() {
-        let h = trial[13 + i];
+        let h = trial[BASE_SIZE + i];
         if !h.is_finite() {
             return Err("RK4 produced non-finite wheel momentum".into());
         }
         if !limit.is_finite() {
             continue;
         }
-        let h0 = start[13 + i];
+        let h0 = start[BASE_SIZE + i];
         let bound = limit.copysign(h);
         let tolerance = 32.0 * f64::EPSILON * limit.max(h.abs());
         let excess = h.abs() - limit;
         if excess > tolerance && h0 * h.signum() < limit {
             fraction = fraction.min((bound - h0) / (h - h0));
         } else if excess > 0.0 || (excess >= -tolerance && (h - h0) * h.signum() > 0.0) {
-            trial[13 + i] = bound;
+            trial[BASE_SIZE + i] = bound;
             moved = add3(moved, scale3(p.wheel_axes[i], h - bound));
         }
     }
     if moved != [0.0; 3] {
-        for (rate, delta) in trial[4..7].iter_mut().zip(mv3(p.inverse_inertia, moved)) {
+        for (rate, delta) in trial[RATES..POSITION]
+            .iter_mut()
+            .zip(mv3(p.inverse_inertia, moved))
+        {
             *rate += delta;
         }
     }
@@ -65,8 +68,8 @@ type StageOrbit = ([f64; 3], [f64; 3]);
 
 fn set_stage_orbit(stage: &mut [f64], orbit: Option<StageOrbit>) {
     if let Some((position, velocity)) = orbit {
-        stage[7..10].copy_from_slice(&position);
-        stage[10..13].copy_from_slice(&velocity);
+        stage[POSITION..VELOCITY].copy_from_slice(&position);
+        stage[VELOCITY..BASE_SIZE].copy_from_slice(&velocity);
     }
 }
 

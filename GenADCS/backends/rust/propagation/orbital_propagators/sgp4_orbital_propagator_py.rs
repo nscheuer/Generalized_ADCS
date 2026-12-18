@@ -1,3 +1,5 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -54,14 +56,14 @@ impl Sgp4OrbitPropagatorPy {
     }
     #[pyo3(signature=(y, julian_date, residual_s=0.0))]
     fn step(&self, y: Vec<f64>, julian_date: f64, residual_s: f64) -> PyResult<Vec<f64>> {
-        if y.len() < 13 {
+        if y.len() < BASE_SIZE {
             return Err(PyValueError::new_err("packed state must contain at least 13 values"));
         }
         let (r, v) = sgp4_orbit_at(&self.record, julian_date, residual_s + self.dt)
             .map_err(value_error)?;
         let mut out = y;
-        out[7..10].copy_from_slice(&r);
-        out[10..13].copy_from_slice(&v);
+        out[POSITION..VELOCITY].copy_from_slice(&r);
+        out[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         Ok(out)
     }
     #[pyo3(signature=(y, julian_date, tf, record_every=1, residual_s=0.0))]

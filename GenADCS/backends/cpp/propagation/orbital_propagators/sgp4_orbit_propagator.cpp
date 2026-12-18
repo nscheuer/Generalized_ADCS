@@ -22,6 +22,8 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "sgp4_orbit_propagator.hpp"
 
 #include "../../helpers/math/frames/conversions.hpp"
@@ -33,6 +35,7 @@
 #include <stdexcept>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
@@ -792,7 +795,7 @@ SGP4OrbitPropagator::SGP4OrbitPropagator(double dt, Sgp4Record record)
 
 Eigen::VectorXd SGP4OrbitPropagator::step(const Eigen::VectorXd &state,
                                           double julian_date, double residual_s) const {
-  if (state.size() < 13)
+  if (state.size() < layout::BASE_SIZE)
     throw std::invalid_argument("packed state must contain at least 13 values");
   Eigen::VectorXd out = state;
   Eigen::Vector3d r, v;
@@ -800,8 +803,8 @@ Eigen::VectorXd SGP4OrbitPropagator::step(const Eigen::VectorXd &state,
   const double elapsed = residual_s + dt_;
   throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + elapsed / 60.0,
                                        julian_date + elapsed / 86400.0, r, v));
-  out.segment<3>(7) = r;
-  out.segment<3>(10) = v;
+  out.segment<3>(layout::POSITION) = r;
+  out.segment<3>(layout::VELOCITY) = v;
   return out;
 }
 
@@ -814,7 +817,7 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
     throw std::invalid_argument("tf must be finite and nonnegative seconds");
   if (record_every < 1)
     throw std::invalid_argument("record_every must be a positive integer");
-  if (initial.size() < 13)
+  if (initial.size() < layout::BASE_SIZE)
     throw std::invalid_argument("packed state must contain at least 13 values");
   const std::size_t total = step_count(tf, dt_);
   const auto stride = static_cast<std::size_t>(record_every);
@@ -824,8 +827,8 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
   Eigen::Vector3d r, v;
   throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + residual_s / 60.0,
                                        julian_date, r, v));
-  y.segment<3>(7) = r;
-  y.segment<3>(10) = v;
+  y.segment<3>(layout::POSITION) = r;
+  y.segment<3>(layout::VELOCITY) = v;
   std::vector<double> times;
   times.reserve(rows);
   Eigen::MatrixXd out(static_cast<Eigen::Index>(rows), y.size());
@@ -837,8 +840,8 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
     const double t = residual_s + elapsed;
     throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + t / 60.0,
                                          julian_date + t / 86400.0, r, v));
-    y.segment<3>(7) = r;
-    y.segment<3>(10) = v;
+    y.segment<3>(layout::POSITION) = r;
+    y.segment<3>(layout::VELOCITY) = v;
     if (completed % stride == 0 || completed == total) {
       out.row(static_cast<Eigen::Index>(times.size())) = y.transpose();
       times.push_back(elapsed);

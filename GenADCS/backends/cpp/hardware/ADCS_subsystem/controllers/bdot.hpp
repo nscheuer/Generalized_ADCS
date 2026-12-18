@@ -9,6 +9,16 @@
 
 namespace omni::hardware::controllers {
 
+// Mutable views of the controller workspace, reset together on a switch.
+struct BDotMemory {
+  static constexpr int width = 4;
+  Eigen::Ref<Eigen::Vector3d> previous_field;
+  double &initialised;
+
+  explicit BDotMemory(Eigen::Ref<Eigen::VectorXd> work)
+      : previous_field(work.head<3>()), initialised(work[3]) {}
+};
+
 void bdot_step(double gain, double dt_ctrl,
                const Eigen::Ref<const Eigen::VectorXd> &readings,
                const SensorConfig &sensor_config,

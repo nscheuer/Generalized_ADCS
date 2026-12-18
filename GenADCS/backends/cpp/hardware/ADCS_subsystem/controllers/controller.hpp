@@ -11,6 +11,14 @@
 
 namespace omni::hardware::controllers {
 
+// Wheel and dipole commands are written in place, separately from these logged values.
+struct ControllerOutput {
+  Eigen::Vector3d feedforward_torque;
+  Eigen::Vector4d feedforward_attitude;
+  Eigen::Vector3d feedforward_rate;
+  Eigen::Vector3d reference_torque;
+};
+
 // Return target * conjugate(current) for attitude feedback.
 Eigen::Vector4d feedback_quaternion(const Eigen::Vector4d &target, const Eigen::Vector4d &current);
 

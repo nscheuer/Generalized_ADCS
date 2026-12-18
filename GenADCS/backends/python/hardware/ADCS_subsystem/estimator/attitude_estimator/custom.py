@@ -12,6 +12,7 @@ from numba.extending import is_jitted
 from GenADCS.backends.shared._runtime_spec import EST_CUSTOM
 
 from .base import AttitudeEstimator
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 # Keep callbacks outside the sequential range used by built-in estimators.
 CUSTOM_ESTIMATOR = EST_CUSTOM
@@ -258,8 +259,7 @@ def step_custom_estimator(
                 q[:] = np.nan
                 return
             raise ValueError("CustomEstimator covariance must be positive semidefinite")
-    # The shared diagnostic view starts at column 43 of the estimates buffer.
-    if flags & 4:
-        diagnostics[35:44] = covariance[:3, :3].ravel()
-    if flags & 8:
-        diagnostics[44:53] = covariance[3:, 3:].ravel()
+    if flags & log_fields.LOG_ATTITUDE_COV:
+        diagnostics[log_fields.DIAG_ATTITUDE_COV] = covariance[:3, :3].ravel()
+    if flags & log_fields.LOG_RATE_COV:
+        diagnostics[log_fields.DIAG_RATE_COV] = covariance[3:, 3:].ravel()

@@ -31,17 +31,18 @@ from GenADCS.backends.python.state import (
     State,
     WheelMomentumState,
 )
+from GenADCS.backends.shared import _runtime_spec as layout
 
 
 @njit(cache=True, nogil=True)
 def attitude_derivative(
     y: np.ndarray, epoch_jd: float, p: RuntimeParameters, step_start: np.ndarray
 ) -> np.ndarray:
-    q = y[:4].copy()
+    q = y[layout.QUATERNION].copy()
     q /= np.sqrt(np.dot(q, q))
-    omega = y[4:7]
-    position = y[7:10]
-    velocity = y[10:13]
+    omega = y[layout.RATES]
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
     conditions = _environment_conditions(position, velocity, epoch_jd, p)
     torque = _body_torque(position, q, p, conditions)
     angular_momentum = p.inertia @ omega
@@ -49,11 +50,11 @@ def attitude_derivative(
         omega_dot = p.inverse_inertia @ (torque - np.cross(omega, angular_momentum))
     else:
         for wheel in range(p.wheel_axes.shape[0]):
-            angular_momentum += p.wheel_axes[wheel] * y[13 + wheel]
+            angular_momentum += p.wheel_axes[wheel] * y[layout.BASE_SIZE + wheel]
         omega_dot = p.inverse_bus_inertia @ (torque - np.cross(omega, angular_momentum))
     dy = np.zeros(y.size)
-    dy[:4] = quaternion_derivative(q, omega)
-    dy[4:7] = omega_dot
+    dy[layout.QUATERNION] = quaternion_derivative(q, omega)
+    dy[layout.RATES] = omega_dot
     if p.wheel_axes.shape[0] != 0:
         _wheel_derivative(
             dy,

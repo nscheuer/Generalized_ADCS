@@ -13,6 +13,7 @@ from GenADCS.backends.python.environment.ephemeris.ephemeris_model import (
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import dcm_to_quaternion
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared import _runtime_spec as layout
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
@@ -36,8 +37,8 @@ def set_reference_attitude(
     y: np.ndarray, epoch_jd: float, mode: int, runtime: RuntimeParameters
 ) -> None:
     """Set body-from-inertial quaternion and body rate from moving frame axes."""
-    position = y[7:10]
-    velocity = y[10:13]
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
     radius = np.linalg.norm(position)
     acceleration = -runtime.mu * position / radius**3
     set_reference_with_rates(y, epoch_jd, mode, runtime, velocity, acceleration)
@@ -53,8 +54,8 @@ def set_reference_with_rates(
     acceleration: np.ndarray,
 ) -> None:
     """Differentiate the frame using the selected orbit's position and velocity rates."""
-    position = y[7:10]
-    velocity = y[10:13]
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
     radial, radial_dot = _unit_and_rate(position, position_rate)
     tangent_raw = velocity - np.dot(velocity, radial) * radial
     tangent_dot_raw = (
@@ -100,10 +101,11 @@ def set_reference_with_rates(
     matrix[1, :] = body_y
     matrix[2, :] = z
     q = dcm_to_quaternion(matrix)
-    y[:4] = q
-    y[4] = np.dot(body_y_dot, z)
-    y[5] = np.dot(z_dot, body_x)
-    y[6] = np.dot(body_x_dot, body_y)
+    y[layout.QUATERNION] = q
+    rate = y[layout.RATES]
+    rate[0] = np.dot(body_y_dot, z)
+    rate[1] = np.dot(z_dot, body_x)
+    rate[2] = np.dot(body_x_dot, body_y)
 
 
 class ReferenceAttitudePropagator:

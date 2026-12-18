@@ -24,6 +24,7 @@ from numba.core.registry import CPUDispatcher
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
+from GenADCS.backends.shared import _runtime_spec as layout
 
 
 class Goal(ABC):
@@ -46,7 +47,7 @@ class Goal(ABC):
 def validate_reference_state(state: np.ndarray) -> np.ndarray:
     """Validate and return a spacecraft state with the canonical prefix."""
     value = np.asarray(state, dtype=np.float64)
-    if value.ndim != 1 or value.size < 13 or not np.all(np.isfinite(value)):
+    if value.ndim != 1 or value.size < layout.BASE_SIZE or not np.all(np.isfinite(value)):
         raise ValueError("goal state must have a finite 13-element spacecraft-state prefix")
     if np.linalg.norm(value[:4]) == 0.0:
         raise ValueError("goal state quaternion must be nonzero")
