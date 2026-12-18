@@ -58,6 +58,7 @@ package "ADCS (ADCSSubsystem)" #f4f7ff {
     class Lovera #ffe4e6
     class MagSpin #ffe4e6
     class Wisniewski #ffe4e6
+    class WisniewskiPD #ffe4e6
     class NoController #ffe4e6
     class AttitudeController #ffe4e6 {
       4-stage pipeline

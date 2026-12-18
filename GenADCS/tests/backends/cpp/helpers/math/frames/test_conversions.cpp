@@ -3,6 +3,8 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #define CHECK(x)                                                               \
   do {                                                                         \
@@ -109,6 +111,39 @@ int main() {
       teme_to_ecef_matrix(jd, xp, yp) * Vector3::UnitZ();
   CHECK(std::abs(celestial_pole.x() - xp) < 1e-13);
   CHECK(std::abs(celestial_pole.y() + yp) < 1e-13);
+
+  // The exact matrix rate against Richardson-extrapolated central
+  // differences over power-of-two day steps (exact Julian dates). Near J2000
+  // the reference is good to 1e-13; at current epochs the rounding of the
+  // 8e8 s GMST argument limits it to a few parts in 1e10.
+  for (const auto &[jd_ut1, tolerance] : {std::pair<double, double>{2451545.25, 1e-11},
+                                          std::pair<double, double>{2460800.375, 1e-8}}) {
+    const double jd_tt = jd_ut1 + 69.184 / 86400.0;
+    const auto [matrix, rate] = gcrf_to_ecef_matrix_and_rate(jd_ut1, jd_tt, xp, yp);
+    CHECK((matrix - gcrf_to_ecef_matrix(jd_ut1, jd_tt, xp, yp)).norm() < 1e-15);
+    CHECK((rate - gcrf_to_ecef_matrix_rate(jd_ut1, jd_tt, xp, yp)).norm() == 0.0);
+    Matrix3 numeric = Matrix3::Zero();
+    {
+      // Richardson table over steps 2^-6 .. 2^-10 day.
+      constexpr int levels = 5;
+      std::vector<std::vector<Matrix3>> rows(levels);
+      for (int i = 0; i < levels; ++i) {
+        const double h = std::ldexp(1.0, -6 - i);
+        rows[i].push_back((gcrf_to_ecef_matrix(jd_ut1 + h, jd_tt + h, xp, yp) -
+                           gcrf_to_ecef_matrix(jd_ut1 - h, jd_tt - h, xp, yp)) /
+                          (2.0 * h * 86400.0));
+        double factor = 4.0;
+        for (int k = 1; k <= i; ++k, factor *= 4.0) {
+          rows[i].push_back(rows[i][k - 1] +
+                            (rows[i][k - 1] - rows[i - 1][k - 1]) / (factor - 1.0));
+        }
+      }
+      numeric = rows.back().back();
+    }
+    CHECK((rate - numeric).cwiseAbs().maxCoeff() < tolerance * rate.cwiseAbs().maxCoeff());
+    // Dominated by the Earth's spin about the pole.
+    CHECK(std::abs(std::abs((rate * matrix.transpose())(1, 0)) - 7.2921e-5) < 1e-8);
+  }
 
   const auto lvlh =
       gcrf_to_lvlh_matrix(*context.position_gcrf, *context.velocity_gcrf);

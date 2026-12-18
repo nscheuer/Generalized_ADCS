@@ -6,29 +6,63 @@
 
 namespace omni::propagation {
 namespace {
-std::pair<double,double> stumpff(double z) {
-  if (z > 1e-8) { const double x=std::sqrt(z); return {(1-std::cos(x))/z,(x-std::sin(x))/(x*x*x)}; }
-  if (z < -1e-8) { const double x=std::sqrt(-z); return {(std::cosh(x)-1)/(-z),(std::sinh(x)-x)/(x*x*x)}; }
-  return {0.5-z/24+z*z/720,1.0/6-z/120+z*z/5040};
+std::pair<double, double> stumpff(double z) {
+  // Avoid cancellation in both numerators. At |z| <= 0.01 the next
+  // Taylor terms are smaller than 3e-19, below double precision here.
+  if (std::abs(z) <= 0.01) {
+    const double c = 0.5 - z * (1.0 / 24 - z * (1.0 / 720 - z * (1.0 / 40320 - z / 3628800)));
+    const double s =
+        1.0 / 6 - z * (1.0 / 120 - z * (1.0 / 5040 - z * (1.0 / 362880 - z / 39916800)));
+    return {c, s};
+  }
+  const double root = std::sqrt(std::abs(z));
+  if (z > 0.0) {
+    const double half_sine = std::sin(0.5 * root);
+    return {2.0 * half_sine * half_sine / z, (root - std::sin(root)) / (root * root * root)};
+  }
+  const double half_sinh = std::sinh(0.5 * root);
+  return {2.0 * half_sinh * half_sinh / -z, (std::sinh(root) - root) / (root * root * root)};
 }
-}
-Eigen::Vector3d keplerian_position_velocity_step(const Eigen::Vector3d &r,
- const Eigen::Vector3d &v, double mu, double dt, Eigen::Vector3d &vout) {
- if (!std::isfinite(mu) || mu<=0) throw std::invalid_argument("gravitational parameter must be finite and positive");
- const double radius=r.norm(); if (!std::isfinite(radius)||radius<=0) throw std::invalid_argument("orbital position must have positive radius");
- const double root=std::sqrt(mu), radial=r.dot(v)/radius, alpha=2/radius-v.squaredNorm()/mu;
- double chi=root*dt*(std::abs(alpha)>1e-12?std::abs(alpha):1/radius);
- bool converged=false;
- for(int i=0;i<100;++i){ const double z=alpha*chi*chi; auto [c,s]=stumpff(z);
-  const double residual=radius*radial/root*chi*chi*c+(1-alpha*radius)*chi*chi*chi*s+radius*chi-root*dt;
-  const double derivative=radius*radial/root*chi*(1-z*s)+(1-alpha*radius)*chi*chi*c+radius;
-  const double change=residual/derivative; chi-=change;
-  if(std::abs(change)<=1e-12*std::max(1.0,std::abs(chi))){converged=true;break;}
- }
- if(!converged) throw std::runtime_error("Keplerian universal anomaly did not converge");
- const double z=alpha*chi*chi; auto [c,s]=stumpff(z); const double f=1-chi*chi*c/radius, g=dt-chi*chi*chi*s/root;
- const Eigen::Vector3d rout=f*r+g*v; const double rn=rout.norm();
- const double fd=root/(rn*radius)*(z*s-1)*chi, gd=1-chi*chi*c/rn; vout=fd*r+gd*v; return rout;
+} // namespace
+Eigen::Vector3d keplerian_position_velocity_step(const Eigen::Vector3d &r, const Eigen::Vector3d &v,
+                                                 double mu, double dt, Eigen::Vector3d &vout) {
+  if (!std::isfinite(mu) || mu <= 0)
+    throw std::invalid_argument("gravitational parameter must be finite and positive");
+  const double radius = r.norm();
+  if (!std::isfinite(radius) || radius <= 0)
+    throw std::invalid_argument("orbital position must have positive radius");
+  const double root = std::sqrt(mu), radial = r.dot(v) / radius,
+               alpha = 2 / radius - v.squaredNorm() / mu;
+  double chi = root * dt * (std::abs(alpha) > 1e-12 ? std::abs(alpha) : 1 / radius);
+  bool converged = false;
+  for (int i = 0; i < 100; ++i) {
+    const double z = alpha * chi * chi;
+    auto [c, s] = stumpff(z);
+    const double residual = radius * radial / root * chi * chi * c +
+                            (1 - alpha * radius) * chi * chi * chi * s + radius * chi - root * dt;
+    const double derivative =
+        radius * radial / root * chi * (1 - z * s) + (1 - alpha * radius) * chi * chi * c + radius;
+    const double change = residual / derivative;
+    chi -= change;
+    if (std::abs(change) <= 1e-12 * std::max(1.0, std::abs(chi))) {
+      converged = true;
+      break;
+    }
+  }
+  if (!converged)
+    throw std::runtime_error("Keplerian universal anomaly did not converge");
+  const double z = alpha * chi * chi;
+  const auto [c, s] = stumpff(z);
+  // Apply the increments before rounding the result. Forming f and
+  // g_dot near one loses a small part of the radial correction every step.
+  const double f_minus_one = -chi * chi * c / radius;
+  const double g = dt - chi * chi * chi * s / root;
+  const Eigen::Vector3d rout = r + (f_minus_one * r + g * v);
+  const double rn = rout.norm();
+  const double fd = root / (rn * radius) * (z * s - 1) * chi;
+  const double g_dot_minus_one = -chi * chi * c / rn;
+  vout = v + (fd * r + g_dot_minus_one * v);
+  return rout;
 }
 KeplerianOrbitPropagator::KeplerianOrbitPropagator(double dt):dt_(dt){if(!std::isfinite(dt)||dt<=0)throw std::invalid_argument("dt must be finite and positive seconds");}
 Eigen::VectorXd KeplerianOrbitPropagator::step(const Eigen::VectorXd &y,double mu) const {

@@ -87,11 +87,13 @@ wrap the whole control law in `CustomController` on Python.
   Nonzero noise raises `NotImplementedError` at setup. Positive specific
   impulse (`isp`, seconds) is stored for reference. Mass stays constant
   and the simulation does not track propellant consumption.
-- **Standalone noise.** Use `Noise(covariance=...)` for direct Gaussian
-  samples in Python. The flicker, Gauss–Markov, quantization, uniform and
-  white-noise parameter objects do not implement standalone sampling.
-  Disturbance models that accept `GaussianWhiteNoise` still use its
-  standard deviation.
+- **Standalone noise.** Use `Noise(covariance=...)` or
+  `GaussianWhiteNoise(sigma)` for direct Gaussian samples. Each object
+  starts at seed zero and keeps its own draw count on every backend.
+  The flicker, Gauss–Markov, quantization and uniform parameter objects
+  do not implement sampling: their `apply` raises `NotImplementedError`.
+  Invalid parameters, such as a negative standard deviation or step size,
+  raise `ValueError` when the object is created.
 - **Orbit propagation.** Use a [coupled solver](solver/index.md) to integrate
   orbital forces or thrust. A split solver advances the orbit separately
   using two-body Keplerian propagation or SGP4. To apply only the torque of

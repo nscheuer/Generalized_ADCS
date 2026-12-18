@@ -29,12 +29,22 @@ def _build_inertia(j6: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
-def _at_parameters(state, meta, model, inputs):
+def _at_parameters(
+    state: np.ndarray,
+    meta: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...],
+) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
     """Substitute the estimated parameters without mutating the row model."""
     inertia, inverse = model[1], model[2]
     if meta[1]:
         inertia = _build_inertia(state[meta[2] : meta[2] + 6])
-        inverse = np.ascontiguousarray(np.linalg.inv(inertia))
+        bus = inertia.copy()
+        wheel_axes = model[3]
+        wheel_inertias = model[4]
+        for i in range(wheel_axes.shape[0]):
+            bus -= wheel_inertias[i] * np.outer(wheel_axes[i], wheel_axes[i])
+        inverse = np.ascontiguousarray(np.linalg.inv(bus))
     dipole = model[12]
     if meta[3]:
         dipole = state[meta[4] : meta[4] + 3]

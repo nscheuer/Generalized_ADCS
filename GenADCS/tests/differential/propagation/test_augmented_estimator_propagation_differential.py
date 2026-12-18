@@ -219,8 +219,23 @@ def test_augmented_variable_sized_state_and_covariance_differential(
         estimated_attitude=True,
         estimated_rate=True,
         estimated_covariance=True,
-        estimated_sensor_biases=True,
+        estimated_sensor_biases=bias_flag,
     )
+
+    if not bias_flag:
+        # No standalone run can supply a bias history without an estimated bias.
+        for backend in BACKENDS:
+            with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
+                simulate(
+                    sat,
+                    env,
+                    DynamicsConfig(),
+                    state,
+                    solver,
+                    backend=backend,
+                    resultsformat=ResultsFormat(estimated_sensor_biases=True),
+                    seed=7,
+                )
 
     results = {
         backend: simulate(
@@ -231,12 +246,15 @@ def test_augmented_variable_sized_state_and_covariance_differential(
     }
 
     py = results["Python"]
-    assert py["estimated_covariance"].shape == (3, dim * dim)
-    assert py["estimated_sensor_biases"].shape == (3, 3 if bias_flag else 0)
+    for fields in results.values():
+        assert fields["estimated_covariance"].shape == (3, dim * dim)
+        if bias_flag:
+            assert fields["estimated_sensor_biases"].shape == (3, 3)
+            assert np.isfinite(fields["estimated_sensor_biases"]).all()
+        else:
+            assert "estimated_sensor_biases" not in fields
     for backend in ("C", "Rust"):
         cur = results[backend]
-        assert cur["estimated_covariance"].shape == py["estimated_covariance"].shape
-        assert cur["estimated_sensor_biases"].shape == py["estimated_sensor_biases"].shape
         np.testing.assert_allclose(
             cur["estimated_covariance"],
             py["estimated_covariance"],

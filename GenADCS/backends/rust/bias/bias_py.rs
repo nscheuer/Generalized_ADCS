@@ -25,12 +25,25 @@ fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>
     Ok((values, shape))
 }
 
-fn broadcast_arrays(py: Python<'_>, values: &[&PyAny]) -> PyResult<(Vec<Vec<f64>>, Vec<usize>)> {
+fn broadcast_arrays(
+    py: Python<'_>,
+    values: &[&PyAny],
+    vector_only: bool,
+) -> PyResult<(Vec<Vec<f64>>, Vec<usize>)> {
     let numpy = py.import("numpy")?;
     let normalized: Vec<PyObject> = values
         .iter()
         .map(|value| numpy.call_method1("atleast_1d", (*value,)).map(Into::into))
         .collect::<PyResult<_>>()?;
+    if vector_only {
+        for value in &normalized {
+            if value.as_ref(py).getattr("ndim")?.extract::<usize>()? > 1 {
+                return Err(PyValueError::new_err(
+                    "bias parameters must be scalar or one-dimensional",
+                ));
+            }
+        }
+    }
     let tuple = PyTuple::new(py, normalized.iter().map(|value| value.as_ref(py)));
     let arrays = numpy.getattr("broadcast_arrays")?.call1(tuple)?;
     let mut output = Vec::with_capacity(values.len());
@@ -109,6 +122,7 @@ impl PyBias {
                 drift_rate.as_ref(py),
                 scale_factor_error.as_ref(py),
             ],
+            true,
         )?;
         let mut arrays = arrays.into_iter();
         let inner = CoreBias::new(
@@ -230,7 +244,7 @@ impl PyBias {
     #[setter]
     fn set_bounds(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
         let (lower, upper) = value.extract::<(PyObject, PyObject)>()?;
-        let (arrays, _) = broadcast_arrays(py, &[lower.as_ref(py), upper.as_ref(py)])?;
+        let (arrays, _) = broadcast_arrays(py, &[lower.as_ref(py), upper.as_ref(py)], false)?;
         let mut arrays = arrays.into_iter();
         let lower = arrays.next().unwrap();
         let upper = arrays.next().unwrap();
@@ -343,9 +357,18 @@ impl PyBias {
         rng: Option<PyObject>,
     ) -> PyResult<PyObject> {
         let _ = (dt, rng);
-        let (values, shape) = array_values(py, value)?;
+        // Unlike scalar parameters, a one-channel measurement is still a vector.
+        let array = py
+            .import("numpy")?
+            .call_method1("asarray", (value, "float64"))?;
+        if array.getattr("ndim")?.extract::<usize>()? != 1 {
+            return Err(PyValueError::new_err(
+                "value and bias must have matching shapes",
+            ));
+        }
+        let values = array.call_method0("tolist")?.extract::<Vec<f64>>()?;
         let result = self.inner.apply(&values).map_err(core_error)?;
-        numpy_array(py, &result, &shape)
+        numpy_array(py, &result, &[result.len()])
     }
 }
 

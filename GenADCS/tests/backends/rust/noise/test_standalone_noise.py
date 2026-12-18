@@ -1,7 +1,7 @@
 """Standalone Rust bindings must not reuse Gaussian values across samples."""
 
 from importlib import import_module
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -20,7 +20,8 @@ def test_standalone_noise_streams(width):
         assert not np.any(history[:-2, 2] == history[2:, 0])
         if width == 6:
             assert not np.any(history[:-4, 4] == history[4:, 0])
-    assert not np.any(np.all(histories[0] == histories[1], axis=1))
+    # Unit white noise draws what unit covariance noise draws at the same seed.
+    np.testing.assert_array_equal(*cast(Any, histories))
 
     # Supplying the same generator to both bindings must consume it in order.
     rng = np.random.default_rng(12)
@@ -51,9 +52,9 @@ def test_seeded_noise_is_independent_of_other_objects_and_matches_python(white: 
     np.testing.assert_allclose([reference.apply(x, 1.0) for _ in range(8)], expected, rtol=1e-12)
     alone.seed = 7
     np.testing.assert_array_equal(alone.apply(x, 1.0), expected[0])
-    alone.seed = None
-    assert alone.seed is None
-    assert not np.any(alone.apply(x, 1.0) == expected)
+    with pytest.raises(ValueError, match="seed"):
+        alone.seed = None
+    assert alone.seed == 7
 
 
 def test_rejected_value_preserves_seeded_draw() -> None:

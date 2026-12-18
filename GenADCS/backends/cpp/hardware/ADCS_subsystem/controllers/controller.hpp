@@ -16,6 +16,7 @@ inline constexpr int CTRL_ATTITUDE = 3;
 inline constexpr int CTRL_LOVERA = 4;
 inline constexpr int CTRL_WISNIEWSKI = 5;
 inline constexpr int CTRL_MAGSPIN = 6;
+inline constexpr int CTRL_WISNIEWSKI_PD = 8;
 
 // Return target * conjugate(current) for attitude feedback.
 Eigen::Vector4d feedback_quaternion(const Eigen::Vector4d &target, const Eigen::Vector4d &current);

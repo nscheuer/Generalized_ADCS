@@ -5,7 +5,8 @@ use pyo3::prelude::*;
 pub mod _spherical_harmonics;
 mod _spherical_harmonics_py;
 use _spherical_harmonics::{
-    calendar_jd, evaluate, gcrf_ecef, padded, parse_shc, schmidt_table, tt_jd, Coefficients,
+    calendar_jd, evaluate, evaluate_with_rate, gcrf_ecef, padded, parse_shc, schmidt_table, tt_jd,
+    Coefficients,
 };
 use _spherical_harmonics_py::{_schmidt_table, py_vec3, read_shc, vec3_from_py};
 pub mod magnetic_field_model;

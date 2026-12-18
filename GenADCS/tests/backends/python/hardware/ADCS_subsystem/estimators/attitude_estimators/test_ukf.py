@@ -365,9 +365,7 @@ def test_ukf_kernels_reject_invalid_alpha_and_kappa(alpha: float, kappa: float, 
         )
 
 
-def test_ukf_singular_star_tracker_update_warning_names_the_sensor(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
+def test_ukf_singular_star_tracker_update_warning_names_the_sensor() -> None:
     tracker = AutonomousStarTracker(
         np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-6, np.zeros(3)
     )
@@ -375,10 +373,17 @@ def test_ukf_singular_star_tracker_update_warning_names_the_sensor(
         [tracker], Environment(ephemeris=cast(EphemerisModel, object()))
     )
     config[4][:] = 0.0  # zero noise and zero covariance give a singular innovation
-    step(IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros((3, 3)), 0.0, IDENTITY.copy(), config)
-    out = capfd.readouterr().out
-    assert "sequential UKF star tracker update skipped (innovation covariance is singular)" in out
-    assert "gyro" not in out
+    with pytest.warns(RuntimeWarning) as caught:
+        step(
+            IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros((3, 3)), 0.0, IDENTITY.copy(), config
+        )
+    message = (
+        "measurement update of sensor 0 skipped "
+        "(singular innovation covariance or non-finite prediction)"
+    )
+    assert [str(w.message) for w in caught] == [message]
+
+
 # One tick from a wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth)
 # off boresight, outside the +-60 deg fields of view. Expected values come from an
 # independent numpy UKF (textbook scaled unscented transform on the plain atan2

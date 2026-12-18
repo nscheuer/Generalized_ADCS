@@ -78,7 +78,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     CovarianceAbove,
     CovarianceBelow,
     RateAbove,
-    RateErrorAbove,
+    RateErrorBelow,
 )
 
 BACKENDS = ("Python", "C", "Rust")
@@ -346,8 +346,8 @@ def test_t0_covariance_condition_uses_the_initial_covariance(backend: str, path:
 def test_obc_uses_last_estimate_before_a_mode_switch(backend: str, path: str) -> None:
     # Truth spins at 0.13 rad/s, the initial estimates are all at rest.
     # The initial OBC binding selects a mode inheriting the subsystem prior.
-    # The next two decisions use the last sampled attitude
-    # and covariance. Rate error still compares the actual rate to the goal.
+    # The next two decisions use the last sampled attitude, covariance
+    # and zero rate. Using truth at any tick would block the transition.
     goal = QuaternionGoal(IDENTITY)
     offset = np.array([np.cos(0.3), 0.0, 0.0, np.sin(0.3)])
     coarse = AttitudeMEKF(offset, np.zeros(3), 1e-2 * np.eye(6), 1e-12)
@@ -366,7 +366,7 @@ def test_obc_uses_last_estimate_before_a_mode_switch(backend: str, path: str) ->
             ],
         ),
     )
-    rate = RateErrorAbove(0.1)
+    rate = RateErrorBelow(0.1)
     obc = OBCSubsystem(
         N=1,
         state_machine=OBCStateMachine(

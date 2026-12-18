@@ -4,8 +4,9 @@ Each backend is checked against a reference built in this file, never against
 another backend:
 
 - ``B`` and its rate come from that backend's own ``IGRF14`` object
-  (``B`` at the spacecraft, ``dB/dt`` from a +-1 s central difference along the
-  two-body arc).
+  (``B`` at the spacecraft, ``dB/dt`` from Richardson-extrapolated central
+  differences of ``field_inertial_tesla``, split into the motion along ``v``
+  and the change in time at a fixed position; see ``_numerical_rate``).
 - The frame is written out in NumPy: body +Z along ``B_hat``, ``-B_hat`` or
   ``unit(B_hat x v_hat)`` (0.2.2 fallbacks). With ``constrain_roll=True`` body
   +X is the along-track direction projected normal to +Z (radial when
@@ -63,6 +64,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     Transition,
 )
 from GenADCS.backends.python.state import WheelMomentumState
+from GenADCS.tests.conformance._numerical_rate import richardson_derivative, time_derivative
 
 MU = 3.986004418e14
 JD = 2460000.5
@@ -165,11 +167,17 @@ def _hand_shortest_arc(q_cur: np.ndarray, z: np.ndarray, boresight: np.ndarray) 
 def _field_and_rate(
     model: Any, r: np.ndarray, v: np.ndarray, jd: float = JD
 ) -> tuple[np.ndarray, np.ndarray]:
-    a = -MU * r / np.linalg.norm(r) ** 3
     b = np.asarray(model.field_inertial_tesla(r, jd))
-    b_plus = np.asarray(model.field_inertial_tesla(r + v + 0.5 * a, jd + 1.0 / 86400.0))
-    b_minus = np.asarray(model.field_inertial_tesla(r - v + 0.5 * a, jd - 1.0 / 86400.0))
-    return b, (b_plus - b_minus) / 2.0
+    along, _ = richardson_derivative(
+        lambda s: model.field_inertial_tesla(r + v * s, jd), 4.0, num_steps=6
+    )
+    in_time, _ = time_derivative(
+        lambda _t, epoch: model.field_inertial_tesla(r, epoch),
+        jd,
+        log2_base_step_days=-8,
+        num_steps=6,
+    )
+    return b, along + in_time
 
 
 def _hand_rate(mode: int, r, v, b, b_dot, dt: float = 1e-2) -> np.ndarray:
