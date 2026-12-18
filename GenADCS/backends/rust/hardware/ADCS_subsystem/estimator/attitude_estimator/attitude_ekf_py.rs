@@ -70,6 +70,15 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
+/// Extended Kalman filter on the full state of quaternion (scalar first) and body rate, with a 7 x
+/// 7 covariance.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 7 x 7 covariance
+/// of the quaternion components and the rate, and acceleration_psd the white angular-acceleration
+/// spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix). record names the diagnostic fields
+/// to record. propagation, inertia, disturbance_torques and control_noise set the process model as
+/// in AttitudeEstimator.
 #[pyclass(name = "AttitudeEKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeEKF {
     pub(crate) inner: AttitudeEKF,
@@ -205,6 +214,8 @@ impl PyAttitudeEKF {
         self.inner.record = value.extract::<Vec<String>>()?;
         Ok(())
     }
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
+    /// with the 7 x 7 covariance, as independent arrays for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let (q, w, p, a) = self.inner.prepare();
         let values = [
@@ -217,6 +228,10 @@ impl PyAttitudeEKF {
     }
 }
 
+/// Propagate an EKF state over dt seconds at constant body rate and return (q, w, p). q is the
+/// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), p the 7 x
+/// 7 covariance of the quaternion components and the rate, and acceleration_psd the 3 x 3 white
+/// angular-acceleration spectral density in rad^2/s^3.
 #[pyfunction]
 fn ekf_predict(
     py: Python<'_>,
@@ -237,6 +252,10 @@ fn ekf_predict(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Apply one Kalman correction to an EKF state and return (q, w, p). residual is the 3-vector
+/// measurement residual, h its 3 x 7 Jacobian with respect to the quaternion and the rate and
+/// covariance the 3 x 3 measurement noise covariance. The update uses the Joseph form and
+/// normalizes the quaternion.
 #[pyfunction]
 fn ekf_correct(
     py: Python<'_>,
@@ -259,6 +278,9 @@ fn ekf_correct(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Correct an EKF state with a gyroscope reading and return (q, w, p). measured_rate is the rate in
+/// sensor axes (rad/s), mounting the 3 x 3 rotation matrix from body to sensor axes and covariance
+/// the 3 x 3 rate noise covariance in sensor axes.
 #[pyfunction]
 fn ekf_correct_gyro(
     py: Python<'_>,
@@ -281,6 +303,10 @@ fn ekf_correct_gyro(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Correct an EKF state with a star tracker reading and return (q, w, p). measured_quaternion is
+/// the scalar-first quaternion from GCRF to sensor axes, mounting_quaternion the scalar-first
+/// quaternion from body to sensor axes and covariance the 3 x 3 rotation-vector noise covariance in
+/// sensor axes (rad^2).
 #[pyfunction]
 fn ekf_correct_star_tracker(
     py: Python<'_>,
@@ -303,6 +329,11 @@ fn ekf_correct_star_tracker(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Predict an EKF state over dt seconds at constant body rate, then apply each valid reading in
+/// sensor order, and return (q, w, p). readings is the flat reading vector, sensor_config the
+/// sensor configuration arrays of the Python backend and references a 3 x 3 array whose rows are
+/// the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth centre. A
+/// non-finite reading is skipped; a finite reading that cannot be used raises a warning.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn ekf_step(

@@ -37,7 +37,8 @@ bool same(const py::object &left, const py::object &right) {
 } // namespace
 
 void bind_reaction_wheel(py::module_ &module) {
-  py::class_<BoundReactionWheel>(module, "ReactionWheel")
+  py::class_<BoundReactionWheel>(module, "ReactionWheel",
+                                 "Reaction wheel with a spin axis fixed in the body.")
       .def(py::init([](py::handle position, py::handle orientation,
                        double rotational_inertia, double max_torque,
                        double max_momentum, py::object misalignment,
@@ -55,11 +56,14 @@ void bind_reaction_wheel(py::module_ &module) {
                  py::reinterpret_borrow<py::object>(orientation), misalignment,
                  std::move(name));
            }),
-           py::arg("position"), py::arg("orientation"),
-           py::arg("rotational_inertia"), py::arg("max_torque"),
-           py::arg("max_momentum"), py::arg("misalignment") = py::none(),
-           py::arg("noise") = 0.0, py::arg("bias") = 0.0,
-           py::arg("enabled") = true, py::arg("name") = std::nullopt)
+           py::arg("position"), py::arg("orientation"), py::arg("rotational_inertia"),
+           py::arg("max_torque"), py::arg("max_momentum"), py::arg("misalignment") = py::none(),
+           py::arg("noise") = 0.0, py::arg("bias") = 0.0, py::arg("enabled") = true,
+           py::arg("name") = std::nullopt,
+           "Create a wheel at body-frame position (m). orientation is the spin direction in body "
+           "axes (finite and nonzero). rotational_inertia is the rotor inertia about that axis in "
+           "kg m^2, max_torque the torque limit in N m and max_momentum the limit on stored rotor "
+           "momentum in N m s. misalignment is stored; propagation uses only orientation.")
       .def_readwrite("name", &BoundReactionWheel::name)
       .def_readwrite("position", &BoundReactionWheel::position)
       .def_readwrite("orientation", &BoundReactionWheel::orientation)
@@ -140,5 +144,7 @@ void bind_reaction_wheel(py::module_ &module) {
         return hardware::reaction_wheel_axis(
             {{values[0], values[1], values[2]}});
       },
-      py::arg("orientation"));
+      py::arg("orientation"),
+      "Return the unit spin axis in body axes for a wheel orientation. Raises ValueError "
+      "for a zero or non-finite vector.");
 }

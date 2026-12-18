@@ -141,6 +141,18 @@ pub(crate) fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyOb
         .into())
 }
 
+/// Multiplicative extended Kalman filter with optional augmented states for sensor biases, inertia,
+/// residual magnetic dipole and external torque.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s) and covariance the N x N error
+/// covariance: attitude error (rad^2), rate error ((rad/s)^2), then the enabled blocks in the order
+/// sensor biases, inertia (Jxx, Jyy, Jzz, Jxy, Jxz, Jyz in kg m^2), residual dipole (A m^2, body
+/// axes) and external torque (N m, body axes). acceleration_psd is the white angular-acceleration
+/// spectral density in rad^2/s^3; each block has an estimate switch, an initial value and a
+/// random-walk spectral density in its squared unit per second. record names the diagnostic fields
+/// to record. propagation, inertia, disturbance_torques and control_noise set the process model as
+/// in AttitudeEstimator.
 #[pyclass(name = "AugmentedAttitudeMEKF", extends = PyAttitudeEstimator)]
 pub struct PyAugmentedAttitudeMEKF {
     pub(crate) inner: AugmentedAttitudeMEKF,
@@ -421,6 +433,8 @@ impl PyAugmentedAttitudeMEKF {
         }
     }
 
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
+    /// with the N x N covariance, for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let values = [
             out(py, self.inner.quaternion.to_vec())?,
@@ -431,6 +445,11 @@ impl PyAugmentedAttitudeMEKF {
         Ok(pyo3::types::PyTuple::new(py, values).into())
     }
 
+    /// Return (aug_state, aug_psd, aug_meta, sensor_bias_map, nominal_inertia) for the given sensor
+    /// list. aug_state holds the initial augmented states and aug_psd their random-walk spectral
+    /// densities, aug_meta the layout of the blocks and sensor_bias_map the first bias state and
+    /// bias width of each sensor (-1 without bias states). nominal_inertia in kg m^2 is the inertia
+    /// of the estimator if set, else satellite_inertia, else the identity.
     #[pyo3(signature=(sensors=None, satellite_inertia=None))]
     fn build_augmented_config(
         &self,
@@ -597,6 +616,13 @@ pub(crate) fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
     Ok((flat, n))
 }
 
+/// Propagate an augmented MEKF state over dt seconds and return (q, w, aug_state, p). q is the
+/// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), aug_state
+/// the augmented states with random-walk spectral densities aug_psd and layout aug_meta, and p the
+/// covariance of the attitude error, the rate error and aug_state. The rate follows the rigid-body
+/// equations with nominal_inertia (kg m^2), applied_torque (N m, body axes), wheel_momentum (N m s,
+/// body axes) and the inertial magnetic field mag_field_i (tesla) when inertia, residual dipole or
+/// external torque is estimated; otherwise it is held constant.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn predict_augmented(
@@ -641,6 +667,10 @@ fn predict_augmented(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Apply one Kalman correction to an augmented MEKF state and return (q, w, aug_state, p). residual
+/// is the measurement residual, h its Jacobian with respect to the attitude error, the rate error
+/// and aug_state, and r_cov the measurement noise covariance. The update uses the Joseph form and
+/// resets the attitude error into q.
 #[pyfunction]
 fn correct_augmented(
     py: Python<'_>,
@@ -686,6 +716,11 @@ fn correct_augmented(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Predict an augmented MEKF state over dt seconds as predict_augmented, then apply each valid
+/// reading in sensor order, and return (q, w, aug_state, p). sensor_bias_map gives the first bias
+/// state and bias width of each sensor, readings is the flat reading vector, sensor_config the
+/// sensor configuration arrays of the Python backend and references a 3 x 3 array whose rows are
+/// the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth centre.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None))]

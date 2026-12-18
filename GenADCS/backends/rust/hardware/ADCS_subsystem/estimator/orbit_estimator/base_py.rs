@@ -59,6 +59,12 @@ pub(super) fn record_list(record: Option<&PyAny>) -> PyResult<Vec<String>> {
     }
 }
 
+/// Run-time orbit estimate: GCRF position (m), GCRF velocity (m/s) and their 6 x 6 covariance.
+///
+/// Create an estimate from GCRF position (m), GCRF velocity (m/s) and the 6 x 6 covariance of
+/// position and velocity. julian_date is the epoch of the estimate. valid is false before the first
+/// estimate exists, and predicted records whether the estimate has been used once, after which an
+/// update first predicts over dt.
 #[pyclass(name = "OrbitEstimate")]
 #[derive(Clone)]
 pub struct PyOrbitEstimate {
@@ -124,6 +130,7 @@ impl PyOrbitEstimate {
     }
 }
 
+/// Validated configuration shared by the GNSS pass-through and the orbit EKF.
 #[pyclass(name = "OrbitEstimator", subclass)]
 pub struct PyOrbitEstimator {
     pub(crate) inner: OrbitEstimator,
@@ -163,11 +170,16 @@ impl PyOrbitEstimator {
             .call1((self.inner.record.clone(),))?
             .into())
     }
+    /// Return an independent run-time OrbitEstimate for one simulation run.
     fn prepare(&self) -> PyOrbitEstimate {
         PyOrbitEstimate {
             inner: self.inner.prepare(),
         }
     }
+    /// Advance estimate over dt seconds, consume the GNSS readings and return the new
+    /// OrbitEstimate. measurements are GCRF 6-vectors of position (m) and velocity (m/s); a reading
+    /// with a non-finite entry is skipped. measurement_noises are the matching 6 x 6 covariances in
+    /// the frame selected by measurement_noise_frame, and julian_date is the epoch of the readings.
     #[pyo3(signature=(estimate, measurements, measurement_noises, dt, julian_date))]
     fn update(
         &self,
@@ -203,12 +215,16 @@ impl PyOrbitEstimator {
     }
 }
 
+/// Return the time derivative of x, the GCRF position (m) and velocity (m/s), as velocity (m/s) and
+/// acceleration (m/s^2) for point-mass Earth gravity, plus J2 when gravity_degree is 2 or more.
 #[pyfunction(name = "two_body_derivative")]
 fn py_two_body_derivative(py: Python<'_>, x: &PyAny, gravity_degree: i32) -> PyResult<PyObject> {
     let x: Vec6 = vector(py, x, "x")?;
     array(py, two_body_derivative(&x, gravity_degree).to_vec())
 }
 
+/// Return the 3 x 3 gravity gradient, the derivative of the acceleration of two_body_derivative
+/// with respect to the GCRF position (m), in 1/s^2.
 #[pyfunction(name = "two_body_gradient")]
 fn py_two_body_gradient(
     py: Python<'_>,
@@ -219,6 +235,8 @@ fn py_two_body_gradient(
     array(py, two_body_gradient(&r, gravity_degree).to_vec())
 }
 
+/// Return the state after one RK4 step of two_body_derivative over dt seconds and the exact 6 x 6
+/// Jacobian of that step with respect to x, the GCRF position (m) and velocity (m/s).
 #[pyfunction(name = "rk4_state_and_stm")]
 fn py_rk4_state_and_stm(
     py: Python<'_>,
@@ -231,6 +249,9 @@ fn py_rk4_state_and_stm(
     Ok((array(py, next.to_vec())?, array(py, phi.to_vec())?).into_py(py))
 }
 
+/// Return the 6 x 6 GCRF measurement covariance of one GNSS reading. With ecef_axes the diagonals
+/// of the position and velocity blocks of noise are per-axis ECEF variances and each block is
+/// rotated into GCRF at julian_date; otherwise noise is returned unchanged.
 #[pyfunction(name = "measurement_covariance")]
 fn py_measurement_covariance(
     py: Python<'_>,
