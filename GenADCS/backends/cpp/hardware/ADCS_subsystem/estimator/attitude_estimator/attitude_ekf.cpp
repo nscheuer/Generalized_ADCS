@@ -27,11 +27,6 @@ using Matrix7x6 = Eigen::Matrix<double, 7, 6>;
 using Matrix6d = Eigen::Matrix<double, 6, 6>;
 using Vector7d = Eigen::Matrix<double, 7, 1>;
 
-Eigen::Vector4d propagate_quaternion(const Eigen::Vector4d &q,
-                                     const Eigen::Vector3d &w, double dt) {
-  // q maps inertial to body, so a body rate w turns it by -w * dt.
-  return vec(expmap(-w * dt) * quat(q));
-}
 Eigen::Matrix<double, 3, 4> attitude_jacobian(const Eigen::Vector4d &q) {
   Eigen::Matrix<double, 3, 4> result;
   result.col(0) = -2.0 * q.tail<3>();
@@ -106,11 +101,11 @@ Matrix7x6 lift(const Eigen::Vector4d &q) {
 }
 /// Seven-state prediction shared by the constant-rate and dynamics models:
 /// the transition F, the lifted error noise q6 and the raw-state noise `held`.
-State predict_general(const State &state, const EKFTransition &transition,
-                      const Matrix6d &q6, const Eigen::MatrixXd &held) {
+State predict_general(const State &state, const EKFTransition &transition, const Matrix6d &q6,
+                      const Eigen::MatrixXd &held) {
   const Matrix7x6 g = lift(transition.quaternion);
-  Eigen::Matrix<double, 7, 7> p = transition.f * state.covariance * transition.f.transpose() +
-                                  g * q6 * g.transpose() + held;
+  Eigen::Matrix<double, 7, 7> p =
+      transition.f * state.covariance * transition.f.transpose() + g * q6 * g.transpose() + held;
   p = tangent_covariance(transition.quaternion, p);
   return {transition.quaternion, transition.rate, p};
 }
@@ -118,17 +113,18 @@ State predict_general(const State &state, const EKFTransition &transition,
 
 EKFTransition AttitudeEKF::constant_rate_transition(const Eigen::Vector4d &q,
                                                     const Eigen::Vector3d &w, double dt) {
+  // q maps inertial to body, so a body rate w turns it by -w * dt.
   const Eigen::Vector3d rotation = -w * dt;
   const Q increment = expmap(rotation);
-  const Eigen::Vector4d product = propagate_quaternion(q, w, dt);
-  const double norm = product.norm();
-  Eigen::Vector4d q_next = product / norm;
   Eigen::Matrix4d left;
   left(0, 0) = increment.w();
   left.block<1, 3>(0, 1) = -increment.vec().transpose();
   left.block<3, 1>(1, 0) = increment.vec();
-  left.block<3, 3>(1, 1) =
-      increment.w() * Eigen::Matrix3d::Identity() + skew(increment.vec());
+  left.block<3, 3>(1, 1) = increment.w() * Eigen::Matrix3d::Identity() + skew(increment.vec());
+  // Exp(-w dt) q of the raw q: the normalisation is part of the step.
+  const Eigen::Vector4d product = left * q;
+  const double norm = product.norm();
+  Eigen::Vector4d q_next = product / norm;
   const Eigen::Matrix4d normalization =
       Eigen::Matrix4d::Identity() / norm - product * product.transpose() / (norm * norm * norm);
   EKFTransition result{q_next, w, Eigen::Matrix<double, 7, 7>::Identity(),
@@ -136,8 +132,6 @@ EKFTransition AttitudeEKF::constant_rate_transition(const Eigen::Vector4d &q,
   result.f.topLeftCorner<4, 4>() = normalization * left;
   result.f.topRightCorner<4, 3>() =
       -dt * (quaternion_error_basis(q_next) * omni::math::so3_left_jacobian(rotation));
-  // The mean is normalised, as in Python and Rust (it used to keep the
-  // unnormalised product).
   if (q_next.dot(q) < 0.0) {
     result.quaternion *= -1.0;
     result.f.topRows<4>() *= -1.0;
@@ -145,8 +139,7 @@ EKFTransition AttitudeEKF::constant_rate_transition(const Eigen::Vector4d &q,
   return result;
 }
 
-EKFTransition AttitudeEKF::dynamics_transition(const Eigen::Vector4d &q,
-                                               const Eigen::Vector3d &w,
+EKFTransition AttitudeEKF::dynamics_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                                const ProcessModel &model,
                                                const ProcessInputs &inputs, double dt) {
   const double norm = q.norm();

@@ -54,12 +54,13 @@ struct StandaloneTransition {
   Eigen::Vector3d rate;
   Eigen::MatrixXd phi;
 };
-StandaloneTransition
-rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                     const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
-                     const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
-                     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-                     double dt);
+StandaloneTransition rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                          const Eigen::VectorXd &aug_state,
+                                          const std::array<Eigen::Index, 8> &aug_meta,
+                                          const Eigen::Matrix3d &nominal_inertia,
+                                          const Eigen::Vector3d &applied_torque,
+                                          const Eigen::Vector3d &wheel_momentum,
+                                          const Eigen::Vector3d &mag_field_i, double dt);
 
 class AugmentedAttitudeMEKF : public AttitudeEstimator {
 public:

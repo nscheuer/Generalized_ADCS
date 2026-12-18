@@ -43,14 +43,14 @@ public:
   /// dq+/dw = -G(q+) J_l(-w dt) dt (N the normalisation Jacobian, L the
   /// left-product matrix, J_l the SO(3) left Jacobian). q+ is put in the
   /// hemisphere of q, with the quaternion rows of F.
-  static EKFTransition constant_rate_transition(const Eigen::Vector4d &q,
-                                                const Eigen::Vector3d &w, double dt);
+  static EKFTransition constant_rate_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                                double dt);
   /// propagate() of (q / |q|, w) with the substep count of the prior rate,
   /// F = S blkdiag(N(q), I) and Gamma, S the exact derivative of the RK4 step
   /// (propagate_sensitivity). q+ is put in the hemisphere of q.
   static EKFTransition dynamics_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                                           const ProcessModel &model,
-                                           const ProcessInputs &inputs, double dt);
+                                           const ProcessModel &model, const ProcessInputs &inputs,
+                                           double dt);
   /// Propagate with the rigid-body process model: the exact derivative of the
   /// RK4 step, the lifted Van Loan acceleration noise and the held command
   /// noise through the exact command columns.

@@ -124,20 +124,18 @@ struct StageDerivative {
 };
 
 // Rates of one standalone stage and their derivative along [tq; tw].
-StageDerivative standalone_stage(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                                 const Eigen::MatrixXd &tq, const Eigen::MatrixXd &tw,
-                                 const Eigen::VectorXd &aug_state,
-                                 const std::array<Eigen::Index, 8> &aug_meta,
-                                 const Eigen::Matrix3d &nominal_inertia,
-                                 const Eigen::Vector3d &applied_torque,
-                                 const Eigen::Vector3d &wheel_momentum,
-                                 const Eigen::Vector3d &mag_field_i) {
+StageDerivative
+standalone_stage(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::MatrixXd &tq,
+                 const Eigen::MatrixXd &tw, const Eigen::VectorXd &aug_state,
+                 const std::array<Eigen::Index, 8> &aug_meta,
+                 const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+                 const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
   StageDerivative r;
   r.k_q = quaternion_derivative(q, w);
   r.k_w = omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
                     mag_field_i);
-  const Eigen::MatrixXd jacobian = omega_dot_jacobian(
-      q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i);
+  const Eigen::MatrixXd jacobian = omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia,
+                                                      applied_torque, wheel_momentum, mag_field_i);
   Eigen::Matrix4d omega = Eigen::Matrix4d::Zero();
   omega.block<1, 3>(0, 1) = 0.5 * w.transpose();
   omega.block<3, 1>(1, 0) = -0.5 * w;
@@ -460,12 +458,13 @@ AugmentedConfig AugmentedAttitudeMEKF::build_augmented_config(
   return cfg;
 }
 
-StandaloneTransition
-rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                     const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
-                     const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
-                     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-                     double dt) {
+StandaloneTransition rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                          const Eigen::VectorXd &aug_state,
+                                          const std::array<Eigen::Index, 8> &aug_meta,
+                                          const Eigen::Matrix3d &nominal_inertia,
+                                          const Eigen::Vector3d &applied_torque,
+                                          const Eigen::Vector3d &wheel_momentum,
+                                          const Eigen::Vector3d &mag_field_i, double dt) {
   const Eigen::Index n = 6 + aug_state.size();
   Eigen::MatrixXd tq = Eigen::MatrixXd::Zero(4, n), tw = Eigen::MatrixXd::Zero(3, n);
   tq.leftCols<3>() = quaternion_error_basis(q);
@@ -479,30 +478,27 @@ rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
   const Eigen::Vector4d v2 = q + 0.5 * dt * s1.k_q;
   const Eigen::Vector4d q2 = normalize_q(v2);
   const Eigen::Vector3d w2 = w + 0.5 * dt * s1.k_w;
-  const StageDerivative s2 = stage(q2, w2, normalization_jacobian(v2) * (tq + 0.5 * dt * s1.d_q),
-                                   tw + 0.5 * dt * s1.d_w);
+  const StageDerivative s2 =
+      stage(q2, w2, normalization_jacobian(v2) * (tq + 0.5 * dt * s1.d_q), tw + 0.5 * dt * s1.d_w);
   const Eigen::Vector4d v3 = q + 0.5 * dt * s2.k_q;
   const Eigen::Vector4d q3 = normalize_q(v3);
   const Eigen::Vector3d w3 = w + 0.5 * dt * s2.k_w;
-  const StageDerivative s3 = stage(q3, w3, normalization_jacobian(v3) * (tq + 0.5 * dt * s2.d_q),
-                                   tw + 0.5 * dt * s2.d_w);
+  const StageDerivative s3 =
+      stage(q3, w3, normalization_jacobian(v3) * (tq + 0.5 * dt * s2.d_q), tw + 0.5 * dt * s2.d_w);
   const Eigen::Vector4d v4 = q + dt * s3.k_q;
   const Eigen::Vector4d q4 = normalize_q(v4);
   const Eigen::Vector3d w4 = w + dt * s3.k_w;
   const StageDerivative s4 =
       stage(q4, w4, normalization_jacobian(v4) * (tq + dt * s3.d_q), tw + dt * s3.d_w);
-  const Eigen::Vector4d v_next =
-      q + (dt / 6.0) * (s1.k_q + 2.0 * s2.k_q + 2.0 * s3.k_q + s4.k_q);
+  const Eigen::Vector4d v_next = q + (dt / 6.0) * (s1.k_q + 2.0 * s2.k_q + 2.0 * s3.k_q + s4.k_q);
   const Eigen::Vector4d q_next = normalize_q(v_next);
-  const Eigen::MatrixXd sq =
-      normalization_jacobian(v_next) *
-      (tq + (dt / 6.0) * (s1.d_q + 2.0 * s2.d_q + 2.0 * s3.d_q + s4.d_q));
+  const Eigen::MatrixXd sq = normalization_jacobian(v_next) *
+                             (tq + (dt / 6.0) * (s1.d_q + 2.0 * s2.d_q + 2.0 * s3.d_q + s4.d_q));
   StandaloneTransition result{q_next,
                               w + (dt / 6.0) * (s1.k_w + 2.0 * s2.k_w + 2.0 * s3.k_w + s4.k_w),
                               Eigen::MatrixXd(6, n)};
   result.phi.topRows<3>() = (4.0 * quaternion_error_basis(q_next).transpose()) * sq;
-  result.phi.bottomRows<3>() =
-      tw + (dt / 6.0) * (s1.d_w + 2.0 * s2.d_w + 2.0 * s3.d_w + s4.d_w);
+  result.phi.bottomRows<3>() = tw + (dt / 6.0) * (s1.d_w + 2.0 * s2.d_w + 2.0 * s3.d_w + s4.d_w);
   return result;
 }
 
@@ -534,8 +530,7 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
   // AugmentedProcess::predict_mekf. Without one this is the standalone
   // prediction, as Python and Rust predict_augmented.
   if (process) {
-    const auto linear =
-        process->linearise(q, w, aug_state, acceleration_psd, aug_psd, dt);
+    const auto linear = process->linearise(q, w, aug_state, acceleration_psd, aug_psd, dt);
     const Eigen::MatrixXd next =
         linear.transition * p * linear.transition.transpose() + linear.noise;
     return {linear.quaternion, linear.rate, aug_state, 0.5 * (next + next.transpose())};

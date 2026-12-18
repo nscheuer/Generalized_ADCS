@@ -51,8 +51,7 @@ Eigen::MatrixXd AugmentedProcess::noise(const Eigen::Vector4d &q, const Eigen::V
 
 AugmentedProcess::Linearised
 AugmentedProcess::linearise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                            const Eigen::VectorXd &state,
-                            const Eigen::Matrix3d &acceleration_psd,
+                            const Eigen::VectorXd &state, const Eigen::Matrix3d &acceleration_psd,
                             const Eigen::VectorXd &aug_psd, double dt) {
   set_parameters(state);
   const ErrorTransition t = error_transition(q, w, model_, inputs_, dt, layout_, state.size());
@@ -79,9 +78,9 @@ Eigen::MatrixXd AugmentedProcess::parameter_jacobian(const Eigen::Vector4d &q,
                                                      const Eigen::Vector3d &w,
                                                      const Eigen::VectorXd &state) {
   set_parameters(state);
-  const Eigen::Vector3d wdot =
-      layout_[1] ? rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first
-                 : Eigen::Vector3d::Zero();
+  const Eigen::Vector3d wdot = layout_[1]
+                                   ? rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first
+                                   : Eigen::Vector3d::Zero();
   return parameter_rate_jacobian(q, w, wdot, model_, inputs_, 0.0, layout_, state.size());
 }
 } // namespace omni::hardware::estimator

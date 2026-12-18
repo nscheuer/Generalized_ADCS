@@ -1,15 +1,15 @@
-#include "augmented_attitude_mekf.hpp"
 #include "attitude_ekf.hpp"
+#include "augmented_attitude_mekf.hpp"
 #include "augmented_inputs_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <cmath>
 #include <optional>
-#include <string>
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <stdexcept>
+#include <string>
 
 namespace py = pybind11;
 using namespace omni::hardware::estimator;
@@ -346,8 +346,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
          std::optional<Eigen::VectorXd> control_noise, std::optional<Eigen::MatrixXd> p,
          std::optional<Eigen::Matrix3d> acceleration_psd,
          std::optional<Eigen::VectorXd> aug_psd) -> py::tuple {
-        const Eigen::VectorXd noise = control_noise.value_or(
-            Eigen::VectorXd::Zero(wheel_axes.rows() + mtq_axes.rows()));
+        const Eigen::VectorXd noise =
+            control_noise.value_or(Eigen::VectorXd::Zero(wheel_axes.rows() + mtq_axes.rows()));
         const ProcessModel model(flags, inertia, std::move(wheel_axes), std::move(wheel_inertias),
                                  std::move(mtq_axes), noise, std::move(normals), std::move(arms),
                                  std::move(areas), std::move(drag_coefficients),
@@ -394,10 +394,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       py::arg("kind"), py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"),
       py::arg("wheel_inertias"), py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"),
       py::arg("areas"), py::arg("drag_coefficients"), py::arg("optical_coefficients"),
-      py::arg("dipole"), py::arg("mu"), py::arg("commands"), py::arg("momentum"),
-      py::arg("start"), py::arg("end"), py::arg("meta"), py::arg("q"), py::arg("w"),
-      py::arg("state"), py::arg("dt"), py::arg("steps") = 0,
-      py::arg("control_noise") = std::nullopt, py::arg("p") = std::nullopt,
+      py::arg("dipole"), py::arg("mu"), py::arg("commands"), py::arg("momentum"), py::arg("start"),
+      py::arg("end"), py::arg("meta"), py::arg("q"), py::arg("w"), py::arg("state"), py::arg("dt"),
+      py::arg("steps") = 0, py::arg("control_noise") = std::nullopt, py::arg("p") = std::nullopt,
       py::arg("acceleration_psd") = std::nullopt, py::arg("aug_psd") = std::nullopt);
 
   m.def(

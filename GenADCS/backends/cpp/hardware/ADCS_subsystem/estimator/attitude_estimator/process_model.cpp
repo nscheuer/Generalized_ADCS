@@ -630,9 +630,9 @@ struct SpanSensitivity {
 // renormalised.
 SpanSensitivity rk4_span_sensitivity(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
                                      const Eigen::MatrixXd &t, const ProcessModel &model,
-                                     const ProcessInputs &inputs, double dt, double f0,
-                                     double f1, const ParameterLayout &layout,
-                                     Eigen::Index n_seed, Eigen::Index count) {
+                                     const ProcessInputs &inputs, double dt, double f0, double f1,
+                                     const ParameterLayout &layout, Eigen::Index n_seed,
+                                     Eigen::Index count) {
   const double fm = 0.5 * (f0 + f1);
   Eigen::MatrixXd a, b;
   const V4 k1q = quaternion_derivative(q, w);
@@ -679,9 +679,8 @@ SpanSensitivity rk4_span_sensitivity(const V4 &q, const V3 &w, const Eigen::Vect
 } // namespace
 
 Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixXd &seed,
-                                  const ProcessModel &model, const ProcessInputs &inputs,
-                                  double dt, int steps, const ParameterLayout &layout,
-                                  Eigen::Index count) {
+                                  const ProcessModel &model, const ProcessInputs &inputs, double dt,
+                                  int steps, const ParameterLayout &layout, Eigen::Index count) {
   if (seed.rows() != 7) {
     throw std::invalid_argument("seed must have seven rows (q, w)");
   }
@@ -694,9 +693,8 @@ Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixX
   span.tangent.topLeftCorner(7, n_seed) = seed;
   for (int k = 0; k < n; ++k) {
     span = rk4_span_sensitivity(span.state.quaternion, span.state.rate, span.state.momentum,
-                                span.tangent, model, inputs, dt / n,
-                                static_cast<double>(k) / n, static_cast<double>(k + 1) / n,
-                                layout, n_seed, count);
+                                span.tangent, model, inputs, dt / n, static_cast<double>(k) / n,
+                                static_cast<double>(k + 1) / n, layout, n_seed, count);
   }
   return {span.state.quaternion, span.state.rate, span.tangent.topRows(7)};
 }
@@ -713,7 +711,6 @@ ErrorTransition error_transition(const V4 &q, const V3 &w, const ProcessModel &m
       (4.0 * quaternion_error_basis(s.quaternion).transpose()) * s.jacobian.topRows<4>();
   full.bottomRows<3>() = s.jacobian.bottomRows<3>();
   const Eigen::Index n_u = model.wheel_axes.rows() + model.mtq_axes.rows();
-  return {s.quaternion, s.rate, full.leftCols<6>(), full.middleCols(6, n_u),
-          full.rightCols(count)};
+  return {s.quaternion, s.rate, full.leftCols<6>(), full.middleCols(6, n_u), full.rightCols(count)};
 }
 } // namespace omni::hardware::estimator

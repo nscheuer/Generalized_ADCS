@@ -151,24 +151,21 @@ error_jacobians(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                 const ProcessModel &model, const ProcessInputs &inputs);
 /// Van Loan Qd (6x6) of Qc = blkdiag(0, acceleration_psd) over dt, with the
 /// continuous left-error Jacobian at the prior mean.
-Eigen::Matrix<double, 6, 6>
-acceleration_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                   const Eigen::Matrix3d &acceleration_psd,
-                   const ProcessModel &model, const ProcessInputs &inputs,
-                   double dt);
+Eigen::Matrix<double, 6, 6> acceleration_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                               const Eigen::Matrix3d &acceleration_psd,
+                                               const ProcessModel &model,
+                                               const ProcessInputs &inputs, double dt);
 /// Qd (6x6) of the sigma-point filters, which propagate the mean only:
 /// acceleration_noise plus the held actuator-noise term Gamma Q_u Gamma^T
 /// with Gamma = int_0^dt exp(F s) B ds.
-Eigen::Matrix<double, 6, 6>
-discrete_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-               const Eigen::Matrix3d &acceleration_psd,
-               const ProcessModel &model, const ProcessInputs &inputs,
-               double dt);
+Eigen::Matrix<double, 6, 6> discrete_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                           const Eigen::Matrix3d &acceleration_psd,
+                                           const ProcessModel &model, const ProcessInputs &inputs,
+                                           double dt);
 /// Gamma diag(control variance) Gamma^T: command noise held over the step;
 /// gamma holds d(propagated state)/d(command), one column per wheel then per
 /// magnetorquer.
-Eigen::MatrixXd held_command_noise(const Eigen::MatrixXd &gamma,
-                                   const ProcessModel &model);
+Eigen::MatrixXd held_command_noise(const Eigen::MatrixXd &gamma, const ProcessModel &model);
 
 /// Augmented-parameter layout: [biases, inertia?, index, dipole?, index,
 /// torque?, index, count], as AugmentedProcess and the augmented filters.
@@ -219,7 +216,6 @@ struct ErrorTransition {
   Eigen::MatrixXd parameters;
 };
 ErrorTransition error_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                                 const ProcessModel &model, const ProcessInputs &inputs,
-                                 double dt, const ParameterLayout &layout = {},
-                                 Eigen::Index count = 0);
+                                 const ProcessModel &model, const ProcessInputs &inputs, double dt,
+                                 const ParameterLayout &layout = {}, Eigen::Index count = 0);
 } // namespace omni::hardware::estimator
