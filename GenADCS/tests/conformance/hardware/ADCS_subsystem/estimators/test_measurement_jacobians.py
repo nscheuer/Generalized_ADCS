@@ -9,7 +9,8 @@ formulas, checked here on Python, C++ and Rust:
   ``q_true = Exp(e) * q``, and of the seven-state EKF, in the four raw
   quaternion components through the normalisation;
 * the star-tracker residual ``Log(z (M q)*)`` of the EKF in the raw
-  components.
+  components, and of the MEKF and augmented MEKF in the left error;
+* the augmented MEKF bias columns, the clipped prediction in the bias.
 
 The MEKF and EKF linearise the coarse Sun sensor before its cosine cut-off
 and clip (``clipped=False``); the augmented MEKF linearises the clipped
@@ -48,6 +49,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     prepare_sensors,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
 )
 from GenADCS.tests.conformance._numerical_jacobian import (
     jacobian,
@@ -611,3 +615,63 @@ def test_tracker_jacobian_agrees_with_python(backend: str) -> None:
         np.testing.assert_allclose(residual_of(q, reading, mount), residual, rtol=0, atol=1e-14)
         expected = py_jacobian(q, residual, mount)
         assert relative_error(jacobian_of(q, residual, mount), expected) < BACKEND_TOLERANCE
+
+
+def _mekf_tracker(backend: str) -> tuple[Any, Any]:
+    if backend == "python":
+        module = _python("attitude_mekf")
+        return module.tracker_residual, module.tracker_jacobian
+    native = _native(backend)
+    return native.mekf_tracker_residual, native.mekf_tracker_jacobian
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_mekf_tracker_jacobian_matches_high_precision_differences(backend: str) -> None:
+    """MEKF and augmented MEKF: ``H = -d residual / d e``, residuals up to 3 rad.
+
+    ``H = J_l(-r)^-1 R(M)``. The small-angle ``H = R(M)`` used before is
+    exact only at ``r = 0``: off by about ``|r| / 2`` of its size, checked
+    here so that the test cannot pass with it.
+    """
+    residual_of, jacobian_of = _mekf_tracker(backend)
+    rng = np.random.default_rng(6)
+    worst = 0.0
+    largest = 0.0
+    for case in range(60):
+        q = random_quaternion(rng)
+        mount = random_quaternion(rng)
+        error = rng.normal(size=3)
+        error *= rng.uniform(0.0, 3.0) / np.linalg.norm(error)
+        if case < 5:
+            error *= 1e-6 ** (case / 4.0)
+        reading = quaternion_multiply(quaternion_exp(error), quaternion_multiply(mount, q))
+        reading *= -1.0 if case % 2 else 1.0
+        residual = np.asarray(residual_of(q, reading, mount))
+        size = float(np.linalg.norm(residual))
+        largest = max(largest, size)
+        analytic = np.asarray(jacobian_of(residual, mount))
+        numerical = -left_attitude_jacobian(
+            lambda x, z=reading, m=mount: np.asarray(residual_of(x, z, m)), q
+        )
+        worst = max(worst, relative_error(analytic, numerical))
+        if size > 1.0:
+            assert relative_error(quaternion_to_dcm(mount), numerical) > 0.05 * size
+    assert largest > 2.5
+    assert worst < TOLERANCE, f"largest relative error {worst:.3e}"
+
+
+@pytest.mark.parametrize("backend", ("cpp", "rust"))
+def test_mekf_tracker_jacobian_agrees_with_python(backend: str) -> None:
+    py_residual, py_jacobian = _mekf_tracker("python")
+    residual_of, jacobian_of = _mekf_tracker(backend)
+    rng = np.random.default_rng(8)
+    for _ in range(60):
+        q = random_quaternion(rng)
+        mount = random_quaternion(rng)
+        reading = quaternion_multiply(
+            quaternion_exp(rng.normal(size=3)), quaternion_multiply(mount, q)
+        )
+        residual = py_residual(q, reading, mount)
+        np.testing.assert_allclose(residual_of(q, reading, mount), residual, rtol=0, atol=1e-14)
+        expected = py_jacobian(residual, mount)
+        assert relative_error(jacobian_of(residual, mount), expected) < BACKEND_TOLERANCE

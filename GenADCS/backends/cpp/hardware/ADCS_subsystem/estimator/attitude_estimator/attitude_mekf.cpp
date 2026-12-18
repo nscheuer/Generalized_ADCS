@@ -83,18 +83,32 @@ Correction AttitudeMEKF::correct_gyro(const State &state,
   h.rightCols<3>() = mounting;
   return correct(state, measured_rate - mounting * state.rate, h, covariance);
 }
+Eigen::Vector3d AttitudeMEKF::tracker_residual(const Eigen::Vector4d &q,
+                                               const Eigen::Vector4d &measured,
+                                               const Eigen::Vector4d &mounting_quaternion) {
+  const Q predicted = quat(mounting_quaternion).normalized() * quat(q);
+  return logmap(quat(measured) * predicted.conjugate());
+}
+
+// With a left change Exp(e) q the residual r = Log(z (M q)*) becomes
+// Log(Exp(r) Exp(-R(M) e)), so -dr/de = J_r(r)^-1 R(M) = J_l(-r)^-1 R(M):
+// the mounting R(M) at r = 0, corrected for a residual of finite size.
+Eigen::Matrix3d AttitudeMEKF::tracker_jacobian(const Eigen::Vector3d &residual,
+                                               const Eigen::Vector4d &mounting_quaternion) {
+  return omni::math::so3_left_jacobian_inverse(-residual) *
+         quat(mounting_quaternion).normalized().toRotationMatrix();
+}
+
 Correction
 AttitudeMEKF::correct_star_tracker(const State &state,
                                    const Eigen::Vector4d &measured_quaternion,
                                    const Eigen::Vector4d &mounting_quaternion,
                                    const Eigen::Matrix3d &covariance) {
-  const Q mount = quat(mounting_quaternion).normalized();
-  const Q predicted = mount * quat(state.quaternion);
+  const Eigen::Vector3d residual =
+      tracker_residual(state.quaternion, measured_quaternion, mounting_quaternion);
   Eigen::Matrix<double, 3, 6> h = Eigen::Matrix<double, 3, 6>::Zero();
-  h.leftCols<3>() = mount.toRotationMatrix();
-  return correct(state,
-                 logmap(quat(measured_quaternion) * predicted.conjugate()), h,
-                 covariance);
+  h.leftCols<3>() = tracker_jacobian(residual, mounting_quaternion);
+  return correct(state, residual, h, covariance);
 }
 State AttitudeMEKF::predict_dynamics(const State &state,
                                      const Eigen::Matrix3d &a, double dt,

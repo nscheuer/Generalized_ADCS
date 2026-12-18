@@ -733,9 +733,8 @@ AugmentedState step_impl(
       }
       residual = value.head<3>() - (mount * st.rate + b_est);
     } else {
-      h.block<3, 3>(0, 0) = mount;
-      const Q predicted = mounting_q * quat(st.quaternion);
-      residual = logmap(quat(value.head<4>()) * predicted.conjugate());
+      residual = AttitudeMEKF::tracker_residual(st.quaternion, value.head<4>(), vec(mounting_q));
+      h.block<3, 3>(0, 0) = AttitudeMEKF::tracker_jacobian(residual, vec(mounting_q));
     }
 
     try {

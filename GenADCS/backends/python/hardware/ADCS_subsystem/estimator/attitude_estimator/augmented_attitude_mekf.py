@@ -5,7 +5,6 @@ from numba import njit
 
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
-    conjugate,
     multiply,
     normalize_quaternion,
 )
@@ -13,7 +12,6 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
-    quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
@@ -27,6 +25,7 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     vector_measurement,
 )
+from .attitude_mekf import tracker_jacobian, tracker_residual
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
@@ -856,9 +855,8 @@ def _step_augmented(
                 b_est = bias[i, :3]
             residual = value - (mount @ w + b_est)
         else:
-            h[:, :3] = mount
-            predicted = multiply(mounting_q, q)
-            residual = quaternion_to_rotation_vector(multiply(value, conjugate(predicted)))
+            residual = tracker_residual(q, value, mounting_q)
+            h[:, :3] = tracker_jacobian(residual, mounting_q)
 
         try:
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(

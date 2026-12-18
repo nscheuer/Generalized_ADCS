@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
-use super::attitude_mekf::SensorConfig;
+use super::attitude_mekf::{tracker_jacobian, tracker_residual, SensorConfig};
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{
     direction_attitude_jacobian, direction_bias_jacobian, direction_prediction, magnetic_projection,
@@ -11,8 +11,9 @@ use super::direction_correction::{
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
 use math_native::{
-    cross3 as cross, quaternion_derivative_native as quaternion_derivative, dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
-    rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
+    cross3 as cross, dot3, quat_to_mat3 as dcm,
+    quaternion_derivative_native as quaternion_derivative, rotvec_to_quat as rotation_to_q,
+    skew3 as skew, so3_left_jacobian,
 };
 
 // kg m^2. Keep estimated diagonal moments away from zero in the rate
@@ -1220,14 +1221,13 @@ fn step_impl(
                 value[2] - (mw[2] + b_est[2]),
             ]
         } else {
-            for a in 0..3 {
-                for b in 0..3 {
-                    h[a * n_total + b] = mount[a][b];
-                }
-            }
-            let predicted = mul(mounting_q, q);
             let q_meas = [value[0], value[1], value[2], value[3]];
-            quaternion_to_rotation_vector(mul(q_meas, conjugate(predicted)))
+            let residual = tracker_residual(q, q_meas, mounting_q);
+            let jacobian = tracker_jacobian(residual, mounting_q);
+            for a in 0..3 {
+                h[a * n_total..a * n_total + 3].copy_from_slice(&jacobian[a]);
+            }
+            residual
         };
 
         if let Ok(corr) = correct_detail(q, w, &aug_state, &p, n_total, &residual, &h, &noise) {

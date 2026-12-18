@@ -1,5 +1,6 @@
 // Analytic measurement Jacobians of the attitude filters (issue #882, S3,
-// S10, S11) against Richardson-extrapolated central differences.
+// S10, S11, the MEKF star tracker and the augmented MEKF bias columns)
+// against Richardson-extrapolated central differences.
 //
 // The reference differences the native prediction with steps h, h/2, h/4
 // (h = 1e-2) and removes the h^2 and h^4 error terms: about 12 correct
@@ -7,6 +8,7 @@
 // step the filters used before. Tolerance: 1e-9 of the largest entry.
 #include "../../check.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "helpers/math/rotations/attitude_math.hpp"
 
@@ -237,6 +239,30 @@ void check_tracker_jacobian() {
   }
 }
 
+// MEKF and augmented MEKF: H = -d residual / d e in the left error.
+void check_mekf_tracker_jacobian() {
+  std::mt19937 rng(17);
+  std::uniform_real_distribution<double> uniform(0.0, 3.0);
+  for (int trial = 0; trial < 40; ++trial) {
+    const Eigen::Vector4d q = random_quaternion(rng);
+    const Eigen::Vector4d mount = random_quaternion(rng);
+    Eigen::Vector3d error = random_quaternion(rng).tail<3>().normalized();
+    error *= trial < 4 ? std::pow(1e-6, trial / 3.0) : uniform(rng);
+    Eigen::Vector4d measured =
+        omni::math::vec(omni::math::expmap(error) * omni::math::quat(mount) * omni::math::quat(q));
+    if (trial % 2)
+      measured = -measured;
+    const Eigen::Vector3d residual = AttitudeMEKF::tracker_residual(q, measured, mount);
+    const Eigen::Matrix3d analytic = AttitudeMEKF::tracker_jacobian(residual, mount);
+    const Eigen::MatrixXd reference = numerical(
+        [&](const Eigen::Vector4d &x) {
+          return Eigen::VectorXd(-AttitudeMEKF::tracker_residual(x, measured, mount));
+        },
+        q, false);
+    CHECK(relative_error(analytic, reference) < kTolerance);
+  }
+}
+
 void check_left_jacobian_inverse() {
   std::mt19937 rng(14);
   for (double angle : {0.0, 1e-8, 1e-3, 9.9e-3, 1.01e-2, 0.5, 2.0, 3.1}) {
@@ -253,6 +279,7 @@ int main() {
   check_saturated_rows_are_zero();
   check_bias_jacobians();
   check_tracker_jacobian();
+  check_mekf_tracker_jacobian();
   check_left_jacobian_inverse();
   return 0;
 }

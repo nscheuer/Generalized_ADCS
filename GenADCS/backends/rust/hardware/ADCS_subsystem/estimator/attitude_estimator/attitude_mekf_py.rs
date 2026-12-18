@@ -491,6 +491,38 @@ fn direction_bias_jacobian(
     out(py, h[..width].to_vec())
 }
 
+/// Star-tracker residual `Log(z (M q)*)` of the MEKF, `M` normalised.
+#[pyfunction]
+fn mekf_tracker_residual(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    measured: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let residual = attitude_mekf::tracker_residual(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, measured, "measured quaternion")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, residual.to_vec())
+}
+
+/// `H = -d residual / d e` of `mekf_tracker_residual` in the left attitude error.
+#[pyfunction]
+fn mekf_tracker_jacobian(
+    py: Python<'_>,
+    residual: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let h = attitude_mekf::tracker_jacobian(
+        vector(py, residual, "residual")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, h.to_vec())
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEstimator>()?;
     module.add_class::<PyAttitudeMEKF>()?;
@@ -502,5 +534,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(direction_prediction, module)?)?;
     module.add_function(wrap_pyfunction!(direction_attitude_jacobian, module)?)?;
     module.add_function(wrap_pyfunction!(direction_bias_jacobian, module)?)?;
+    module.add_function(wrap_pyfunction!(mekf_tracker_residual, module)?)?;
+    module.add_function(wrap_pyfunction!(mekf_tracker_jacobian, module)?)?;
     Ok(())
 }

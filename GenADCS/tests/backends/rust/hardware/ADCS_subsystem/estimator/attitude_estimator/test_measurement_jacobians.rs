@@ -1,5 +1,6 @@
 //! Analytic measurement Jacobians of the attitude filters (issue #882, S3,
-//! S10, S11) against Richardson-extrapolated central differences.
+//! S10, S11, the MEKF star tracker and the augmented MEKF bias columns)
+//! against Richardson-extrapolated central differences.
 //!
 //! The reference differences the prediction with steps h, h/2, h/4
 //! (h = 1e-2) and removes the h^2 and h^4 error terms: about 12 correct
@@ -7,7 +8,7 @@
 //! step the filters used before. Tolerance: 1e-9 of the largest entry.
 
 use super::attitude_ekf::{tracker_jacobian, tracker_residual};
-use super::attitude_mekf::SensorConfig;
+use super::attitude_mekf::{self as mekf, SensorConfig};
 use super::direction_correction::{
     direction_attitude_jacobian, direction_bias_jacobian, direction_prediction, latent_prediction,
 };
@@ -320,6 +321,45 @@ fn tracker_jacobian_matches_richardson_differences() {
                 })
             })
             .collect();
+        let error = relative_error(|row, col| h[row][col], &reference);
+        assert!(error < TOLERANCE, "trial {trial}: relative error {error:e}");
+    }
+}
+
+/// MEKF and augmented MEKF: `H = -d residual / d e` in the left error.
+#[test]
+fn mekf_tracker_jacobian_matches_richardson_differences() {
+    let mut rng = Normal(17);
+    for trial in 0..40 {
+        let q = rng.quaternion();
+        let mount = rng.quaternion();
+        let direction = qnormalize_unchecked([0.0, rng.next(), rng.next(), rng.next()]);
+        let angle = if trial < 4 {
+            1e-6f64.powf(trial as f64 / 3.0)
+        } else {
+            3.0 * rng.uniform()
+        };
+        let error = [
+            direction[1] * angle,
+            direction[2] * angle,
+            direction[3] * angle,
+        ];
+        let mut measured = qmul(rotvec_to_quat(error), qmul(mount, q));
+        if trial % 2 == 1 {
+            measured = measured.map(|x| -x);
+        }
+        let residual = mekf::tracker_residual(q, measured, mount);
+        let h = mekf::tracker_jacobian(residual, mount);
+        let reference = numerical(
+            &|x| {
+                mekf::tracker_residual(x, measured, mount)
+                    .iter()
+                    .map(|v| -v)
+                    .collect()
+            },
+            q,
+            false,
+        );
         let error = relative_error(|row, col| h[row][col], &reference);
         assert!(error < TOLERANCE, "trial {trial}: relative error {error:e}");
     }
