@@ -31,6 +31,7 @@ from GenADCS.backends.shared.space_weather import (
 )
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
+    member_estimator_models,
     normalize_model_satellites,
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
@@ -216,6 +217,7 @@ def simulate_constellation(
     | SatelliteWithDipole
     | Sequence[Satellite | SatelliteWithDipole | None]
     | None = None,
+    estimator_models: Sequence[Any] | None = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites with a shared epoch and recording grid.
 
@@ -223,7 +225,9 @@ def simulate_constellation(
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``), or ``"Rust"`` (also ``"rust"``).
 
-    Coupled RK4 advances members together. Python custom controllers and
+    Coupled RK4 advances members together except for native fleets with
+    per-estimator overrides, which use one native solver per member.
+    Python custom controllers and
     estimators run in time order, with simultaneous ticks in satellite order.
     DOP853 and split solvers run one complete simulation per member in input
     order. Keep custom state and random streams independent across members.
@@ -239,12 +243,17 @@ def simulate_constellation(
 
     ``model_satellites`` (one, broadcast, or one per state; ``None`` entries
     allowed) is the hardware each spacecraft's controller and estimator
-    assume, as ``model_satellite`` in :func:`simulate`.
+    assume, as ``model_satellite`` in :func:`simulate`. For ``estimator_models``
+    pass one mapping or iterable of pairs per spacecraft, in state order.
+    A ``None`` entry keeps that spacecraft's default. An explicit
+    ``(estimator, None)`` pair selects its physical hardware.
     """
     backend, seed = run_options(backend, seed)
-    native_kwargs = (
+    native_kwargs: dict[str, Any] = (
         {} if model_satellites is None else {"model_satellites": model_satellites}
     )
+    if estimator_models is not None:
+        native_kwargs["estimator_models"] = estimator_models
     if backend == "C":
         from GenADCS.backends.cpp.simulate_constellation import (
             simulate_constellation as cpp_simulate_constellation,
@@ -296,6 +305,7 @@ def simulate_constellation(
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
     n_sats = len(sat_list)
     model_list = normalize_model_satellites(model_satellites, sat_list)
+    overrides = member_estimator_models(estimator_models, n_sats)
 
     epoch_jd = constellation_epoch(state_list)
     warn_if_constellation_leaves_space_weather(
@@ -306,7 +316,7 @@ def simulate_constellation(
 
     resultsformat = fleet_results_format(resultsformat, sat_list)
     entries_by_satellite: list[list[tuple[Any, Any]]] = []
-    for sat, dyn, model in zip(sat_list, dyn_list, model_list, strict=True):
+    for sat, dyn, model, pairs in zip(sat_list, dyn_list, model_list, overrides, strict=True):
         entries_by_satellite.append(
             prepare_run(
                 sat,
@@ -316,6 +326,7 @@ def simulate_constellation(
                 resultsformat,
                 backend,
                 model,
+                pairs,
             )
         )
         # Other solvers delegate to simulate(), which issues its own warning.
@@ -416,6 +427,7 @@ def simulate_constellation(
                     resultsformat=with_orbit_record(requested_format, sat),
                     seed=seeds[i],
                     model_satellite=model,
+                    estimator_models=overrides[i],
                 )
             satellites_out[f"sat_{i:03d}"] = single.satellites["sat_000"]
         return SimulationResult(

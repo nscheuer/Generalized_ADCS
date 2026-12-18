@@ -637,6 +637,21 @@ def normalize_model_satellites(model_satellites: Any, satellites: list[Any]) -> 
     return models
 
 
+def member_estimator_models(overrides: Any, count: int) -> list[list[tuple[Any, Any]]]:
+    """Materialize each member's map once, including generators of pairs."""
+    if overrides is None:
+        return [[] for _ in range(count)]
+    if hasattr(overrides, "items"):
+        raise TypeError("fleet estimator_models needs one mapping or None per member")
+    members = list(overrides)
+    if len(members) != count:
+        raise ValueError(f"expected {count} estimator_models entries, got {len(members)}")
+    return [
+        [] if item is None else list(item.items() if hasattr(item, "items") else item)
+        for item in members
+    ]
+
+
 def run_estimators(adcs: Any) -> list[Any]:
     """The attitude estimator objects of a run, in estimator-table order.
 

@@ -67,6 +67,25 @@ For fleets, ``model_satellites`` takes one choice to broadcast or one
 per member. For instance, ``model_satellites=[None, "as_built"]`` leaves
 the first member on its own design and calibrates the second to its draw.
 Each run keeps its sampled initial state, estimator prior, goals and timing.
+
+For individual attitude filters, ``estimator_models`` accepts the same
+mapping or pairs as ``simulate``. For a fleet, supply one mapping or iterable
+of pairs per spacecraft in state order, with ``None`` for any member that
+keeps its default. Name each filter by the estimator on the original design.
+
+.. code-block:: python
+
+   pairs = [(design.adcs.estimator, calibrated_hardware)]
+   study = simulate_mc(*args, estimator_models=pairs, seed=42)
+
+The fixed hardware follows the filter through copies and estimator prior
+draws. A missing filter or a different estimator class in a custom draw
+fails that trial. A pair ``(filter, None)`` gives that filter the drawn
+hardware. Its assumed fixed magnetic moment still comes from the design.
+The controller and orbit filter keep their own model. Results with
+individual overrides retain the measurements and estimates, but replay
+requires the original inputs. Check ``rerunnable`` before calling ``rerun()``.
+
 The physical GNSS receiver generates the observations. With a prior variance
 of 100 m² and a design measurement variance of 1 m², the first direct
 position update in ``OrbitEKF`` gives about 0.99 m². A draw with 25 m²

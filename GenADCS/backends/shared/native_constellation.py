@@ -27,6 +27,7 @@ from .space_weather import (
     warn_if_constellation_leaves_space_weather,
 )
 from .validation import (
+    member_estimator_models,
     normalize_model_satellites,
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
@@ -54,6 +55,7 @@ def simulate_native_constellation(
     seed: int | np.integer,
     model_satellites,
     *,
+    estimator_models=None,
     expected: str,
     integrate_rk4: Callable,
     simulate: Callable,
@@ -63,7 +65,7 @@ def simulate_native_constellation(
     :param expected: Backend name this entry point accepts, ``"C"`` or ``"Rust"``.
     :param integrate_rk4: ``(members, environment, epoch_jd, solver, resultsformat)`` to the
         raw ``(times, states, sensor_rows)`` of each member and the backend's ``recorded_rows``.
-    :param simulate: The backend's single-satellite ``simulate``, used for every other solver.
+    :param simulate: Native single-member solver for separate filter models, DOP853 and split runs.
     """
     backend, seed = run_options(backend, seed, expected)
 
@@ -75,6 +77,7 @@ def simulate_native_constellation(
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     model_list = normalize_model_satellites(model_satellites, sat_list)
+    overrides = member_estimator_models(estimator_models, len(sat_list))
     resultsformat = fleet_results_format(resultsformat, sat_list)
     coupled_solver = solver.coupled if type(solver).__name__ == "Solver" else solver
     synchronous = (
@@ -83,10 +86,12 @@ def simulate_native_constellation(
     )
     # Even with one shared RK4 log, every member must supply the requested fields.
     assumed = []
-    for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
-        entries = prepare_run(sat, environment, dyn, solver, resultsformat, backend, model_sat)
-        # A member's estimators share one model. Its controllers read only the
-        # nominal mounting and the actuators, which the default leaves as they are.
+    for sat, dyn, model_sat, pairs in zip(sat_list, dyn_list, model_list, overrides, strict=True):
+        entries = prepare_run(
+            sat, environment, dyn, solver, resultsformat, backend, model_sat, pairs
+        )
+        # Only the batched path uses this shared hardware. Its controllers
+        # read the nominal mounting and actuators, unchanged by default.
         assumed.append(entries[0][1] if model_sat is None and entries else model_sat)
         # Other solvers delegate to simulate(), which issues its own warning.
         if synchronous:
@@ -95,12 +100,14 @@ def simulate_native_constellation(
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
     members = Members(sat_list, dyn_list, state_list, assumed, seeds)
 
-    if synchronous:
+    # The batched RK4 kernel has only one model slot per spacecraft.
+    # The native single-member kernels support separate estimator models.
+    if synchronous and not any(overrides):
         return _run_rk4(
             members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4
         )
 
-    # Adaptive DOP853 and the split Solver run one satellite at a time.
+    # Each worker runs a whole member, including every propagation step.
     progress = bool(getattr(solver, "progress", False))
     quiet = _mute_progress(solver) if member_threads(len(sat_list)) > 1 else solver
 
@@ -116,6 +123,7 @@ def simulate_native_constellation(
                 backend=backend,
                 resultsformat=with_orbit_record(resultsformat, sat),
                 seed=seeds[i],
+                **({"estimator_models": overrides[i]} if overrides[i] else {}),
                 **({} if model_sat is None else {"model_satellite": model_sat}),
             )
 
