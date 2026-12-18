@@ -78,7 +78,9 @@ def finite_vector(value: object, name: str) -> np.ndarray:
 
 
 def prepare_body_disturbances(
-    forces: list | tuple, torques: list | tuple, center_of_mass: object
+    forces: list[object] | tuple[object, ...],
+    torques: list[object] | tuple[object, ...],
+    center_of_mass: object,
 ) -> dict[str, np.ndarray | bool]:
     """Collect body-fixed forces and constant torques into runtime arrays.
 
