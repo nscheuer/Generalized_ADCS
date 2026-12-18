@@ -92,6 +92,7 @@ def simulate_native_constellation(
     policies = member_inputs(onboard_inputs, len(sat_list))
     flights = []
     assumed = []
+    entries_by_satellite = []
     for sat, dyn, model_sat, pairs in zip(sat_list, dyn_list, model_list, overrides, strict=True):
         i = len(flights)
         flight = flight_view(sat, policies[i], i)
@@ -99,6 +100,7 @@ def simulate_native_constellation(
         entries = prepare_run(
             sat, environment, dyn, solver, resultsformat, backend, model_sat, pairs
         )
+        entries_by_satellite.append(entries)
         # Only the batched path uses this shared hardware. Its controllers
         # read the nominal mounting and actuators, unchanged by default.
         assumed.append(
@@ -110,7 +112,7 @@ def simulate_native_constellation(
         if synchronous:
             warn_if_mekf_step_unreliable(sat, solver)
 
-    check_fleet_biases(resultsformat, sat_list, model_list)
+    check_fleet_biases(resultsformat, sat_list, entries_by_satellite)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
     # The batched RK4 kernel has only one model slot per spacecraft.
     # The native single-member kernels support separate estimator models.

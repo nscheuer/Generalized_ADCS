@@ -57,7 +57,10 @@ py::array_t<double> arrayv(const omni::hardware::sensors::GNSS::V6 &x) {
 
 void bind_sensors_gnss(py::module_ &module) {
   using S = omni::hardware::sensors::GNSS;
-  py::class_<S>(module, "GNSS")
+  py::class_<S>(module, "GNSS",
+                "Inertial position (m) followed by velocity (m/s).\n\n"
+                "Supply noise as a 6 x 6 covariance per reading. Bias components follow the "
+                "same position and velocity order.")
       .def(py::init([](py::handle noise, py::handle bias, bool estimate_bias) {
              auto n =
                  py::array_t<double, py::array::c_style |

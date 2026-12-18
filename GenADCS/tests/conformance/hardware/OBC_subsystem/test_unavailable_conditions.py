@@ -28,8 +28,10 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     AltitudeAbove,
     CovarianceAbove,
     EstimatorValid,
+    GroundStationElevationAbove,
     HoldFor,
     InEclipse,
+    InFOV,
     MissionTimeAfter,
     Mode,
     Not,
@@ -90,6 +92,17 @@ def _modes(
         resultsformat=ResultsFormat(obc_mode=True),
     )
     return result.satellites["sat_000"].fields["obc_mode"][:, 0]
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_missing_orbit_in_compound_visibility(backend: str) -> None:
+    sites = InFOV(0.0, 0.0) & GroundStationElevationAbove(0.0, 0.0)
+    # Unknown visibility remains unknown under negation. Independent
+    # mission time can still decide the expression on a subsequent tick.
+    guard = Not(sites) | MissionTimeAfter(0.25)
+    np.testing.assert_array_equal(_modes(backend, guard), [0, 1, 1])
+    with pytest.raises(ValueError, match="orbit"):
+        _modes(backend, guard, inputs=OnboardInputs())
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])

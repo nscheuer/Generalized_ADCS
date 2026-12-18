@@ -41,7 +41,13 @@ py::array_t<double> matrix_array(const Matrix &values) {
 } // namespace
 
 void bind_sensors_magnetometer(py::module_ &module) {
-  py::class_<native_sensors::Magnetometer>(module, "Magnetometer")
+  py::class_<native_sensors::Magnetometer>(
+      module, "Magnetometer",
+      "Magnetic field in sensor axes (tesla).\n\n"
+      "Position is in body-frame metres. The scalar-first quaternions orientation "
+      "and misalignment map body axes to sensor axes in that order. Supply noise "
+      "as a 3 x 3 covariance per reading. Bias and saturation_value are in tesla "
+      "per axis.")
       .def(py::init([](py::object position, py::object orientation,
                        py::object misalignment, double saturation_value,
                        py::object noise, py::object bias, bool estimate_bias) {

@@ -16,7 +16,9 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+from GenADCS.backends.python.helpers.math.rotations.quaternion import (
+    conjugate,
+    multiply,
     quaternion_to_dcm,
 )
 
@@ -59,19 +61,13 @@ def step(
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
 
-    if (
-        np.isnan(q_goal[0])
-        or np.isnan(q_goal[1])
-        or np.isnan(q_goal[2])
-        or np.isnan(q_goal[3])
-    ):
+    if np.isnan(q_goal[0]) or np.isnan(q_goal[1]) or np.isnan(q_goal[2]) or np.isnan(q_goal[3]):
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
 
-    # The goal DCM maps the inertial target to its body boresight.
-    target_inertial = quaternion_to_dcm(q_goal).T @ np.asarray(goal_axis)
-    target_body = quaternion_to_dcm(q) @ target_inertial
+    # Rotate the goal boresight directly via the relative quaternion q * conj(q_goal).
+    target_body = quaternion_to_dcm(multiply(q, conjugate(q_goal))) @ np.asarray(goal_axis)
     target_norm = np.sqrt(np.dot(target_body, target_body))
     if target_norm <= 1e-12:
         for i in range(dipole_commands.size):
@@ -178,9 +174,7 @@ class MagSpin(Controller):
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         if not any(type(s).__name__ == "Magnetometer" for s in sensors):
-            raise ValueError(
-                "MagSpin controller requires a Magnetometer onboard the satellite"
-            )
+            raise ValueError("MagSpin controller requires a Magnetometer onboard the satellite")
 
     def to_params(self) -> np.ndarray:
         return np.array(

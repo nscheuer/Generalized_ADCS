@@ -1,6 +1,16 @@
 """Six-error-state square-root unscented Kalman filter. All hot-loop operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -363,7 +373,7 @@ def predict_dynamics(
 def _sensor_noise_sqrt(
     kind: int, width: int, chol_i: np.ndarray, scalars_i: np.ndarray
 ) -> np.ndarray:
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         s_r = np.zeros((1, 1))
         s_r[0, 0] = abs(scalars_i[2])
         return s_r
@@ -537,16 +547,23 @@ def step(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update
-                and (kind == 4 or kind == 5)
+                and (kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR)
                 and references is not None
                 and np.all(np.isnan(observed))
             ):
@@ -583,10 +600,10 @@ def step(
         )
         count = q_pts.shape[0]
         dx_pts = _state_deviations(q_pts, w_pts, q, w)
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         s_r = _sensor_noise_sqrt(kind, meas_width, chol[i], scalars[i])
 
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
             # Rotate the rate deviations directly. A fixed bias shifts only
@@ -608,7 +625,7 @@ def step(
                     diagnostics, flags, 3, residual, innovation, post_res, gain
                 )
             q, w, s_mat = q_next, w_next, s_next
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -656,7 +673,7 @@ def step(
                 z_pts[k] = z_k
             if not all_finite:
                 continue
-            if kind == 4 or kind == 5:
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 if fine_sensor_underweighting:
                     extra += _second_order_noise(
@@ -669,7 +686,7 @@ def step(
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
-                if kind == 3:
+                if kind == SENSOR_COARSE_SUN_SENSOR:
                     # Moments of the clipped reading; no change far from the limits.
                     z_mean[0], slope, noise = coarse_sun_censoring(
                         z_mean[0],
@@ -693,7 +710,7 @@ def step(
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):
                     post_res = observed - post_pred
-                    if kind == 4 or kind == 5:
+                    if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                         post_res = _wrap_angles(post_res)
                 else:
                     post_res = np.full(meas_width, np.nan)
