@@ -101,7 +101,7 @@ The process model belongs to the estimator, not to the run: every estimator, inc
 - `AttitudeMEKF` keeps a 6×6 covariance over a left (body-frame) attitude error $\delta\boldsymbol{\theta}$ and the rate error. Each update uses the Joseph form $\mathbf{P}^+ = (\mathbf{I} - \mathbf{K}\mathbf{H})\mathbf{P}(\mathbf{I} - \mathbf{K}\mathbf{H})^T + \mathbf{K}\mathbf{R}\mathbf{K}^T$, folds the error into the quaternion, $\hat{\mathbf{q}} \leftarrow \operatorname{Exp}(\delta\boldsymbol{\theta}) \otimes \hat{\mathbf{q}}$, and resets the covariance with $\boldsymbol{\Gamma} = \mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$ on the attitude block. The equations are in the {doc}`Extended Kalman Filter lesson <../../learning_adcs/extended_kalman_filter>`.
 - `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF` append optional blocks to that state, in this order: sensor biases (for each sensor with `estimate_bias=True`), the six inertia parameters, a body-frame residual magnetic dipole, and a body-frame external torque. Each block is a random walk with its own spectral density.
 
-The position and velocity used by the reference models (magnetic field, Sun and Earth vectors) are the true orbit, or the orbit estimate when an {doc}`orbit estimator <orbit_estimator>` is set with `use_estimated_orbit=True`.
+The magnetic field, Sun and Earth reference models use the {doc}`selected orbit <orbit_estimator>`. With `OnboardInputs(orbit="estimated")` the models require an onboard navigation solution. The physical sensors still sample the simulated environment.
 
 ## Unscented filters
 

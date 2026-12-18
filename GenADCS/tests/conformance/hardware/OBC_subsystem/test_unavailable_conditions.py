@@ -10,6 +10,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -24,20 +25,32 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEAbove,
     ACEBelow,
+    AltitudeAbove,
     CovarianceAbove,
+    EstimatorValid,
     HoldFor,
+    InEclipse,
     MissionTimeAfter,
     Mode,
     Not,
     OBCSubsystem,
+    RateBelow,
     StateMachine,
     Telecommand,
     Transition,
     Trigger,
 )
 
+INHIBIT = OnboardInputs(on_missing="inhibit")
 
-def _modes(backend: str, guard: Trigger, *, command: bool = False) -> np.ndarray:
+
+def _modes(
+    backend: str,
+    guard: Trigger,
+    *,
+    command: bool = False,
+    inputs: OnboardInputs = INHIBIT,
+) -> np.ndarray:
     # QUEST has no prior and no measurements. In particular the real zero
     # attitude error cannot justify leaving acquisition.
     zero = np.zeros(3)
@@ -73,6 +86,7 @@ def _modes(backend: str, guard: Trigger, *, command: bool = False) -> np.ndarray
         State(AttitudeState(identity, zero), orbit),
         CoupledSolver(CoupledRK4Propagator(0.25), tf=0.5, progress=False),
         backend=backend,
+        onboard_inputs=inputs,
         resultsformat=ResultsFormat(obc_mode=True),
     )
     return result.satellites["sat_000"].fields["obc_mode"][:, 0]
@@ -102,3 +116,38 @@ def test_unavailable_comparison(backend: str, guard: Trigger, expected: list[int
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_independent_command_can_leave_acquisition(backend: str) -> None:
     np.testing.assert_array_equal(_modes(backend, Not(ACEAbove(0.1)), command=True), [0, 2, 2])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize(
+    ("guard", "signal"),
+    [
+        (Not(ACEAbove(0.1)), "attitude"),
+        (RateBelow(0.1), "angular_rate"),
+        (Not(AltitudeAbove(100_000.0)), "orbit"),
+        (~InEclipse(), "orbit"),
+    ],
+)
+def test_strict_requires_a_source(backend: str, guard: Trigger, signal: str) -> None:
+    with pytest.raises(ValueError, match=signal):
+        _modes(backend, guard, inputs=OnboardInputs())
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize(
+    ("guard", "inputs", "expected"),
+    [
+        (ACEBelow(0.1), OnboardInputs(attitude="ideal"), [1, 1, 1]),
+        (RateBelow(0.1), OnboardInputs(angular_rate="ideal"), [1, 1, 1]),
+        (AltitudeAbove(100_000.0), OnboardInputs(orbit="ideal"), [1, 1, 1]),
+        # Ideal feedback does not turn an uninitialized estimator into a valid one.
+        (EstimatorValid(), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        # An unavailable reading need not decide the compound condition.
+        (ACEBelow(0.1) | MissionTimeAfter(0.0), OnboardInputs(), [1, 1, 1]),
+        (ACEBelow(0.1) & MissionTimeAfter(1.0), OnboardInputs(), [0, 0, 0]),
+    ],
+)
+def test_strict_accepts_a_definite_decision(
+    backend: str, guard: Trigger, inputs: OnboardInputs, expected: list[int]
+) -> None:
+    np.testing.assert_array_equal(_modes(backend, guard, inputs=inputs), expected)

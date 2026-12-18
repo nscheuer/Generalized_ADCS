@@ -18,6 +18,11 @@ pub trait Goal {
         true
     }
 
+    /// Is there an attitude target for feedback, in addition to any rate target?
+    fn requires_attitude_feedback(&self) -> bool {
+        true
+    }
+
     /// Does the body-frame reference rate depend on the current attitude?
     fn rate_requires_attitude(&self) -> bool {
         false

@@ -36,6 +36,15 @@ inline Runtime runtime_from_python(
     const pybind11::object &p,
     std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
+  const auto inputs = pybind11::getattr(p, "onboard_inputs", pybind11::none());
+  if (!inputs.is_none()) {
+    r.onboard_inputs = OnboardInputs{
+        inputs.attr("attitude").cast<std::string>() == "ideal",
+        inputs.attr("angular_rate").cast<std::string>() == "ideal",
+        inputs.attr("orbit").cast<std::string>() == "ideal",
+        inputs.attr("on_missing").cast<std::string>() == "inhibit",
+        pybind11::getattr(p, "onboard_member", pybind11::int_(0)).cast<std::size_t>()};
+  }
   r.mu = p.attr("mu").cast<double>();
   r.radius = p.attr("radius").cast<double>();
   r.mass = p.attr("mass").cast<double>();

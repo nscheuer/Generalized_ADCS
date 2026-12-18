@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .onboard_inputs import FleetInputs, flight_view, member_inputs, member_scope
 from .preparation import prepare_run, run_options
 from .constellation import (
     constellation_epoch,
@@ -53,6 +54,7 @@ def simulate_native_constellation(
     seed: int | np.integer,
     model_satellites,
     *,
+    onboard_inputs: FleetInputs = None,
     expected: str,
     integrate_rk4: Callable,
     simulate: Callable,
@@ -81,17 +83,25 @@ def simulate_native_constellation(
         and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator"
     )
     # Even with one shared RK4 log, every member must supply the requested fields.
+    policies = member_inputs(onboard_inputs, len(sat_list))
+    flights = []
     assumed = []
     for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
         entries = prepare_run(sat, environment, dyn, solver, resultsformat, backend, model_sat)
         # A member's estimators share one model. Its controllers read only the
         # nominal mounting and the actuators, which the default leaves as they are.
-        assumed.append(entries[0][1] if model_sat is None and entries else model_sat)
+        i = len(flights)
+        flight = flight_view(sat, policies[i], i)
+        flights.append(flight)
+        assumed.append(
+            entries[0][1]
+            if model_sat is None and entries
+            else (flight if model_sat is sat else model_sat)
+        )
 
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
-    members = Members(sat_list, dyn_list, state_list, assumed, seeds)
-
     if synchronous:
+        members = Members(flights, dyn_list, state_list, assumed, seeds)
         return _run_rk4(
             members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4
         )
@@ -102,7 +112,7 @@ def simulate_native_constellation(
 
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
-        with fleet_weather_checked(environment, state_list[i]):
+        with member_scope(i), fleet_weather_checked(environment, state_list[i]):
             return simulate(
                 sat,
                 environment,
@@ -112,6 +122,7 @@ def simulate_native_constellation(
                 backend=backend,
                 resultsformat=with_orbit_record(resultsformat, sat),
                 seed=seeds[i],
+                onboard_inputs=policies[i],
                 **({} if model_sat is None else {"model_satellite": model_sat}),
             )
 

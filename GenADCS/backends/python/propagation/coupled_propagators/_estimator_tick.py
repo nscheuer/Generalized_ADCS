@@ -8,7 +8,19 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 import numpy as np
 from numba import njit
 
-from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
+    THRUSTER,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+)
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
     CUSTOM_ESTIMATOR,
@@ -175,6 +187,8 @@ def estimator_tick(
     orbit_pos: np.ndarray,
     orbit_width: int,
     history_every: int = 1,
+    orbit_state: np.ndarray | None = None,
+    orbit_rt: OrbitRuntime | None = None,
 ) -> int:
     """Switch to table row ``est_idx``, update it with ``reading_row`` and record.
 
@@ -185,7 +199,9 @@ def estimator_tick(
     states go to columns ``96:96 + aug_len`` and stay NaN while a plain
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
-    the true ``y[7:10]`` otherwise. ``live.skipped`` counts, per sensor, the
+    the true ``y[7:10]`` otherwise. Pass the full selected ``orbit_state``
+    for position and velocity in dynamics prediction. The physical state
+    remains the reference for NEES. ``live.skipped`` counts, per sensor, the
     readings whose update was not possible. The last ``orbit_width`` columns hold
     the orbit estimate and stay untouched. Each filter predicts with the
     process model of its own row, ``est_rt.models[est_idx]``.
@@ -219,6 +235,44 @@ def estimator_tick(
     sensor_config = est_rt.sensor_models[est_idx]
     covariance = live_covariance(est_rt, live, est_idx)
     time = index * dt
+    missing_orbit = orbit_rt is not None and orbit_rt.sources.selected and np.isnan(orbit_pos[0])
+    if orbit_rt is not None and orbit_rt.sources.selected:
+        process = est_rt.models[est_idx]
+        flags = process[0][1]
+        needs_orbit = process[0][0] != 0 and ((flags & ~THRUSTER) != 0 or p.mtq_axes.shape[0] > 0)
+        # Navigation can become available at this tick, after the start of
+        # an interval that still needs to be replayed by the process model.
+        missing_boundary = False
+        if needs_orbit and changes.size and flags & THRUSTER:
+            start = 1 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
+            for j in range(1, int(changes[0, 0]) + 1):
+                if changes[j, 0] < time and not np.isfinite(changes[j, start + 7]):
+                    missing_boundary = True
+                    break
+        for i in range(sensor_config.code.size):
+            if sensor_config.enabled[i] and sensor_config.code[i] in (
+                SENSOR_MAGNETOMETER,
+                SENSOR_COARSE_SUN_SENSOR,
+                SENSOR_FINE_SUN_SENSOR,
+                SENSOR_FINE_EARTH_SENSOR,
+            ):
+                needs_orbit = True
+        if missing_boundary or (missing_orbit and needs_orbit):
+            if orbit_rt.sources.strict:
+                raise ValueError(
+                    "Attitude estimator needs orbit. satellite, ADCS mode, t=",
+                    orbit_rt.sources.member,
+                    mode,
+                    time,
+                )
+            estimates[row, : estimates.shape[1] - orbit_width] = np.nan
+            est_work[GYRO_VALID] = 0
+            est_work[UNAVAILABLE] = 1
+            if changes.size:
+                changes[0, 0] = 0
+            if live.previous_wheel_momenta.size:
+                live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+            return ZERO_COMMAND
     skipped_before = np.any(live.skipped > 0.0)
     # Numba only supports catching Exception. Limit the boundary to the
     # built-in numerical kernels, after collecting references, preparing the
@@ -227,7 +281,11 @@ def estimator_tick(
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
-        refs = attitude_references(orbit_pos, jd, p, sensor_config)
+        refs = (
+            np.full((4, 3), np.nan)
+            if missing_orbit
+            else attitude_references(orbit_pos, jd, p, sensor_config)
+        )
         aug_psd = est_rt.aug_psds[est_idx, :aug_len]
         dt, _, ok = prediction_interval(
             changes,
@@ -244,6 +302,7 @@ def estimator_tick(
             dt,
             p,
             (aug_state, aug_psd, aug_meta, live.previous_wheel_momenta),
+            orbit_state,
         )
         if ok:
             unused = np.zeros(3)  # Dynamics have already consumed the actuator inputs.
@@ -299,8 +358,14 @@ def estimator_tick(
             jd,
             dt,
             p,
+            None,
+            orbit_state,
         )
-        refs = attitude_references(orbit_pos, jd, p, sensor_config)
+        refs = (
+            np.full((4, 3), np.nan)
+            if missing_orbit
+            else attitude_references(orbit_pos, jd, p, sensor_config)
+        )
         if kind == CUSTOM_ESTIMATOR:
             step_custom_estimator(
                 live.custom,

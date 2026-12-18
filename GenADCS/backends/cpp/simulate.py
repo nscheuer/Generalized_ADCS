@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
 from GenADCS.backends.shared.sensor_records import build_sensor, lower_sensor
@@ -328,8 +329,20 @@ def _native_models(satellite, model_satellite, entries, environment):
 
 
 @records_configuration()
-def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0,
-             model_satellite=None, estimator_models=None):
+def simulate(
+    satellite,
+    environment,
+    dynamics,
+    state,
+    solver,
+    backend="C",
+    resultsformat=None,
+    seed=0,
+    model_satellite=None,
+    estimator_models=None,
+    *,
+    onboard_inputs: OnboardInputs | None = None,
+):
     """Integrate with the C++ propagator and assemble the sampled result in Python.
 
     ``model_satellite`` is the hardware the controllers and estimators assume
@@ -367,6 +380,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if not isinstance(resultsformat, ResultsFormat):
         raise TypeError("resultsformat must be a ResultsFormat")
     _check_adcs_estimators(satellite.adcs, environment)
+    flight = flight_view(satellite, onboard_inputs)
+    if model_satellite is satellite:
+        model_satellite = None
     if isinstance(resultsformat.N, bool) or not isinstance(resultsformat.N, int) or resultsformat.N < 1:
         raise ValueError("ResultsFormat.N must be a positive integer")
     adcs = getattr(satellite, "adcs", None)
@@ -456,9 +472,10 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
                 raise ValueError("Sun-pointing reference attitude requires an ephemeris")
             attitude_mode = {0: "nadir", 1: "along-track", 2: "sun"}[attitude.mode]
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
-        runtime = _prepare(satellite, environment, dynamics)
+
+        runtime = _prepare(flight, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, entry_models, environment
+            flight, model_satellite, entry_models, environment
         )
         sgp4_tle = None
         sgp4_residual_s = 0.0
@@ -486,9 +503,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         if prop_name not in ("CoupledRK4Propagator", "CoupledDOP853Propagator"):
             raise TypeError("native coupled simulation requires RK4 or DOP853")
         adaptive = prop_name == "CoupledDOP853Propagator"
-        runtime = _prepare(satellite, environment, dynamics)
+        runtime = _prepare(flight, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, entry_models, environment
+            flight, model_satellite, entry_models, environment
         )
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])

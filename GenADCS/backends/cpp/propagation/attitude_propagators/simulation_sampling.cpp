@@ -4,8 +4,10 @@
 #include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -17,6 +19,13 @@
 
 namespace omni::propagation {
 namespace est = omni::hardware::estimator;
+void OnboardInputs::missing(double time, const char *subsystem, const std::string &mode,
+                            const std::string &reason) const {
+  std::ostringstream msg;
+  msg << "satellite sat_" << std::setw(3) << std::setfill('0') << member << ", t=" << time << " s, "
+      << subsystem << " mode " << mode << ": " << reason;
+  throw std::invalid_argument(msg.str());
+}
 namespace {
 /// The estimator's view of one sensor: its kind, mounting, misalignment,
 /// known bias, noise and limits, with the recorded field and reading width.
@@ -122,7 +131,8 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
       estimator_(nullptr), scratch_(sensors_.allocate(1)),
       sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
-      use_estimated_orbit_(use_estimated_orbit) {
+      use_estimated_orbit_(runtime.onboard_inputs ? !runtime.onboard_inputs->ideal_orbit
+                                                  : use_estimated_orbit) {
   if (estimator) {
     fields.insert(estimator->record.begin(), estimator->record.end());
   }
@@ -500,9 +510,9 @@ Vector held_commands(const Runtime &runtime) {
 /// Environment of the filters' process model at one tick, in the
 /// layout documented in process_model.hpp.
 est::ProcessEnvironment estimator_environment(const Runtime &runtime,
-                                       const Vector &state, double jd,
-                                       unsigned flags) {
-  const Eigen::Vector3d pos = state.segment<3>(7), vel = state.segment<3>(10);
+                                              const est::orbit::Vector6 &orbit, double jd,
+                                              unsigned flags) {
+  const Eigen::Vector3d pos = orbit.head<3>(), vel = orbit.tail<3>();
   est::ProcessEnvironment env = est::ProcessEnvironment::Zero();
   env.segment<3>(0) = pos;
   env.segment<3>(3) = vel;
@@ -547,7 +557,7 @@ void SimulationSampler::remember_thruster_switch(
   // arms. Different masks can give equal plant torques but differ on board.
   if (tracks_thrusters_ && runtime_.thruster_enabled != next_enabled)
     thruster_boundaries_.push_back(
-        {time, state, held_commands(runtime_), runtime_.thruster_enabled});
+        {time, goal_state(state), held_commands(runtime_), runtime_.thruster_enabled});
 }
 
 bool SimulationSampler::uses_wheel_impulse() const {
@@ -620,10 +630,33 @@ void SimulationSampler::allocate(Eigen::Index rows) {
       output[name] = Eigen::MatrixXd::Constant(
           rows, width, std::numeric_limits<double>::quiet_NaN());
 }
-void SimulationSampler::sample(const Vector &state, double time,
-                               std::uint64_t tick) {
-  if (previous_wheel_momenta_.size() > 0 &&
-      state.size() < 13 + previous_wheel_momenta_.size())
+bool SimulationSampler::missing_attitude_orbit(double time) const {
+  if (!runtime_.onboard_inputs || runtime_.onboard_inputs->ideal_orbit)
+    return false;
+  const bool uses_environment =
+      process_ && ((process_->flags & ~est::kThruster) != 0 || runtime_.mtq_axes.rows() > 0);
+  // A fix acquired now cannot supply the environment for earlier thrust intervals.
+  if (uses_environment && (process_->flags & est::kThruster))
+    for (const auto &boundary : thruster_boundaries_)
+      if (boundary.time < time && !boundary.state.segment<6>(7).allFinite())
+        return true;
+  if (!missing_orbit())
+    return false;
+  const bool magnetic_prediction =
+      !process_ && (aug_mekf_ || aug_ukf_ || aug_srukf_) &&
+      (aug_config_.aug_meta[3] == 1 || !runtime_.requested_dipole().isZero(0.0));
+  if (uses_environment || magnetic_prediction)
+    return true;
+  namespace layout = omni::hardware::layout;
+  return std::any_of(devices_.begin(), devices_.end(), [](const auto &device) {
+    return device.enabled &&
+           (device.code == layout::MAGNETOMETER || device.code == layout::COARSE_SUN_SENSOR ||
+            device.code == layout::FINE_SUN_SENSOR || device.code == layout::FINE_EARTH_SENSOR);
+  });
+}
+
+void SimulationSampler::sample(const Vector &state, double time, std::uint64_t tick, int mode) {
+  if (previous_wheel_momenta_.size() > 0 && state.size() < 13 + previous_wheel_momenta_.size())
     throw std::invalid_argument("missing wheel momenta in estimator state");
   for (auto &[name, values] : scratch_)
     values.setConstant(std::numeric_limits<double>::quiet_NaN());
@@ -641,7 +674,16 @@ void SimulationSampler::sample(const Vector &state, double time,
     update_orbit(time);
   // Only a running impulse-based prediction needs the previous sample.
   // During recovery, keep the latest value for the replacement filter.
-  const bool blocked = health_ == Health::Blocked;
+  bool blocked = health_ == Health::Blocked;
+  if (estimator_ && !blocked && missing_attitude_orbit(time)) {
+    if (!runtime_.onboard_inputs->inhibit)
+      runtime_.onboard_inputs->missing(time, "ADCS", std::to_string(mode),
+                                       "attitude estimator needs orbit");
+    if (!estimator_failed())
+      health_ = Health::Acquiring;
+    gyro_valid_ = false;
+    blocked = true;
+  }
   if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
     previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
   if (estimator_ && !blocked) {
@@ -748,18 +790,19 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
   for (auto &device : devices_)
     device.skipped = &skipped_[static_cast<std::size_t>(device.sensor_index)];
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
-  const Eigen::Vector3d pos = orbit_reference(state).head<3>();
+  const auto orbit = orbit_reference(state);
+  const Eigen::Vector3d pos = orbit.head<3>();
   const double jd = epoch_ + time / 86400.0;
   Eigen::Vector3d field = Eigen::Vector3d::Constant(
                       std::numeric_limits<double>::quiet_NaN()),
                   sun = Eigen::Vector3d::Zero();
-  if (runtime_.igrf)
+  if (pos.allFinite() && runtime_.igrf)
     field = runtime_.igrf->field_inertial_tesla(pos, jd);
-  else if (runtime_.chaos)
+  else if (pos.allFinite() && runtime_.chaos)
     field = runtime_.chaos->field_inertial_tesla(pos, jd);
-  else if (runtime_.wmm)
+  else if (pos.allFinite() && runtime_.wmm)
     field = runtime_.wmm->field_inertial_tesla(pos, jd);
-  if (runtime_.ephemeris)
+  if (pos.allFinite() && runtime_.ephemeris)
     sun = 1000.0 * runtime_.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(jd)) -
           pos;
@@ -770,7 +813,7 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
       (ukf_ && ukf_->fine_sensor_no_reading_update) ||
       (srukf_ && srukf_->fine_sensor_no_reading_update);
   bool sun_lit = false;
-  if (no_reading_update && runtime_.ephemeris)
+  if (no_reading_update && pos.allFinite() && runtime_.ephemeris)
     sun_lit = std::get<0>(omni::environment::eclipse_state(
                   pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
   for (auto &device : devices_) {
@@ -791,8 +834,10 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
       Vector momentum = Vector::Zero(n_w);
       for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
         momentum[i] = y[13 + i];
-      auto env = estimator_environment(runtime_, y, epoch_ + end_time / 86400.0,
-                                       process_->flags);
+      // Earlier thruster boundaries carry the orbit available then. A change
+      // on this tick uses the new fix with the previous commands.
+      const est::orbit::Vector6 nav = end_time == time ? orbit : y.segment<6>(7).eval();
+      auto env = estimator_environment(runtime_, nav, epoch_ + end_time / 86400.0, process_->flags);
       if (use_thrusters)
         env.segment<3>(14) =
             hardware ? thruster_torque(*hardware, enabled) : thruster_torque(runtime_, enabled);
@@ -918,7 +963,7 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                                      state, readings_, devices_, scratch_, 0, model,
                                      process_inputs);
   check_solution();
-  if (!expected_missing_.empty() && estimator_valid())
+  if (pos.allFinite() && !expected_missing_.empty() && estimator_valid())
     count_missing_expected_readings(pos, sun);
 }
 
@@ -958,6 +1003,8 @@ Eigen::Matrix<double, 6, 1>
 SimulationSampler::orbit_reference(const Vector &state) const {
   if (orbit_estimator_ && use_estimated_orbit_ && orbit_estimate_.valid)
     return orbit_estimate_.state();
+  if (missing_orbit())
+    return est::orbit::Vector6::Constant(std::numeric_limits<double>::quiet_NaN());
   return state.segment<6>(7);
 }
 void SimulationSampler::require_controller_orbit(int mode) const {

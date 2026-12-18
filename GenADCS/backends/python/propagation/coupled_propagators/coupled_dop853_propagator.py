@@ -31,7 +31,9 @@ from GenADCS.backends.python.propagation._control_loop import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorLive,
+    EstimatorRuntime,
     live_trace,
+    loaded_estimator_kind,
     new_estimator_work,
     switch_estimator,
 )
@@ -237,7 +239,7 @@ def _integrate_adaptive_chunk(
     clean: np.ndarray | None = None,
     reading: np.ndarray | None = None,
     seed: int = DEFAULT_SEED,
-    est_rt=None,
+    est_rt: EstimatorRuntime | None = None,
     est_inherit: int = 0,
     est_work: np.ndarray | None = None,
     live: EstimatorLive | None = None,
@@ -518,6 +520,7 @@ def _integrate_adaptive_chunk(
                         est_rt.thruster_changes,
                         live_trace(est_rt, live, est_work),
                         est_work,
+                        orbit_rt,
                     )
                 if on_ctrl:
                     assert sensor_config is not None and estimates is not None
@@ -581,6 +584,8 @@ def _integrate_adaptive_chunk(
                         orbit[0:3],
                         orbit_record_width(orbit_rt),
                         history_every,
+                        orbit_state=orbit,
+                        orbit_rt=orbit_rt,
                     )
                     if ctrl_rt.enabled:
                         (
@@ -614,6 +619,9 @@ def _integrate_adaptive_chunk(
                             last_ref_torque,
                             goal_y,
                             missing_goal_orbit(orbit_rt),
+                            orbit_rt=orbit_rt,
+                            est_work=est_work,
+                            loaded_kind=loaded_estimator_kind(est_rt, est_work),
                         )
                         last_ff_torque[:] = ff_t
                         last_ff_q[:] = ff_q
@@ -859,6 +867,7 @@ class CoupledDOP853Propagator:
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
             (model_satellite if model_satellite is not None else satellite).adcs.sensors,
+            satellite,
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows,
@@ -893,6 +902,7 @@ class CoupledDOP853Propagator:
             base_mtq_max,
             est_rt,
             est_inherit,
+            orbit_rt,
         )
         sm_scalars = np.array(
             [
@@ -964,6 +974,8 @@ class CoupledDOP853Propagator:
                 cov_start,
                 orbit[0:3],
                 orbit_record_width(orbit_rt),
+                orbit_state=orbit,
+                orbit_rt=orbit_rt,
             )
         if ctrl_rt.enabled and sensor_every > 0:
             (
@@ -997,6 +1009,9 @@ class CoupledDOP853Propagator:
                 last_ref_torque,
                 goal_y=goal_state(y, orbit),
                 orbit_missing=missing_goal_orbit(orbit_rt),
+                orbit_rt=orbit_rt,
+                est_work=est_work,
+                loaded_kind=loaded_estimator_kind(est_rt, est_work),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q

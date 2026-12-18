@@ -833,12 +833,10 @@ impl RecordLayout {
 pub(super) fn estimator_environment(
     r: &Runtime,
     magnetic: Option<&magnetic_native::NativeMagneticField>,
-    y: &[f64],
+    (pos, vel): ([f64; 3], [f64; 3]),
     jd: f64,
     flags: u32,
 ) -> Result<[f64; ENVIRONMENT_SIZE], String> {
-    let pos = super::vec3(&y[POSITION..]);
-    let vel = super::vec3(&y[VELOCITY..]);
     let mut env = [0.0; ENVIRONMENT_SIZE];
     env[0..3].copy_from_slice(&pos);
     env[3..6].copy_from_slice(&vel);
@@ -920,8 +918,12 @@ fn process_inputs(
     jd: f64,
     interval: Option<ThrusterInterval>,
     requests: (&[f64], &[f64]),
+    navigation: Option<&OrbitSampler>,
 ) -> Result<ProcessInputs, String> {
-    let mut env = estimator_environment(r, magnetic, y, jd, model.flags)?;
+    let pos = super::vec3(&y[POSITION..]);
+    let vel = super::vec3(&y[VELOCITY..]);
+    let orbit = navigation.map_or((pos, vel), |nav| nav.reference(pos, vel));
+    let mut env = estimator_environment(r, magnetic, orbit, jd, model.flags)?;
     if model.flags & THRUSTER != 0 {
         let enabled = interval
             .as_ref()
@@ -938,7 +940,18 @@ fn process_inputs(
     Ok(model.advance(env, commands, momentum))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct OnboardInputs {
+    pub ideal_attitude: bool,
+    pub ideal_rate: bool,
+    pub ideal_orbit: bool,
+    pub strict: bool,
+    pub member: usize,
+}
+
 pub struct SimulationSampler {
+    pub(super) onboard: Option<OnboardInputs>,
+    pub(super) onboard_mode: i64,
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
     /// Measurement models of the live estimator: its own model satellite's
@@ -1060,6 +1073,8 @@ impl SimulationSampler {
             plant_config,
             estimator_model: None,
             controller_model: None,
+            onboard: None,
+            onboard_mode: -1,
             gyro_valid: false,
             health: if estimate
                 .as_ref()
@@ -1114,6 +1129,7 @@ impl SimulationSampler {
             .controller_model
             .as_ref()
             .map_or(&self.specs, |model| &model.specs);
+        let use_estimated = self.onboard.map_or(use_estimated, |p| !p.ideal_orbit);
         self.orbit = Some(OrbitSampler::new(estimator, use_estimated, specs));
         Ok(())
     }
@@ -1121,7 +1137,9 @@ impl SimulationSampler {
     /// `y` with [7..13] replaced by the orbit the goal should use.
     pub fn goal_state_into(&self, y: &[f64], out: &mut Vec<f64>) {
         y.clone_into(out);
-        if let Some(orbit) = self.orbit.as_ref() {
+        if self.missing_orbit() {
+            out[POSITION..VELOCITY + 3].fill(f64::NAN);
+        } else if let Some(orbit) = self.orbit.as_ref() {
             let (r, v) = orbit.reference(super::vec3(&y[POSITION..]), super::vec3(&y[VELOCITY..]));
             out[7..10].copy_from_slice(&r);
             out[10..13].copy_from_slice(&v);
@@ -1133,6 +1151,28 @@ impl SimulationSampler {
         self.orbit
             .as_ref()
             .is_some_and(|o| o.use_estimated && o.estimate.valid)
+    }
+
+    pub(super) fn missing_orbit(&self) -> bool {
+        self.onboard.is_some_and(|p| !p.ideal_orbit) && !self.uses_estimated_orbit()
+    }
+
+    fn filter_needs_orbit(&self, magnetic_prediction: bool) -> bool {
+        self.estimate.is_some()
+            && (magnetic_prediction
+                || self.process.as_ref().is_some_and(|model| {
+                    model.flags & !THRUSTER != 0 || !model.mtq_axes.is_empty()
+                })
+                || self.specs.iter().any(|s| {
+                    s.enabled
+                        && matches!(
+                            SENSOR_NAMES[s.kind],
+                            "magnetometer"
+                                | "coarse_sun_sensor"
+                                | "fine_sun_sensor"
+                                | "fine_earth_sensor"
+                        )
+                }))
     }
 
     fn update_orbit(&mut self, time: f64, jd: f64) -> Result<(), String> {
@@ -1193,9 +1233,13 @@ impl SimulationSampler {
         if r.thruster_enabled == next_enabled {
             return;
         }
+        // Save the orbit available now. An interior boundary must not use a
+        // future fix when the selected filter replays this interval.
+        let mut state = Vec::new();
+        self.goal_state_into(y, &mut state);
         self.thruster_intervals.push(ThrusterInterval {
             time,
-            state: y.to_vec(),
+            state,
             enabled: r.thruster_enabled.clone(),
             commands: held_commands(requests.unwrap_or((&r.wheel_commands, &r.dipole_commands))),
         });
@@ -1422,9 +1466,37 @@ impl SimulationSampler {
         }
 
         self.update_orbit(time, jd)?;
+        // A fix on this tick cannot supply an earlier thruster boundary
+        // with the navigation needed to replay an environmental prediction.
+        let missing_boundary = self.onboard.is_some_and(|p| !p.ideal_orbit)
+            && !self.thruster_intervals.is_empty()
+            && self.estimate.is_some()
+            && self.process.as_ref().is_some_and(|model| {
+                model.flags & THRUSTER != 0
+                    && (model.flags & !THRUSTER != 0 || !model.mtq_axes.is_empty())
+            })
+            && self
+                .thruster_intervals
+                .iter()
+                .any(|interval| interval.time < time && !interval.state[POSITION].is_finite());
+        // A blocked estimator retains its latched fault during navigation loss.
+        let inhibit = self.health != Health::Blocked
+            && (missing_boundary
+                || (self.missing_orbit() && self.filter_needs_orbit(need_aug_mag)));
+        if inhibit {
+            if let Some(policy) = self.onboard.filter(|p| p.strict) {
+                return Err(format!(
+                    "satellite sat_{:03}, t={time} s, ADCS mode {}: attitude estimator needs orbit",
+                    policy.member, self.onboard_mode
+                ));
+            }
+        }
         // The attitude references follow the orbit estimate when one exists
         // and is selected; the sensor readings above always use the truth.
-        let (field, sun, earth) = if self.uses_estimated_orbit() {
+        let (field, sun, earth) = if self.missing_orbit() {
+            visible = false;
+            ([f64::NAN; 3], [f64::NAN; 3], [f64::NAN; 3])
+        } else if self.uses_estimated_orbit() {
             let orbit = self.orbit.as_ref().expect("orbit estimate in use");
             let ref_pos = orbit.estimate.position;
             let ref_sun = if self.sun_needed {
@@ -1486,7 +1558,12 @@ impl SimulationSampler {
         }
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
-        if self.health != Health::Blocked {
+        if inhibit {
+            self.gyro_valid = false;
+            if !self.health.failed() {
+                self.health = Health::Acquiring;
+            }
+        } else if self.health != Health::Blocked {
             let skipped_before = self.first_skipped().is_some();
             let update = self.update_attitude(y, time, r, requests, jd, field, sun, earth, visible);
             if let Some(est) = self.estimate.as_ref() {
@@ -1508,7 +1585,7 @@ impl SimulationSampler {
             }
         }
         self.thruster_intervals.clear();
-        if self.health == Health::Blocked {
+        if inhibit || self.health == Health::Blocked {
             self.previous_time = time;
             self.scratch_estimate.fill(f64::NAN);
             // A restarted filter must see just the next wheel impulse,
@@ -1596,6 +1673,7 @@ impl SimulationSampler {
                             end_jd,
                             Some(interval),
                             requests,
+                            None,
                         )?;
                         est.predict_interval(
                             end - start, model, inputs, &state, &mut self.previous_wheel_momenta,
@@ -1603,7 +1681,17 @@ impl SimulationSampler {
                         start = end;
                     }
                 }
-                let inputs = process_inputs(model, hardware, r, magnetic, y, jd, last, requests)?;
+                let inputs = process_inputs(
+                    model,
+                    hardware,
+                    r,
+                    magnetic,
+                    y,
+                    jd,
+                    last,
+                    requests,
+                    self.orbit.as_ref(),
+                )?;
                 if est.aug_meta().is_some() {
                     // Consume the final span before the single measurement
                     // update. The update sees dt = 0, preventing a second prediction.

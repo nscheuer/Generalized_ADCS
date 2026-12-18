@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
@@ -188,6 +189,8 @@ def simulate(
     estimator_models: Mapping[object, Satellite | None]
     | Iterable[tuple[object, Satellite | None]]
     | None = None,
+    *,
+    onboard_inputs: OnboardInputs | None = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude on the selected backend.
 
@@ -219,6 +222,10 @@ def simulate(
     is the truth satellite. The controllers always assume
     ``model_satellite``.
 
+    Pass ``onboard_inputs=OnboardInputs(...)`` to select onboard state
+    sources independently of hardware calibration. Omitting the argument
+    retains the legacy state sources for compatibility.
+
     With neither argument every estimator assumes ``satellite`` with zero
     sensor misalignment and zero sensor bias. Pass
     ``model_satellite=satellite`` to give the estimators the true values.
@@ -243,6 +250,7 @@ def simulate(
         return cpp_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
+            onboard_inputs=onboard_inputs,
             **model_kwargs,
         )
     if backend == "Rust":
@@ -251,12 +259,14 @@ def simulate(
         return rust_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
+            onboard_inputs=onboard_inputs,
             **model_kwargs,
         )
     if model_satellite is satellite:
         model_satellite = None
     if model_satellite is None and all(model is None for _, model in entry_models):
         model_kwargs = {}
+    flight = flight_view(satellite, onboard_inputs)
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
         assert isinstance(solver, Solver)
@@ -344,7 +354,7 @@ def simulate(
             )
         integration = simulate_uncoupled(
             state,
-            satellite,
+            flight,
             environment,
             dynamics,
             dt,
@@ -365,7 +375,7 @@ def simulate(
     else:
         integration = cast(Any, solver).propagator._run(
             state,
-            satellite,
+            flight,
             environment,
             dynamics,
             tf,

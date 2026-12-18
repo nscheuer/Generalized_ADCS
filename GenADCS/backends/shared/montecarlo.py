@@ -20,6 +20,7 @@ from GenADCS.backends.shared.montecarlo_model import (
     ensemble_models,
     model_arguments,
 )
+from GenADCS.backends.shared.onboard_inputs import FleetInputs, OnboardInputs, member_inputs
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
@@ -541,6 +542,7 @@ class _MCContext:
     backend: str
     models: tuple[Any, ...]
     is_constellation: bool
+    onboard_inputs: FleetInputs = None
 
 
 # Process workers receive this once on startup. Concurrent callers and thread
@@ -560,6 +562,7 @@ def _mc_context(
     backend: str,
     is_constellation: bool,
     models: tuple[Any, ...],
+    onboard_inputs: FleetInputs = None,
 ) -> _MCContext:
     if backend == "Python":
         from GenADCS.backends.python.simulate import simulate as single_sim
@@ -580,6 +583,7 @@ def _mc_context(
         backend,
         models,
         is_constellation,
+        onboard_inputs,
     )
 
 
@@ -594,6 +598,7 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
         c_sat, context.environment, c_dyn, c_state,
         c_solver if c_solver is not None else context.solver,
         backend=context.backend, resultsformat=context.resultsformat, seed=c_seed,
+        onboard_inputs=context.onboard_inputs,
         **model_arguments(context.models, c_sat, context.is_constellation),
     )
 
@@ -660,6 +665,7 @@ def simulate_mc(
     progress: bool = False,
     model_satellite: Any = None,
     model_satellites: Any = None,
+    onboard_inputs: FleetInputs = None,
 ) -> MonteCarloResult:
     """Run ``n_runs`` randomized simulations in parallel across any backend.
 
@@ -709,6 +715,11 @@ def simulate_mc(
         n_sats = 1
         if isinstance(mc_config, Sequence):
             raise TypeError("mc_config sequence is only valid for constellation simulations")
+
+    if is_constellation:
+        member_inputs(onboard_inputs, n_sats)
+    elif onboard_inputs is not None and not isinstance(onboard_inputs, OnboardInputs):
+        raise TypeError("onboard_inputs must be OnboardInputs")
 
     if n_runs * n_sats > 2**64:
         raise ValueError("n_runs * n_sats must not exceed 2**64 distinct noise seeds")
@@ -782,7 +793,7 @@ def simulate_mc(
             cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
     context = _mc_context(
-        environment, base_solver, resultsformat, backend, is_constellation, models
+        environment, base_solver, resultsformat, backend, is_constellation, models, onboard_inputs
     )
 
     runs: list[SimulationResult | None] = [None] * n_runs
