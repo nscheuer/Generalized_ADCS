@@ -5,7 +5,9 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{direction_prediction, magnetic_projection};
+use super::direction_correction::{
+    direction_attitude_jacobian, direction_prediction, magnetic_projection,
+};
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
 use math_native::{
@@ -1049,39 +1051,20 @@ fn step_impl(
         }
 
         let mut h = vec![0.0; width * n_total];
-        let eps = 1e-7;
-        let mut h_ok = true;
-        for j in 0..3 {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let qp = mul(rotation_to_q(d), q);
-            let qm = mul(rotation_to_q([-d[0], -d[1], -d[2]]), q);
-            let Ok((_, fp)) =
-                direction_measurement_with_bias(qp, i, sensor_config, &b_est, use_override)
-            else {
-                h_ok = false;
-                break;
-            };
-            let Ok((_, fm)) =
-                direction_measurement_with_bias(qm, i, sensor_config, &b_est, use_override)
-            else {
-                h_ok = false;
-                break;
-            };
-            for row in 0..width {
-                let val = (fp[row] - fm[row]) / (2.0 * eps);
-                if !val.is_finite() {
-                    h_ok = false;
-                    break;
-                }
-                h[row * n_total + j] = val;
-            }
-            if !h_ok {
-                break;
-            }
-        }
-        if !h_ok {
+        let Ok((_, attitude)) =
+            direction_attitude_jacobian(sensor_config, i, q, &expected, true, false)
+        else {
             continue;
+        };
+        if attitude[..width]
+            .iter()
+            .flat_map(|row| row[..3].iter())
+            .any(|x| !x.is_finite())
+        {
+            continue;
+        }
+        for row in 0..width {
+            h[row * n_total..row * n_total + 3].copy_from_slice(&attitude[row][..3]);
         }
 
         if use_override {

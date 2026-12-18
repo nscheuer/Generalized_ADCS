@@ -333,6 +333,40 @@ fn ekf_step(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Star-tracker residual `Log(z (M q)*)` of the EKF.
+#[pyfunction]
+fn ekf_tracker_residual(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    measured: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let residual = attitude_ekf::tracker_residual(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, measured, "measured quaternion")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, residual.to_vec())
+}
+
+/// `H = -d residual / d q` of `ekf_tracker_residual` in the raw components.
+#[pyfunction]
+fn ekf_tracker_jacobian(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    residual: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let h = attitude_ekf::tracker_jacobian(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, residual, "residual")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, h.to_vec())
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEKF>()?;
     module.add_function(wrap_pyfunction!(ekf_predict, module)?)?;
@@ -340,5 +374,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ekf_correct_gyro, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_star_tracker, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_step, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_tracker_residual, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_tracker_jacobian, module)?)?;
     Ok(())
 }

@@ -30,6 +30,7 @@ from ...sensors.kernels import (
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
+from .direction_updates import attitude_jacobian
 from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 
@@ -767,16 +768,7 @@ def _step_augmented(
             continue
 
         h = np.zeros((width, n_total))
-        eps = 1e-7
-        for j in range(3):
-            d = np.zeros(3)
-            d[j] = eps
-            qp = multiply(rotation_vector_to_quaternion(d), q)
-            qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                _direction_measurement(qp, i, sensor_config, references, b_est, use_override)
-                - _direction_measurement(qm, i, sensor_config, references, b_est, use_override)
-            ) / (2.0 * eps)
+        h[:, :3] = attitude_jacobian(q, i, sensor_config, references, expected, True)
 
         if use_override:
             for j in range(width):

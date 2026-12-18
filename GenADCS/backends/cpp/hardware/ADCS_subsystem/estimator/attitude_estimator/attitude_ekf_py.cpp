@@ -68,6 +68,10 @@ void bind_estimator_ekf(py::module_ &m) {
                             .state;
     return py::make_tuple(result.quaternion, result.rate, result.covariance);
   });
+  m.def("ekf_tracker_residual", &AttitudeEKF::tracker_residual, py::arg("quaternion"),
+        py::arg("measured"), py::arg("mounting_quaternion"));
+  m.def("ekf_tracker_jacobian", &AttitudeEKF::tracker_jacobian, py::arg("quaternion"),
+        py::arg("residual"), py::arg("mounting_quaternion"));
   m.def("ekf_step", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p,
                        Eigen::Matrix3d acceleration_psd, double dt,
                        const Eigen::VectorXd &readings,

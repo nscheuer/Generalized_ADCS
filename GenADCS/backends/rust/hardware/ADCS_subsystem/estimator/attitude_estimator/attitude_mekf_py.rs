@@ -5,6 +5,7 @@ use pyo3::pyclass_init::PyClassInitializer;
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::base_py::PyAttitudeEstimator;
+use super::direction_correction;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
@@ -389,6 +390,79 @@ fn step(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Prediction of direction sensor `index` at `quaternion`: clipped as the
+/// sensor reads, or (`clipped=False`) with the coarse Sun sensor before its
+/// cut-off and clip. Fine sensors outside their field of view give NaN.
+#[pyfunction]
+#[pyo3(signature=(sensor_config, references, index, quaternion, clipped=true))]
+fn direction_prediction(
+    py: Python<'_>,
+    sensor_config: &PyAny,
+    references: &PyAny,
+    index: usize,
+    quaternion: &PyAny,
+    clipped: bool,
+) -> PyResult<PyObject> {
+    let config = parse_sensor_config(py, sensor_config, Some(references))?;
+    if index >= config.code.len() {
+        return Err(PyValueError::new_err("sensor index is out of range"));
+    }
+    let q = vector(py, quaternion, "quaternion")?;
+    let (width, value) = if clipped {
+        direction_correction::direction_prediction(&config, index, q)
+    } else {
+        direction_correction::latent_prediction(&config, index, q)
+    }
+    .map_err(PyValueError::new_err)?;
+    out(py, value[..width].to_vec())
+}
+
+/// Left-error (or, with `full`, raw quaternion) Jacobian of
+/// `direction_prediction`; `expected` is that prediction at `quaternion`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn direction_attitude_jacobian(
+    py: Python<'_>,
+    sensor_config: &PyAny,
+    references: &PyAny,
+    index: usize,
+    quaternion: &PyAny,
+    expected: &PyAny,
+    clipped: bool,
+    full: bool,
+) -> PyResult<PyObject> {
+    let config = parse_sensor_config(py, sensor_config, Some(references))?;
+    if index >= config.code.len() {
+        return Err(PyValueError::new_err("sensor index is out of range"));
+    }
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (expected, "float64"))?
+        .call_method0("ravel")?
+        .extract()?;
+    let mut padded = [0.0; 3];
+    for (slot, value) in padded.iter_mut().zip(values) {
+        *slot = value;
+    }
+    let (width, h) = direction_correction::direction_attitude_jacobian(
+        &config,
+        index,
+        vector(py, quaternion, "quaternion")?,
+        &padded,
+        clipped,
+        full,
+    )
+    .map_err(PyValueError::new_err)?;
+    let cols = if full { 4 } else { 3 };
+    out(
+        py,
+        h[..width]
+            .iter()
+            .map(|row| row[..cols].to_vec())
+            .collect::<Vec<_>>(),
+    )
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEstimator>()?;
     module.add_class::<PyAttitudeMEKF>()?;
@@ -397,5 +471,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(correct_gyro, module)?)?;
     module.add_function(wrap_pyfunction!(correct_star_tracker, module)?)?;
     module.add_function(wrap_pyfunction!(step, module)?)?;
+    module.add_function(wrap_pyfunction!(direction_prediction, module)?)?;
+    module.add_function(wrap_pyfunction!(direction_attitude_jacobian, module)?)?;
     Ok(())
 }

@@ -1,4 +1,5 @@
 #include "attitude_mekf.hpp"
+#include "direction_correction.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -80,4 +81,8 @@ void bind_estimator_mekf(py::module_ &m) {
           auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, sensors);
           return py::make_tuple(s.quaternion, s.rate, s.covariance);
         });
+  m.def("direction_prediction", &direction_prediction, py::arg("sensor"), py::arg("quaternion"),
+        py::arg("clipped") = true, py::arg("fov_gate") = true);
+  m.def("direction_attitude_jacobian", &direction_attitude_jacobian, py::arg("sensor"),
+        py::arg("quaternion"), py::arg("expected"), py::arg("clipped"), py::arg("full"));
 }
