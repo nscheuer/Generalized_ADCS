@@ -56,6 +56,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
+    apply_hw_mask,
     compile_actuator_masks,
     compile_sensor_mask,
     compile_thruster_mask,
@@ -995,6 +996,26 @@ def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
     work[2] = next_t
 
 
+@njit(cache=True, nogil=True)
+def _apply_entry_masks(
+    obc: OBCRuntime,
+    target: int,
+    command: int,
+    enabled: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Apply each entry in order, with its command overriding the mode."""
+    sensors, wheels, rods, thrusters = enabled
+    apply_hw_mask(obc.state_sensor_mask[target], sensors)
+    apply_hw_mask(obc.state_rw_mask[target], wheels)
+    apply_hw_mask(obc.state_mtq_mask[target], rods)
+    apply_hw_mask(obc.state_thruster_mask[target], thrusters)
+    if command >= 0:
+        apply_hw_mask(obc.tc_trans_sensor_mask[command], sensors)
+        apply_hw_mask(obc.tc_trans_rw_mask[command], wheels)
+        apply_hw_mask(obc.tc_trans_mtq_mask[command], rods)
+        apply_hw_mask(obc.tc_trans_thruster_mask[command], thrusters)
+
+
 @njit(cache=True, nogil=True, inline="always")
 def _enter_state(
     target: int,
@@ -1002,7 +1023,13 @@ def _enter_state(
     obc: OBCRuntime,
     work: np.ndarray,
     goal_override: int,
+    enabled: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None,
+    command: int = -1,
 ) -> tuple[int, int, int]:
+    # More than one command can match at this poll. Apply switches now,
+    # then let the caller synchronize the actuators after the ADCS masks.
+    if enabled is not None:
+        _apply_entry_masks(obc, target, command, enabled)
     prev = int(work[0])
     work[0] = float(target)
     # Entering a state restarts the HoldFor timers of its transitions. A timer
@@ -1023,8 +1050,9 @@ def _enter_state(
         else:
             work[after_base + i] = -1.0
     _refresh_next_timed(target, obc, work)
-    # ACE debounce timers restart when the top-level mode changes.
-    if obc.state_root[prev] != obc.state_root[target]:
+    # A latched fault suspends monitoring, so no ACE window can span it.
+    # Keep uninterrupted windows across normal submode switches.
+    if work[3] != 0.0 or obc.state_root[prev] != obc.state_root[target]:
         for i in range(after_base + obc.n_after_timers, work.size):
             work[i] = -1.0
     adcs_m = obc.state_adcs_mode[target]
@@ -1450,6 +1478,7 @@ def _step_obc_core(
     body_rate: float = -1.0,
     onboard_y: np.ndarray | None = None,
     pending: PendingReadings = _NO_PENDING_READINGS,
+    enabled: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
     if ace_rad < 0.0:
@@ -1534,7 +1563,7 @@ def _step_obc_core(
                     if mon_filter < 0 or mon_filter == i:
                         fdir_target = obc.fdir_trans_target[k]
                         break
-                st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
+                st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1, enabled)
                 _eval_entry_conditions(
                     st,
                     y,
@@ -1583,7 +1612,7 @@ def _step_obc_core(
                         work[3] = 0.0
                     tr_goal = obc.tc_trans_goal[k]
                     override = tl_goal if tl_goal >= 0 else tr_goal
-                    state, cm, cg = _enter_state(target, elapsed_s, obc, work, override)
+                    state, cm, cg = _enter_state(target, elapsed_s, obc, work, override, enabled, k)
                     entered_state = state
                     fired_tc_idx = k
                     matched = True
@@ -1632,7 +1661,7 @@ def _step_obc_core(
                 auto_target = obc.after_target[best]
                 if auto_target != state:
                     work[3] = 0.0
-                state, cm, cg = _enter_state(auto_target, elapsed_s, obc, work, -1)
+                state, cm, cg = _enter_state(auto_target, elapsed_s, obc, work, -1, enabled)
                 # The transition that fired starts again even when its target
                 # lies inside its own source set.
                 if obc.after_src_mask[best, state]:
@@ -1641,9 +1670,10 @@ def _step_obc_core(
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
 
-    # 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
+    # 3. A newly entered mode cannot exit on a visibility condition until
+    # the next poll. Still run step 4 to seed its HoldFor clocks at entry.
     fov_start = obc.fov_trans_start[state]
-    fov_end = obc.fov_trans_end[state]
+    fov_end = obc.fov_trans_end[state] if entered_state < 0 else fov_start
     if fov_start < fov_end and not np.all(np.isfinite(y[7:10])):
         if work[UNAVAILABLE_SLOT] == 0.0:
             work[UNAVAILABLE_SLOT] = obc.cond_trans_target.size + fov_start + 1
@@ -1657,7 +1687,7 @@ def _step_obc_core(
                 if fov_target != state:
                     work[3] = 0.0
                 state, cm, cg = _enter_state(
-                    fov_target, elapsed_s, obc, work, obc.fov_goal[k]
+                    fov_target, elapsed_s, obc, work, obc.fov_goal[k], enabled
                 )
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
@@ -1712,7 +1742,7 @@ def _step_obc_core(
             c_target = obc.cond_trans_target[k]
             if c_target != state:
                 work[3] = 0.0
-            state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
+            state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1, enabled)
             _restart_fired_timers(
                 obc.cond_trans_op_start[k],
                 obc.cond_trans_op_end[k],

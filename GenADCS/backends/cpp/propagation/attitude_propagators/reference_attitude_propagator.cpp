@@ -91,7 +91,14 @@ ReferenceAttitude ReferenceAttitudePropagator::attitude(
     throw std::invalid_argument("orbital radius must be positive");
   }
   const Vec3 acceleration = -mu * position / (radius * radius * radius);
-  const auto radial_pair = unit_and_rate(position, velocity);
+  return attitude_with_rates(position, velocity, velocity, acceleration, sun_position,
+                             sun_velocity);
+}
+
+ReferenceAttitude ReferenceAttitudePropagator::attitude_with_rates(
+    const Vec3 &position, const Vec3 &velocity, const Vec3 &position_rate, const Vec3 &acceleration,
+    const Vec3 &sun_position, const Vec3 &sun_velocity) const {
+  const auto radial_pair = unit_and_rate(position, position_rate);
   const Vec3 radial = radial_pair.first, radial_dot = radial_pair.second;
   const Vec3 tangent_raw = velocity - velocity.dot(radial) * radial;
   const Vec3 tangent_dot_raw =
@@ -115,8 +122,7 @@ ReferenceAttitude ReferenceAttitudePropagator::attitude(
     if (!sun_position.allFinite() || !sun_velocity.allFinite()) {
       throw std::invalid_argument("Sun state must be finite");
     }
-    const auto z_pair = unit_and_rate(sun_position - position,
-                                      sun_velocity - velocity);
+    const auto z_pair = unit_and_rate(sun_position - position, sun_velocity - position_rate);
     z = z_pair.first;
     z_dot = z_pair.second;
     Vec3 reference = tangent, reference_dot = tangent_dot;

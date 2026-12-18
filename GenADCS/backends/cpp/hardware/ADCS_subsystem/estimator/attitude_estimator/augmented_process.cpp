@@ -1,5 +1,6 @@
 #include "augmented_process.hpp"
 #include "../../../../helpers/math/matrix_exponential.hpp"
+#include "../../../../helpers/math/vector.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -26,8 +27,12 @@ void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
     if (!model_.inverse_bus.allFinite())
       throw std::runtime_error("singular estimated inertia during prediction");
   }
-  if (layout_[3])
+  // Estimating the dipole switches its torque on; the simulation sets the
+  // same flag.
+  if (layout_[3]) {
+    model_.flags |= kResidualDipole;
     model_.dipole = state.segment<3>(layout_[4]);
+  }
   if (layout_[5]) {
     model_.flags |= kThruster;
     inputs_.end.segment<3>(14) = known_torque_ + state.segment<3>(layout_[6]);
@@ -62,26 +67,66 @@ Eigen::MatrixXd AugmentedProcess::noise(const Eigen::Vector4d &q, const Eigen::V
   if (bias_count == state.size())
     return noise;
 
-  // Differentiate only the physical parameters. Bias random walks do not
-  // drive angular acceleration. The first six columns use the plain model.
+  // Only the physical parameters drive angular acceleration. The first six
+  // columns use the plain model.
   Eigen::MatrixXd f = Eigen::MatrixXd::Zero(n, n);
   f.topLeftCorner<6, 6>() = error_jacobians(q, w, model_, inputs_).first;
-  auto acceleration = [&](const Eigen::VectorXd &parameters) {
-    set_parameters(parameters);
-    return rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first;
-  };
-  for (Eigen::Index j = bias_count; j < state.size(); ++j) {
-    const double delta = 1e-6 * std::max(1.0, std::abs(state[j]));
-    Eigen::VectorXd perturbed = state;
-    perturbed[j] += delta;
-    const Eigen::Vector3d plus = acceleration(perturbed);
-    perturbed[j] = state[j] - delta;
-    const Eigen::Vector3d minus = acceleration(perturbed);
-    f.block<3, 1>(3, 6 + j) = (plus - minus) / (2.0 * delta);
-  }
+  f.block(3, 6, 3, state.size()) = parameter_jacobian(q, w, state);
   const auto count = state.size() - bias_count;
   transition->topRightCorner(6, count) =
       omni::math::matrix_exponential(f * dt).topRightCorner(6, count);
   return noise;
+}
+
+Eigen::Vector3d AugmentedProcess::acceleration(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                               const Eigen::VectorXd &state) {
+  set_parameters(state);
+  return rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first;
+}
+
+Eigen::MatrixXd AugmentedProcess::parameter_jacobian(const Eigen::Vector4d &q,
+                                                     const Eigen::Vector3d &w,
+                                                     const Eigen::VectorXd &state) {
+  using omni::math::skew;
+  set_parameters(state);
+  const Eigen::Matrix3d &inverse = model_.inverse_bus;
+  const Eigen::Matrix3d rot =
+      Eigen::Quaterniond(q[0], q[1], q[2], q[3]).normalized().toRotationMatrix();
+  Eigen::MatrixXd columns = Eigen::MatrixXd::Zero(3, state.size());
+  if (layout_[1]) {
+    const Eigen::Vector3d wdot = rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first;
+    const bool gravity = (model_.flags & kGravityGradient) != 0;
+    Eigen::Vector3d radial = Eigen::Vector3d::Zero();
+    double scale = 0.0;
+    if (gravity) {
+      const Eigen::Vector3d position = interpolate(inputs_.start, inputs_.end, 0, 0.0);
+      const double r = position.norm();
+      if (r == 0.0)
+        throw std::invalid_argument("gravity gradient is undefined at the body's centre");
+      radial = rot * (position / r);
+      scale = 3.0 * model_.mu / (r * r * r);
+    }
+    for (int k = 0; k < 6; ++k) {
+      Eigen::Matrix<double, 6, 1> unit = Eigen::Matrix<double, 6, 1>::Zero();
+      unit[k] = 1.0;
+      Eigen::Matrix3d basis;
+      basis << unit[0], unit[3], unit[4], unit[3], unit[1], unit[5], unit[4], unit[5], unit[2];
+      Eigen::Vector3d term = -(basis * wdot) - w.cross(basis * w);
+      if (gravity)
+        term += scale * radial.cross(basis * radial);
+      // Fixed-size source and destination: GCC 15 misreads a vectorised copy into
+      // a dynamic-size column as an out-of-bounds read.
+      const Eigen::Vector3d column = inverse * term;
+      columns.block<3, 1>(0, layout_[2] + k) = column;
+    }
+  }
+  if (layout_[3]) {
+    const Eigen::Vector3d field = interpolate(inputs_.start, inputs_.end, 6, 0.0);
+    if (field.allFinite())
+      columns.middleCols(layout_[4], 3) = -(inverse * skew(Eigen::Vector3d(rot * field)));
+  }
+  if (layout_[5])
+    columns.middleCols(layout_[6], 3) = inverse;
+  return columns;
 }
 } // namespace omni::hardware::estimator
