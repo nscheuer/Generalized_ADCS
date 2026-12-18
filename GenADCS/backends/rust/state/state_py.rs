@@ -4,6 +4,10 @@ use crate::orbital_state_py::OrbitalState;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+/// Spacecraft state: attitude, orbit and internal (wheel momentum) states.
+///
+/// Create a state from an AttitudeState, an OrbitalState and an optional InternalState. The default
+/// internal state has no wheels.
 #[pyclass]
 pub struct State {
     pub attitude: Py<crate::attitude_state_py::AttitudeState>,
@@ -61,6 +65,9 @@ impl State {
         self.internal = value.clone_ref(py);
     }
 
+    /// Return a one-element structured NumPy array with the fields quaternion (unit, scalar-first,
+    /// GCRF to body), rates (rad/s), position (m), velocity (m/s) and momentum (N m s).
+    /// wheel_count, when given, must equal the number of wheel momenta.
     #[pyo3(signature = (wheel_count=None))]
     fn to_record(&self, py: Python<'_>, wheel_count: Option<isize>) -> PyResult<PyObject> {
         let attitude = self.attitude.borrow(py);
@@ -119,6 +126,8 @@ impl State {
         Ok(record.into())
     }
 
+    /// Create a state from a record or one-element array made by to_record, at julian_date (UTC),
+    /// with an optional ephemeris model.
     #[staticmethod]
     #[pyo3(signature = (record, julian_date, ephemeris=None))]
     fn from_record(
@@ -167,6 +176,7 @@ impl State {
             internal,
         })
     }
+    /// Create the native state from a Python-backend State.
     #[staticmethod]
     fn from_python(py: Python<'_>, value: &PyAny) -> PyResult<Self> {
         let attitude = Py::new(
@@ -184,6 +194,7 @@ impl State {
             internal,
         })
     }
+    /// Return a Python-backend State with the same attitude, orbit and internal states.
     fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
         let cls = py
             .import("GenADCS.backends.python.state")?

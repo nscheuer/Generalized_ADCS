@@ -11,6 +11,9 @@ use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, 
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_on_orbit};
 use super::{tick_index, Runtime};
 
+/// Propagate the orbit and the attitude separately from UTC Julian date jd for tf seconds in steps
+/// of dt seconds. reference_mode -1 integrates the attitude with RK4; 0 (nadir), 1 (along-track) or
+/// 2 (Sun pointing) prescribes it. Return elapsed times (s) and packed states.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,reference_mode=-1,progress=false,progress_chunk_steps=500,record_every=1))]
 pub(super) fn integrate_uncoupled(
@@ -86,6 +89,7 @@ pub(super) fn integrate_uncoupled(
     Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py(py))
 }
 
+/// Run separate orbit and attitude propagation from UTC Julian date for tf seconds.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0,model_runtime=None,model_adcs=None,estimator_models=None))]
 #[allow(clippy::too_many_arguments)]
@@ -257,6 +261,9 @@ pub(super) fn simulate_uncoupled(
     Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py(py))
 }
 
+/// Propagate the orbit and the attitude separately from UTC Julian date jd for tf seconds in steps
+/// of dt seconds. reference_mode -1 integrates the attitude with RK4; 0 (nadir), 1 (along-track) or
+/// 2 (Sun pointing) prescribes it. Return elapsed times (s) and packed states.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,reference_mode=-1,progress=false,progress_chunk_steps=500,record_every=1))]
 pub(super) fn integrate_separate(
