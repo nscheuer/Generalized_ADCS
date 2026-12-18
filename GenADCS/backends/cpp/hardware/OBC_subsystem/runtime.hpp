@@ -22,6 +22,9 @@
 namespace omni::hardware::obc {
 
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
+// Signed, one-based index of the first unresolved decision on this tick.
+// Monitors are negative. Conditions then direct InFOV transitions are positive.
+inline constexpr std::size_t UNAVAILABLE_SLOT = 4;
 inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
 inline constexpr std::size_t OBC_WORK_BASE = 6;
 

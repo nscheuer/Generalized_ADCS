@@ -233,6 +233,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       init_cov =
           prior && init_ev ? prior->covariance.trace() : std::numeric_limits<double>::quiet_NaN();
     }
+    if (!init_ev)
+      init_rate.setConstant(std::numeric_limits<double>::quiet_NaN());
     double init_ace = std::numeric_limits<double>::quiet_NaN();
     double init_rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
@@ -434,9 +436,9 @@ bool ControlLoopContext::on_step_pre_record(
     if (obc_rt.session) obc_rt.pause_for_commands(elapsed_now, y, obc_work);
     // Use the last completed update, before sampling sensors on this tick.
     Eigen::Vector3d rate = y.segment<3>(4);
-    if (sampler.estimator_failed())
+    if (!sampler.rate_available())
       rate.setConstant(std::numeric_limits<double>::quiet_NaN());
-    else if (sampler.has_estimator() && sampler.estimator_valid())
+    else if (sampler.has_estimator())
       rate = sampler.estimate().rate;
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();

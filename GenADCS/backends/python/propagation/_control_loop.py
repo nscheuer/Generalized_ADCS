@@ -47,6 +47,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     FAULT_AGE,
     HOLD_COMMAND,
     UNAVAILABLE,
+    GYRO_VALID,
     build_estimator_table,
     end_thruster_interval,
     snapshot_thrusters,
@@ -249,6 +250,10 @@ def prepare_control_loop(
     if obc_runtime.enabled:
         from GenADCS.backends.shared.session import _claim_session
 
+        # Guards and FDIR use the controller's assumed capacity. Keep the
+        # physical wheels for device masks and momentum saturation.
+        obc_runtime = obc_runtime._replace(rw_max_momentum=ctrl_runtime.wheel_max_momentum)
+
         if _claim_session(member) is not None:
             obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
     g_kinds, g_params, g_names = goal_table.to_arrays()
@@ -386,6 +391,7 @@ def compute_obc_cond_inputs(
     estimate_p: np.ndarray,
     unavailable: bool = False,
     failed: bool = False,
+    gyro_valid: bool = False,
 ):
     """Resolve OBC comparisons from the selected prior or last completed update."""
     ace_rad = np.nan
@@ -396,10 +402,11 @@ def compute_obc_cond_inputs(
         and not cold
         and (not estimator_kind or (np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)))
     )
-    # Determinations have no rate prior during acquisition. A failed
-    # estimate must never switch the OBC back to the simulated body rate.
-    rate = estimate_w if estimator_kind and est_valid else y[4:7]
-    body_rate = np.nan if failed else _rate_norm(rate[0], rate[1], rate[2])
+    # A valid gyro observation and a two-direction fix are independent.
+    determination = estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+    rate_valid = not failed and (gyro_valid if determination else est_valid)
+    rate = estimate_w if estimator_kind else y[4:7]
+    body_rate = _rate_norm(rate[0], rate[1], rate[2]) if rate_valid else np.nan
     # A moving direction needs a roll reference to express its rate in body axes.
     if (
         (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond)
@@ -429,7 +436,7 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and not failed and np.isfinite(w_g_ref[0]):
+        if obc_runtime.has_rate_err_cond and rate_valid and np.isfinite(w_g_ref[0]):
             dw0 = rate[0] - w_g_ref[0]
             dw1 = rate[1] - w_g_ref[1]
             dw2 = rate[2] - w_g_ref[2]
@@ -667,6 +674,7 @@ def step_obc_and_sm(
                 np.empty((0, 0)),
                 est_work is not None and est_work[UNAVAILABLE] != 0.0,
                 est_work is not None and est_work[FAULT_AGE] > 0,
+                est_work is not None and est_work[GYRO_VALID] != 0,
             )
         )
         if est_work is not None:

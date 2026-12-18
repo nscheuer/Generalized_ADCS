@@ -931,6 +931,7 @@ ACQUIRED = 4
 FAULT_AGE = 5  # zero when clear, one on the first failed ADCS update
 TERMINAL = 6  # do not retry a corrupt filter until a reset or replacement
 UNAVAILABLE = 7
+GYRO_VALID = 8  # a fresh body-rate observation on the last determination tick
 ZERO_COMMAND = -1
 HOLD_COMMAND = -2
 
@@ -938,7 +939,7 @@ HOLD_COMMAND = -2
 def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
     """Prepare switch bookkeeping, recovery policy and per-satellite health."""
     hold = -1 if obc is None or obc.estimator_failure == "raise" else obc.estimator_hold_ticks
-    return np.array([-1, -1, 0, hold, 0, 0, 0, 0], dtype=np.int64)
+    return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0], dtype=np.int64)
 
 
 @njit(cache=True, nogil=True)
@@ -1004,6 +1005,7 @@ def switch_estimator(
     est_work[1] = mode
     if est_idx == previous and not (mode_changed and reset):
         return est_rt.kinds[est_idx]
+    est_work[GYRO_VALID] = 0
     est_work[ACQUIRED] = 0
     est_work[TERMINAL] = 0
     kind = est_rt.kinds[est_idx]
