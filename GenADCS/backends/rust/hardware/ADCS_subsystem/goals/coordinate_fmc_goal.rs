@@ -98,7 +98,7 @@ fn fmc_line_of_sight(
     // 1. Newton on the squared chord between two WGS84 surface points.
     let mut offset = offset_guess;
     let mut converged = false;
-    for _ in 0..NEWTON_ITERATIONS {
+    for i in 0..NEWTON_ITERATIONS {
         let (closest_position, closest_velocity) =
             keplerian_step_native(position, velocity, mu, offset)?;
         let target = rotate_about_z(target_ground, EARTH_RATE * offset);
@@ -117,11 +117,27 @@ fn fmc_line_of_sight(
         if !(slope > 0.0) {
             return Ok(result);
         }
-        let change = vec_dot(separation, separation_rate) / slope;
+        let mut change = vec_dot(separation, separation_rate) / slope;
+        // Near the horizon Newton can overshoot the pass into negative
+        // curvature. Limit the local Earth-fixed ground arc to a quarter turn.
+        let rotation = [-EARTH_RATE * ground[1], EARTH_RATE * ground[0], 0.0];
+        let speed = vec_norm(vec_sub(ground_rate, rotation));
+        let arc = std::f64::consts::FRAC_PI_2 * vec_norm(ground);
+        if change.abs() * speed > arc {
+            change = (arc / speed).copysign(change);
+        }
         offset -= change;
         if change.abs() <= NEWTON_TOLERANCE_S {
             converged = true;
             break;
+        }
+        if i == NEWTON_ITERATIONS - 1 && speed > 0.0 {
+            // Near synchronous motion two large phase advances nearly cancel.
+            // Accept only a ground correction within a few rounding units of
+            // the inertial arc, capped at 1 ns of inertial ground motion.
+            let rounding = 8.0 * f64::EPSILON * offset.abs();
+            let tolerance = rounding.min(NEWTON_TOLERANCE_S);
+            converged = change.abs() * speed <= tolerance * vec_norm(ground_rate);
         }
     }
     if !converged {

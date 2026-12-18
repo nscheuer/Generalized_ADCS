@@ -5,7 +5,9 @@
 #include "propagation/orbital_propagators/keplerian_orbit_propagator.hpp"
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 
@@ -100,11 +102,27 @@ LineOfSight fmc_line_of_sight(const Vector3 &position, const Vector3 &velocity,
     if (!(slope > 0.0)) {
       return result;
     }
-    const double change = separation.dot(separation_rate) / slope;
+    double change = separation.dot(separation_rate) / slope;
+    // Near the horizon Newton can overshoot the pass into negative
+    // curvature. Limit the local Earth-fixed ground arc to a quarter turn.
+    const Vector3 rotation(-ground.position[1], ground.position[0], 0.0);
+    const double speed = (ground.velocity - kEarthRotationRateRadPerS * rotation).norm();
+    const double arc = 0.5 * kPi * ground.position.norm();
+    if (std::abs(change) * speed > arc) {
+      change = std::copysign(arc / speed, change);
+    }
     offset -= change;
     if (std::abs(change) <= kNewtonToleranceS) {
       converged = true;
       break;
+    }
+    if (i == kNewtonIterations - 1 && speed > 0.0) {
+      // Near synchronous motion two large phase advances nearly cancel.
+      // Accept only a ground correction within a few rounding units of
+      // the inertial arc, capped at 1 ns of inertial ground motion.
+      const double rounding = 8.0 * std::numeric_limits<double>::epsilon() * std::abs(offset);
+      const double tolerance = std::min(rounding, kNewtonToleranceS);
+      converged = std::abs(change) * speed <= tolerance * ground.velocity.norm();
     }
   }
   if (!converged) {

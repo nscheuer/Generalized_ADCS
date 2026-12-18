@@ -147,7 +147,7 @@ def _fmc_line_of_sight(
     # 1. Newton on the squared chord between two WGS84 surface points.
     offset = offset_guess
     converged = False
-    for _ in range(_FMC_NEWTON_ITERATIONS):
+    for i in range(_FMC_NEWTON_ITERATIONS):
         closest_position, closest_velocity = keplerian_step(
             position, velocity, mu, offset
         )
@@ -167,10 +167,24 @@ def _fmc_line_of_sight(
         if not slope > 0.0:
             return False, line_of_sight, rate, 0.0, 0.0
         change = np.dot(separation, separation_rate) / slope
+        # Near the horizon Newton can overshoot the pass into negative
+        # curvature. Limit the local Earth-fixed ground arc to a quarter turn.
+        fixed_velocity = ground_rate - _EARTH_RATE * np.array([-ground[1], ground[0], 0.0])
+        speed = np.linalg.norm(fixed_velocity)
+        arc = 0.5 * math.pi * np.linalg.norm(ground)
+        if abs(change) * speed > arc:
+            change = math.copysign(arc / speed, change)
         offset -= change
         if abs(change) <= _FMC_NEWTON_TOLERANCE_S:
             converged = True
             break
+        if i == _FMC_NEWTON_ITERATIONS - 1 and speed > 0.0:
+            # Near synchronous motion two large phase advances nearly cancel.
+            # Accept only a ground correction within a few rounding units of
+            # the inertial arc, capped at 1 ns of inertial ground motion.
+            rounding = 8.0 * np.finfo(np.float64).eps * abs(offset)
+            tolerance = min(rounding, _FMC_NEWTON_TOLERANCE_S)
+            converged = abs(change) * speed <= tolerance * np.linalg.norm(ground_rate)
     if not converged:
         return False, line_of_sight, rate, 0.0, 0.0
 
