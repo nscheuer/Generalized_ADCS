@@ -24,6 +24,7 @@ from .controller import (
     CTRL_MAGSPIN,
     CTRL_NONE,
     CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
     Controller,
     NoController,
 )
@@ -34,6 +35,8 @@ from .lovera import step as lovera_step
 from .magspin import step as magspin_step
 from .wisniewski import Wisniewski
 from .wisniewski import step as wisniewski_step
+from .wisniewski_pd import WisniewskiPD
+from .wisniewski_pd import step as wisniewski_pd_step
 
 
 
@@ -62,7 +65,7 @@ class ControllerTable:
         p = controller.to_params()
         if isinstance(controller, AttitudeController):
             kp_mat, kd_mat = controller.feedback.to_matrices()
-        elif isinstance(controller, (Lovera, Wisniewski)):
+        elif isinstance(controller, (Lovera, Wisniewski, WisniewskiPD)):
             kp_mat, kd_mat = controller.to_matrices()
         else:
             kp_mat = np.zeros((3, 3), dtype=np.float64)
@@ -446,7 +449,10 @@ def step_controller(
         return nan_3, nan_q, nan_3, nan_3
 
     gyro_torque = None
-    if kind in (CTRL_LOVERA, CTRL_WISNIEWSKI) and ctrl_rt.params[ctrl_idx, 1] != 0.0:
+    if (
+        kind in (CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD)
+        and ctrl_rt.params[ctrl_idx, 1] != 0.0
+    ):
         momentum = ctrl_rt.total_inertia @ omega
         for w in range(ctrl_rt.wheel_axes.shape[0]):
             momentum += ctrl_rt.wheel_axes[w] * wheel_momenta[w]
@@ -478,7 +484,30 @@ def step_controller(
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
         if dipole_commands.size > 0:
+            # The table keeps lambda_s in the kp slot and lambda_q in the kd slot.
             tau_des = wisniewski_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                ctrl_rt.kp[ctrl_idx],
+                ctrl_rt.kd[ctrl_idx],
+                ctrl_rt.total_inertia,
+                readings,
+                sensor_config,
+                ctrl_rt.mtq_pinv,
+                ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+                gyro_torque,
+            )
+            return nan_3, q_goal, w_goal, tau_des
+        return nan_3, q_goal, w_goal, nan_3
+
+    if kind == CTRL_WISNIEWSKI_PD:
+        for i in range(wheel_commands.size):
+            wheel_commands[i] = 0.0
+        if dipole_commands.size > 0:
+            tau_des = wisniewski_pd_step(
                 q,
                 omega,
                 q_goal,

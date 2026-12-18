@@ -32,6 +32,7 @@ pub const FDIR_ANGULAR_RATE: i64 = 1;
 pub const FDIR_WHEEL_SAT: i64 = 2;
 pub const FDIR_ACE: i64 = 3;
 pub const FDIR_COV: i64 = 4;
+pub const UNAVAILABLE_SLOT: usize = 4;
 pub const ESTIMATOR_FAILED_SLOT: usize = 5;
 pub const OBC_WORK_BASE: usize = 6;
 pub const R_EARTH_M: f64 = 6378137.0;

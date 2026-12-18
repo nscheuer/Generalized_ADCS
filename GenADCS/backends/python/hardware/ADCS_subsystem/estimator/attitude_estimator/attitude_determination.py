@@ -612,7 +612,7 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
             pair_weights[k] = (smallest / sigmas[k]) ** 2
         try:
             q_new = quest(bodies[:n], refs[:n], pair_weights)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; keep the prior
             return q, w, covariance
     else:
         first = 0
@@ -631,7 +631,7 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
             q_new = dcm_to_quaternion(
                 triad(bodies[first], bodies[second], refs[first], refs[second])
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; keep the prior
             return q, w, covariance
         p_att = triad_covariance_kernel(
             bodies[first], bodies[second], sigmas[first], sigmas[second]
@@ -825,7 +825,7 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     )
     try:
         q_new = _davenport_quaternion(profile, z)
-    except Exception:
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; keep the prior
         return q, w, covariance
     if not np.all(np.isfinite(q_new)) or not np.all(np.isfinite(p_att)):
         return q, w, covariance

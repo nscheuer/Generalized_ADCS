@@ -260,6 +260,7 @@ def estimator_inputs(
     jd: float,
     p: "RuntimeParameters",
     enabled: np.ndarray,
+    orbit_state: np.ndarray | None = None,
 ) -> _ProcessInputs:
     """Gather the process-model inputs at a sensor tick and advance the model.
 
@@ -271,12 +272,13 @@ def estimator_inputs(
         empty = np.zeros(0)
         return (empty, empty, empty, empty)
     flags = model[0][1]
-    position = y[7:10]
+    orbit = y[7:13] if orbit_state is None else orbit_state
+    position = orbit[:3]
     environment = np.zeros(ENVIRONMENT_SIZE)
     environment[0:3] = position
-    environment[3:6] = y[10:13]
+    environment[3:6] = orbit[3:6]
     if flags & DRAG:
-        environment[3:6] = y[10:13] - co_rotating_atmosphere_velocity(position, jd)
+        environment[3:6] = orbit[3:6] - co_rotating_atmosphere_velocity(position, jd)
         if p.atmosphere_kind == ATMOSPHERE_SMAD:
             environment[12] = smad_density(
                 position, jd, p.atmosphere_altitude_km, p.atmosphere_log_density
@@ -370,6 +372,7 @@ def end_thruster_interval(
     elapsed: float,
     y: np.ndarray,
     runtime: "RuntimeParameters",
+    orbit_state: np.ndarray | None = None,
 ) -> None:
     """Capture a real change before sync clears disabled commands."""
     if not history.size or np.array_equal(old, runtime.thruster_enabled):
@@ -387,6 +390,10 @@ def end_thruster_interval(
     row[wheel_start:dipole_start] = runtime.requested_wheel
     row[dipole_start:state_start] = runtime.requested_dipole
     row[state_start:] = y[:row.size - state_start]
+    if orbit_state is not None:
+        # Record the navigation solution available at this change. Replaying
+        # an interior boundary must not use a later GNSS fix.
+        row[state_start + 7 : state_start + 13] = orbit_state
 
 
 @njit(cache=True, nogil=True)
@@ -498,6 +505,7 @@ def prediction_interval(
     dt: float,
     runtime: "RuntimeParameters",
     augmented: _AugmentedSpan | None = None,
+    orbit_state: np.ndarray | None = None,
 ) -> tuple[float, _ProcessInputs, bool]:
     """Predict across changes. Only the last span gets a measurement.
 
@@ -510,19 +518,26 @@ def prediction_interval(
     if history.size and (model[0][1] & THRUSTER):
         count = int(history[0, 0])
     if not count and (augmented is None or model[0][0] == 0):
-        return dt, estimator_inputs(model, y, jd, runtime, runtime.thruster_enabled), True
+        inputs = estimator_inputs(model, y, jd, runtime, runtime.thruster_enabled, orbit_state)
+        return dt, inputs, True
     start = now - dt
     wheel_start = 1 + runtime.thruster_enabled.size
     c = wheel_start + runtime.requested_wheel.size + runtime.requested_dipole.size
     for i in range(1, count + 1):
         row = history[i]
         end = row[0]
+        # A coincident change ends with the current fix but the previous
+        # command. Earlier changes use their saved navigation solution.
+        last = time_reached(end, now)
         inputs = estimator_inputs(
-            model, row[c:], jd - (now - end) / 86400.0, runtime, row[1:wheel_start]
+            model,
+            row[c:],
+            jd - (now - end) / 86400.0,
+            runtime,
+            row[1:wheel_start],
+            orbit_state if last else None,
         )
         inputs[0][:] = row[wheel_start:c]
-        # A coincident mask change belongs to the next sensor interval.
-        last = time_reached(end, now)
         span = (now if last else end) - start
         if last and augmented is None:
             return span, inputs, True
@@ -530,7 +545,7 @@ def prediction_interval(
         if not ok or last:
             return 0.0, inputs, ok
         start = end
-    inputs = estimator_inputs(model, y, jd, runtime, runtime.thruster_enabled)
+    inputs = estimator_inputs(model, y, jd, runtime, runtime.thruster_enabled, orbit_state)
     span = dt if count == 0 else now - start
     if augmented is not None:
         ok = _predict_span(kind, q, w, cov, psd, params, model, inputs, span, y, augmented)
@@ -940,6 +955,7 @@ ACQUIRED = 4
 FAULT_AGE = 5  # zero when clear, one on the first failed ADCS update
 TERMINAL = 6  # do not retry a corrupt filter until a reset or replacement
 UNAVAILABLE = 7
+GYRO_VALID = 8  # a fresh body-rate observation on the last determination tick
 ZERO_COMMAND = -1
 HOLD_COMMAND = -2
 
@@ -947,7 +963,7 @@ HOLD_COMMAND = -2
 def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
     """Prepare switch bookkeeping, recovery policy and per-satellite health."""
     hold = -1 if obc is None or obc.estimator_failure == "raise" else obc.estimator_hold_ticks
-    return np.array([-1, -1, 0, hold, 0, 0, 0, 0], dtype=np.int64)
+    return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0], dtype=np.int64)
 
 
 @njit(cache=True, nogil=True)
@@ -961,6 +977,13 @@ def live_covariance(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> 
 def live_augmented(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> np.ndarray:
     """A copy of the live augmented state of table row ``idx``."""
     return live.aug[: est_rt.aug_lens[idx]].copy()
+
+
+@njit(cache=True, nogil=True)
+def loaded_estimator_kind(est_rt: EstimatorRuntime, work: np.ndarray) -> int:
+    """Read the current estimator even on a tick with no scheduled update."""
+    idx = work[0]
+    return int(est_rt.kinds[idx]) if idx >= 0 else EST_NONE
 
 
 @njit(cache=True, nogil=True)
@@ -1013,6 +1036,7 @@ def switch_estimator(
     est_work[1] = mode
     if est_idx == previous and not (mode_changed and reset):
         return est_rt.kinds[est_idx]
+    est_work[GYRO_VALID] = 0
     est_work[ACQUIRED] = 0
     est_work[TERMINAL] = 0
     kind = est_rt.kinds[est_idx]

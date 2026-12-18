@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace omni::hardware::goals {
 namespace {
@@ -13,71 +14,42 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegreesToRadians = kPi / 180.0;
 
-// Inertial unit vector from the spacecraft to the target.
-Vector3 coordinate_line_of_sight(const Vector3 &position, double epoch_jd,
-                                 const Vector3 &target_ecef) {
-  const Vector3 target =
-      omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd) * target_ecef;
-  const Vector3 relative = target - position;
-  const double distance = relative.norm();
-  if (distance == 0.0) {
-    throw std::invalid_argument(
-        "spacecraft position coincides with coordinate target");
-  }
-  return relative / distance;
-}
-
-Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
-                               double epoch_jd, const Vector3 &target_ecef) {
-  const Vector3 z_axis =
-      coordinate_line_of_sight(position, epoch_jd, target_ecef);
-
-  Vector3 x_raw = velocity - velocity.dot(z_axis) * z_axis;
-  double x_norm = x_raw.norm();
-  if (x_norm < 1e-12) {
-    const double position_norm = position.norm();
-    if (position_norm == 0.0) {
-      throw std::invalid_argument("coordinate goal roll reference is degenerate");
-    }
-    const Vector3 radial = position / position_norm;
-    x_raw = radial - radial.dot(z_axis) * z_axis;
-    x_norm = x_raw.norm();
-  }
-  if (x_norm < 1e-12) {
-    throw std::invalid_argument("coordinate goal roll reference is degenerate");
-  }
-  return detail::build_triad_dcm(z_axis, x_raw / x_norm);
-}
-
-// Free roll: shortest arc to the line of sight, with the line-of-sight rate
-// from the same +/-1 s two-body central difference as the constrained frame.
-GoalReference
-free_roll_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
-                    double epoch_jd, double mu, const Vector3 &target_ecef,
-                    const Vector3 &boresight) {
+// Exact reference: the line of sight differentiates the target through the
+// complete Earth-orientation matrix (GMST, precession, nutation) and the
+// spacecraft along its two-body orbit. With constrain_roll body +X follows
+// the velocity projected normal to the line of sight (the radial direction
+// when they are parallel), and the rate is the exact rate of that frame.
+GoalReference coordinate_reference(const Eigen::Ref<const Eigen::VectorXd> &state, double epoch_jd,
+                                   double mu, const Vector3 &target_ecef, const Vector3 &boresight,
+                                   bool constrain_roll) {
   const Vector3 position = state.segment<3>(7);
   const Vector3 velocity = state.segment<3>(10);
   const double radius = position.norm();
   if (radius == 0.0) {
     throw std::invalid_argument("coordinate goal is undefined at zero position");
   }
-  const Vector3 acceleration = -mu * position / (radius * radius * radius);
-  constexpr double step = 1.0;
-  constexpr double day_step = step / 86400.0;
-  const Vector3 plus_position =
-      position + step * velocity + 0.5 * step * step * acceleration;
-  const Vector3 minus_position =
-      position - step * velocity + 0.5 * step * step * acceleration;
-  const Vector3 z = coordinate_line_of_sight(position, epoch_jd, target_ecef);
-  const Vector3 z_plus =
-      coordinate_line_of_sight(plus_position, epoch_jd + day_step, target_ecef);
-  const Vector3 z_minus = coordinate_line_of_sight(
-      minus_position, epoch_jd - day_step, target_ecef);
-  const Vector3 z_dot = (z_plus - z_minus) / (2.0 * step);
-  // Free roll uses no roll axis.
-  const Vector3 unused = Vector3::Zero();
-  return detail::pointing_reference(state, z, z_dot, unused, unused, boresight,
-                                    false);
+  const auto [rotation, rotation_rate] =
+      omni::frames::gcrf_to_ecef_matrix_and_rate(epoch_jd, epoch_jd);
+  const Vector3 relative = rotation.transpose() * target_ecef - position;
+  if (relative.norm() == 0.0) {
+    throw std::invalid_argument("spacecraft position coincides with coordinate target");
+  }
+  const auto [z_axis, z_dot] =
+      detail::unit_rate(relative, rotation_rate.transpose() * target_ecef - velocity);
+  if (!constrain_roll) {
+    // Free roll uses no roll axis.
+    const Vector3 unused = Vector3::Zero();
+    return detail::pointing_reference(state, z_axis, z_dot, unused, unused, boresight, false);
+  }
+  Vector3 x_raw = velocity;
+  Vector3 x_dot_raw = -mu * position / (radius * radius * radius);
+  if ((x_raw - x_raw.dot(z_axis) * z_axis).norm() < 1e-12) {
+    std::tie(x_raw, x_dot_raw) = detail::unit_rate(position, velocity);
+    if ((x_raw - x_raw.dot(z_axis) * z_axis).norm() < 1e-12) {
+      throw std::invalid_argument("coordinate goal roll reference is degenerate");
+    }
+  }
+  return detail::frame_reference(z_axis, z_dot, x_raw, x_dot_raw, boresight);
 }
 
 } // namespace
@@ -139,24 +111,8 @@ GoalReference CoordinateGoal::reference(
   if (!std::isfinite(epoch_jd)) {
     throw std::invalid_argument("epoch_jd must be finite");
   }
-  if (!constrain_roll_) {
-    return free_roll_reference(state, epoch_jd, runtime.mu, target_ecef_m_,
-                               boresight_);
-  }
-  GoalReference ref = detail::central_difference_reference(
-      state, epoch_jd, runtime.mu,
-      [this](const Vector3 &pos, const Vector3 &vel, double jd) {
-        return coordinate_dcm(pos, vel, jd, target_ecef_m_);
-      },
-      "coordinate goal is undefined at zero position");
-  if (boresight_ != Vector3::UnitZ()) {
-    const Eigen::Matrix3d rot = detail::boresight_rotation(boresight_);
-    const Eigen::Matrix3d dcm = coordinate_dcm(
-        state.segment<3>(7), state.segment<3>(10), epoch_jd, target_ecef_m_);
-    ref.first = omni::rotations::dcm_to_quaternion(rot * dcm);
-    ref.second = rot * *ref.second;
-  }
-  return ref;
+  return coordinate_reference(state, epoch_jd, runtime.mu, target_ecef_m_, boresight_,
+                              constrain_roll_);
 }
 
 } // namespace omni::hardware::goals

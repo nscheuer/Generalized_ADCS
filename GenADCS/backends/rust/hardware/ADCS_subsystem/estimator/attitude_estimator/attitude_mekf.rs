@@ -34,17 +34,17 @@ pub struct SensorConfig {
     pub enabled: Vec<bool>,
     pub offsets: Vec<usize>,
     pub reference: Vec<[f64; 3]>,
-    /// Skipped updates of each sensor, counted by a simulation. Empty in a
-    /// direct filter call, which prints a warning instead.
+    /// Skipped updates of each sensor: counted by a simulation, or by the
+    /// Python binding of a direct filter call, which then warns.
     pub skipped: Vec<Cell<f64>>,
 }
 
 impl SensorConfig {
-    /// Count or print a finite reading that a filter could not use.
-    pub(crate) fn report_skipped(&self, sensor: usize, update: impl Display, reason: &str) {
-        match self.skipped.get(sensor) {
-            Some(count) => count.set(count.get() + 1.0),
-            None => eprintln!("WARNING: {update} update skipped ({reason})"),
+    /// Count a finite reading that a filter could not use. The update and the
+    /// reason only document the call site: every backend reports the same text.
+    pub(crate) fn report_skipped(&self, sensor: usize, _update: impl Display, _reason: &str) {
+        if let Some(count) = self.skipped.get(sensor) {
+            count.set(count.get() + 1.0);
         }
     }
 }

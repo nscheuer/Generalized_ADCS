@@ -6,6 +6,7 @@
 #include "lovera.hpp"
 #include "magspin.hpp"
 #include "wisniewski.hpp"
+#include "wisniewski_pd.hpp"
 
 #include <Eigen/Geometry>
 #include <Eigen/SVD>
@@ -108,8 +109,12 @@ std::size_t ControllerTable::register_controller(
     kd_mat = lov->kd();
   } else if (const auto *wis =
                  dynamic_cast<const Wisniewski *>(controller.get())) {
-    kp_mat = wis->kp();
-    kd_mat = wis->kd();
+    // The table keeps lambda_s in the kp slot and lambda_q in the kd slot.
+    kp_mat = wis->lambda_s();
+    kd_mat = wis->lambda_q();
+  } else if (const auto *wpd = dynamic_cast<const WisniewskiPD *>(controller.get())) {
+    kp_mat = wpd->kp();
+    kd_mat = wpd->kd();
   }
 
   const std::size_t idx = kinds.size();
@@ -362,7 +367,8 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
   }
 
   const bool compensate =
-      (kind == CTRL_LOVERA || kind == CTRL_WISNIEWSKI) && ctrl_rt.params(idx, 1) != 0.0;
+      (kind == CTRL_LOVERA || kind == CTRL_WISNIEWSKI || kind == CTRL_WISNIEWSKI_PD) &&
+      ctrl_rt.params(idx, 1) != 0.0;
   Eigen::Vector3d gyro_torque = Eigen::Vector3d::Zero();
   if (compensate) {
     Eigen::Vector3d momentum = ctrl_rt.total_inertia * omega;
@@ -387,10 +393,22 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
   if (kind == CTRL_WISNIEWSKI) {
     wheel_commands.setZero();
     if (dipole_commands.size() > 0) {
+      const Eigen::Vector3d tau_des = wisniewski_step(
+          q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx], ctrl_rt.kd[ctrl_idx],
+          ctrl_rt.total_inertia, readings, sensor_config, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
+          dipole_commands, compensate ? &gyro_torque : nullptr);
+      return {nan_3, q_goal, w_goal, tau_des};
+    }
+    return {nan_3, q_goal, w_goal, nan_3};
+  }
+
+  if (kind == CTRL_WISNIEWSKI_PD) {
+    wheel_commands.setZero();
+    if (dipole_commands.size() > 0) {
       const Eigen::Vector3d tau_des =
-          wisniewski_step(q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx], ctrl_rt.kd[ctrl_idx],
-                          readings, sensor_config, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
-                          dipole_commands, compensate ? &gyro_torque : nullptr);
+          wisniewski_pd_step(q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx], ctrl_rt.kd[ctrl_idx],
+                             readings, sensor_config, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
+                             dipole_commands, compensate ? &gyro_torque : nullptr);
       return {nan_3, q_goal, w_goal, tau_des};
     }
     return {nan_3, q_goal, w_goal, nan_3};

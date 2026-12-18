@@ -1,11 +1,14 @@
 //! Rust-native independent Gaussian white noise.
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Independent zero-mean Gaussian white noise model.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GaussianWhiteNoise {
     /// Standard deviation of each independent component.
     pub standard_deviation: f64,
+    /// Seed of this object's standalone draws, zero by default as in Python.
+    pub seed: u64,
+    /// Number of standalone draws taken since the seed was set.
+    pub tick: u64,
 }
 impl GaussianWhiteNoise {
     /// Construct a `GaussianWhiteNoise` model with a finite non-negative `standard_deviation`.
@@ -13,7 +16,16 @@ impl GaussianWhiteNoise {
         if !standard_deviation.is_finite() || standard_deviation < 0. {
             return Err("standard_deviation must be finite and non-negative");
         }
-        Ok(Self { standard_deviation })
+        Ok(Self {
+            standard_deviation,
+            seed: 0,
+            tick: 0,
+        })
+    }
+    /// Set the seed and restart this object's standalone draws at tick zero.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.seed = seed;
+        self.tick = 0;
     }
     /// Apply white Gaussian noise to `value` using an explicit standard normal `draw`.
     pub fn apply_with_draw(&self, value: &[f64], draw: &[f64]) -> Result<Vec<f64>, &'static str> {
@@ -26,12 +38,13 @@ impl GaussianWhiteNoise {
             .map(|(v, z)| v + self.standard_deviation * z)
             .collect())
     }
-    /// Apply independent Gaussian white noise to `value` using an internal tick counter.
-    pub fn apply(&self, value: &[f64], _dt: f64) -> Vec<f64> {
-        static TICK: AtomicU64 = AtomicU64::new(0);
-        let tick = TICK.fetch_add(1, Ordering::Relaxed);
-        // Use a distinct stream from Noise even at the same tick.
-        let z = philox_native::philox::standard_normals(0, tick, 0x4000_0001, value.len());
+    /// Apply independent Gaussian white noise to `value` and advance this object's draw counter.
+    ///
+    /// The draws are those of `Noise` with covariance `sigma^2 I` and the same seed.
+    pub fn apply(&mut self, value: &[f64], _dt: f64) -> Vec<f64> {
+        let z =
+            philox_native::philox::standard_normals(self.seed, self.tick, 0x4000_0000, value.len());
+        self.tick += 1;
         value
             .iter()
             .zip(z)

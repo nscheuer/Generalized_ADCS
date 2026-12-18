@@ -63,16 +63,17 @@ class CoupledDOP853Propagator:
     """Adaptive DOP853 for the same coupled dynamics as RK4.
 
     ``dt`` sets the initial proposed step and the base clock in seconds.
-    ``max_step`` caps every trial. In ``simulate()``, the integrator stops
-    at recording times, so changing ``ResultsFormat.N`` can change the
-    accepted steps and the trajectory. Check convergence at common times
-    with a smaller ``max_step`` and tighter tolerances.
+    ``max_step`` defaults to ``dt``. Set a larger value to allow adaptive
+    growth or pass ``np.inf`` to remove the cap. Recording uses dense output
+    between accepted steps. Control updates and held disturbances still
+    impose step boundaries. Check convergence with smaller caps and tighter
+    tolerances at the same physical times.
     """
 
-    def __init__(self, dt, rtol=1e-9, atol=1e-12, max_step=np.inf, min_step=1e-6):
+    def __init__(self, dt, rtol=1e-9, atol=1e-12, max_step=None, min_step=1e-6):
         self.dt = float(dt)
         self.rtol = float(rtol)
-        self.max_step = float(max_step)
+        self.max_step = self.dt if max_step is None else float(max_step)
         self.min_step = float(min_step)
         absolute = np.asarray(atol, dtype=np.float64)
         self._scalar_atol = absolute.ndim == 0

@@ -47,6 +47,7 @@ fn _frames(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
         transform_covariance,
         gcrf_to_lvlh_matrix,
         gcrf_to_ecef_matrix,
+        gcrf_to_ecef_matrix_rate,
         ecef_to_gcrf_matrix,
         gcrf_to_teme_matrix,
         teme_to_gcrf_matrix,

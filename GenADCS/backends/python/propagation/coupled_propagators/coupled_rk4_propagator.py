@@ -10,6 +10,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel im
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     live_trace,
+    loaded_estimator_kind,
     new_estimator_work,
     switch_estimator,
     EST_NONE,
@@ -22,6 +23,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.b
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -189,6 +191,7 @@ def _integrate_chunk(
                 adcs_work,
                 kind,
                 live.q,
+                live.w,
                 int(sm_scalars[1]),
                 int(sm_scalars[2]),
                 int(sm_scalars[3]),
@@ -202,6 +205,7 @@ def _integrate_chunk(
                 est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
                 est_work,
+                orbit_rt,
             )
         if on_sensor:
             tick = completed // sensor_every
@@ -260,6 +264,8 @@ def _integrate_chunk(
                     orbit[0:3],
                     orbit_record_width(orbit_rt),
                     history_every,
+                    orbit_state=orbit,
+                    orbit_rt=orbit_rt,
                 )
             if ctrl_rt.enabled:
                 (
@@ -292,6 +298,10 @@ def _integrate_chunk(
                     last_ff_w,
                     last_ref_torque,
                     goal_y,
+                    missing_goal_orbit(orbit_rt),
+                    orbit_rt=orbit_rt,
+                    est_work=est_work,
+                    loaded_kind=loaded_estimator_kind(est_rt, est_work),
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -502,6 +512,7 @@ class CoupledRK4Propagator:
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
             (model_satellite if model_satellite is not None else satellite).adcs.sensors,
+            satellite,
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows,
@@ -539,6 +550,7 @@ class CoupledRK4Propagator:
             base_mtq_max,
             est_rt,
             est_inherit,
+            orbit_rt,
         )
         sm_scalars = np.array(
             [
@@ -622,6 +634,8 @@ class CoupledRK4Propagator:
                 cov_start,
                 orbit[0:3],
                 orbit_record_width(orbit_rt),
+                orbit_state=orbit,
+                orbit_rt=orbit_rt,
             )
             if ctrl_rt.enabled:
                 (
@@ -654,6 +668,10 @@ class CoupledRK4Propagator:
                     last_ff_w,
                     last_ref_torque,
                     goal_y=goal_state(y, orbit),
+                    orbit_missing=missing_goal_orbit(orbit_rt),
+                    orbit_rt=orbit_rt,
+                    est_work=est_work,
+                    loaded_kind=loaded_estimator_kind(est_rt, est_work),
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q

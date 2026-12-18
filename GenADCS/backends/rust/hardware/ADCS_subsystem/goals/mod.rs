@@ -30,8 +30,8 @@ pub use angular_rate_goal::AngularRateGoal;
 pub use anti_bfield_goal::AntiBFieldGoal;
 pub use bfield_goal::BFieldGoal;
 pub use bfield_goal_base::{
-    bfield_reference, field_and_rate, shared_field_model, GoalFieldModel, MagneticFieldGoal,
-    MagneticFieldGoalMode, FIELD_RATE_STEP_S, PERP_FALLBACK_TOLERANCE,
+    bfield_reference, shared_field_model, GoalFieldModel, MagneticFieldGoal, MagneticFieldGoalMode,
+    PERP_FALLBACK_TOLERANCE,
 };
 pub use coordinate_fmc_goal::CoordinateFMCGoal;
 pub use coordinate_goal::CoordinateGoal;

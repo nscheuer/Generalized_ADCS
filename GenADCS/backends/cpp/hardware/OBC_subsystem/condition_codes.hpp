@@ -36,6 +36,7 @@ inline constexpr int FDIR_ANGULAR_RATE = 1;
 inline constexpr int FDIR_WHEEL_SAT = 2;
 inline constexpr int FDIR_ACE = 3;
 inline constexpr int FDIR_COV = 4;
+inline constexpr std::size_t UNAVAILABLE_SLOT = 4;
 inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
 inline constexpr std::size_t OBC_WORK_BASE = 6;
 inline constexpr double R_EARTH_M = 6378137.0;

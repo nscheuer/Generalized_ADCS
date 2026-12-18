@@ -7,7 +7,9 @@ use crate::runtime_codes::{
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
+use super::attitude_sequential_ukf::{
+    chart_limited_alpha, fine_deviations, matmul6, second_order_noise,
+};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
@@ -697,6 +699,7 @@ fn correct_srukf_m<const M: usize>(
     w_c: &[f64; SIGMA_COUNT],
     s_r: [[f64; M]; M],
     residual: [f64; 3],
+    gyro_mount: Option<Mat3>,
 ) -> Result<SquareRootCorrection, &'static str> {
     // Build compound matrix of size (12 + M) x M (max 15 x M).
     let mut compound = [[0.0; M]; 15];
@@ -768,19 +771,6 @@ fn correct_srukf_m<const M: usize>(
     let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
     let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
 
-    let mut s_raw = s_mat;
-    for j in 0..M {
-        let mut u_col = [0.0; 6];
-        for a in 0..6 {
-            let mut sum = 0.0;
-            for k in j..M {
-                sum += gain[a][k] * s_z[k][j];
-            }
-            u_col[a] = sum;
-        }
-        s_raw = cholupdate(s_raw, u_col, -1.0, false)?;
-    }
-
     let mut reset = identity6();
     let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
@@ -788,17 +778,52 @@ fn correct_srukf_m<const M: usize>(
             reset[i][j] = jl[i][j];
         }
     }
-    let mut a_post = [[0.0; 6]; 6];
-    for i in 0..6 {
-        for j in 0..6 {
-            let mut sum = 0.0;
-            for k in 0..6 {
-                sum += reset[j][k] * s_raw[k][i];
+    let s_next = if let Some(mount) = gyro_mount {
+        // QR of the reset Joseph factors [ (I - K H) S, K S_r ] transposed.
+        let mut map = identity6();
+        for i in 0..6 {
+            for j in 0..3 {
+                for k in 0..M {
+                    map[i][j + 3] -= gain[i][k] * mount[k][j];
+                }
             }
-            a_post[i][j] = sum;
         }
-    }
-    let s_next = qr_to_lower::<6, 6>(a_post, 6);
+        let prior = matmul6(reset, matmul6(map, s_mat));
+        let mut factors = [[0.0; 6]; 9];
+        for i in 0..6 {
+            for j in 0..6 {
+                factors[i][j] = prior[j][i];
+            }
+        }
+        for j in 0..6 {
+            for k in 0..6 {
+                for h in 0..M {
+                    let kg = reset[j][k] * gain[k][h];
+                    for i in 0..M {
+                        factors[6 + i][j] += kg * s_r[h][i];
+                    }
+                }
+            }
+        }
+        qr_to_lower::<9, 6>(factors, 6 + M)
+    } else {
+        let mut s_raw = s_mat;
+        for (j, _) in s_z.iter().enumerate() {
+            let mut u_col = [0.0; 6];
+            for a in 0..6 {
+                let mut sum = 0.0;
+                for k in j..M {
+                    sum += gain[a][k] * s_z[k][j];
+                }
+                u_col[a] = sum;
+            }
+            s_raw = cholupdate(s_raw, u_col, -1.0, false)?;
+        }
+        qr_to_lower::<6, 6>(
+            super::attitude_sequential_ukf::transpose6(matmul6(reset, s_raw)),
+            6,
+        )
+    };
 
     let mut p_zz = [[0.0; 3]; 3];
     for a in 0..M {
@@ -845,6 +870,7 @@ fn correct_srukf(
     residual: [f64; 3],
     width: usize,
     extra_noise: Option<[[f64; 2]; 2]>,
+    gyro_mount: Option<Mat3>,
 ) -> Result<SquareRootCorrection, &'static str> {
     match width {
         1 => {
@@ -853,14 +879,14 @@ fn correct_srukf(
             } else {
                 [[chol_i[0][0]]]
             };
-            correct_srukf_m::<1>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correct_srukf_m::<1>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, None)
         }
         2 => {
             let mut s_r = [[chol_i[0][0], chol_i[0][1]], [chol_i[1][0], chol_i[1][1]]];
             if let Some(extra) = extra_noise {
                 s_r = noise_sqrt_plus(s_r, extra);
             }
-            correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, None)
         }
         3 => {
             let s_r = [
@@ -868,7 +894,7 @@ fn correct_srukf(
                 [chol_i[1][0], chol_i[1][1], chol_i[1][2]],
                 [chol_i[2][0], chol_i[2][1], chol_i[2][2]],
             ];
-            correct_srukf_m::<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correct_srukf_m::<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, gyro_mount)
         }
         _ => Err("unsupported measurement width"),
     }
@@ -1028,27 +1054,10 @@ fn step_impl(
         if kind == SENSOR_GYROSCOPE {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mount = dcm(mount_q);
-            let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
-            let mut z_mean = [0.0; 3];
-            for k in 0..SIGMA_COUNT {
-                let rot_w = mul3v(mount, w_pts[k]);
-                z_pts[k] = [
-                    rot_w[0] + config.bias[i][0],
-                    rot_w[1] + config.bias[i][1],
-                    rot_w[2] + config.bias[i][2],
-                ];
-                z_mean[0] += w_m[k] * z_pts[k][0];
-                z_mean[1] += w_m[k] * z_pts[k][1];
-                z_mean[2] += w_m[k] * z_pts[k][2];
-            }
-            let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
-            for k in 0..SIGMA_COUNT {
-                dz_pts[k] = [
-                    z_pts[k][0] - z_mean[0],
-                    z_pts[k][1] - z_mean[1],
-                    z_pts[k][2] - z_mean[2],
-                ];
-            }
+            // A fixed bias shifts only the mean. Rotate deviations directly.
+            let central = mul3v(mount, w);
+            let z_mean: [f64; 3] = std::array::from_fn(|a| central[a] + config.bias[i][a]);
+            let dz_pts = dx_pts.map(|dx| mul3v(mount, [dx[3], dx[4], dx[5]]));
             let residual = [
                 observed[0] - z_mean[0],
                 observed[1] - z_mean[1],
@@ -1067,6 +1076,7 @@ fn step_impl(
                 residual,
                 3,
                 None,
+                Some(mount),
             ))?
             else {
                 config.report_skipped(
@@ -1114,6 +1124,7 @@ fn step_impl(
                 scalars_i,
                 residual,
                 3,
+                None,
                 None,
             ))?
             else {
@@ -1215,6 +1226,7 @@ fn step_impl(
                 residual,
                 meas_width,
                 extra_noise,
+                None,
             ))?
             else {
                 config.report_skipped(

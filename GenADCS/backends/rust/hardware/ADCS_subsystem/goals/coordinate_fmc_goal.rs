@@ -1,14 +1,13 @@
 use frames_native::ecef_to_gcrf_matrix_native;
-use math_native::dcm_to_quaternion_native;
-use nalgebra::{Matrix3, Vector3};
+use nalgebra::Vector3;
 
-use super::coordinate_goal::{finish_dcm, CoordinateGoal};
+use super::coordinate_goal::CoordinateGoal;
 use super::goal::{
     validate_reference_state, vec_add, vec_cross, vec_dot, vec_norm, vec_scale, vec_sub, Goal,
     GoalReference,
 };
 use super::kepler::keplerian_step_native;
-use super::orbit_goal_base::pointing_reference;
+use super::orbit_goal_base::{frame_reference, pointing_reference, unit_rate};
 
 /// Earth rotation rate relative to inertial space, as in the atmosphere model.
 const EARTH_RATE: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
@@ -60,44 +59,30 @@ fn unit(vector: [f64; 3]) -> [f64; 3] {
     vec_scale(vector, 1.0 / vec_norm(vector))
 }
 
-/// Frame with body +Z on `z_axis` and +X along the projected velocity.
-fn line_of_sight_dcm(
-    position: [f64; 3],
-    velocity: [f64; 3],
-    z_axis: [f64; 3],
-) -> Result<Matrix3<f64>, String> {
-    let mut x_raw = vec_sub(velocity, vec_scale(z_axis, vec_dot(velocity, z_axis)));
-    let mut x_norm = vec_norm(x_raw);
-    if x_norm < 1e-12 {
-        let radial = unit(position);
-        x_raw = vec_sub(radial, vec_scale(z_axis, vec_dot(radial, z_axis)));
-        x_norm = vec_norm(x_raw);
-    }
-    if x_norm < 1e-12 {
-        return Err("coordinate FMC roll reference is degenerate".into());
-    }
-    Ok(finish_dcm(z_axis, x_raw, x_norm))
-}
-
 #[derive(Clone, Copy)]
 struct LineOfSight {
     valid: bool,
     direction: [f64; 3],
+    rate: [f64; 3],
     cos_off_nadir: f64,
     sin_elevation: f64,
-    closest_offset: f64,
 }
 
-/// Forward-motion-compensation line of sight for one orbit state.
+/// Forward-motion-compensation line of sight and its rate for one state.
 ///
 /// `position` and `velocity` are in an inertial frame whose axes coincide with
-/// the Earth-fixed axes when `earth_angle` is zero; an Earth-fixed vector `p`
-/// sits at `Rz(earth_angle + rate * s) p` after `s` seconds. The orbit is
-/// moved to other times with a two-body Kepler step.
+/// the Earth-fixed axes now; an Earth-fixed vector `p` sits at
+/// `Rz(rate * s) p` after `s` seconds. The orbit is moved to other times with
+/// a two-body Kepler step.
+///
+/// The rate is the exact time derivative along the two-body orbit. The
+/// closest-approach time `t_c` solves `F(x(t), t_c) = 0` on the Kepler flow,
+/// which is invariant under the flow, so by the implicit-function theorem
+/// `d(t_c - t)/dt = -1`: `t_c` and the closest-approach sub-point stay fixed
+/// and only the slowed time `t_c + (t - t_c) / n` moves, at `1 / n`.
 fn fmc_line_of_sight(
     position: [f64; 3],
     velocity: [f64; 3],
-    earth_angle: f64,
     target_ground: [f64; 3],
     height_m: f64,
     mu: f64,
@@ -107,9 +92,9 @@ fn fmc_line_of_sight(
     let mut result = LineOfSight {
         valid: false,
         direction: [0.0; 3],
+        rate: [0.0; 3],
         cos_off_nadir: 0.0,
         sin_elevation: 0.0,
-        closest_offset: offset_guess,
     };
     // 1. Newton on the squared chord between two WGS84 surface points.
     let mut offset = offset_guess;
@@ -117,20 +102,20 @@ fn fmc_line_of_sight(
     for _ in 0..NEWTON_ITERATIONS {
         let (closest_position, closest_velocity) =
             keplerian_step_native(position, velocity, mu, offset)?;
-        let target = rotate_about_z(target_ground, earth_angle + EARTH_RATE * offset);
+        let target = rotate_about_z(target_ground, EARTH_RATE * offset);
         let target_velocity = [-EARTH_RATE * target[1], EARTH_RATE * target[0], 0.0];
         let target_acceleration = [
             -EARTH_RATE * target_velocity[1],
             EARTH_RATE * target_velocity[0],
             0.0,
         ];
-        let (ground, rate, acceleration) = ground_kinematics(closest_position, closest_velocity);
+        let (ground, ground_rate, acceleration) =
+            ground_kinematics(closest_position, closest_velocity);
         let separation = vec_sub(ground, target);
-        let separation_rate = vec_sub(rate, target_velocity);
+        let separation_rate = vec_sub(ground_rate, target_velocity);
         let slope = vec_dot(separation_rate, separation_rate)
             + vec_dot(separation, vec_sub(acceleration, target_acceleration));
         if !(slope > 0.0) {
-            result.closest_offset = offset;
             return Ok(result);
         }
         let change = vec_dot(separation, separation_rate) / slope;
@@ -140,54 +125,88 @@ fn fmc_line_of_sight(
             break;
         }
     }
-    result.closest_offset = offset;
     if !converged {
         return Ok(result);
     }
 
     // 2. Earth-fixed sub-satellite directions at closest approach and at the
     //    slowed time tau = t_c + (t - t_c) / n, i.e. (1 - 1/n) of the way from
-    //    now to closest approach.
+    //    now to closest approach. The slowed sub-point moves at 1/n of the
+    //    Earth-fixed ground rate there.
     let (closest_position, _) = keplerian_step_native(position, velocity, mu, offset)?;
-    let sub_closest = unit(rotate_about_z(
-        closest_position,
-        -(earth_angle + EARTH_RATE * offset),
-    ));
+    let sub_closest = unit(rotate_about_z(closest_position, -EARTH_RATE * offset));
     let slowed_offset = offset * (1.0 - 1.0 / fmc_level);
-    let (slowed_position, _) = keplerian_step_native(position, velocity, mu, slowed_offset)?;
-    let sub_slowed = unit(rotate_about_z(
-        slowed_position,
-        -(earth_angle + EARTH_RATE * slowed_offset),
-    ));
+    let (slowed_position, slowed_velocity) =
+        keplerian_step_native(position, velocity, mu, slowed_offset)?;
+    let earth_rate = [0.0, 0.0, EARTH_RATE];
+    let (sub_slowed, sub_slowed_dot) = unit_rate(
+        rotate_about_z(slowed_position, -EARTH_RATE * slowed_offset),
+        vec_scale(
+            rotate_about_z(
+                vec_sub(slowed_velocity, vec_cross(earth_rate, slowed_position)),
+                -EARTH_RATE * slowed_offset,
+            ),
+            1.0 / fmc_level,
+        ),
+    )?;
 
     // 3. Carry the target along the ground track by the rotation that takes the
     //    closest-approach sub-point to the slowed sub-point.
     let target_unit = unit(target_ground);
     let axis = vec_cross(sub_closest, sub_slowed);
+    let axis_dot = vec_cross(sub_closest, sub_slowed_dot);
     let cos_arc = vec_dot(sub_closest, sub_slowed);
-    let aim_unit = unit(vec_add(
+    let cos_arc_dot = vec_dot(sub_closest, sub_slowed_dot);
+    let along = vec_dot(axis, target_unit) / (1.0 + cos_arc);
+    let along_dot = (vec_dot(axis_dot, target_unit) - along * cos_arc_dot) / (1.0 + cos_arc);
+    let (aim_unit, aim_unit_dot) = unit_rate(
         vec_add(
-            vec_scale(target_unit, cos_arc),
-            vec_cross(axis, target_unit),
+            vec_add(
+                vec_scale(target_unit, cos_arc),
+                vec_cross(axis, target_unit),
+            ),
+            vec_scale(axis, along),
         ),
-        vec_scale(axis, vec_dot(axis, target_unit) / (1.0 + cos_arc)),
-    ));
+        vec_add(
+            vec_add(
+                vec_scale(target_unit, cos_arc_dot),
+                vec_cross(axis_dot, target_unit),
+            ),
+            vec_add(vec_scale(axis_dot, along), vec_scale(axis, along_dot)),
+        ),
+    )?;
     // Add geodetic height along the local vertical at the new surface point.
     let gradient = wgs84_metric(aim_unit);
-    let radius = WGS84_SEMI_MAJOR_M / vec_dot(aim_unit, gradient).sqrt();
-    let normal = unit(gradient);
+    let gradient_dot = wgs84_metric(aim_unit_dot);
+    let quadric = vec_dot(aim_unit, gradient);
+    let radius = WGS84_SEMI_MAJOR_M / quadric.sqrt();
+    let radius_dot = -radius * vec_dot(aim_unit_dot, gradient) / quadric;
+    let (normal, normal_dot) = unit_rate(gradient, gradient_dot)?;
     let aim = vec_add(vec_scale(aim_unit, radius), vec_scale(normal, height_m));
+    let aim_dot = vec_add(
+        vec_add(
+            vec_scale(aim_unit, radius_dot),
+            vec_scale(aim_unit_dot, radius),
+        ),
+        vec_scale(normal_dot, height_m),
+    );
 
-    // 4. Line of sight, off-nadir angle and elevation at the aim point.
-    let position_fixed = rotate_about_z(position, -earth_angle);
-    let relative = vec_sub(aim, position_fixed);
+    // 4. Line of sight, off-nadir angle and elevation at the aim point. The
+    //    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
+    //    line of sight turns with the Earth in the inertial frame.
+    let relative = vec_sub(aim, position);
     let distance = vec_norm(relative);
     if distance == 0.0 {
         return Ok(result);
     }
-    result.cos_off_nadir = -vec_dot(relative, position_fixed) / (distance * vec_norm(position));
+    result.cos_off_nadir = -vec_dot(relative, position) / (distance * vec_norm(position));
     result.sin_elevation = -vec_dot(relative, normal) / distance;
-    result.direction = rotate_about_z(vec_scale(relative, 1.0 / distance), earth_angle);
+    let (direction, fixed_rate) = unit_rate(
+        relative,
+        vec_add(vec_sub(aim_dot, velocity), vec_cross(earth_rate, position)),
+    )?;
+    result.direction = direction;
+    result.rate = vec_add(fixed_rate, vec_cross(earth_rate, direction));
     result.valid = true;
     Ok(result)
 }
@@ -275,76 +294,41 @@ impl Goal for CoordinateFMCGoal {
             CoordinateGoal::geodetic_to_ecef(self.coordinate.lat_deg, self.coordinate.lon_deg, 0.0);
         let height_m = self.coordinate.alt_km * 1000.0;
 
-        // Half-width of the central difference that gives the reference rate.
-        let step = 0.25;
-        let (plus_position, plus_velocity) = keplerian_step_native(position, velocity, mu, step)?;
-        let (minus_position, minus_velocity) =
-            keplerian_step_native(position, velocity, mu, -step)?;
-
         let mut in_pass = false;
         let mut z_axis = [0.0; 3];
-        let mut z_plus = [0.0; 3];
-        let mut z_minus = [0.0; 3];
+        let mut z_dot = [0.0; 3];
         // Use the WGS84 tangent plane at the specified target.
         let up = wgs84_metric(target_ground);
         if vec_dot(vec_sub(position, target_ground), up) >= height_m * vec_norm(up) {
             let now = fmc_line_of_sight(
                 position,
                 velocity,
-                0.0,
                 target_ground,
                 height_m,
                 mu,
                 self.fmc_level,
                 0.0,
             )?;
-            if now.valid
+            in_pass = now.valid
                 && now.cos_off_nadir >= self.max_off_nadir_deg.to_radians().cos()
-                && now.sin_elevation >= MIN_SIN_ELEVATION
-            {
-                let plus = fmc_line_of_sight(
-                    plus_position,
-                    plus_velocity,
-                    EARTH_RATE * step,
-                    target_ground,
-                    height_m,
-                    mu,
-                    self.fmc_level,
-                    now.closest_offset - step,
-                )?;
-                let minus = fmc_line_of_sight(
-                    minus_position,
-                    minus_velocity,
-                    -EARTH_RATE * step,
-                    target_ground,
-                    height_m,
-                    mu,
-                    self.fmc_level,
-                    now.closest_offset + step,
-                )?;
-                in_pass = plus.valid && minus.valid;
-                z_axis = now.direction;
-                z_plus = plus.direction;
-                z_minus = minus.direction;
-            }
+                && now.sin_elevation >= MIN_SIN_ELEVATION;
+            z_axis = now.direction;
+            z_dot = now.rate;
         }
         if !in_pass {
-            z_axis = vec_scale(unit(position), -1.0);
-            z_plus = vec_scale(unit(plus_position), -1.0);
-            z_minus = vec_scale(unit(minus_position), -1.0);
+            (z_axis, z_dot) = unit_rate(vec_scale(position, -1.0), vec_scale(velocity, -1.0))?;
         }
 
+        let frame_to_gcrf = gcrf_to_frame.transpose();
+        let z_gcrf: [f64; 3] = (frame_to_gcrf * Vector3::from(z_axis)).into();
+        let z_dot_gcrf: [f64; 3] = (frame_to_gcrf * Vector3::from(z_dot)).into();
         if !self.constrain_roll() {
-            let frame_to_gcrf = gcrf_to_frame.transpose();
-            let z = frame_to_gcrf * Vector3::from(z_axis);
-            let z_dot =
-                frame_to_gcrf * Vector3::from(vec_scale(vec_sub(z_plus, z_minus), 1.0 / (2.0 * step)));
             // Free roll uses no roll axis.
             let unused = [0.0; 3];
             return pointing_reference(
                 state,
-                z.into(),
-                z_dot.into(),
+                z_gcrf,
+                z_dot_gcrf,
                 unused,
                 unused,
                 self.coordinate.boresight(),
@@ -352,18 +336,18 @@ impl Goal for CoordinateFMCGoal {
             );
         }
 
-        let dcm = line_of_sight_dcm(position, velocity, z_axis)?;
-        let dcm_plus = line_of_sight_dcm(plus_position, plus_velocity, z_plus)?;
-        let dcm_minus = line_of_sight_dcm(minus_position, minus_velocity, z_minus)?;
-        let dcm_dot = (dcm_plus - dcm_minus) / (2.0 * step);
-        let omega_skew_body = -dcm_dot * dcm.transpose();
-        let body_rate = [
-            0.5 * (omega_skew_body[(2, 1)] - omega_skew_body[(1, 2)]),
-            0.5 * (omega_skew_body[(0, 2)] - omega_skew_body[(2, 0)]),
-            0.5 * (omega_skew_body[(1, 0)] - omega_skew_body[(0, 1)]),
-        ];
-        let quaternion =
-            dcm_to_quaternion_native(dcm * gcrf_to_frame).map_err(|e| e.to_string())?;
-        Ok((Some(quaternion), Some(body_rate)))
+        // Body +X follows the velocity projected normal to the line of sight,
+        // or the radial direction when they are parallel; the rate is exact.
+        let position_gcrf: [f64; 3] = position_gcrf.into();
+        let velocity_gcrf: [f64; 3] = velocity_gcrf.into();
+        let mut x_raw = velocity_gcrf;
+        let mut x_dot_raw = vec_scale(position_gcrf, -mu / vec_norm(position_gcrf).powi(3));
+        if vec_norm(vec_sub(x_raw, vec_scale(z_gcrf, vec_dot(x_raw, z_gcrf)))) < 1e-12 {
+            (x_raw, x_dot_raw) = unit_rate(position_gcrf, velocity_gcrf)?;
+            if vec_norm(vec_sub(x_raw, vec_scale(z_gcrf, vec_dot(x_raw, z_gcrf)))) < 1e-12 {
+                return Err("coordinate FMC roll reference is degenerate".into());
+            }
+        }
+        frame_reference(z_gcrf, z_dot_gcrf, x_raw, x_dot_raw, [0.0, 0.0, 1.0])
     }
 }

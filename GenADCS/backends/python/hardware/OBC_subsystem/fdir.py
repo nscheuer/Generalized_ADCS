@@ -15,7 +15,7 @@ class FDIRMonitor:
 
 @dataclass(frozen=True, slots=True)
 class AngularRateMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when the magnitude of the simulated body rate exceeds ``max_rate`` (rad/s)."""
+    """Trigger an FDIR fault when the onboard body rate magnitude exceeds ``max_rate`` (rad/s)."""
 
     max_rate: float
     name: str = "angular_rate"

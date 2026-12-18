@@ -110,6 +110,7 @@
     "VELOCITY": 3
   },
   "obc_work": {
+    "UNAVAILABLE_SLOT": 4,
     "ESTIMATOR_FAILED_SLOT": 5
   },
   "controllers": {

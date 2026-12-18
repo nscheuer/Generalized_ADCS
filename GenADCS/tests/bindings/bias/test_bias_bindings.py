@@ -285,3 +285,66 @@ def test_cpp_accelerometer_pickle_keeps_the_bias_model() -> None:
         restored.noiseless_biased_measurement(*args),
         sensor.noiseless_biased_measurement(*args),
     )
+
+
+@pytest.mark.parametrize("shape", [(2, 1), (1, 2)])
+def test_apply_rejects_matrix_with_correct_width(
+    models: ModuleType, shape: tuple[int, int]
+) -> None:
+    model = models.Bias([1.0, 2.0])
+    with pytest.raises(ValueError, match="matching shapes"):
+        model.apply(np.ones(shape), 0.0)
+
+
+def test_apply_requires_a_vector_even_for_one_channel(models: ModuleType) -> None:
+    model = models.Bias(1.0)
+    with pytest.raises(ValueError, match="matching shapes"):
+        model.apply(20.0, 0.0)
+    result = model.apply([20.0], 0.0)
+    assert np.shape(result) == (1,)
+    np.testing.assert_array_equal(result, [21.0])
+
+
+def test_apply_preserves_strided_vector_order(models: ModuleType) -> None:
+    model = models.Bias([1.0, 2.0])
+    result = model.apply(np.array([30.0, 20.0])[::-1], 0.0)
+    np.testing.assert_array_equal(result, [21.0, 32.0])
+
+
+@pytest.mark.parametrize(
+    "name", ["bias", "std_bias", "drift_rate", "scale_factor_error", "lower", "upper"]
+)
+@pytest.mark.parametrize("shape", [(2, 1), (1, 2), (1, 1, 1)])
+def test_bias_constructor_rejects_extra_axes(
+    models: ModuleType, name: str, shape: tuple[int, ...]
+) -> None:
+    value = np.zeros(shape)
+    kwargs: dict[str, Any]
+    if name == "lower":
+        kwargs = {"bounds": (value, 1.0)}
+    elif name == "upper":
+        kwargs = {"bounds": (-1.0, value)}
+    else:
+        kwargs = {name: value}
+    with pytest.raises(ValueError, match="scalar or one-dimensional"):
+        models.Bias(**kwargs)
+
+
+def test_bias_constructor_rejects_empty_channels(models: ModuleType) -> None:
+    with pytest.raises(ValueError):
+        models.Bias([])
+
+
+@pytest.mark.parametrize("bounds", [(), (-1.0,), (-1.0, 1.0, 2.0)])
+def test_bias_constructor_requires_two_bounds(
+    models: ModuleType, bounds: tuple[float, ...]
+) -> None:
+    with pytest.raises(ValueError):
+        models.Bias(0.0, bounds=bounds)
+
+
+def test_bias_constructor_strided_broadcast(models: ModuleType) -> None:
+    offsets = np.array([2.0, 1.0])[::-1]
+    model = models.Bias(offsets, 0.0, (0.0, [10.0, 20.0]), drift_rate=0.5)
+    model.advance(2.0)
+    np.testing.assert_array_equal(model.apply([10.0, 20.0], 0.0), [12.0, 23.0])

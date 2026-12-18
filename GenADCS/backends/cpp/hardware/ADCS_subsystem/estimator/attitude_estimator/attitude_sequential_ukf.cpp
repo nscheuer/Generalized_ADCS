@@ -340,9 +340,9 @@ void correct_unscented(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                        const Eigen::Matrix<double, M, M> &r,
                        const Eigen::Matrix<double, M, 1> &residual,
                        Eigen::Matrix<double, M, M> &p_zz_out,
-                       Eigen::Matrix<double, kDim, M> &gain_out) {
-  Eigen::Matrix<double, M, M> p_zz =
-      dz_pts.transpose() * w_c.asDiagonal() * dz_pts + r;
+                       Eigen::Matrix<double, kDim, M> &gain_out,
+                       const Eigen::Matrix<double, M, 3> *gyro_mount = nullptr) {
+  Eigen::Matrix<double, M, M> p_zz = dz_pts.transpose() * w_c.asDiagonal() * dz_pts + r;
   p_zz = 0.5 * (p_zz + p_zz.transpose());
   const Eigen::Matrix<double, kDim, M> p_xz =
       dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
@@ -356,7 +356,16 @@ void correct_unscented(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   const Q q_next = (expmap(delta.head<3>()) * q).normalized();
   const Eigen::Vector3d w_next = w + delta.tail<3>();
 
-  Matrix6 p_raw = p - gain * p_zz * gain.transpose();
+  Matrix6 p_raw;
+  if (gyro_mount) {
+    // Joseph form for H = [0, mount]. Preserve small gyro variances when
+    // the prior and the covariance removed by the update nearly coincide.
+    Matrix6 a = Matrix6::Identity();
+    a.rightCols<3>() -= gain * (*gyro_mount);
+    p_raw = a * p * a.transpose() + gain * r * gain.transpose();
+  } else {
+    p_raw = p - gain * p_zz * gain.transpose();
+  }
   Matrix6 reset = Matrix6::Identity();
   reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
   Matrix6 p_next = reset * p_raw * reset.transpose();
@@ -645,20 +654,16 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
         const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
 
-        Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-        for (int k = 0; k < kSigmaCount; ++k) {
-          z_pts.row(k) = (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
-        }
-        const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
+        // A fixed bias shifts only the mean. Rotate deviations directly.
+        const Eigen::Vector3d z_mean = mount * w + sensor.bias;
         const Eigen::Matrix<double, kSigmaCount, 3> dz_pts =
-            z_pts.rowwise() - z_mean.transpose();
+            dx_pts.rightCols<3>() * mount.transpose();
         const Eigen::Vector3d residual = observed - z_mean;
         const Eigen::Matrix3d r = sensor_noise_matrix<3>(sensor);
 
         Eigen::Matrix3d innovation;
         Eigen::Matrix<double, kDim, 3> gain;
-        correct_unscented<3>(q, w, p, dx_pts, dz_pts, w_c, r, residual,
-                             innovation, gain);
+        correct_unscented<3>(q, w, p, dx_pts, dz_pts, w_c, r, residual, innovation, gain, &mount);
         if (output != nullptr) {
           const Eigen::Vector3d post_res = observed - (mount * w + sensor.bias);
           record_measurement_diagnostics<3>(*output, row, residual, innovation,
@@ -745,6 +750,7 @@ State AttitudeSequentialUKF::predict(const State &state,
                                      const Eigen::Matrix3d &acceleration_psd,
                                      double dt, double alpha, double beta,
                                      double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -761,6 +767,7 @@ State AttitudeSequentialUKF::predict_dynamics(const State &state,
                                 double dt, const ProcessModel &model,
                                 const ProcessInputs &inputs, double alpha,
                                 double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -780,6 +787,7 @@ State AttitudeSequentialUKF::step(const State &state,
                                   double alpha, double beta, double kappa,
                                   bool fine_sensor_underweighting, bool no_reading_update,
                                   bool sun_lit) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");

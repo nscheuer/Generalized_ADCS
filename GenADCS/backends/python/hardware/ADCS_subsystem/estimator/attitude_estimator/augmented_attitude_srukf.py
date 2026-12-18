@@ -53,6 +53,7 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
+from .innovation import report_skipped_update
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -110,6 +111,7 @@ def _predict_sqrt_augmented(
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
     n_total = s_mat.shape[0]
@@ -445,11 +447,7 @@ def _step_augmented_srukf(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: augmented SRUKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -467,9 +465,7 @@ def _step_augmented_srukf(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         q, w, aug_state, s_mat, s_z, gain = correction
         if diagnostics is not None and flags & 0x370:

@@ -1,23 +1,18 @@
-#include "uncoupled.hpp"
-#include "../helpers/math/time/time_grid.hpp"
-#include "attitude_propagators/simulation_sampling.hpp"
-#include "control_loop.hpp"
-#include "coupled_propagators/runtime_python.hpp"
-#include "orbital_propagators/tle.hpp"
-#include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
-#include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
-#include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
-#include "../hardware/ADCS_subsystem/controllers/lovera.hpp"
-#include "../hardware/ADCS_subsystem/controllers/magspin.hpp"
-#include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
-#include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
-#include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
-#include "../hardware/ADCS_subsystem/controllers/feedback/quaternionpd.hpp"
-#include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/l2allocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/linftyallocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/lpallocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/qpallocator.hpp"
+#include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
+#include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
+#include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
+#include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedback/quaternionpd.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
+#include "../hardware/ADCS_subsystem/controllers/lovera.hpp"
+#include "../hardware/ADCS_subsystem/controllers/magspin.hpp"
+#include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
+#include "../hardware/ADCS_subsystem/controllers/wisniewski_pd.hpp"
 #include "../hardware/ADCS_subsystem/goals/along_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/angular_rate_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/anti_bfield_goal.hpp"
@@ -34,6 +29,12 @@
 #include "../hardware/ADCS_subsystem/goals/vector_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/velocity_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/zenith_goal.hpp"
+#include "../helpers/math/time/time_grid.hpp"
+#include "attitude_propagators/simulation_sampling.hpp"
+#include "control_loop.hpp"
+#include "coupled_propagators/runtime_python.hpp"
+#include "orbital_propagators/tle.hpp"
+#include "uncoupled.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -224,9 +225,13 @@ extract_controller(const py::handle &input) {
         obj.attr("kp").cast<Eigen::Matrix3d>(), obj.attr("kd").cast<Eigen::Matrix3d>(),
         obj.attr("epsilon").cast<double>(), obj.attr("gyro_compensation").cast<bool>());
   if (tname == "Wisniewski")
-    return std::make_shared<c::Wisniewski>(obj.attr("kp").cast<Eigen::Matrix3d>(),
-                                           obj.attr("kd").cast<Eigen::Matrix3d>(),
+    return std::make_shared<c::Wisniewski>(obj.attr("lambda_s").cast<Eigen::Matrix3d>(),
+                                           obj.attr("lambda_q").cast<Eigen::Matrix3d>(),
                                            obj.attr("gyro_compensation").cast<bool>());
+  if (tname == "WisniewskiPD")
+    return std::make_shared<c::WisniewskiPD>(obj.attr("kp").cast<Eigen::Matrix3d>(),
+                                             obj.attr("kd").cast<Eigen::Matrix3d>(),
+                                             obj.attr("gyro_compensation").cast<bool>());
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
     if (!obj.attr("max_dipole").is_none()) {
@@ -840,15 +845,16 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
 }
 
 // Set the enable flags and limits of the wheels, magnetorquers and thrusters.
-// Returns the maximum momentum of each wheel.
+// Return the capacity assumed by the OBC. Physical saturation stays in runtime.
 std::vector<double> set_actuators(const py::object &adcs, const omni::propagation::Runtime &runtime,
                                   const omni::propagation::ModelSatellite *model,
                                   omni::propagation::ControlLoopContext &ctx) {
+  const auto &capacity = model ? model->wheel_max_momentum : runtime.wheel_max_momentum;
   std::vector<double> rw_max_momentum;
+  for (Eigen::Index i = 0; i < capacity.size(); ++i)
+    rw_max_momentum.push_back(capacity[i]);
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
-    rw_max_momentum.push_back(
-        py::hasattr(rw, "max_momentum") ? rw.attr("max_momentum").cast<double>() : 0.0);
     rw_max_t.push_back(rw.attr("max_torque").cast<double>());
     ctx.rw_enabled.push_back(py::hasattr(rw, "enabled") ? rw.attr("enabled").cast<bool>() : true);
   }

@@ -325,6 +325,18 @@ def _make_step(adcs_api: Any, filter_name: str, noiseless_fine: bool = False) ->
     return step_augmented
 
 
+# A direct step warns once for each fine sensor (sensors 1 and 2) it skips.
+SKIPPED_FINE_SENSORS = [
+    f"measurement update of sensor {i} skipped "
+    "(singular innovation covariance or non-finite prediction)"
+    for i in (1, 2)
+]
+
+
+def _skip_warnings(caught: Any) -> list[str]:
+    return sorted(str(w.message) for w in caught if "skipped" in str(w.message))
+
+
 def _same_rotation(q_a: np.ndarray, q_b: np.ndarray, atol: float) -> None:
     np.testing.assert_allclose(_dcm(np.asarray(q_a)), _dcm(q_b), atol=atol)
 
@@ -563,7 +575,9 @@ ROUNDOFF_Q = np.array([0.9159709167621041, 0.22585898054452858, -0.2903672225121
     ids=["original", "roundoff", "zero-time", "cross-covariance"],
 )
 def test_skipped_fine_sensor_is_reported(
-    adcs_api: Any, filter_name: str, capfd: Any, prior: np.ndarray,
+    adcs_api: Any,
+    filter_name: str,
+    prior: np.ndarray,
 ) -> None:
     """A fine sensor with a valid reading that cannot be used is skipped with a warning.
 
@@ -574,11 +588,9 @@ def test_skipped_fine_sensor_is_reported(
     """
     step = _make_step(adcs_api, filter_name, noiseless_fine=True)
     p0 = np.diag([0.0, 0.0, 0.0, 1e-4, 1e-4, 1e-4])
-    capfd.readouterr()
-    q1, w1, p1 = step(prior, PRIOR_RATE, p0, 0.0, READINGS)
-    captured = capfd.readouterr()
-    text = captured.out + captured.err
-    assert text.count("update skipped (innovation covariance is singular)") == 2, text
+    with pytest.warns(RuntimeWarning) as caught:
+        q1, w1, p1 = step(prior, PRIOR_RATE, p0, 0.0, READINGS)
+    assert _skip_warnings(caught) == SKIPPED_FINE_SENSORS
     _same_rotation(np.asarray(q1), prior, 1e-12)
     np.testing.assert_allclose(np.asarray(p1)[:3, :3], 0.0, atol=1e-18)
     # Closed form for the gyroscope alone: gain P / (P + R) on each axis.
@@ -613,9 +625,7 @@ def test_known_attitude_still_allows_a_fine_sensor_bias_update(adcs_api: Any, fi
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)
-def test_skipped_fine_sensor_is_reported_at_any_attitude(
-    adcs_api: Any, filter_name: str, capfd: Any
-) -> None:
+def test_skipped_fine_sensor_is_reported_at_any_attitude(adcs_api: Any, filter_name: str) -> None:
     """The same singular case at eight other attitudes.
 
     Without attitude uncertainty every sigma point predicts the same two
@@ -631,11 +641,9 @@ def test_skipped_fine_sensor_is_reported_at_any_attitude(
     gain = 1e-4 / (1e-4 + 1e-8)
     for _ in range(8):
         q0 = _mul(_exp(rng.uniform(-0.05, 0.05, 3)), PRIOR_Q)
-        capfd.readouterr()
-        q1, w1, p1 = step(q0, PRIOR_RATE, p0, 0.0, READINGS)
-        captured = capfd.readouterr()
-        text = captured.out + captured.err
-        assert text.count("update skipped (innovation covariance is singular)") == 2, text
+        with pytest.warns(RuntimeWarning) as caught:
+            q1, w1, p1 = step(q0, PRIOR_RATE, p0, 0.0, READINGS)
+        assert _skip_warnings(caught) == SKIPPED_FINE_SENSORS
         _same_rotation(np.asarray(q1), q0, 1e-12)
         np.testing.assert_allclose(np.asarray(p1)[:3, :3], 0.0, atol=1e-18)
         np.testing.assert_allclose(

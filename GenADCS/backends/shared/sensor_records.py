@@ -158,6 +158,19 @@ SPECS = {
     )
 }
 
+# GNSS and accelerometers are sampled but not estimated by the attitude
+# filters. The star tracker has no modeled bias.
+_BIAS_WIDTHS = {
+    SPECS[kind].name: SPECS[kind].error_width
+    for kind in (GYROSCOPE, MAGNETOMETER, COARSE_SUN_SENSOR, FINE_SUN_SENSOR, FINE_EARTH_SENSOR)
+}
+
+
+def sensor_bias_width(sensor: object) -> int:
+    """Number of bias states supported by an attitude filter for this sensor."""
+    return _BIAS_WIDTHS.get(type(sensor).__name__, 0)
+
+
 _MODULES = (
     "GenADCS.backends.python.hardware.ADCS_subsystem.sensors",
     "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",

@@ -832,6 +832,33 @@ pub(super) fn build_sampler_and_runtime(
     };
     let mut sampler =
         SimulationSampler::with_process(specs, counts, estimate, process, epoch, seed, nees);
+    sampler.report_first_skip = Some(Box::new(|sensor, time| {
+        Python::with_gil(|py| {
+            py.import("GenADCS.backends.shared.skipped_updates")?
+                .call_method1("warn_first_skip", (sensor, time))
+                .map(|_| ())
+        })
+        .map_err(|err| err.to_string())
+    }));
+    if runtime_py.hasattr("onboard_inputs")? {
+        let inputs = runtime_py.getattr("onboard_inputs")?;
+        if !inputs.is_none() {
+            let ideal = |signal: &str| -> PyResult<bool> {
+                Ok(inputs.getattr(signal)?.extract::<&str>()? == "ideal")
+            };
+            sampler.onboard = Some(super::simulation_sampling::OnboardInputs {
+                ideal_attitude: ideal("attitude")?,
+                ideal_rate: ideal("angular_rate")?,
+                ideal_orbit: ideal("orbit")?,
+                strict: inputs.getattr("on_missing")?.extract::<&str>()? == "raise",
+                member: if runtime_py.hasattr("onboard_member")? {
+                    runtime_py.getattr("onboard_member")?.extract()?
+                } else {
+                    0
+                },
+            });
+        }
+    }
     sampler.sampling_magnetic =
         sampling_magnetic_model(runtime_py, &r, counts[1] > 0, need_aug_mag)?;
     sampler.star_gates = star_gates;

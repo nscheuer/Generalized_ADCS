@@ -10,19 +10,17 @@ from numba import njit
 
 from GenADCS.backends.python.helpers.math.frames.conversions import (
     EARTH_ROTATION_RATE_RAD_S,
+    gcrf_to_ecef_matrix_and_rate,
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
-    dcm_to_quaternion,
-)
 from GenADCS.backends.shared.earth_constants import (
     EARTH_EQUATORIAL_RADIUS_M,
     WGS84_INVERSE_FLATTENING,
 )
 from GenADCS.backends.shared.renamed import accept_alt
 
-from ._orbital_kernels import _boresight_rotation, _pointing_reference
+from ._orbital_kernels import frame_reference, pointing_reference, unit_rate
 from .goal import Goal, validate_reference_state, validate_vector
 
 # Forward-motion compensation (CoordinateFMCGoal).
@@ -33,49 +31,10 @@ _WGS84_B = EARTH_EQUATORIAL_RADIUS_M * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING)  #
 _FMC_MIN_SIN_ELEVATION = math.sin(math.radians(1.0))  # limb margin: 1 deg
 _FMC_NEWTON_ITERATIONS = 20
 _FMC_NEWTON_TOLERANCE_S = 1e-9
-_FMC_RATE_STEP_S = 0.25
 
 
 @njit(cache=True, nogil=True)
-def _coordinate_line_of_sight(position, epoch_jd, target_ecef):
-    """Inertial unit vector from the spacecraft to the target."""
-    target = ecef_to_gcrf_matrix(epoch_jd, epoch_jd) @ target_ecef
-    relative = target - position
-    distance = np.linalg.norm(relative)
-    if distance == 0.0:
-        raise ValueError("spacecraft position coincides with coordinate target")
-    return relative / distance
-
-
-@njit(cache=True, nogil=True)
-def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
-    z_axis = _coordinate_line_of_sight(position, epoch_jd, target_ecef)
-
-    x_raw = velocity - np.dot(velocity, z_axis) * z_axis
-    x_norm = np.linalg.norm(x_raw)
-    if x_norm < 1e-12:
-        position_norm = np.linalg.norm(position)
-        if position_norm == 0.0:
-            raise ValueError("coordinate goal roll reference is degenerate")
-        radial = position / position_norm
-        x_raw = radial - np.dot(radial, z_axis) * z_axis
-        x_norm = np.linalg.norm(x_raw)
-    if x_norm < 1e-12:
-        raise ValueError("coordinate goal roll reference is degenerate")
-    x_axis = x_raw / x_norm
-    y_axis = np.cross(z_axis, x_axis)
-    y_axis /= np.linalg.norm(y_axis)
-    x_axis = np.cross(y_axis, z_axis)
-
-    inertial_to_body = np.empty((3, 3))
-    inertial_to_body[0, :] = x_axis
-    inertial_to_body[1, :] = y_axis
-    inertial_to_body[2, :] = z_axis
-    return inertial_to_body
-
-
-@njit(cache=True, nogil=True)
-def _rotate_about_z(vector, angle):
+def _rotate_about_z(vector: np.ndarray, angle: float) -> np.ndarray:
     """Rotate ``vector`` by ``angle`` radians about +Z."""
     cos_angle = math.cos(angle)
     sin_angle = math.sin(angle)
@@ -137,13 +96,13 @@ def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
 
 
 @njit(cache=True)
-def _wgs84_metric(vector):
+def _wgs84_metric(vector: np.ndarray) -> np.ndarray:
     """Multiply by D = diag(1, 1, a²/b²) for the WGS84 quadric."""
     return np.array([vector[0], vector[1], vector[2] * (_WGS84_A / _WGS84_B)**2])
 
 
 @njit(cache=True)
-def _ground_kinematics(r, v):
+def _ground_kinematics(r: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Radial WGS84 intercept and its two time derivatives in inertial axes."""
     # Project p = a r / sqrt(r.Dr). On a Kepler arc the acceleration is
     # radial and cancels when differentiating this normalized direction.
@@ -160,201 +119,185 @@ def _ground_kinematics(r, v):
 
 
 @njit(cache=True)
-def _line_of_sight_dcm(position, velocity, z_axis):
-    """Frame with body +Z on ``z_axis`` and +X along the projected velocity."""
-    x_raw = velocity - np.dot(velocity, z_axis) * z_axis
-    x_norm = np.linalg.norm(x_raw)
-    if x_norm < 1e-12:
-        radial = position / np.linalg.norm(position)
-        x_raw = radial - np.dot(radial, z_axis) * z_axis
-        x_norm = np.linalg.norm(x_raw)
-    if x_norm < 1e-12:
-        raise ValueError("coordinate FMC roll reference is degenerate")
-    x_axis = x_raw / x_norm
-    y_axis = np.cross(z_axis, x_axis)
-    y_axis /= np.linalg.norm(y_axis)
-    x_axis = np.cross(y_axis, z_axis)
-
-    dcm = np.empty((3, 3))
-    dcm[0, :] = x_axis
-    dcm[1, :] = y_axis
-    dcm[2, :] = z_axis
-    return dcm
-
-
-@njit(cache=True)
 def _fmc_line_of_sight(
-    position, velocity, earth_angle, target_ground, height_m, mu, fmc_level, offset_guess
-):
-    """Forward-motion-compensation line of sight for one orbit state.
+    position: np.ndarray,
+    velocity: np.ndarray,
+    target_ground: np.ndarray,
+    height_m: float,
+    mu: float,
+    fmc_level: float,
+    offset_guess: float,
+) -> tuple[bool, np.ndarray, np.ndarray, float, float]:
+    """Forward-motion-compensation line of sight and its rate for one state.
 
     ``position`` and ``velocity`` are in an inertial frame whose axes coincide
-    with the Earth-fixed axes when ``earth_angle`` is zero; an Earth-fixed
-    vector ``p`` sits at ``Rz(earth_angle + rate * s) p`` after ``s`` seconds.
-    The orbit is moved to other times with a two-body Kepler step.
+    with the Earth-fixed axes now; an Earth-fixed vector ``p`` sits at
+    ``Rz(rate * s) p`` after ``s`` seconds. The orbit is moved to other times
+    with a two-body Kepler step.
 
-    Returns ``(valid, line_of_sight, cos_off_nadir, sin_elevation,
-    closest_offset)``. ``closest_offset`` is the time from now to the closest
-    approach to the target [s]; ``sin_elevation`` is the sine of the
-    spacecraft's elevation above the local horizontal at the aim point.
+    Returns ``(valid, line_of_sight, line_of_sight_rate, cos_off_nadir,
+    sin_elevation)``. ``sin_elevation`` is the sine of the spacecraft's
+    elevation above the local horizontal at the aim point.
+
+    The rate is the exact time derivative along the two-body orbit. The
+    closest-approach time ``t_c`` solves ``F(x(t), t_c) = 0`` on the Kepler
+    flow, which is invariant under the flow, so by the implicit-function
+    theorem ``d(t_c - t)/dt = -1``: ``t_c`` and the closest-approach
+    sub-point stay fixed and only the slowed time ``t_c + (t - t_c) / n``
+    moves, at ``1 / n``.
     """
     line_of_sight = np.zeros(3)
+    rate = np.zeros(3)
     # 1. Newton on the squared chord between two WGS84 surface points.
     offset = offset_guess
     converged = False
-    closest_position = position
     for _ in range(_FMC_NEWTON_ITERATIONS):
         closest_position, closest_velocity = keplerian_step(
             position, velocity, mu, offset
         )
-        target = _rotate_about_z(target_ground, earth_angle + _EARTH_RATE * offset)
+        target = _rotate_about_z(target_ground, _EARTH_RATE * offset)
         target_velocity = np.array(
             [-_EARTH_RATE * target[1], _EARTH_RATE * target[0], 0.0]
         )
         target_acceleration = np.array(
             [-_EARTH_RATE * target_velocity[1], _EARTH_RATE * target_velocity[0], 0.0]
         )
-        ground, rate, acceleration = _ground_kinematics(closest_position, closest_velocity)
+        ground, ground_rate, acceleration = _ground_kinematics(closest_position, closest_velocity)
         separation = ground - target
-        separation_rate = rate - target_velocity
+        separation_rate = ground_rate - target_velocity
         slope = np.dot(separation_rate, separation_rate) + np.dot(
             separation, acceleration - target_acceleration
         )
         if not slope > 0.0:
-            return False, line_of_sight, 0.0, 0.0, offset
+            return False, line_of_sight, rate, 0.0, 0.0
         change = np.dot(separation, separation_rate) / slope
         offset -= change
         if abs(change) <= _FMC_NEWTON_TOLERANCE_S:
             converged = True
             break
     if not converged:
-        return False, line_of_sight, 0.0, 0.0, offset
+        return False, line_of_sight, rate, 0.0, 0.0
 
     # 2. Earth-fixed sub-satellite directions at closest approach and at the
     #    slowed time tau = t_c + (t - t_c) / n, i.e. (1 - 1/n) of the way from
-    #    now to closest approach.
-    closest_position, closest_velocity = keplerian_step(position, velocity, mu, offset)
-    sub_closest = _rotate_about_z(
-        closest_position, -(earth_angle + _EARTH_RATE * offset)
-    )
+    #    now to closest approach. The slowed sub-point moves at 1/n of the
+    #    Earth-fixed ground rate there.
+    closest_position, _ = keplerian_step(position, velocity, mu, offset)
+    sub_closest = _rotate_about_z(closest_position, -_EARTH_RATE * offset)
     sub_closest /= np.linalg.norm(sub_closest)
     slowed_offset = offset * (1.0 - 1.0 / fmc_level)
     slowed_position, slowed_velocity = keplerian_step(
         position, velocity, mu, slowed_offset
     )
-    sub_slowed = _rotate_about_z(
-        slowed_position, -(earth_angle + _EARTH_RATE * slowed_offset)
+    earth_rate = np.array([0.0, 0.0, _EARTH_RATE])
+    sub_slowed, sub_slowed_dot = unit_rate(
+        _rotate_about_z(slowed_position, -_EARTH_RATE * slowed_offset),
+        _rotate_about_z(
+            slowed_velocity - np.cross(earth_rate, slowed_position),
+            -_EARTH_RATE * slowed_offset,
+        )
+        / fmc_level,
     )
-    sub_slowed /= np.linalg.norm(sub_slowed)
 
     # 3. Carry the target along the ground track by the rotation that takes the
     #    closest-approach sub-point to the slowed sub-point.
     target_unit = target_ground / np.linalg.norm(target_ground)
     axis = np.cross(sub_closest, sub_slowed)
+    axis_dot = np.cross(sub_closest, sub_slowed_dot)
     cos_arc = np.dot(sub_closest, sub_slowed)
-    aim_unit = (
-        cos_arc * target_unit
-        + np.cross(axis, target_unit)
-        + axis * (np.dot(axis, target_unit) / (1.0 + cos_arc))
+    cos_arc_dot = np.dot(sub_closest, sub_slowed_dot)
+    along = np.dot(axis, target_unit) / (1.0 + cos_arc)
+    along_dot = (np.dot(axis_dot, target_unit) - along * cos_arc_dot) / (1.0 + cos_arc)
+    aim_unit, aim_unit_dot = unit_rate(
+        cos_arc * target_unit + np.cross(axis, target_unit) + axis * along,
+        cos_arc_dot * target_unit
+        + np.cross(axis_dot, target_unit)
+        + axis_dot * along
+        + axis * along_dot,
     )
-    aim_unit /= np.linalg.norm(aim_unit)
     # Add geodetic height along the local vertical at the new surface point.
-    normal = _wgs84_metric(aim_unit)
-    radius = _WGS84_A / math.sqrt(np.dot(aim_unit, normal))
-    normal /= np.linalg.norm(normal)
+    gradient = _wgs84_metric(aim_unit)
+    gradient_dot = _wgs84_metric(aim_unit_dot)
+    quadric = np.dot(aim_unit, gradient)
+    radius = _WGS84_A / math.sqrt(quadric)
+    radius_dot = -radius * np.dot(aim_unit_dot, gradient) / quadric
+    normal, normal_dot = unit_rate(gradient, gradient_dot)
     aim = radius * aim_unit + height_m * normal
+    aim_dot = radius_dot * aim_unit + radius * aim_unit_dot + height_m * normal_dot
 
-    # 4. Line of sight, off-nadir angle and elevation at the aim point.
-    position_fixed = _rotate_about_z(position, -earth_angle)
-    relative = aim - position_fixed
+    # 4. Line of sight, off-nadir angle and elevation at the aim point. The
+    #    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
+    #    line of sight turns with the Earth in the inertial frame.
+    relative = aim - position
     distance = np.linalg.norm(relative)
-    position_radius = np.linalg.norm(position)
     if distance == 0.0:
-        return False, line_of_sight, 0.0, 0.0, offset
-    cos_off_nadir = -np.dot(relative, position_fixed) / (distance * position_radius)
+        return False, line_of_sight, rate, 0.0, 0.0
+    position_radius = np.linalg.norm(position)
+    cos_off_nadir = -np.dot(relative, position) / (distance * position_radius)
     sin_elevation = -np.dot(relative, normal) / distance
-    line_of_sight = _rotate_about_z(relative / distance, earth_angle)
-    return True, line_of_sight, cos_off_nadir, sin_elevation, offset
+    line_of_sight, fixed_rate = unit_rate(
+        relative, aim_dot - velocity + np.cross(earth_rate, position)
+    )
+    rate = fixed_rate + np.cross(earth_rate, line_of_sight)
+    return True, line_of_sight, rate, cos_off_nadir, sin_elevation
 
 
 @njit(cache=True, nogil=True)
-def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight, constrain_roll):
+def _coordinate_reference(
+    state: np.ndarray,
+    epoch_jd: float,
+    target_ecef: np.ndarray,
+    mu: float,
+    boresight: np.ndarray,
+    constrain_roll: bool,
+):
     """Return the reference attitude and feed-forward body rate.
 
     The body +Z axis points from the spacecraft to the target. When
     ``constrain_roll`` is True, body +X follows projected velocity to resolve
-    roll, and a central difference of the complete frame includes both
-    line-of-sight motion and roll-frame motion. A boresight other than +Z
-    rotates that frame by the minimal rotation taking +Z to the boresight, as
-    the orbit-relative goals do. When False, roll is free as in
-    :func:`_pointing_reference`, with the line-of-sight rate from the same
-    central difference.
+    roll and the rate is the exact rate of that frame. A boresight other than
+    +Z rotates that frame by the minimal rotation taking +Z to the boresight,
+    as the orbit-relative goals do. When False, roll is free as in
+    :func:`pointing_reference`, with the exact line-of-sight rate.
+
+    The line-of-sight rate differentiates the target position through the
+    complete Earth-orientation matrix (GMST, precession, nutation) and the
+    spacecraft along its two-body orbit.
     """
     position = state[7:10]
     velocity = state[10:13]
-
-    # Differentiate over a one-second centered interval.
-    # The central-body two-body acceleration provides the state derivative;
-    # Earth rotation enters through the epoch-dependent ECEF/GCRF transform.
     radius = np.linalg.norm(position)
     if radius == 0.0:
         raise ValueError("coordinate goal is undefined at zero position")
-    acceleration = -mu * position / radius**3
-    step = 1.0
-    plus_position = position + step * velocity + 0.5 * step * step * acceleration
-    minus_position = position - step * velocity + 0.5 * step * step * acceleration
-    plus_velocity = velocity + step * acceleration
-    minus_velocity = velocity - step * acceleration
-    day_step = step / 86400.0
+    rotation, rotation_rate = gcrf_to_ecef_matrix_and_rate(epoch_jd, epoch_jd, 0.0, 0.0)
+    relative = rotation.T @ target_ecef - position
+    if np.linalg.norm(relative) == 0.0:
+        raise ValueError("spacecraft position coincides with coordinate target")
+    z_axis, z_dot = unit_rate(relative, rotation_rate.T @ target_ecef - velocity)
     if not constrain_roll:
-        z_axis = _coordinate_line_of_sight(position, epoch_jd, target_ecef)
-        z_plus = _coordinate_line_of_sight(
-            plus_position, epoch_jd + day_step, target_ecef
-        )
-        z_minus = _coordinate_line_of_sight(
-            minus_position, epoch_jd - day_step, target_ecef
-        )
-        z_dot = (z_plus - z_minus) / (2.0 * step)
         # Free roll uses no roll axis.
         unused = np.zeros(3)
-        return _pointing_reference(
-            state, z_axis, z_dot, unused, unused, boresight, False
-        )
+        return pointing_reference(state, z_axis, z_dot, unused, unused, boresight, False)
 
-    dcm = _coordinate_dcm(position, velocity, epoch_jd, target_ecef)
-    quaternion = dcm_to_quaternion(dcm)
-    dcm_plus = _coordinate_dcm(
-        plus_position, plus_velocity, epoch_jd + day_step, target_ecef
-    )
-    dcm_minus = _coordinate_dcm(
-        minus_position, minus_velocity, epoch_jd - day_step, target_ecef
-    )
-    dcm_dot = (dcm_plus - dcm_minus) / (2.0 * step)
-    omega_skew_body = -dcm_dot @ dcm.T
-    body_rate = np.array(
-        [
-            0.5 * (omega_skew_body[2, 1] - omega_skew_body[1, 2]),
-            0.5 * (omega_skew_body[0, 2] - omega_skew_body[2, 0]),
-            0.5 * (omega_skew_body[1, 0] - omega_skew_body[0, 1]),
-        ]
-    )
-    if boresight[0] != 0.0 or boresight[1] != 0.0 or boresight[2] < 0.0:
-        rot = _boresight_rotation(boresight)
-        quaternion = dcm_to_quaternion(rot @ dcm)
-        body_rate = rot @ body_rate
-    return quaternion, body_rate
+    x_raw = velocity.copy()
+    x_dot_raw = -mu * position / radius**3
+    if np.linalg.norm(x_raw - np.dot(x_raw, z_axis) * z_axis) < 1e-12:
+        x_raw, x_dot_raw = unit_rate(position, velocity)
+        if np.linalg.norm(x_raw - np.dot(x_raw, z_axis) * z_axis) < 1e-12:
+            raise ValueError("coordinate goal roll reference is degenerate")
+    return frame_reference(z_axis, z_dot, x_raw, x_dot_raw, boresight)
 
 
 @njit(cache=True, nogil=True)
 def _coordinate_fmc_rate(
-    state,
-    epoch_jd,
-    target_ground,
-    mu,
-    fmc_level,
-    max_off_nadir_rad,
-    height_m,
-    constrain_roll,
+    state: np.ndarray,
+    epoch_jd: float,
+    target_ground: np.ndarray,
+    mu: float,
+    fmc_level: float,
+    max_off_nadir_rad: float,
+    height_m: float,
+    constrain_roll: bool,
 ):
     """Return attitude/rate for forward-motion compensation over a target.
 
@@ -363,10 +306,10 @@ def _coordinate_fmc_rate(
     the slowed time ``t_c + (t - t_c) / fmc_level``, so the footprint follows
     the ground track at ``1 / fmc_level`` of the ground speed and crosses the
     target at ``t_c``. Outside the pass window the reference is nadir
-    pointing. The rate is a central difference of the same frame over
-    +/-0.25 s along the two-body orbit. When ``constrain_roll`` is False, roll
-    is free as in :func:`_pointing_reference` and the same central difference
-    gives the line-of-sight rate alone.
+    pointing. The rate is the exact rate of the same frame along the two-body
+    orbit (see :func:`_fmc_line_of_sight`). When ``constrain_roll`` is False,
+    roll is free as in :func:`pointing_reference` and the rate is that of the
+    line of sight alone.
     """
     position_gcrf = state[7:10]
     velocity_gcrf = state[10:13]
@@ -377,80 +320,43 @@ def _coordinate_fmc_rate(
     position = gcrf_to_frame @ np.ascontiguousarray(position_gcrf)
     velocity = gcrf_to_frame @ np.ascontiguousarray(velocity_gcrf)
 
-    step = _FMC_RATE_STEP_S
-    plus_position, plus_velocity = keplerian_step(position, velocity, mu, step)
-    minus_position, minus_velocity = keplerian_step(position, velocity, mu, -step)
-
     in_pass = False
     z_axis = np.zeros(3)
-    z_plus = np.zeros(3)
-    z_minus = np.zeros(3)
+    z_dot = np.zeros(3)
     # Use the WGS84 tangent plane at the specified target.
     up = _wgs84_metric(target_ground)
     if np.dot(position - target_ground, up) >= height_m * np.linalg.norm(up):
-        valid, z_axis, cos_off_nadir, sin_elevation, closest = _fmc_line_of_sight(
-            position, velocity, 0.0, target_ground, height_m, mu, fmc_level, 0.0
+        valid, z_axis, z_dot, cos_off_nadir, sin_elevation = _fmc_line_of_sight(
+            position, velocity, target_ground, height_m, mu, fmc_level, 0.0
         )
-        if (
+        in_pass = (
             valid
             and cos_off_nadir >= math.cos(max_off_nadir_rad)
             and sin_elevation >= _FMC_MIN_SIN_ELEVATION
-        ):
-            valid_plus, z_plus, _, _, _ = _fmc_line_of_sight(
-                plus_position,
-                plus_velocity,
-                _EARTH_RATE * step,
-                target_ground,
-                height_m,
-                mu,
-                fmc_level,
-                closest - step,
-            )
-            valid_minus, z_minus, _, _, _ = _fmc_line_of_sight(
-                minus_position,
-                minus_velocity,
-                -_EARTH_RATE * step,
-                target_ground,
-                height_m,
-                mu,
-                fmc_level,
-                closest + step,
-            )
-            in_pass = valid_plus and valid_minus
+        )
     if not in_pass:
-        z_axis = -position / np.linalg.norm(position)
-        z_plus = -plus_position / np.linalg.norm(plus_position)
-        z_minus = -minus_position / np.linalg.norm(minus_position)
+        z_axis, z_dot = unit_rate(-position, -velocity)
 
+    frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
+    z_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_axis)
+    z_dot_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_dot)
     if not constrain_roll:
-        frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
-        z_dot = (z_plus - z_minus) / (2.0 * step)
         # Free roll uses no roll axis.
         unused = np.zeros(3)
-        return _pointing_reference(
-            state,
-            frame_to_gcrf @ np.ascontiguousarray(z_axis),
-            frame_to_gcrf @ np.ascontiguousarray(z_dot),
-            unused,
-            unused,
-            np.array([0.0, 0.0, 1.0]),
-            False,
+        return pointing_reference(
+            state, z_gcrf, z_dot_gcrf, unused, unused, np.array([0.0, 0.0, 1.0]), False
         )
 
-    dcm = _line_of_sight_dcm(position, velocity, z_axis)
-    dcm_plus = _line_of_sight_dcm(plus_position, plus_velocity, z_plus)
-    dcm_minus = _line_of_sight_dcm(minus_position, minus_velocity, z_minus)
-    dcm_dot = (dcm_plus - dcm_minus) / (2.0 * step)
-    omega_skew_body = -dcm_dot @ dcm.T
-    body_rate = np.array(
-        [
-            0.5 * (omega_skew_body[2, 1] - omega_skew_body[1, 2]),
-            0.5 * (omega_skew_body[0, 2] - omega_skew_body[2, 0]),
-            0.5 * (omega_skew_body[1, 0] - omega_skew_body[0, 1]),
-        ]
-    )
-    quaternion = dcm_to_quaternion(dcm @ gcrf_to_frame)
-    return quaternion, body_rate
+    x_raw = np.ascontiguousarray(velocity_gcrf).copy()
+    radius = np.linalg.norm(position_gcrf)
+    x_dot_raw = -mu * np.ascontiguousarray(position_gcrf) / radius**3
+    if np.linalg.norm(x_raw - np.dot(x_raw, z_gcrf) * z_gcrf) < 1e-12:
+        x_raw, x_dot_raw = unit_rate(
+            np.ascontiguousarray(position_gcrf), np.ascontiguousarray(velocity_gcrf)
+        )
+        if np.linalg.norm(x_raw - np.dot(x_raw, z_gcrf) * z_gcrf) < 1e-12:
+            raise ValueError("coordinate FMC roll reference is degenerate")
+    return frame_reference(z_gcrf, z_dot_gcrf, x_raw, x_dot_raw, np.array([0.0, 0.0, 1.0]))
 
 
 @accept_alt

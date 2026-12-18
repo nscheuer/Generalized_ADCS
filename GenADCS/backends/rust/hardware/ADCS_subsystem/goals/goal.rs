@@ -13,6 +13,16 @@ pub type GoalReference = (Option<[f64; 4]>, Option<[f64; 3]>);
 
 /// Contract for pure-Rust attitude-reference goals.
 pub trait Goal {
+    /// Require navigation unless the reference is independent of position and velocity.
+    fn requires_orbit(&self) -> bool {
+        true
+    }
+
+    /// Is there an attitude target for feedback, in addition to any rate target?
+    fn requires_attitude_feedback(&self) -> bool {
+        true
+    }
+
     /// Does the body-frame reference rate depend on the current attitude?
     fn rate_requires_attitude(&self) -> bool {
         false

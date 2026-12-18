@@ -30,6 +30,8 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian,
 )
 
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
+
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
     _chart_limited_alpha,
@@ -54,7 +56,7 @@ from .augmented_attitude_mekf import (
     _to_psd_vector,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_solve
+from .innovation import innovation_solve, report_skipped_update
 
 
 class _AugmentedUKFBase(AttitudeFilter):
@@ -269,13 +271,6 @@ class _AugmentedUKFBase(AttitudeFilter):
         satellite_inertia: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia."""
-        bias_widths = {
-            "Gyroscope": 3,
-            "Magnetometer": 3,
-            "CoarseSunSensor": 1,
-            "FineSunSensor": 2,
-            "FineEarthSensor": 2,
-        }
         sensor_list = list(sensors) if sensors is not None else []
         sensor_bias_map = np.full((len(sensor_list), 2), -1, dtype=np.int64)
         n_bias = 0
@@ -283,7 +278,7 @@ class _AugmentedUKFBase(AttitudeFilter):
             if getattr(sensor, "estimate_bias", False):
                 if type(sensor).__name__ == "AutonomousStarTracker":
                     raise ValueError("AutonomousStarTracker has no bias states; set estimate_bias=False")
-                w = bias_widths.get(type(sensor).__name__, 0)
+                w = sensor_bias_width(sensor)
                 if w > 0:
                     sensor_bias_map[idx, 0] = n_bias
                     sensor_bias_map[idx, 1] = w
@@ -605,6 +600,7 @@ def predict_augmented_ukf(
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         if not np.all(np.isfinite(p)):
             raise ValueError("UKF covariance must be finite")
         _ukf_scale(alpha, beta, kappa_n, p.shape[0])
@@ -868,11 +864,7 @@ def _step_augmented_ukf(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: augmented UKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -886,13 +878,11 @@ def _step_augmented_ukf(
             q, w, aug_state, p, s, gain = _correct_unscented_augmented(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented UKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         if diagnostics is not None and flags & 0x370:
             post = residual

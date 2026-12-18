@@ -10,7 +10,7 @@
 //!
 //! A fine sensor reading is fused whenever it is finite (the sensor saw the target); sigma
 //! points are not tested against the field of view. A sensor with a finite reading that
-//! cannot be used is skipped with a warning on stderr. Diagnostics describe the last update
+//! cannot be used is skipped and counted (see `SensorConfig::report_skipped`). Diagnostics describe the last update
 //! of the tick. For a stacked update NIS uses all accepted rows. The diagnostic vectors
 //! show at most the first three components.
 
@@ -166,24 +166,16 @@ fn predict_and_stack(
         if kind == SENSOR_GYROSCOPE {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mount = dcm(mount_q);
-            let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
-            let mut z_mean = [0.0; 3];
-            for k in 0..SIGMA_COUNT {
-                let rot_w = mul3v(mount, w_pts[k]);
-                z_pts[k] = [
-                    rot_w[0] + config.bias[i][0],
-                    rot_w[1] + config.bias[i][1],
-                    rot_w[2] + config.bias[i][2],
-                ];
-                z_mean[0] += w_m[k] * z_pts[k][0];
-                z_mean[1] += w_m[k] * z_pts[k][1];
-                z_mean[2] += w_m[k] * z_pts[k][2];
+            // A fixed bias shifts only the mean. Rotate deviations directly.
+            let central = mul3v(mount, w);
+            for (k, dx) in dx_pts.iter().enumerate() {
+                let dz = mul3v(mount, [dx[3], dx[4], dx[5]]);
+                for a in 0..3 {
+                    dz_t[m_total + a][k] = dz[a];
+                }
             }
             for a in 0..3 {
-                for k in 0..SIGMA_COUNT {
-                    dz_t[m_total + a][k] = z_pts[k][a] - z_mean[a];
-                }
-                res_all[m_total + a] = observed[a] - z_mean[a];
+                res_all[m_total + a] = observed[a] - (central[a] + config.bias[i][a]);
             }
         } else if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
@@ -308,11 +300,11 @@ fn predict_and_stack(
 
         // Solve P_zz [K^T | y] = [P_xz^T | res] rather than forming inv(P_zz);
         // the last column gives the NIS res^T y.
+        rows.clear();
         pack_rhs(p_zx, &res_all[..m_total], rhs);
         if innovation_solve_buffered(p_zz, m_total, rhs, 7, solve).is_none() {
             // Drop only the offending sensors: keep each block, in sensor order, while the
             // kept rows still pass the shared singular test.
-            rows.clear();
             for &NoiseBlock { sensor, start, width, .. } in blocks.iter() {
                 let previous = rows.len();
                 rows.extend(start..start + width);
@@ -367,24 +359,62 @@ fn predict_and_stack(
         q = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
         w = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
 
-        gp.resize(m_total, 0.0);
-        let mut p_raw = [[0.0; 6]; 6];
-        for a in 0..6 {
-            for b in 0..m_total {
-                let mut sum = 0.0;
-                for k in 0..m_total {
-                    sum += gain(a, k) * p_zz[k * m_total + b];
+        let kept = |b: &NoiseBlock| rows.is_empty() || rows.binary_search(&b.start).is_ok();
+        let p_raw = if blocks
+            .iter()
+            .any(|b| kept(b) && config.code[b.sensor] == SENSOR_GYROSCOPE)
+        {
+            // Correct sigma errors before forming the covariance and add
+            // K R K^T blockwise. For a linear sensor this is Joseph form.
+            let mut errors = dx_pts;
+            let mut post = [[0.0; 6]; 6];
+            let mut col = 0;
+            for block in blocks.iter().filter(|b| kept(b)) {
+                for a in 0..6 {
+                    for j in 0..block.width {
+                        let g = gain(a, col + j);
+                        for t in 0..SIGMA_COUNT {
+                            errors[t][a] -= g * dz_t[block.start + j][t];
+                        }
+                        for (k, &r) in block.noise[j][..block.width].iter().enumerate() {
+                            let gr = g * r;
+                            for (b, entry) in post[a].iter_mut().enumerate() {
+                                *entry += gr * gain(b, col + k);
+                            }
+                        }
+                    }
                 }
-                gp[b] = sum;
+                col += block.width;
             }
-            for b in 0..6 {
-                let mut sum = 0.0;
-                for k in 0..m_total {
-                    sum += gp[k] * gain(b, k);
+            for t in 0..SIGMA_COUNT {
+                for a in 0..6 {
+                    for b in 0..6 {
+                        post[a][b] += w_c[t] * errors[t][a] * errors[t][b];
+                    }
                 }
-                p_raw[a][b] = p[a][b] - sum;
             }
-        }
+            post
+        } else {
+            gp.resize(m_total, 0.0);
+            let mut p_raw = [[0.0; 6]; 6];
+            for a in 0..6 {
+                for b in 0..m_total {
+                    let mut sum = 0.0;
+                    for k in 0..m_total {
+                        sum += gain(a, k) * p_zz[k * m_total + b];
+                    }
+                    gp[b] = sum;
+                }
+                for b in 0..6 {
+                    let mut sum = 0.0;
+                    for (k, &value) in gp.iter().enumerate() {
+                        sum += value * gain(b, k);
+                    }
+                    p_raw[a][b] = p[a][b] - sum;
+                }
+            }
+            p_raw
+        };
 
         let mut reset = identity6();
         let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
@@ -510,7 +540,7 @@ fn fine_sensor_updates(
         if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
             dz_pts.fill([0.0; 3]);
         }
-        let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2) {
+        let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2, None) {
             Ok(corr) => corr,
             Err(msg) => {
                 config.report_skipped(i, format_args!("batched UKF sensor {i}"), msg);

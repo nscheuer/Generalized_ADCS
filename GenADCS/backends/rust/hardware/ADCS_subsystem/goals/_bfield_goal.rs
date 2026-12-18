@@ -5,8 +5,9 @@
 //! below `PERP_FALLBACK_TOLERANCE`). Body +X follows the
 //! along-track direction projected normal to the pointing axis, or the radial
 //! direction when they are parallel (the SunGoal rule). The reference rate is
-//! the exact body rate of that frame, with `dB/dt` from a central difference of
-//! the field model over `FIELD_RATE_STEP_S` seconds along the two-body arc.
+//! the exact body rate of that frame, with `dB/dt` the field model's exact time
+//! derivative along the motion (field gradient times the Earth-fixed velocity,
+//! Earth-orientation rate and secular variation).
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,11 +21,8 @@ use super::goal::{
 };
 use super::orbit_goal_base::{orbit_axes, pointing_reference, unit_rate, validate_boresight};
 
-/// Half-width in seconds of the central difference that gives `dB/dt`.
-pub const FIELD_RATE_STEP_S: f64 = 1.0;
 /// Norm below which `B_hat x v_hat` falls back to a fixed inertial axis.
 pub const PERP_FALLBACK_TOLERANCE: f64 = 1e-6;
-const SECONDS_PER_DAY: f64 = 86400.0;
 
 /// Error for a magnetic-field goal evaluated without a field model.
 pub const MISSING_FIELD_MODEL: &str = "BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require \
@@ -45,11 +43,29 @@ pub enum MagneticFieldGoalMode {
 pub trait GoalFieldModel: Send + Sync {
     /// Field in tesla at an inertial position [m] and UTC Julian date.
     fn field_inertial_tesla(&self, position: [f64; 3], epoch_jd: f64) -> Result<[f64; 3], String>;
+
+    /// Field [T] and its exact time derivative [T/s] for a spacecraft at
+    /// `position` [m] moving at `velocity` [m/s].
+    fn field_and_rate_inertial_tesla(
+        &self,
+        position: [f64; 3],
+        velocity: [f64; 3],
+        epoch_jd: f64,
+    ) -> Result<([f64; 3], [f64; 3]), String>;
 }
 
 impl GoalFieldModel for NativeMagneticField {
     fn field_inertial_tesla(&self, position: [f64; 3], epoch_jd: f64) -> Result<[f64; 3], String> {
         NativeMagneticField::field_inertial_tesla(self, position, epoch_jd)
+    }
+
+    fn field_and_rate_inertial_tesla(
+        &self,
+        position: [f64; 3],
+        velocity: [f64; 3],
+        epoch_jd: f64,
+    ) -> Result<([f64; 3], [f64; 3]), String> {
+        NativeMagneticField::field_and_rate_inertial_tesla(self, position, velocity, epoch_jd)
     }
 }
 
@@ -131,32 +147,6 @@ pub fn bfield_reference(
     pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll)
 }
 
-/// Field at the spacecraft and its rate along the two-body arc, by a central
-/// difference over `FIELD_RATE_STEP_S` seconds.
-pub fn field_and_rate(
-    model: &dyn GoalFieldModel,
-    position: [f64; 3],
-    velocity: [f64; 3],
-    epoch_jd: f64,
-    mu: f64,
-) -> Result<([f64; 3], [f64; 3]), String> {
-    let radius = vec_norm(position);
-    if radius <= 0.0 {
-        return Err("orbital frame is undefined at zero position".into());
-    }
-    let acceleration = vec_scale(position, -mu / radius.powi(3));
-    let h = FIELD_RATE_STEP_S;
-    let step = vec_scale(velocity, h);
-    let bend = vec_scale(acceleration, 0.5 * h * h);
-    let dt_days = h / SECONDS_PER_DAY;
-    let b = model.field_inertial_tesla(position, epoch_jd)?;
-    let b_plus =
-        model.field_inertial_tesla(vec_add(vec_add(position, step), bend), epoch_jd + dt_days)?;
-    let b_minus =
-        model.field_inertial_tesla(vec_add(vec_sub(position, step), bend), epoch_jd - dt_days)?;
-    Ok((b, vec_scale(vec_sub(b_plus, b_minus), 1.0 / (2.0 * h))))
-}
-
 /// Shared state of the three goals: mode, boresight, roll rule and the bound
 /// field model.
 ///
@@ -216,7 +206,10 @@ impl MagneticFieldGoal {
         validate_reference_state(state)?;
         let position = [state[7], state[8], state[9]];
         let velocity = [state[10], state[11], state[12]];
-        let (b, b_dot) = field_and_rate(model, position, velocity, epoch_jd, mu)?;
+        if vec_norm(position) <= 0.0 {
+            return Err("orbital frame is undefined at zero position".into());
+        }
+        let (b, b_dot) = model.field_and_rate_inertial_tesla(position, velocity, epoch_jd)?;
         bfield_reference(
             state,
             b,

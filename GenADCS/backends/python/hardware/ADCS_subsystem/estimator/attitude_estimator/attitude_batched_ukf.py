@@ -47,7 +47,7 @@ from .direction_updates import (
     latent_measurement,
     ungated_measurement,
 )
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -168,7 +168,7 @@ def _nonsingular_rows(
 ) -> np.ndarray:
     """Rows of the sensor blocks kept after dropping each block that makes
     the stacked innovation covariance fail the shared singular test. Each
-    dropped sensor is counted in ``skipped`` or, without it, reported."""
+    dropped sensor is counted in ``skipped`` or, without it, raises a warning."""
     rows = np.empty(p_zz.shape[0], dtype=np.int64)
     kept = 0
     for b in range(n_blocks):
@@ -182,11 +182,7 @@ def _nonsingular_rows(
             if skipped is not None:
                 skipped[block_sensor[b]] += 1.0
             else:
-                print(
-                    "WARNING: batched UKF sensor",
-                    block_sensor[b],
-                    "update skipped (innovation covariance is singular)",
-                )
+                report_skipped_update(block_sensor[b])
     return rows[:kept].copy()
 
 
@@ -218,7 +214,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if dt != 0.0 and model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -257,6 +253,7 @@ def step(
     block_start = np.empty(code.size, dtype=np.int64)
     block_width = np.empty(code.size, dtype=np.int64)
     n_blocks = 0
+    has_gyro = False
     m_total = 0
     fine_sensor = np.empty(code.size, dtype=np.int64)
     n_fine = 0
@@ -284,11 +281,10 @@ def step(
         if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_buf[m_total : m_total + 3, :] = (z_pts - z_mean).T
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_buf[m_total : m_total + 3, :] = mount @ dx_pts[:, 3:].T.copy()
             res_buf[m_total : m_total + 3] = observed - z_mean
         elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
@@ -326,11 +322,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: batched UKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
@@ -348,6 +340,7 @@ def step(
             res_buf[m_total : m_total + meas_width] = observed - z_mean
 
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
+        has_gyro = has_gyro or kind == SENSOR_GYROSCOPE
         block_sensor[n_blocks] = i
         block_start[n_blocks] = m_total
         block_width[n_blocks] = meas_width
@@ -355,7 +348,7 @@ def step(
         m_total += meas_width
 
     if m_total > 0:
-        dz_t = dz_buf[:m_total, :]
+        dz_t = np.ascontiguousarray(dz_buf[:m_total, :])
         res_all = res_buf[:m_total]
         r_all = r_buf[:m_total, :m_total]
 
@@ -373,6 +366,14 @@ def step(
                 p_zz = _select(p_zz, rows, rows)
                 p_xz = _select(p_xz, np.arange(p_xz.shape[0]), rows)
                 res_all = res_all[rows]
+                has_gyro = False
+                for j in range(n_blocks):
+                    if code[block_sensor[j]] == SENSOR_GYROSCOPE and block_start[j] in rows:
+                        has_gyro = True
+                        break
+                if has_gyro:
+                    dz_t = dz_t[rows]
+                    r_all = r_all[rows][:, rows]
                 m_total = rows.size
                 solved, update_ok = innovation_solve(p_zz, p_xz.T.copy())
         if update_ok:
@@ -384,7 +385,14 @@ def step(
                 multiply(rotation_vector_to_quaternion(delta[:3]), q)
             )
             w = w + delta[3:]
-            p_raw = p - gain @ p_zz @ gain.T
+            if has_gyro:
+                # Correct each sigma error before accumulating the covariance.
+                # For linear observations this is the Joseph form. Retain the
+                # existing nonlinear measurement deviations for mixed batches.
+                errors = dx_pts.T - gain @ dz_t
+                p_raw = (errors * w_c) @ errors.T + gain @ np.ascontiguousarray(r_all) @ gain.T
+            else:
+                p_raw = p - gain @ p_zz @ gain.T
             # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
             # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
             # to first order in (e - delta), for any size of delta.
@@ -436,11 +444,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: batched UKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
             # A known attitude gives a constant bearing even when the rate varies.
@@ -451,15 +455,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r_i, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: batched UKF sensor",
-                        i,
-                        "update skipped (innovation covariance is singular)",
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = ungated_measurement(q_next, i, sensor_config, references)

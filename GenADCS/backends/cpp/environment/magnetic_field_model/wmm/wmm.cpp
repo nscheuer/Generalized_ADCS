@@ -10,7 +10,8 @@
 #include <utility>
 namespace omni::environment {
 namespace {
-double decimal_year(double jd) {
+// Decimal year and the length [days] of the calendar year it falls in.
+std::pair<double, double> decimal_year_and_length(double jd) {
   int year = static_cast<int>(std::floor(2000.0 + (jd - 2451544.5) / 365.25));
   double start = omni::time::calendar_to_jd(year, 1, 1);
   if (jd < start) {
@@ -23,8 +24,9 @@ double decimal_year(double jd) {
     start = end;
     end = omni::time::calendar_to_jd(year + 1, 1, 1);
   }
-  return year + (jd - start) / (end - start);
+  return {year + (jd - start) / (end - start), end - start};
 }
+double decimal_year(double jd) { return decimal_year_and_length(jd).first; }
 } // namespace
 WMM::WMM() {
   const auto path =
@@ -86,6 +88,23 @@ Eigen::Vector3d WMM::field_inertial_tesla(const Eigen::Vector3d &p,
         "WMM2025 is valid from 2025-01-01 through 2029-12-31");
   }
   return eval_field(p, jd, g_ + dt * g_dot_, h_ + dt * h_dot_, 12);
+}
+
+std::pair<Eigen::Vector3d, Eigen::Vector3d>
+WMM::field_and_rate_inertial_tesla(const Eigen::Vector3d &p, const Eigen::Vector3d &v,
+                                   double jd) const {
+  if (!p.allFinite() || !v.allFinite() || !std::isfinite(jd)) {
+    throw std::invalid_argument("position, velocity and epoch must be finite");
+  }
+  const auto [year, length_days] = decimal_year_and_length(jd);
+  const double dt = year - epoch_;
+  if (!(dt >= 0.0 && dt < 5.0)) {
+    throw std::domain_error("WMM2025 is valid from 2025-01-01 through 2029-12-31");
+  }
+  // Secular variation is per decimal year.
+  const double per_second = 1.0 / (length_days * 86400.0);
+  return eval_field_and_rate(p, v, jd, g_ + dt * g_dot_, h_ + dt * h_dot_, g_dot_ * per_second,
+                             h_dot_ * per_second, 12);
 }
 
 } // namespace omni::environment

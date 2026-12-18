@@ -440,7 +440,11 @@ class RateErrorAbove(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class EstimatorValid(Trigger):
-    """True for a healthy solution or intentional estimator-free operation."""
+    """True for a healthy solution.
+
+    With explicit onboard inputs, ideal state access alone never counts as
+    an estimate. Legacy runs also accept intentional estimator-free operation.
+    """
 
     negate: bool = False
 

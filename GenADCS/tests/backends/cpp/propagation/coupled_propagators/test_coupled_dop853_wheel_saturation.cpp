@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -58,10 +59,9 @@ Vector initial_state(const V3 &rate, Eigen::Index wheels) {
   return y;
 }
 
-Trajectory run(const Runtime &runtime, const Vector &y, double dt, double tf) {
-  return integrate_dop853(y, 2461000.5, dt, tf, runtime, 1e-9,
-                          Vector::Constant(y.size(), 1e-12), 1e300, 1e-6, {},
-                          1);
+Trajectory run(const Runtime &runtime, const Vector &y, double dt, double tf, double max_step) {
+  return integrate_dop853(y, 2461000.5, dt, tf, runtime, 1e-9, Vector::Constant(y.size(), 1e-12),
+                          max_step, 1e-6, {}, 1);
 }
 
 // Inertial-to-body DCM of a scalar-first quaternion q_body<-inertial.
@@ -173,12 +173,21 @@ void single_axis_saturation(double crossing, double dt) {
   const Runtime runtime =
       wheel_runtime(inertia, axes, rotor, Eigen::VectorXd::Constant(1, command),
                     Eigen::VectorXd::Constant(1, limit));
-  const auto out = run(runtime, initial_state(V3::Zero(), 1), dt, 20.0);
+  // Leave steps uncapped so one accepted interval can span many output rows.
+  const auto out =
+      run(runtime, initial_state(V3::Zero(), 1), dt, 20.0, std::numeric_limits<double>::infinity());
+  check(out.times.size() == static_cast<std::size_t>(20.0 / dt) + 1,
+        "single axis: missing dense output");
   check(std::abs(out.times.back() - 20.0) < 1e-12, "single axis: tf");
   for (std::size_t i = 0; i < out.times.size(); ++i) {
     const double t = out.times[i];
     const Vector &y = out.states[i];
     check(y[4] == 0 && y[5] == 0, "single axis: off-axis rate");
+    // Integrate the linear spin-up and subsequent coast analytically.
+    const double spin = std::min(t, crossing);
+    const double angle = command / bus * spin * (t - 0.5 * spin);
+    const double cosine = y.head<4>().dot(out.states.front().head<4>());
+    check(std::abs(cosine - std::cos(0.5 * angle)) < 1e-7, "single axis: dense attitude");
     if (t < crossing) {
       check(std::abs(y[6] - command * t / bus) <= 1e-12 * command * t / bus,
             "single axis: rate before saturation");
@@ -206,7 +215,8 @@ void skewed_wheels_from_rest(double dt) {
       zero_momentum_phases(inertia, axes, 1e-3, commands, limits, tf);
   check(phases.size() == 4, "skewed wheels: every wheel saturates once");
   const Runtime runtime = wheel_runtime(inertia, axes, 1e-3, commands, limits);
-  const auto out = run(runtime, initial_state(V3::Zero(), 3), dt, tf);
+  const auto out =
+      run(runtime, initial_state(V3::Zero(), 3), dt, tf, std::numeric_limits<double>::infinity());
   check(std::abs(out.times.back() - tf) < 1e-12, "skewed wheels: tf");
   double worst_w = 0, worst_h = 0;
   for (std::size_t i = 0; i < out.times.size(); ++i) {
@@ -240,8 +250,8 @@ void tumbling_body_conserves_momentum(double dt) {
   const Runtime runtime =
       wheel_runtime(inertia, axes, 1e-3, Eigen::VectorXd::Constant(1, -1e-3),
                     Eigen::VectorXd::Constant(1, 0.01));
-  const auto out =
-      run(runtime, initial_state(V3(0.3, -0.4, 0.5), 1), dt, 40.0);
+  // Preserve the original accuracy budget. Output rows no longer cap step size.
+  const auto out = run(runtime, initial_state(V3(0.3, -0.4, 0.5), 1), dt, 40.0, dt);
   check(std::abs(out.times.back() - 40.0) < 1e-12, "tumbling: tf");
   const auto momentum = [&](const Vector &y) {
     return V3(dcm(y).transpose() *

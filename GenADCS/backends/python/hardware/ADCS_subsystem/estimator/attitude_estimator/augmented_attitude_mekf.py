@@ -30,6 +30,8 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
+
 from ...sensors.kernels import (
     fine_direction_available,
     fine_direction_measurement,
@@ -39,7 +41,7 @@ from ...sensors.kernels import (
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve, magnetic_projection
+from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
 # kg m^2. Keep estimated diagonal moments away from zero in the rate
@@ -262,13 +264,6 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         self, sensors: tuple[object, ...] | list[object] | None = None, satellite_inertia: np.ndarray | None = None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia."""
-        bias_widths = {
-            "Gyroscope": 3,
-            "Magnetometer": 3,
-            "CoarseSunSensor": 1,
-            "FineSunSensor": 2,
-            "FineEarthSensor": 2,
-        }
         sensor_list = list(sensors) if sensors is not None else []
         sensor_bias_map = np.full((len(sensor_list), 2), -1, dtype=np.int64)
         n_bias = 0
@@ -276,7 +271,7 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             if getattr(sensor, "estimate_bias", False):
                 if type(sensor).__name__ == "AutonomousStarTracker":
                     raise ValueError("AutonomousStarTracker has no bias states; set estimate_bias=False")
-                w = bias_widths.get(type(sensor).__name__, 0)
+                w = sensor_bias_width(sensor)
                 if w > 0:
                     sensor_bias_map[idx, 0] = n_bias
                     sensor_bias_map[idx, 1] = w
@@ -494,6 +489,7 @@ def predict_augmented(
     n_total = p.shape[0]
     n_aug = aug_state.size
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
 
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
@@ -829,13 +825,11 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, r_update, h_update, noise
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:
@@ -894,13 +888,11 @@ def _step_augmented(
                 q, w, aug_state, p, residual, h, noise
             )
             clamp_inertia_augmented(aug_state, aug_meta)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:
