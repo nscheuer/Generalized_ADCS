@@ -594,7 +594,7 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
         c_sat, context.environment, c_dyn, c_state,
         c_solver if c_solver is not None else context.solver,
         backend=context.backend, resultsformat=context.resultsformat, seed=c_seed,
-        **model_arguments(context.models, c_sat, context.is_constellation),
+        **model_arguments(context.models, c_sat, c_dyn, context.is_constellation),
     )
 
 

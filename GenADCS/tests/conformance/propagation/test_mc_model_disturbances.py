@@ -30,7 +30,7 @@ def _run(
     config: g.MCConfig,
     environment: g.Environment,
     dynamics: g.DynamicsConfig,
-    model: str | None = None,
+    model: object = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     state = g.State(
         g.AttitudeState(UNIT, np.zeros(3)),
@@ -80,6 +80,20 @@ def test_drawn_residual_dipole_only_changes_plant(backend: str) -> None:
     np.testing.assert_array_equal(fixed, np.zeros(3))
     assert abs(actual[1]) > 1e-6
     np.testing.assert_allclose(calibrated, actual, atol=1e-11)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("draw", [False, True])
+def test_explicit_dipole_beats_the_design_and_draw(backend: str, draw: bool) -> None:
+    env = g.Environment(magnetic_field=g.IGRF14())
+    dyn = g.DynamicsConfig(torques=[StaticResidualDipoleModel(np.array([1.0, 0.0, 0.0]))])
+    cfg = g.MCConfig(residual_dipole=lambda _: [2.0, 0.0, 0.0]) if draw else g.MCConfig()
+    sat = _design("residual_dipole")
+    predicted, actual = _run(backend, sat, cfg, env, dyn, g.with_model_dipole(sat, np.zeros(3)))
+    np.testing.assert_array_equal(predicted, np.zeros(3))
+    assert abs(actual[1]) > 1e-6
+    nominal, _ = _run(backend, sat, cfg, env, dyn)
+    np.testing.assert_allclose(nominal, actual / (2 if draw else 1), atol=1e-11)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

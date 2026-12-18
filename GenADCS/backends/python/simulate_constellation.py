@@ -13,6 +13,7 @@ from numba import config, literal_unroll, njit, typed, typeof
 
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.montecarlo import _noise_seed
+from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
@@ -211,7 +212,10 @@ def simulate_constellation(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
-    model_satellites: Satellite | Sequence[Satellite | None] | None = None,
+    model_satellites: Satellite
+    | SatelliteWithDipole
+    | Sequence[Satellite | SatelliteWithDipole | None]
+    | None = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites with a shared epoch and recording grid.
 

@@ -16,7 +16,7 @@ Between sensor samples the plain and augmented filters (`AttitudeEKF`, `Attitude
 
   $$\dot{\boldsymbol{\omega}} = \mathbf{J}_\text{bus}^{-1}\left(\boldsymbol{\tau} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \textstyle\sum_i \mathbf{a}_i h_i)\right), \qquad \dot h_i = -u_i - J_{r,i}\,\mathbf{a}_i \cdot \dot{\boldsymbol{\omega}},$$
 
-  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the simulated satellite's nominal parameters. The covariance uses the left-error Jacobian $\mathbf{F}$ at the prior mean, discretized with Van Loan's method from $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$, $\boldsymbol{\Gamma} = \int_0^{\Delta t} e^{\mathbf{F}s}\mathbf{B}\,ds$, with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`).
+  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The covariance uses the left-error Jacobian $\mathbf{F}$ at the prior mean, discretized with Van Loan's method from $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$, $\boldsymbol{\Gamma} = \int_0^{\Delta t} e^{\mathbf{F}s}\mathbf{B}\,ds$, with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`).
 - `"constant_rate"` assumes a constant body rate with white angular acceleration of spectral density `acceleration_psd`, so the nominal state propagates as $\hat{\mathbf{q}}_{k+1} = \operatorname{Exp}(-\hat{\boldsymbol{\omega}}\,\Delta t) \otimes \hat{\mathbf{q}}_k$.
 
 By default the estimator inherits the simulated satellite's inertia. For
@@ -45,6 +45,39 @@ For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **n
 When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
+
+(fixed-magnetic-moment)=
+## Predicting a fixed magnetic moment
+
+A dynamics filter that includes `"residual_dipole"` in `disturbance_torques`
+needs an assumed body-frame moment in A m². Supplying a satellite alone
+selects its hardware. The plant's magnetic moment belongs to the dynamics.
+Choose the filter's value before starting the run.
+
+```python
+from GenADCS import simulate, with_model_dipole
+
+# Keep the assumed moment fixed while varying the plant's dynamics.
+model = with_model_dipole(design, [0.015, -0.006, 0.0])
+run = simulate(satellite, environment, dynamics, state, solver, model_satellite=model)
+```
+
+Use `with_model_dipole(design, dynamics)` to copy the configured
+`StaticResidualDipoleModel` at setup time, or zero if absent. Use
+`with_model_dipole(satellite, dynamics)` when the filter knows the actual
+hardware and its static moment.
+A per-filter `estimator_models` entry replaces the whole model, including
+the moment. Supply a wrapped model for each override that needs one.
+A missing fixed moment raises `ValueError` before integration.
+
+An augmented filter with `estimate_residual_dipole=True` predicts from
+its dipole state. It needs no fixed moment. Constant-rate filters and
+filters that omit this torque also need no fixed moment. Legacy saved
+runs that inherited the simulated moment replay with that recorded
+value and a warning. New runs record the explicit moment with the
+hardware model. Individual per-filter overrides still prevent replay.
+
+## Other prediction settings
 
 With `"gravity_gradient"` enabled, each evaluated position must have a
 nonzero radius. The estimator linearly interpolates position between ticks,

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
@@ -185,9 +186,9 @@ def simulate(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
-    model_satellite: Satellite | None = None,
-    estimator_models: Mapping[object, Satellite | None]
-    | Iterable[tuple[object, Satellite | None]]
+    model_satellite: Satellite | SatelliteWithDipole | None = None,
+    estimator_models: Mapping[object, Satellite | SatelliteWithDipole | None]
+    | Iterable[tuple[object, Satellite | SatelliteWithDipole | None]]
     | None = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude on the selected backend.
