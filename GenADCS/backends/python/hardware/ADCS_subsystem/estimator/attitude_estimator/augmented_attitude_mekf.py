@@ -14,7 +14,6 @@ from numba import njit
 
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
-    conjugate,
     multiply,
     normalize_quaternion,
 )
@@ -22,7 +21,6 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
-    quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
@@ -38,9 +36,11 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     vector_measurement,
 )
+from .attitude_mekf import tracker_jacobian, tracker_residual
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
+from .direction_updates import attitude_jacobian, bias_jacobian
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
@@ -785,20 +785,12 @@ def _step_augmented(
             continue
 
         h = np.zeros((width, n_total))
-        eps = 1e-7
-        for j in range(3):
-            d = np.zeros(3)
-            d[j] = eps
-            qp = multiply(rotation_vector_to_quaternion(d), q)
-            qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                _direction_measurement(qp, i, sensor_config, references, b_est, use_override)
-                - _direction_measurement(qm, i, sensor_config, references, b_est, use_override)
-            ) / (2.0 * eps)
+        h[:, :3] = attitude_jacobian(q, i, sensor_config, references, expected, True)
 
         if use_override:
+            columns = bias_jacobian(i, sensor_config, expected)
             for j in range(width):
-                h[j, 6 + b_off + j] = 1.0
+                h[j, 6 + b_off + j] = columns[j]
 
         if not np.all(np.isfinite(h)):
             continue
@@ -879,9 +871,8 @@ def _step_augmented(
                 b_est = bias[i, :3]
             residual = value - (mount @ w + b_est)
         else:
-            h[:, :3] = mount
-            predicted = multiply(mounting_q, q)
-            residual = quaternion_to_rotation_vector(multiply(value, conjugate(predicted)))
+            residual = tracker_residual(q, value, mounting_q)
+            h[:, :3] = tracker_jacobian(residual, mounting_q)
 
         try:
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
