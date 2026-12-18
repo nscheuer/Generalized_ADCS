@@ -2,6 +2,7 @@ pub mod feedback;
 pub mod mrpfeedbacklinearization;
 pub mod quaternionpd;
 
+pub(crate) use feedback::finite_gain_matrix;
 pub use feedback::{
     to_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
 };

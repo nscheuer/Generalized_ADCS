@@ -3,7 +3,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 namespace py = pybind11;
-using omni::dynamics::Q;
+using omni::dynamics::QuatVector;
 using omni::dynamics::SentmanParameters;
 using omni::dynamics::V;
 
@@ -37,7 +37,7 @@ void bind_drag_model_sentman(py::module_ &m) {
               v_b, rho, n, a, parameters(t_inf, t_wall, alpha, m_amu));
         });
   m.def("sentman_drag_force",
-        [](const V &v, const Q &q, double rho, const Eigen::MatrixXd &n,
+        [](const V &v, const QuatVector &q, double rho, const Eigen::MatrixXd &n,
            const Eigen::VectorXd &a, double t_inf, double t_wall, double alpha,
            double m_amu) {
           return omni::dynamics::sentman_drag(
@@ -45,7 +45,7 @@ void bind_drag_model_sentman(py::module_ &m) {
               parameters(t_inf, t_wall, alpha, m_amu), false);
         });
   m.def("sentman_drag_torque",
-        [](const V &v, const Q &q, double rho, const Eigen::MatrixXd &n,
+        [](const V &v, const QuatVector &q, double rho, const Eigen::MatrixXd &n,
            const Eigen::MatrixXd &arms, const Eigen::VectorXd &a, double t_inf,
            double t_wall, double alpha, double m_amu) {
           return omni::dynamics::sentman_drag(

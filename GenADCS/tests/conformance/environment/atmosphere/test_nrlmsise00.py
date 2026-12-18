@@ -118,3 +118,33 @@ def test_inertial_density_matches_nrl_fortran(
     )
     expected = effective_density if effective else ordinary_density
     np.testing.assert_allclose(density, expected, rtol=INERTIAL_RTOL, atol=0.0)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (1, 0.0, -20.0, 0.0, 0.0),  # extrapolation gives a negative mass density
+        (172, 29000.0, -100.0, 60.0, -70.0),  # extrapolation overflows
+    ],
+)
+def test_invalid_geodetic_density_is_refused(
+    atmosphere_api: Any, args: tuple[int, float, float, float, float]
+) -> None:
+    with (
+        np.errstate(over="ignore", invalid="ignore"),
+        pytest.raises(ValueError, match="NRLMSISE-00.*density"),
+    ):
+        atmosphere_api.NRLMSISE00.density_geodetic(*args)
+
+
+def test_invalid_inertial_density_is_refused(atmosphere_api: Any) -> None:
+    # A direct query bypasses the propagation guard on the body radius.
+    position = np.array([6_358_137.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="NRLMSISE-00.*density"):
+        atmosphere_api.NRLMSISE00().density(position, 2_461_000.5)
+
+
+def test_negative_geodetic_height_can_have_positive_density(atmosphere_api: Any) -> None:
+    # Heights are relative to the ellipsoid, not the local terrain.
+    density = atmosphere_api.NRLMSISE00.density_geodetic(1, 0.0, -0.4, 0.0, 0.0)
+    assert np.isfinite(density) and density > 0.0

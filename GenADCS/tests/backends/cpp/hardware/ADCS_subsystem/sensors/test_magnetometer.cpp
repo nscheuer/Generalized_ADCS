@@ -15,15 +15,15 @@ using omni::hardware::sensors::Magnetometer;
   } while (false)
 
 namespace {
-const Magnetometer::Q identity{{1, 0, 0, 0}};
+const Magnetometer::QuatArray identity{{1, 0, 0, 0}};
 Magnetometer::M diagonal(double x, double y, double z) {
   return {{{{x, 0, 0}}, {{0, y, 0}}, {{0, 0, z}}}};
 }
 Magnetometer make_sensor(double limit = 1.,
                          Magnetometer::M noise = diagonal(1e-12, 1e-12, 1e-12),
                          Magnetometer::V bias = {{0, 0, 0}},
-                         Magnetometer::Q orientation = identity,
-                         Magnetometer::Q misalignment = identity) {
+                         Magnetometer::QuatArray orientation = identity,
+                         Magnetometer::QuatArray misalignment = identity) {
   return {{{0, 0, 0}}, orientation, misalignment, limit, noise, bias};
 }
 void measurements() {

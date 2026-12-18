@@ -8,19 +8,18 @@
 
 namespace omni::hardware::sensors {
 namespace {
-AutonomousStarTracker::Q conjugate(const AutonomousStarTracker::Q &q) {
+AutonomousStarTracker::QuatArray conjugate(const AutonomousStarTracker::QuatArray &q) {
   return {{q[0], -q[1], -q[2], -q[3]}};
 }
 } // namespace
 
-AutonomousStarTracker::AutonomousStarTracker(
-    V p, Q o, Q m, double saturation, M covariance, V b, double fov,
-    bool est_bias, double limb_margin)
-    : position(p), bias(b), orientation(kernels::normalize(o)),
-      misalignment(kernels::normalize(m)), noise(covariance),
-      noise_cholesky(kernels::cholesky(covariance)),
-      saturation_value(saturation), fov_half_angle(fov),
-      earth_limb_margin(limb_margin), estimate_bias(est_bias) {
+AutonomousStarTracker::AutonomousStarTracker(V p, QuatArray o, QuatArray m, double saturation,
+                                             M covariance, V b, double fov, bool est_bias,
+                                             double limb_margin)
+    : position(p), bias(b), orientation(kernels::normalize(o)), misalignment(kernels::normalize(m)),
+      noise(covariance), noise_cholesky(kernels::cholesky(covariance)),
+      saturation_value(saturation), fov_half_angle(fov), earth_limb_margin(limb_margin),
+      estimate_bias(est_bias) {
   if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
   }
@@ -54,7 +53,7 @@ void AutonomousStarTracker::set_star_gates(
   moon_exclusion_half_angle = moon_angle;
 }
 AutonomousStarTracker::V
-AutonomousStarTracker::boresight_inertial(const Q &attitude) const {
+AutonomousStarTracker::boresight_inertial(const QuatArray &attitude) const {
   V boresight{};
   for (std::size_t j = 0; j < 3; ++j) {
     V unit{};
@@ -65,17 +64,17 @@ AutonomousStarTracker::boresight_inertial(const Q &attitude) const {
   }
   return boresight;
 }
-AutonomousStarTracker::Q
-AutonomousStarTracker::noiseless_biasfree_measurement(const Q &attitude) const {
+AutonomousStarTracker::QuatArray
+AutonomousStarTracker::noiseless_biasfree_measurement(const QuatArray &attitude) const {
   return kernels::normalize(kernels::multiply(
       misalignment, kernels::multiply(orientation, attitude)));
 }
-AutonomousStarTracker::Q
-AutonomousStarTracker::noiseless_biased_measurement(const Q &q) const {
+AutonomousStarTracker::QuatArray
+AutonomousStarTracker::noiseless_biased_measurement(const QuatArray &q) const {
   return noiseless_biasfree_measurement(q);
 }
-AutonomousStarTracker::Q
-AutonomousStarTracker::noisy_biasfree_measurement(const Q &attitude) {
+AutonomousStarTracker::QuatArray
+AutonomousStarTracker::noisy_biasfree_measurement(const QuatArray &attitude) {
   const auto draws = omni::helpers::random::standard_normals(
       seed, random_tick++, random_stream, 3);
   V eta{};
@@ -84,21 +83,17 @@ AutonomousStarTracker::noisy_biasfree_measurement(const Q &attitude) {
       eta[i] += noise_cholesky[i][j] * draws[j];
     }
   }
-  const double norm = std::sqrt(
-      1.0 + 0.25 * (eta[0] * eta[0] + eta[1] * eta[1] + eta[2] * eta[2]));
-  const Q nq{
-      {1.0 / norm, .5 * eta[0] / norm, .5 * eta[1] / norm, .5 * eta[2] / norm}};
-  return kernels::normalize(
-      kernels::multiply(nq, noiseless_biasfree_measurement(attitude)));
+  const double norm = std::sqrt(1.0 + 0.25 * (eta[0] * eta[0] + eta[1] * eta[1] + eta[2] * eta[2]));
+  const QuatArray nq{{1.0 / norm, .5 * eta[0] / norm, .5 * eta[1] / norm, .5 * eta[2] / norm}};
+  return kernels::normalize(kernels::multiply(nq, noiseless_biasfree_measurement(attitude)));
 }
-AutonomousStarTracker::Q
-AutonomousStarTracker::noisy_biased_measurement(const Q &q) {
+AutonomousStarTracker::QuatArray
+AutonomousStarTracker::noisy_biased_measurement(const QuatArray &q) {
   return noisy_biasfree_measurement(q);
 }
-AutonomousStarTracker::V
-AutonomousStarTracker::residual(const Q &measured, const Q &estimated) const {
-  Q relative =
-      kernels::normalize(kernels::multiply(measured, conjugate(estimated)));
+AutonomousStarTracker::V AutonomousStarTracker::residual(const QuatArray &measured,
+                                                         const QuatArray &estimated) const {
+  QuatArray relative = kernels::normalize(kernels::multiply(measured, conjugate(estimated)));
   if (relative[0] < 0.0) {
     for (double &value : relative) {
       value = -value;
@@ -147,10 +142,8 @@ AutonomousStarTracker::jacobian_relative_angle_vector(const V &d) const {
   }
   return r;
 }
-bool AutonomousStarTracker::availability(std::optional<Q> attitude,
-                                         std::optional<V> earth,
-                                         std::optional<V> sun,
-                                         std::optional<V> moon,
+bool AutonomousStarTracker::availability(std::optional<QuatArray> attitude, std::optional<V> earth,
+                                         std::optional<V> sun, std::optional<V> moon,
                                          std::optional<V> spacecraft_position,
                                          double earth_radius) const {
   if (!enabled) {
@@ -175,10 +168,9 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
       return false;
     }
   }
-  if (sun) {
-    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation,
-                                                   misalignment);
-    if (v[2] > 0 && std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
+  if (sun && *sun != V{}) {
+    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation, misalignment);
+    if (std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
       return false;
     }
   }

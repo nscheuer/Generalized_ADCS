@@ -442,14 +442,20 @@ def _sat_columns(
         if "satellite_attitude" in fields:
             cols["pointing_err"] = _pointing_error(fields["satellite_attitude"], fields["goal_attitude"])
             specs["pointing_err"] = channel_spec("pointing_err")
-        boresight = _boresight_columns(sat_res, n)
-        if boresight is not None:
-            cols["boresight_body"] = boresight
-            specs["boresight_body"] = channel_spec("boresight_body")
+    boresight = _boresight_columns(sat_res, n)
+    if boresight is not None:
+        cols["boresight_body"] = boresight
+        specs["boresight_body"] = channel_spec("boresight_body")
 
     if "estimated_attitude" in fields:
         cols["q_est"] = quat_continuity(_quat_conjugate(fields["estimated_attitude"]))
         specs["q_est"] = channel_spec("q_est")
+        if boresight is not None:
+            # Where the estimate says the boresight points, to draw next to the true one.
+            cols["boresight_est"] = _inertial_to_body(
+                _quat_conjugate(fields["estimated_attitude"]), boresight
+            )
+            specs["boresight_est"] = channel_spec("boresight_est")
 
     if "estimated_rate" in fields:
         cols["w_est"] = np.asarray(fields["estimated_rate"], dtype=float)

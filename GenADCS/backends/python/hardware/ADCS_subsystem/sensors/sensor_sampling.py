@@ -5,6 +5,17 @@ from collections.abc import Sequence
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_NAMES,
+    WIDTHS,
+    QUATERNION,
+    RATES,
+    POSITION,
+    VELOCITY,
+    MAGNETIC_IGRF14,
+    MAGNETIC_WMM,
+)
+
 from GenADCS.backends.python.bias.bias import advance_bias
 from GenADCS.backends.python.dynamics.third_body_model.lunisolar import (
     MOON_MU_M3_S2,
@@ -80,17 +91,6 @@ DEFAULT_SEED = np.uint64(0)
 # measurement noise uses stream ``i``.
 BIAS_STREAM = 0x80000000
 
-SENSOR_NAMES = (
-    "gyroscope",
-    "magnetometer",
-    "autonomous_star_tracker",
-    "coarse_sun_sensor",
-    "fine_sun_sensor",
-    "fine_earth_sensor",
-    "gnss",
-    "accelerometer",
-)
-WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
 # A fine Sun or Earth sensor reading is expected when the estimate puts the
 # target inside the field of view by this many predicted standard deviations.
 EXPECTED_READING_MARGIN_SIGMA = 3.0
@@ -195,8 +195,8 @@ def prepare_sensor_errors(
 ) -> SensorErrors:
     """Pack each sensor's bias model and its initial bias for one simulation run.
 
-    The arrays are the truth side only: estimators keep reading the configured
-    initial bias from :func:`prepare_sensors`. ``sample_sensors`` advances the
+    The arrays are the truth side only: estimators read the bias
+    their own model satellite has (zero by default). ``sample_sensors`` advances the
     current bias in place, so prepare a fresh tuple for every run. Earthshine
     (a coarse Sun sensor's ``albedo``) is truth-side too, so it is only
     sampled when these arrays are passed.
@@ -341,7 +341,7 @@ def sample_sensors(
         star_gate = sensor_errors[9]
         star_rows = sensor_errors[10]
         star_directions = sensor_errors[11]
-    q, w, pos, vel = y[:4], y[4:7], y[7:10], y[10:13]
+    q, w, pos, vel = y[QUATERNION], y[RATES], y[POSITION], y[VELOCITY]
     sun = np.zeros(3)
     sun_dir = np.zeros(3)
     illumination = 0.0
@@ -375,11 +375,11 @@ def sample_sensors(
             p.ephemeris_data,
         ) - pos
     if np.any(code == 1):
-        if p.magnetic_kind == 1:
+        if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 3:
+        elif p.magnetic_kind == MAGNETIC_WMM:
             field = wmm_field_inertial_tesla(
                 pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
@@ -712,11 +712,11 @@ def attitude_references(
         sun = sun_position - pos
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
     if np.any(code == 1):
-        if p.magnetic_kind == 1:
+        if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 3:
+        elif p.magnetic_kind == MAGNETIC_WMM:
             field = wmm_field_inertial_tesla(
                 pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )

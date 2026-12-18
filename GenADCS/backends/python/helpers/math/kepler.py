@@ -2,6 +2,9 @@
 
 Kept under ``helpers`` so that both the orbital propagators and the attitude
 goals can use it without importing each other.
+
+Use GCRF position in m, velocity in m/s and time step in seconds.
+See docs/source/CONVENTIONS.md.
 """
 
 import math

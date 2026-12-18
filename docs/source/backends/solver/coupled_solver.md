@@ -4,7 +4,7 @@ The coupled solver wraps a joint orbit-attitude propagator (e.g., RK4 or DOP853)
 
 ## Mathematical Model
 
-The coupled 6-DOF state vector $\mathbf{x} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ combines the body-from-inertial attitude quaternion $\mathbf{q} = \mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ (scalar-first Hamilton), body angular velocity $\boldsymbol{\omega}$, inertial position $\mathbf{r}$ (with $r = \|\mathbf{r}\|_2$), inertial velocity $\mathbf{v}$, and reaction wheel angular momentum $\mathbf{h}_w$. Its coupled translational, rotational, and wheel-momentum dynamics are governed by:
+The coupled 6-DOF state vector $\mathbf{x} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ combines the body-from-inertial attitude quaternion $\mathbf{q} = \mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ (scalar-first Hamilton), body angular velocity $\boldsymbol{\omega}$, inertial position $\mathbf{r}$ (with $r = \|\mathbf{r}\|_2$), inertial velocity $\mathbf{v}$, and reaction wheel momenta $\mathbf{h}_w$, one entry $h_w$ per wheel. Its coupled translational, rotational, and wheel-momentum dynamics are governed by:
 
 $$
 \dot{\mathbf{r}} = \mathbf{v}, \qquad
@@ -13,11 +13,14 @@ $$
 
 $$
 \dot{\mathbf{q}} = -\frac{1}{2}\begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix} \otimes \mathbf{q}, \qquad
-\mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}}(\mathbf{x}, t) + \mathbf{u}_{rw} + \mathbf{u}_{\text{other}} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w), \qquad
-\dot{\mathbf{h}}_w = -\mathbf{u}_{rw}
+\mathbf{J}_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}}(\mathbf{x}, t) + \sum_w u_w \hat{\mathbf{a}}_w + \mathbf{u}_{\text{other}} - \boldsymbol{\omega} \times \Big(\mathbf{J}\boldsymbol{\omega} + \sum_w h_w \hat{\mathbf{a}}_w\Big)
 $$
 
-where $\mu$ is the gravitational parameter, $\mathbf{a}_{\text{pert}}$ is the total perturbing acceleration, $\mathbf{J}$ is the spacecraft inertia tensor, $\boldsymbol{\tau}_{\text{ext}}$ is the external disturbance torque, $\mathbf{u}_{rw}$ is the reaction wheel torque applied to the spacecraft body, and $\mathbf{u}_{\text{other}}$ represents any non-wheel control torques (e.g., magnetorquers or thrusters).
+$$
+\dot{h}_w = -u_w - I_w\,\hat{\mathbf{a}}_w \cdot \dot{\boldsymbol{\omega}}
+$$
+
+where $\mu$ is the gravitational parameter, $\mathbf{a}_{\text{pert}}$ is the total perturbing acceleration, $\mathbf{J}$ is the spacecraft inertia tensor including the wheels, $\boldsymbol{\tau}_{\text{ext}}$ is the external disturbance torque, and $\mathbf{u}_{\text{other}}$ represents any non-wheel control torques (e.g., magnetorquers or thrusters). Wheel $w$ has spin axis $\hat{\mathbf{a}}_w$ and rotor inertia $I_w$, applies the torque $u_w$ to the body, and has momentum $h_w$ relative to the body. $\mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T$ leaves out the rotors' inertia about their spin axes.
 
 ## API Reference
 

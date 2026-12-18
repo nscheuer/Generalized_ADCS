@@ -1,3 +1,6 @@
+// Attitude matrices map GCRF columns to body axes. The transpose maps back.
+// See docs/source/CONVENTIONS.md.
+
 #include "kernels.hpp"
 #include "../quaternion/algebra.hpp"
 #include "../quaternion/conversions.hpp"

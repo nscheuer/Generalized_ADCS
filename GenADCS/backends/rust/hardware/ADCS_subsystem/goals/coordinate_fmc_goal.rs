@@ -250,6 +250,10 @@ impl CoordinateFMCGoal {
 }
 
 impl Goal for CoordinateFMCGoal {
+    fn rate_requires_attitude(&self) -> bool {
+        !self.constrain_roll()
+    }
+
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
         validate_reference_state(state)?;
         if !epoch_jd.is_finite() {

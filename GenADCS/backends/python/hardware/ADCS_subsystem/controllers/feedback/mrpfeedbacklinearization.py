@@ -16,9 +16,21 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.helpers.math.rotations.mrp.kernels import (
     quaternion_to_mrp,
 )
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    normalize_quaternion,
+)
 from GenADCS.backends.python.helpers.math.vector import skew
 
+from ..controller import half_turn_axis
 from .feedback import FB_MRP_FEEDBACK_LINEARIZED, Feedback, to_gain_matrix
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _controller_mrp(q: np.ndarray) -> np.ndarray:
+    if q[0] == 0.0:
+        # The MRP norm is exactly one. Avoid a rounding-induced shadow switch.
+        return half_turn_axis(normalize_quaternion(q)[1:4])
+    return quaternion_to_mrp(q)
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -61,12 +73,16 @@ def mrp_feedback_linearized_step(
     """Compute feedback-linearized reference torque tau_c = omega x H + J_noRW * nu."""
     # GenADCS quaternions are body-from-inertial (q_b_from_i), so the MRP whose
     # kinematics satisfy sigma_dot = +1/4 B(sigma) omega is -quaternion_to_mrp(q).
-    sigma = -quaternion_to_mrp(q)
-    sigma_d = -quaternion_to_mrp(q_d)
+    sigma = -_controller_mrp(q)
+    sigma_d = -_controller_mrp(q_d)
 
     # Keep desired MRP on the nearest branch to avoid shadow-set discontinuities.
     sd2 = np.dot(sigma_d, sigma_d)
-    if sd2 > 1e-12:
+    if q_d[0] == 0.0:
+        # The two unit branches are antipodes. Equal distances keep the canonical one.
+        if np.dot(sigma, sigma_d) < 0.0:
+            sigma_d = -sigma_d
+    elif sd2 > 1e-12:
         sigma_d_shadow = -sigma_d / sd2
         diff_direct = sigma - sigma_d
         diff_shadow = sigma - sigma_d_shadow
@@ -102,8 +118,8 @@ class MRPFeedbackLinearized(Feedback):
     kind: ClassVar[int] = FB_MRP_FEEDBACK_LINEARIZED
 
     def __init__(self, kp: float | ArrayLike, kd: float | ArrayLike) -> None:
-        self.kp = to_gain_matrix(kp, "kp", require_spd=True)
-        self.kd = to_gain_matrix(kd, "kd", require_spd=False)
+        self.kp = to_gain_matrix(kp, "kp")
+        self.kd = to_gain_matrix(kd, "kd")
 
     def to_matrices(self) -> tuple[np.ndarray, np.ndarray]:
         return self.kp, self.kd

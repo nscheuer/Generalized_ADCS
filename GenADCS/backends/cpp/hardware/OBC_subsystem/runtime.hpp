@@ -1,6 +1,7 @@
 #ifndef ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 #define ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 
+#include "condition_codes.hpp"
 #include "helpers/math/frames/conversions.hpp"
 #include "obc_subsystem.hpp"
 
@@ -20,42 +21,9 @@
 
 namespace omni::hardware::obc {
 
-inline constexpr int FDIR_ANGULAR_RATE = 1;
-inline constexpr int FDIR_WHEEL_SAT = 2;
-inline constexpr int FDIR_ACE = 3;
-inline constexpr int FDIR_COV = 4;
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
-inline constexpr double R_EARTH_M = 6378137.0;
 inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
 inline constexpr std::size_t OBC_WORK_BASE = 6;
-
-inline constexpr int COND_AND = 1;
-inline constexpr int COND_OR = 2;
-inline constexpr int COND_NOT = 3;
-inline constexpr int COND_RATE_BELOW = 4;
-inline constexpr int COND_RATE_ABOVE = 5;
-inline constexpr int COND_ACE_BELOW = 6;
-inline constexpr int COND_ACE_ABOVE = 7;
-inline constexpr int COND_WHEEL_ABOVE = 8;
-inline constexpr int COND_WHEEL_BELOW = 9;
-inline constexpr int COND_COV_ABOVE = 10;
-inline constexpr int COND_COV_BELOW = 11;
-inline constexpr int COND_IN_ECLIPSE = 12;
-inline constexpr int COND_IN_FOV = 13;
-inline constexpr int COND_AFTER = 14;
-inline constexpr int COND_HOLD_FOR = 15;
-inline constexpr int COND_MISSION_TIME_AFTER = 16;
-inline constexpr int COND_GS_ELEV_ABOVE = 17;
-inline constexpr int COND_SUN_ANGLE_BELOW = 18;
-inline constexpr int COND_SUN_ANGLE_ABOVE = 19;
-inline constexpr int COND_ALT_BELOW = 20;
-inline constexpr int COND_ALT_ABOVE = 21;
-inline constexpr int COND_WHEEL_SAT_BELOW = 22;
-inline constexpr int COND_WHEEL_SAT_ABOVE = 23;
-inline constexpr int COND_RATE_ERR_BELOW = 24;
-inline constexpr int COND_RATE_ERR_ABOVE = 25;
-inline constexpr int COND_EST_VALID = 26;
-inline constexpr int COND_EST_FAILED = 27;
 
 class GoalTable {
 public:
@@ -77,6 +45,11 @@ struct CommandSession {
   std::vector<int> sequences; // parallel to tc_times, -1 for preset arrivals
 };
 
+struct PlaceECEF {
+  Eigen::Vector3d position_m;
+  Eigen::Vector3d up;
+};
+
 struct OBCRuntime {
   bool enabled = false;
   int initial_state = 0;
@@ -92,8 +65,8 @@ struct OBCRuntime {
   // CSR-indexed orbital/nadir swath (InFOV) transitions per state:
   std::vector<int> fov_trans_start;
   std::vector<int> fov_trans_end;
-  std::vector<Eigen::Vector3d> fov_ecef;
-  std::vector<double> fov_cos_limit;
+  std::vector<PlaceECEF> fov_ecef;
+  std::vector<double> fov_limit_rad;
   std::vector<bool> fov_negate;
   std::vector<int> fov_target;
   std::vector<int> fov_goal;
@@ -164,8 +137,8 @@ struct OBCRuntime {
   std::vector<int> cond_op_kind;
   std::vector<double> cond_op_param;
   std::vector<int> cond_op_fov_idx;
-  std::vector<Eigen::Vector3d> cond_fov_ecef;
-  std::vector<double> cond_fov_cos;
+  std::vector<PlaceECEF> cond_fov_ecef;
+  std::vector<double> cond_fov_limit_rad;
   std::vector<bool> cond_fov_negate;
   std::vector<Eigen::Vector3d> cond_sun_boresights;
   std::vector<double> cond_sun_cos;
