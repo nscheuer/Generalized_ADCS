@@ -6,6 +6,15 @@ from ._coupled import integrate_dop853
 
 
 class CoupledDOP853Propagator:
+    """Adaptive DOP853 for the same coupled dynamics as RK4.
+
+    ``dt`` sets the initial proposed step and the base clock in seconds.
+    ``max_step`` caps every trial. In ``simulate()``, the integrator stops
+    at recording times, so changing ``ResultsFormat.N`` can change the
+    accepted steps and the trajectory. Check convergence at common times
+    with a smaller ``max_step`` and tighter tolerances.
+    """
+
     def __init__(self,dt,rtol=1e-9,atol=1e-12,max_step=np.inf,min_step=1e-6):
         self.dt=float(dt);self.rtol=float(rtol);self.max_step=float(max_step);self.min_step=float(min_step)
         absolute=np.asarray(atol,dtype=np.float64)

@@ -39,7 +39,7 @@ pub fn native_density_with(
         rot[2][0] * position[0] + rot[2][1] * position[1] + rot[2][2] * position[2],
     ];
     let geo = native_geodetic(fixed);
-    Ok(evaluate_geodetic(
+    checked_nrlmsise_density(evaluate_geodetic(
         doy, seconds, geo[2], geo[0], geo[1], f107, f107a, ap, history, effective,
     ))
 }

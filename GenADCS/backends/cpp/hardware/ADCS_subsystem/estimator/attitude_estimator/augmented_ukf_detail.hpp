@@ -3,6 +3,7 @@
 #include "augmented_attitude_mekf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "direction_correction.hpp"
+#include "filter_limits.hpp"
 #include "innovation.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -27,7 +28,6 @@ using omni::math::so3_left_jacobian;
 using omni::math::vec;
 
 inline constexpr double kPi = 3.14159265358979323846;
-inline const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 inline double wrap_angle(double value) {
   constexpr double two_pi = 2.0 * kPi;
@@ -190,18 +190,6 @@ inline Q quaternion_mean_dyn(const std::vector<Q> &quaternions,
   return mean;
 }
 
-inline void clamp_inertia_augmented(Eigen::VectorXd &aug_state,
-                                    const std::array<Eigen::Index, 8> &aug_meta) {
-  if (aug_meta[1] == 1) {
-    const Eigen::Index idx_j = aug_meta[2];
-    for (Eigen::Index k = 0; k < 3; ++k) {
-      if (aug_state[idx_j + k] < 1.0e-5) {
-        aug_state[idx_j + k] = 1.0e-5;
-      }
-    }
-  }
-}
-
 inline Eigen::Matrix3d build_inertia(const Eigen::Matrix<double, 6, 1> &j6) {
   Eigen::Matrix3d j;
   j << j6[0], j6[3], j6[4], j6[3], j6[1], j6[5], j6[4], j6[5], j6[2];
@@ -304,9 +292,8 @@ inline void sigma_points_from_factor_augmented(
   }
   const double root = std::sqrt(static_cast<double>(n_total) + kappa);
   const double spread = alpha * root * widest;
-  const double effective_alpha = std::isfinite(spread) && spread > kChartLimitAngle
-                                     ? kChartLimitAngle / (root * widest)
-                                     : alpha;
+  const double effective_alpha =
+      std::isfinite(spread) && spread > kChartLimitRad ? kChartLimitRad / (root * widest) : alpha;
   ukf_weights_dyn(effective_alpha, beta, kappa, n_total, gamma, w_m, w_c);
   const Eigen::Index count = 2 * n_total + 1;
   q_pts.resize(static_cast<std::size_t>(count));
@@ -382,14 +369,8 @@ inline void propagate_sigma_points_augmented(
       (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
 
   for (Eigen::Index k = 0; k < count; ++k) {
-    if (aug_meta[1] == 1) {
-      const Eigen::Index idx_j = aug_meta[2];
-      for (Eigen::Index m = 0; m < 3; ++m) {
-        if (aug_prop(k, idx_j + m) < 1.0e-5) {
-          aug_prop(k, idx_j + m) = 1.0e-5;
-        }
-      }
-    }
+    auto augmented = aug_prop.row(k);
+    clamp_inertia_augmented(augmented, aug_meta);
     const Eigen::Vector3d w_k = w_pts.row(k).transpose();
     if (process) {
       const auto [q_next, w_next] = process->predict(

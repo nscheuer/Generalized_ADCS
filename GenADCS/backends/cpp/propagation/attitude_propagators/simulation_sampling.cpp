@@ -24,29 +24,23 @@ namespace {
 /// accelerometer). The offset and sensor index are the caller's.
 bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
                       std::string &field, int &width) {
+  entry.code = static_cast<int>(sensor.index());
+  width = omni::hardware::layout::sensor_widths[sensor.index()];
   return std::visit(
       [&](const auto &device) {
         using T = std::decay_t<decltype(device)>;
         if constexpr (std::is_same_v<T, omni::hardware::sensors::Gyroscope>) {
-          entry.code = 0;
           field = "gyroscope_reading";
-          width = 3;
         } else if constexpr (std::is_same_v<
                                  T, omni::hardware::sensors::Magnetometer>) {
-          entry.code = 1;
           field = "magnetometer_reading";
-          width = 3;
           entry.saturation = device.saturation_value;
         } else if constexpr (std::is_same_v<T, omni::hardware::sensors::
                                                    AutonomousStarTracker>) {
-          entry.code = 2;
           field = "autonomous_star_tracker_reading";
-          width = 4;
         } else if constexpr (std::is_same_v<
                                  T, omni::hardware::sensors::CoarseSunSensor>) {
-          entry.code = 3;
           field = "coarse_sun_sensor_reading";
-          width = 1;
           for (int i = 0; i < 3; ++i)
             entry.normal[i] = device.normal[i];
           entry.sensitivity = device.sensitivity;
@@ -54,15 +48,11 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
           entry.noise_std = device.noise_std;
         } else if constexpr (std::is_same_v<
                                  T, omni::hardware::sensors::FineSunSensor>) {
-          entry.code = 4;
           field = "fine_sun_sensor_reading";
-          width = 2;
           entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
         } else if constexpr (std::is_same_v<
                                  T, omni::hardware::sensors::FineEarthSensor>) {
-          entry.code = 5;
           field = "fine_earth_sensor_reading";
-          width = 2;
           entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
         }
         if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS> ||

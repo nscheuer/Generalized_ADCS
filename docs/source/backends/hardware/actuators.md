@@ -6,6 +6,13 @@ ADCS actuators convert commanded torques or dipole moments into physical spacecr
 - **Magnetorquer**: generates magnetic dipole moment $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ ($|m| \le m_{\max}$), producing magnetic torque $\boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_{\text{body}}$.
 - **Thruster**: produces thrust force $\mathbf{F}_t = F_t \hat{\mathbf{d}}_t$ and moment-arm torque $\boldsymbol{\tau}_t = \mathbf{r}_t \times \mathbf{F}_t$ about the center of mass.
 
+Use built-in actuator instances with `simulate()`. For example, configure
+a `ReactionWheel` directly and pass it in `ADCSSubsystem(reaction_wheels=[wheel])`.
+At setup, each backend copies the dynamics inputs in device order. Subclass
+methods cannot change the compiled actuator equations, so setup rejects
+subclasses even when they keep the original class name. Custom controller
+and estimator interfaces are unchanged.
+
 For a tilted reaction wheel, set `orientation` to the **actual spin axis**
 in body coordinates. For example, a tilt of $\alpha$ radians from +Z toward
 +X gives `orientation=(sin(alpha), 0, cos(alpha))`. Leave `misalignment` at

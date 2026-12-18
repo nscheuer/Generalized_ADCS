@@ -4,6 +4,12 @@ Plotting
 ``GenADCS.backends.shared.plotting`` provides :func:`plot` and composable
 :class:`Subplot` classes for visualizing ``SimulationResult`` objects.
 
+Estimator diagnostic plots use the measured components at each tick.
+For example, a two-angle innovation of (3, 4) has magnitude 5 even
+when the third channel contains NaN padding. Missing readings leave
+gaps, and isolated samples appear as dots. Innovation and residual
+units depend on the sensor.
+
 .. autofunction:: GenADCS.backends.shared.plotting.plot
 
 .. autoclass:: GenADCS.backends.shared.plotting.Subplot
