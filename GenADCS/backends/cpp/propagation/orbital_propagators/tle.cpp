@@ -229,14 +229,17 @@ Sgp4Record tle_record(const std::string &line1, const std::string &line2,
 std::string tle_bstar_field(double value) {
   if (!std::isfinite(value)) throw std::invalid_argument("bstar must be finite");
   if (value == 0.0) return " 00000-0";
-  int exponent = static_cast<int>(std::floor(std::log10(std::fabs(value)))) + 1;
-  long long mantissa = static_cast<long long>(
-      std::nearbyint(std::fabs(value) / std::pow(10.0, exponent) * 1e5));
+  // At exponent -9 leading zeros are allowed. Scale directly in
+  // units of 1e-14 to round halfway cases only once.
+  int exponent = std::max(-9, static_cast<int>(std::floor(std::log10(std::fabs(value)))) + 1);
+  const double scaled =
+      exponent == -9 ? std::fabs(value) * 1e14 : std::fabs(value) / std::pow(10.0, exponent) * 1e5;
+  long long mantissa = static_cast<long long>(std::nearbyint(scaled));
   if (mantissa >= 100000) {
     mantissa /= 10;
     exponent += 1;
   }
-  if (std::abs(exponent) > 9)
+  if (mantissa == 0 || exponent > 9)
     throw std::invalid_argument("bstar magnitude cannot be represented in a TLE");
   return std::string(value < 0 ? "-" : " ") + format_int("%05lld", mantissa) +
          (exponent >= 0 ? "+" : "-") + std::to_string(std::abs(exponent));
@@ -376,36 +379,54 @@ TleFit fit_tle(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
     throw std::invalid_argument("fit_iterations must be a positive integer");
   if (!std::isfinite(fit_tol_m) || fit_tol_m <= 0.0)
     throw std::invalid_argument("fit_tol_m must be finite and positive");
-  const Vector6 target = equinoctial_from_rv(position, velocity, mu);
+  // Corrections are differences between element sets in the TLE frame.
+  // Mixing a GCRF target with TEME mean elements is ill-conditioned near 180 deg.
+  const double jd_tt = omni::time::utc_jd_to_tt_jd(julian_date);
+  const auto to_teme = omni::frames::gcrf_to_teme_matrix(jd_tt);
+  const Eigen::Vector3d target_position = to_teme * position;
+  const Vector6 target = equinoctial_from_rv(target_position, to_teme * velocity, mu);
   Vector6 mean = target;
   TleFit best;
   best.residual_m = std::numeric_limits<double>::infinity();
+  bool refining = false;
   for (int k = 1; k <= fit_iterations; ++k) {
-    const Vector6 c = classical_from_equinoctial(mean);
-    if (!(std::isfinite(c[0]) && c[0] > 0 && c[1] >= 0.0 && c[1] < 1.0))
-      throw std::invalid_argument(
-          "SGP4 mean-element fit left the elliptic range; the orbit is not "
-          "representable by a TLE");
-    const double mean_motion = std::sqrt(mu / (c[0] * c[0] * c[0])) * 86400.0 / kTwoPi;
-    const auto lines = format_tle(julian_date, c[2], c[3], c[1], c[4], c[5],
-                                  mean_motion, bstar);
-    const Sgp4Record record = tle_record(lines.first, lines.second);
-    Eigen::Vector3d r, v;
-    const double tsince =
-        (julian_date - record.elements.epoch_jd) * 1440.0 + residual_s / 60.0;
-    const int code = sgp4_gcrf_tsince(record, tsince, julian_date, r, v);
-    if (code != 0)
-      throw std::invalid_argument("TLE fit failed: " + sgp4_error_message(code));
-    const double residual = (r - position).norm();
-    if (residual < best.residual_m) {
-      best.lines = lines;
-      best.residual_m = residual;
-      best.passes = k;
+    // A failed correction does not invalidate an earlier TLE.
+    try {
+      const Vector6 c = classical_from_equinoctial(mean);
+      if (!(std::isfinite(c[0]) && c[0] > 0 && c[1] >= 0.0 && c[1] < 1.0))
+        throw std::invalid_argument(
+            "SGP4 mean-element fit left the elliptic range; the orbit is not "
+            "representable by a TLE");
+      const double mean_motion = std::sqrt(mu / (c[0] * c[0] * c[0])) * 86400.0 / kTwoPi;
+      const auto lines = format_tle(julian_date, c[2], c[3], c[1], c[4], c[5], mean_motion, bstar);
+      const Sgp4Record record = tle_record(lines.first, lines.second);
+      Eigen::Vector3d r, v;
+      const double tsince = (julian_date - record.elements.epoch_jd) * 1440.0 + residual_s / 60.0;
+      const int code = sgp4_teme(record, tsince, r, v);
+      if (code != 0)
+        throw std::invalid_argument("TLE fit failed: " + sgp4_error_message(code));
+      r *= 1000.0;
+      v *= 1000.0;
+      const double residual = (r - target_position).norm();
+      if (!std::isfinite(residual) || !v.allFinite())
+        throw std::invalid_argument("TLE fit failed: non-finite SGP4 state");
+      if (residual < best.residual_m) {
+        best.lines = lines;
+        best.residual_m = residual;
+        best.passes = k;
+      }
+      if (refining)
+        break;
+      // Try one more correction for mean-element precision, keeping the best fit.
+      refining = residual < fit_tol_m;
+      Vector6 delta = target - equinoctial_from_rv(r, v, mu);
+      delta[5] = py_mod(delta[5] + kPi, kTwoPi) - kPi;
+      mean += delta;
+    } catch (const std::invalid_argument &) {
+      if (best.passes == 0)
+        throw;
+      break;
     }
-    if (residual < fit_tol_m) break;
-    Vector6 delta = target - equinoctial_from_rv(r, v, mu);
-    delta[5] = py_mod(delta[5] + kPi, kTwoPi) - kPi;
-    mean += delta;
   }
   return best;
 }

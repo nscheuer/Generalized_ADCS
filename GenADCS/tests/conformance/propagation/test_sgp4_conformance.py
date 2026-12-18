@@ -470,3 +470,72 @@ def test_to_tle_checks_rounded_fields(state_backend, eccentricity, motion, field
     assert len(line2) == 69
     assert int(line2[26:33]) == round(eccentricity * 1e7)
     assert float(line2[52:63]) == motion
+
+
+@pytest.mark.parametrize(
+    "value,field",
+    [
+        (0.0, " 00000-0"),
+        (2.8098e-5, " 28098-4"),
+        (1e-10, " 10000-9"),
+        (1e-11, " 01000-9"),
+        (-1e-12, "-00100-9"),
+        (1e-14, " 00001-9"),
+        (1.5e-14, " 00002-9"),
+        (-2.5e-14, "-00002-9"),
+        (9.99996e-10, " 10000-8"),
+        (5e-15, None),
+        (-1e-16, None),
+    ],
+)
+def test_fit_tle_bstar_precision(propagation_backend: Any, value: float, field: str | None) -> None:
+    # At exponent -9 the last digit represents 1e-14. Ties round to even.
+    # Reject nonzero inputs that would silently round to zero drag.
+    orbit = propagation_backend.state.OrbitalState.from_cartesian(R0, V0, EPOCH)
+    prop = propagation_backend.propagation
+    if field is None:
+        with pytest.raises(ValueError, match="bstar magnitude cannot be represented"):
+            prop.fit_tle(orbit, bstar=value)
+        return
+    lines, _, _ = prop.fit_tle(orbit, bstar=value)
+    assert lines[0][53:61] == field
+    parsed = prop.SGP4OrbitalPropagator(dt=60.0, tle=lines).bstar
+    again, _, _ = prop.fit_tle(orbit, bstar=parsed)
+    assert again[0][53:61] == field
+
+
+@pytest.mark.parametrize(
+    "line2",
+    [
+        "2 99999 179.9000   0.0000 0000000   0.0000   0.0000 14.82366875000003",
+        "2 99999 179.8500   0.0000 0000000   0.0000   0.0000 14.82366875000007",
+    ],
+)
+def test_fit_tle_converges_near_retrograde(propagation_backend: Any, line2: str) -> None:
+    line1 = "1 99999U 00000A   26001.00000000  .00000000  00000-0  00000-0 0  9994"
+    state = propagation_backend.state.OrbitalState
+    orbit = state.from_tle(line1, line2)
+    prop = propagation_backend.propagation
+    # The source TLE proves the state is representable. The old mixed-frame
+    # iteration could leave the elliptic domain or report spurious decay.
+    lines, residual, best_pass = prop.fit_tle(orbit)
+    fitted = state.from_tle(*lines)
+    miss = math.dist(fitted.position, orbit.position)
+    assert residual == pytest.approx(miss, abs=1e-6)
+    assert 0 < best_pass <= 20
+    assert residual <= 20.0
+    bound = prop.SGP4OrbitalPropagator(dt=60.0, bstar=0.0)
+    bound.bind(orbit)
+    assert bound.fit_residual_m == pytest.approx(residual, abs=1e-6)
+    assert bound.fit_passes == best_pass
+
+
+def test_fit_tle_rejects_failed_first_trial(propagation_backend: Any) -> None:
+    # A circular trajectory below the surface fails SGP4 at the epoch.
+    radius = 6.2e6
+    speed = math.sqrt(3.986004415e14 / radius)
+    orbit = propagation_backend.state.OrbitalState.from_cartesian(
+        [radius, 0.0, 0.0], [0.0, speed, 0.0], EPOCH
+    )
+    with pytest.raises(ValueError, match="satellite has decayed"):
+        propagation_backend.propagation.fit_tle(orbit)
