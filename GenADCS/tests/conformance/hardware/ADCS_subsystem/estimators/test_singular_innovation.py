@@ -132,6 +132,7 @@ def _simulate(
             skipped_measurements=True,
         ),
         seed=7,
+        model_satellite=satellite,  # the filters know each fixed bias
     )
     return next(iter(result.satellites.values())).fields
 

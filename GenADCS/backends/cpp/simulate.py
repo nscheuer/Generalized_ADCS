@@ -9,14 +9,7 @@ import numpy as np
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
-from GenADCS.backends.shared.sensor_records import (
-    CoarseSun,
-    FineDirection,
-    Receiver,
-    StarTracker,
-    VectorSensor,
-    lower_sensor,
-)
+from GenADCS.backends.shared.sensor_records import build_sensor, lower_sensor
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
@@ -30,6 +23,7 @@ from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 
@@ -39,62 +33,7 @@ def _to_cpp_sensor(sensor, index, sensors_mod):
     cls = getattr(sensors_mod, SENSOR_SPECS[record.kind].name)
     if isinstance(sensor, cls):
         return sensor
-    if isinstance(record, StarTracker):
-        # A tracker applies no bias; the constructor only stores it.
-        bias = record.bias
-    else:
-        bias = record.bias if record.bias_model.is_constant else record.bias_model
-    if isinstance(record, Receiver):
-        converted = cls(record.noise, bias, estimate_bias=record.estimate_bias)
-    else:
-        mounting = (record.position, record.orientation, record.misalignment)
-        if isinstance(record, VectorSensor):
-            converted = cls(
-                *mounting,
-                record.saturation_value,
-                record.noise,
-                bias,
-                estimate_bias=record.estimate_bias,
-            )
-        elif isinstance(record, FineDirection):
-            converted = cls(
-                *mounting,
-                record.noise,
-                bias,
-                record.fov_half_angles,
-                estimate_bias=record.estimate_bias,
-            )
-        elif isinstance(record, CoarseSun):
-            converted = cls(
-                *mounting,
-                record.normal,
-                record.sensitivity,
-                record.saturation_value,
-                record.noise_variance,
-                record.bias[0] if bias is record.bias else bias,
-                record.fov_half_angle,
-                estimate_bias=record.estimate_bias,
-                albedo=record.albedo,
-                earth_radius=record.earth_radius,
-            )
-        else:
-            converted = cls(
-                *mounting,
-                record.saturation_value,
-                record.noise,
-                bias,
-                fov_half_angle=record.fov_half_angle,
-                estimate_bias=record.estimate_bias,
-                earth_limb_margin=record.earth_limb_margin,
-                min_stars=record.min_stars,
-                star_fov_half_angle=record.star_fov_half_angle,
-                star_catalogue=(
-                    None if record.use_environment_catalogue else record.star_catalogue
-                ),
-                moon_exclusion_half_angle=record.moon_exclusion_half_angle,
-            )
-    converted.enabled = record.enabled
-    return converted
+    return build_sensor(cls, record)
 
 
 _PROCESS_ESTIMATORS = (
@@ -332,6 +271,7 @@ def _prepare_model(satellite, model_satellite, environment):
     hardware = _prepare(
         model_satellite, environment, SimpleNamespace(forces=(), torques=()), is_model=True
     )
+    hardware.model_residual_dipole = getattr(model_satellite, "model_residual_dipole", None)
     adcs = model_satellite.adcs
     # Only the devices are read: the model's own flight software is ignored.
     devices = SimpleNamespace(
@@ -408,8 +348,11 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         model_satellite,
         estimator_models,
     )
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 

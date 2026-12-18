@@ -17,13 +17,13 @@ using omni::hardware::sensors::CoarseSunSensor;
   } while (false)
 
 namespace {
-const CoarseSunSensor::Q identity{{1, 0, 0, 0}};
+const CoarseSunSensor::QuatArray identity{{1, 0, 0, 0}};
 CoarseSunSensor make_sensor(CoarseSunSensor::V normal = {{1, 0, 0}},
                             double sensitivity = 2, double limit = 10,
                             double variance = .01, double bias = 0,
                             double fov = 1.0471975511965976,
-                            CoarseSunSensor::Q orientation = identity,
-                            CoarseSunSensor::Q misalignment = identity) {
+                            CoarseSunSensor::QuatArray orientation = identity,
+                            CoarseSunSensor::QuatArray misalignment = identity) {
   return {{{0, 0, 0}}, orientation, misalignment, normal, sensitivity,
           limit,       variance,    bias,         fov};
 }
@@ -37,8 +37,8 @@ void cosine_projection_and_frontside() {
   CHECK(back.noiseless_biased_measurement({{-1, 0, 0}}, identity) == 0.);
 
   const double half = std::sqrt(.5);
-  const CoarseSunSensor::Q orient{{half, 0, 0, half}};
-  const CoarseSunSensor::Q mis{{std::cos(.1), std::sin(.1), 0, 0}};
+  const CoarseSunSensor::QuatArray orient{{half, 0, 0, half}};
+  const CoarseSunSensor::QuatArray mis{{std::cos(.1), std::sin(.1), 0, 0}};
   auto rotated =
       make_sensor({{0, 1, 0}}, 2, 10, .01, 0, 1.0471975511965976, orient, mis);
   CHECK(std::abs(rotated.noiseless_biasfree_measurement({{1, 0, 0}}, identity) -

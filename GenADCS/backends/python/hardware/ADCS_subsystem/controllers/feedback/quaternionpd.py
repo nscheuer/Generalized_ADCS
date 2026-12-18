@@ -8,12 +8,7 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
-    conjugate,
-    multiply,
-    normalize_quaternion,
-)
-
+from ..controller import feedback_quaternion, half_turn_axis
 from .feedback import FB_QUATERNION_PD, Feedback, to_gain_matrix
 
 
@@ -33,11 +28,16 @@ def quaternion_pd_step(
     """Compute passive quaternion PD torque ``tau_c = -K_p q_e - K_d omega_e + omega x H + ff``."""
     # GenADCS quaternions are body-from-inertial (q_b_from_i), so the active
     # error quaternion satisfying q_err_dot = +1/2 q_err * (0, omega_e) is q_d * q^*.
-    q_err = multiply(q_d, conjugate(q))
-    q_err = normalize_quaternion(q_err)
+    q_err = feedback_quaternion(q_d, q)
+    norm = np.sqrt(np.dot(q_err, q_err))
+    if norm == 0.0 or not np.isfinite(norm):
+        raise ValueError("quaternion must be finite and nonzero")
+    q_err = q_err / norm
     if q_err[0] < 0.0:
         q_err = -q_err
     q_e = q_err[1:4]
+    if q_err[0] == 0.0:
+        q_e = half_turn_axis(q_e)
     omega_e = omega - omega_d
 
     angular_momentum = total_inertia @ omega

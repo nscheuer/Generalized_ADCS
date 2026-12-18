@@ -24,11 +24,15 @@ from GenADCS.backends.shared.simulationresult.resultsformat import (
     fleet_results_format,
     with_orbit_record,
 )
-from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
+from GenADCS.backends.shared.space_weather import (
+    fleet_weather_checked,
+    warn_if_constellation_leaves_space_weather,
+)
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -289,8 +293,10 @@ def simulate_constellation(
     model_list = normalize_model_satellites(model_satellites, sat_list)
 
     epoch_jd = constellation_epoch(state_list)
+    warn_if_constellation_leaves_space_weather(
+        environment, dyn_list, epoch_jd, solver, satellites=sat_list
+    )
     if synchronous:
-        warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
         warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     resultsformat = fleet_results_format(resultsformat, sat_list)
@@ -307,6 +313,9 @@ def simulate_constellation(
                 model,
             )
         )
+        # Other solvers delegate to simulate(), which issues its own warning.
+        if synchronous:
+            warn_if_mekf_step_unreliable(sat, configured_solver)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
         if sat.adcs.state_machine is not None and any(
@@ -372,13 +381,15 @@ def simulate_constellation(
             s_cfg,
             environment,
             model_sat,
-            entry_models if model_sat is not None else None,
+            entry_models
+            if model_sat is not None or any(model is not None for _, model in entry_models)
+            else None,
             member=i,
         )
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
-            sat.adcs.sensors,
+            (model_sat if model_sat is not None else sat).adcs.sensors,
         )
         if synchronous:
             prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))
@@ -390,11 +401,17 @@ def simulate_constellation(
         for i, (sat, dyn, st, model) in enumerate(
             zip(sat_list, dyn_list, state_list, model_list, strict=True)
         ):
-            single = simulate(
-                sat, environment, dyn, st, configured_solver,
-                resultsformat=with_orbit_record(requested_format, sat),
-                seed=seeds[i], model_satellite=model,
-            )
+            with fleet_weather_checked(environment, st):
+                single = simulate(
+                    sat,
+                    environment,
+                    dyn,
+                    st,
+                    configured_solver,
+                    resultsformat=with_orbit_record(requested_format, sat),
+                    seed=seeds[i],
+                    model_satellite=model,
+                )
             satellites_out[f"sat_{i:03d}"] = single.satellites["sat_000"]
         return SimulationResult(
             epoch_jd=epoch_jd, N=record_every, backend="Python", satellites=satellites_out

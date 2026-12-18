@@ -19,6 +19,7 @@ from GenADCS.backends.shared.simulationresult.record import (
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -217,7 +218,11 @@ def simulate(
     ``adcs.estimator`` or a mode's ``estimator`` by the object itself; an
     estimator it does not name assumes ``model_satellite``. A ``None`` model
     is the truth satellite. The controllers always assume
-    ``model_satellite``. With neither argument the result is unchanged.
+    ``model_satellite``.
+
+    With neither argument every estimator assumes ``satellite`` with zero
+    sensor misalignment and zero sensor bias. Pass
+    ``model_satellite=satellite`` to give the estimators the true values.
     """
     backend, seed = run_options(backend, seed)
     entry_models = prepare_run(
@@ -230,16 +235,9 @@ def simulate(
         model_satellite,
         estimator_models,
     )
-    if model_satellite is satellite:
-        model_satellite = None
     # Forward the resolved pairs. A generator has already been exhausted
     # by validation, and a None entry must still override the default.
-    has_model = model_satellite is not None or any(m is not None for _, m in entry_models)
-    model_kwargs = (
-        {"model_satellite": model_satellite, "estimator_models": entry_models}
-        if has_model
-        else {}
-    )
+    model_kwargs = {"model_satellite": model_satellite, "estimator_models": entry_models}
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
@@ -256,6 +254,10 @@ def simulate(
             backend=backend, resultsformat=resultsformat, seed=seed,
             **model_kwargs,
         )
+    if model_satellite is satellite:
+        model_satellite = None
+    if model_satellite is None and all(model is None for _, model in entry_models):
+        model_kwargs = {}
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
         assert isinstance(solver, Solver)
@@ -283,8 +285,11 @@ def simulate(
             solver = solver.coupled
         dt = solver.propagator.dt
         tf = solver.tf
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:

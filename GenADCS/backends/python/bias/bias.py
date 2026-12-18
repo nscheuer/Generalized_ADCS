@@ -124,7 +124,9 @@ class Bias:
     :math:`(1 + f)\,h + b`, where :math:`h` is the ideal value, :math:`b` the
     current bias and :math:`f` the ``scale_factor_error``.
 
-    :param bias: Initial bias value or array.
+    Each parameter and each bound must be a scalar or a nonempty vector.
+
+    :param bias: Initial bias value or vector.
     :type bias: ArrayLike
     :param std_bias: Random-walk diffusion rate per :math:`\sqrt{\text{s}}`.
     :type std_bias: ArrayLike
@@ -152,6 +154,11 @@ class Bias:
         lo, hi = (np.asarray(bound, dtype=float) for bound in bounds)
         drift_rate = np.asarray(drift_rate, dtype=float)
         scale_factor_error = np.asarray(scale_factor_error, dtype=float)
+        parameters = (bias, std_bias, lo, hi, drift_rate, scale_factor_error)
+        if any(value.size == 0 for value in parameters):
+            raise ValueError("bias parameters cannot be empty")
+        if any(value.ndim > 1 for value in parameters):
+            raise ValueError("bias parameters must be scalar or one-dimensional")
         try:
             bias, std_bias, lo, hi, drift_rate, scale_factor_error = (
                 np.broadcast_arrays(
@@ -345,7 +352,7 @@ class Bias:
     ) -> np.ndarray:
         r"""Apply the current bias to a measurement vector.
 
-        :param value: Nominal measurement array matching the bias shape.
+        :param value: Measurement vector of shape ``(n,)``, including ``(1,)`` for one channel.
         :type value: ArrayLike
         :param dt: Time step in seconds (kept for interface compatibility).
         :type dt: float
@@ -356,7 +363,7 @@ class Bias:
 
         """
         value = np.asarray(value, dtype=np.float64)
-        if value.shape != self.bias.shape:
+        if value.ndim != 1 or value.shape != self.bias.shape:
             raise ValueError("value and bias must have matching shapes")
         if np.any(self.scale_factor_error != 0.0):
             return add_bias(value, self.bias + self.scale_factor_error * value)

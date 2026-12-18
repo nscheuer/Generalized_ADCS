@@ -62,6 +62,36 @@ def _geometry():
     return SatelliteGeometry(mass=6.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("stride", [1, 10])
+def test_capped_passive_orbit_matches_circular_solution(backend: str, stride: int) -> None:
+    """A coarse output grid must still respect the requested integration cap."""
+    radius = 7.0e6
+    earth = Earth()
+    mean_motion = math.sqrt(earth.gravitational_parameter / radius**3)
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        OrbitalState.from_cartesian(
+            (radius, 0.0, 0.0), (0.0, radius * mean_motion, 0.0), 2_461_000.5
+        ),
+    )
+    result = simulate(
+        Satellite(_geometry(), ADCSSubsystem()),
+        Environment(planetary_body=earth),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledDOP853Propagator(dt=60.0, max_step=60.0), tf=6000.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(N=stride, satellite_position=True),
+    ).satellites["sat_000"]
+    times = np.arange(0.0, 6001.0, 60.0 * stride)
+    phase = mean_motion * times
+    exact = radius * np.column_stack((np.cos(phase), np.sin(phase), np.zeros_like(phase)))
+    np.testing.assert_array_equal(result.times_s, times)
+    assert result.satellite_position is not None
+    np.testing.assert_allclose(result.satellite_position, exact, rtol=0.0, atol=1e-5)
+
+
 def _gyroscope():
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     return Gyroscope(

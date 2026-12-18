@@ -243,6 +243,7 @@ def step(
     block_start = np.empty(code.size, dtype=np.int64)
     block_width = np.empty(code.size, dtype=np.int64)
     n_blocks = 0
+    has_gyro = False
     m_total = 0
     fine_sensor = np.empty(code.size, dtype=np.int64)
     n_fine = 0
@@ -263,11 +264,10 @@ def step(
         if kind == 0:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_buf[m_total : m_total + 3, :] = (z_pts - z_mean).T
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_buf[m_total : m_total + 3, :] = mount @ dx_pts[:, 3:].T.copy()
             res_buf[m_total : m_total + 3] = observed - z_mean
         elif kind == 2:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
@@ -323,6 +323,7 @@ def step(
             res_buf[m_total : m_total + meas_width] = observed - z_mean
 
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
+        has_gyro = has_gyro or kind == 0
         block_sensor[n_blocks] = i
         block_start[n_blocks] = m_total
         block_width[n_blocks] = meas_width
@@ -330,7 +331,7 @@ def step(
         m_total += meas_width
 
     if m_total > 0:
-        dz_t = dz_buf[:m_total, :]
+        dz_t = np.ascontiguousarray(dz_buf[:m_total, :])
         res_all = res_buf[:m_total]
         r_all = r_buf[:m_total, :m_total]
 
@@ -348,6 +349,14 @@ def step(
                 p_zz = _select(p_zz, rows, rows)
                 p_xz = _select(p_xz, np.arange(p_xz.shape[0]), rows)
                 res_all = res_all[rows]
+                has_gyro = False
+                for j in range(n_blocks):
+                    if code[block_sensor[j]] == 0 and block_start[j] in rows:
+                        has_gyro = True
+                        break
+                if has_gyro:
+                    dz_t = dz_t[rows]
+                    r_all = r_all[rows][:, rows]
                 m_total = rows.size
                 solved, update_ok = innovation_solve(p_zz, p_xz.T.copy())
         if update_ok:
@@ -359,7 +368,14 @@ def step(
                 multiply(rotation_vector_to_quaternion(delta[:3]), q)
             )
             w = w + delta[3:]
-            p_raw = p - gain @ p_zz @ gain.T
+            if has_gyro:
+                # Correct each sigma error before accumulating the covariance.
+                # For linear observations this is the Joseph form. Retain the
+                # existing nonlinear measurement deviations for mixed batches.
+                errors = dx_pts.T - gain @ dz_t
+                p_raw = (errors * w_c) @ errors.T + gain @ np.ascontiguousarray(r_all) @ gain.T
+            else:
+                p_raw = p - gain @ p_zz @ gain.T
             # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
             # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
             # to first order in (e - delta), for any size of delta.

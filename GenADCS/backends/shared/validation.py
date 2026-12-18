@@ -460,8 +460,8 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
 
     ``Environment.j_gravity`` only supplies the zonal coefficients that a
     ``ZonalForceModel`` reads when it is built. The propagators apply zonal
-    gravity only through a ``ZonalForceModel`` in ``dynamics.forces``, so
-    ``j_gravity`` alone leaves the orbit two-body.
+    gravity only through a ``ZonalForceModel`` in ``dynamics.forces``.
+    Other forces can still perturb the orbit.
 
     :param environment: Simulation environment.
     :type environment: Any
@@ -481,13 +481,114 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
         if not any(type(model).__name__ == "ZonalForceModel" for model in forces):
             warnings.warn(
                 "Environment.j_gravity is set, but dynamics.forces has no ZonalForceModel, "
-                "so no zonal gravity is applied and the orbit is two-body. j_gravity only "
+                "so no zonal gravity is applied. Other forces still apply. j_gravity only "
                 "supplies the coefficients: add ZonalForceModel(satellite.geometry, "
                 "environment) to dynamics.forces.",
                 UserWarning,
                 stacklevel=3,
             )
             return
+
+
+# Largest attitude correction [rad] one gyro update may make before the MEKF's
+# first-order covariance reset is no longer trusted. See the estimator guide.
+MEKF_CORRECTION_LIMIT = 1.0
+# Upper bound on the geomagnetic field magnitude [T] for magnetorquer authority.
+_FIELD_BOUND = 1e-4
+
+
+def _estimator_step(satellite: Any, solver: Any) -> float | None:
+    """Seconds between attitude-estimator updates, or None if unknown."""
+    if type(solver).__name__ == "Solver":
+        coupled = getattr(solver, "coupled", None)
+        solver = coupled if coupled is not None else getattr(solver, "attitude", None)
+    propagator = getattr(solver, "propagator", None)
+    dt = getattr(propagator, "dt", None)
+    try:
+        step = float(dt) * int(getattr(satellite.adcs, "N", 1))
+    except (TypeError, ValueError):
+        return None
+    return step if np.isfinite(step) and step > 0.0 else None
+
+
+def _constant_rate_mekfs(adcs: Any) -> list[Any]:
+    """MEKFs that predict the rate as constant between updates."""
+    return [
+        estimator
+        for estimator in run_estimators(adcs)
+        if type(estimator).__name__ in ("AttitudeMEKF", "AugmentedAttitudeMEKF")
+        and getattr(estimator, "propagation", None) == "constant_rate"
+    ]
+
+
+def _actuator_acceleration_bound(satellite: Any) -> float:
+    """Largest body angular acceleration [rad/s^2] the actuators can command.
+
+    Sums the wheel torque limits, the magnetorquer dipole limits times a
+    1e-4 T field bound and each thruster's thrust times its distance from the
+    body origin, divided by the smallest principal inertia.
+    """
+    adcs = satellite.adcs
+    torque = sum(float(wheel.max_torque) for wheel in getattr(adcs, "reaction_wheels", ()) or ())
+    torque += sum(
+        float(mtq.max_dipole) * _FIELD_BOUND for mtq in getattr(adcs, "magnetorquers", ()) or ()
+    )
+    torque += sum(
+        float(thruster.thrust) * float(np.linalg.norm(np.asarray(thruster.position, dtype=float)))
+        for thruster in getattr(adcs, "thrusters", ()) or ()
+    )
+    if torque <= 0.0:
+        return 0.0
+    try:
+        inertia = np.asarray(satellite.geometry.inertia, dtype=float).reshape(3, 3)
+        smallest = float(np.linalg.eigvalsh(0.5 * (inertia + inertia.T)).min())
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+    return torque / smallest if smallest > 0.0 else 0.0
+
+
+def warn_if_mekf_step_unreliable(satellite: Any, solver: Any) -> None:
+    r"""Warn when a constant-rate MEKF update can make rad-scale corrections.
+
+    A constant-rate MEKF does not predict the actuator torque, so the gyro
+    innovation after one estimator step ``h`` can reach ``alpha h``, where
+    ``alpha`` is the largest commanded angular acceleration. The
+    attitude-rate cross covariance, about ``h`` times the rate variance,
+    then maps it to an attitude correction of up to about ``alpha h^2``.
+    The MEKF resets its covariance with ``I + [delta]_x / 2``, whose norm is
+    ``sqrt(1 + |delta|^2 / 4)``, so repeated corrections near or above
+    1 rad can grow the covariance without bound. A star tracker measures all
+    three attitude axes, so each update bounds the attitude covariance again
+    and the growth does not accumulate: a satellite with one does not warn.
+    The check runs once, at setup, and is the same on every backend.
+    """
+    adcs = getattr(satellite, "adcs", None)
+    if adcs is None:
+        return
+    sensors = getattr(adcs, "sensors", ()) or ()
+    if any(type(sensor).__name__ == "AutonomousStarTracker" for sensor in sensors):
+        return
+    filters = _constant_rate_mekfs(adcs)
+    if not filters:
+        return
+    step = _estimator_step(satellite, solver)
+    if step is None:
+        return
+    alpha = _actuator_acceleration_bound(satellite)
+    correction = alpha * step * step
+    if correction <= MEKF_CORRECTION_LIMIT:
+        return
+    names = ", ".join(sorted({type(f).__name__ for f in filters}))
+    warnings.warn(
+        f"{names} predicts the body rate as constant, but the actuators can change it "
+        f"by up to {alpha:.3g} rad/s^2 x {step:.6g} s per estimator step. One gyro update "
+        f"can then move the attitude estimate by up to about {correction:.3g} rad, above "
+        f"{MEKF_CORRECTION_LIMIT:g} rad, and the MEKF's first-order covariance reset can "
+        "make the covariance grow without bound. Use propagation='dynamics' or a shorter "
+        "estimator step.",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 _MODEL_DEVICE_GROUPS = ("sensors", "reaction_wheels", "magnetorquers", "thrusters")
