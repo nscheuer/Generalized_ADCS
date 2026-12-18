@@ -7,6 +7,7 @@ Ordinary Differential Equations I: Nonstiff Problems", 2nd rev. ed., Springer,
 """
 
 import math
+from typing import NamedTuple
 
 import numpy as np
 from GenADCS.backends.shared._runtime_spec import (
@@ -67,6 +68,7 @@ from GenADCS.backends.python.propagation._sensor_history import (
 )
 from GenADCS.backends.python.state import State
 
+from ._control_history import control_history
 from ._coupled_dynamics import (
     SECONDS_PER_DAY,
     SIGNAL_CHUNK_STEPS,
@@ -278,6 +280,262 @@ class _QuietBar:
         return None
 
 
+class _ChunkRows(NamedTuple):
+    times: np.ndarray
+    states: np.ndarray
+    modes: np.ndarray
+    controls: np.ndarray
+    wheels: np.ndarray
+    dipoles: np.ndarray
+
+
+@njit(cache=True, nogil=True)
+def _chunk_rows(
+    capacity: int,
+    size: int,
+    has_sm: bool,
+    ctrl_log_flags: int,
+    wheels: int,
+    dipoles: int,
+) -> _ChunkRows:
+    """Allocate output buffers once per chunk and whenever the dense grid outgrows them."""
+    modes, controls, wheel_log, dipole_log = control_history(
+        capacity, has_sm, ctrl_log_flags, wheels, dipoles
+    )
+    return _ChunkRows(
+        np.empty(capacity, dtype=np.float64),
+        np.empty((capacity, size), dtype=np.float64),
+        modes,
+        controls,
+        wheel_log,
+        dipole_log,
+    )
+
+
+@njit(cache=True, nogil=True)
+def _grow_chunk(
+    rows: _ChunkRows, capacity: int, count: int, has_sm: bool, ctrl_log_flags: int
+) -> _ChunkRows:
+    """Preserve the rows already written when a step crosses more output times than expected."""
+    new = _chunk_rows(
+        capacity,
+        rows.states.shape[1],
+        has_sm,
+        ctrl_log_flags,
+        rows.wheels.shape[1],
+        rows.dipoles.shape[1],
+    )
+    new.times[:count] = rows.times[:count]
+    new.states[:count] = rows.states[:count]
+    if has_sm:
+        new.modes[:count] = rows.modes[:count]
+    if ctrl_log_flags & 31:
+        new.controls[:count] = rows.controls[:count]
+    if ctrl_log_flags & 32:
+        new.wheels[:count] = rows.wheels[:count]
+    if ctrl_log_flags & 64:
+        new.dipoles[:count] = rows.dipoles[:count]
+    return new
+
+
+@njit(cache=True, inline="always")
+def _trial_size(
+    t: float,
+    tf: float,
+    h: float,
+    min_step: float,
+    max_step: float,
+    sample_interval: float,
+    next_sample: float,
+    hold_interval: float,
+    next_hold: float,
+    event_step: float,
+) -> tuple[float, bool, bool, bool]:
+    """Apply the sample, disturbance and wheel boundaries before testing the minimum step."""
+    remaining = tf - t
+    step = min(h, max_step, remaining)
+    if sample_interval > 0.0 and next_sample < tf:
+        step = min(step, next_sample - t)
+    if hold_interval > 0.0 and next_hold < tf:
+        step = min(step, next_hold - t)
+    event_limited = event_step < step
+    step = min(step, event_step)
+    cut_short = step < h
+    if step <= 0.0 or t + step == t:
+        raise ValueError("DOP853 step is too small to advance simulation time")
+    boundary_limited = (
+        sample_interval > 0.0 and next_sample < tf and next_sample - t <= min_step
+    ) or (hold_interval > 0.0 and next_hold < tf and next_hold - t <= min_step)
+    if step < min_step and remaining > min_step and not boundary_limited and not event_limited:
+        raise ValueError("DOP853 reached min_step before satisfying tolerances")
+    return step, cut_short, event_limited, boundary_limited
+
+
+@njit(cache=True, inline="always")
+def _accepted_time(
+    start_time: float,
+    tf: float,
+    step: float,
+    dt_base: float,
+    event_limited: bool,
+    sample_interval: float,
+    next_sample: float,
+    hold_interval: float,
+    next_hold: float,
+) -> tuple[float, bool, bool]:
+    """Anchor accepted endpoints to the plant clocks, independently of the output grid."""
+    end = start_time + step
+    hit_sample = sample_interval > 0.0 and abs(end - next_sample) <= GRID_RTOL * abs(end)
+    hit_hold = hold_interval > 0.0 and abs(end - next_hold) <= GRID_RTOL * abs(end)
+    if hit_sample:
+        t = tf if time_reached(next_sample, tf) else next_sample
+    elif hit_hold:
+        t = tf if time_reached(next_hold, tf) else next_hold
+    else:
+        t = start_time + step
+        # Repeatedly adding a decimal dt drifts off the base clock.
+        # Anchor only full ticks, independent of the output schedule.
+        if step == dt_base and not event_limited:
+            tick = round(start_time / dt_base)
+            end = (tick + 1) * dt_base
+            if start_time == tick * dt_base and end > start_time:
+                t = end
+    if time_reached(t, tf):
+        t = tf
+    return t, hit_sample, hit_hold
+
+
+@njit(cache=True, inline="always")
+def _scheduled_ticks(
+    t: float,
+    dt_base: float,
+    sample_idx: int,
+    sample_every: int,
+    sensor_interval: float,
+    sensor_every: int,
+    history_every: int,
+    history_rows: int,
+    obc_every: int,
+    adcs_sm_every: int,
+) -> tuple[float, int, bool, bool, bool]:
+    """Find which clocks tick at this stop, using the same integer plant step for all of them."""
+    sensor_index = 0
+    on_ctrl = False
+    if sample_every > 0:
+        completed = sample_idx * sample_every
+    elif dt_base > 0.0:
+        completed = round(t / dt_base)
+        if abs(t - completed * dt_base) > GRID_RTOL * abs(t):
+            completed = -1
+    else:
+        completed = -1
+    if sensor_interval > 0.0:
+        if sensor_every > 0 and completed >= 0:
+            sensor_index = completed // sensor_every
+            on_ctrl = completed % sensor_every == 0
+        else:
+            sensor_index = int(np.round(t / sensor_interval))
+            on_ctrl = abs(t - sensor_index * sensor_interval) <= GRID_RTOL * abs(t)
+        if history_every == 1:
+            on_ctrl = on_ctrl and sensor_index < history_rows
+    on_obc = completed >= 0 and obc_every > 0 and completed % obc_every == 0
+    on_adcs_sm = completed >= 0 and adcs_sm_every > 0 and completed % adcs_sm_every == 0
+    tick_time = completed * dt_base if completed >= 0 else t
+    return tick_time, sensor_index, on_ctrl, on_obc, on_adcs_sm
+
+
+# The Numba dispatcher and the host-side chunk loop exchange the same result.
+_ChunkResult = tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    float,
+    float,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    int,
+    int,
+]
+
+
+class _Clocks(NamedTuple):
+    output_index: int
+    sample_every: int
+    sensor_every: int
+    sample_idx: int
+    next_sample: float
+    hold_interval: float
+    hold_tick: int
+    next_hold: float
+
+
+@njit(cache=True, inline="always")
+def _initial_clocks(
+    t: float,
+    dt_base: float,
+    sample_idx: int,
+    sample_interval: float,
+    sensor_interval: float,
+    output_every: int,
+    has_disturbances: bool,
+) -> _Clocks:
+    """Resume after a recorded endpoint without skipping or repeating any clock."""
+    # A chunk starts at an accepted endpoint. Observations there have already
+    # been emitted, including times within the grid roundoff window.
+    output_index = 0
+    if output_every:
+        output_index = split_duration(t, dt_base)[0] // output_every + 1
+    # Form each stop from the integer plant step. Multiplying a rounded
+    # control interval by the stop index can move the last tick off grid.
+    sample_every = round(sample_interval / dt_base) if dt_base > 0.0 else 0
+    sensor_every = round(sensor_interval / dt_base) if dt_base > 0.0 else 0
+    if sample_idx == 0 and sample_interval > 0.0:
+        if sample_every > 0:
+            sample_idx = split_duration(t, dt_base)[0] // sample_every + 1
+        else:
+            sample_idx = split_duration(t, sample_interval)[0] + 1
+    next_sample = (
+        (sample_idx * sample_every) * dt_base if sample_every > 0 else sample_idx * sample_interval
+    )
+    # Noisy constant torques and leak forces are held over each plant step
+    # dt_base, so steps stop at every multiple of dt_base and the draw is
+    # refreshed there. Without noise the held values never change.
+    hold_interval = dt_base if (has_disturbances and dt_base > 0.0) else 0.0
+    hold_tick = 0
+    next_hold = 0.0
+    if hold_interval > 0.0:
+        hold_tick = split_duration(t, hold_interval)[0]
+        next_hold = (hold_tick + 1) * hold_interval
+    return _Clocks(
+        output_index,
+        sample_every,
+        sensor_every,
+        sample_idx,
+        next_sample,
+        hold_interval,
+        hold_tick,
+        next_hold,
+    )
+
+
+@njit(cache=True, inline="always")
+def _accepted_step_size(
+    previous: float,
+    step: float,
+    max_step: float,
+    error: float,
+    cut_short: bool,
+) -> float:
+    factor = 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))
+    # A step cut short by a sample time or a saturation event does not
+    # shrink the proposed step size.
+    proposed = min(max_step, step * factor)
+    return max(previous, proposed) if cut_short else proposed
+
+
 @njit(cache=True, nogil=True)
 def _integrate_adaptive_chunk(
     y: np.ndarray,
@@ -332,20 +590,7 @@ def _integrate_adaptive_chunk(
     history_every: int,
     output_every: int,
     trials_left: int,
-) -> tuple[
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    float,
-    float,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-    int,
-    int,
-]:
+) -> _ChunkResult:
     """Store accepted states while all adaptive trial steps stay inside Numba.
 
     ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
@@ -353,33 +598,13 @@ def _integrate_adaptive_chunk(
     The chunk size counts accepted steps. The run budget counts every attempt,
     including rejected steps, and carries over across chunk boundaries.
     """
-    capacity = min(max_accepted_steps + 1, 1024)
-    capacity = max(capacity, 1)
-    times = np.empty(capacity, dtype=np.float64)
-    states = np.empty((capacity, y.size), dtype=np.float64)
+    capacity = max(1, min(max_accepted_steps + 1, 1024))
     has_sm = obc_every > 0 or adcs_sm_every > 0
-    sm_trace = (
-        np.full((capacity, 4), -1, dtype=np.int64)
-        if has_sm
-        else np.empty((0, 4), dtype=np.int64)
+    rows = _chunk_rows(
+        capacity, y.size, has_sm, ctrl_log_flags, p.wheel_commands.size, p.dipole_commands.size
     )
-    ctrl_log = (
-        np.full((capacity, 20), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 31)
-        else np.empty((0, 20), dtype=np.float64)
-    )
-    cmd_wheel_log = (
-        np.full((capacity, p.wheel_commands.size), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 32)
-        else np.empty((0, 0), dtype=np.float64)
-    )
-    cmd_dipole_log = (
-        np.full((capacity, p.dipole_commands.size), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 64)
-        else np.empty((0, 0), dtype=np.float64)
-    )
-    times[0] = t
-    states[0, :] = y
+    rows.times[0] = t
+    rows.states[0] = y
     # Keep y available for the initial wheel-limit event, but never reuse
     # the caller's initial row as scratch. Alternate two private buffers.
     candidate = np.empty_like(y)
@@ -387,106 +612,63 @@ def _integrate_adaptive_chunk(
     derivatives = np.empty((16, y.size), dtype=np.float64)
     coeff = np.empty((7, y.size), dtype=np.float64)
     dense_work = np.empty_like(y)
-    # A chunk starts at an accepted endpoint. Observations there have already
-    # been emitted, including times within the grid roundoff window.
-    output_index = 0
-    if output_every:
-        output_index = split_duration(t, dt_base)[0] // output_every + 1
     count = 1
     accepted = 0
-    # Form each stop from the integer plant step. Multiplying a rounded
-    # control interval by the stop index can move the last tick off grid.
-    sample_every = round(sample_interval / dt_base) if dt_base > 0.0 else 0
-    sensor_every = round(sensor_interval / dt_base) if dt_base > 0.0 else 0
-    if sample_idx == 0 and sample_interval > 0.0:
-        if sample_every > 0:
-            sample_idx = split_duration(t, dt_base)[0] // sample_every + 1
-        else:
-            sample_idx = split_duration(t, sample_interval)[0] + 1
-    next_sample = (
-        (sample_idx * sample_every) * dt_base
-        if sample_every > 0 else sample_idx * sample_interval
+    clocks = _initial_clocks(
+        t,
+        dt_base,
+        sample_idx,
+        sample_interval,
+        sensor_interval,
+        output_every,
+        p.disturbance_factors.shape[0] > 0,
     )
-    # Noisy constant torques and leak forces are held over each plant step
-    # dt_base, so steps stop at every multiple of dt_base and the draw is
-    # refreshed there. Without noise the held values never change.
-    hold_interval = (
-        dt_base if (p.disturbance_factors.shape[0] > 0 and dt_base > 0.0) else 0.0
+    output_index, sample_idx, next_sample = (
+        clocks.output_index,
+        clocks.sample_idx,
+        clocks.next_sample,
     )
-    hold_tick = 0
-    next_hold = 0.0
-    if hold_interval > 0.0:
-        hold_tick = split_duration(t, hold_interval)[0]
-        next_hold = (hold_tick + 1) * hold_interval
+    hold_tick, next_hold = clocks.hold_tick, clocks.next_hold
 
     while t < tf and accepted < max_accepted_steps:
         if trials_left <= 0:
             raise ValueError("DOP853 exceeded maximum trials")
         trials_left -= 1
-        remaining = tf - t
-        step = min(h, max_step, remaining)
-        if sample_interval > 0.0 and next_sample < tf:
-            step = min(step, next_sample - t)
-        if hold_interval > 0.0 and next_hold < tf:
-            step = min(step, next_hold - t)
         f, event_step = _wheel_saturation_step(
             y, f, initial_jd + t / SECONDS_PER_DAY, stages, rtol, atol
         )
-        event_limited = event_step < step
-        step = min(step, event_step)
-        cut_short = step < h
-        if step <= 0.0 or t + step == t:
-            raise ValueError("DOP853 step is too small to advance simulation time")
-        boundary_limited = (
-            sample_interval > 0.0 and next_sample < tf and next_sample - t <= min_step
-        ) or (hold_interval > 0.0 and next_hold < tf and next_hold - t <= min_step)
-        if (
-            step < min_step
-            and remaining > min_step
-            and not boundary_limited
-            and not event_limited
-        ):
-            raise ValueError("DOP853 reached min_step before satisfying tolerances")
+        step, cut_short, event_limited, boundary_limited = _trial_size(
+            t,
+            tf,
+            h,
+            min_step,
+            max_step,
+            sample_interval,
+            next_sample,
+            clocks.hold_interval,
+            next_hold,
+            event_step,
+        )
 
         next_f, error = _dop853_attempt(
-            y,
-            f,
-            initial_jd + t / SECONDS_PER_DAY,
-            step,
-            stages,
-            rtol,
-            atol,
-            derivatives,
-            candidate,
+            y, f, initial_jd + t / SECONDS_PER_DAY, step, stages, rtol, atol, derivatives, candidate
         )
         if not np.isfinite(error):
             raise ValueError("DOP853 produced a nonfinite error estimate")
         if error <= 1.0:
-            hit_sample = (
-                sample_interval > 0.0
-                and abs((t + step) - next_sample) <= GRID_RTOL * abs(t + step)
-            )
-            hit_hold = (
-                hold_interval > 0.0
-                and abs((t + step) - next_hold) <= GRID_RTOL * abs(t + step)
-            )
             start_time = t
             start = y
-            if hit_sample:
-                t = tf if time_reached(next_sample, tf) else next_sample
-            elif hit_hold:
-                t = tf if time_reached(next_hold, tf) else next_hold
-            else:
-                t = start_time + step
-                # Repeatedly adding a decimal dt drifts off the base clock.
-                # Anchor only full ticks, independent of the output schedule.
-                if step == dt_base and not event_limited:
-                    tick = round(start_time / dt_base)
-                    end = (tick + 1) * dt_base
-                    if start_time == tick * dt_base and end > start_time:
-                        t = end
-            if time_reached(t, tf):
-                t = tf
+            t, hit_sample, hit_hold = _accepted_time(
+                start_time,
+                tf,
+                step,
+                dt_base,
+                event_limited,
+                sample_interval,
+                next_sample,
+                clocks.hold_interval,
+                next_hold,
+            )
             y = candidate
             candidate, spare = spare, candidate
             f = next_f
@@ -500,30 +682,8 @@ def _integrate_adaptive_chunk(
             else:
                 needed = count + 1
             if needed > capacity:
-                new_capacity = max(needed, capacity * 2)
-                new_times = np.empty(new_capacity, dtype=np.float64)
-                new_states = np.empty((new_capacity, y.size), dtype=np.float64)
-                new_times[:count] = times[:count]
-                new_states[:count, :] = states[:count, :]
-                times = new_times
-                states = new_states
-                if has_sm:
-                    new_sm = np.full((new_capacity, 4), -1, dtype=np.int64)
-                    new_sm[:count, :] = sm_trace[:count, :]
-                    sm_trace = new_sm
-                if ctrl_log_flags & 31:
-                    new_cl = np.full((new_capacity, 20), np.nan, dtype=np.float64)
-                    new_cl[:count, :] = ctrl_log[:count, :]
-                    ctrl_log = new_cl
-                if ctrl_log_flags & 32:
-                    new_cw = np.full((new_capacity, p.wheel_commands.size), np.nan, dtype=np.float64)
-                    new_cw[:count, :] = cmd_wheel_log[:count, :]
-                    cmd_wheel_log = new_cw
-                if ctrl_log_flags & 64:
-                    new_cd = np.full((new_capacity, p.dipole_commands.size), np.nan, dtype=np.float64)
-                    new_cd[:count, :] = cmd_dipole_log[:count, :]
-                    cmd_dipole_log = new_cd
-                capacity = new_capacity
+                capacity = max(needed, capacity * 2)
+                rows = _grow_chunk(rows, capacity, count, has_sm, ctrl_log_flags)
             # Interior rows see commands held during the step. A coincident
             # endpoint row sees the result of the scheduled tick, exactly once.
             have_dense = False
@@ -560,36 +720,22 @@ def _integrate_adaptive_chunk(
                 # the endpoint sensor samples, including on the final tick.
                 if not interior and hit_hold:
                     hold_tick += 1
-                    next_hold = (hold_tick + 1) * hold_interval
+                    next_hold = (hold_tick + 1) * clocks.hold_interval
                     refresh_body_disturbances(p, seed, hold_tick)
                 if not interior and hit_sample:
-                    sensor_index = 0
-                    on_ctrl = False
-                    goal_y = y
-                    # All scheduled events on this stop share its integer step.
-                    if hit_sample and sample_every > 0:
-                        completed = sample_idx * sample_every
-                    elif dt_base > 0.0:
-                        completed = round(t / dt_base)
-                        if abs(t - completed * dt_base) > GRID_RTOL * abs(t):
-                            completed = -1
-                    else:
-                        completed = -1
-                    if sensor_interval > 0.0:
-                        if sensor_every > 0 and completed >= 0:
-                            sensor_index = completed // sensor_every
-                            on_ctrl = completed % sensor_every == 0
-                        else:
-                            sensor_index = int(np.round(t / sensor_interval))
-                            on_ctrl = abs(t - sensor_index * sensor_interval) <= GRID_RTOL * abs(t)
-                        if history_every == 1:
-                            on_ctrl = on_ctrl and sensor_index < clean.shape[0]
-                    obc_interval = dt_base * obc_every
-                    on_obc = completed >= 0 and obc_every > 0 and completed % obc_every == 0
-                    on_adcs_sm = (
-                        completed >= 0 and adcs_sm_every > 0 and completed % adcs_sm_every == 0
+                    tick_time, sensor_index, on_ctrl, on_obc, on_adcs_sm = _scheduled_ticks(
+                        t,
+                        dt_base,
+                        sample_idx,
+                        clocks.sample_every,
+                        sensor_interval,
+                        clocks.sensor_every,
+                        history_every,
+                        clean.shape[0],
+                        obc_every,
+                        adcs_sm_every,
                     )
-                    tick_time = completed * dt_base if completed >= 0 else t
+                    obc_interval = dt_base * obc_every
                     jd_now = initial_jd + tick_time / SECONDS_PER_DAY
                     # As in the C++ and Rust loops: the state machines step first
                     # (the OBC sees the previous tick's estimate), then the sensors
@@ -737,7 +883,7 @@ def _integrate_adaptive_chunk(
                     ):
                         f = _derivative(y, jd_now, stages)
                     sample_idx += 1
-                    next_sample = (sample_idx * sample_every) * dt_base
+                    next_sample = (sample_idx * clocks.sample_every) * dt_base
                 if save:
                     record_control_row(
                         count,
@@ -751,45 +897,39 @@ def _integrate_adaptive_chunk(
                         int(sm_scalars[2]),
                         int(sm_scalars[3]),
                         ctrl_log_flags,
-                        sm_trace,
-                        ctrl_log,
-                        cmd_wheel_log,
-                        cmd_dipole_log,
+                        rows.modes,
+                        rows.controls,
+                        rows.wheels,
+                        rows.dipoles,
                         last_ff_torque,
                         last_ff_q,
                         last_ff_w,
                         last_ref_torque,
                     )
-                    times[count] = sample_time
-                    states[count, :] = sample_state
+                    rows.times[count] = sample_time
+                    rows.states[count, :] = sample_state
                     count += 1
                 if not interior:
                     break
             if hit_hold and t < tf:
                 f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
             accepted += 1
-            factor = (
-                10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))
-            )
-            # A step cut short by a sample time or a saturation event does not
-            # shrink the proposed step size.
-            proposed = min(max_step, step * factor)
-            h = max(h, proposed) if cut_short else proposed
+            h = _accepted_step_size(h, step, max_step, error, cut_short)
         else:
             h = step * max(0.2, 0.9 * error ** (-0.125))
             if h < min_step and not boundary_limited:
                 raise ValueError("DOP853 reached min_step before satisfying tolerances")
     return (
-        times[:count],
-        states[:count, :],
+        rows.times[:count],
+        rows.states[:count, :],
         y,
         f,
         t,
         h,
-        sm_trace[:count, :],
-        ctrl_log[:count, :],
-        cmd_wheel_log[:count, :],
-        cmd_dipole_log[:count, :],
+        rows.modes[:count, :],
+        rows.controls[:count, :],
+        rows.wheels[:count, :],
+        rows.dipoles[:count, :],
         sample_idx,
         trials_left,
     )
