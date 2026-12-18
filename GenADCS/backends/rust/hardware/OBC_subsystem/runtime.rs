@@ -1228,8 +1228,9 @@ fn enter_state(
         }
     }
     refresh_next_timed(target, obc, work);
-    // ACE debounce timers restart when the top-level mode changes.
-    if obc.state_root[prev] != obc.state_root[target] {
+    // A latched fault suspends monitoring, so no ACE window can span it.
+    // Keep uninterrupted windows across normal submode switches.
+    if work[3] != 0.0 || obc.state_root[prev] != obc.state_root[target] {
         for slot in work.iter_mut().skip(after_base + obc.n_after_timers) {
             *slot = -1.0;
         }
