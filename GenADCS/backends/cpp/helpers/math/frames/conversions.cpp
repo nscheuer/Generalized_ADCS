@@ -207,7 +207,22 @@ Matrix3 gcrf_to_ecef_matrix(double jd_ut1, double jd_tt, double xp, double yp) {
   require_finite(jd_tt, "jd_tt");
   require_finite(xp, "xp");
   require_finite(yp, "yp");
-  return teme_to_ecef_internal(jd_ut1, xp, yp) * gcrf_to_teme_internal(jd_tt);
+  struct Cache {
+    bool valid = false;
+    double jd_ut1 = 0.0;
+    double jd_tt = 0.0;
+    double xp = 0.0;
+    double yp = 0.0;
+    Matrix3 matrix = Matrix3::Identity();
+  };
+  thread_local Cache cache;
+  if (cache.valid && cache.jd_ut1 == jd_ut1 && cache.jd_tt == jd_tt && cache.xp == xp &&
+      cache.yp == yp) {
+    return cache.matrix;
+  }
+  const Matrix3 out = teme_to_ecef_internal(jd_ut1, xp, yp) * gcrf_to_teme_internal(jd_tt);
+  cache = {true, jd_ut1, jd_tt, xp, yp, out};
+  return out;
 }
 
 std::pair<Matrix3, Matrix3> gcrf_to_ecef_matrix_and_rate(double jd_ut1, double jd_tt, double xp,
@@ -314,6 +329,20 @@ Matrix3 ecef_to_teme_matrix(double jd_ut1, double xp, double yp) {
 Matrix3 frame_rotation(Frame source, Frame target, const FrameContext &context) {
   if (source == target) {
     return Matrix3::Identity();
+  }
+  if (source == Frame::Teme && target == Frame::Ecef) {
+    if (!context.jd_ut1 || !context.jd_tt) {
+      throw std::invalid_argument("jd_ut1 and jd_tt are required for TEME/ECEF conversions");
+    }
+    require_finite(*context.jd_tt, "jd_tt");
+    return teme_to_ecef_matrix(*context.jd_ut1, context.xp, context.yp);
+  }
+  if (source == Frame::Ecef && target == Frame::Teme) {
+    if (!context.jd_ut1 || !context.jd_tt) {
+      throw std::invalid_argument("jd_ut1 and jd_tt are required for ECEF/TEME conversions");
+    }
+    require_finite(*context.jd_tt, "jd_tt");
+    return ecef_to_teme_matrix(*context.jd_ut1, context.xp, context.yp);
   }
   const Matrix3 target_from_gcrf = gcrf_to_frame_matrix(target, context);
   const Matrix3 source_from_gcrf = gcrf_to_frame_matrix(source, context);

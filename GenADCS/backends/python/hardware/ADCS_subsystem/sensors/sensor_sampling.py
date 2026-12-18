@@ -315,13 +315,14 @@ def sensor_bias_history(
         # A star tracker applies no bias, so its three columns stay zero.
         used[i, : np.size(cast(Any, sensor).bias)] = True
     history = np.empty((ticks.size, *used.shape))
-    _record_biases(errors, seed, ticks, history)
+    # As in simulate(): a member seed can exceed int64, which compiled code rejects.
+    _record_biases(errors, np.uint64(seed), ticks, history)
     return history[:, used]
 
 
 @njit(cache=True, nogil=True)
 def _record_biases(
-    sensor_errors: SensorErrors, seed: int, ticks: np.ndarray, history: np.ndarray
+    sensor_errors: SensorErrors, seed: np.uint64, ticks: np.ndarray, history: np.ndarray
 ) -> None:
     tick = 0
     advance_sensor_errors(sensor_errors, seed, tick)

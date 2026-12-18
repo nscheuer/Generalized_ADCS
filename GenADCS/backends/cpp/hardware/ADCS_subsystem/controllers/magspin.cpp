@@ -21,8 +21,7 @@ magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen
   const double nan_val = std::numeric_limits<double>::quiet_NaN();
   const Eigen::Vector3d nan_3 = Eigen::Vector3d::Constant(nan_val);
 
-  const auto [ok_mag, b_body] =
-      read_first_sensor_body(1, readings, sensor_config);
+  const auto [ok_mag, b_body] = read_first_sensor_body(1, readings, sensor_config);
   if (!ok_mag || b_body.squaredNorm() <= 1e-18) {
     dipole_commands.setZero();
     return nan_3;
@@ -33,11 +32,11 @@ magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen
     return nan_3;
   }
 
-  // The goal DCM maps the inertial target to its body boresight.
-  const Eigen::Vector3d target_inertial =
-      omni::rotations::quaternion_to_dcm(q_goal).transpose() * goal_axis;
-  const Eigen::Vector3d target_body =
-      omni::rotations::quaternion_to_dcm(q) * target_inertial;
+  // Rotate the goal boresight directly via the relative quaternion q * conj(q_goal).
+  // quaternion_to_dcm keeps the |q|^2 scaling, so a non-unit q still gives the
+  // right direction after the normalisation below (as in Python and Rust).
+  const Eigen::Vector4d q_rel = omni::rotations::multiply(q, omni::rotations::conjugate(q_goal));
+  const Eigen::Vector3d target_body = omni::rotations::quaternion_to_dcm(q_rel) * goal_axis;
   const double target_norm = target_body.norm();
   if (target_norm <= 1e-12) {
     dipole_commands.setZero();
@@ -50,9 +49,8 @@ magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen
   const Eigen::Vector3d h_bar = axis * target_momentum;
 
   const double e_ss = (axis - h / target_momentum).norm();
-  const double e_p = (h_norm > 1e-12)
-                         ? (s - h / h_norm).norm()
-                         : std::numeric_limits<double>::infinity();
+  const double e_p =
+      (h_norm > 1e-12) ? (s - h / h_norm).norm() : std::numeric_limits<double>::infinity();
 
   Eigen::Vector3d mu_raw;
   if (e_ss > tol_ss) {
@@ -79,18 +77,15 @@ magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen
     }
   }
 
-  const double alpha =
-      std::isinf(k) ? 1.0 : std::tanh(k * mu_raw_norm / target_momentum);
+  const double alpha = std::isinf(k) ? 1.0 : std::tanh(k * mu_raw_norm / target_momentum);
 
-  const Eigen::Vector3d dipole_body =
-      mu_limit * alpha * (mu_raw / mu_raw_norm);
+  const Eigen::Vector3d dipole_body = mu_limit * alpha * (mu_raw / mu_raw_norm);
   allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
   return dipole_body.cross(b_body);
 }
 
-MagSpin::MagSpin(const Eigen::Vector3d &axis, double target_momentum,
-                 double tol_ss, double tol_p, double k,
-                 std::optional<double> max_dipole)
+MagSpin::MagSpin(const Eigen::Vector3d &axis, double target_momentum, double tol_ss, double tol_p,
+                 double k, std::optional<double> max_dipole)
     : target_momentum_(target_momentum), tol_ss_(tol_ss), tol_p_(tol_p), k_(k),
       max_dipole_(max_dipole) {
   if (!axis.allFinite()) {
@@ -103,8 +98,7 @@ MagSpin::MagSpin(const Eigen::Vector3d &axis, double target_momentum,
   axis_unit_ = axis / norm;
 
   if (!std::isfinite(target_momentum_) || target_momentum_ <= 0.0) {
-    throw std::invalid_argument(
-        "MagSpin target_momentum must be finite and positive");
+    throw std::invalid_argument("MagSpin target_momentum must be finite and positive");
   }
   if (!std::isfinite(tol_ss_) || tol_ss_ <= 0.0) {
     throw std::invalid_argument("MagSpin tol_ss must be finite and positive");
@@ -117,20 +111,16 @@ MagSpin::MagSpin(const Eigen::Vector3d &axis, double target_momentum,
   }
   if (max_dipole_.has_value()) {
     if (!std::isfinite(*max_dipole_) || *max_dipole_ <= 0.0) {
-      throw std::invalid_argument(
-          "MagSpin max_dipole must be finite and positive");
+      throw std::invalid_argument("MagSpin max_dipole must be finite and positive");
     }
   }
 }
 
-void MagSpin::validate_sensors(
-    const std::vector<std::string> &sensor_types) const {
+void MagSpin::validate_sensors(const std::vector<std::string> &sensor_types) const {
   const bool has_mag =
-      std::find(sensor_types.begin(), sensor_types.end(), "Magnetometer") !=
-      sensor_types.end();
+      std::find(sensor_types.begin(), sensor_types.end(), "Magnetometer") != sensor_types.end();
   if (!has_mag) {
-    throw std::invalid_argument(
-        "MagSpin controller requires a Magnetometer onboard the satellite");
+    throw std::invalid_argument("MagSpin controller requires a Magnetometer onboard the satellite");
   }
 }
 

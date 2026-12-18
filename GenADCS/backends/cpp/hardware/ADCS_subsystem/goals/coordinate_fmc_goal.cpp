@@ -207,8 +207,8 @@ GoalReference CoordinateFMCGoal::reference(
         "coordinate FMC goal is undefined at zero position");
   }
   // Work in the inertial frame that coincides with the Earth-fixed frame now.
-  const Eigen::Matrix3d gcrf_to_frame =
-      omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd).transpose();
+  const Eigen::Matrix3d frame_to_gcrf = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
+  const Eigen::Matrix3d gcrf_to_frame = frame_to_gcrf.transpose();
   const Vector3 position = gcrf_to_frame * position_gcrf;
   const Vector3 velocity = gcrf_to_frame * velocity_gcrf;
   const Vector3 ground = geodetic_to_ecef(lat_deg(), lon_deg(), 0.0);
@@ -232,7 +232,6 @@ GoalReference CoordinateFMCGoal::reference(
     std::tie(z_axis, z_dot) = detail::unit_rate(-position, -velocity);
   }
 
-  const Eigen::Matrix3d frame_to_gcrf = gcrf_to_frame.transpose();
   const Vector3 z_gcrf = frame_to_gcrf * z_axis;
   const Vector3 z_dot_gcrf = frame_to_gcrf * z_dot;
   if (!constrain_roll()) {

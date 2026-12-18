@@ -1180,6 +1180,10 @@ def _eval_cond_rpn(
     r_sat = y[7:10]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
     alt_m = r_norm - _R_EARTH_M
+    # Reuse the position within this expression only. The initial view avoids
+    # a temporary allocation on guards that never need an Earth-fixed frame.
+    sat_ecef = r_sat
+    sat_ecef_ready = False
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         param = obc.cond_op_param[op_i]
@@ -1239,11 +1243,17 @@ def _eval_cond_rpn(
             sp += 1
         elif kind == _COND_IN_FOV or kind == _COND_GS_ELEV_ABOVE:
             idx = int(obc.cond_op_fov_idx[op_i])
-            sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+            if not np.isfinite(r_norm):
+                stack[sp] = _UNKNOWN
+                sp += 1
+                continue
+            if not sat_ecef_ready:
+                sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+                sat_ecef_ready = True
             visible = _visible(
                 sat_ecef, obc.cond_fov_ecef[idx], obc.cond_fov_limit_rad[idx], kind == _COND_IN_FOV
             )
-            stack[sp] = _condition(visible != obc.cond_fov_negate[idx], np.isfinite(r_norm))
+            stack[sp] = _condition(visible != obc.cond_fov_negate[idx])
             sp += 1
         elif kind == _COND_SUN_ANGLE_BELOW or kind == _COND_SUN_ANGLE_ABOVE:
             result = _UNKNOWN
