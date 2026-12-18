@@ -31,9 +31,9 @@ pub fn rodrigues_relative_native(
     parameters: [f64; 3],
     reference: [f64; 3],
 ) -> Result<[f64; 3], &'static str> {
-    let q = quaternion_relative_native(
-        rodrigues_to_quaternion_native(parameters),
+    let q = relative_quaternion_native(
         rodrigues_to_quaternion_native(reference),
+        rodrigues_to_quaternion_native(parameters),
     )?;
     quaternion_to_rodrigues_native(q)
 }

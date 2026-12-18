@@ -37,7 +37,7 @@ std::pair<V, V> srp_with_rot(const V &position, const V &sun, const M &rot,
   return {compute_force ? V(rot.transpose() * force_b) : V::Zero(), torque_b};
 }
 
-V srp(const V &position, const V &sun, const Q &q, const Eigen::MatrixXd &normals,
+V srp(const V &position, const V &sun, const QuatVector &q, const Eigen::MatrixXd &normals,
       const Eigen::VectorXd &areas, const Eigen::MatrixXd &optical, const Eigen::MatrixXd &arms,
       double illumination, bool torque) {
   const auto [force_i, torque_b] = srp_with_rot(position, sun, rotation(q), normals, areas, optical,

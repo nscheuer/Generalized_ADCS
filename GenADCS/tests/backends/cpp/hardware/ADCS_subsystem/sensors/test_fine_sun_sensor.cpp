@@ -13,29 +13,28 @@
 
 using Sensor = omni::hardware::sensors::FineSunSensor;
 using V = Sensor::V;
-using Q = Sensor::Q;
+using QuatArray = Sensor::QuatArray;
 using V2 = Sensor::V2;
 using M2 = Sensor::M2;
 
 void close(double actual, double expected, double tolerance = 1e-8) {
   CHECK(std::abs(actual - expected) <= tolerance);
 }
-Q axis_angle(V axis, double angle) {
+QuatArray axis_angle(V axis, double angle) {
   const double length =
       std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
   const double scale = std::sin(angle / 2) / length;
   return {
       {std::cos(angle / 2), axis[0] * scale, axis[1] * scale, axis[2] * scale}};
 }
-Sensor make_sensor(Q orientation = {{1, 0, 0, 0}},
-                   Q misalignment = {{1, 0, 0, 0}},
-                   M2 covariance = M2{{{{.01, 0}}, {{0, .02}}}},
-                   V2 bias = V2{{.01, -.02}}, V2 fov = V2{{.2, .3}}) {
+Sensor make_sensor(QuatArray orientation = {{1, 0, 0, 0}}, QuatArray misalignment = {{1, 0, 0, 0}},
+                   M2 covariance = M2{{{{.01, 0}}, {{0, .02}}}}, V2 bias = V2{{.01, -.02}},
+                   V2 fov = V2{{.2, .3}}) {
   return Sensor({{0, 0, 0}}, orientation, misalignment, covariance, bias, fov);
 }
 
 int main() {
-  const Q identity{{1, 0, 0, 0}};
+  const QuatArray identity{{1, 0, 0, 0}};
   const V sun{{.1, .2, .97}};
   Sensor sensor = make_sensor();
   const auto mounted = sensor.noiseless_biasfree_measurement(sun, identity);

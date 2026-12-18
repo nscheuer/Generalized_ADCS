@@ -120,7 +120,7 @@ std::pair<V, V> sentman_drag_with_rot(const V &velocity, const M &rot, double de
   return {compute_force ? V(rot.transpose() * force_b) : V::Zero(), torque_b};
 }
 
-V sentman_drag(const V &velocity, const Q &q, double density, const Eigen::MatrixXd &normals,
+V sentman_drag(const V &velocity, const QuatVector &q, double density, const Eigen::MatrixXd &normals,
                const Eigen::VectorXd &areas, const Eigen::MatrixXd &arms,
                const SentmanParameters &p, bool torque) {
   const auto [force_i, torque_b] = sentman_drag_with_rot(velocity, rotation(q), density, normals,

@@ -6,7 +6,7 @@
 #include <cmath>
 using namespace omni::dynamics;
 int main() {
-  const Q identity(1, 0, 0, 0);
+  const QuatVector identity(1, 0, 0, 0);
   // Point (0, 0.1, 0) m, force (1e-3, 0, 0) N: r x F = (0, 0, -1e-4) N m.
   auto [force_i, torque_b] = body_fixed_force(identity, V(1e-3, 0, 0),
                                               V(0, 0.1, 0), M::Zero(), 0, 0);
@@ -20,8 +20,7 @@ int main() {
   // q_b_from_i = [cos 45, 0, 0, sin 45] maps inertial -y onto body +x, so a
   // body +x force is inertial -y.
   const double h = std::sqrt(0.5);
-  auto turned = body_fixed_force(Q(h, 0, 0, h), V(1, 0, 0), V::Zero(),
-                                 M::Zero(), 0, 0);
+  auto turned = body_fixed_force(QuatVector(h, 0, 0, h), V(1, 0, 0), V::Zero(), M::Zero(), 0, 0);
   CHECK((turned.first - V(0, -1, 0)).norm() < 1e-15);
 
   // Noise: F = F0 + L z, and the torque uses the same noisy force.

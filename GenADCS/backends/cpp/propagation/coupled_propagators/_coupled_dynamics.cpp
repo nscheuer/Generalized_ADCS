@@ -16,7 +16,7 @@
 #include <stdexcept>
 namespace omni::propagation {
 using V = Eigen::Vector3d;
-using Q = Eigen::Vector4d;
+using QuatVector = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
 std::shared_ptr<const omni::environment::DE421>
 EphemerisCache::get(const std::filesystem::path &path) {
@@ -93,7 +93,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
 }
 void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
                 const Vector *step_start) {
-  Q q = y.segment<4>(0);
+  QuatVector q = y.segment<4>(0);
   q.normalize();
   const V omega = y.segment<3>(4), pos = y.segment<3>(7), vel = y.segment<3>(10);
   double density = 0, illumination = 0;

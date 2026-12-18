@@ -39,8 +39,8 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
         return Err("state must contain a quaternion".to_owned());
     }
     let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
-    if n == 0. {
-        return Err("quaternion must have nonzero norm".to_owned());
+    if !n.is_finite() || n == 0. {
+        return Err("quaternion must be finite and have nonzero norm".to_owned());
     }
     for v in &mut y[..4] {
         *v /= n;
@@ -781,5 +781,33 @@ mod rw_tests {
             cross3(omega, h_tot),
         );
         assert!(h_dot_desat.iter().all(|v| v.abs() < 1e-14));
+    }
+
+    #[test]
+    fn gravity_gradient_rejects_nonfinite_quaternion() {
+        let mut runtime = test_runtime_with_wheel();
+        runtime.gravity_gradient = true;
+        let mut y = vec![
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.1,
+            -0.05,
+            0.2,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            0.0,
+        ];
+        assert!(derivative_vec(&y, 2460000.5, &runtime).is_ok());
+
+        y[0] = f64::NAN;
+        let err = derivative_vec(&y, 2460000.5, &runtime).unwrap_err();
+        assert!(err.contains("finite"));
+        assert!(err.contains("nonzero"));
     }
 }

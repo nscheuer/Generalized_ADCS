@@ -372,13 +372,15 @@ def simulate_constellation(
             s_cfg,
             environment,
             model_sat,
-            entry_models if model_sat is not None else None,
+            entry_models
+            if model_sat is not None or any(model is not None for _, model in entry_models)
+            else None,
             member=i,
         )
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
-            sat.adcs.sensors,
+            (model_sat if model_sat is not None else sat).adcs.sensors,
         )
         if synchronous:
             prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))

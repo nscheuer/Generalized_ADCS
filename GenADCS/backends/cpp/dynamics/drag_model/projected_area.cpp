@@ -30,7 +30,7 @@ std::pair<V, V> drag_with_rot(const V &velocity, const M &rot, double density,
   return {compute_force ? V(rot.transpose() * force_b) : V::Zero(), torque_b};
 }
 
-V drag(const V &velocity, const Q &q, double density, const Eigen::MatrixXd &normals,
+V drag(const V &velocity, const QuatVector &q, double density, const Eigen::MatrixXd &normals,
        const Eigen::VectorXd &areas, const Eigen::VectorXd &cd, const Eigen::MatrixXd &arms,
        bool torque) {
   const auto [force_i, torque_b] =

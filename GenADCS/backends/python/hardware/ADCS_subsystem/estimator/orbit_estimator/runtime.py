@@ -7,7 +7,8 @@ and returns the position and velocity the attitude-estimator references and
 the goal should use.
 """
 
-from typing import NamedTuple
+from collections.abc import Sequence
+from typing import Any, NamedTuple
 
 import numpy as np
 from numba import njit
@@ -34,12 +35,13 @@ class OrbitRuntime(NamedTuple):
     covariance: np.ndarray
     process_noise: np.ndarray
     status: np.ndarray
+    gnss_noise: np.ndarray
 
 
 def prepare_orbit_runtime(
     estimator: OrbitEstimator | None,
     use_estimated: bool = True,
-    sensors=(),
+    sensors: Sequence[Any] = (),
 ) -> OrbitRuntime:
     """Validate the estimator against the sensors and copy its numeric state."""
     if estimator is None:
@@ -52,11 +54,16 @@ def prepare_orbit_runtime(
             np.zeros((6, 6)),
             np.zeros((6, 6)),
             np.zeros(2, dtype=np.int64),
+            np.empty((0, 6, 6)),
         )
     if not isinstance(estimator, OrbitEstimator):
         raise TypeError("orbit_estimator must be an OrbitEstimator")
-    if not any(type(sensor).__name__ == "GNSS" for sensor in sensors):
+    # The onboard receiver model fixes R. Sampling and masks use the plant.
+    receivers = [s for s in sensors if type(s).__name__ == "GNSS"]
+    if not receivers:
         raise ValueError("an orbit estimator requires at least one GNSS sensor")
+    factors = np.asarray([s.noise_cholesky for s in receivers], dtype=np.float64)
+    gnss_noise = factors @ factors.transpose(0, 2, 1)
     state = estimator.prepare()
     return OrbitRuntime(
         int(estimator.KIND),
@@ -67,6 +74,7 @@ def prepare_orbit_runtime(
         state.covariance.copy(),
         estimator.process_noise.copy(),
         np.array([int(state.valid), int(state.predicted)], dtype=np.int64),
+        gnss_noise,
     )
 
 
@@ -82,7 +90,9 @@ def orbit_record_width(runtime: OrbitRuntime) -> int:
 
 @njit(cache=True, nogil=True)
 def gnss_measurements(
-    reading_row: np.ndarray, sensor_config: SensorConfig
+    reading_row: np.ndarray,
+    sensor_config: SensorConfig,
+    gnss_noise: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """GNSS readings of one tick in sensor order, with their 6x6 noise.
 
@@ -90,7 +100,6 @@ def gnss_measurements(
     which the update skips.
     """
     code = sensor_config.code
-    chol = sensor_config.chol
     enabled = sensor_config.enabled
     offsets = sensor_config.offsets
     count = 0
@@ -98,14 +107,18 @@ def gnss_measurements(
         if code[i] == GNSS_CODE:
             count += 1
     z = np.full((count, 6), np.nan)
-    noise = np.zeros((count, 6, 6))
+    if gnss_noise is not None and gnss_noise.shape[0] != count:
+        raise ValueError("the model and plant must have the same number of GNSS receivers")
+    noise = np.empty((count, 6, 6)) if gnss_noise is None else gnss_noise
     k = 0
     for i in range(code.size):
         if code[i] != GNSS_CODE:
             continue
         if enabled[i]:
             z[k] = reading_row[offsets[i] : offsets[i] + 6]
-        noise[k] = chol[i] @ chol[i].T
+        if gnss_noise is None:
+            chol = sensor_config.chol[i]
+            noise[k] = chol @ chol.T
         k += 1
     return z, noise
 
@@ -117,7 +130,7 @@ def orbit_tick(
     julian_date: float,
     dt: float,
     reading_row: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     estimates_row: np.ndarray,
 ) -> np.ndarray:
     """Update the orbit estimate at a sensor tick and return the GNC orbit.
@@ -129,7 +142,7 @@ def orbit_tick(
     """
     if rt.kind == ORBIT_NONE:
         return y[7:13].copy()
-    z, noise = gnss_measurements(reading_row, sensor_config)
+    z, noise = gnss_measurements(reading_row, sensor_config, rt.gnss_noise)
     orbit_update(
         rt.kind,
         rt.x,

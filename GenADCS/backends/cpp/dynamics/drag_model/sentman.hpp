@@ -44,7 +44,7 @@ std::pair<V, V> sentman_drag_with_rot(const V &velocity, const M &rot, double de
 /// @param p Gas-surface parameters.
 /// @param torque If true, return body-frame torque [N m]; otherwise
 /// inertial-frame force [N].
-V sentman_drag(const V &velocity, const Q &q, double density, const Eigen::MatrixXd &normals,
+V sentman_drag(const V &velocity, const QuatVector &q, double density, const Eigen::MatrixXd &normals,
                const Eigen::VectorXd &areas, const Eigen::MatrixXd &arms,
                const SentmanParameters &p, bool torque);
 } // namespace omni::dynamics

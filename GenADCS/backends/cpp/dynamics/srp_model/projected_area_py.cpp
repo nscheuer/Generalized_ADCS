@@ -3,13 +3,13 @@
 #include <pybind11/pybind11.h>
 namespace py = pybind11;
 using omni::dynamics::M;
-using omni::dynamics::Q;
+using omni::dynamics::QuatVector;
 using omni::dynamics::V;
 
 void bind_srp_model_projected_area(py::module_ &m) {
   m.def(
       "projected_area_srp_force",
-      [](const V &p, const V &s, const Q &q, const Eigen::MatrixXd &n,
+      [](const V &p, const V &s, const QuatVector &q, const Eigen::MatrixXd &n,
          const Eigen::VectorXd &a, const Eigen::MatrixXd &optical,
          double light) {
         return omni::dynamics::srp(p, s, q, n, a, optical, Eigen::MatrixXd(),
@@ -20,7 +20,7 @@ void bind_srp_model_projected_area(py::module_ &m) {
       py::arg("illumination") = 1.0);
   m.def(
       "projected_area_srp_torque",
-      [](const V &p, const V &s, const Q &q, const Eigen::MatrixXd &n,
+      [](const V &p, const V &s, const QuatVector &q, const Eigen::MatrixXd &n,
          const Eigen::MatrixXd &arms, const Eigen::VectorXd &a,
          const Eigen::MatrixXd &optical, double light) {
         return omni::dynamics::srp(p, s, q, n, a, optical, arms, light, true);
