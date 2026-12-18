@@ -469,6 +469,14 @@ fn derivative_from(
         let field = magnetic
             .field_inertial_tesla(pos, jd)
             .map_err(|error| error.to_string())?;
+        // static_residual_dipole_torque ran these checks on every stage in
+        // the base; keep the finite-dipole and finite-field errors it raised.
+        if !p.dipole.iter().all(|value| value.is_finite()) {
+            return Err("dipole_b must be a finite 3-vector".to_owned());
+        }
+        if !field.iter().all(|value| value.is_finite()) {
+            return Err("field_i must be a finite 3-vector".to_owned());
+        }
         let b_body = mv3(rot, field);
         let mut total_dipole = p.dipole;
         for (axis, &cmd) in p.mtq_axes.iter().zip(&p.dipole_commands) {
@@ -812,5 +820,32 @@ mod rw_tests {
         let err = derivative_vec(&y, 2460000.5, &runtime).unwrap_err();
         assert!(err.contains("finite"));
         assert!(err.contains("nonzero"));
+    }
+
+    #[test]
+    fn magnetic_rejects_nonfinite_dipole() {
+        let mut runtime = test_runtime_with_wheel();
+        runtime.magnetic = Some(magnetic_native::NativeMagneticField::igrf14().unwrap());
+        runtime.dipole = [f64::NAN, 0.0, 0.0];
+        let y = vec![
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.1,
+            -0.05,
+            0.2,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            0.0,
+        ];
+        // The base raised this through static_residual_dipole_torque on every
+        // stage; the merged dipole pass must keep the same error.
+        let err = derivative_vec(&y, 2460000.5, &runtime).unwrap_err();
+        assert!(err.contains("dipole_b must be a finite 3-vector"));
     }
 }
