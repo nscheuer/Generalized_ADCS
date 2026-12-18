@@ -1,6 +1,7 @@
 """Commands describe the interval just finished. Corrections occur at its right endpoint."""
 
 from contextlib import nullcontext
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -285,7 +286,10 @@ def test_first_fix_restarts_only_if_a_maneuver_boundary_was_lost(
     np.testing.assert_allclose(rate[4:, 2], 0.0 if cut_early else expected, atol=1e-12, rtol=0)
 
 
-def test_first_fix_starts_filter_after_bcross_damping(backend: str, path: str) -> None:
+@pytest.mark.parametrize("on_missing", ["inhibit", "raise"])
+def test_first_fix_starts_filter_after_bcross_damping(
+    backend: str, path: str, on_missing: Literal["inhibit", "raise"]
+) -> None:
     rate = np.array([0.002, -0.003, 0.004])
     mode = ADCSMode(
         "damp",
@@ -316,7 +320,7 @@ def test_first_fix_starts_filter_after_bcross_damping(backend: str, path: str) -
         path,
         adcs,
         machine,
-        g.OnboardInputs(on_missing="inhibit"),
+        g.OnboardInputs(on_missing=on_missing),
         rate,
         g.ResultsFormat(
             estimated_attitude=True,

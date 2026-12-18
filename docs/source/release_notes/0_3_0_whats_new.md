@@ -71,6 +71,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 - **Singular measurements.** The filters scale the innovation covariance to unit diagonal before testing the Cholesky pivots. A sequential filter skips a singular reading and warns. The batched UKF drops the failing sensor block and retains the usable blocks (#415).
 - **Magnetometer bias.** For an unsaturated magnetometer with a fixed bias and a nonzero predicted field, the EKF and MEKF condition the two direction components on the radial reading. When the augmented MEKF estimates that bias it uses all three components. UKFs predict all three at each sigma point (#415). See [Attitude estimator](../backends/hardware/estimator.md).
 - **UKF sigma points.** The sequential UKF, SRUKF and batched UKF shrink the sigma-point spread when the attitude sigma exceeds 58.6 degrees instead of clipping the attitude part of long sigma columns (#284). The Rust UKFs solve for the gain instead of inverting the innovation covariance (#285).
+- **Actuator cutoffs.** The attitude filter now predicts with the wheel or magnetorquer command that acted over each interval. Disabling the device at the measurement instant no longer erases its contribution to that prediction (#912).
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
 - **Square-root UKF with a non-finite gain.** The Python `AttitudeSequentialSRUKF` and `AugmentedAttitudeSRUKF` raise `ValueError` ("UKF covariance must be finite: the SRUKF gain is not finite") when the gain of a measurement update is not finite: the cross covariance is not finite, or the solve for the gain overflows (#949). The outcome is the same with Numba on and off. Earlier 3.0 builds raised `numpy.linalg.LinAlgError` with Numba on and could return a non-finite estimate with Numba off. In a simulation this is still an estimator failure, handled by `estimator_failure` of the `OBCSubsystem`.
 - **Measurement Jacobians.** The EKF, MEKF and augmented MEKF linearise the magnetometer, coarse and fine Sun and fine Earth sensors, and the EKF its star tracker, with formulas instead of one central difference with a 1e-7 step (#882). Estimates change by about the old differencing error, a relative 1e-9 to 1e-8 in the measurement matrix. A fine sensor whose target is within 1e-7 rad of the field-of-view edge is no longer skipped.
@@ -81,14 +82,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 ### Mission logic (3.0 series)
 
-- **Delayed navigation (PR #912).** With `on_missing="inhibit"`, a filter waiting
-  for its first GNSS fix propagates the prior over the full wait if the
-  actuator commands stayed constant. If a command changed and the missing
-  orbit prevents replay, the filter instead treats its configured prior as
-  current at the fix and applies that sample's measurements immediately.
-  This discards the unmodeled motion during the wait. Choose a prior and
-  covariance appropriate for acquisition. This startup rule cannot restart
-  a filter that has already run or failed.
+- **Delayed navigation.** An attitude filter can wait for the first fix from a configured orbit estimator even with `on_missing="raise"`. If the filter needs an orbit and no source is configured, the default still raises. At the first fix, the filter propagates its prior over the full wait if commands stayed constant. If command changes cannot be reconstructed, it starts from the configured prior at the fix and applies the current readings. This omits the unobserved manoeuvre. Choose a prior and covariance appropriate for acquisition. This rule cannot restart a filter that has already run or failed (#912).
 - **Onboard inputs.** New runs use onboard estimates for attitude, angular
   rate and orbit. A missing required signal stops the run by default.
   Select ideal inputs explicitly or use `wheel_momentum="measured"` with

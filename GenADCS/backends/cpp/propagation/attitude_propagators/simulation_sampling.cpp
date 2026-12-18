@@ -693,7 +693,7 @@ bool SimulationSampler::prediction_inhibited(double time) {
   }
   const bool determination = quest_ || triad_ || request_;
   if (gap.history_lost && !determination && !attitude_started_ && !estimator_failed() &&
-      runtime_.onboard_inputs && runtime_.onboard_inputs->inhibit && !missing_orbit()) {
+      runtime_.onboard_inputs && !missing_orbit()) {
     // First fix after changing commands. The filter still holds its prior.
     // Apply this tick's measurements at dt=0 without replaying earlier inputs.
     actuator_boundaries_.clear();
@@ -767,7 +767,8 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
   // During recovery, keep the latest value for the replacement filter.
   bool blocked = health_ == Health::Blocked;
   if (estimator_ && !blocked && prediction_inhibited(time)) {
-    if (!runtime_.onboard_inputs->inhibit)
+    const bool waiting = orbit_estimator_ && missing_orbit() && !attitude_started_;
+    if (!runtime_.onboard_inputs->inhibit && !waiting)
       runtime_.onboard_inputs->missing(time, "ADCS", std::to_string(mode),
                                        "attitude estimator needs orbit");
     if (!estimator_failed())

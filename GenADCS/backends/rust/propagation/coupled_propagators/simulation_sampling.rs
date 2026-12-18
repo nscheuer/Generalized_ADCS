@@ -1374,7 +1374,7 @@ impl SimulationSampler {
             && !determination
             && !self.attitude_started
             && !self.health.failed()
-            && self.onboard.is_some_and(|policy| !policy.strict)
+            && self.onboard.is_some()
             && !missing_orbit
         {
             // First fix after changing commands. Correct the untouched prior at
@@ -1632,7 +1632,8 @@ impl SimulationSampler {
         self.update_orbit(time, jd)?;
         let inhibit = self.prediction_inhibited(time, r, requests, need_aug_mag);
         if inhibit {
-            if let Some(policy) = self.onboard.filter(|p| p.strict) {
+            let waiting = self.orbit.is_some() && self.missing_orbit() && !self.attitude_started;
+            if let Some(policy) = self.onboard.filter(|p| p.strict && !waiting) {
                 return Err(format!(
                     "satellite sat_{:03}, t={time} s, ADCS mode {}: attitude estimator needs orbit",
                     policy.member, self.onboard_mode
