@@ -43,7 +43,7 @@ pub struct CoarseSunSensor {
 }
 
 /// WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
-pub const EARTH_RADIUS_M: f64 = 6378137.0;
+pub const EARTH_RADIUS_M: f64 = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
 
 impl CoarseSunSensor {
     /// Select the device seed and restart only the measurement counter.

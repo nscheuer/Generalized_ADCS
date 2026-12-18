@@ -169,6 +169,8 @@ S = \frac{v}{\sqrt{2 k T_\infty / m}}, \qquad
 \frac{v_{re}}{v} = \sqrt{\tfrac{1}{2}\left[1 + \alpha\left(\frac{4 k T_w}{m v^2} - 1\right)\right]}.
 $$
 
+The re-emission speed ratio needs a positive, finite flow speed $v$: with a positive wall temperature it grows without bound as $v \to 0^+$, so `sentman_reemission_ratio` raises `ValueError` for zero, negative or non-finite speeds in all three backends. The aggregate force and coefficient paths still return zero force at rest.
+
 For panel $k$, with $\hat{\mathbf{v}} = \mathbf{v}_{\text{rel}, b} / v$, $\gamma_k = \hat{\mathbf{n}}_{b,k} \cdot \hat{\mathbf{v}}$ and $\ell_k = \sqrt{1 - \gamma_k^2}$:
 
 $$

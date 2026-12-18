@@ -37,10 +37,12 @@ void bind_rotations_dcm_dcm(py::module_ &module) {
       .def(py::init<const rotations::Matrix3 &>(),
            py::arg("matrix") = rotations::Matrix3::Identity())
       .def_static("identity", &rotations::DCM::identity)
-      .def_static("from_axis_angle", &rotations::DCM::from_axis_angle)
-      .def_static("from_rotation_vector", &rotations::DCM::from_rotation_vector)
-      .def_static("from_quaternion", &rotations::DCM::from_quaternion)
-      .def_static("from_dcm", &rotations::DCM::from_dcm)
+      .def_static("from_axis_angle", &rotations::DCM::from_axis_angle, py::arg("axis"),
+                  py::arg("angle"))
+      .def_static("from_rotation_vector", &rotations::DCM::from_rotation_vector,
+                  py::arg("rotation_vector"))
+      .def_static("from_quaternion", &rotations::DCM::from_quaternion, py::arg("quaternion"))
+      .def_static("from_dcm", &rotations::DCM::from_dcm, py::arg("matrix"))
       .def_property_readonly("components", &rotations::DCM::components)
       .def_property_readonly("hamilton_components",
                              &rotations::DCM::hamilton_components)
@@ -53,11 +55,11 @@ void bind_rotations_dcm_dcm(py::module_ &module) {
       .def("normalized", &rotations::DCM::normalized)
       .def("inverse", &rotations::DCM::inverse)
       .def("conjugate", &rotations::DCM::conjugate)
-      .def("multiply", &rotations::DCM::multiply)
-      .def("rotate", &rotations::DCM::rotate)
-      .def("inertial_to_body", &rotations::DCM::inertial_to_body)
-      .def("body_to_inertial", &rotations::DCM::body_to_inertial)
-      .def("relative_to", &rotations::DCM::relative_to)
+      .def("multiply", &rotations::DCM::multiply, py::arg("other"))
+      .def("rotate", &rotations::DCM::rotate, py::arg("vector_i"))
+      .def("inertial_to_body", &rotations::DCM::inertial_to_body, py::arg("vector_i"))
+      .def("body_to_inertial", &rotations::DCM::body_to_inertial, py::arg("vector_b"))
+      .def("relative_to", &rotations::DCM::relative_to, py::arg("reference"))
       .def("__mul__", &rotations::DCM::multiply)
       .def(
           "__array__",

@@ -28,8 +28,10 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     AltitudeAbove,
     CovarianceAbove,
     EstimatorValid,
+    GroundStationElevationAbove,
     HoldFor,
     InEclipse,
+    InFOV,
     MissionTimeAfter,
     Mode,
     Not,
@@ -47,7 +49,7 @@ INHIBIT = OnboardInputs(on_missing="inhibit")
 
 def _modes(
     backend: str,
-    guard: Trigger,
+    guard: Trigger | list[Transition],
     *,
     command: bool = False,
     inputs: OnboardInputs = INHIBIT,
@@ -67,14 +69,18 @@ def _modes(
         sensors=[Gyroscope(zero, identity, identity, 1.0, 1e-8 * np.eye(3), zero)],
         state_machine=ADCSStateMachine(initial="track", modes=[track]),
     )
+    if isinstance(guard, list):
+        transitions = guard
+    else:
+        transitions = [
+            Transition("acquire", "auto", guard),
+            Transition("acquire", "manual", Telecommand("override")),
+        ]
     obc = OBCSubsystem(
         state_machine=StateMachine(
             initial="acquire",
             modes=[Mode("acquire"), Mode("auto"), Mode("manual")],
-            transitions=[
-                Transition("acquire", "auto", guard),
-                Transition("acquire", "manual", Telecommand("override")),
-            ],
+            transitions=transitions,
             timeline=[(0.25, "override")] if command else [],
         )
     )
@@ -94,6 +100,17 @@ def _modes(
     if replay:
         result = result.rerun(backend=backend)
     return result.satellites["sat_000"].fields["obc_mode"][:, 0]
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_missing_orbit_in_compound_visibility(backend: str) -> None:
+    sites = InFOV(0.0, 0.0) & GroundStationElevationAbove(0.0, 0.0)
+    # Unknown visibility remains unknown under negation. Independent
+    # mission time can still decide the expression on a subsequent tick.
+    guard = Not(sites) | MissionTimeAfter(0.25)
+    np.testing.assert_array_equal(_modes(backend, guard), [0, 1, 1])
+    with pytest.raises(ValueError, match="orbit"):
+        _modes(backend, guard, inputs=OnboardInputs())
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
@@ -166,6 +183,31 @@ def test_strict_accepts_a_definite_decision(
     backend: str, guard: Trigger, inputs: OnboardInputs, expected: list[int]
 ) -> None:
     np.testing.assert_array_equal(_modes(backend, guard, inputs=inputs), expected)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_strict_recovery_checks_priority_then_declaration_order(backend: str) -> None:
+    aligned = ACEBelow(0.1)
+    point = Transition("acquire", "auto", aligned)
+    recover = Transition("acquire", "manual", Unavailable(aligned))
+    first = Transition("acquire", "manual", Unavailable(aligned), priority=1)
+    strict = OnboardInputs()
+    with pytest.raises(ValueError, match="attitude"):
+        _modes(backend, [point, recover], inputs=strict)
+    for transitions in ([recover, point], [point, first]):
+        np.testing.assert_array_equal(_modes(backend, transitions, inputs=strict), [2, 2, 2])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_guarded_comparison_can_wait_for_recovery(backend: str) -> None:
+    aligned = ACEBelow(0.1)
+    point = Transition("acquire", "auto", ~Unavailable(aligned) & aligned)
+    recover = Transition("acquire", "manual", HoldFor(Unavailable(aligned), 0.25))
+    for transitions in ([point, recover], [recover, point]):
+        missing = _modes(backend, transitions, inputs=OnboardInputs())
+        available = _modes(backend, transitions, inputs=OnboardInputs(attitude="ideal"))
+        np.testing.assert_array_equal(missing, [0, 2, 2])
+        np.testing.assert_array_equal(available, [1, 1, 1])
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])

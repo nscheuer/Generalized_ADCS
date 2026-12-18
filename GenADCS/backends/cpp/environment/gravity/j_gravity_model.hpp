@@ -1,5 +1,7 @@
 #ifndef ADCS_OMNI_ENVIRONMENT_J_GRAVITY_MODEL_HPP
 #define ADCS_OMNI_ENVIRONMENT_J_GRAVITY_MODEL_HPP
+#include "../../helpers/earth_constants.hpp"
+
 #include <Eigen/Core>
 #include <vector>
 namespace omni::environment {
@@ -10,8 +12,8 @@ namespace omni::environment {
 // the model's own scaling values (TT-compatible, IERS Conventions (2010),
 // sec. 6.1). The reference radius belongs to the coefficients; it is not the
 // WGS 84 ellipsoid radius (6378137.0 m) used for altitude and geometry.
-inline constexpr double kEarthGravityMuM3S2 = 3.986004415e14;
-inline constexpr double kEarthGravityReferenceRadiusM = 6378136.3;
+inline constexpr double kEarthGravityMuM3S2 = constants::EARTH_MU_M3_S2;
+inline constexpr double kEarthGravityReferenceRadiusM = constants::EARTH_GRAVITY_RADIUS_M;
 inline constexpr double kEarthZonalCoefficients[5] = {
     1.082626173852222e-3, -2.532410518567722e-6, -1.619897599916973e-6,
     -2.277535907308362e-7, 5.406665762838132e-7};

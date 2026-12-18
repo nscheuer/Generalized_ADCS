@@ -10,9 +10,14 @@ pub const SENSOR_NAMES: [&str; 8] = [
     "accelerometer",
 ];
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
-pub const MAGNETIC_IGRF14: i32 = 1;
-pub const MAGNETIC_CHAOS8: i32 = 2;
-pub const MAGNETIC_WMM: i32 = 3;
+pub const SENSOR_GYROSCOPE: usize = 0;
+pub const SENSOR_MAGNETOMETER: usize = 1;
+pub const SENSOR_AUTONOMOUS_STAR_TRACKER: usize = 2;
+pub const SENSOR_COARSE_SUN_SENSOR: usize = 3;
+pub const SENSOR_FINE_SUN_SENSOR: usize = 4;
+pub const SENSOR_FINE_EARTH_SENSOR: usize = 5;
+pub const SENSOR_GNSS: usize = 6;
+pub const SENSOR_ACCELEROMETER: usize = 7;
 pub const QUATERNION: usize = 0;
 pub const RATES: usize = 4;
 pub const POSITION: usize = 7;

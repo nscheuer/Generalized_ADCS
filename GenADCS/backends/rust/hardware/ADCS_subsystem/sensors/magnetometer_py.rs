@@ -9,6 +9,11 @@ use pyo3::types::{PyDict, PyTuple};
 
 const MEASUREMENT_INPUTS: [(&str, &str); 2] = [("field_inertial", "field"), ("attitude", "q")];
 
+/// Magnetic field in sensor axes (tesla).
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Supply noise as a 3 x 3 covariance per reading.
+/// Bias and saturation_value are in tesla per axis.
 #[pyclass(name = "Magnetometer")]
 pub struct PyMagnetometer {
     inner: Native,

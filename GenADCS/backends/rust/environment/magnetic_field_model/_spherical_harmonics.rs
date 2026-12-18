@@ -155,59 +155,101 @@ pub fn tt_jd(utc: f64) -> Result<f64, String> {
 }
 
 type Mat = [[f64; 3]; 3];
-fn mm(a: Mat, b: Mat) -> Mat {
-    let mut o = [[0.; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            for k in 0..3 {
-                o[i][j] += a[i][k] * b[k][j];
-            }
-        }
-    }
-    o
-}
-fn r1(a: f64) -> Mat {
-    let (c, s) = (a.cos(), a.sin());
-    [[1., 0., 0.], [0., c, -s], [0., s, c]]
-}
-fn r2(a: f64) -> Mat {
-    let (c, s) = (a.cos(), a.sin());
-    [[c, 0., s], [0., 1., 0.], [-s, 0., c]]
-}
-fn r3(a: f64) -> Mat {
-    let (c, s) = (a.cos(), a.sin());
-    [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]]
-}
-fn precession(jd: f64) -> Mat {
-    let t = (jd - 2451545.) / 36525.;
-    let q = PI / (180. * 3600.);
-    let zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) * q;
-    let z = (2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) * q;
-    let th = (2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) * q;
-    mm(mm(r3(z), r2(-th)), r3(zeta))
-}
-fn gcrf_teme(jd: f64) -> Mat {
-    let t = (jd - 2451545.) / 36525.;
-    let om = (125.04452 - 1934.136261 * t).to_radians();
-    let ms = (280.4665 + 36000.7698 * t).to_radians();
-    let mn = (218.3165 + 481267.8813 * t).to_radians();
-    let q = PI / (180. * 3600.);
-    let dp = (-17.20 * om.sin() - 1.32 * (2. * ms).sin() - 0.23 * (2. * mn).sin()
-        + 0.21 * (2. * om).sin())
-        * q;
-    let de = (9.20 * om.cos() + 0.57 * (2. * ms).cos() + 0.10 * (2. * mn).cos()
-        - 0.09 * (2. * om).cos())
-        * q;
-    let eps = (23.43929111 - 0.013004167 * t - 1.64e-7 * t * t + 5.04e-7 * t * t * t).to_radians();
-    let nut = mm(mm(r1(eps + de), r3(dp)), r1(-eps));
-    mm(mm(r3(-dp * eps.cos()), nut), precession(jd))
-}
+
 pub(super) fn gcrf_ecef(utc: f64, tt: f64) -> Mat {
-    let t = (utc - 2451545.) / 36525.;
-    let sec = 67310.54841 + ((876600. * 3600.) + 8640184.812866) * t + 0.093104 * t * t
-        - 6.2e-6 * t * t * t;
-    let angle = (sec / 86400. - (sec / 86400.).floor()) * 2. * PI;
-    mm(r3(-angle), gcrf_teme(tt))
+    // Reuse the shared per-thread GCRF->ECEF cache from the frames crate so
+    // the magnetic and atmosphere paths hit the same entry as the goals and
+    // the OBC. Polar motion is zero here: the field and atmosphere models
+    // only need the Earth-angle part of the rotation.
+    let m = frames_native::gcrf_to_ecef_matrix_native(utc, tt, 0.0, 0.0);
+    [
+        [m[(0, 0)], m[(0, 1)], m[(0, 2)]],
+        [m[(1, 0)], m[(1, 1)], m[(1, 2)]],
+        [m[(2, 0)], m[(2, 1)], m[(2, 2)]],
+    ]
+}
+
+// Below sin(theta) = 1e-4 both acos(z/r) and the spherical derivatives lose precision.
+const POLAR_SIN_SQUARED: f64 = 1e-8;
+
+fn near_axis(x: f64, y: f64, radius: f64) -> bool {
+    x * x + y * y < POLAR_SIN_SQUARED * radius * radius
+}
+
+/// On the unit sphere write w = x + i y. The angular terms of degree n
+/// sum to H = sum_m F_nm(z) Re[(g_nm - i h_nm) w^m]. Removing sin(theta)^m
+/// from P_nm leaves F_nn = 1 and the same off-diagonal Legendre recurrence.
+/// Return the ECEF field [T] and its time derivative [T/s] without longitude.
+fn polar_field_and_rate(
+    fixed: nalgebra::Vector3<f64>,
+    velocity: nalgebra::Vector3<f64>,
+    radius: f64,
+    g: &[f64],
+    h: &[f64],
+    nmax: usize,
+    rates: Option<(&[f64], &[f64])>,
+) -> (nalgebra::Vector3<f64>, nalgebra::Vector3<f64>) {
+    use nalgebra::{Complex, Vector3};
+    let u = fixed / radius;
+    let dilation = u.dot(&velocity) / radius;
+    let du = velocity / radius - dilation * u;
+    let (z, dz) = (u.z, du.z);
+    let (w, dw) = (Complex::new(u.x, u.y), Complex::new(du.x, du.y));
+    // F and its first two derivatives with respect to z.
+    let mut previous = vec![[0.; 3]; nmax + 1];
+    let mut current = previous.clone();
+    current[0][0] = 1.;
+    let (mut field, mut rate) = (Vector3::zeros(), Vector3::zeros());
+    let ar = RE_KM / (radius / 1000.);
+    let mut weight = ar * ar * 1e-9;
+    for n in 1..=nmax {
+        weight *= ar;
+        let nf = n as f64;
+        let (mut angular, mut d_angular, mut grad_z, mut d_grad_z) = (0., 0., 0., 0.);
+        // The complex gradient stores dH/dx - i dH/dy.
+        let zero = Complex::new(0., 0.);
+        let (mut grad_xy, mut d_grad_xy) = (zero, zero);
+        let (mut power, mut first, mut second) = (Complex::new(1., 0.), zero, zero);
+        for m in 0..=n {
+            let [f, fp, fpp] = if m == n {
+                [1., 0., 0.]
+            } else {
+                let k = ((nf - 1.).powi(2) - (m * m) as f64) / ((2. * nf - 1.) * (2. * nf - 3.));
+                let a = current[m];
+                let b = previous[m];
+                [
+                    z * a[0] - k * b[0],
+                    z * a[1] + a[0] - k * b[1],
+                    z * a[2] + 2. * a[1] - k * b[2],
+                ]
+            };
+            previous[m] = [f, fp, fpp];
+            let ix = n * (nmax + 1) + m;
+            let c = Complex::new(g[ix], -h[ix]);
+            let dc = rates.map_or(zero, |(dg, dh)| Complex::new(dg[ix], -dh[ix]));
+            let value = (c * power).re;
+            let change = (dc * power + c * first * dw).re;
+            angular += f * value;
+            d_angular += fp * dz * value + f * change;
+            grad_z += fp * value;
+            d_grad_z += fpp * dz * value + fp * change;
+            grad_xy += f * c * first;
+            d_grad_xy += (fp * dz * c + f * dc) * first + f * c * second * dw;
+            // w^(m+1) and its first two derivatives with respect to w.
+            second = w * second + 2. * first;
+            first = w * first + power;
+            power *= w;
+        }
+        std::mem::swap(&mut previous, &mut current);
+        let grad = Vector3::new(grad_xy.re, -grad_xy.im, grad_z);
+        let d_grad = Vector3::new(d_grad_xy.re, -d_grad_xy.im, d_grad_z);
+        let radial = (nf + 1.) * angular + u.dot(&grad);
+        let d_radial = (nf + 1.) * d_angular + du.dot(&grad) + u.dot(&d_grad);
+        let term = radial * u - grad;
+        field += weight * term;
+        rate += weight * (d_radial * u + radial * du - d_grad - (nf + 2.) * dilation * term);
+    }
+    (field, rate)
 }
 
 /// Evaluate an inertial magnetic field from flattened Schmidt-normalized coefficients.
@@ -253,6 +295,20 @@ fn evaluate_with_rows(
     let radius = p.iter().map(|x| x * x).sum::<f64>().sqrt();
     if radius <= 0. {
         return Err("position must have positive radius".to_owned());
+    }
+    if near_axis(p[0], p[1], radius) {
+        let (fixed, _) = polar_field_and_rate(
+            nalgebra_vector(p),
+            nalgebra::Vector3::zeros(),
+            radius,
+            g,
+            h,
+            nmax,
+            None,
+        );
+        return Ok(std::array::from_fn(|j| {
+            (0..3).map(|i| rot[i][j] * fixed[i]).sum()
+        }));
     }
     let theta = (p[2] / radius).clamp(-1., 1.).acos();
     let phi = p[1].atan2(p[0]);
@@ -360,6 +416,21 @@ pub fn evaluate_with_rate(
     let radius = fixed.norm();
     if radius <= 0. {
         return Err("position must have positive radius".to_owned());
+    }
+    if near_axis(fixed.x, fixed.y, radius) {
+        let (field, rate) = polar_field_and_rate(
+            fixed,
+            fixed_velocity,
+            radius,
+            g,
+            h,
+            nmax,
+            Some((g_dot, h_dot)),
+        );
+        return Ok((
+            (rot.transpose() * field).into(),
+            (rot_rate.transpose() * field + rot.transpose() * rate).into(),
+        ));
     }
     let theta = (fixed[2] / radius).clamp(-1., 1.).acos();
     let phi = fixed[1].atan2(fixed[0]);

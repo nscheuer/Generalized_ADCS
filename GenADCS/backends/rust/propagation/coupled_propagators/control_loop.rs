@@ -4,6 +4,7 @@ use obc_subsystem::runtime::{ESTIMATOR_FAILED_SLOT, OBC_WORK_BASE, UNAVAILABLE_S
 
 use adcs_subsystem::controllers::controller::{
     CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
 };
 use adcs_subsystem::controllers::runtime::{
     init_controller_work, step_controller_with_goal_axis, sync_actuator_enable, ControllerRuntime,
@@ -956,7 +957,9 @@ impl ControlLoopContext {
     fn needs_wheel_momenta(&self, index: usize) -> bool {
         match self.ctrl_rt.kinds.get(index).copied() {
             Some(CTRL_ATTITUDE) => true,
-            Some(CTRL_LOVERA | CTRL_WISNIEWSKI) => self.ctrl_rt.params[index][1] != 0.0,
+            Some(CTRL_LOVERA | CTRL_WISNIEWSKI | CTRL_WISNIEWSKI_PD) => {
+                self.ctrl_rt.params[index][1] != 0.0
+            }
             _ => false,
         }
     }
@@ -1180,7 +1183,7 @@ impl ControlLoopContext {
                 &mut self.wheel_commands,
                 &mut self.dipole_commands,
                 goal_axis,
-            );
+            )?;
 
             if (self.ctrl_log_flags & 4) != 0 {
                 self.scratch_ctrl[7..10].copy_from_slice(&tau_ff);

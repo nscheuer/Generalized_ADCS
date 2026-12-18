@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from GenADCS import OnboardInputs, SimulationResult
+from GenADCS import OnboardInputs, SimulationResult, simulate_mc
 from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
 
 from .conftest import IDENTITY, assert_identical, module_of, split_run
@@ -58,6 +58,12 @@ def test_replay_uses_original_sources_without_leaking_into_new_calls(
         assert configuration["version"] == version
         assert "onboard_inputs" not in configuration
         assert_identical(original, replay)
+
+    # An undispersed Monte Carlo trial must also honor the replay marker.
+    if not fleet:
+        study = simulate_mc(**args, n_runs=1, max_workers=1)
+        assert not study.failures
+        assert_identical(original, study[0])
 
     # Removing the replay marker must request today's strict policy, even
     # while reusing exactly the same reconstructed hardware and solver.

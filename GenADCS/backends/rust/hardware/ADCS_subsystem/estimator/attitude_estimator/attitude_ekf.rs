@@ -2,11 +2,18 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{is_psd, Mat3, Mat6, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::direction_correction::correct_direction;
+use super::innovation::{innovation_gain, innovation_nis};
 use super::process_model::{self, ProcessInputs, ProcessModel, PropagationOptions};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
-    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+    qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, skew3 as skew,
+};
+
+use crate::runtime_codes::{
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
 };
 
 pub type Mat7 = [[f64; 7]; 7];
@@ -236,6 +243,7 @@ struct EkfCorrection {
     w: [f64; 3],
     p: Mat7,
     s: Mat3,
+    nis: f64,
     gain: [[f64; 3]; 7],
     post_residual: [f64; 3],
 }
@@ -262,14 +270,8 @@ fn correct_detailed(
             s[i][j] = (0..7).map(|k| h[i][k] * pht[k][j]).sum::<f64>() + r[i][j];
         }
     }
-    let sinv = inverse_submatrix(s, 3).ok_or("innovation covariance is singular")?;
-    // K = P * H^T * S^-1 (7 x 3)
-    let mut gain = [[0.0; 3]; 7];
-    for i in 0..7 {
-        for j in 0..3 {
-            gain[i][j] = (0..3).map(|k| pht[i][k] * sinv[k][j]).sum();
-        }
-    }
+    let (gain, nis) =
+        innovation_gain(s, pht, residual).ok_or("innovation covariance is singular")?;
     let mut delta = [0.0; 7];
     for i in 0..7 {
         delta[i] = (0..3).map(|j| gain[i][j] * residual[j]).sum();
@@ -317,6 +319,7 @@ fn correct_detailed(
         w: w_next,
         p: p_next,
         s,
+        nis,
         gain,
         post_residual,
     })
@@ -368,19 +371,9 @@ pub fn correct_star_tracker(
     let mount = normalize(mounting_q);
     let residual = tracker_residual(q, measured, mount);
     let mut h = [[0.0; 7]; 3];
-    let eps = 1e-7;
-    for col in 0..4 {
-        let mut plus = q;
-        let mut minus = q;
-        plus[col] += eps;
-        minus[col] -= eps;
-        plus = normalize(plus);
-        minus = normalize(minus);
-        let rp = tracker_residual(plus, measured, mount);
-        let rm = tracker_residual(minus, measured, mount);
-        for row in 0..3 {
-            h[row][col] = -(rp[row] - rm[row]) / (2.0 * eps);
-        }
+    let jacobian = tracker_jacobian(q, residual, mount);
+    for row in 0..3 {
+        h[row][..4].copy_from_slice(&jacobian[row]);
     }
     correct(q, w, p, residual, h, covariance)
 }
@@ -413,26 +406,27 @@ pub fn step_process(
     let (mut q, mut w, mut p) = predict_with(q, w, p, acceleration_psd, dt, process)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let offset = config.offsets[i];
         let Some(value) = readings.get(offset..offset + width) else {
             return Err("sensor reading offset is out of range");
         };
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) {
             match correct_direction::<7>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => {
                     q = corr.quaternion;
@@ -454,7 +448,7 @@ pub fn step_process(
                 }
             }
         }
-        let res = if kind == 0 {
+        let res = if kind == SENSOR_GYROSCOPE {
             let measured = [
                 value[0] - config.bias[i][0],
                 value[1] - config.bias[i][1],
@@ -528,26 +522,27 @@ pub fn step_diagnostics_process(
     let mut out = [f64::NAN; 109];
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let offset = config.offsets[i];
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) {
             let corr = match correct_direction::<7>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
@@ -568,19 +563,10 @@ pub fn step_diagnostics_process(
                     };
                 }
             }
-            if let Some(nis) = corr.magnetic_nis {
-                out[68] = nis;
-            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
-                let mut nis = 0.0;
-                for a in 0..m {
-                    for b in 0..m {
-                        nis += corr.innovation[a] * sinv[a][b] * corr.innovation[b];
-                    }
-                }
-                out[68] = nis;
-            } else {
-                out[68] = f64::NAN;
-            }
+            out[68] = corr
+                .magnetic_nis
+                .or_else(|| innovation_nis(corr.innovation_covariance, m, corr.innovation))
+                .unwrap_or(f64::NAN);
             let err_j = state_error_jacobian(q);
             for a in 0..6 {
                 for b in 0..3 {
@@ -606,7 +592,7 @@ pub fn step_diagnostics_process(
             }
         }
         let mut h = [[0.0; 7]; 3];
-        let residual = if kind == 0 {
+        let residual = if kind == SENSOR_GYROSCOPE {
             let rot = dcm(mount);
             for a in 0..3 {
                 for b in 0..3 {
@@ -617,21 +603,12 @@ pub fn step_diagnostics_process(
             std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
         } else {
             let meas = [value[0], value[1], value[2], value[3]];
-            let eps = 1e-7;
-            for col in 0..4 {
-                let mut plus = q;
-                let mut minus = q;
-                plus[col] += eps;
-                minus[col] -= eps;
-                plus = normalize(plus);
-                minus = normalize(minus);
-                let rp = tracker_residual(plus, meas, mount);
-                let rm = tracker_residual(minus, meas, mount);
-                for row in 0..3 {
-                    h[row][col] = -(rp[row] - rm[row]) / (2.0 * eps);
-                }
+            let residual = tracker_residual(q, meas, mount);
+            let jacobian = tracker_jacobian(q, residual, mount);
+            for row in 0..3 {
+                h[row][..4].copy_from_slice(&jacobian[row]);
             }
-            tracker_residual(q, meas, mount)
+            residual
         };
         let corr = match correct_detailed(q, w, p, residual, h, r) {
             Ok(corr) => corr,
@@ -646,11 +623,7 @@ pub fn step_diagnostics_process(
                 out[59 + a * 3 + b] = corr.s[a][b];
             }
         }
-        if let Some(sinv) = inverse_submatrix(corr.s, 3) {
-            out[68] = dot3(residual, mul3v(sinv, residual));
-        } else {
-            out[68] = f64::NAN;
-        }
+        out[68] = corr.nis;
         out[70..73].copy_from_slice(&corr.post_residual);
         let err_j = state_error_jacobian(q);
         for a in 0..6 {
@@ -710,7 +683,9 @@ pub fn step_diagnostics_process(
     Ok(out)
 }
 
-fn tracker_residual(q: [f64; 4], measured: [f64; 4], mount: [f64; 4]) -> [f64; 3] {
+/// Star-tracker residual `Log(z (M q)*)`, with the reading `z` taken in the
+/// hemisphere of `M q` (`mount` the unit mounting quaternion `M`).
+pub fn tracker_residual(q: [f64; 4], measured: [f64; 4], mount: [f64; 4]) -> [f64; 3] {
     let predicted = mul(mount, q);
     let obs = if dot4(measured, predicted) < 0.0 {
         measured.map(|x| -x)
@@ -718,6 +693,25 @@ fn tracker_residual(q: [f64; 4], measured: [f64; 4], mount: [f64; 4]) -> [f64; 3
         measured
     };
     quaternion_to_rotation_vector(mul(obs, conjugate(predicted)))
+}
+
+/// `H = -d residual / d q` of [`tracker_residual`] in the four raw components of `q`.
+///
+/// `residual` is that residual at `q` and `mount` the unit mounting
+/// quaternion. With `P = M q` and `residual = Log(z P*)`, a left change
+/// `Exp(e) q` turns `P` into `Exp(R(M) e) P`, so the residual becomes
+/// `Log(Exp(residual) Exp(-R(M) e))`: `-J_r(residual)^-1 R(M) e` to first
+/// order, with `J_r(v)^-1 = J_l(-v)^-1`. The raw components enter through
+/// `quaternion_error_jacobian`, which includes the normalisation.
+pub fn tracker_jacobian(q: [f64; 4], residual: [f64; 3], mount: [f64; 4]) -> [[f64; 4]; 3] {
+    let left = math_native::matmul3(
+        math_native::so3_left_jacobian_inverse(residual.map(|x| -x)),
+        dcm(mount),
+    );
+    let lift = math_native::quaternion_error_jacobian(q);
+    std::array::from_fn(|row| {
+        std::array::from_fn(|col| (0..3).map(|k| left[row][k] * lift[k][col]).sum())
+    })
 }
 
 fn transition(x: [f64; 7], dt: f64) -> [f64; 7] {

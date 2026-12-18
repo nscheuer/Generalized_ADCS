@@ -36,58 +36,72 @@
     "COV": 4
   },
   "magnetic": {
+    "NONE": 0,
     "IGRF14": 1,
     "CHAOS8": 2,
     "WMM": 3
+  },
+  "atmosphere": {
+    "NONE": 0,
+    "NRLMSISE00": 1,
+    "SMAD": 2
   },
   "sensors": [
     {
       "kind": 0,
       "cls": "Gyroscope",
       "name": "gyroscope",
-      "width": 3
+      "width": 3,
+      "residual_width": 3
     },
     {
       "kind": 1,
       "cls": "Magnetometer",
       "name": "magnetometer",
-      "width": 3
+      "width": 3,
+      "residual_width": 3
     },
     {
       "kind": 2,
       "cls": "AutonomousStarTracker",
       "name": "autonomous_star_tracker",
-      "width": 4
+      "width": 4,
+      "residual_width": 3
     },
     {
       "kind": 3,
       "cls": "CoarseSunSensor",
       "name": "coarse_sun_sensor",
-      "width": 1
+      "width": 1,
+      "residual_width": 1
     },
     {
       "kind": 4,
       "cls": "FineSunSensor",
       "name": "fine_sun_sensor",
-      "width": 2
+      "width": 2,
+      "residual_width": 2
     },
     {
       "kind": 5,
       "cls": "FineEarthSensor",
       "name": "fine_earth_sensor",
-      "width": 2
+      "width": 2,
+      "residual_width": 2
     },
     {
       "kind": 6,
       "cls": "GNSS",
       "name": "gnss",
-      "width": 6
+      "width": 6,
+      "residual_width": 6
     },
     {
       "kind": 7,
       "cls": "Accelerometer",
       "name": "accelerometer",
-      "width": 3
+      "width": 3,
+      "residual_width": 3
     }
   ],
   "state": {
@@ -95,5 +109,62 @@
     "RATES": 3,
     "POSITION": 3,
     "VELOCITY": 3
+  },
+  "obc_work": {
+    "UNAVAILABLE_SLOT": 4,
+    "ESTIMATOR_FAILED_SLOT": 5
+  },
+  "controllers": {
+    "NONE": 0,
+    "BDOT": 1,
+    "BCROSS": 2,
+    "ATTITUDE": 3,
+    "LOVERA": 4,
+    "WISNIEWSKI": 5,
+    "MAGSPIN": 6,
+    "CUSTOM": 7,
+    "WISNIEWSKI_PD": 8
+  },
+  "controller_param_width": 8,
+  "goals": {
+    "NONE": 0,
+    "NADIR": 1,
+    "ZENITH": 2,
+    "ALONG_TRACK": 3,
+    "CROSS_TRACK": 4,
+    "VELOCITY": 5,
+    "SUN": 6,
+    "COORDINATE": 7,
+    "COORDINATE_FMC": 8,
+    "QUATERNION": 9,
+    "ANGULAR_RATE": 10,
+    "VECTOR": 11,
+    "TWO_VECTOR": 12,
+    "BFIELD": 13,
+    "ANTI_BFIELD": 14,
+    "PERP_BFIELD": 15
+  },
+  "goal_param_width": 4,
+  "estimators": {
+    "NONE": 0,
+    "MEKF": 1,
+    "EKF": 2,
+    "UKF": 3,
+    "SRUKF": 4,
+    "BATCHED_UKF": 5,
+    "AUGMENTED_MEKF": 6,
+    "AUGMENTED_UKF": 7,
+    "AUGMENTED_SRUKF": 8,
+    "QUEST": 9,
+    "TRIAD": 10,
+    "REQUEST": 11,
+    "CUSTOM": 100
+  },
+  "earth": {
+    "EARTH_MU_M3_S2": 3.986004415e14,
+    "EARTH_GRAVITY_RADIUS_M": 6378136.3,
+    "EARTH_EQUATORIAL_RADIUS_M": 6378137.0,
+    "WGS84_INVERSE_FLATTENING": 298.257223563,
+    "EARTH_ROTATION_RATE_RAD_S": 7.292115e-5
   }
 }
