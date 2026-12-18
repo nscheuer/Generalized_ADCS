@@ -58,6 +58,7 @@ def test_magnetic_bias_at_limit_and_back_in_range(
             ),
             g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=0.25, progress=False),
             backend=backend,
+            onboard_inputs=g.OnboardInputs(orbit="ideal"),
             seed=3,
             resultsformat=g.ResultsFormat(
                 magnetometer_reading=True,
