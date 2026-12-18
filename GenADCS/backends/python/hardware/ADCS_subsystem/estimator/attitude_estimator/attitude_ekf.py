@@ -160,12 +160,27 @@ def correct(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     # The additive update could turn a zero quaternion into a nonzero one.
     normalize_quaternion(q)
-    s = h @ p @ h.T + covariance
-    solved, ok = innovation_solve(s, h @ p)
+    hp = h @ p
+    s = hp @ h.T + covariance
+    solved, ok = innovation_solve(s, hp)
     if not ok:
         raise ValueError("innovation covariance is singular")
     k = solved.T
     delta = k @ residual
+    return _apply_correction(q, w, p, h, covariance, k, delta)
+
+
+@njit(cache=True, nogil=True)
+def _apply_correction(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    h: np.ndarray,
+    covariance: np.ndarray,
+    k: np.ndarray,
+    delta: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply the gain and increment already computed for the measurement."""
     qn = normalize_quaternion(q + delta[:4])
     wn = w + delta[4:]
     a = np.eye(7) - k @ h
@@ -279,7 +294,8 @@ def step(
         gain = solved.T
         delta = gain @ residual
         try:
-            q_next, w_next, p_next = correct(q, w, p, residual, h, r)
+            normalize_quaternion(q)
+            q_next, w_next, p_next = _apply_correction(q, w, p, h, r, gain, delta)
         except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
