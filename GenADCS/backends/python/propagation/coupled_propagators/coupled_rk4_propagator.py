@@ -53,6 +53,8 @@ from GenADCS.backends.python.propagation._sensor_history import (
 )
 from GenADCS.backends.python.state import State
 
+from ._control_history import control_history
+
 # Keep the runtime types importable here for cached Numba signatures.
 from ._coupled_dynamics import (
     SECONDS_PER_DAY,
@@ -568,25 +570,12 @@ class CoupledRK4Propagator:
         last_ff_q = np.full(4, np.nan, dtype=np.float64)
         last_ff_w = np.full(3, np.nan, dtype=np.float64)
         last_ref_torque = np.full(3, np.nan, dtype=np.float64)
-        sm_trace = (
-            np.full((len(elapsed), 4), -1, dtype=np.int64)
-            if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 4), dtype=np.int64)
-        )
-        ctrl_log = (
-            np.full((len(elapsed), 20), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 31)
-            else np.empty((0, 20), dtype=np.float64)
-        )
-        cmd_wheel_log = (
-            np.full((len(elapsed), runtime.wheel_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 32)
-            else np.empty((0, 0), dtype=np.float64)
-        )
-        cmd_dipole_log = (
-            np.full((len(elapsed), runtime.dipole_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 64)
-            else np.empty((0, 0), dtype=np.float64)
+        sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log = control_history(
+            len(elapsed),
+            obc_every > 0 or adcs_sm_every > 0,
+            ctrl_log_flags,
+            runtime.wheel_commands.size,
+            runtime.dipole_commands.size,
         )
         est_idx = (
             adcs_sm_runtime.mode_default_estimator[active_adcs_mode]
@@ -704,172 +693,77 @@ class CoupledRK4Propagator:
             )
 
         stages = _stage_runtime(runtime)
+
+        def advance(start: int, count: int) -> np.ndarray:
+            """Use the current state and the same work arrays for warmup and all chunks."""
+            return _integrate_chunk(
+                y,
+                state.orbit.julian_date,
+                self.dt,
+                full_steps,
+                remainder,
+                runtime,
+                output,
+                start,
+                count,
+                record_every,
+                sensor_every,
+                sensor_config,
+                clean,
+                reading,
+                seed,
+                est_rt,
+                est_inherit,
+                est_work,
+                live,
+                cov_start,
+                estimates,
+                estimator_flags,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                ctrl_work,
+                default_ctrl_idx,
+                obc_every,
+                adcs_sm_every,
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                sm_scalars,
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+                ctrl_log_flags,
+                sm_trace,
+                ctrl_log,
+                cmd_wheel_log,
+                cmd_dipole_log,
+                sensor_errors,
+                orbit_rt,
+                history_every,
+                stages,
+            )
+
         if progress and step_count:
             from tqdm import tqdm
 
             with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
-                _integrate_chunk(
-                    y,
-                    state.orbit.julian_date,
-                    self.dt,
-                    full_steps,
-                    remainder,
-                    runtime,
-                    output,
-                    0,
-                    0,
-                    record_every,
-                    sensor_every,
-                    sensor_config,
-                    clean,
-                    reading,
-                    seed,
-                    est_rt,
-                    est_inherit,
-                    est_work,
-                    live,
-                    cov_start,
-                    estimates,
-                    estimator_flags,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
-                    ctrl_work,
-                    default_ctrl_idx,
-                    obc_every,
-                    adcs_sm_every,
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
-                    sm_scalars,
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                    ctrl_log_flags,
-                    sm_trace,
-                    ctrl_log,
-                    cmd_wheel_log,
-                    cmd_dipole_log,
-                    sensor_errors,
-                    orbit_rt,
-                    history_every,
-                    stages,
-                )
+                advance(0, 0)
                 bar.update(1)
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
                 for start in range(0, step_count, progress_chunk_steps):
                     count = min(progress_chunk_steps, step_count - start)
-                    y = _integrate_chunk(
-                        y,
-                        state.orbit.julian_date,
-                        self.dt,
-                        full_steps,
-                        remainder,
-                        runtime,
-                        output,
-                        start,
-                        count,
-                        record_every,
-                        sensor_every,
-                        sensor_config,
-                        clean,
-                        reading,
-                        seed,
-                        est_rt,
-                        est_inherit,
-                        est_work,
-                        live,
-                        cov_start,
-                        estimates,
-                        estimator_flags,
-                        ctrl_rt,
-                        adcs_sm_runtime,
-                        obc_runtime,
-                        obc_work,
-                        adcs_work,
-                        ctrl_work,
-                        default_ctrl_idx,
-                        obc_every,
-                        adcs_sm_every,
-                        rw_enabled,
-                        mtq_enabled,
-                        base_wheel_max,
-                        base_mtq_max,
-                        sm_scalars,
-                        last_ff_torque,
-                        last_ff_q,
-                        last_ff_w,
-                        last_ref_torque,
-                        ctrl_log_flags,
-                        sm_trace,
-                        ctrl_log,
-                        cmd_wheel_log,
-                        cmd_dipole_log,
-                        sensor_errors,
-                        orbit_rt,
-                        history_every,
-                        stages,
-                    )
+                    y = advance(start, count)
                     bar.update(count)
         elif step_count:
             # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
             for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
                 count = min(SIGNAL_CHUNK_STEPS, step_count - start)
-                y = _integrate_chunk(
-                    y,
-                    state.orbit.julian_date,
-                    self.dt,
-                    full_steps,
-                    remainder,
-                    runtime,
-                    output,
-                    start,
-                    count,
-                    record_every,
-                    sensor_every,
-                    sensor_config,
-                    clean,
-                    reading,
-                    seed,
-                    est_rt,
-                    est_inherit,
-                    est_work,
-                    live,
-                    cov_start,
-                    estimates,
-                    estimator_flags,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
-                    ctrl_work,
-                    default_ctrl_idx,
-                    obc_every,
-                    adcs_sm_every,
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
-                    sm_scalars,
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                    ctrl_log_flags,
-                    sm_trace,
-                    ctrl_log,
-                    cmd_wheel_log,
-                    cmd_dipole_log,
-                    sensor_errors,
-                    orbit_rt,
-                    history_every,
-                    stages,
-                )
+                y = advance(start, count)
         base_out = (
             (elapsed, output, clean, reading, estimates)
             if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind
