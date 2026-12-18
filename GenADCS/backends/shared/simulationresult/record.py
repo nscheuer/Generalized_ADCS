@@ -10,6 +10,7 @@ import numpy as np
 
 from GenADCS.backends.shared.sensor_records import sensor_bias_width
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+from GenADCS.backends.shared.wheel_stops import resolve_wheel_stops
 
 from .field_specs import (
     CORE_ESTIMATES,
@@ -147,27 +148,25 @@ def _wheel_motor_torque(axes: np.ndarray, rotor_inertias: np.ndarray, limits: np
     momentum would grow further is held, and none of its command reaches the
     body. Same iteration as ``_wheel_derivative`` in the coupled dynamics.
     """
-    active = np.ones(commands.size, dtype=bool)
-    if np.any(np.abs(momenta) >= limits):
-        angular_momentum = inertia @ rate + axes.T @ momenta
-        torque = other_torque + axes.T @ commands
-        bus_inertia = inertia - (axes.T * rotor_inertias) @ axes
-        acceleration = np.linalg.solve(bus_inertia, torque - np.cross(rate, angular_momentum))
-        while True:
-            changed = False
-            for wheel in range(commands.size):
-                if not active[wheel]:
-                    continue
-                momentum_rate = -commands[wheel] - rotor_inertias[wheel] * (axes[wheel] @ acceleration)
-                if (momenta[wheel] >= limits[wheel] and momentum_rate > 0.0) or (
-                        momenta[wheel] <= -limits[wheel] and momentum_rate < 0.0):
-                    active[wheel] = False
-                    torque = torque - axes[wheel] * commands[wheel]
-                    changed = True
-            if not changed:
-                break
-            effective = inertia - (axes[active].T * rotor_inertias[active]) @ axes[active]
-            acceleration = np.linalg.solve(effective, torque - np.cross(rate, angular_momentum))
+    if not np.any(np.abs(momenta) >= limits):
+        return axes.T @ commands
+    angular_momentum = inertia @ rate + axes.T @ momenta
+    gyro = np.cross(rate, angular_momentum)
+    torque = other_torque + axes.T @ commands
+    bus_inertia = inertia - (axes.T * rotor_inertias) @ axes
+    acceleration = np.linalg.solve(bus_inertia, torque - gyro)
+    _, active = resolve_wheel_stops(
+        axes,
+        rotor_inertias,
+        limits,
+        commands,
+        momenta,
+        momenta,
+        inertia,
+        torque,
+        gyro,
+        acceleration,
+    )
     return axes[active].T @ commands[active]
 
 

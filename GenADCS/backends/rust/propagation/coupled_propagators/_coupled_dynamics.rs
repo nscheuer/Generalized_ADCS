@@ -540,41 +540,71 @@ fn derivative_from(
                 - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
         }
     } else {
-        // Until the rates are known, the wheel slots of `dy` mark the wheels
-        // that are still free (1) or held at their limit (0).
-        dy[13..].fill(1.);
-        let mut eff_torque = torque;
+        // Use dy as scratch: a negative entry marks a held wheel. Otherwise it
+        // stores the current feasible inward rate, initially zero at every stop.
+        let inward = &mut dy[13..];
+        inward.fill(0.0);
         let gyro = cross3(omega, angular_momentum);
-        loop {
-            let mut changed = false;
-            for wheel in 0..n_wheels {
-                if dy[13 + wheel] == 0. {
+        // Bound repeated pivots in degenerate or ill-conditioned configurations.
+        for _ in 0..=8 * n_wheels * n_wheels {
+            let trial_rate = |i: usize| {
+                -p.wheel_commands[i] - p.wheel_inertias[i] * dot3(p.wheel_axes[i], omegadot)
+            };
+            let mut fraction = 1.0;
+            let mut largest = 0.0;
+            let mut block = None;
+            let mut release = None;
+            for i in 0..n_wheels {
+                let limit = p.wheel_max_momentum[i];
+                let upper = start[13 + i] >= limit && y[13 + i] >= limit;
+                let lower = start[13 + i] <= -limit && y[13 + i] <= -limit;
+                if !upper && !lower {
                     continue;
                 }
-                let rate = -p.wheel_commands[wheel]
-                    - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
-                let momentum = y[13 + wheel];
-                let limit = p.wheel_max_momentum[wheel];
-                let initial = start[13 + wheel];
-                if (momentum >= limit && initial >= limit && rate > 0.0)
-                    || (momentum <= -limit && initial <= -limit && rate < 0.0)
-                {
-                    dy[13 + wheel] = 0.;
-                    eff_torque = sub3(
-                        eff_torque,
-                        scale3(p.wheel_axes[wheel], p.wheel_commands[wheel]),
-                    );
-                    changed = true;
+                let trial = if upper { -trial_rate(i) } else { trial_rate(i) };
+                if inward[i] >= 0.0 && trial < 0.0 {
+                    let hit = inward[i] / (inward[i] - trial);
+                    if block.is_none() || hit < fraction {
+                        fraction = hit;
+                        block = Some(i);
+                    }
+                } else if inward[i] < 0.0 && trial > largest {
+                    largest = trial;
+                    release = Some(i);
                 }
             }
-            if !changed {
-                break;
+            if block.is_none() && release.is_none() {
+                for (i, value) in inward.iter_mut().enumerate() {
+                    *value = if *value < 0.0 { 0.0 } else { trial_rate(i) };
+                }
+                dy[4..7].copy_from_slice(&omegadot);
+                return Ok(());
+            }
+            // Advance to the first blocking stop, or release a held wheel if
+            // all free wheels have feasible rates under this acceleration.
+            for i in 0..n_wheels {
+                if inward[i] >= 0.0 && y[13 + i].abs() >= p.wheel_max_momentum[i] {
+                    let trial = if y[13 + i] > 0.0 {
+                        -trial_rate(i)
+                    } else {
+                        trial_rate(i)
+                    };
+                    inward[i] = (inward[i] + fraction * (trial - inward[i])).max(0.0);
+                }
+            }
+            if let Some(i) = block {
+                inward[i] = -1.0;
+            } else if let Some(i) = release {
+                inward[i] = 0.0;
             }
             let mut eff_inertia = p.inertia;
-            for wheel in 0..n_wheels {
-                if dy[13 + wheel] != 0. {
-                    let axis = p.wheel_axes[wheel];
-                    let j = p.wheel_inertias[wheel];
+            let mut eff_torque = torque;
+            for (i, &value) in inward.iter().enumerate() {
+                let axis = p.wheel_axes[i];
+                if value < 0.0 {
+                    eff_torque = sub3(eff_torque, scale3(axis, p.wheel_commands[i]));
+                } else {
+                    let j = p.wheel_inertias[i];
                     for r in 0..3 {
                         for c in 0..3 {
                             eff_inertia[r][c] -= j * axis[r] * axis[c];
@@ -584,15 +614,7 @@ fn derivative_from(
             }
             omegadot = solve3(eff_inertia, sub3(eff_torque, gyro));
         }
-        dy[4..7].copy_from_slice(&omegadot);
-        for wheel in 0..n_wheels {
-            dy[13 + wheel] = if dy[13 + wheel] != 0. {
-                -p.wheel_commands[wheel]
-                    - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot)
-            } else {
-                0.0
-            };
-        }
+        return Err("reaction wheel stop solve did not converge".into());
     }
     Ok(())
 }

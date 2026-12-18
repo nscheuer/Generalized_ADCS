@@ -86,6 +86,9 @@ from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+from GenADCS.backends.shared.wheel_stops import resolve_wheel_stops
+
+register_jitable(resolve_wheel_stops)
 
 SECONDS_PER_DAY = 86400.0
 # Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
@@ -597,35 +600,18 @@ def _wheel_derivative(
             any_at_limit = True
             break
     if any_at_limit:
-        active = np.ones(n_wheels, dtype=np.bool_)
-        eff_torque = torque.copy()
-        while True:
-            changed = False
-            for wheel in range(n_wheels):
-                if not active[wheel]:
-                    continue
-                rate = -applied_wheel[wheel] - p.wheel_inertias[wheel] * np.dot(
-                    p.wheel_axes[wheel], angular_acceleration
-                )
-                momentum = y[13 + wheel]
-                limit = p.wheel_max_momentum[wheel]
-                before = step_start[13 + wheel]
-                if (before >= limit and momentum >= limit and rate > 0.0) or (
-                    before <= -limit and momentum <= -limit and rate < 0.0
-                ):
-                    active[wheel] = False
-                    eff_torque -= p.wheel_axes[wheel] * applied_wheel[wheel]
-                    changed = True
-            if not changed:
-                break
-            eff_inertia = p.inertia.copy()
-            for wheel in range(n_wheels):
-                if active[wheel]:
-                    axis = p.wheel_axes[wheel]
-                    eff_inertia -= p.wheel_inertias[wheel] * np.outer(axis, axis)
-            angular_acceleration = np.linalg.solve(
-                eff_inertia, eff_torque - np.cross(omega, angular_momentum)
-            )
+        angular_acceleration, active = resolve_wheel_stops(
+            p.wheel_axes,
+            p.wheel_inertias,
+            p.wheel_max_momentum,
+            applied_wheel,
+            y[13:],
+            step_start[13:],
+            p.inertia,
+            torque,
+            np.cross(omega, angular_momentum),
+            angular_acceleration,
+        )
         dy[4:7] = angular_acceleration
         for wheel in range(n_wheels):
             dy[13 + wheel] = (
