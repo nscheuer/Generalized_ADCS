@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
+
 
 def _setup(backend: SimpleNamespace):
     env = backend.environment.Environment()
@@ -117,6 +119,9 @@ def test_uncoupled_simulate_commands_controller_at_step_zero(
         dyn,
         state,
         solver,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
         resultsformat=solver_backend.ResultsFormat(
             satellite_rate=True, commanded_wheel_torque=True
         ),

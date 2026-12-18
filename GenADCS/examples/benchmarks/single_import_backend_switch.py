@@ -25,6 +25,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -113,10 +114,18 @@ def main():
     parser.add_argument("--backends", nargs="+", default=["Python", "cpp", "rust"])
     args = parser.parse_args()
 
+    # Give the MEKF a known orbit for its magnetic-field reference.
+    inputs = OnboardInputs(orbit="ideal")
     # Warm up each backend once (compiles Numba kernels / warms caches)
     warmup_args = build_scenario(steps=16, adaptive=args.adaptive)
     for backend in args.backends:
-        simulate(*warmup_args[:5], backend=backend, resultsformat=warmup_args[5], seed=42)
+        simulate(
+            *warmup_args[:5],
+            backend=backend,
+            resultsformat=warmup_args[5],
+            seed=42,
+            onboard_inputs=inputs,
+        )
 
     scenario = build_scenario(steps=args.steps, adaptive=args.adaptive)
     sat, env, dyn, state, solver, fmt = scenario
@@ -129,7 +138,17 @@ def main():
         for _ in range(args.repeats):
             gc.collect()
             t0 = perf_counter()
-            res = simulate(sat, env, dyn, state, solver, backend=backend, resultsformat=fmt, seed=42)
+            res = simulate(
+                sat,
+                env,
+                dyn,
+                state,
+                solver,
+                backend=backend,
+                resultsformat=fmt,
+                seed=42,
+                onboard_inputs=inputs,
+            )
             samples.append(perf_counter() - t0)
         results[backend] = res
         med = median(samples)

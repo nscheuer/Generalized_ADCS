@@ -318,7 +318,7 @@ void test_coordinate_goals() {
   // frame and rate are the +Z frame rotated by the hand-written minimal
   // rotation (+X: e_z -> e_x about +Y; -Z: 180 degrees about +X).
   {
-    goals::CoordinateGoal plain(10.0, 20.0, 0.5);
+    goals::CoordinateGoal plain(10.0, 20.0, 0.5, std::nullopt, true);
     const auto [q0, w0] = plain.reference(state, epoch_jd, runtime);
     const Eigen::Matrix3d dcm0 = rot::quaternion_to_dcm(*q0);
     const Eigen::Vector3d los = dcm0.row(2).transpose();
@@ -330,7 +330,7 @@ void test_coordinate_goals() {
         {Eigen::Vector3d(2.0, 0.0, 0.0), r_plus_x},
         {Eigen::Vector3d(0.0, 0.0, -1.0), r_minus_z}};
     for (const auto &[b, r] : cases) {
-      goals::CoordinateGoal coord(10.0, 20.0, 0.5, b);
+      goals::CoordinateGoal coord(10.0, 20.0, 0.5, b, true);
       CHECK((coord.boresight() - b.normalized()).norm() < 1e-15);
       const auto [q, w] = coord.reference(state, epoch_jd, runtime);
       const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
@@ -339,13 +339,14 @@ void test_coordinate_goals() {
       CHECK((dcm.transpose() * b.normalized() - los).norm() < 1e-12);
     }
     const Eigen::Vector3d diagonal = Eigen::Vector3d(1.0, 1.0, 1.0).normalized();
-    goals::CoordinateGoal oblique(10.0, 20.0, 0.5, diagonal);
+    goals::CoordinateGoal oblique(10.0, 20.0, 0.5, diagonal, true);
     const auto [q3, w3] = oblique.reference(state, epoch_jd, runtime);
     CHECK((rot::quaternion_to_dcm(*q3).transpose() * diagonal - los).norm() <
           1e-12);
     CHECK(w3.has_value());
     // Default boresight is +Z and leaves the reference bit-identical.
-    goals::CoordinateGoal explicit_z(10.0, 20.0, 0.5, Eigen::Vector3d::UnitZ());
+    goals::CoordinateGoal explicit_z(10.0, 20.0, 0.5, Eigen::Vector3d::UnitZ(),
+                                     true);
     const auto [qz, wz] = explicit_z.reference(state, epoch_jd, runtime);
     CHECK(*qz == *q0 && *wz == *w0);
     CHECK(plain.boresight() == Eigen::Vector3d::UnitZ());
@@ -472,7 +473,7 @@ void test_coordinate_fmc_goal() {
 
   // Level 1 is nadir pointing, in and out of the pass.
   {
-    const goals::CoordinateFMCGoal fmc1(lat, lon, 0.0, 1.0);
+    const goals::CoordinateFMCGoal fmc1(lat, lon, 0.0, 1.0, 45.0, true);
     for (const double t : {-900.0, -40.0, 0.0, 70.0}) {
       const Eigen::VectorXd state = fmc_orbit_state(t);
       const auto [q, w] =
@@ -488,7 +489,7 @@ void test_coordinate_fmc_goal() {
     Eigen::VectorXd state = fmc_orbit_state(0.0);
     state[10] = 0.01 * state.segment<3>(10).norm();
     for (const double level : {1.0, 5.0}) {
-      const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level);
+      const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level, 45.0, true);
       const auto result = fmc.reference(state, kFmcEpochJd, runtime);
       CHECK((rot::quaternion_to_dcm(*result.first) - nadir_dcm(state)).norm() <
             1e-9);
@@ -499,7 +500,7 @@ void test_coordinate_fmc_goal() {
   // at a quarter of the ground speed, and it is on the target at t = 0.
   {
     const double level = 4.0;
-    const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level);
+    const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level, 45.0, true);
     CHECK((fmc_footprint(fmc, 0.0) - target).norm() < 0.05);
     for (const double t : {-60.0, -20.0, 30.0, 80.0}) {
       CHECK((fmc_footprint(fmc, t) - fmc_sub_point(t / level)).norm() < 1.0);
@@ -556,7 +557,7 @@ void test_coordinate_fmc_goal() {
   // A target on the far side of the Earth gives nadir pointing.
   {
     const goals::CoordinateFMCGoal far(-lat, lon > 0.0 ? lon - 180.0 : lon + 180.0,
-                                       0.0, 4.0);
+                                       0.0, 4.0, 45.0, true);
     const Eigen::VectorXd state = fmc_orbit_state(0.0);
     const auto [q, w] = far.reference(state, kFmcEpochJd, runtime);
     CHECK((rot::quaternion_to_dcm(*q) - nadir_dcm(state)).norm() < 1e-7);
@@ -564,8 +565,8 @@ void test_coordinate_fmc_goal() {
 
   // A very large level stares at the target, like CoordinateGoal.
   {
-    const goals::CoordinateFMCGoal stare_fmc(lat, lon, 0.0, 1.0e6);
-    const goals::CoordinateGoal stare(lat, lon, 0.0);
+    const goals::CoordinateFMCGoal stare_fmc(lat, lon, 0.0, 1.0e6, 45.0, true);
+    const goals::CoordinateGoal stare(lat, lon, 0.0, std::nullopt, true);
     for (const double t : {-50.0, 0.0, 60.0}) {
       const Eigen::VectorXd state = fmc_orbit_state(t);
       const double jd = kFmcEpochJd + t / 86400.0;
@@ -577,6 +578,65 @@ void test_coordinate_fmc_goal() {
       CHECK((*w_fmc - *w).norm() < 5e-6);
     }
   }
+}
+
+// constrain_roll = false: the boresight turns to the line of sight by the
+// shortest arc, and the rate is the turn rate of the line of sight, checked
+// against a finite difference of the closed-form satellite and ground motion.
+void test_coordinate_goals_free_roll() {
+  goals::GoalRuntime runtime;
+  runtime.mu = kFmcMu;
+  const Eigen::Vector3d target =
+      goals::CoordinateGoal::geodetic_to_ecef(2.0, -58.0, 0.0);
+  const auto line_of_sight = [&](double t) -> Eigen::Vector3d {
+    const Eigen::Vector3d ground =
+        omni::frames::ecef_to_gcrf_matrix(kFmcEpochJd, kFmcEpochJd) *
+        (Eigen::AngleAxisd(7.292115e-5 * t, Eigen::Vector3d::UnitZ()) * target);
+    return (ground - fmc_orbit_state(t).segment<3>(7)).normalized();
+  };
+  const auto nadir = [](double t) -> Eigen::Vector3d {
+    return -fmc_orbit_state(t).segment<3>(7).normalized();
+  };
+  const auto check = [&](const goals::Goal &goal, const auto &direction,
+                         const Eigen::Vector3d &b, double t) {
+    Eigen::VectorXd state = fmc_orbit_state(t);
+    state.head<4>() = Eigen::Vector4d(0.5, -0.3, 0.7, 0.2).normalized();
+    const auto [q, w] =
+        goal.reference(state, kFmcEpochJd + t / 86400.0, runtime);
+    const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
+    const Eigen::Vector3d z = direction(t);
+    CHECK((dcm.transpose() * b - z).norm() < 1e-6);
+    const Eigen::Matrix3d now = rot::quaternion_to_dcm(state.head<4>());
+    // Shortest rotation from the current line of sight to the boresight,
+    // I + [v] + [v]^2 / (1 + c) with v = from x b and c = from . b.
+    const Eigen::Vector3d from = now * z;
+    const Eigen::Vector3d v = from.cross(b);
+    Eigen::Matrix3d skew;
+    skew << 0.0, -v(2), v(1), v(2), 0.0, -v(0), -v(1), v(0), 0.0;
+    const Eigen::Matrix3d turn = Eigen::Matrix3d::Identity() + skew +
+                                 skew * skew / (1.0 + from.dot(b));
+    CHECK((dcm - turn * now).norm() < 1e-5);
+    const Eigen::Vector3d z_dot = (direction(t + 0.1) - direction(t - 0.1)) / 0.2;
+    CHECK(std::abs(w->dot(b)) < 1e-15);
+    CHECK((*w - dcm * z.cross(z_dot)).norm() < 2e-6);
+  };
+  for (const Eigen::Vector3d &b :
+       {Eigen::Vector3d(0.0, 0.0, 1.0), Eigen::Vector3d(1.0, 0.0, 0.0),
+        Eigen::Vector3d(0.6, 0.0, -0.8)}) {
+    const goals::CoordinateGoal goal(2.0, -58.0, 0.0, b, false);
+    CHECK(!goal.constrain_roll());
+    check(goal, line_of_sight, b, 0.0);
+    check(goal, line_of_sight, b, 60.0);
+  }
+  // The target is outside this narrow pass window, so the goal is nadir.
+  const goals::CoordinateFMCGoal fmc(2.0, -58.0, 0.0, 4.0, 1.0, false);
+  CHECK(!fmc.constrain_roll());
+  check(fmc, nadir, Eigen::Vector3d::UnitZ(), 40.0);
+
+  CHECK(goals::CoordinateGoal(0.0, 0.0).constrain_roll() ==
+        goals::CoordinateGoal::kDefaultConstrainRoll);
+  CHECK(goals::CoordinateFMCGoal(0.0, 0.0).constrain_roll() ==
+        goals::CoordinateFMCGoal::kDefaultConstrainRoll);
 }
 
 void test_nadir_rate_and_target_geometry() {
@@ -620,6 +680,7 @@ void test_nadir_rate_and_target_geometry() {
 } // namespace
 
 int main() {
+  test_coordinate_goals_free_roll();
   test_nadir_rate_and_target_geometry();
   test_validation_helpers();
   test_no_goal();

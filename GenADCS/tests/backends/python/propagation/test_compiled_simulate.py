@@ -4,6 +4,8 @@ Keep the cases additive. All use the same compiled loops, so multiplying the
 solver, estimator and pointing combinations adds little compilation coverage.
 """
 
+import inspect
+
 import numpy as np
 import pytest
 from numba import config
@@ -17,6 +19,9 @@ from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
 from GenADCS.backends.python.propagation.coupled_propagators import (
     coupled_dop853_propagator,
     coupled_rk4_propagator,
+)
+from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+    _Runtime,
 )
 from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
 from GenADCS.tests.conformance.propagation.sgp4_reference import TEME_CASES
@@ -36,7 +41,15 @@ def environment():
     return g.Environment(ephemeris=g.DE421(), magnetic_field=g.IGRF14())
 
 
-def _run(environment, adcs, solver=None, orbit=None, **record):
+def _run(
+    environment: g.Environment,
+    adcs: g.ADCSSubsystem,
+    solver: g.Solver | g.CoupledSolver | None = None,
+    orbit: g.OrbitalState | None = None,
+    *,
+    onboard_inputs: g.OnboardInputs | None = None,
+    **record: bool,
+):
     if solver is None:
         solver = g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False)
     if orbit is None:
@@ -55,6 +68,7 @@ def _run(environment, adcs, solver=None, orbit=None, **record):
         backend="Python",
         resultsformat=g.ResultsFormat(satellite_position=True, **record),
         seed=123,
+        onboard_inputs=onboard_inputs,
     ).satellites["sat_000"]
     np.testing.assert_array_equal(result.times_s, [0.0, DT, 2 * DT])
     assert (
@@ -99,6 +113,25 @@ def test_compiled_solver(environment, kind):
         # Torque-free spin about a principal axis.
         np.testing.assert_allclose(out.satellite_rate, np.tile(W, (3, 1)), atol=1e-12)
     assert loop.nopython_signatures
+    if kind in ("rk4", "dop853"):
+        # Numba passes every field of a named tuple by value, so the stages
+        # must not be compiled for the full runtime.
+        step = (
+            coupled_rk4_propagator._rk4_step
+            if kind == "rk4"
+            else coupled_dop853_propagator._dop853_attempt
+        )
+        # A loop loaded from Numba's cache leaves step.signatures empty, so also
+        # check the types the loop itself received.
+        names = list(inspect.signature(loop.py_func).parameters)
+        for signature in loop.signatures:
+            types = dict(zip(names, signature, strict=True))
+            assert types["p"].instance_class is _Runtime
+            assert types["stages"].instance_class is not _Runtime
+        for signature in step.signatures:
+            assert all(
+                getattr(arg, "instance_class", None) is not _Runtime for arg in signature
+            )
 
 
 @pytest.mark.parametrize(
@@ -134,7 +167,8 @@ def test_compiled_attitude_estimator(environment, model):
             estimate_bias=augmented,
         )
     ]
-    if model in (est.AttitudeQUEST, est.AttitudeTRIAD, est.AttitudeREQUEST):
+    determination = model in (est.AttitudeQUEST, est.AttitudeTRIAD, est.AttitudeREQUEST)
+    if determination:
         # Sensor +Z looks toward Earth (-X). Nadir and the magnetic field
         # give two independent directions for the attitude solution.
         sensors.extend(
@@ -165,6 +199,7 @@ def test_compiled_attitude_estimator(environment, model):
         estimated_attitude=True,
         estimated_rate=True,
         estimated_covariance=True,
+        onboard_inputs=g.OnboardInputs(orbit="ideal") if determination else None,
     )
     assert np.isfinite(out.estimated_covariance).all()
     np.testing.assert_allclose(out.estimated_rate[-1], W, atol=1e-4)
@@ -215,7 +250,7 @@ def test_compiled_orbit_estimator(environment, model):
     ],
     ids=lambda goal: type(goal).__name__,
 )
-def test_compiled_goal(environment, goal):
+def test_compiled_goal(environment: g.Environment, goal: goals.Goal) -> None:
     ctrl = g.AttitudeController(feedback=g.QuaternionPD(kp=0.01, kd=0.02))
     mode = ADCSMode("point", goal=goal, controller=ctrl)
     adcs = g.ADCSSubsystem(
@@ -225,7 +260,15 @@ def test_compiled_goal(environment, goal):
         ],
         state_machine=ADCSStateMachine(initial="point", modes=[mode]),
     )
-    out = _run(environment, adcs, goal_attitude=True, goal_rate=True)
+    out = _run(
+        environment,
+        adcs,
+        goal_attitude=True,
+        goal_rate=True,
+        onboard_inputs=g.OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
     if isinstance(goal, goals.AngularRateGoal):
         np.testing.assert_allclose(out.goal_rate, np.tile(W, (3, 1)))
     elif isinstance(goal, goals.NoGoal):
@@ -234,3 +277,42 @@ def test_compiled_goal(environment, goal):
         np.testing.assert_allclose(
             np.linalg.norm(out.goal_attitude, axis=1), 1.0, rtol=0, atol=1e-10
         )
+
+
+def test_compiled_live_and_ordinary_obc_share_the_solver(environment):
+    """Exercise both paths in one interpreter, including the compiled handoff."""
+    from GenADCS.backends.python.hardware import (
+        Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition,
+    )
+
+    obc = OBCSubsystem(OBCStateMachine(
+        "idle", [Mode("idle"), Mode("track")],
+        [Transition("idle", "track", Telecommand("GO"))],
+    ))
+    satellite = g.Satellite(g.SatelliteGeometry(10.0, np.eye(3)), obc=obc)
+    orbit = g.OrbitalState.from_cartesian(R, V, 2461000.5)
+    args = (
+        satellite, environment, g.DynamicsConfig(), g.State(g.AttitudeState(Q, W), orbit),
+        g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False),
+    )
+    fields = g.ResultsFormat(obc_mode=True)
+    with g.SimulationSession(*args, resultsformat=fields) as session:
+        session.advance_to(DT)
+        session.send_command("GO")
+        live = session.finish()
+    regular = g.simulate(*args, resultsformat=fields)
+    np.testing.assert_array_equal(live.satellites["sat_000"].obc_mode[:, 0], [0, 1, 1])
+    np.testing.assert_array_equal(regular.satellites["sat_000"].obc_mode, 0)
+
+    # A threaded fleet must keep the recipient on the session's thread.
+    # With JIT disabled the serial loop would hide a misplaced handoff.
+    state, solver = args[3:]
+    with g.SimulationSession.for_constellation(
+        satellite, environment, args[2], [state, state], solver,
+        recipient="sat_001", resultsformat=fields,
+    ) as session:
+        session.advance_to(DT)
+        session.send_command("GO")
+        fleet = session.finish()
+    np.testing.assert_array_equal(fleet.satellites["sat_000"].obc_mode, 0)
+    np.testing.assert_array_equal(fleet.satellites["sat_001"].obc_mode[:, 0], [0, 1, 1])

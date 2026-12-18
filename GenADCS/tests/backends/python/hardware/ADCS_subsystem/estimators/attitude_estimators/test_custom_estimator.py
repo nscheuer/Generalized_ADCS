@@ -1,5 +1,6 @@
 """Custom estimates through the public simulator, including closed-loop feedback."""
 
+from pathlib import Path
 from threading import Lock
 
 import numpy as np
@@ -17,6 +18,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ReactionWheel,
@@ -37,7 +39,15 @@ from GenADCS.backends.python.hardware import (
     AttitudeController,
     QuaternionPD,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import EstimatorInput
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.OBC_subsystem import (
+    EstimatorFailed,
+    Mode,
+    OBCSubsystem,
+    StateMachine,
+    Transition,
+)
 
 DT = 0.25
 Q = np.array([1.0, 0.0, 0.0, 0.0])
@@ -47,7 +57,14 @@ RK4 = CoupledSolver(CoupledRK4Propagator(DT), tf=1.5, progress=False)
 
 
 def _run(
-    estimator, solver=RK4, backend="Python", *, save_to=None, machine=None, **fields
+    estimator: CustomEstimator | None,
+    solver: CoupledSolver | Solver = RK4,
+    backend: str = "Python",
+    *,
+    save_to: Path | None = None,
+    machine: ADCSStateMachine | None = None,
+    obc: OBCSubsystem | None = None,
+    **fields: bool | int,
 ):
     adcs = ADCSSubsystem(
         N=2,
@@ -65,13 +82,14 @@ def _run(
         WheelMomentumState(wheel_momentum=np.zeros(1)),
     )
     result = simulate(
-        Satellite(SatelliteGeometry(10.0, np.eye(3)), adcs),
+        Satellite(SatelliteGeometry(10.0, np.eye(3)), adcs, obc=obc),
         Environment(),
         DynamicsConfig(),
         initial,
         solver,
         backend=backend,
         resultsformat=ResultsFormat(**fields),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     if save_to is not None:
         result.save(save_to)
@@ -421,7 +439,6 @@ def test_custom_reference_uses_selected_orbit_and_preserves_telemetry(use_estima
         sensors=[receiver],
         estimator=CustomEstimator.from_python(update, Q, ZERO, np.eye(6)),
         orbit_estimator=GenADCS.OrbitGNSS(),
-        use_estimated_orbit=use_estimated,
     )
     state = State(
         AttitudeState(Q, ZERO),
@@ -435,6 +452,7 @@ def test_custom_reference_uses_selected_orbit_and_preserves_telemetry(use_estima
         DynamicsConfig(),
         state,
         RK4,
+        onboard_inputs=OnboardInputs(orbit="estimated" if use_estimated else "ideal"),
         resultsformat=ResultsFormat(
             estimated_position=True, satellite_position=True, gnss_reading=True
         ),
@@ -444,3 +462,68 @@ def test_custom_reference_uses_selected_orbit_and_preserves_telemetry(use_estima
     if use_estimated:
         position[:, 0] += 500.0
     np.testing.assert_allclose(references, -position, rtol=0, atol=1e-5)
+
+
+def _recovery_obc(hold: int) -> OBCSubsystem:
+    machine = StateMachine(
+        initial="nominal",
+        modes=[Mode("nominal"), Mode("lost")],
+        transitions=[Transition("nominal", "lost", EstimatorFailed())],
+    )
+    return OBCSubsystem(
+        state_machine=machine,
+        estimator_failure="hold" if hold else "zero",
+        estimator_hold_ticks=hold,
+    )
+
+
+@pytest.mark.parametrize("hold", [0, 1])
+@pytest.mark.parametrize("field", ["quaternion", "covariance"])
+def test_invalid_callback_output_latches_without_truth_feedback(hold: int, field: str) -> None:
+    times: list[float] = []
+
+    def update(
+        inputs: EstimatorInput,
+        state: np.ndarray,
+        attitude: np.ndarray,
+        rate: np.ndarray,
+        covariance: np.ndarray,
+    ) -> None:
+        times.append(inputs.time_s)
+        rate[2] = 0.06
+        if inputs.time_s > 0:
+            if field == "quaternion":
+                attitude[:] = 0.0
+            else:
+                covariance[0, 0] = np.nan
+
+    result = _run(
+        CustomEstimator.from_python(update, Q, np.zeros(3), np.eye(6)),
+        obc=_recovery_obc(hold),
+        obc_mode=True,
+        estimated_attitude=True,
+        commanded_wheel_torque=True,
+    )
+    assert times == [0.0, 0.5]
+    np.testing.assert_array_equal(result.fields["obc_mode"][:, 0], [0, 0, 0, 1, 1, 1, 1])
+    assert np.isnan(result.fields["estimated_attitude"][2:]).all()
+    # Only the estimated z rate is nonzero at startup. Each ADCS interval
+    # occupies two output rows and the failing tick starts the first hold.
+    expected = np.zeros(7)
+    expected[: 2 * (hold + 1)] = -0.03
+    np.testing.assert_allclose(result.fields["commanded_wheel_torque"][:, 0], expected)
+
+
+def test_recovery_does_not_swallow_callback_errors():
+    def broken(
+        inputs: EstimatorInput,
+        state: np.ndarray,
+        attitude: np.ndarray,
+        rate: np.ndarray,
+        covariance: np.ndarray,
+    ) -> None:
+        raise RuntimeError("filter failed")
+
+    estimator = CustomEstimator.from_python(broken, Q, np.zeros(3), np.eye(6))
+    with pytest.raises(RuntimeError, match="filter failed"):
+        _run(estimator, obc=_recovery_obc(1))

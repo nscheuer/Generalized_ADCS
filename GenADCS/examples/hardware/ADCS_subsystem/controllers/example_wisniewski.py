@@ -1,4 +1,4 @@
-"""Single-state pointing example using Wisniewski with full coupled dynamics.
+"""Single-state pointing example using the Wisniewski sliding-mode law (0.2.2).
 
 Uses ``CoupledSolver`` (``CoupledRK4Propagator``) with atmospheric drag,
 solar radiation pressure, zonal harmonics, lunisolar gravity, gravity gradient,
@@ -8,8 +8,8 @@ Run from the repository root with:
 ``venv/bin/python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_wisniewski.py``
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -18,17 +18,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 BACKEND = "Python"  # "Python", "C", or "Rust"
 
 from GenADCS import (
+    DE421,
+    IGRF14,
+    NRLMSISE00,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
-    NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -50,8 +51,6 @@ from GenADCS.backends.python.dynamics import (
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, Wisniewski
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
-
-
 from GenADCS.backends.shared.plotting import (
     AbsolutePointingErrorPlot,
     AerodynamicTorquePlot,
@@ -59,8 +58,8 @@ from GenADCS.backends.shared.plotting import (
     CommandedMagneticDipolePlot,
     GravityGradientTorquePlot,
     MagneticTorquePlot,
-    SRPTorquePlot,
     SatelliteAttitudeQuaternionPlot,
+    SRPTorquePlot,
     plot,
 )
 
@@ -99,7 +98,7 @@ def main(show: bool = True):
             ADCSMode(
                 name="pointing",
                 goal=QuaternionGoal((1.0, 0.0, 0.0, 0.0)),
-                controller=Wisniewski(kp=0.05, kd=40.0),
+                controller=Wisniewski(lambda_s=0.003, lambda_q=0.0002),
             )
         ],
     )
@@ -164,6 +163,7 @@ def main(show: bool = True):
             gravity_gradient_torque=True,
             magnetic_torque=True,
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
     )
     plot(
         result,

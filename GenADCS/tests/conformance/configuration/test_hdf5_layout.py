@@ -102,9 +102,19 @@ def test_result_file_holds_groups_not_documents(api, tmp_path) -> None:
         assert file.attrs["schema_version"] == 5
         assert "run_config" not in file.attrs and "satellite_config" not in file["sat_000"].attrs
         run = file["configuration"]
-        assert run.attrs["version"] == 1 and run.attrs["seed"] == 11 and bool(run.attrs["rerunnable"])
+        assert isinstance(run, h5py.Group)
+        assert run.attrs["version"] == 3 and run.attrs["seed"] == 11
+        assert run.attrs["rerunnable"]
         assert run.attrs["backend"] == api.backend and not run.attrs["constellation"]
-        assert set(run) == {"environment", "dynamics", "states", "solver", "resultsformat"}
+        assert set(run) == {
+            "environment",
+            "dynamics",
+            "states",
+            "solver",
+            "resultsformat",
+            "onboard_inputs",
+        }
+        assert run["onboard_inputs"].attrs["attitude"] == "estimated"
         assert run["environment/magnetic_field"].attrs["name"] == "IGRF14"
         assert run["environment/j_gravity/config/zonal_coefficients"].dtype == np.float64
         propagator = run["solver/config/propagator"]
@@ -183,23 +193,59 @@ def test_configuration_is_not_a_satellite_or_a_field() -> None:
 
 
 def test_monte_carlo_files_keep_their_schema_and_each_satellite(api, tmp_path) -> None:
-    """Schema 6 + kind is unchanged; each run's satellites carry their hardware; runs are not rerun from the file."""
+    """Every realized trial retains its own input values and hardware."""
     sat, env, dynamics, state, solver, fmt = RUNS["coupled_rk4_sensors"](api)
     runs = [api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt, seed=seed)
             for seed in (1, 2)]
     path = MonteCarloResult.from_runs(runs, seeds=[1, 2]).save(tmp_path / "mc.h5")
     with h5py.File(path, "r") as file:
         assert file.attrs["schema_version"] == 6 and file.attrs["kind"] == "monte_carlo"
-        assert set(file) == {"run_000", "run_001"} and set(file["run_000"]) == {"sat_000"}
+        assert set(file) == {"run_000", "run_001"} and set(file["run_000"]) == {"sat_000", "configuration"}
+        assert file["run_000/configuration/solver"].id == file["run_001/configuration/solver"].id
         assert file["run_000/sat_000/configuration/geometry"].attrs["mass"] == 4.0
     loaded = MonteCarloResult.load(path)
     assert loaded.seeds == {"run_000": 1, "run_001": 2}
     for original, run in zip(runs, loaded):
         assert_identical(original, run)
-        assert run.configuration is None and not run.rerunnable
+        assert run.rerunnable
+        assert tree.canonical(run.configuration) == tree.canonical(original.configuration)
         rebuilt = run.satellites["sat_000"].to_satellite()
         assert len(rebuilt.adcs.sensors) == 2 and rebuilt.adcs.N == 2
     with pytest.raises(ValueError, match="Unsupported SimulationResult HDF5 schema version"):
         SimulationResult.load(path)
-    # In memory, each run still knows how to rerun itself.
-    assert_identical(runs[1], runs[1].rerun())
+    assert loaded.rerunnable
+    assert_identical(runs[1], loaded[1].rerun())
+    replay = loaded.rerun()
+    assert replay.seeds == loaded.seeds and replay.runs.keys() == loaded.runs.keys()
+    for original, repeated in zip(runs, replay):
+        assert_identical(original, repeated)
+
+    # A legacy schema 6 file has satellite data and no per-trial inputs.
+    with h5py.File(path, "r+") as file:
+        for group in file.values():
+            del group["configuration"]
+    old = MonteCarloResult.load(path)
+    assert not old.rerunnable and not old[0].rerunnable
+    assert_identical(runs[0], old[0])
+    with pytest.raises(ValueError, match="run_000 has no saved"):
+        old.rerun()
+
+
+def test_different_input_blocks_are_stored_separately(tmp_path) -> None:
+    first, second = _plain_result(), _plain_result()
+    first.configuration = {"solver": {"value": -0.0}}
+    second.configuration = {"solver": {"value": 0.0}}
+    path = MonteCarloResult.from_runs([first, second]).save(tmp_path / "distinct.h5")
+    loaded = MonteCarloResult.load(path)
+    for saved, original in zip(loaded, (first, second)):
+        assert tree.canonical(saved.configuration) == tree.canonical(original.configuration)
+
+
+def test_partial_ensemble_cannot_silently_drop_failed_trials(tmp_path) -> None:
+    failures = [{"index": 0, "seed": 4}]
+    partial = MonteCarloResult.from_runs([None, _plain_result()], failures=failures)
+    loaded = MonteCarloResult.load(partial.save(tmp_path / "partial.h5"))
+    assert loaded.failures == failures and set(loaded.runs) == {"run_001"}
+    assert not loaded.rerunnable
+    with pytest.raises(ValueError, match="failed trials"):
+        loaded.rerun()

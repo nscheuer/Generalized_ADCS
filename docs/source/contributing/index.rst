@@ -11,8 +11,8 @@ estimation and control.
 Ways to contribute
 ------------------
 
-- Develop new controllers, pointing goals or allocators.
-- Add sensor, actuator, noise or bias models.
+- Develop new controllers, :doc:`pointing goals <adding_a_goal>` or allocators.
+- Add :doc:`sensor <adding_a_sensor>`, actuator, noise or bias models.
 - Implement new estimators.
 - Create simulation scenarios, examples or benchmark cases.
 - Expand test and validation coverage.
@@ -25,12 +25,24 @@ C++ and Rust) with the same behavior. The conformance and differential tests
 compare the backends only for the models and cases written into them, so add
 your model there.
 
+Actuator inputs
+---------------
+
+When an actuator needs a new dynamics input, define it in the public
+constructors and the corresponding record in
+``GenADCS/backends/shared/actuator_records.py``. Register new built-in classes
+there by their exported names. All three propagation adapters use
+``prepare_actuators`` to pack the resolved fields into arrays once at setup.
+Keep controller limits, device masks and native equations in sync separately.
+Add an independent physical check to ``test_actuator_records.py`` and exercise
+each supported combination of source class and simulator.
+
 Development setup
 -----------------
 
 Follow the :doc:`installation guide <../installation/index>` to set up a
 source checkout. Build the C++ and Rust backends as well if your change touches
-them.
+them. See :doc:`dependencies` for locked installs and version checks.
 
 Tests
 -----
@@ -60,6 +72,7 @@ in a POSIX shell.
 Before opening a pull request
 -----------------------------
 
+- Run the :doc:`formatting and lint checks <quality>` on your changes.
 - Add or update tests for new behavior.
 - Make sure all existing tests pass.
 - Avoid significant performance regressions; the
@@ -77,3 +90,7 @@ bugs to `Issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__.
    :hidden:
 
    documentation
+   quality
+   adding_a_goal
+   adding_a_sensor
+   dependencies

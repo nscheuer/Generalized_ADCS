@@ -41,7 +41,7 @@ Eigen::MatrixXd sentman_face_forces(const V &velocity_b, double density,
 /// @param p Gas-surface parameters.
 /// @param torque If true, return body-frame torque [N m]; otherwise
 /// inertial-frame force [N].
-V sentman_drag(const V &velocity, const Q &q, double density,
+V sentman_drag(const V &velocity, const QuatVector &q, double density,
                const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
                const Eigen::MatrixXd &arms, const SentmanParameters &p,
                bool torque);

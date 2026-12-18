@@ -27,7 +27,7 @@ gravity-gradient / aerodynamic / SRP torques, and render in Godot with
 distinct per-satellite orbit tracks and ground tracks.
 
 Run from the repository root:
-    .venv/bin/python GenADCS/examples/constellation/large_constellation.py
+    venv/bin/python GenADCS/examples/constellation/large_constellation.py
 """
 
 import math
@@ -49,6 +49,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -403,6 +404,16 @@ def main(backend: str = BACKEND, show: bool = True):
     )
 
     solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=11_400.0, progress=True)
+    # Only the polar archive satellites carry a MEKF. All three clusters
+    # assume known navigation and wheel telemetry.
+    inputs = [
+        OnboardInputs(orbit="ideal", wheel_momentum="ideal")
+        if sat.adcs.estimator is not None
+        else OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        )
+        for sat in satellites
+    ]
     result = simulate_constellation(
         satellites,
         environment,
@@ -410,6 +421,7 @@ def main(backend: str = BACKEND, show: bool = True):
         states,
         solver,
         backend=backend,
+        onboard_inputs=inputs,
         resultsformat=ResultsFormat(
             N=10,
             satellite_position=True,

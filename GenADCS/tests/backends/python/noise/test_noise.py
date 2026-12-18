@@ -1,5 +1,7 @@
 """Tests for the Python backend's noise models and Gaussian kernels."""
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
@@ -55,6 +57,51 @@ def test_covariance_noise_rejects_invalid_inputs() -> None:
         Noise([[-1.0]])
     with pytest.raises(ValueError):
         Noise(np.eye(2)).apply([1.0], 0.1)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        FlickerNoise(0.25),
+        GaussMarkovNoise(0.5, 12.0),
+        QuantizationNoise(0.01),
+        UniformNoise(-1.0, 1.0),
+    ],
+)
+def test_parameter_objects_explain_how_to_sample_directly(model) -> None:
+    with pytest.raises(NotImplementedError, match=r"Noise\(covariance="):
+        model.apply([0.0], 1.0)
+
+
+def test_white_noise_draws_like_covariance_noise_with_the_same_seed() -> None:
+    white, covariance = GaussianWhiteNoise(0.5), Noise(0.25 * np.eye(3))
+    np.testing.assert_allclose(
+        [white.apply(np.ones(3), 1.0) for _ in range(3)],
+        [covariance.apply(np.ones(3), 1.0) for _ in range(3)],
+        rtol=1e-15,
+    )
+    white.seed = covariance.seed = 7
+    np.testing.assert_allclose(white.apply(np.zeros(3), 1.0), covariance.apply(np.zeros(3), 1.0))
+    rng = np.random.default_rng(3)
+    np.testing.assert_array_equal(
+        white.apply(np.zeros(2), 1.0, rng=rng), 0.5 * np.random.default_rng(3).standard_normal(2)
+    )
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: GaussianWhiteNoise(-1.0),
+        lambda: GaussianWhiteNoise(np.nan),
+        lambda: QuantizationNoise(-0.1),
+        lambda: QuantizationNoise(np.inf),
+        lambda: UniformNoise(1.0, -1.0),
+        lambda: UniformNoise(-np.inf, 1.0),
+    ],
+)
+def test_parameter_objects_reject_invalid_values(make: Callable[[], object]) -> None:
+    with pytest.raises(ValueError):
+        make()
 
 
 def test_concrete_noise_models_store_parameters() -> None:

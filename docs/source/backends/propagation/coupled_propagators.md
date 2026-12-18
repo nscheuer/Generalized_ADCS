@@ -2,6 +2,8 @@
 
 Coupled 6-DOF propagators integrate the full translational and rotational state simultaneously—including gravitational, aerodynamic, solar radiation pressure, and magnetic perturbations—using either fixed-step RK4 or adaptive 8th-order Dormand-Prince (DOP853).
 
+`integrate()` and `step()` run the dynamics only, on every backend. Sensors, estimators, controllers and operating modes run in `simulate()`.
+
 ## Mathematical Model
 
 The coupled state vector $\mathbf{y} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ evolves according to:
@@ -44,10 +46,65 @@ when $\mathrm{err}\leq 1$. This is a local test over the whole state.
 Individual components and the final trajectory can exceed their tolerance
 scales.
 
+Each coupled DOP853 integration allows up to 2,147,483,647 trial steps.
+Both accepted and rejected steps count. Recording a result, updating a
+controller or refreshing the progress bar leaves the remaining count
+unchanged. A further attempt raises `ValueError` with the message
+`DOP853 exceeded maximum trials`. Each new integration starts with the
+full allowance.
+
 A wheel reaching its momentum limit is an event. The solver shortens the
 step to approach the predicted crossing, moves the wheel onto its limit
 within tolerance, and transfers the momentum difference to the body.
 The next step starts with the wheel held.
+
+(dop853-recording)=
+## DOP853 recording times and accuracy
+
+In `simulate()`, `dt` sets the first proposed step and the base clock.
+The default `max_step` equals `dt`. For example, to save every ten
+minutes and limit steps to one minute, use
+
+```python
+propagator = CoupledDOP853Propagator(dt=60.0)
+output = ResultsFormat(N=10, satellite_position=True)
+```
+
+Set `max_step` above `dt` to allow longer steps. Pass `np.inf` for
+unrestricted adaptive growth. This is especially useful when a very short
+base clock defines the timing of a much slower controller. A 10 µs clock
+with a one-second controller period allows at most 10 µs per step by default.
+If the physics allows one-second steps, use
+`CoupledDOP853Propagator(dt=1e-5, max_step=1.0)` and check convergence
+with `max_step=0.5`. The tolerance test and physical events still limit each
+step. For example, noise refreshed every 10 µs still forces a stop every
+10 µs. Increasing the recording interval alone never relaxes these limits.
+
+### How recording works
+
+For output times inside an accepted step, the solver evaluates the
+[seventh-degree DOP853 interpolant](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.solve_ivp.html).
+The first interior sample requires three additional derivative evaluations.
+Further samples in that step reuse the same polynomial. The interpolated
+quaternion is normalized. Wheel momentum is projected to its limits.
+The simulation advances from the accepted state, so changing only
+`ResultsFormat.N` leaves the trajectory unchanged.
+
+ADCS and OBC ticks, held disturbance changes and wheel saturation remain
+integration boundaries. An interior sample sees the held command.
+A sample exactly on a control tick records the updated command once.
+The solver never feeds an interpolated output row back to the controller.
+
+### Checking accuracy
+
+In a 30-day circular two-body test at 7,000 km radius, `dt=60`,
+`rtol=1e-9` and `atol=1e-12`, a 60-second cap gave about 1.3 cm final
+position error. With `max_step=np.inf`, the error was about 576 m.
+Both results were independent of reporting intervals of 60, 120, 300
+and 600 seconds. The tolerance test controls local error. To check
+accumulated error, repeat the run with a smaller cap and tighter tolerances
+and compare against an independent reference at common times.
+
 
 ## API Reference
 

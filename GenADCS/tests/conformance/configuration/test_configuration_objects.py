@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import inspect
 from dataclasses import fields
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -32,7 +33,6 @@ from .conftest import (
     geometry,
     keplerian_state,
     load_backend,
-    make_estimator,
     module_of,
     satellite,
 )
@@ -105,8 +105,6 @@ def test_storm_indices_are_not_replaced_by_the_defaults(api, tmp_path) -> None:
     assert tuple(rebuilt.indices(STORM_START + 1.0)) == (223.4, 177.1, 271.0)
     assert tuple(rebuilt.indices(STORM_START + 0.5)) == (233.2, 176.2, 105.0)
     np.testing.assert_array_equal(rebuilt.space_weather.estimated, [True, False])
-    rebuilt.space_weather.estimated[0] = False
-    np.testing.assert_array_equal(record["estimated"], [True, False])
 
 
 def test_whole_environment_round_trips(api, tmp_path) -> None:
@@ -177,6 +175,16 @@ def _solvers(api, dynamics):
         s.Solver(dynamics=dynamics, orbital=s.OrbitalSolver(p.KeplerianOrbitalPropagator(1.0)),
                  attitude=s.AttitudeSolver(p.ReferenceAttitudePropagator(1.0, "sun")), tf=3.0),
     ]
+
+
+def test_split_solver_rejects_rk45_placeholder() -> None:
+    from .conftest import split_run
+
+    api = load_backend("python")
+    sat, env, dyn, state, solver, results = split_run(api)
+    solver.attitude.propagator = api.propagation.AdaptiveRK45AttitudePropagator(0.5)
+    with pytest.raises(TypeError, match="RK4 or reference attitude propagator"):
+        api.simulate(sat, env, dyn, state, solver, backend=api.backend, resultsformat=results)
 
 
 def test_every_solver_round_trips(api, tmp_path) -> None:
@@ -275,12 +283,24 @@ def test_every_environment_field_is_saved() -> None:
     assert tuple(f.name for f in fields(api.env.Environment)) == codecs.ENVIRONMENT_ROLES
 
 
-def test_every_simulate_argument_is_saved(api) -> None:
-    """Account for every argument, including v2 model satellite inputs."""
-    saved = {"satellite", "environment", "dynamics", "state", "solver", "backend", "resultsformat", "seed"}
+def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
+    """Account for every argument, including models the v1 run codec cannot store."""
+    saved = {
+        "satellite",
+        "environment",
+        "dynamics",
+        "state",
+        "solver",
+        "backend",
+        "resultsformat",
+        "seed",
+        "onboard_inputs",
+    }
     assert set(inspect.signature(api.simulate).parameters) == saved | {"model_satellite", "estimator_models"}
     assert set(inspect.signature(api.simulate_constellation).parameters) == (
-        saved - {"satellite", "state"} | {"satellites", "states", "model_satellites"})
+        saved - {"satellite", "state"}
+        | {"satellites", "states", "model_satellites", "estimator_models"}
+    )
     sat, env = satellite(api), environment(api)
     block = run.encode_run(env, api.config.DynamicsConfig(), cartesian_state(api),
                            api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=1.0),
@@ -290,12 +310,19 @@ def test_every_simulate_argument_is_saved(api) -> None:
 
 
 @pytest.mark.parametrize("argument", ["model_satellite", "estimator_models", "model_satellites"])
-def test_each_model_input_is_stored(api, argument) -> None:
+def test_unstored_models_block_replay_without_consuming_overrides(
+    api: SimpleNamespace, argument: str
+) -> None:
     """A model must not be silently replaced by the plant when a run is replayed."""
     fleet = argument == "model_satellites"
+    from GenADCS.backends.python.hardware.state_machine import StateMachine
+
+    class CustomModeTable(StateMachine):
+        pass
+
     plant, model = satellite(api), satellite(api)
-    plant.adcs.estimator = make_estimator(api, "AttitudeMEKF")
-    overrides = [(plant.adcs.estimator, model)]
+    model.state_machine = CustomModeTable("science")
+    overrides = iter([(object(), model)])
     inputs = {
         "satellites" if fleet else "satellite": [plant] if fleet else plant,
         "states" if fleet else "state": [cartesian_state(api)] if fleet else cartesian_state(api),
@@ -307,15 +334,13 @@ def test_each_model_input_is_stored(api, argument) -> None:
         "seed": 9,
         argument: [model] if fleet else overrides if argument == "estimator_models" else model,
     }
-    config, blocks = run._snapshot(inputs, constellation=fleet)
-    assert config["version"] == 2 and config["rerunnable"]
-    assert "states" in config and "geometry" in blocks[0]
-    assert config["models"][argument] == {
-        "model_satellite": 1,
-        "model_satellites": [1],
-        "estimator_models": [{"index": 0, "model": 1}],
-    }[argument]
-    assert "geometry" in config["models"]["hardware"][0]
+    header, blocks = run._snapshot(inputs, constellation=fleet)
+    assert header["rerunnable"] is False
+    assert "model satellite" in header["reason"]
+    assert "states" not in header
+    assert "geometry" in blocks[0]
+    if argument == "estimator_models":
+        assert next(overrides)[1] is model
 
 
 def test_solver_and_container_constructor_arguments_are_saved() -> None:

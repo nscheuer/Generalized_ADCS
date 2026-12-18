@@ -30,6 +30,27 @@ CTRL_LOVERA = 4
 CTRL_WISNIEWSKI = 5
 CTRL_MAGSPIN = 6
 CTRL_CUSTOM = 7
+CTRL_WISNIEWSKI_PD = 8
+
+
+@njit(cache=True, nogil=True, inline="always")
+def feedback_quaternion(target: np.ndarray, current: np.ndarray) -> np.ndarray:
+    """Keep cancelling pairs together in the scalar of target * conjugate(current)."""
+    error = multiply(target, conjugate(current))
+    error[0] = (target[0] * current[0] + target[1] * current[1]) + (
+        target[2] * current[2] + target[3] * current[3]
+    )
+    return error
+
+
+@njit(cache=True, nogil=True, inline="always")
+def half_turn_axis(axis: np.ndarray) -> np.ndarray:
+    """At a half-turn choose the largest component positive, breaking ties X, Y, Z."""
+    pivot = 0
+    for i in range(1, 3):
+        if abs(axis[i]) > abs(axis[pivot]):
+            pivot = i
+    return -axis if axis[pivot] < 0.0 else axis
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -48,10 +69,12 @@ def magnetic_attitude_error(
     ):
         e_q = np.zeros(3, dtype=np.float64)
     else:
-        q_err = multiply(q, conjugate(q_goal))
+        q_err = feedback_quaternion(q, q_goal)
         if q_err[0] < 0.0:
             q_err = -q_err
         e_q = -q_err[1:4]
+        if q_err[0] == 0.0:
+            e_q = half_turn_axis(e_q)
     if np.isnan(w_goal[0]) or np.isnan(w_goal[1]) or np.isnan(w_goal[2]):
         w_e = omega.copy()
     else:
@@ -66,10 +89,10 @@ def read_first_sensor_body(
     sensor_config: SensorConfig,
 ) -> tuple[bool, np.ndarray]:
     """Read first enabled sensor of ``target_code`` (0=gyro, 1=mag) in body frame."""
-    code = sensor_config[0]
-    orientation = sensor_config[1]
-    enabled = sensor_config[8]
-    offsets = sensor_config[9]
+    code = sensor_config.code
+    orientation = sensor_config.orientation
+    enabled = sensor_config.enabled
+    offsets = sensor_config.offsets
     for i in range(code.size):
         if code[i] == target_code and enabled[i]:
             off = offsets[i]

@@ -28,6 +28,7 @@ from GenADCS import (  # noqa: E402
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     Quaternion,
     ReactionWheel,
@@ -95,7 +96,7 @@ jd_pass = epoch + t_pass / 86_400.0
 under_ecef = ecef_to_gcrf_matrix(jd_pass, jd_pass).T @ (radius * np.array([np.cos(angle), np.sin(angle), 0.0]))
 target_lon = np.rad2deg(np.arctan2(under_ecef[1], under_ecef[0]))
 goals = {
-    "coordinate goal": CoordinateGoal(lat=3.0, lon=round(target_lon, 1), alt=0.0),
+    "coordinate goal": CoordinateGoal(lat=3.0, lon=round(target_lon, 1), alt_km=0.0),
     "nadir goal": NadirGoal(),
 }
 print(f"ground target: 3.0 deg N, {round(target_lon, 1):.1f} deg E")
@@ -109,9 +110,24 @@ for label, goal in goals.items():
         initial="point", modes=[ADCSMode("point", goal=goal, controller=controller)]))
     initial = State(attitude=AttitudeState(orientation=start, rates=(0.0, 0.0, 0.0)), orbit=orbit,
                     internal=WheelMomentumState(wheel_momentum=np.zeros(len(wheels))))
-    runs[label] = simulate(Satellite(geometry=geometry, adcs=adcs), environment,
-                           DynamicsConfig(forces=[], torques=[]), initial, solver, backend=lesson.backend,
-                           resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=2, goal_attitude=True, goal_rate=True))
+    runs[label] = simulate(
+        Satellite(geometry=geometry, adcs=adcs),
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        initial,
+        solver,
+        backend=lesson.backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+        resultsformat=ResultsFormat(
+            satellite_position=True,
+            satellite_velocity=True,
+            N=2,
+            goal_attitude=True,
+            goal_rate=True,
+        ),
+    )
 
 
 def boresight_error_deg(run):

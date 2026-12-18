@@ -20,6 +20,8 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian,
 )
 
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
+
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
     _chart_limited_alpha,
@@ -33,14 +35,18 @@ from .attitude_sequential_ukf import (
     _ukf_weights,
     _wrap_angles,
 )
+from . import augmented_process
 from .augmented_attitude_mekf import (
+    _check_augmented_layout,
+    _check_bias_map,
+    clamp_inertia_augmented,
     _direction_measurement,
     _rk4_propagate_state,
     _to_inertia_vec6,
     _to_psd_vector,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_solve
+from .innovation import innovation_solve, report_skipped_update
 
 
 class _AugmentedUKFBase(AttitudeFilter):
@@ -95,12 +101,12 @@ class _AugmentedUKFBase(AttitudeFilter):
         external_torque_psd: Random-walk spectral density of the torque
             [(N m)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose diagonal
             is used. Default 0.
-        inertia: Known inertia matrix [kg m^2], a symmetric 3x3 matrix, used
-            in Euler's equations when an inertia, dipole or torque block is
-            enabled and the inertia itself is not estimated. Default None:
-            the simulation passes the spacecraft's own inertia (the identity
-            if none is given). Unused when no dynamics block is enabled,
-            because the rate is then propagated as constant.
+        propagation, inertia, disturbance_torques, control_noise: Simulation
+            process model as in ``AttitudeEstimator``. The default is
+            ``"dynamics"``. Use ``"constant_rate"`` for the previous bias-only
+            prediction. Estimating inertia, dipole or torque requires dynamics.
+            Estimated inertia and dipole replace their fixed model values.
+            Estimated external torque adds to the specified disturbances.
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
         beta: Prior-distribution parameter of the scaled unscented transform
@@ -148,7 +154,10 @@ class _AugmentedUKFBase(AttitudeFilter):
         estimate_external_torque: bool = False,
         initial_external_torque: np.ndarray | None = None,
         external_torque_psd: float | np.ndarray = 0.0,
+        propagation: str = "dynamics",
         inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float | None = None,
@@ -160,6 +169,10 @@ class _AugmentedUKFBase(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -211,13 +224,10 @@ class _AugmentedUKFBase(AttitudeFilter):
             self.initial_external_torque = np.zeros(3, dtype=np.float64)
             self.external_torque_psd = np.zeros(3, dtype=np.float64)
 
-        if inertia is not None:
-            j = np.asarray(inertia, dtype=np.float64)
-            if j.shape != (3, 3) or not np.all(np.isfinite(j)) or not np.allclose(j, j.T):
-                raise ValueError("inertia must be a finite symmetric 3x3 matrix")
-            self.inertia: np.ndarray | None = np.ascontiguousarray(j)
-        else:
-            self.inertia = None
+        if propagation == "constant_rate" and (
+            self.estimate_inertia or self.estimate_residual_dipole or self.estimate_external_torque
+        ):
+            raise ValueError("estimating inertia, dipole or external torque requires dynamics propagation")
 
         min_aug = (
             (6 if self.estimate_inertia else 0)
@@ -251,13 +261,6 @@ class _AugmentedUKFBase(AttitudeFilter):
         satellite_inertia: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia."""
-        bias_widths = {
-            "Gyroscope": 3,
-            "Magnetometer": 3,
-            "CoarseSunSensor": 1,
-            "FineSunSensor": 2,
-            "FineEarthSensor": 2,
-        }
         sensor_list = list(sensors) if sensors is not None else []
         sensor_bias_map = np.full((len(sensor_list), 2), -1, dtype=np.int64)
         n_bias = 0
@@ -265,7 +268,7 @@ class _AugmentedUKFBase(AttitudeFilter):
             if getattr(sensor, "estimate_bias", False):
                 if type(sensor).__name__ == "AutonomousStarTracker":
                     raise ValueError("AutonomousStarTracker has no bias states; set estimate_bias=False")
-                w = bias_widths.get(type(sensor).__name__, 0)
+                w = sensor_bias_width(sensor)
                 if w > 0:
                     sensor_bias_map[idx, 0] = n_bias
                     sensor_bias_map[idx, 1] = w
@@ -356,7 +359,7 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     sensor reading is fused whenever it is finite (the sensor saw the
     target). Sigma points are not tested against the sensor's field of view.
     A sensor with a finite reading whose predicted measurement is not finite
-    is skipped with a printed warning.
+    is skipped, and counted in ``skipped_measurements`` by a simulation.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -424,15 +427,6 @@ def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_m
         return np.full(observed.size, np.nan)
     residual = observed - predicted
     return _wrap_angles(residual) if kind == 4 or kind == 5 else residual
-
-
-@njit(cache=True, nogil=True)
-def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
-    if aug_meta[1] == 1:
-        idx_j = aug_meta[2]
-        for k in range(3):
-            if aug_state[idx_j + k] < 1.0e-5:
-                aug_state[idx_j + k] = 1.0e-5
 
 
 @njit(cache=True, nogil=True)
@@ -509,6 +503,7 @@ def _propagate_sigma_points_augmented(
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
     dt: float,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     count = q_pts.shape[0]
     n_aug = aug_pts.shape[1]
@@ -518,12 +513,12 @@ def _propagate_sigma_points_augmented(
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
 
     for k in range(count):
-        if aug_meta[1] == 1:
-            idx_j = aug_meta[2]
-            for m in range(3):
-                if aug_prop[k, idx_j + m] < 1.0e-5:
-                    aug_prop[k, idx_j + m] = 1.0e-5
-        if not dynamic_mode:
+        clamp_inertia_augmented(aug_prop[k], aug_meta)
+        if dynamics is not None:
+            q_prop[k], w_prop[k] = augmented_process.propagate_point(
+                q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
+            )
+        elif not dynamic_mode:
             increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
             q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
             w_prop[k] = w_pts[k]
@@ -543,7 +538,7 @@ def _propagate_sigma_points_augmented(
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
     aug_mean = w_m @ aug_prop if n_aug > 0 else np.zeros(0)
-    _clamp_inertia_augmented(aug_mean, aug_meta)
+    clamp_inertia_augmented(aug_mean, aug_meta)
     deviations = _state_deviations_augmented(
         q_prop, w_prop, aug_prop, q_mean, w_mean, aug_mean
     )
@@ -583,15 +578,18 @@ def predict_augmented_ukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    dynamics=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points and add process noise."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
         kappa_n = kappa
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         if not np.all(np.isfinite(p)):
             raise ValueError("UKF covariance must be finite")
         _ukf_scale(alpha, beta, kappa_n, p.shape[0])
@@ -611,8 +609,14 @@ def predict_augmented_ukf(
         wheel_momentum,
         mag_field_i,
         dt,
+        dynamics,
     )
-    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    if dynamics is None:
+        noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    else:
+        _, noise = augmented_process.process_noise(
+            q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
+        )
     p_pred = (deviations.T * w_c) @ deviations + noise
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
 
@@ -642,7 +646,7 @@ def _correct_unscented_augmented(
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     aug_next = aug_state + delta[6:]
-    _clamp_inertia_augmented(aug_next, aug_meta)
+    clamp_inertia_augmented(aug_next, aug_meta)
     p_raw = p - gain @ p_zz @ gain.T
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
@@ -669,25 +673,66 @@ def step_augmented_ukf(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF."""
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_ukf(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, alpha, beta, kappa, 0, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        alpha,
+        beta,
+        kappa,
+        0,
+        None,
+        None,
     )
 
 
 @njit(cache=True, nogil=True)
 def _step_augmented_ukf(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, alpha, beta, kappa, flags, diagnostics,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    alpha: float,
+    beta: float,
+    kappa: float | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
@@ -798,11 +843,10 @@ def _step_augmented_ukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
-                print(
-                    "WARNING: augmented UKF sensor",
-                    i,
-                    "update skipped (predicted measurement is not finite)",
-                )
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    report_skipped_update(i)
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -816,8 +860,11 @@ def _step_augmented_ukf(
             q, w, aug_state, p, s, gain = _correct_unscented_augmented(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
-        except Exception:
-            print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
         if diagnostics is not None and flags & 0x370:
             post = residual

@@ -25,6 +25,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -97,9 +98,11 @@ def regression_run(backend: str, kind: str, **kwargs: Any) -> dict[str, np.ndarr
         DynamicsConfig(forces=[], torques=[]),
         State(AttitudeState(IDENTITY, rate), orbit()),
         CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=100.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(N=2, estimated_attitude=True, estimated_rate=True),
         seed=11,
+        model_satellite=satellite,  # the stored runs knew the gyro bias
     )
     fields = next(iter(result.satellites.values())).fields
     return {

@@ -6,10 +6,12 @@ changes in all three, and the carried estimates and covariances agree.
 """
 
 import math
+import sys
 
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
@@ -120,27 +122,34 @@ def run_mixed(backend: str, reset_fine: bool = False) -> dict:
         SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
         ADCSSubsystem(sensors=_sensors(), state_machine=machine),
     )
-    return simulate(
-        satellite,
-        Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
-        DynamicsConfig(forces=[], torques=[]),
-        _state(),
-        CoupledSolver(CoupledRK4Propagator(1.0), tf=16.0),
-        backend=backend,
-        resultsformat=ResultsFormat(
-            N=1,
-            satellite_attitude=True,
-            estimated_attitude=True,
-            estimated_covariance=True,
-            estimated_sensor_biases=True,
-            adcs_mode=True,
-        ),
-        seed=3,
-    ).satellites["sat_000"].fields
+    return (
+        simulate(
+            satellite,
+            Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
+            DynamicsConfig(forces=[], torques=[]),
+            _state(),
+            CoupledSolver(CoupledRK4Propagator(1.0), tf=16.0),
+            backend=backend,
+            resultsformat=ResultsFormat(
+                N=1,
+                satellite_attitude=True,
+                estimated_attitude=True,
+                estimated_covariance=True,
+                estimated_sensor_biases=True,
+                adcs_mode=True,
+            ),
+            seed=3,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
+        )
+        .satellites["sat_000"]
+        .fields
+    )
 
 
 def _error_rad(q: np.ndarray, q_true: np.ndarray) -> float:
-    return float(2.0 * np.arccos(min(1.0, abs(float(np.dot(q, q_true))))))
+    # The chord keeps resolution for nearly coincident unit quaternions.
+    chord = min(np.linalg.norm(q - q_true), np.linalg.norm(q + q_true))
+    return float(4.0 * np.arcsin(chord / 2.0))
 
 
 @pytest.mark.parametrize("reset_fine", [False, True])
@@ -162,37 +171,28 @@ def test_mixed_switching_matches_across_backends(reset_fine: bool) -> None:
             biases = fields["estimated_sensor_biases"][row]
             assert np.all(np.isfinite(biases) if mode == 2 else np.isnan(biases)), (name, row)
     for name in ("C", "Rust"):
-        # After a reset the EKF takes its first coarse Sun updates far from
-        # the truth, where the C++ filters depart from Python and Rust (a
-        # known parity issue outside the switch); compare C++ up to the reset.
-        rows = slice(0, 4) if (name == "C" and reset_fine) else slice(None)
         other = results[name]
-        # The reset filter is tens of degrees from the truth on its first
-        # updates, where a last-bit difference between backends grows: Rust
-        # and Python agree within 1e-7 rad on arm64 and to 1e-6 rad on x86-64.
-        tolerance = 1e-5 if reset_fine else 1e-7
-        for q_b, q_py in zip(other["estimated_attitude"][rows], python["estimated_attitude"][rows]):
-            assert _error_rad(q_b, q_py) < tolerance, name
-        # The same amplification reaches the covariance and biases: 3e-5
-        # relative on x86-64 in the reset variant.
-        relative = 1e-3 if reset_fine else 1e-6
-        # On Windows the carried EKF's symmetric off-diagonal terms near
-        # -1.33e-8 can differ by 2.50e-14. Keep the original absolute floor
-        # for all other modes and for the independent reset case.
-        for mode in np.unique(modes[rows]):
-            selected = modes[rows] == mode
+        # Compare all 17 rows, including the reset tick and subsequent handoffs.
+        for row, (q_b, q_py) in enumerate(zip(other["estimated_attitude"], python["estimated_attitude"])):
+            assert _error_rad(q_b, q_py) < 1e-7, (name, row)
+        for mode in np.unique(modes):
+            selected = modes == mode
+            # On Windows the carried EKF's symmetric off-diagonal entries near
+            # -1.33e-8 can differ by 2.50e-14. Keep this floor local to that mode.
+            windows_ekf = sys.platform == "win32" and mode == 1 and not reset_fine
             np.testing.assert_allclose(
-                other["estimated_covariance"][rows][selected],
-                python["estimated_covariance"][rows][selected],
-                rtol=relative,
-                atol=2e-14 if mode == 1 and not reset_fine else 1e-14,
+                other["estimated_covariance"][selected],
+                python["estimated_covariance"][selected],
+                rtol=1e-6,
+                atol=2e-14 if windows_ekf else 1e-14,
                 err_msg=f"{name} covariance in mode {mode}, reset_fine={reset_fine}",
             )
         np.testing.assert_allclose(
-            other["estimated_sensor_biases"][rows],
-            python["estimated_sensor_biases"][rows],
-            rtol=relative,
+            other["estimated_sensor_biases"],
+            python["estimated_sensor_biases"],
+            rtol=1e-6,
             atol=1e-14,
+            err_msg=f"{name} sensor biases, reset_fine={reset_fine}",
         )
     # Carried, the EKF starts on QUEST's attitude; reset, on its own prior.
     first_fine = 4
@@ -228,16 +228,23 @@ def test_mode_without_estimator_matches_across_backends() -> None:
             SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
             ADCSSubsystem(sensors=_sensors(), state_machine=machine),
         )
-        results[backend] = simulate(
-            satellite,
-            Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
-            DynamicsConfig(forces=[], torques=[]),
-            _state(),
-            CoupledSolver(CoupledRK4Propagator(1.0), tf=10.0),
-            backend=backend,
-            resultsformat=ResultsFormat(N=1, estimated_attitude=True, estimated_covariance=True),
-            seed=3,
-        ).satellites["sat_000"].fields
+        results[backend] = (
+            simulate(
+                satellite,
+                Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
+                DynamicsConfig(forces=[], torques=[]),
+                _state(),
+                CoupledSolver(CoupledRK4Propagator(1.0), tf=10.0),
+                backend=backend,
+                resultsformat=ResultsFormat(
+                    N=1, estimated_attitude=True, estimated_covariance=True
+                ),
+                seed=3,
+                onboard_inputs=OnboardInputs(orbit="ideal"),
+            )
+            .satellites["sat_000"]
+            .fields
+        )
     python = results["Python"]
     off = np.zeros(11, dtype=bool)
     off[4:7] = True

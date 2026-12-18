@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    IGRF14,
     ADCSSubsystem,
     AttitudeSolver,
     AttitudeState,
@@ -28,20 +29,20 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     KeplerianOrbitalPropagator,
     Magnetorquer,
     OrbitalSolver,
     OrbitalState,
-    RK4AttitudePropagator,
     ResultsFormat,
+    RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
     Solver,
     State,
     simulate,
 )
-from GenADCS.backends.python.hardware import BDot
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, BDot
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 
 GAIN = 3.0e4
@@ -52,19 +53,19 @@ INERTIA = np.diag((0.08, 0.06, 0.03))
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 
 
-def _solver(path: str):
+def _solver(path: str, tf: float = TF):
     if path == "split":
         return Solver(
             orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=DT)),
             attitude=AttitudeSolver(RK4AttitudePropagator(dt=DT)),
-            tf=TF,
+            tf=tf,
             progress=False,
         )
     propagator = {
         "coupled_rk4": CoupledRK4Propagator,
         "coupled_dop853": CoupledDOP853Propagator,
     }[path]
-    return CoupledSolver(propagator(dt=DT), tf=TF, progress=False)
+    return CoupledSolver(propagator(dt=DT), tf=tf, progress=False)
 
 
 @pytest.mark.parametrize(
@@ -142,3 +143,63 @@ def test_controller_without_state_machine_detumbles(backend: str, path: str) -> 
     energy = 0.5 * np.einsum("ij,jk,ik->i", rate, INERTIA, rate)
     assert np.all(np.diff(energy) <= 1e-12 * energy[0])
     assert energy[-1] < 0.99 * energy[0]
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("path", ("coupled_rk4", "coupled_dop853", "split"))
+@pytest.mark.parametrize("record", (False, True))
+def test_bdot_only_needs_the_nadir_frame_for_recording(
+    backend: str, path: str, record: bool
+) -> None:
+    """At rest there is no tangent for the active nadir frame at the first tick."""
+    machine = ADCSStateMachine(
+        initial="detumble",
+        modes=[ADCSMode("detumble", goal=NadirGoal(), controller=BDot(gain=GAIN))],
+    )
+    adcs = ADCSSubsystem(
+        magnetorquers=[
+            Magnetorquer((0.0, 0.0, 0.0), tuple(axis), MAX_DIPOLE) for axis in np.eye(3)
+        ],
+        sensors=[
+            Magnetometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-18 * np.eye(3), np.zeros(3))
+        ],
+        state_machine=machine,
+        N=1,
+    )
+    satellite = Satellite(
+        geometry=SatelliteGeometry(mass=6.0, inertia=INERTIA, panels=[]), adcs=adcs
+    )
+    state = State(
+        attitude=AttitudeState(orientation=IDENTITY, rates=(0.06, -0.05, 0.04)),
+        orbit=OrbitalState.from_cartesian(
+            position=(6_900_000.0, 0.0, 0.0),
+            velocity=(0.0, 0.0, 0.0),
+            julian_date=2_461_000.5,
+        ),
+    )
+    args = (
+        satellite,
+        Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        _solver(path, tf=0.0),
+    )
+    fields = ResultsFormat(N=1, goal_attitude=record, commanded_magnetic_dipole=True)
+    if record:
+        with pytest.raises(ValueError, match="reference direction is undefined"):
+            simulate(*args, backend=backend, resultsformat=fields)
+        return
+
+    # B-dot consumes magnetometer readings only. It has no navigation solution.
+    run = simulate(*args, backend=backend, resultsformat=fields)
+    np.testing.assert_array_equal(
+        run.satellites["sat_000"].fields["commanded_magnetic_dipole"][0], np.zeros(3)
+    )
+
+    # Pre-policy runs evaluated the goal even for a sensor-only controller.
+    config = run.configuration
+    assert config is not None
+    config["version"] = 1
+    del config["onboard_inputs"], config["has_model_block"]
+    with pytest.raises(ValueError, match="reference direction is undefined"):
+        run.rerun()

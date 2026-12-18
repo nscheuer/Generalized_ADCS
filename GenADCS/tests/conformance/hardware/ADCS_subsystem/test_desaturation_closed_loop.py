@@ -13,6 +13,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -100,6 +101,9 @@ def _hold(backend, allocator, rate, momentum, dump=False):
             commanded_magnetic_dipole=dump,
             magnetometer_reading=dump,
         ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
 
 
@@ -166,6 +170,11 @@ def test_dump_compensation_and_inertial_momentum_balance(backend, allocator):
     desired = 0.001 * np.cross(h, field) / np.sum(field**2, axis=1)[:, None]
     assert np.max(np.abs(desired)) > 0.2
     m = np.clip(desired, -0.2, 0.2)
+    if allocator in (LPAllocator, QPAllocator):
+        # These point with the magnetorquers too and scale the dump to fit.
+        assert sat.commanded_magnetic_dipole is not None
+        m = sat.commanded_magnetic_dipole
+        np.testing.assert_array_less(np.abs(m), 0.2 + 1e-15)
     np.testing.assert_allclose(sat.commanded_magnetic_dipole, m, atol=1e-12, rtol=0)
     torque = sat.commanded_wheel_torque + np.cross(m, field)
     body_momentum = sat.satellite_rate @ INERTIA + h

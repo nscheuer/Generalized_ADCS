@@ -1,3 +1,6 @@
+// For vectors in the same frame, skew(a) times b is the cross product a x b.
+// See docs/source/CONVENTIONS.md.
+
 #ifndef ADCS_OMNI_HELPERS_VECTOR_HPP
 #define ADCS_OMNI_HELPERS_VECTOR_HPP
 
@@ -25,7 +28,12 @@ Eigen::VectorXd unit(const Eigen::VectorXd &vector);
 /// @brief Construct the 3x3 skew-symmetric matrix [v]_x of a 3D vector.
 /// @param vector 3D vector [x, y, z].
 /// @return 3x3 skew-symmetric matrix.
-Eigen::Matrix3d skew(const Eigen::Vector3d &vector);
+inline Eigen::Matrix3d skew(const Eigen::Vector3d &vector) {
+  Eigen::Matrix3d result;
+  result << 0.0, -vector[2], vector[1], vector[2], 0.0, -vector[0], -vector[1],
+      vector[0], 0.0;
+  return result;
+}
 } // namespace omni::math
 
 #endif // ADCS_OMNI_HELPERS_VECTOR_HPP

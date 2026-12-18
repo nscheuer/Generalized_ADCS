@@ -25,6 +25,7 @@ from GenADCS import (
     DE421,
     IGRF14,
     NRLMSISE00,
+    OnboardInputs,
     WMM,
     ADCSSubsystem,
     AttitudeState,
@@ -43,6 +44,7 @@ from GenADCS import (
     SpaceWeather,
     State,
     simulate,
+    with_model_dipole,
 )
 from GenADCS.backends.python.dynamics import (
     ProjectedAreaDragTorqueModel,
@@ -106,6 +108,7 @@ def _magnetorquer_run(backend: str, kind: str, propagation: str) -> np.ndarray:
             OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 5_382.9, 5_382.9), 2_461_000.5),
         ),
         CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=600.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(N=4, estimated_attitude=True, estimated_rate=True),
         seed=3,
@@ -129,34 +132,38 @@ def _disturbance_run(backend: str, kind: str, modelled: tuple[str, ...]) -> np.n
     """1200 s at 300 km, slow tumble, truth with all four disturbance torques."""
     geometry = SatelliteGeometry(4.0, np.diag((8.3e-3, 6.3e-3, 3.3e-3)), PANELS)
     rate = np.array([0.002, -0.001, 0.003])
-    result = simulate(
-        Satellite(
-            geometry,
-            ADCSSubsystem(
-                sensors=[],
-                estimator=estimator(kind, IDENTITY, rate, 1e-16, 1e-24, disturbance_torques=modelled),
-                N=4,
-            ),
+    sat = Satellite(
+        geometry,
+        ADCSSubsystem(
+            sensors=[],
+            estimator=estimator(kind, IDENTITY, rate, 1e-16, 1e-24, disturbance_torques=modelled),
+            N=4,
         ),
+    )
+    dynamics = DynamicsConfig(
+        forces=[],
+        torques=[
+            StaticGravityGradientModel(geometry),
+            StaticResidualDipoleModel(np.array([0.05, -0.03, 0.02])),
+            ProjectedAreaDragTorqueModel(geometry),
+            ProjectedAreaSRPTorqueModel(geometry),
+        ],
+    )
+    result = simulate(
+        sat,
         Environment(
             planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14(), atmosphere=NRLMSISE00()
         ),
-        DynamicsConfig(
-            forces=[],
-            torques=[
-                StaticGravityGradientModel(geometry),
-                StaticResidualDipoleModel(np.array([0.05, -0.03, 0.02])),
-                ProjectedAreaDragTorqueModel(geometry),
-                ProjectedAreaSRPTorqueModel(geometry),
-            ],
-        ),
+        dynamics,
         State(
             AttitudeState(IDENTITY, rate),
             OrbitalState.from_cartesian((6_678_137.0, 0.0, 0.0), (0.0, 7_726.0, 0.0), 2_461_000.5),
         ),
         CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=1200.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(N=4, estimated_attitude=True, estimated_rate=True),
+        model_satellite=with_model_dipole(sat, dynamics),
         seed=2,
     )
     return _attitude_error_deg(next(iter(result.satellites.values())))
@@ -193,16 +200,21 @@ def test_wmm_dipole_prediction_without_magnetometer(backend: str, kind: str) -> 
     predictor = estimator(
         kind, IDENTITY, np.zeros(3), 1e-16, 1e-24, disturbance_torques=("residual_dipole",)
     )
+    sat = Satellite(
+        SatelliteGeometry(10.0, inertia), ADCSSubsystem(sensors=[], estimator=predictor, N=1)
+    )
     result = simulate(
-        Satellite(SatelliteGeometry(10.0, inertia), ADCSSubsystem(sensors=[], estimator=predictor, N=1)),
+        sat,
         Environment(magnetic_field=WMM()),
-        DynamicsConfig(forces=[], torques=[StaticResidualDipoleModel(dipole)]),
+        DynamicsConfig(forces=[], torques=[]),
         State(
             AttitudeState(IDENTITY, np.zeros(3)),
             OrbitalState.from_cartesian(position, (-5200.0, 6100.0, 0.0), 2460676.5),
         ),
         CoupledSolver(CoupledRK4Propagator(dt), tf=dt, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
+        model_satellite=with_model_dipole(sat, dipole),
         resultsformat=ResultsFormat(estimated_rate=True),
     ).satellites["sat_000"]
     expected = dt * np.linalg.solve(inertia, np.cross(dipole, field))
@@ -245,6 +257,7 @@ def test_estimator_drag_uses_configured_atmosphere(backend: str, model: str) -> 
         DynamicsConfig(forces=[], torques=[]),
         State(AttitudeState(IDENTITY, np.zeros(3)), OrbitalState.from_cartesian(position, velocity, jd)),
         CoupledSolver(CoupledRK4Propagator(dt), tf=dt, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(estimated_rate=True),
     ).satellites["sat_000"]

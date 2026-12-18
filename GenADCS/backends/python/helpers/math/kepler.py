@@ -2,6 +2,9 @@
 
 Kept under ``helpers`` so that both the orbital propagators and the attitude
 goals can use it without importing each other.
+
+Use GCRF position in m, velocity in m/s and time step in seconds.
+See docs/source/CONVENTIONS.md.
 """
 
 import math
@@ -12,13 +15,18 @@ from numba import njit
 
 @njit(cache=True, nogil=True)
 def _stumpff(z: float) -> tuple[float, float]:
-    if z > 1e-8:
-        root = math.sqrt(z)
-        return (1.0 - math.cos(root)) / z, (root - math.sin(root)) / root**3
-    if z < -1e-8:
-        root = math.sqrt(-z)
-        return (math.cosh(root) - 1.0) / -z, (math.sinh(root) - root) / root**3
-    return 0.5 - z / 24.0 + z * z / 720.0, 1.0 / 6.0 - z / 120.0 + z * z / 5040.0
+    # Avoid cancellation in both numerators. At |z| <= 0.01 the next
+    # Taylor terms are smaller than 3e-19, below double precision here.
+    if abs(z) <= 0.01:
+        c = 0.5 - z * (1 / 24 - z * (1 / 720 - z * (1 / 40320 - z / 3628800)))
+        s = 1 / 6 - z * (1 / 120 - z * (1 / 5040 - z * (1 / 362880 - z / 39916800)))
+        return c, s
+    root = math.sqrt(abs(z))
+    if z > 0.0:
+        half_sine = math.sin(0.5 * root)
+        return 2.0 * half_sine**2 / z, (root - math.sin(root)) / root**3
+    half_sinh = math.sinh(0.5 * root)
+    return 2.0 * half_sinh**2 / -z, (math.sinh(root) - root) / root**3
 
 
 @njit(cache=True, nogil=True)
@@ -56,10 +64,12 @@ def keplerian_step(
 
     z = alpha * chi * chi
     c, s = _stumpff(z)
-    f = 1.0 - chi * chi * c / radius
+    # Apply the increments before rounding the result. Forming f and
+    # g_dot near one loses a small part of the radial correction every step.
+    f_minus_one = -chi * chi * c / radius
     g = dt - chi**3 * s / root_mu
-    next_position = f * position + g * velocity
+    next_position: np.ndarray = position + (f_minus_one * position + g * velocity)
     next_radius = np.linalg.norm(next_position)
     f_dot = root_mu / (next_radius * radius) * (z * s - 1.0) * chi
-    g_dot = 1.0 - chi * chi * c / next_radius
-    return next_position, f_dot * position + g_dot * velocity
+    g_dot_minus_one = -chi * chi * c / next_radius
+    return next_position, velocity + (f_dot * position + g_dot_minus_one * velocity)

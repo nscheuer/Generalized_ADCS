@@ -1,7 +1,9 @@
 """User-defined control laws through the public simulation entry point."""
 
 from dataclasses import replace
+from pathlib import Path
 from threading import Lock
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -15,7 +17,11 @@ from GenADCS import (
     CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
+    ControllerInput,
     CustomController,
+    OnboardInputs,
+    PointingKind,
+    PointingReference,
     DynamicsConfig,
     Environment,
     KeplerianOrbitalPropagator,
@@ -52,9 +58,17 @@ DT = 0.25
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 ORIGIN = (0.0, 0.0, 0.0)
 Z_AXIS = (0.0, 0.0, 1.0)
+IDEAL_BODY_INPUTS = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
 
 
-def _run(adcs, solver=None, backend="Python", *, save_to=None):
+def _run(
+    adcs: ADCSSubsystem,
+    solver: Solver | CoupledSolver | None = None,
+    backend: str = "Python",
+    *,
+    save_to: Path | None = None,
+    onboard_inputs: OnboardInputs = IDEAL_BODY_INPUTS,
+):
     adcs = replace(
         adcs,
         reaction_wheels=[ReactionWheel(ORIGIN, Z_AXIS, 1e-3, 0.025, 1.0)],
@@ -81,6 +95,7 @@ def _run(adcs, solver=None, backend="Python", *, save_to=None):
             estimated_rate=adcs.estimator is not None,
             gyroscope_reading=any(isinstance(s, Gyroscope) for s in adcs.sensors),
         ),
+        onboard_inputs=onboard_inputs,
     )
     if save_to is not None:
         result.save(save_to)
@@ -136,6 +151,7 @@ def test_saved_controller_requires_reattachment(build, tmp_path):
     entry = result.satellite_config["controller"]
     assert entry["requires_reattachment"] is True
     assert "kernel" not in entry["config"]
+    assert "with_pointing" not in entry["config"]
     saved = SimulationResult.load(path)
     # The law is Python code, which the file does not hold: the result says so.
     assert not saved.rerunnable
@@ -145,6 +161,7 @@ def test_saved_controller_requires_reattachment(build, tmp_path):
     restored = inputs["satellite"].adcs
     np.testing.assert_array_equal(restored.controller.params, controller.params)
     assert restored.controller.state_size == controller.state_size
+    assert cast(Any, restored).controller.with_pointing is False
     with pytest.raises(ValueError, match="Reattach the original CustomController"):
         simulate(**inputs)
     restored.controller = controller
@@ -217,7 +234,8 @@ def test_controller_receives_current_estimate_and_sensor_reading():
             sensors=[gyro],
             estimator=estimator,
             controller=CustomController(_feedback),
-        )
+        ),
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     )
     assert abs(result.estimated_rate[0, 2] - result.satellite_rate[0, 2]) > 1e-4
     np.testing.assert_allclose(
@@ -249,6 +267,12 @@ def test_nonfinite_output_is_rejected():
 def test_invalid_controller_configuration_is_rejected(kwargs):
     with pytest.raises(ValueError, match="params|state_size"):
         CustomController(_ramp, **kwargs)
+
+
+@pytest.mark.parametrize("build", [CustomController, CustomController.from_python])
+def test_pointing_opt_in_requires_a_bool(build: Any) -> None:
+    with pytest.raises(TypeError, match="with_pointing must be a bool"):
+        build(_ramp, with_pointing="false")
 
 
 @pytest.mark.parametrize("backend", ["cpp", "Rust"])
@@ -360,3 +384,227 @@ def test_python_callback_exception_stops_the_simulation():
     with pytest.raises(RuntimeError, match="controller failed"):
         _run(ADCSSubsystem(N=2, controller=CustomController.from_python(fail)))
     assert ticks == [0.0, 0.5]
+
+
+@pytest.mark.parametrize("constrain_roll", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+def test_custom_nadir_reference_matches_orbital_geometry(constrain_roll: bool, split: bool) -> None:
+    from GenADCS import NadirGoal
+
+    seen: list[PointingReference] = []
+
+    def observe(
+        inputs: ControllerInput,
+        state: np.ndarray,
+        wheel: np.ndarray,
+        dipole: np.ndarray,
+        pointing: PointingReference,
+    ) -> None:
+        seen.append(pointing)
+
+    ctrl = CustomController.from_python(observe, with_pointing=True)
+    goal = NadirGoal((0.0, 2.0, 0.0), constrain_roll=constrain_roll)
+    mode = ADCSMode("observe", goal=goal, controller=ctrl)
+    sm = ADCSStateMachine(initial="observe", modes=[mode])
+    solver = None
+    if split:
+        solver = Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(DT)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(DT)),
+            tf=1.5,
+            progress=False,
+        )
+    _run(
+        ADCSSubsystem(N=2, state_machine=sm),
+        solver,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
+    assert len(seen) == 4
+    ref = seen[0]
+    assert ref.kind == PointingKind.DIRECTION and ref.constrain_roll == constrain_roll
+    np.testing.assert_allclose(ref.boresight_b, [0, 1, 0], atol=1e-14)
+    np.testing.assert_allclose(ref.target_i, [-1, 0, 0], atol=1e-14)
+    np.testing.assert_allclose(ref.derivative_i, [0, -7612.6 / 6878137.0, 0], atol=1e-14)
+    assert seen[-1].target_i[1] < -0.001
+
+
+def _vector_law(
+    inputs: ControllerInput,
+    state: np.ndarray,
+    wheel: np.ndarray,
+    dipole: np.ndarray,
+    reference: PointingReference,
+) -> None:
+    if reference.kind != PointingKind.DIRECTION or not reference.constrain_roll:
+        raise ValueError("expected a two-axis reference")
+    # Inertial Y maps to body X, and inertial Z to body Y. This is a
+    # -120 degree turn around (1,1,1), up to quaternion sign.
+    q = reference.goal_attitude
+    overlap = 0.5 * (q[0] - q[1] - q[2] - q[3])
+    if not abs(abs(overlap) - 1.0) < 1e-12 or np.any(reference.goal_rate != 0.0):
+        raise ValueError("unexpected two-axis attitude or rate")
+    wheel[0] = 0.01 * reference.target_i[1]
+    dipole[0] = 0.05 * reference.boresight_b[0]
+    reference.boresight_b[:] = 0.0
+
+
+def _legacy_law(
+    inputs: ControllerInput, state: np.ndarray, wheel: np.ndarray, dipole: np.ndarray
+) -> None:
+    wheel[0] = -0.01 * inputs.goal_attitude[0]
+    dipole[0] = 0.1
+
+
+def test_pointing_kernel_gets_first_correspondence_and_legacy_mode_keeps_abi():
+    from GenADCS import TwoVectorGoal
+
+    x, y = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+    vector = CustomController(_vector_law, with_pointing=True)
+    goal = TwoVectorGoal((y, Z_AXIS), (x, y))
+    machine = ADCSStateMachine(
+        initial="observe",
+        modes=[
+            ADCSMode("observe", goal=goal, controller=vector),
+            ADCSMode(
+                "point", goal=QuaternionGoal(IDENTITY), controller=CustomController(_legacy_law)
+            ),
+        ],
+        timeline=[(1.0, "point"), (1.5, "observe")],
+    )
+    result = _run(ADCSSubsystem(N=2, state_machine=machine))
+    assert result.commanded_wheel_torque is not None
+    assert result.commanded_magnetic_dipole is not None
+    np.testing.assert_allclose(
+        result.commanded_wheel_torque[:, 0], [0.01] * 4 + [-0.01] * 2 + [0.01]
+    )
+    np.testing.assert_allclose(
+        result.commanded_magnetic_dipole[:, 0], [0.05] * 4 + [0.1] * 2 + [0.05]
+    )
+
+
+@pytest.mark.parametrize(
+    "goal", [None, QuaternionGoal(np.array([0.0, 1.0, 0.0, 0.0]), Z_AXIS), AngularRateGoal(Z_AXIS)]
+)
+def test_callback_does_not_invent_a_direction(
+    goal: QuaternionGoal | AngularRateGoal | None,
+) -> None:
+    seen: list[PointingReference] = []
+
+    def observe(
+        inputs: ControllerInput,
+        state: np.ndarray,
+        wheel: np.ndarray,
+        dipole: np.ndarray,
+        pointing: PointingReference,
+    ) -> None:
+        seen.append(pointing)
+
+    ctrl = CustomController.from_python(observe, with_pointing=True)
+    if goal is None:
+        adcs = ADCSSubsystem(N=2, controller=ctrl)
+    else:
+        mode = ADCSMode("observe", goal=goal, controller=ctrl)
+        sm = ADCSStateMachine(initial="observe", modes=[mode])
+        adcs = ADCSSubsystem(N=2, state_machine=sm)
+    _run(adcs)
+    assert len(seen) == 4
+    for ref in seen:
+        if isinstance(goal, QuaternionGoal):
+            assert ref.kind == PointingKind.ATTITUDE
+            np.testing.assert_array_equal(ref.goal_attitude, [0, 1, 0, 0])
+        else:
+            assert ref.kind == PointingKind.NONE
+            assert np.isnan(ref.goal_attitude).all()
+        if goal is None:
+            assert np.isnan(ref.goal_rate).all()
+        else:
+            np.testing.assert_array_equal(ref.goal_rate, Z_AXIS)
+        assert not ref.constrain_roll
+        for value in (ref.target_i, ref.derivative_i, ref.boresight_b):
+            assert np.isnan(value).all()
+
+
+def _attitude_law(
+    inputs: ControllerInput,
+    state: np.ndarray,
+    wheel: np.ndarray,
+    dipole: np.ndarray,
+    reference: PointingReference,
+) -> None:
+    if reference.kind != PointingKind.ATTITUDE or not np.isnan(reference.target_i).all():
+        raise ValueError("expected a quaternion without a sightline")
+    wheel[0] = 0.01 * reference.goal_attitude[1]
+    dipole[0] = reference.goal_rate[2]
+    # Even a misbehaving law must not damage later commands.
+    reference.goal_attitude[:] = 0.0
+    reference.goal_rate[:] = 0.0
+
+
+def test_compiled_attitude_reference_tracks_timeline_and_isolates_goal_arrays() -> None:
+    ctrl = CustomController(_attitude_law, with_pointing=True)
+    attitude = np.array([0.0, 1.0, 0.0, 0.0])
+    initial = QuaternionGoal(attitude, (0.0, 0.0, 0.125))
+    mode = ADCSMode("point", goal=initial, controller=ctrl)
+    machine = ADCSStateMachine(
+        initial="point", modes=[mode], timeline=[(1.0, QuaternionGoal(IDENTITY))]
+    )
+    result = _run(ADCSSubsystem(N=2, state_machine=machine))
+    assert result.commanded_wheel_torque is not None
+    assert result.commanded_magnetic_dipole is not None
+    np.testing.assert_allclose(result.commanded_wheel_torque[:, 0], [0.01] * 4 + [0.0] * 3)
+    np.testing.assert_allclose(result.commanded_magnetic_dipole[:, 0], [0.125] * 4 + [0.0] * 3)
+
+
+def test_missing_rate_keeps_target_and_spin_about_boresight_does_not_steer_it():
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.custom import (
+        pointing_reference,
+    )
+
+    missing = pointing_reference(IDENTITY, np.full(3, np.nan), Z_AXIS, 0)
+    assert missing.kind == PointingKind.DIRECTION and not missing.constrain_roll
+    np.testing.assert_array_equal(missing.target_i, Z_AXIS)
+    assert np.isnan(missing.derivative_i).all()
+    spin = pointing_reference(IDENTITY, np.array([0.0, 0.0, 2.0]), Z_AXIS, 1)
+    np.testing.assert_array_equal(spin.derivative_i, ORIGIN)
+
+
+def test_goal_changes_refresh_the_reference_and_replay_keeps_opt_in(tmp_path: Path) -> None:
+    from GenADCS import VectorGoal
+
+    def track(
+        inputs: ControllerInput,
+        state: np.ndarray,
+        wheel: np.ndarray,
+        dipole: np.ndarray,
+        reference: PointingReference,
+    ) -> None:
+        if reference.kind == PointingKind.DIRECTION:
+            wheel[0] = 0.01 * reference.target_i[1]
+            dipole[0] = 0.05 * reference.boresight_b[0]
+
+    controller = CustomController.from_python(track, with_pointing=True)
+    x, y = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+    machine = ADCSStateMachine(
+        initial="track",
+        modes=[ADCSMode("track", goal=VectorGoal(y, x), controller=controller)],
+        timeline=[(0.5, QuaternionGoal(IDENTITY)), (1.0, VectorGoal((0.0, -1.0, 0.0)))],
+    )
+    path = tmp_path / "pointing.h5"
+    result = _run(ADCSSubsystem(N=2, state_machine=machine), save_to=path)
+    assert result.commanded_wheel_torque is not None
+    assert result.commanded_magnetic_dipole is not None
+    np.testing.assert_allclose(
+        result.commanded_wheel_torque[:, 0], [0.01] * 2 + [0.0] * 2 + [-0.01] * 3
+    )
+    np.testing.assert_allclose(result.commanded_magnetic_dipole[:, 0], [0.05] * 2 + [0.0] * 5)
+
+    saved = SimulationResult.load(path)
+    assert not saved.rerunnable
+    adcs = cast(Any, saved).to_inputs()["satellite"].adcs
+    assert adcs.state_machine.modes[0].controller.with_pointing is True
+    with pytest.raises(ValueError, match="Reattach the original CustomController"):
+        _run(adcs)
+    adcs.state_machine = machine
+    np.testing.assert_array_equal(_run(adcs).commanded_wheel_torque, result.commanded_wheel_torque)

@@ -42,4 +42,17 @@ impl NativeMagneticField {
             Self::Wmm(model) => model.field_inertial_tesla(position, jd),
         }
     }
+    /// Field [T] and its exact time derivative [T/s] along `velocity`.
+    pub fn field_and_rate_inertial_tesla(
+        &self,
+        position: [f64; 3],
+        velocity: [f64; 3],
+        jd: f64,
+    ) -> Result<([f64; 3], [f64; 3]), String> {
+        match self {
+            Self::Igrf(model) => model.field_and_rate_inertial_tesla(position, velocity, jd),
+            Self::Chaos(model) => model.field_and_rate_inertial_tesla(position, velocity, jd),
+            Self::Wmm(model) => model.field_and_rate_inertial_tesla(position, velocity, jd),
+        }
+    }
 }

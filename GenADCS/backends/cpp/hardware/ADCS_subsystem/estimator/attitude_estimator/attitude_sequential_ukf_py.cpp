@@ -1,4 +1,5 @@
 #include "attitude_sequential_ukf.hpp"
+#include "skipped_updates_py.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -8,8 +9,7 @@ namespace py = pybind11;
 using namespace omni::hardware::estimator;
 
 void bind_estimator_sequential_ukf(py::module_ &m) {
-  m.def("sample_ukf", &AttitudeSequentialUKF::sample,
-        py::call_guard<py::gil_scoped_release>());
+  m.def("sample_ukf", counted_sample(&AttitudeSequentialUKF::sample));
   py::class_<AttitudeSequentialUKF, AttitudeEstimator>(m,
                                                        "AttitudeSequentialUKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
@@ -38,7 +38,7 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
-           py::arg("fine_sensor_underweighting") = false,
+           py::arg("fine_sensor_underweighting") = true,
            py::arg("record") = std::set<std::string>{},
            py::arg("fine_sensor_no_reading_update") = false,
            py::arg("propagation") = "dynamics",
@@ -76,14 +76,16 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
          double alpha, double beta, double kappa,
          bool fine_sensor_underweighting, bool no_reading_update,
          bool sun_lit) {
+        const CountedSensors counted(sensors);
         const State result = AttitudeSequentialUKF::step(
-            {q, w, p}, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, fine_sensor_underweighting, no_reading_update, sun_lit);
+            {q, w, p}, acceleration_psd, dt, readings, counted.sensors(), alpha, beta, kappa,
+            fine_sensor_underweighting, no_reading_update, sun_lit);
+        counted.warn();
         return py::make_tuple(result.quaternion, result.rate, result.covariance);
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("dt"), py::arg("readings"), py::arg("sensors"),
       py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
-      py::arg("fine_sensor_underweighting") = false,
+      py::arg("fine_sensor_underweighting") = true,
       py::arg("no_reading_update") = false, py::arg("sun_lit") = false);
 }

@@ -29,6 +29,7 @@ from .ADCS_subsystem import (
     ReactionWheel,
     Thruster,
     Wisniewski,
+    WisniewskiPD,
 )
 from .OBC_subsystem import (
     ACEAbove,
@@ -43,6 +44,7 @@ from .OBC_subsystem import (
     CovarianceAbove,
     CovarianceBelow,
     CovarianceMonitor,
+    EstimatorFailed,
     EstimatorValid,
     FDIR,
     FDIRMonitor,
@@ -89,6 +91,7 @@ __all__ = [
     "Lovera",
     "MagSpin",
     "Wisniewski",
+    "WisniewskiPD",
     "AttitudeController",
     "Feedforward",
     "Passthrough",
@@ -130,6 +133,7 @@ __all__ = [
     "WheelSaturationAbove",
     "RateErrorBelow",
     "RateErrorAbove",
+    "EstimatorFailed",
     "EstimatorValid",
     "And",
     "Or",

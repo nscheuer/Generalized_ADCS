@@ -36,6 +36,20 @@ inline Runtime runtime_from_python(
     const pybind11::object &p,
     std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
+  r.report_first_skip = [](std::size_t sensor, double time) {
+    pybind11::gil_scoped_acquire acquire;
+    pybind11::module_::import("GenADCS.backends.shared.skipped_updates")
+        .attr("warn_first_skip")(sensor, time);
+  };
+  const auto inputs = pybind11::getattr(p, "onboard_inputs", pybind11::none());
+  if (!inputs.is_none()) {
+    r.onboard_inputs = OnboardInputs{
+        inputs.attr("attitude").cast<std::string>() == "ideal",
+        inputs.attr("angular_rate").cast<std::string>() == "ideal",
+        inputs.attr("orbit").cast<std::string>() == "ideal",
+        inputs.attr("on_missing").cast<std::string>() == "inhibit",
+        pybind11::getattr(p, "onboard_member", pybind11::int_(0)).cast<std::size_t>()};
+  }
   r.mu = p.attr("mu").cast<double>();
   r.radius = p.attr("radius").cast<double>();
   r.mass = p.attr("mass").cast<double>();
@@ -128,21 +142,24 @@ inline Runtime runtime_from_python(
         p.attr("disturbance_force_nominal").cast<Eigen::Vector3d>();
     const auto factors =
         p.attr("disturbance_factors").attr("tolist")().cast<std::vector<std::vector<std::vector<double>>>>();
+    r.disturbance_profiles =
+        p.attr("disturbance_profiles").cast<std::vector<Eigen::Matrix3d>>();
     const auto arms = p.attr("disturbance_arms").attr("tolist")().cast<std::vector<std::vector<double>>>();
     r.disturbance_is_force = p.attr("disturbance_is_force").attr("tolist")().cast<std::vector<bool>>();
     r.disturbance_streams = p.attr("disturbance_streams").attr("tolist")().cast<std::vector<std::uint32_t>>();
+    if (arms.size() != factors.size() ||
+        (!r.disturbance_profiles.empty() && r.disturbance_profiles.size() != factors.size()) ||
+        r.disturbance_is_force.size() != factors.size() ||
+        r.disturbance_streams.size() != factors.size())
+      throw std::invalid_argument("body disturbance arrays must have matching lengths");
     for (std::size_t k = 0; k < factors.size(); ++k) {
       Eigen::Matrix3d factor;
       for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
           factor(i, j) = factors[k].at(i).at(j);
       r.disturbance_factors.push_back(factor);
-      r.disturbance_arms.emplace_back(arms[k].at(0), arms[k].at(1), arms[k].at(2));
+      r.disturbance_arms.emplace_back(arms.at(k).at(0), arms.at(k).at(1), arms.at(k).at(2));
     }
-    if (r.disturbance_arms.size() != r.disturbance_factors.size() ||
-        r.disturbance_is_force.size() != r.disturbance_factors.size() ||
-        r.disturbance_streams.size() != r.disturbance_factors.size())
-      throw std::invalid_argument("body disturbance arrays must have matching lengths");
     r.body_fixed_force = p.attr("body_fixed_force").cast<bool>();
     r.disturbance_torque_b = r.disturbance_torque_nominal;
     r.disturbance_force_b = r.disturbance_force_nominal;

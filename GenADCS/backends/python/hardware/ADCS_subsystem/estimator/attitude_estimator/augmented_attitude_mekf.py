@@ -21,6 +21,8 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
+
 from ...sensors.kernels import (
     fine_direction_available,
     fine_direction_measurement,
@@ -28,8 +30,22 @@ from ...sensors.kernels import (
     vector_measurement,
 )
 from .attitude_sequential_ukf import _record_measurement_diagnostics
+from .augmented_process import _build_inertia
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve, magnetic_projection
+from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
+
+
+# kg m^2. Keep estimated diagonal moments away from zero in the rate
+# dynamics. The floor alone cannot ensure a positive definite tensor.
+_INERTIA_FLOOR = 1e-5
+
+
+@njit(cache=True, nogil=True)
+def clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
+    if aug_meta[1] == 1:
+        idx_j = aug_meta[2]
+        for k in range(3):
+            aug_state[idx_j + k] = max(aug_state[idx_j + k], _INERTIA_FLOOR)
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -78,9 +94,9 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
     3. Residual magnetic dipole ``[mx, my, mz]`` in body frame [A m^2]
     4. External disturbance torque ``[tx, ty, tz]`` in body frame [N m]
 
-    Each augmented block is a random walk. When the inertia, dipole or torque
-    block is enabled, the rate is predicted with Euler's equations; otherwise
-    it is propagated as constant between samples.
+    Each augmented block is a random walk. By default the simulated
+    estimator predicts the rate with Euler's equations, including when
+    sensor biases are the only additional states.
 
     Args:
         quaternion: Initial attitude estimate, a Hamilton quaternion (scalar
@@ -127,12 +143,12 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         external_torque_psd: Random-walk spectral density of the torque
             [(N m)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose diagonal
             is used. Default 0.
-        inertia: Known inertia matrix [kg m^2], a symmetric 3x3 matrix, used
-            in Euler's equations when an inertia, dipole or torque block is
-            enabled and the inertia itself is not estimated. Default None:
-            the simulation passes the spacecraft's own inertia (the identity
-            if none is given). Unused when no dynamics block is enabled,
-            because the rate is then propagated as constant.
+        propagation, inertia, disturbance_torques, control_noise: Simulation
+            process model as in ``AttitudeEstimator``. The default is
+            ``"dynamics"``. Use ``"constant_rate"`` for the previous bias-only
+            prediction. Estimating inertia, dipole or torque requires dynamics.
+            Estimated inertia and dipole replace their fixed model values.
+            Estimated external torque adds to the specified disturbances.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -165,7 +181,10 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         estimate_external_torque: bool = False,
         initial_external_torque: np.ndarray | None = None,
         external_torque_psd: float | np.ndarray = 0.0,
+        propagation: str = "dynamics",
         inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -174,6 +193,10 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -213,13 +236,10 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             self.initial_external_torque = np.zeros(3, dtype=np.float64)
             self.external_torque_psd = np.zeros(3, dtype=np.float64)
 
-        if inertia is not None:
-            j = np.asarray(inertia, dtype=np.float64)
-            if j.shape != (3, 3) or not np.all(np.isfinite(j)) or not np.allclose(j, j.T):
-                raise ValueError("inertia must be a finite symmetric 3x3 matrix")
-            self.inertia: np.ndarray | None = np.ascontiguousarray(j)
-        else:
-            self.inertia = None
+        if propagation == "constant_rate" and (
+            self.estimate_inertia or self.estimate_residual_dipole or self.estimate_external_torque
+        ):
+            raise ValueError("estimating inertia, dipole or external torque requires dynamics propagation")
 
         min_aug = (
             (6 if self.estimate_inertia else 0)
@@ -235,13 +255,6 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         self, sensors: tuple[object, ...] | list[object] | None = None, satellite_inertia: np.ndarray | None = None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia."""
-        bias_widths = {
-            "Gyroscope": 3,
-            "Magnetometer": 3,
-            "CoarseSunSensor": 1,
-            "FineSunSensor": 2,
-            "FineEarthSensor": 2,
-        }
         sensor_list = list(sensors) if sensors is not None else []
         sensor_bias_map = np.full((len(sensor_list), 2), -1, dtype=np.int64)
         n_bias = 0
@@ -249,7 +262,7 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             if getattr(sensor, "estimate_bias", False):
                 if type(sensor).__name__ == "AutonomousStarTracker":
                     raise ValueError("AutonomousStarTracker has no bias states; set estimate_bias=False")
-                w = bias_widths.get(type(sensor).__name__, 0)
+                w = sensor_bias_width(sensor)
                 if w > 0:
                     sensor_bias_map[idx, 0] = n_bias
                     sensor_bias_map[idx, 1] = w
@@ -316,21 +329,6 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             nom_inertia = np.eye(3, dtype=np.float64)
 
         return aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia
-
-
-@njit(cache=True, nogil=True)
-def _build_inertia(j6: np.ndarray) -> np.ndarray:
-    j = np.empty((3, 3), dtype=np.float64)
-    j[0, 0] = j6[0]
-    j[1, 1] = j6[1]
-    j[2, 2] = j6[2]
-    j[0, 1] = j6[3]
-    j[1, 0] = j6[3]
-    j[0, 2] = j6[4]
-    j[2, 0] = j6[4]
-    j[1, 2] = j6[5]
-    j[2, 1] = j6[5]
-    return j
 
 
 @njit(cache=True, nogil=True)
@@ -403,6 +401,56 @@ def _rk4_propagate_state(
 
 
 @njit(cache=True, nogil=True)
+def _check_augmented_layout(aug_state, p, aug_psd, aug_meta):
+    """Check the layout returned by build_augmented_config before indexing it."""
+    n = aug_state.size
+    if p.shape != (6 + n, 6 + n) or aug_psd.size != n:
+        raise ValueError("augmented state, covariance and PSD dimensions must agree")
+    if aug_meta.size != 8 or aug_meta[7] != n or aug_meta[0] < 0 or aug_meta[0] > n:
+        raise ValueError("invalid aug_meta dimensions")
+    for i in (1, 3, 5):
+        width = 6 if i == 1 else 3
+        if aug_meta[i] == 0:
+            continue
+        start = aug_meta[i + 1]
+        if aug_meta[i] != 1 or start < aug_meta[0] or start > n - width:
+            raise ValueError("invalid aug_meta block layout")
+        # Biases occupy the prefix. Other active blocks may occur in any order.
+        for j in range(1, i, 2):
+            if aug_meta[j] == 1:
+                other = aug_meta[j + 1]
+                if start < other + (6 if j == 1 else 3) and other < start + width:
+                    raise ValueError("overlapping aug_meta blocks")
+
+
+@njit(cache=True, nogil=True)
+def _check_bias_map(sensor_bias_map: np.ndarray, codes: np.ndarray, n_bias: int) -> np.ndarray:
+    """Omitted trailing rows denote sensors with no bias estimate."""
+    rows = sensor_bias_map.shape[0]
+    if rows > codes.size or sensor_bias_map.shape[1] != 2:
+        raise ValueError("sensor_bias_map must have two columns and at most one row per sensor")
+    for i in range(rows):
+        offset, width = sensor_bias_map[i, 0], sensor_bias_map[i, 1]
+        if offset == -1 and width == -1:
+            continue
+        code = codes[i]
+        expected = 3 if code in (0, 1) else 1 if code == 3 else 2 if code in (4, 5) else 0
+        if not expected or width != expected or offset < 0 or offset > n_bias - width:
+            raise ValueError("sensor_bias_map entry outside the configured bias block")
+        # Widen narrow integer maps before adding endpoints with JIT disabled.
+        end = int(offset) + int(width)
+        for j in range(i):
+            other, size = sensor_bias_map[j, 0], sensor_bias_map[j, 1]
+            if other >= 0 and other < end and offset < int(other) + int(size):
+                raise ValueError("overlapping sensor_bias_map rows")
+    if rows < codes.size:
+        padded = np.full((codes.size, 2), -1, dtype=sensor_bias_map.dtype)
+        padded[:rows] = sensor_bias_map
+        return padded
+    return sensor_bias_map
+
+
+@njit(cache=True, nogil=True)
 def predict_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -418,16 +466,19 @@ def predict_augmented(
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate nominal state, augmented parameters (random walk), and full covariance."""
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     n_total = p.shape[0]
     n_aug = aug_state.size
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
 
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
 
     if not dynamic_mode:
+        # q maps inertial to body, so a body rate w turns it by -w * dt.
         rotation = -w * dt
         increment = rotation_vector_to_quaternion(rotation)
         q_next = normalize_quaternion(multiply(increment, q))
@@ -504,8 +555,18 @@ def correct_augmented(
 
 
 @njit(cache=True, nogil=True)
-def _correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov):
-    n_total = p.shape[0]
+def _correct_augmented_detail(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    residual: np.ndarray,
+    h: np.ndarray,
+    r_cov: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    n_total, m = 6 + aug_state.size, residual.size
+    if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
+        raise ValueError("inconsistent augmented correction dimensions")
     innovation = h @ p @ h.T + r_cov
     solved, ok = innovation_solve(innovation, h @ p)
     if not ok:
@@ -598,22 +659,57 @@ def step_augmented(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF."""
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented(
-        q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-        references, 0, None,
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references,
+        0,
+        None,
+        None,
     )
 
 
 @njit(cache=True, nogil=True)
 def _step_augmented(
-    q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
-    references, flags, diagnostics,
-):
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None,
+    flags: int,
+    diagnostics: np.ndarray | None,
+    skipped: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     q, w, aug_state, p = predict_augmented(
         q,
@@ -707,8 +803,11 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, r_update, h_update, noise
             )
-        except Exception:
-            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:
@@ -766,13 +865,12 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, residual, h, noise
             )
-            if aug_meta[1] == 1:
-                idx_j = aug_meta[2]
-                for k in range(3):
-                    if aug_state[idx_j + k] < 1e-5:
-                        aug_state[idx_j + k] = 1e-5
-        except Exception:
-            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
+            clamp_inertia_augmented(aug_state, aug_meta)
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:

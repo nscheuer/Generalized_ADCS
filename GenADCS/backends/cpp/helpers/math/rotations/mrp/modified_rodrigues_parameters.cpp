@@ -1,3 +1,6 @@
+// For a unit Hamilton quaternion [w, v] with w >= 0, the MRP is v / (1 + w).
+// See docs/source/CONVENTIONS.md.
+
 #include "modified_rodrigues_parameters.hpp"
 #include "../_parameter_base.hpp"
 #include "kernels.hpp"
@@ -35,7 +38,10 @@ ModifiedRodriguesParameters::from_dcm(const Matrix3 &matrix) {
 }
 ModifiedRodriguesParameters
 ModifiedRodriguesParameters::switch_shadow_set() const {
-  return ModifiedRodriguesParameters(mrp_shadow_set(parameters_));
+  // The public constructor would switch a large shadow back to the primary set.
+  auto shadow = *this;
+  shadow.parameters_ = mrp_shadow_set(parameters_);
+  return shadow;
 }
 ModifiedRodriguesParameters ModifiedRodriguesParameters::normalized() const {
   return ModifiedRodriguesParameters(parameters_);

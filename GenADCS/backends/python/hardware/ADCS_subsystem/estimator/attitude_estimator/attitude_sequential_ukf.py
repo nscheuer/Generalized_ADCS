@@ -21,7 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -30,6 +30,8 @@ from .direction_updates import (
 )
 from .process_model import discrete_noise, propagate
 
+# Radians. Keep the sigma quaternion vector norm <= 0.95, away from the
+# half-turn where the rotation vector changes branch.
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
 
@@ -51,7 +53,7 @@ class AttitudeSequentialUKF(AttitudeFilter):
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
 
-    ``fine_sensor_underweighting=True`` (default off) underweights such an
+    ``fine_sensor_underweighting`` (on by default) underweights such an
     update from a wide prior: it adds to the sensor noise ``R`` the covariance
     of the angle curvature that the sigma points cannot see, computed from the
     prior by ``_second_order_noise``. The added term scales with the fourth
@@ -84,7 +86,8 @@ class AttitudeSequentialUKF(AttitudeFilter):
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
         fine_sensor_underweighting: Add the computed second-order covariance
-            to the noise of fine Sun/Earth updates (see above). Default False.
+            to the noise of fine Sun/Earth updates (see above). Default True. Pass
+            False for the plain unscented update.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
             as a non-detection update (see above). Default False.
         propagation, inertia, disturbance_torques, control_noise: The
@@ -105,7 +108,7 @@ class AttitudeSequentialUKF(AttitudeFilter):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float = 0.0,
-        fine_sensor_underweighting: bool = False,
+        fine_sensor_underweighting: bool = True,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
         propagation: str = "dynamics",
@@ -178,7 +181,7 @@ def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> floa
 
     Shrinks the spread of the whole sigma set instead of clipping single
     points, so the weights from ``_ukf_weights`` still reproduce
-    ``factor @ factor.T`` exactly (as v0.2.2 ``UKF._weights`` did).
+    ``factor @ factor.T`` exactly.
     """
     dimension = factor.shape[1]
     largest = 0.0
@@ -212,6 +215,8 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
             for j in range(i + 1, n):
                 if d[j] > 0.0:
                     val = p_sym[i, j] / (d[i] * d[j])
+                    if not np.isfinite(val):
+                        raise ValueError("UKF covariance correlation must be finite")
                     c_mat[i, j] = val
                     c_mat[j, i] = val
     try:
@@ -227,9 +232,8 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
             for j in range(i + 1):
                 l_c[i, j] *= d[i]
         return l_c
-    except Exception:
-        print("WARNING: Cholesky decomposition failed; using diagonal fallback")
-        return np.diag(d)
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; one ValueError
+        raise ValueError("UKF covariance factorization failed after correlation repair")
 
 
 @njit(cache=True, nogil=True)
@@ -310,8 +314,8 @@ def predict(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate sigma points and add continuous white angular-acceleration noise."""
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         # No elapsed time. Avoid inventing spread by recombining sigma points.
         _ukf_weights(alpha, beta, kappa)
@@ -357,8 +361,8 @@ def predict_dynamics(
     The additive noise is the Van Loan ``Qd`` of the error-state Jacobian at
     the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
         return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
@@ -385,6 +389,7 @@ def _correct_unscented(
     w_c: np.ndarray,
     r: np.ndarray,
     residual: np.ndarray,
+    gyro_mount: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
@@ -398,7 +403,14 @@ def _correct_unscented(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
     )
     w_next = w + delta[3:]
-    p_raw = p - gain @ p_zz @ gain.T
+    if gyro_mount is not None:
+        # Joseph form for H = [0, mount]. Avoid subtracting nearly equal
+        # covariances when gyro noise is small compared to rate uncertainty.
+        a = np.eye(6)
+        a[:, 3:] -= gain @ gyro_mount
+        p_raw = a @ p @ a.T + gain @ r @ gain.T
+    else:
+        p_raw = p - gain @ p_zz @ gain.T
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
     # to first order in (e - delta), for any size of delta.
@@ -607,11 +619,12 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
-    fine_sensor_underweighting: bool = False,
+    fine_sensor_underweighting: bool = True,
     no_reading_update: bool = False,
     sun_lit: bool = False,
     model=None,
     inputs=None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings at one sensor tick.
 
@@ -621,6 +634,10 @@ def step(
     to False: a caller that leaves it out turns off the update of the fine Sun
     sensor only (the conservative direction); the fine Earth sensor still gets
     it.
+
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -687,18 +704,20 @@ def step(
         if kind == 0:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_pts = z_pts - z_mean
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
-                    q, w, p, dx_pts, dz_pts, w_c, r, residual
+                    q, w, p, dx_pts, dz_pts, w_c, r, residual, mount
                 )
-            except Exception:
-                print("WARNING: sequential UKF gyro update skipped (innovation covariance is singular)")
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
@@ -725,8 +744,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
-                print("WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)")
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -781,8 +803,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
-                print("WARNING: sequential UKF direction update skipped (innovation covariance is singular)")
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
@@ -806,9 +831,6 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            try:
-                diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-            except Exception:
-                diagnostics[13] = np.nan
+            diagnostics[13] = attitude_nees(p, error)
 
     return q, w, p

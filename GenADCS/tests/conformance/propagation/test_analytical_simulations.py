@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeSolver,
@@ -171,6 +172,7 @@ def test_sampled_rate_tracking_exchanges_wheel_momentum(backend, kind):
             reference_torque=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
     t = dt * np.arange(round(tf / dt) + 1)
     _close(rows.times_s, t, 1e-12)
@@ -361,6 +363,7 @@ def test_gyro_estimate_drives_the_next_wheel_impulse(backend, kind):
             commanded_wheel_torque=True,
         ),
         seed=17,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     ).satellites["sat_000"]
     t = dt * np.arange(round(tf / dt) + 1)
     _close(rows.times_s, t, 1e-12)

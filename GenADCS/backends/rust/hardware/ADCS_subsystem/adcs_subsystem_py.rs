@@ -1,6 +1,6 @@
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyList};
+use pyo3::types::{PyBool, PyTuple};
 use pyo3::PyTypeInfo;
 
 use super::adcs_subsystem::ADCSSubsystem as NativeADCSSubsystem;
@@ -20,27 +20,9 @@ fn positive_integer(value: &PyAny) -> PyResult<usize> {
     usize::try_from(value).map_err(|_| PyValueError::new_err("N must be a positive integer"))
 }
 
-fn collection(py: Python<'_>, value: Option<PyObject>) -> PyResult<PyObject> {
-    match value {
-        Some(values) => {
-            let items: Vec<PyObject> = values.as_ref(py).extract()?;
-            Ok(PyList::new(py, items).into())
-        }
-        None => Ok(PyList::empty(py).into()),
-    }
-}
-
-fn items(py: Python<'_>, value: &PyObject) -> PyResult<Vec<PyObject>> {
-    value.as_ref(py).extract()
-}
-
 #[pyclass(name = "ADCSSubsystem")]
 pub struct ADCSSubsystem {
     inner: NativeADCSSubsystem<PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject>,
-    reaction_wheels: PyObject,
-    magnetorquers: PyObject,
-    thrusters: PyObject,
-    sensors: PyObject,
     estimator_object: Option<PyObject>,
     state_machine_object: Option<PyObject>,
     controller_object: Option<PyObject>,
@@ -69,10 +51,10 @@ impl ADCSSubsystem {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        reaction_wheels: Option<PyObject>,
-        magnetorquers: Option<PyObject>,
-        thrusters: Option<PyObject>,
-        sensors: Option<PyObject>,
+        reaction_wheels: Option<Vec<PyObject>>,
+        magnetorquers: Option<Vec<PyObject>>,
+        thrusters: Option<Vec<PyObject>>,
+        sensors: Option<Vec<PyObject>>,
         #[pyo3(from_py_with = "positive_integer")] N: usize,
         estimator: Option<PyObject>,
         state_machine: Option<PyObject>,
@@ -91,20 +73,13 @@ impl ADCSSubsystem {
                 ));
             }
         }
-        let reaction_wheels = collection(py, reaction_wheels)?;
-        let magnetorquers = collection(py, magnetorquers)?;
-        let thrusters = collection(py, thrusters)?;
-        let sensors = collection(py, sensors)?;
-        let wheel_items = items(py, &reaction_wheels)?;
-        let torquer_items = items(py, &magnetorquers)?;
-        let thruster_items = items(py, &thrusters)?;
-        let sensor_items = items(py, &sensors)?;
+        let sensor_items = sensors.unwrap_or_default();
         let orbit_estimator = orbit_estimator.filter(|value| !value.is_none(py));
         check_orbit_estimator(py, orbit_estimator.as_ref(), &sensor_items)?;
         let inner = NativeADCSSubsystem::with_full_components(
-            wheel_items,
-            torquer_items,
-            thruster_items,
+            reaction_wheels.unwrap_or_default(),
+            magnetorquers.unwrap_or_default(),
+            thrusters.unwrap_or_default(),
             sensor_items,
             n,
             estimator.as_ref().map(|value| value.clone_ref(py)),
@@ -115,10 +90,6 @@ impl ADCSSubsystem {
         .with_orbit_estimator(orbit_estimator, use_estimated_orbit);
         Ok(Self {
             inner,
-            reaction_wheels,
-            magnetorquers,
-            thrusters,
-            sensors,
             estimator_object: estimator,
             state_machine_object: state_machine,
             controller_object: controller,
@@ -127,46 +98,38 @@ impl ADCSSubsystem {
 
     #[getter]
     fn reaction_wheels(&self, py: Python<'_>) -> PyObject {
-        PyList::new(py, items(py, &self.reaction_wheels).unwrap_or_default()).into()
+        PyTuple::new(py, &self.inner.reaction_wheels).into()
     }
     #[setter]
-    fn set_reaction_wheels(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        self.inner.reaction_wheels = items(py, &value)?;
-        self.reaction_wheels = value;
-        Ok(())
+    fn set_reaction_wheels(&mut self, value: Vec<PyObject>) {
+        self.inner.reaction_wheels = value;
     }
 
     #[getter]
     fn magnetorquers(&self, py: Python<'_>) -> PyObject {
-        PyList::new(py, items(py, &self.magnetorquers).unwrap_or_default()).into()
+        PyTuple::new(py, &self.inner.magnetorquers).into()
     }
     #[setter]
-    fn set_magnetorquers(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        self.inner.magnetorquers = items(py, &value)?;
-        self.magnetorquers = value;
-        Ok(())
+    fn set_magnetorquers(&mut self, value: Vec<PyObject>) {
+        self.inner.magnetorquers = value;
     }
 
     #[getter]
     fn thrusters(&self, py: Python<'_>) -> PyObject {
-        PyList::new(py, items(py, &self.thrusters).unwrap_or_default()).into()
+        PyTuple::new(py, &self.inner.thrusters).into()
     }
     #[setter]
-    fn set_thrusters(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        self.inner.thrusters = items(py, &value)?;
-        self.thrusters = value;
-        Ok(())
+    fn set_thrusters(&mut self, value: Vec<PyObject>) {
+        self.inner.thrusters = value;
     }
 
     #[getter]
     fn sensors(&self, py: Python<'_>) -> PyObject {
-        PyList::new(py, items(py, &self.sensors).unwrap_or_default()).into()
+        PyTuple::new(py, &self.inner.sensors).into()
     }
     #[setter]
-    fn set_sensors(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
-        self.inner.sensors = items(py, &value)?;
-        self.sensors = value;
-        Ok(())
+    fn set_sensors(&mut self, value: Vec<PyObject>) {
+        self.inner.sensors = value;
     }
 
     #[getter]

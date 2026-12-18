@@ -1,9 +1,12 @@
+use std::cell::Cell;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -66,6 +69,7 @@ pub(crate) fn parse_sensor_config(
 ) -> PyResult<SensorConfig> {
     let item = |index| value.get_item(index);
     let code: Vec<i64> = item(0)?.call_method0("tolist")?.extract()?;
+    let n_sensors = code.len();
     let orientation = rows(py, item(1)?)?;
     let misalignment = rows(py, item(2)?)?;
     let bias = rows(py, item(3)?)?;
@@ -181,7 +185,21 @@ pub(crate) fn parse_sensor_config(
         enabled,
         offsets,
         reference,
+        // A direct filter call counts its skipped readings here and warns.
+        skipped: vec![Cell::new(0.0); n_sensors],
     })
+}
+
+/// Raise one Python warning for each reading a direct filter call skipped,
+/// with the same text as the Python and C++ backends.
+pub(crate) fn warn_skipped(py: Python<'_>, config: &SensorConfig) -> PyResult<()> {
+    let counts: Vec<f64> = config.skipped.iter().map(Cell::get).collect();
+    if counts.iter().all(|&count| count == 0.0) {
+        return Ok(());
+    }
+    py.import("GenADCS.backends.shared.skipped_updates")?
+        .call_method1("warn_skipped_updates", (counts,))?;
+    Ok(())
 }
 
 #[pyclass(name="AttitudeMEKF",extends=PyAttitudeEstimator)]
@@ -256,7 +274,10 @@ impl PyAttitudeMEKF {
             matrix(py, acceleration_psd, "acceleration_psd")?
         };
         let record = match record {
-            Some(value) => value.extract::<Vec<String>>()?,
+            Some(value) => value
+                .iter()?
+                .map(|name| name?.extract::<String>())
+                .collect::<PyResult<Vec<_>>>()?,
             None => Vec::new(),
         };
         let base = AttitudeEstimator::new(q, w, p, a, record)
@@ -281,7 +302,7 @@ fn predict(
     dt: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         matrix::<3, 3>(py, acceleration_psd, "acceleration_psd")?,
@@ -301,7 +322,7 @@ fn correct(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, residual, "residual")?,
@@ -322,7 +343,7 @@ fn correct_gyro(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct_gyro(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, measured_rate, "measured_rate")?,
@@ -343,7 +364,7 @@ fn correct_star_tracker(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct_star_tracker(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, measured_quaternion, "measured quaternion")?,
@@ -372,16 +393,18 @@ fn step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_mekf::step(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix(py, p, "covariance")?,
         matrix(py, acceleration_psd, "acceleration_psd")?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
 }
 

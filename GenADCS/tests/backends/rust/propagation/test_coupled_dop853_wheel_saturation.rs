@@ -87,7 +87,13 @@ fn wheel_runtime(
     }
 }
 
-fn run(runtime: &Runtime, rate: [f64; 3], dt: f64, tf: f64) -> (Vec<f64>, Vec<Vec<f64>>) {
+fn run(
+    runtime: &Runtime,
+    rate: [f64; 3],
+    dt: f64,
+    tf: f64,
+    max_step: f64,
+) -> (Vec<f64>, Vec<Vec<f64>>) {
     let n = runtime.wheel_axes.len();
     let norm = (0.81_f64 + 0.01 + 0.09 + 0.04).sqrt();
     let mut y = vec![0.9 / norm, 0.1 / norm, -0.3 / norm, 0.2 / norm];
@@ -103,7 +109,7 @@ fn run(runtime: &Runtime, rate: [f64; 3], dt: f64, tf: f64) -> (Vec<f64>, Vec<Ve
         runtime,
         1e-9,
         atol,
-        f64::INFINITY,
+        max_step,
         1e-6,
         false,
         500,
@@ -242,10 +248,20 @@ fn dop853_single_axis_saturation_on_and_between_samples() {
         let limit = command * crossing * inertia[2][2] / bus;
         let runtime = wheel_runtime(inertia, &[[0.0, 0.0, 1.0]], rotor, &[command], &[limit]);
         for dt in [0.5, 1.0] {
-            let (times, states) = run(&runtime, [0.0; 3], dt, 20.0);
+            // Leave steps uncapped so one accepted interval can span many output rows.
+            let (times, states) = run(&runtime, [0.0; 3], dt, 20.0, f64::INFINITY);
+            assert_eq!(times.len(), (20.0 / dt) as usize + 1);
             assert!((times.last().unwrap() - 20.0).abs() < 1e-12);
             for (t, y) in times.iter().zip(&states) {
                 assert!(y[4] == 0.0 && y[5] == 0.0);
+                // Integrate the linear spin-up and subsequent coast analytically.
+                let spin = t.min(crossing);
+                let angle = command / bus * spin * (t - 0.5 * spin);
+                let cosine: f64 = y[..4].iter().zip(&states[0]).map(|(a, b)| a * b).sum();
+                assert!(
+                    (cosine - (0.5 * angle).cos()).abs() < 1e-7,
+                    "attitude at {t}"
+                );
                 if *t < crossing {
                     let rate = command * t / bus;
                     assert!((y[6] - rate).abs() <= 1e-12 * rate, "rate at {t}");
@@ -269,7 +285,7 @@ fn dop853_skewed_wheels_from_rest_match_piecewise_linear_solution() {
     assert_eq!(phases.len(), 4, "every wheel saturates once");
     let runtime = wheel_runtime(SKEWED_INERTIA, &axes, 1e-3, &commands, &limits);
     for dt in [0.5, 1.0] {
-        let (times, states) = run(&runtime, [0.0; 3], dt, tf);
+        let (times, states) = run(&runtime, [0.0; 3], dt, tf, f64::INFINITY);
         assert!((times.last().unwrap() - tf).abs() < 1e-12);
         for (t, y) in times.iter().zip(&states) {
             let phase = phases.iter().rev().find(|p| p.start <= *t).unwrap();
@@ -320,7 +336,8 @@ fn dop853_tumbling_body_conserves_momentum_through_saturation() {
         [0, 1, 2].map(|r| (0..3).map(|k| c[k][r] * body[k]).sum::<f64>())
     };
     for dt in [0.5, 1.0] {
-        let (times, states) = run(&runtime, [0.3, -0.4, 0.5], dt, 40.0);
+        // Preserve the original accuracy budget. Output rows no longer cap step size.
+        let (times, states) = run(&runtime, [0.3, -0.4, 0.5], dt, 40.0, dt);
         assert!((times.last().unwrap() - 40.0).abs() < 1e-12);
         let initial = momentum(&states[0]);
         let size = initial.iter().map(|x| x * x).sum::<f64>().sqrt();

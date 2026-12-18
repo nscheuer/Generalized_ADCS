@@ -30,6 +30,10 @@ returned times are 0, 1 and 2 seconds. Only full recording intervals count.
 The recording clock is independent of the sensor and controller clock
 set by ``ADCSSubsystem.N``.
 
+With coupled DOP853, a row inside an accepted step uses dense output.
+Changing the output stride leaves the integration schedule unchanged. See
+:ref:`dop853-recording` for step limits and a convergence check.
+
 * ``sat.fields`` maps each recorded name to a two-dimensional array with
   one row per time. A scalar has one column. For example, use
   ``sat.eclipse_state[:, 0]`` for a one-dimensional illumination history.
@@ -41,6 +45,38 @@ set by ``ADCSSubsystem.N``.
   of view and unavailable estimates can also leave missing values.
   Choose a recording interval divisible by ``ADCSSubsystem.N`` to align
   every row with a sensor tick.
+
+Field descriptions in HDF5
+--------------------------
+
+Each sample dataset carries text attributes for ``unit`` and ``frame``.
+For example, ``satellite_position`` has unit ``m`` and frame ``GCRF``.
+Quaternion datasets also give ``quaternion_order``. A spacecraft attitude
+maps inertial coordinates to body axes. A star tracker maps them to its
+own mounted axes. Both use scalar-first Hamilton order.
+
+.. code-block:: python
+
+   import h5py
+
+   result.save("orbit.h5")
+   with h5py.File("orbit.h5") as file:
+       for name in ("times_s", "satellite_position", "satellite_attitude"):
+           print(name, dict(file["sat_000"][name].attrs))
+
+The unit ``1`` means dimensionless and the frame ``none`` means no spatial
+axes apply. Fields combining several quantities describe their components
+or how the units depend on the measurement. The tables below give the
+column order. For example, each GNSS receiver records three positions
+in metres and three velocities in metres per second.
+
+Monte Carlo files use the same attributes under each run, for example
+``run_000/sat_000/satellite_rate``. Older files without these attributes
+still load. In Python, ``ResultsFormat.field_specs["satellite_rate"].unit``
+gives ``"rad/s"`` even before a run. The read-only table lives in
+``GenADCS/backends/shared/simulationresult/field_specs.py``. When adding
+a field, include its description there and append its Boolean option to
+``ResultsFormat`` to preserve existing positional calls.
 
 State and environment
 ---------------------
@@ -69,7 +105,11 @@ unless stated otherwise.
        inertial axes (m). Their lengths give the distances.
    * - ``eclipse_state``
      - Visible fraction of the solar disc, from 0 in umbra to 1 in full
-       sunlight. Partial eclipse gives a value between them.
+       sunlight. At outer contact the discs just touch and the Sun is
+       fully visible. At inner contact the larger disc contains the smaller
+       one. This gives umbra when the body covers the Sun and an annular
+       eclipse when a ring of sunlight remains. The OBC treats both
+       annular and partially overlapping discs as penumbra.
    * - ``atmospheric_density``
      - Local mass density (kg/m³).
    * - ``relative_atmospheric_velocity``
@@ -147,6 +187,15 @@ For example, the second gyroscope occupies columns ``3:6``.
      - The same two angles for the direction to Earth's centre.
    * - ``gnss_clean``, ``gnss_reading``
      - Six inertial components, position (m) followed by velocity (m/s).
+   * - ``sensor_biases``
+     - True bias of every sensor at the last ADCS tick, in
+       ``satellite.adcs.sensors`` order and in the units of each bias
+       argument. It follows ``LinearDrift`` and ``RandomWalkBias`` and
+       leaves out scale-factor errors. A star tracker applies no bias, so
+       its columns are zero. The columns are the number of bias
+       components: 3 for a gyroscope, magnetometer, star tracker or
+       accelerometer, 1 for a coarse Sun sensor, 2 for a fine Sun or Earth
+       sensor and 6 for GNSS.
 
 Estimates and filter diagnostics
 --------------------------------
@@ -175,8 +224,11 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        append the enabled states. For a mode with an n × n covariance,
        reshape the first n² entries. Extra columns are padded with ``NaN``.
    * - ``estimated_sensor_biases``
-     - Estimated bias components of selected sensors in sensor-list order,
-       in the units of each reading.
+     - Estimated bias components in sensor-list order and in the units of
+       each reading. At least one augmented filter must have a sensor
+       with an estimated bias in its own hardware model. In a constellation,
+       every member needs an augmented filter. A member without estimated
+       biases then records zero columns.
    * - ``estimated_inertia``
      - Six body inertia entries ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]`` (kg m²).
    * - ``estimated_residual_dipole``, ``estimated_external_torque``
@@ -197,6 +249,17 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
      - Consecutive missed ADCS ticks for each fine Sun or Earth sensor
        when the estimate predicts a reading. Resets to zero on receipt
        or when the sensor is no longer expected to see the target.
+       A tick without an active estimator ends the streak. After
+       re-enabling estimation, the first missed reading counts as one
+       even if no output row was saved during the gap.
+   * - ``skipped_measurements``
+     - Running count, per sensor in ``satellite.adcs.sensors`` order, of
+       finite readings that the attitude filter could not use because the
+       innovation covariance was singular or the prediction was not finite.
+       The count includes ticks between saved rows and continues when the
+       estimator changes. NaN without a valid estimator update. One
+       ``RuntimeWarning`` is raised at the first skip, whether or not this
+       field is recorded.
 
 Modes and commands
 ------------------
@@ -222,13 +285,18 @@ Modes and commands
        magnetorquer (A m²) along the mounted axes. Commands are held
        between ADCS ticks. Saturation can limit the actual effect.
 
+When neither a controller nor an ADCS or OBC state machine is configured,
+requested goal, feedforward and reference fields contain ``NaN``. Wheel and
+magnetic commands are zero, with one column per installed device. Thrusters
+retain their configured enable flags.
+
 API reference
 -------------
 
 Augmented attitude filter diagnostics
 -------------------------------------
 
-For an augmented MEKF, UKF or SRUKF, request the following fields with
+For an augmented MEKF, UKF or square-root UKF (SRUKF), request the following fields with
 ``ResultsFormat``. Each recorded estimator tick reports its last successful
 sensor correction. The MEKF processes direction sensors first, then gyros
 and trackers. The unscented filters follow sensor order. A skipped reading

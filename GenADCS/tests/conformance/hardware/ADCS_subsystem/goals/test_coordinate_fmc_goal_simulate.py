@@ -21,6 +21,7 @@ Two checks:
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -63,7 +64,7 @@ def tracked_pass(request, earth_orientation):
     e0 = earth_orientation
     target = geo.sub_point(0.0, e0)
     lat, lon = geo.geodetic_of_surface_point(target)
-    goal = CoordinateFMCGoal(lat, lon, 0.0, LEVEL)
+    goal = CoordinateFMCGoal(lat, lon, 0.0, LEVEL, constrain_roll=True)
 
     pyramid = np.array([[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1]], dtype=float)
     pyramid /= np.linalg.norm(pyramid, axis=1)[:, None]
@@ -121,6 +122,9 @@ def tracked_pass(request, earth_orientation):
             satellite_velocity=True,
             goal_attitude=True,
             goal_rate=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
 

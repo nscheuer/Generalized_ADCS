@@ -51,7 +51,6 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tt_j
 MU_KM3_S2 = 398600.8
 RADIUS_EARTH_KM = 6378.135
 XKE = 60.0 / math.sqrt(RADIUS_EARTH_KM**3 / MU_KM3_S2)
-TUMIN = 1.0 / XKE
 J2 = 0.001082616
 J3 = -0.00000253881
 J4 = -0.00000165597
@@ -73,6 +72,7 @@ _FIELDS = (
     "ee2", "peo", "pgho", "pho", "pinco", "plo", "se2", "se3", "sgh2", "sgh3",
     "sgh4", "sh2", "sh3", "si2", "si3", "sl2", "sl3", "sl4", "gsto", "xfact",
     "xgh2", "xgh3", "xgh4", "xh2", "xh3", "xi2", "xi3", "xl2", "xl3", "xl4",
+    # Reserve the historical a/alta/altp offsets so init_error stays in place.
     "xlamo", "zmol", "zmos", "xli", "xni", "a", "alta", "altp", "init_error",
 )
 RECORD_SIZE = len(_FIELDS)
@@ -85,7 +85,7 @@ RECORD_SIZE = len(_FIELDS)
     DIDT, DMDT, DNODT, DOMDT, E3, EE2, PEO, PGHO, PHO, PINCO, PLO, SE2, SE3,
     SGH2, SGH3, SGH4, SH2, SH3, SI2, SI3, SL2, SL3, SL4, GSTO, XFACT, XGH2,
     XGH3, XGH4, XH2, XH3, XI2, XI3, XL2, XL3, XL4, XLAMO, ZMOL, ZMOS, XLI, XNI,
-    A, ALTA, ALTP, INIT_ERROR,
+    _A, _ALTA, _ALTP, INIT_ERROR,
 ) = range(RECORD_SIZE)
 
 #: Messages for the reference error codes, indexed by code.
@@ -102,8 +102,8 @@ ERROR_MESSAGES = (
 
 def error_message(code: int) -> str:
     """Return ``"SGP4 error <code>: <reason>"`` for a reference error code."""
-    reason = ERROR_MESSAGES[code] if 0 <= code < len(ERROR_MESSAGES) else "unknown"
-    return f"SGP4 error {code}: {reason}"
+    reason = ERROR_MESSAGES[code] if 0 <= code < len(ERROR_MESSAGES) else ""
+    return f"SGP4 error {code}: {reason or 'unknown'}"
 
 
 @njit(cache=True, nogil=True)
@@ -401,7 +401,7 @@ def _dscom(rec, epoch, ep, argpp, tc, inclp, nodep, np_):
 
 
 @njit(cache=True, nogil=True)
-def _dsinit(rec, w, z33, t, tc, xpidot, eccsq, inclm):
+def _dsinit(rec, w, z33, tc, xpidot, eccsq, inclm):
     """Deep-space resonance initialisation (reference ``dsinit``)."""
     sinim = w[0]
     cosim = w[1]
@@ -739,10 +739,6 @@ def sgp4_init(
     rec[CON41] = con41
     rec[GSTO] = gsto
 
-    rec[A] = math.pow(no_unkozai * TUMIN, -2.0 / 3.0)
-    rec[ALTA] = rec[A] * (1.0 + ecco) - 1.0
-    rec[ALTP] = rec[A] * (1.0 - ecco) - 1.0
-
     if omeosq >= 0.0 or no_unkozai >= 0.0:
         isimp = 0
         if rp < 220.0 / RADIUS_EARTH_KM + 1.0:
@@ -847,7 +843,7 @@ def sgp4_init(
             inclm = inclo
             w, z33 = _dscom(rec, epoch, ecco, argpo, tc, inclo, nodeo, no_unkozai)
             # dpper at init leaves the elements unchanged in improved mode.
-            _dsinit(rec, w, z33, 0.0, tc, xpidot, eccsq, inclm)
+            _dsinit(rec, w, z33, tc, xpidot, eccsq, inclm)
 
         rec[ISIMP] = isimp
         if isimp != 1:

@@ -16,6 +16,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -269,7 +270,18 @@ def test_rate_wheel_and_eclipse_parity_across_backends():
     for state, expected_mode in [(s1, 1), (s2, 2), (s3, 3), (s4, 2)]:
         modes = {}
         for backend in ("Python", "C", "Rust"):
-            res = simulate(sat, env, DynamicsConfig(forces=[], torques=[]), state, solver, backend=backend, resultsformat=rf)
+            res = simulate(
+                sat,
+                env,
+                DynamicsConfig(forces=[], torques=[]),
+                state,
+                solver,
+                backend=backend,
+                resultsformat=rf,
+                onboard_inputs=OnboardInputs(
+                    attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+                ),
+            )
             modes[backend] = int(res.satellites["sat_000"].obc_mode.ravel()[-1])
         assert modes["Python"] == expected_mode
         assert modes["C"] == expected_mode
@@ -325,7 +337,18 @@ def test_ace_and_covariance_parity_across_backends():
     for sat, state, expected_mode in [(sat_est, s_fine, 1), (sat_no_est, s_err, 2)]:
         modes = {}
         for backend in ("Python", "C", "Rust"):
-            res = simulate(sat, env, DynamicsConfig(forces=[], torques=[]), state, solver, backend=backend, resultsformat=rf)
+            res = simulate(
+                sat,
+                env,
+                DynamicsConfig(forces=[], torques=[]),
+                state,
+                solver,
+                backend=backend,
+                resultsformat=rf,
+                onboard_inputs=OnboardInputs(wheel_momentum="ideal")
+                if sat is sat_est
+                else OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"),
+            )
             modes[backend] = int(res.satellites["sat_000"].obc_mode.ravel()[-1])
         assert modes["Python"] == expected_mode
         assert modes["C"] == expected_mode

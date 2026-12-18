@@ -51,6 +51,7 @@ from GenADCS import (
     Earth,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -276,7 +277,7 @@ def _run(
     solver: str = "rk4",
     seed: int = 3,
     **fmt: Any,
-) -> dict:
+) -> dict[str, np.ndarray]:
     machine = ADCSStateMachine(initial=modes[0].name, modes=modes, timeline=timeline)
     satellite = Satellite(
         SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
@@ -292,19 +293,21 @@ def _run(
         adcs_mode=True,
     )
     fields.update(fmt)
-    return simulate(
+    result = simulate(
         satellite,
         Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
         DynamicsConfig(forces=[], torques=[]),
         state,
         _solver(solver, tf),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         seed=seed,
         resultsformat=ResultsFormat(N=1, **fields),
-    ).satellites["sat_000"].fields
+    )
+    return result.satellites["sat_000"].fields
 
 
-def _covariances(fields: dict, n: int = 6) -> np.ndarray:
+def _covariances(fields: dict[str, np.ndarray], n: int = 6) -> np.ndarray:
     return np.asarray(fields["estimated_covariance"])[:, : n * n].reshape(-1, n, n)
 
 
@@ -430,6 +433,20 @@ def test_quest_without_a_solution_leaves_the_mekf_prior(backend: str, solver: st
         # QUEST never had a solution, so the attitude it held is its own
         # initial one (the identity), not the MEKF's.
         assert _angle(fields["estimated_attitude"][tick], IDENTITY) < 1e-9
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_nearly_exact_sun_readings_keep_mekf_covariance_positive_semidefinite(backend: str) -> None:
+    # The QUEST reset at t=4 would otherwise hide a negative variance at t=3.
+    prior = _spd(6, 3, 1e-4)
+    modes = [ADCSMode(name="fine", estimator=AttitudeMEKF(Q0, np.zeros(3), prior, NO_NOISE))]
+    fields = _run([_magnetometer(), *_cube(1e-30)], modes, [], _state(Q0), 3.0, backend)
+    covariance = _covariances(fields)
+    assert len(covariance) == 4
+    assert np.all(np.isfinite(covariance))
+    for sample in covariance:
+        scale = np.linalg.svd(sample, compute_uv=False)[0]
+        assert np.linalg.eigvalsh(sample)[0] >= -128 * np.finfo(float).eps * scale
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

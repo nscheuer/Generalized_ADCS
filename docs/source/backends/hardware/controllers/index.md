@@ -2,9 +2,16 @@
 
 ADCS controllers compute actuator commands (reaction wheel torques and/or magnetorquer dipole moments) from the estimated state, onboard sensor readings, and pointing goal:
 
-- **Detumbling / magnetic controllers**: `BDot`, `BCross`, `MagSpin`, `Lovera`, `Wisniewski`.
+- **Detumbling / magnetic controllers**: `BDot`, `BCross`, `MagSpin`, `Lovera`, `Wisniewski`, `WisniewskiPD`.
 - **Modular attitude controller** (`AttitudeController`): combines a `Feedforward` trajectory generator, `Feedback` law, `Allocator`, and optional `Desaturation` momentum management.
 - **[Custom controllers](custom.md)** run either an ordinary Python callback (`CustomController.from_python(fn)`) or a Numba-compiled law (`CustomController(fn)`). Both use the Python backend's compiled simulation loop.
+
+In new runs, `BDot` and `BCross` use their sensor readings without evaluating the
+mode's pointing goal. Requesting a recorded goal attitude still requires a
+well-defined reference. For example, a stationary spacecraft can begin B-dot
+detumbling, but its zero velocity leaves the nadir frame's tangent undefined.
+Replaying a version 1 or 2 run configuration preserves the earlier goal evaluation
+at each control tick.
 
 The controllers take the inertia, actuator axes and limits, and magnetometer mounting from the {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise.
 
@@ -18,6 +25,7 @@ bcross
 magspin
 lovera
 wisniewski
+wisniewski_pd
 feedforward/index
 feedback/index
 allocators/index

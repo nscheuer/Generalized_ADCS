@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     ADCSSubsystem,
@@ -32,12 +33,17 @@ from GenADCS.backends.python.dynamics import LunisolarForceModel
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
+    After,
+    InEclipse,
     Mode,
     NoController,
+    Not,
     OBCStateMachine,
     OBCSubsystem,
+    SunAngleAbove,
     SunAngleBelow,
     Transition,
+    Trigger,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import SunGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import CoarseSunSensor
@@ -80,10 +86,10 @@ def kernel(tmp_path: Path) -> Path:
     return path
 
 
-def _state() -> State:
+def _state(jd: float = 2451545.0) -> State:
     return State(
         AttitudeState(IDENTITY, np.zeros(3)),
-        OrbitalState.from_cartesian(POSITION, VELOCITY, 2451545.0),
+        OrbitalState.from_cartesian(POSITION, VELOCITY, jd),
     )
 
 
@@ -206,6 +212,7 @@ def test_sun_consumer_without_solar_forces(
         solver,
         backend=backend,
         resultsformat=fields,
+        onboard_inputs=OnboardInputs(attitude="ideal", orbit="ideal"),
     ).satellites["sat_000"]
     if case == "sensor":
         np.testing.assert_allclose(
@@ -245,3 +252,94 @@ def test_native_ephemeris_preserves_relative_path(
     ).satellites["sat_000"]
     w, x, y, z = row.satellite_attitude[0]
     assert 2 * (x * z - w * y) == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("source", ("python", "cpp", "rust"))
+def test_python_prediction_uses_native_sun_file(kernel: Path, source: str) -> None:
+    """The estimator alone expects SRP from a constant +X Sun in the test file."""
+    from GenADCS import SatellitePanel
+    from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+
+    model = import_module(f"GenADCS.backends.{source}.environment").DE421(kernel)
+    estimate = AttitudeMEKF(
+        IDENTITY, np.zeros(3), 1e-6 * np.eye(6), 0.0, disturbance_torques=("srp",)
+    )
+    # Absorbing surface facing +X at +Y, with a +Z moment from the -X force.
+    panel = SatellitePanel((0.0, 0.5, 0.0), (0.0, np.pi / 2, 0.0), (1.0, 1.0))
+    sat = Satellite(
+        SatelliteGeometry(8.0, np.eye(3), [panel]), ADCSSubsystem(estimator=estimate, N=1)
+    )
+    step = 0.01
+    result = simulate(
+        sat,
+        Environment(ephemeris=model),
+        DynamicsConfig(),
+        _state(),
+        CoupledSolver(CoupledRK4Propagator(step), tf=step, progress=False),
+        backend="Python",
+        resultsformat=ResultsFormat(estimated_rate=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
+    ).satellites["sat_000"]
+    pressure = 1361.0 / 299_792_458.0 * (149_597_870_700.0 / (SUN_M[0] - POSITION[0])) ** 2
+    assert result.estimated_rate is not None
+    assert result.estimated_rate[-1, 2] == pytest.approx(0.5 * pressure * step, rel=1e-6, abs=0.0)
+
+
+def _obc_modes(
+    backend: str, trigger: Trigger, jd: float, ephemeris: DE421 | None = None
+) -> np.ndarray:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="idle",
+            modes=[Mode("idle"), Mode("active")],
+            transitions=[Transition("idle", "active", trigger)],
+        )
+    )
+    row = simulate(
+        Satellite(SatelliteGeometry(8.0, np.eye(3)), obc=obc),
+        Environment(ephemeris=ephemeris),
+        DynamicsConfig(forces=[], torques=[]),
+        _state(jd),
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=2.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(obc_mode=True),
+        onboard_inputs=OnboardInputs(attitude="ideal", orbit="ideal"),
+    ).satellites["sat_000"]
+    return row.obc_mode[:, 0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "trigger",
+    (
+        InEclipse(),
+        Not(InEclipse()),
+        SunAngleBelow((1.0, 0.0, 0.0), 1.0),
+        SunAngleAbove((1.0, 0.0, 0.0), 1.0),
+    ),
+)
+def test_obc_missing_sun_at_start(backend: str, trigger: Trigger) -> None:
+    """An unavailable Sun must not make a negated eclipse trigger true."""
+    with pytest.raises(ValueError, match=r"UTC JD.*2480000\.5"):
+        _obc_modes(backend, trigger, 2480000.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_time_conversion_before_leap_seconds(backend: str) -> None:
+    # DE421 includes this date but UTC conversion starts on 1972-01-01.
+    with pytest.raises(ValueError, match=r"UTC JD.*2441316\.5"):
+        _obc_modes(backend, InEclipse(), 2441316.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_needs_sun_at_each_tick(kernel: Path, backend: str) -> None:
+    # The file ends at JD 2451546 TDB. At J2000, TDB is about 64.184 s
+    # ahead of UTC, so the first tick is covered and the next is not.
+    start = 2451546.0 - 65.0 / 86400.0
+    with pytest.raises(ValueError, match=r"UTC JD.*2451545\.99925"):
+        _obc_modes(backend, InEclipse(), start, DE421(kernel))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_obc_timer_without_sun_outside_coverage(backend: str) -> None:
+    np.testing.assert_array_equal(_obc_modes(backend, After(1.0), 2480000.5), [0, 1, 1])

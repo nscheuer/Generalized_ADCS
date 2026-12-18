@@ -15,6 +15,7 @@ from GenADCS import (
     MCConfig,
     MonteCarloConfig,
     MonteCarloResult,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -43,6 +44,9 @@ from GenADCS.backends.python.dynamics.third_body_model.lunisolar import Lunisola
 from GenADCS.backends.python.environment.atmosphere import NRLMSISE00
 from GenADCS.backends.python.environment.ephemeris import DE421
 from GenADCS.backends.python.environment.magnetic_field_model import IGRF14
+
+
+_POINTING_INPUTS = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
 
 
 def _normalize(v: np.ndarray) -> np.ndarray:
@@ -114,10 +118,12 @@ def test_simulate_mc_all_backends_and_determinism(backend: str, tmp_path) -> Non
     res_par = simulate_mc(
         sat, env, dyn, state, solver, mc_cfg,
         n_runs=4, backend=backend, resultsformat=rf, seed=123, max_workers=4,
+        onboard_inputs=_POINTING_INPUTS,
     )
     res_seq = simulate_mc(
         sat, env, dyn, state, solver, mc_cfg,
         n_runs=4, backend=backend, resultsformat=rf, seed=123, max_workers=1,
+        onboard_inputs=_POINTING_INPUTS,
     )
 
     assert isinstance(res_par, MonteCarloResult)
@@ -173,6 +179,7 @@ def test_simulate_mc_constellation(backend: str) -> None:
     res = simulate_mc(
         sat, env, dyn, states, solver, mc_cfg,
         n_runs=3, backend=backend, resultsformat=rf, seed=7, max_workers=2,
+        onboard_inputs=_POINTING_INPUTS,
     )
     assert len(res) == 3
     for run in res:
@@ -187,6 +194,7 @@ def test_simulate_mc_fixed_values_and_timing(backend: str) -> None:
     res = simulate_mc(
         sat, env, dyn, state, solver, mc_cfg,
         n_runs=2, backend=backend, resultsformat=rf, seed=3, max_workers=1,
+        onboard_inputs=_POINTING_INPUTS,
     )
     params = res.parameters["run_000"]
     assert params["mass"] == 13.0
@@ -204,6 +212,7 @@ def test_simulate_mc_fixed_goal_value() -> None:
     res = simulate_mc(
         sat, env, dyn, state, solver, mc_cfg,
         n_runs=1, backend="C", resultsformat=rf, seed=1, max_workers=1,
+        onboard_inputs=_POINTING_INPUTS,
     )
     assert "goal" in res.parameters["run_000"]
 
@@ -218,6 +227,7 @@ def test_simulate_mc_dt_tf_draws_recorded() -> None:
     res = simulate_mc(
         sat, env, dyn, state, solver, mc_cfg,
         n_runs=3, backend="Python", resultsformat=rf, seed=5, max_workers=2,
+        onboard_inputs=_POINTING_INPUTS,
     )
     for run_key, params in res.parameters.items():
         dt, tf = params["dt"], params["tf"]
@@ -236,6 +246,7 @@ def test_simulate_mc_failure_collection() -> None:
     res = simulate_mc(
         sat, env, dyn, state, solver, MCConfig(custom=boom),
         n_runs=3, backend="Python", resultsformat=rf, seed=0, max_workers=2,
+        onboard_inputs=_POINTING_INPUTS,
     )
     assert len(res) == 0
     assert res.failures is not None and len(res.failures) == 3
@@ -251,6 +262,7 @@ def test_simulate_mc_failure_collection() -> None:
     res2 = simulate_mc(
         sat, env, dyn, state, solver, MCConfig(custom=flaky),
         n_runs=6, backend="Python", resultsformat=rf, seed=11, max_workers=2,
+        onboard_inputs=_POINTING_INPUTS,
     )
     ok = {int(key.split("_")[1]) for key in res2.runs}
     failed = {entry["index"] for entry in (res2.failures or [])}
@@ -264,10 +276,12 @@ def test_simulate_mc_seed_full_64_bit_range() -> None:
     res_high = simulate_mc(
         sat, env, dyn, state, solver, n_runs=2, backend="Python",
         seed=2**63, max_workers=1,
+        onboard_inputs=_POINTING_INPUTS,
     )
     res_low = simulate_mc(
         sat, env, dyn, state, solver, n_runs=2, backend="Python",
         seed=2**62, max_workers=1,
+        onboard_inputs=_POINTING_INPUTS,
     )
     assert res_high.seeds["run_000"] == 2**63
     assert res_high.seeds["run_001"] != res_low.seeds["run_001"]
@@ -280,6 +294,7 @@ def test_simulate_mc_np_int64_indexing() -> None:
     res = simulate_mc(
         sat, env, dyn, state, solver, n_runs=2, backend="Python",
         seed=0, max_workers=1,
+        onboard_inputs=_POINTING_INPUTS,
     )
     assert res[np.int64(0)] is res[0]
     assert res[np.int64(1)] is res[1]
@@ -432,6 +447,7 @@ def test_simulate_mc_every_field_draw_reaches_the_run(backend: str) -> None:
     res = simulate_mc(
         sat, env, dyn, state, solver, mc_cfg,
         n_runs=1, backend=backend, resultsformat=rf, seed=17, max_workers=1,
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     )
     assert res.failures is None or not res.failures
     params = res.parameters["run_000"]
@@ -479,13 +495,12 @@ def test_simulate_mc_every_field_draw_reaches_the_run(backend: str) -> None:
     np.testing.assert_allclose(new_state.orbit.julian_date, drawn_jd)
 
 
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize("keyed", [True, False])
 def test_drawn_goal_summary_keeps_old_text(
-    tmp_path_factory: pytest.TempPathFactory, keyed: bool
+    tmp_path_factory: pytest.TempPathFactory, keyed: bool, backend: str
 ) -> None:
     import json
-
-    from GenADCS.backends.shared.simulationresult import MonteCarloResult
 
     sat, env, dyn, state, solver, rf = _make_setup()
     goal = VectorGoal([0.0, 1.0, 0.0], body_axis=[1.0, 0.0, 0.0])
@@ -503,8 +518,9 @@ def test_drawn_goal_summary_keeps_old_text(
         state,
         solver,
         MCConfig(goal={"point": draw} if keyed else draw),
+        onboard_inputs=_POINTING_INPUTS,
         n_runs=1,
-        backend="Python",
+        backend=backend,
         resultsformat=rf,
         seed=1,
         max_workers=1,
@@ -524,6 +540,15 @@ def test_drawn_goal_summary_keeps_old_text(
     loaded = MonteCarloResult.load(file)
     assert loaded.parameters is not None
     assert loaded.parameters["run_000"] == params
+
+    # Older parameter logs lack the summary. Both paths replay the stored inputs.
+    if keyed:
+        del loaded.parameters["run_000"]["goal_details"]
+    replay = loaded.rerun()
+    assert replay.parameters == loaded.parameters
+    assert draws == 1
+    for field, expected in result[0].satellites["sat_000"].fields.items():
+        np.testing.assert_array_equal(replay[0].satellites["sat_000"].fields[field], expected)
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])

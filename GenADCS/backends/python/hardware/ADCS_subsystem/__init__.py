@@ -34,6 +34,8 @@ from .controllers import (
     Controller as Controller,
     ControllerInput as ControllerInput,
     CustomController as CustomController,
+    PointingKind as PointingKind,
+    PointingReference as PointingReference,
     Desaturation as Desaturation,
     Feedback as Feedback,
     Feedforward as Feedforward,
@@ -50,5 +52,6 @@ from .controllers import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
 )
 from .state_machine import ADCSMode as ADCSMode, ADCSStateMachine as ADCSStateMachine

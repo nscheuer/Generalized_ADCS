@@ -115,7 +115,8 @@ fn pass_through_estimate_drives_the_references_and_the_goal() {
     for i in 0..3 {
         assert_eq!(s.estimator_config.reference[0][i], -reading[i]);
     }
-    let goal = s.goal_state(&y);
+    let mut goal = Vec::new();
+    s.goal_state_into(&y, &mut goal);
     assert_eq!(goal[7..13], reading[..]);
     assert_eq!(goal[..7], y[..7]);
 }
@@ -170,7 +171,9 @@ fn truth_option_keeps_the_true_orbit_and_still_records() {
     for i in 0..3 {
         assert_eq!(s.estimator_config.reference[0][i], -y[7 + i]);
     }
-    assert_eq!(s.goal_state(&y), y);
+    let mut goal = Vec::new();
+    s.goal_state_into(&y, &mut goal);
+    assert_eq!(goal, y);
 }
 
 #[test]
@@ -210,4 +213,40 @@ fn an_orbit_estimator_needs_a_gnss_sensor() {
     assert!(s
         .set_orbit_estimator(orbit_gnss("sensor", Vec::new()).unwrap(), true)
         .is_err());
+}
+
+#[test]
+fn gnss_switch_refreshes_readings_and_preserves_each_sensors_noise() {
+    let mut counts = [0; 8];
+    counts[6] = 12;
+    let mut second = spec(6, 3.0);
+    second.offset = 6;
+    second.chol[1][0] = 0.5;
+    let mut s = SimulationSampler::new(
+        vec![spec(6, 2.0), second],
+        counts,
+        None,
+        2_461_000.5,
+        3,
+        false,
+    );
+    s.set_orbit_estimator(orbit_gnss("sensor", Vec::new()).unwrap(), true)
+        .unwrap();
+    let mut y = state();
+    y.extend_from_slice(&[0.3, -0.1]);
+    let mut goal = Vec::with_capacity(y.len());
+    let buffer = goal.as_ptr();
+    for tick in 0..3 {
+        let first = tick != 1;
+        s.set_sensor_enabled(0, first);
+        s.sample(&y, tick as f64, tick, &runtime()).unwrap();
+        s.goal_state_into(&y, &mut goal);
+        let offset = if first { 0 } else { 6 };
+        assert_eq!(goal.as_ptr(), buffer);
+        assert_eq!(goal[7..13], s.readings_flat()[offset..offset + 6]);
+        assert_eq!(goal[13..], y[13..]);
+        let covariance = &s.orbit.as_ref().unwrap().estimate.covariance;
+        assert_eq!(covariance[0][0], if first { 4.0 } else { 9.0 });
+        assert_eq!(covariance[0][1], if first { 0.0 } else { 1.5 });
+    }
 }

@@ -102,6 +102,28 @@ int main() {
     return AttitudeBatchedUKF::predict(state, Eigen::Matrix3d::Zero(), -0.1);
   });
 
+  // At zero elapsed time without readings, no factorization runs.
+  // Validate the prior while preserving an exactly known state.
+  const State known{identity, zero, Matrix6::Zero()};
+  const State unchanged =
+      AttitudeBatchedUKF::step(known, psd, 0.0, Eigen::VectorXd(0), {});
+  CHECK(unchanged.covariance.isZero(0.0));
+  for (const double value : {nan, std::numeric_limits<double>::infinity()}) {
+    State bad = small_state;
+    bad.covariance(0, 4) = bad.covariance(4, 0) = value;
+    expect_invalid([&]() {
+      return AttitudeBatchedUKF::predict(bad, psd, 0.0);
+    });
+    expect_invalid([&]() {
+      return AttitudeBatchedUKF::step(bad, psd, 0.0, Eigen::VectorXd(0), {});
+    });
+    expect_invalid([&]() {
+      auto output = AttitudeBatchedUKF::allocate_samples(1, {"estimated_rate"});
+      AttitudeBatchedUKF::update_sample(bad, psd, 0.0, Eigen::VectorXd::Zero(7),
+                                        Eigen::VectorXd(0), {}, output, 0);
+    });
+  }
+
   // 2b. Wide attitude priors (sigma above the 58.6 deg sigma-spread limit at
   // alpha = 1), correlated 0.5 with the x rate. With dt = 0 and no process
   // noise the exact prediction is the prior itself. A star tracker reads the

@@ -408,7 +408,7 @@ pub fn prepare_adcs_sm(
     }
 
     let mut sorted_tl = sm.timeline.clone();
-    sorted_tl.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted_tl.sort_by(|a, b| time_grid::compare_times(a.0, b.0));
     let mut tl_times = Vec::with_capacity(sorted_tl.len() + 1);
     let mut tl_modes = Vec::with_capacity(sorted_tl.len() + 1);
     let mut tl_goals = Vec::with_capacity(sorted_tl.len() + 1);

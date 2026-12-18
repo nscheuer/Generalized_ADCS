@@ -44,6 +44,7 @@ from GenADCS import (
     KeplerianOrbitalPropagator,
     Magnetorquer,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     RK4AttitudePropagator,
     ResultsFormat,
@@ -78,7 +79,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     CovarianceAbove,
     CovarianceBelow,
     RateAbove,
-    RateErrorAbove,
+    RateErrorBelow,
 )
 
 BACKENDS = ("Python", "C", "Rust")
@@ -149,6 +150,11 @@ def _run(
         state,
         _solver(path),
         backend=backend,
+        onboard_inputs=(
+            OnboardInputs(orbit="ideal")
+            if adcs.estimator is not None
+            else OnboardInputs(angular_rate="ideal")
+        ),
         resultsformat=ResultsFormat(
             N=1,
             obc_mode=True,
@@ -345,8 +351,9 @@ def test_t0_covariance_condition_uses_the_initial_covariance(backend: str, path:
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_obc_uses_last_estimate_before_a_mode_switch(backend: str, path: str) -> None:
     # Truth spins at 0.13 rad/s, the initial estimates are all at rest.
-    # The OBC sees the subsystem prior first, then the last sampled attitude
-    # and covariance. Rate error still compares the actual rate to the goal.
+    # The initial OBC binding selects a mode inheriting the subsystem prior.
+    # The next two decisions use the last sampled attitude, covariance
+    # and zero rate. Using truth at any tick would block the transition.
     goal = QuaternionGoal(IDENTITY)
     offset = np.array([np.cos(0.3), 0.0, 0.0, np.sin(0.3)])
     coarse = AttitudeMEKF(offset, np.zeros(3), 1e-2 * np.eye(6), 1e-12)
@@ -361,16 +368,17 @@ def test_obc_uses_last_estimate_before_a_mode_switch(backend: str, path: str) ->
                 ADCSMode("coarse", goal=goal, estimator=coarse, sensors={"*": False}),
                 ADCSMode("fine", goal=goal, estimator=fine, reset_estimator=True),
                 ADCSMode("measure", goal=goal, estimator=fine, sensors={"*": True}),
+                ADCSMode("startup", goal=goal, sensors={"*": False}),
             ],
         ),
     )
-    rate = RateErrorAbove(0.1)
+    rate = RateErrorBelow(0.1)
     obc = OBCSubsystem(
         N=1,
         state_machine=OBCStateMachine(
             initial="init",
             modes=[
-                Mode("init", bindings={"adcs": "coarse"}),
+                Mode("init", bindings={"adcs": "startup"}),
                 Mode("coast", bindings={"adcs": "coarse"}),
                 Mode("track", bindings={"adcs": "fine"}),
                 Mode("read", bindings={"adcs": "measure"}),

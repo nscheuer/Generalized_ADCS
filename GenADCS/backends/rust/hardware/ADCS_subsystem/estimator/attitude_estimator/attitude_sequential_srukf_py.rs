@@ -2,9 +2,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::attitude_sequential_srukf::{self, AttitudeSequentialSRUKF};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -113,7 +114,7 @@ impl PyAttitudeSequentialSRUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialSRUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -206,7 +207,7 @@ fn srukf_predict(
     kappa: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_sequential_srukf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
@@ -223,7 +224,7 @@ fn srukf_predict(
 /// sensor is used as "target outside the field of view"; `sun_lit` defaults
 /// to false, which turns off the update of the fine Sun sensor only.
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=false, no_reading_update=false, sun_lit=false))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=true, no_reading_update=false, sun_lit=false))]
 #[allow(clippy::too_many_arguments)]
 fn srukf_step(
     py: Python<'_>,
@@ -247,14 +248,15 @@ fn srukf_step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_sequential_srukf::step_with_switches(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
         alpha,
         beta,
         kappa,
@@ -263,6 +265,7 @@ fn srukf_step(
         sun_lit,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
 }
 

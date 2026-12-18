@@ -9,6 +9,16 @@ fn same(a: [f64; 4], b: [f64; 4]) {
     assert!(dot(&a, &b).abs() > 1.0 - 1e-10);
 }
 #[test]
+fn relative_quaternion_argument_order() {
+    // Hamilton i and j quarter turns. j * inverse(i) has positive z.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let reference = [h, h, 0., 0.];
+    let target = [h, 0., h, 0.];
+    let expected = [0.5, -0.5, 0.5, 0.5];
+    near(&relative_quaternion_native(reference, target).unwrap(), &expected);
+}
+
+#[test]
 fn identity_conventions_and_algebra() {
     Python::with_gil(|py| {
         let id = Quaternion::identity();

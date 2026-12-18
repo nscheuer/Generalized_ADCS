@@ -112,21 +112,20 @@ def _simulate(backend: str, gnss_noise: np.ndarray) -> dict:
 
 
 def test_simulate_orbit_estimates_agree() -> None:
-    # Python and Rust draw the same GNSS noise, so their estimates match to
-    # rounding. The C++ sensor draws its own noise; with 1 mm / 10 um/s GNSS
-    # noise its estimates must agree to well under 1 cm.
+    """Identical seed and sensor order give the same GNSS noise on all three backends."""
     noise = np.diag([1e-6] * 3 + [1e-10] * 3)
-    fields = {backend: _simulate(backend, noise) for backend in ("Python", "C", "Rust")}
-    for backend, atol_r, atol_v, rtol_p in (("Rust", 1e-6, 1e-9, 1e-9), ("C", 1e-2, 1e-4, 1e-6)):
+    reference = _simulate("Python", noise)
+    for backend in ("C", "Rust"):
+        other = _simulate(backend, noise)
+        for field, atol in (("gnss_reading", 1e-12), ("estimated_position", 1e-6), ("estimated_velocity", 1e-9)):
+            np.testing.assert_allclose(
+                other[field], reference[field], rtol=1e-12 if field == "gnss_reading" else 0,
+                atol=atol, err_msg=f"{backend} {field}",
+            )
         np.testing.assert_allclose(
-            fields[backend]["estimated_position"], fields["Python"]["estimated_position"], rtol=0, atol=atol_r
-        )
-        np.testing.assert_allclose(
-            fields[backend]["estimated_velocity"], fields["Python"]["estimated_velocity"], rtol=0, atol=atol_v
-        )
-        np.testing.assert_allclose(
-            fields[backend]["estimated_orbit_covariance"],
-            fields["Python"]["estimated_orbit_covariance"],
-            rtol=rtol_p,
+            other["estimated_orbit_covariance"],
+            reference["estimated_orbit_covariance"],
+            rtol=1e-9,
             atol=1e-15,
+            err_msg=f"{backend} estimated_orbit_covariance",
         )

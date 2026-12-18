@@ -5,6 +5,7 @@ import pytest
 from scipy.linalg import expm
 from scipy.spatial.transform import Rotation
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     ADCSSubsystem,
@@ -118,6 +119,7 @@ def test_wheel_limit_trips_obc_then_reverses_on_next_adcs_tick(backend, kind):
             satellite_wheel_momenta=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
     # The commands at steps 0 and 4 both clip. With H = j*w + h = 0 the
@@ -140,6 +142,64 @@ def test_wheel_limit_trips_obc_then_reverses_on_next_adcs_tick(backend, kind):
     )
     _close(rows.satellite_rate, rate[:, None] * z, 1e-11)
     _close(rows.satellite_wheel_momenta[:, 0], -j * rate, 1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", SOLVERS)
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("dt", [0.25, 0.125])
+@pytest.mark.parametrize("case", ["on-tick", "next-float", "previous-float", "mid-step"])
+def test_wheel_fills_at_the_physical_time(
+    backend: str, kind: str, sign: int, dt: float, case: str
+) -> None:
+    stop, j, rotor, torque = 2.0, 0.1, 1e-4, 1e-3
+    acceleration = torque / (j - rotor)
+    limit = j * acceleration * (stop - dt / 2 if case == "mid-step" else stop)
+    if case == "next-float":
+        limit = float(np.nextafter(limit, np.inf))
+    elif case == "previous-float":
+        limit = float(np.nextafter(limit, 0.0))
+    z = np.array([0.0, 0.0, 1.0])
+    ctrl = AttitudeController(feedback=QuaternionPD(kp=0.01, kd=0.1))
+    adcs = ADCSSubsystem(
+        reaction_wheels=[ReactionWheel((0.0, 0.0, 0.0), tuple(z), rotor, torque, limit)],
+        state_machine=ADCSStateMachine(
+            initial="spin",
+            modes=[
+                ADCSMode("spin", goal=AngularRateGoal(sign * z), controller=ctrl),
+                ADCSMode("coast"),
+            ],
+            timeline=[(stop, "coast")],
+        ),
+    )
+    env = Environment()
+    state = State(
+        AttitudeState(IDENTITY, np.zeros(3)),
+        _orbit(env),
+        WheelMomentumState(wheel_momentum=[0.0]),
+    )
+    rows = simulate(
+        Satellite(SatelliteGeometry(4.0, j * np.eye(3)), adcs=adcs),
+        env,
+        DynamicsConfig(),
+        state,
+        _solver(kind, dt, 6.0),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            satellite_rate=True, satellite_attitude=True, satellite_wheel_momenta=True
+        ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+    ).satellites["sat_000"]
+    assert rows.satellite_rate is not None
+    assert rows.satellite_wheel_momenta is not None
+    # H = J*w + h stays zero. Torque ends at the earlier of saturation
+    # or the coast command, then the body keeps that rate through 6 s.
+    active = np.minimum(rows.times_s, min(stop, limit / (j * acceleration)))
+    rate = sign * acceleration * active
+    angle = rate * (rows.times_s - 0.5 * active)
+    _close(rows.satellite_rate[:, 2], rate, 1e-11)
+    _close(rows.satellite_wheel_momenta[:, 0], -j * rate, 1e-12)
+    _check_attitude(rows.satellite_attitude, Rotation.from_rotvec(-angle[:, None] * z), 1e-9)
 
 
 def _gyro(mount, noise):
@@ -361,6 +421,7 @@ def _run_in_frame(backend, kind, change):
             reference_torque=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
 

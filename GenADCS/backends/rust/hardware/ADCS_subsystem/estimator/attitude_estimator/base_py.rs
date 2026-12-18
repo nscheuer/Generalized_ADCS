@@ -37,6 +37,16 @@ pub(crate) fn propagation_options(
     PropagationOptions::new(propagation, inertia, names, noise).map_err(PyValueError::new_err)
 }
 
+/// Read the quaternion argument of a filter step function, rejecting a zero
+/// quaternion as Python's quaternion normalization does.
+pub(crate) fn quaternion(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 4]> {
+    let q = vector::<4>(py, value, "quaternion")?;
+    if math_native::qnorm(q) == 0.0 {
+        return Err(PyValueError::new_err("quaternion must have nonzero norm"));
+    }
+    Ok(q)
+}
+
 fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let array = py
         .import("numpy")?
@@ -117,7 +127,7 @@ impl PyAttitudeEstimator {
             .with_options(options);
         Ok(Self { inner })
     }
-    /// ``"dynamics"`` or ``"constant_rate"`` mean propagation (plain filters).
+    /// ``"dynamics"`` or ``"constant_rate"`` mean propagation.
     #[getter]
     fn propagation(&self) -> &'static str {
         self.inner.options.propagation.name()

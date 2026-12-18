@@ -55,10 +55,14 @@ Control laws
      - :doc:`Lovera <../backends/hardware/controllers/lovera>`
      - M\. Lovera and A. Astolfi, "Global Magnetic Attitude Control of Inertially Pointing Spacecraft," *Journal of Guidance, Control, and Dynamics*, Vol. 28, No. 5, 2005, pp. 1065-1072. See also M. Lovera and A. Astolfi, "Spacecraft Attitude Control Using Magnetic Actuators," *Automatica*, Vol. 40, No. 8, 2004, pp. 1405-1414.
      - `doi:10.2514/1.11844 <https://doi.org/10.2514/1.11844>`__; `doi:10.1016/j.automatica.2004.02.022 <https://doi.org/10.1016/j.automatica.2004.02.022>`__
-   * - Wisniewski constant-gain magnetic control
+   * - Wisniewski sliding-mode magnetic control
      - :doc:`Wisniewski <../backends/hardware/controllers/wisniewski>`
-     - GenADCS's constant-gain variant, the unit-field law :math:`\mathbf{m} = \hat{\mathbf{B}} \times (-K_p \mathbf{e} - K_d \boldsymbol{\omega}_e)`. Related work on fully magnetic attitude control: R. Wisniewski and M. Blanke, "Fully Magnetic Attitude Control for Spacecraft Subject to Gravity Gradient," *Automatica*, Vol. 35, No. 7, 1999, pp. 1201-1214. The 0.2.x sliding-mode version followed R. Wisniewski, "Sliding Mode Attitude Control for Magnetic Actuated Satellite," *IFAC Proceedings Volumes*, Vol. 31, No. 21, 1998, pp. 179-184.
-     - `doi:10.1016/S0005-1098(99)00021-7 <https://doi.org/10.1016/S0005-1098(99)00021-7>`__; `doi:10.1016/S1474-6670(17)41076-7 <https://doi.org/10.1016/S1474-6670(17)41076-7>`__
+     - R\. Wisniewski, "Sliding Mode Attitude Control for Magnetic Actuated Satellite," *IFAC Proceedings Volumes*, Vol. 31, No. 21, 1998, pp. 179-184. The same law as GenADCS 0.2.2.
+     - `doi:10.1016/S1474-6670(17)41076-7 <https://doi.org/10.1016/S1474-6670(17)41076-7>`__
+   * - WisniewskiPD constant-gain magnetic control
+     - :doc:`WisniewskiPD <../backends/hardware/controllers/wisniewski_pd>`
+     - GenADCS's constant-gain variant, the unit-field law :math:`\mathbf{m} = \hat{\mathbf{B}} \times (-K_p \mathbf{e} - K_d \boldsymbol{\omega}_e)`. Related work on fully magnetic attitude control: R. Wisniewski and M. Blanke, "Fully Magnetic Attitude Control for Spacecraft Subject to Gravity Gradient," *Automatica*, Vol. 35, No. 7, 1999, pp. 1201-1214.
+     - `doi:10.1016/S0005-1098(99)00021-7 <https://doi.org/10.1016/S0005-1098(99)00021-7>`__
    * - Hogan-Schaub continuous momentum dumping
      - :doc:`HoganSchaubManagement <../backends/hardware/controllers/desaturation/hogan_schaub_desaturation>`
      - E\. A. Hogan and H. Schaub, "Three-Axis Attitude Control Using Redundant Reaction Wheels with Continuous Momentum Dumping," *Journal of Guidance, Control, and Dynamics*, Vol. 38, No. 10, 2015, pp. 1865-1871.
@@ -307,9 +311,13 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - R\. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *IEEE International Conference on Acoustics, Speech, and Signal Processing (ICASSP)*, 2001, pp. 3461-3464.
      - `doi:10.1109/ICASSP.2001.940586 <https://doi.org/10.1109/ICASSP.2001.940586>`__
    * - Unscented filtering for spacecraft attitude
-     - All UKF and SRUKF classes
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
      - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
      - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
+   * - Related work on unscented filtering with quaternions and on manifolds
+     - All unscented (UKF) and square-root unscented (SRUKF) classes
+     - E\. Kraft, "A Quaternion-Based Unscented Kalman Filter for Orientation Tracking," *Sixth International Conference of Information Fusion*, 2003, pp. 47-54. C. Hertzberg, R. Wagner, U. Frese and L. Schröder, "Integrating Generic Sensor Fusion Algorithms with Sound State Representations through Encapsulation of Manifolds," *Information Fusion*, Vol. 14, No. 1, 2013, pp. 57-77.
+     - `doi:10.1109/ICIF.2003.177425 <https://doi.org/10.1109/ICIF.2003.177425>`__; `doi:10.1016/j.inffus.2011.08.003 <https://doi.org/10.1016/j.inffus.2011.08.003>`__
    * - Rigid-body process model and left-error state transition of the plain filters (``propagation="dynamics"``)
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AttitudeSequentialSRUKF``
      - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014.

@@ -1,4 +1,5 @@
 use super::gaussian_white_noise::GaussianWhiteNoise as NativeGaussianWhiteNoise;
+use super::noise_py::parse_seed;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 #[pyclass(name = "GaussianWhiteNoise")]
@@ -14,18 +15,31 @@ impl GaussianWhiteNoise {
                 .map_err(PyValueError::new_err)?,
         })
     }
+    /// The seed of this object's draws, zero by default. Setting it restarts them.
+    #[getter]
+    fn seed(&self) -> u64 {
+        self.inner.seed
+    }
+    #[setter]
+    fn set_seed(&mut self, seed: &PyAny) -> PyResult<()> {
+        self.inner.set_seed(parse_seed(seed)?);
+        Ok(())
+    }
     #[getter]
     fn standard_deviation(&self) -> f64 {
         self.inner.standard_deviation
     }
     #[setter]
     fn set_standard_deviation(&mut self, value: f64) -> PyResult<()> {
-        self.inner = NativeGaussianWhiteNoise::new(value).map_err(PyValueError::new_err)?;
+        // Keep the seed and draw position; only the scale changes.
+        self.inner.standard_deviation = NativeGaussianWhiteNoise::new(value)
+            .map_err(PyValueError::new_err)?
+            .standard_deviation;
         Ok(())
     }
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
-        &self,
+        &mut self,
         py: Python<'_>,
         value: &PyAny,
         dt: f64,

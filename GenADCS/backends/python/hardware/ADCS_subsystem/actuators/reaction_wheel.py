@@ -1,16 +1,19 @@
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 import numpy as np
+
+from GenADCS.backends.shared import actuator_records
 
 
 def reaction_wheel_axis(orientation: tuple[float, float, float]) -> np.ndarray:
     """Return the unit spin axis in body frame for a wheel ``orientation``."""
-    x, y, z = (float(value) for value in np.asarray(orientation, dtype=np.float64).reshape(3))
-    norm = math.sqrt(x * x + y * y + z * z)
-    if not math.isfinite(norm) or norm <= 0.0:
-        raise ValueError("reaction wheel orientation must be a nonzero finite vector")
-    return np.array([x / norm, y / norm, z / norm], dtype=np.float64)
+    return actuator_records.reaction_wheel_axis(orientation)
+
+
+def max_torque_limits(wheels) -> np.ndarray:
+    """Return the ``max_torque`` of every wheel as a contiguous float64 array."""
+    return np.asarray([wheel.max_torque for wheel in wheels], dtype=np.float64)
 
 
 @dataclass(slots=True)

@@ -1,16 +1,14 @@
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 import numpy as np
+
+from GenADCS.backends.shared import actuator_records
 
 
 def magnetorquer_axis(orientation: tuple[float, float, float]) -> np.ndarray:
     """Return the unit dipole axis in body frame for a magnetorquer ``orientation``."""
-    x, y, z = (float(value) for value in np.asarray(orientation, dtype=np.float64).reshape(3))
-    norm = math.sqrt(x * x + y * y + z * z)
-    if not math.isfinite(norm) or norm <= 0.0:
-        raise ValueError("magnetorquer orientation must be a nonzero finite vector")
-    return np.array([x / norm, y / norm, z / norm], dtype=np.float64)
+    return actuator_records.magnetorquer_axis(orientation)
 
 
 @dataclass(slots=True)
@@ -33,6 +31,8 @@ class Magnetorquer:
     name: str | None = None
 
     def __post_init__(self) -> None:
+        if np.shape(self.orientation) != (3,):
+            raise ValueError("orientation has an invalid shape")
         if not math.isfinite(self.max_dipole) or self.max_dipole <= 0.0:
             raise ValueError("max_dipole must be finite and positive")
         if not math.isfinite(self.noise) or self.noise < 0.0:

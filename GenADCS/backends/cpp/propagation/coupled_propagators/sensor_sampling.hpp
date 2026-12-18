@@ -20,13 +20,15 @@ private:
   std::vector<omni::hardware::Sensor> sensors;
   double epoch;
   std::uint64_t seed;
-  std::array<int, 8> counts{};
+  std::array<int, omni::hardware::layout::sensor_names.size()> counts{};
   std::vector<int> offsets;
   bool need_sun;
   bool need_moon = false;
   bool sampled = false;
   double previous_time = 0.0;
 };
-SampleRows sample_sensors(const Vector &, const Eigen::MatrixXd &, double, double,
-                         Runtime &, std::vector<omni::hardware::Sensor>, std::uint64_t);
+SampleRows sample_sensors(const Vector &times, const Eigen::MatrixXd &states,
+                          double epoch, double interval, Runtime &r,
+                          std::vector<omni::hardware::Sensor> sensors,
+                          std::uint64_t seed);
 }

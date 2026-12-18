@@ -264,9 +264,11 @@ def star_tracker_sun_excluded(
     misalignment: np.ndarray,
     fov_half_angle: float,
 ) -> bool:
-    """True while ``direction`` lies inside the forward exclusion cone."""
+    """Exclude the Sun strictly inside the +Z cone, even beyond 90 degrees."""
+    if direction[0] == 0.0 and direction[1] == 0.0 and direction[2] == 0.0:
+        return False
     v = rotate_inertial_to_sensor(direction, attitude, orientation, misalignment)
-    return v[2] > 0.0 and np.arctan2(np.hypot(v[0], v[1]), v[2]) < fov_half_angle
+    return np.arctan2(np.hypot(v[0], v[1]), v[2]) < fov_half_angle
 
 
 @njit(cache=True, nogil=True)

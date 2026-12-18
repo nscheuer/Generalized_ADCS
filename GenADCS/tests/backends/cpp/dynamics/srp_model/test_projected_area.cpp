@@ -8,7 +8,7 @@ int main() {
   arms << 0, 1, 0;
   Eigen::VectorXd a(1);
   a << 2;
-  Q q(1, 0, 0, 0);
+  QuatVector q(1, 0, 0, 0);
   V p = V::Zero(), sun(149597870700., 0, 0);
   auto f = srp(p, sun, q, n, a, opt, arms, 1, false);
   CHECK(f.allFinite() && f.norm() > 0);

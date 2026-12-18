@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeSolver,
@@ -67,6 +68,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
     QuaternionGoal,
     VelocityGoal,
 )
+from GenADCS.tests.conformance._oracles import import_oracle
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "split")
@@ -139,7 +141,7 @@ def _case(name: str) -> tuple[Any, Any, np.ndarray, tuple, tuple]:
             (0.0, 0.0, 0.0),
         )
     return (
-        CoordinateGoal(TARGET_LAT_DEG, TARGET_LON_DEG, TARGET_ALT_KM),
+        CoordinateGoal(TARGET_LAT_DEG, TARGET_LON_DEG, TARGET_ALT_KM, constrain_roll=True),
         QuaternionPD(kp=KP, kd=KD),
         IDENTITY,
         (0.0, 0.0, 0.0),
@@ -200,6 +202,9 @@ def _run(case: str, solver_name: str, backend: str) -> dict[str, np.ndarray]:
             goal_attitude=True,
             goal_rate=True,
             reference_torque=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
     fields = {name: np.asarray(value, dtype=np.float64) for name, value in result.fields.items()}
@@ -384,7 +389,7 @@ TARGET_GCRS_M = np.array(
 
 def test_target_table_matches_skyfield() -> None:
     """Regenerate the independent target positions when Skyfield is installed."""
-    api = pytest.importorskip("skyfield.api")
+    api = import_oracle("skyfield.api")
     timescale = api.load.timescale(builtin=True)
     target = api.wgs84.latlon(
         TARGET_LAT_DEG, TARGET_LON_DEG, elevation_m=1e3 * TARGET_ALT_KM
@@ -469,13 +474,29 @@ def test_velocity_goal_uses_configured_mu(backend: str, path: str) -> None:
     fmt = ResultsFormat(goal_rate=True)
     if path == "constellation":
         result = simulate_constellation(
-            [satellite], environment, DynamicsConfig(), [state], _solver("rk4"),
-            backend=backend, resultsformat=fmt,
+            [satellite],
+            environment,
+            DynamicsConfig(),
+            [state],
+            _solver("rk4"),
+            backend=backend,
+            resultsformat=fmt,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
     else:
         result = simulate(
-            satellite, environment, DynamicsConfig(), state, _solver(path),
-            backend=backend, resultsformat=fmt,
+            satellite,
+            environment,
+            DynamicsConfig(),
+            state,
+            _solver(path),
+            backend=backend,
+            resultsformat=fmt,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
     rate = result.satellites["sat_000"].fields["goal_rate"][0]
     assert np.linalg.norm(rate) == pytest.approx(mu / RADIUS**2 / speed, rel=1e-10, abs=0.0)

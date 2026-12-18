@@ -6,9 +6,9 @@ and truth, and from closed forms, never from another backend:
 
 * the pass-through estimate equals the GNSS reading and its covariance equals
   the sensor noise;
-* with ``use_estimated_orbit=False`` the attitude estimates equal, bit for bit,
-  those of the same run without an orbit estimator; with the default ``True``
-  they change;
+* with ``orbit="ideal"`` the attitude estimates equal, bit for bit,
+  those of the same run without an orbit estimator. With the default
+  ``orbit="estimated"`` they change;
 * the orbit EKF error stays within 5 sigma of its own covariance;
 * the controller's goal uses the estimated orbit: the nadir boresight it is
   driven to points along minus the GNSS position, not minus the true one.
@@ -21,17 +21,24 @@ from GenADCS import (
     DE421,
     IGRF14,
     ADCSSubsystem,
+    AttitudeSolver,
     AttitudeState,
+    CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
     Earth,
     Environment,
+    KeplerianOrbitalPropagator,
+    OnboardInputs,
+    OrbitalSolver,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
+    RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
+    Solver,
     State,
     simulate,
     simulate_constellation,
@@ -42,6 +49,9 @@ from GenADCS.backends.python.hardware import (
     AttitudeController,
     L2Allocator,
     MRPFeedbackLinearized,
+    Mode,
+    OBCStateMachine,
+    OBCSubsystem,
     Passthrough,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
@@ -49,7 +59,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     OrbitEKF,
     OrbitGNSS,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal, QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     GNSS,
     FineEarthSensor,
@@ -95,7 +105,6 @@ def _run(backend, orbit_estimator, use_estimated=True, gnss_noise=GNSS_NOISE):
         estimator=AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-3, 1e-12),
         N=EVERY,
         orbit_estimator=orbit_estimator,
-        use_estimated_orbit=use_estimated,
     )
     result = simulate(
         Satellite(SatelliteGeometry(10.0, np.diag([0.1, 0.1, 0.1]), []), adcs),
@@ -103,6 +112,9 @@ def _run(backend, orbit_estimator, use_estimated=True, gnss_noise=GNSS_NOISE):
         DynamicsConfig(forces=[], torques=[]),
         _state(),
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=TF, progress=False),
+        onboard_inputs=OnboardInputs(
+            orbit="estimated" if use_estimated and orbit_estimator is not None else "ideal"
+        ),
         backend=backend,
         resultsformat=ResultsFormat(
             N=EVERY,
@@ -194,7 +206,6 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
             N=EVERY,
             state_machine=machine,
             orbit_estimator=OrbitGNSS(),
-            use_estimated_orbit=use_estimated,
         )
         state = State(
             AttitudeState(IDENTITY, np.zeros(3)),
@@ -207,6 +218,12 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
             DynamicsConfig(forces=[], torques=[]),
             state,
             CoupledSolver(CoupledRK4Propagator(dt=DT), tf=2.0 * EVERY * DT, progress=False),
+            onboard_inputs=OnboardInputs(
+                attitude="ideal",
+                angular_rate="ideal",
+                orbit="estimated" if use_estimated else "ideal",
+                wheel_momentum="ideal",
+            ),
             backend=backend,
             resultsformat=ResultsFormat(
                 N=EVERY, feedforward_attitude=True, gnss_reading=True, satellite_position=True
@@ -303,7 +320,6 @@ def test_expected_earth_reading_uses_the_selected_orbit(
         ],
         estimator=AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-8, 0.0),
         orbit_estimator=OrbitGNSS(record=("estimated_orbit_covariance",)),
-        use_estimated_orbit=use_estimated,
     )
     state = State(
         AttitudeState(IDENTITY, np.zeros(3)),
@@ -316,6 +332,7 @@ def test_expected_earth_reading_uses_the_selected_orbit(
         DynamicsConfig(forces=[], torques=[]),
         [state, state] if constellation else state,
         CoupledSolver(CoupledRK4Propagator(0.25), tf=1.125, progress=False),
+        onboard_inputs=OnboardInputs(orbit="estimated" if use_estimated else "ideal"),
         backend=backend,
         seed=7,
         resultsformat=ResultsFormat(expected_reading_missing=True),
@@ -330,3 +347,151 @@ def test_expected_earth_reading_uses_the_selected_orbit(
         assert np.isnan(covariance[1::2]).all()
         np.testing.assert_array_equal(missing[::2, 0], expected)
         assert np.isnan(missing[1::2]).all()
+
+
+def _navigation_run(backend: str, path: str, case: str):
+    wheels = [
+        ReactionWheel((0.0, 0.0, 0.0), axis, 1e-3, 0.05, 0.5)
+        for axis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    ]
+    controller = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=0.05, kd=0.08),
+        feedforward=Passthrough(),
+        allocator=L2Allocator(),
+    )
+    # The initial mode can coast without a fix. The pointing mode uses
+    # whatever the receiver supplies on its own entry tick.
+    coast = ADCSMode("coast", goal=NadirGoal(), sensors={"*": False})
+    point = ADCSMode(
+        "point",
+        goal=QuaternionGoal(IDENTITY) if case in ("fixed", "bound_missing") else NadirGoal(),
+        controller=controller,
+        sensors={"*": case in ("acquire", "later_loss")},
+    )
+    start = "coast" if case in ("passive", "acquire", "late_missing") else "point"
+    timeline: list[tuple[float, str]] = []
+    if case in ("acquire", "late_missing"):
+        timeline = [(0.25, "point")]
+    modes = [coast, point]
+    if case == "later_loss":
+        modes.append(
+            ADCSMode("lost", goal=NadirGoal(), controller=controller, sensors={"*": False})
+        )
+        timeline = [(0.25, "lost")]
+    estimator = (
+        OrbitEKF(np.roll(R0, 1), np.roll(V0, 1), np.eye(6), np.zeros((6, 6)))
+        if case == "prior"
+        else OrbitGNSS()
+    )
+    adcs = ADCSSubsystem(
+        sensors=[GNSS(GNSS_NOISE, np.zeros(6))],
+        reaction_wheels=wheels,
+        state_machine=ADCSStateMachine(initial=start, modes=modes, timeline=timeline),
+        orbit_estimator=estimator,
+    )
+    state = State(
+        AttitudeState(IDENTITY, np.zeros(3)),
+        OrbitalState.from_cartesian(tuple(R0), tuple(V0), JD0),
+        WheelMomentumState(wheel_momentum=np.zeros(3)),
+    )
+    obc = None
+    if case in ("bound_fixed", "bound_missing"):
+        # A goal supplied by the OBC overrides the mode default in either direction.
+        target = QuaternionGoal(IDENTITY) if case == "bound_fixed" else NadirGoal()
+        obc = OBCSubsystem(
+            state_machine=OBCStateMachine(
+                initial="track",
+                modes=[Mode("track", bindings={"adcs": ("point", target)})],
+                transitions=[],
+            )
+        )
+    sat = Satellite(SatelliteGeometry(10.0, 0.1 * np.eye(3)), adcs, obc=obc)
+    solver: Solver | CoupledSolver
+    if path == "split":
+        solver = Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+            tf=0.5,
+            progress=False,
+        )
+    else:
+        prop = CoupledDOP853Propagator(0.25) if path == "dop853" else CoupledRK4Propagator(0.25)
+        solver = CoupledSolver(prop, tf=0.5, progress=False)
+    fields = ResultsFormat(
+        feedforward_attitude=True,
+        estimated_position=True,
+        commanded_wheel_torque=True,
+        goal_attitude=True,
+    )
+    inputs = OnboardInputs(
+        attitude="ideal",
+        angular_rate="ideal",
+        orbit="ideal" if case == "ideal" else "estimated",
+        wheel_momentum="ideal",
+    )
+    if path == "fleet":
+        return simulate_constellation(
+            sat,
+            Environment(),
+            DynamicsConfig(),
+            [state, state],
+            solver,
+            onboard_inputs=inputs,
+            backend=backend,
+            resultsformat=fields,
+        )
+    return simulate(
+        sat,
+        Environment(),
+        DynamicsConfig(),
+        state,
+        solver,
+        backend=backend,
+        resultsformat=fields,
+        onboard_inputs=inputs,
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
+@pytest.mark.parametrize("path", ["rk4", "dop853", "split", "fleet"])
+@pytest.mark.parametrize("case", ["missing", "late_missing", "bound_missing"])
+def test_orbit_goal_never_substitutes_truth(backend: str, path: str, case: str) -> None:
+    with pytest.raises(ValueError, match="(?i)controller needs orbit") as error:
+        _navigation_run(backend, path, case)
+    if case == "late_missing":
+        assert "0.25" in str(error.value)
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
+@pytest.mark.parametrize("path", ["rk4", "dop853", "split", "fleet"])
+@pytest.mark.parametrize(
+    "case", ["prior", "ideal", "passive", "fixed", "bound_fixed", "acquire", "later_loss"]
+)
+def test_orbit_required_only_for_active_pointing(backend: str, path: str, case: str) -> None:
+    for sat in _navigation_run(backend, path, case).satellites.values():
+        fields = sat.fields
+        position = fields["estimated_position"]
+        if case == "passive":
+            assert np.isnan(position).all()
+            assert np.isfinite(fields["goal_attitude"]).all()
+            np.testing.assert_array_equal(fields["commanded_wheel_torque"], 0.0)
+            continue
+        row = int(case in ("acquire", "later_loss"))
+        q = fields["feedforward_attitude"][row]
+        if case in ("fixed", "bound_fixed"):
+            assert np.isnan(position).all()
+            np.testing.assert_allclose(q, IDENTITY, atol=1e-12)
+            continue
+        if case == "prior":
+            reference = np.roll(R0, 1)
+        elif case == "ideal":
+            assert np.isnan(position).all()
+            reference = R0
+        else:
+            if case == "acquire":
+                assert np.isnan(position[0]).all()
+            else:
+                np.testing.assert_array_equal(position[1], position[0])
+            reference = position[row]
+        axis = quaternion_to_dcm(np.ascontiguousarray(q)).T @ np.array([0.0, 0.0, 1.0])
+        np.testing.assert_allclose(axis, -reference / np.linalg.norm(reference), atol=1e-10)
