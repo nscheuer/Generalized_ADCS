@@ -110,3 +110,35 @@ wrap the whole control law in `CustomController` on Python.
   to the split solver. Its Rust wrapper has no standalone `step()` method.
   The Python and C++ wrappers expose that method
   ([#638](https://github.com/nscheuer/Generalized_ADCS/issues/638)).
+
+## Differences in the Python interface
+
+The same call gives the same result on all three backends, with the
+exceptions below
+([#934](https://github.com/nscheuer/Generalized_ADCS/issues/934)).
+
+- **`And` and `Or`, Rust.** Python and C++ take one sequence of at least two
+  triggers, `And((a, b))`, and keep it as given. The Rust classes also accept
+  the triggers as separate arguments, `And(a, b)`, and put the triggers of an
+  `And` inside an `And` (or an `Or` inside an `Or`) directly into `triggers`.
+  For code that runs on every backend, pass one sequence and combine nested
+  triggers with `&` and `|`, which flatten in the same way on all three.
+- **`nrlmsise00_density_geodetic`, C++.** The C++ function takes a tenth
+  argument, `ap_array`, the seven-value storm-time Ap history. In Python and
+  Rust only `nrlmsise00_density` takes it.
+- **Base `AtmosphericModel`, C++.** `density` raises `NotImplementedError`
+  on every backend. It is a static method in Python and Rust. In C++ it is an
+  instance method and the base class has no constructor, so call
+  `atmospheric_density(position_inertial_m, epoch_jd)` for the same error.
+- **`DE421` observer, Rust.** `position_eci`, `velocity_eci` and `state_eci`
+  take the keyword `observer` as a body name such as `"earth"`. Python and
+  C++ also accept a body identifier there.
+- **Sequential UKF and SRUKF options.** `alpha` and the arguments after it are
+  keyword-only in Python and C++. Rust also accepts them by position, in the
+  Python order.
+- **Class hierarchy, Rust.** The Rust goal classes all derive directly from
+  `Goal`. There is no `OrbitGoal` or `MagneticFieldGoal` base, and
+  `CoordinateFMCGoal` is not a subclass of `CoordinateGoal`. In C++
+  `MagneticFieldGoal` derives from `Goal`, not from `OrbitGoal`. The Rust
+  `Goal` base has no `reference` method. Test for the concrete class, not
+  with `isinstance` against an intermediate base.
