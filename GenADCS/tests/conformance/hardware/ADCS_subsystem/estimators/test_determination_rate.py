@@ -16,8 +16,11 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize("estimator", [g.AttitudeQUEST, g.AttitudeTRIAD, g.AttitudeREQUEST])
+@pytest.mark.parametrize("delayed_fix", [False, True])
 def test_gyro_without_earth_reference(
-    backend: str, estimator: type[g.AttitudeQUEST | g.AttitudeTRIAD | g.AttitudeREQUEST]
+    backend: str,
+    estimator: type[g.AttitudeQUEST | g.AttitudeTRIAD | g.AttitudeREQUEST],
+    delayed_fix: bool,
 ) -> None:
     zero = np.zeros(3)
     identity = np.array([1.0, 0.0, 0.0, 0.0])
@@ -34,13 +37,15 @@ def test_gyro_without_earth_reference(
             name,
             controller=controller,
             goal=g.AngularRateGoal(zero),
-            sensors={"Gyroscope": enabled},
+            sensors={"GNSS": not enabled} if delayed_fix else {"Gyroscope": enabled},
         )
         for name, enabled in (("track", True), ("mute", False))
     ]
+    receiver = [g.GNSS(1e-8 * np.eye(6), np.zeros(6))] if delayed_fix else []
     adcs = g.ADCSSubsystem(
         N=1,
-        sensors=[*gyros, earth],
+        sensors=[*gyros, earth, *receiver],
+        orbit_estimator=g.OrbitGNSS() if delayed_fix else None,
         estimator=estimator(),
         reaction_wheels=[g.ReactionWheel((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.001, 0.01, 0.1)],
         state_machine=ADCSStateMachine("track", modes, timeline=[(0.5, "mute")]),
@@ -62,12 +67,15 @@ def test_gyro_without_earth_reference(
         g.CoupledSolver(g.CoupledRK4Propagator(0.5), tf=1.0, progress=False),
         backend=backend,
         seed=30,
-        onboard_inputs=g.OnboardInputs(on_missing="inhibit", wheel_momentum="ideal"),
+        onboard_inputs=g.OnboardInputs(
+            on_missing="raise" if delayed_fix else "inhibit", wheel_momentum="ideal"
+        ),
         model_satellite=sat,
         resultsformat=g.ResultsFormat(
             N=1,
             obc_mode=True,
             gyroscope_reading=True,
+            estimated_position=delayed_fix,
             estimated_rate=True,
             estimated_attitude=True,
             commanded_wheel_torque=True,
@@ -76,10 +84,15 @@ def test_gyro_without_earth_reference(
     fields = result.satellites["sat_000"].fields
     rate = (fields["gyroscope_reading"][0, 3:] - bias) * [-1, -1, 1]
     np.testing.assert_allclose(fields["estimated_rate"][0], rate, atol=1e-14, rtol=0)
-    assert np.isnan(fields["estimated_attitude"]).all()
+    assert np.isnan(fields["estimated_attitude"][0]).all()
     # The controller sees the gyro immediately and the OBC one tick later.
     np.testing.assert_array_equal(fields["obc_mode"][:2, 0], [0, 1])
     assert fields["commanded_wheel_torque"][0, 0] == pytest.approx(-0.01 * rate[0], abs=1e-14)
+    if delayed_fix:
+        assert np.isnan(fields["estimated_position"][0]).all()
+        assert np.isfinite(fields["estimated_position"][1:]).all()
+        return
+    assert np.isnan(fields["estimated_attitude"][1:]).all()
     # Once disabled, the previous reading must not keep driving the wheel.
     assert np.isnan(fields["estimated_rate"][1:]).all()
     assert not np.any(fields["commanded_wheel_torque"][1:])

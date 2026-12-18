@@ -1032,9 +1032,21 @@ impl ControlLoopContext {
                 self.ctrl_rt.kinds.get(ctrl_idx).copied(),
                 Some(CTRL_NONE | CTRL_BDOT | CTRL_BCROSS)
             );
+            let selected_goal = self.has_adcs_sm && self.active_adcs_goal > 0;
+            let needs_attitude = selected_goal
+                && self
+                    .adcs_sm_rt
+                    .goal_objects
+                    .get(self.active_adcs_goal as usize)
+                    .is_some_and(|g| g.requires_attitude_feedback());
+            let uses_estimate = sampler.onboard.is_none_or(|policy| {
+                !policy.ideal_rate || (needs_attitude && !policy.ideal_attitude)
+            });
             if needs_estimate
                 && sampler.health != Health::Valid
-                && (sampler.onboard.is_none() || sampler.health.failed())
+                && (sampler.onboard.is_none()
+                    || sampler.health == Health::Blocked
+                    || (uses_estimate && sampler.health.failed()))
             {
                 let hold = !changed
                     && sampler.health.failed()
@@ -1048,7 +1060,6 @@ impl ControlLoopContext {
             }
 
             let wheel_momenta = sampler.controller_momenta(y);
-            let selected_goal = self.has_adcs_sm && self.active_adcs_goal > 0;
             let (q_est, w_est) = if let Some(policy) = sampler.onboard {
                 let q = if policy.ideal_attitude {
                     Some([y[0], y[1], y[2], y[3]])
@@ -1068,10 +1079,7 @@ impl ControlLoopContext {
                     .adcs_sm_rt
                     .goal_objects
                     .get(self.active_adcs_goal as usize);
-                let missing = if selected_goal
-                    && q.is_none()
-                    && goal.is_some_and(|g| g.requires_attitude_feedback())
-                {
+                let missing = if needs_attitude && q.is_none() {
                     Some("attitude")
                 } else if rate.is_none() {
                     Some("angular_rate")

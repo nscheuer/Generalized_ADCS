@@ -82,6 +82,7 @@ public:
            ((quest_ || triad_ || request_) ? gyro_valid_ : estimator_valid());
   }
   bool estimator_valid() const { return health_ == Health::Valid; }
+  bool estimator_blocked() const { return health_ == Health::Blocked; }
   bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }

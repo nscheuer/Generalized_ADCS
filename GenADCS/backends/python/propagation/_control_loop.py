@@ -49,6 +49,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorRuntime,
     EstimatorTable,
     FAULT_AGE,
+    TERMINAL,
     HOLD_COMMAND,
     UNAVAILABLE,
     GYRO_VALID,
@@ -995,6 +996,7 @@ def step_ctrl(
         ctrl_w = estimate_w if estimator_kind else y[4:7]
         wheel_momentum = y[13:]
         inhibit = estimator_kind < 0
+        uses_estimate = True
         if orbit_rt is not None and selected and not independent:
             options = orbit_rt.sources
             if orbit_rt.wheels.speed.size:
@@ -1022,8 +1024,12 @@ def step_ctrl(
                 missing = "orbit"
             elif uses_wheels and not np.all(np.isfinite(wheel_momentum)):
                 missing = "wheel_momentum"
-            # A numerical failure has its own bounded recovery policy.
-            if est_work is None or not est_work[FAULT_AGE]:
+            # A lost determination affects only feedback that uses it. A
+            # terminal numerical failure keeps its own latched recovery policy.
+            uses_estimate = not options.ideal_rate or (needs_attitude and not options.ideal_attitude)
+            if est_work is None or not est_work[FAULT_AGE] or (
+                not uses_estimate and not est_work[TERMINAL]
+            ):
                 inhibit = len(missing) > 0
                 if inhibit and options.strict:
                     raise ValueError(
@@ -1034,7 +1040,9 @@ def step_ctrl(
                     )
         if inhibit and not independent:
             # Keep applying plant limits and masks during a bounded hold.
-            if changed or estimator_kind != HOLD_COMMAND:
+            if changed or estimator_kind != HOLD_COMMAND or (
+                selected and not uses_estimate and est_work is not None and not est_work[TERMINAL]
+            ):
                 runtime.requested_wheel[:] = 0.0
                 runtime.requested_dipole[:] = 0.0
             apply_plant_limits(runtime)

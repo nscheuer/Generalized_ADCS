@@ -520,10 +520,14 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   // A numerical failure still follows the configured estimator recovery
   // policy. Missing inputs during acquisition are handled independently.
   bool suppress = !sampler.estimator_valid();
-  if (policy && !independent && !failed) {
+  const bool needs_attitude =
+      target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE;
+  const bool uses_estimate =
+      !policy || !policy->ideal_rate || (needs_attitude && !policy->ideal_attitude);
+  const bool apply_recovery = failed && (uses_estimate || sampler.estimator_blocked());
+  if (policy && !independent && !apply_recovery) {
     const char *missing = nullptr;
-    if (target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE &&
-        !policy->ideal_attitude && !attitude)
+    if (needs_attitude && !policy->ideal_attitude && !attitude)
       missing = "attitude";
     else if (!policy->ideal_rate && !rate)
       missing = "angular_rate";
@@ -537,7 +541,7 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
     suppress = missing != nullptr;
   }
   if (!independent && suppress) {
-    if (!hold) {
+    if (!hold || !apply_recovery) {
       runtime.wheel_commands.setZero();
       runtime.dipole_commands.setZero();
     }
