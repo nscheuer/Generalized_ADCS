@@ -352,6 +352,7 @@ def sample_sensors(
     seed: int | np.uint64 = DEFAULT_SEED,
     tick: int = 0,
     sensor_errors: SensorErrors | None = None,
+    ignore_thruster_force: bool = False,
 ) -> None:
     """Write every sensor's clean and noisy values into preallocated rows.
 
@@ -444,7 +445,7 @@ def sample_sensors(
             )
     if 7 in code:
         gravity = gravity_acceleration_inertial_m_s2(pos, jd, p.mu, p.radius, p.zonals)
-        specific = _derivative(y, jd, p)[10:13] - gravity
+        specific = _derivative(y, jd, p, None, ignore_thruster_force)[10:13] - gravity
         if p.third_body:
             # Lunisolar attraction is gravitational: a free-falling
             # accelerometer does not sense it.
