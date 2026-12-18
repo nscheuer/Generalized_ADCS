@@ -309,7 +309,8 @@ void predict_sqrt(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   Matrix6 noise = Matrix6::Zero();
   if (model != nullptr) {
     // Rigid-body process model; the Van Loan noise at the prior mean plus the
-    // held actuator-noise term enters through the same QR.
+    // held actuator-noise term (exact command columns of the prior mean's RK4
+    // step) enters through the same QR, as one Cholesky factor of their sum.
     for (int k = 0; k < kSigmaCount; ++k) {
       const auto [q_k, w_k] =
           propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);
