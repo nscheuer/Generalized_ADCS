@@ -1120,12 +1120,16 @@ static bool visible(const Eigen::Vector3d &sat, const PlaceECEF &place, double l
          std::atan2(rel.cross(sat).norm(), rel.dot(sat)) <= limit + tol;
 }
 
-static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> &y,
-                          double elapsed_s, double epoch_jd, const OBCRuntime &obc,
-                          std::vector<double> &work, double ace_rad, double cov_trace,
-                          bool in_eclipse, double rate_err, double sun_x, double sun_y,
-                          double sun_z, bool est_valid, double body_rate) {
+static std::pair<Decision, bool>
+eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> &y,
+              double elapsed_s, double epoch_jd, const OBCRuntime &obc, std::vector<double> &work,
+              double ace_rad, double cov_trace, bool in_eclipse, double rate_err, double sun_x,
+              double sun_y, double sun_z, bool est_valid, double body_rate,
+              PendingReadings pending = {}) {
   Decision stack[kConditionStackSize] = {};
+  // Distinguish an unknown waiting on the first sample from a missing
+  // dependency. Only unresolved operands contribute to a strict error.
+  bool missing[kConditionStackSize] = {};
   int sp = 0;
   double w_sq = 0.0;
   for (Eigen::Index j = 13; j < y.size(); ++j) {
@@ -1160,15 +1164,17 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
     const auto idx = static_cast<std::size_t>(op_i);
     const int kind = obc.cond_op_kind[idx];
     const double param = obc.cond_op_param[idx];
+    const int previous = sp;
     switch (kind) {
     case COND_AND:
+    case COND_OR: {
       --sp;
-      stack[sp - 1] = std::min(stack[sp - 1], stack[sp]);
+      const auto a = stack[sp - 1], b = stack[sp];
+      missing[sp - 1] =
+          (a == Decision::Unknown && missing[sp - 1]) || (b == Decision::Unknown && missing[sp]);
+      stack[sp - 1] = kind == COND_AND ? std::min(a, b) : std::max(a, b);
       break;
-    case COND_OR:
-      --sp;
-      stack[sp - 1] = std::max(stack[sp - 1], stack[sp]);
-      break;
+    }
     case COND_NOT:
       if (stack[sp - 1] != Decision::Unknown)
         stack[sp - 1] = condition(stack[sp - 1] == Decision::False);
@@ -1293,8 +1299,28 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
     default:
       break;
     }
+    if (sp > previous && stack[previous] == Decision::Unknown) {
+      switch (kind) {
+      case COND_WHEEL_ABOVE:
+      case COND_WHEEL_BELOW:
+      case COND_WHEEL_SAT_ABOVE:
+      case COND_WHEEL_SAT_BELOW:
+        missing[previous] = !pending.wheels;
+        break;
+      case COND_RATE_ABOVE:
+      case COND_RATE_BELOW:
+        missing[previous] = !pending.gyro;
+        break;
+      case COND_RATE_ERR_ABOVE:
+      case COND_RATE_ERR_BELOW:
+        missing[previous] = !pending.rate_error;
+        break;
+      default:
+        missing[previous] = true;
+      }
+    }
   }
-  return sp > 0 ? stack[0] : Decision::False;
+  return {sp > 0 ? stack[0] : Decision::False, stack[0] == Decision::Unknown && missing[0]};
 }
 
 // Evaluate a just-entered state's condition transitions without firing them.
@@ -1323,7 +1349,8 @@ std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, double epoch_jd,
               double /*dt_obc*/, const OBCRuntime &obc, std::vector<double> &work, double ace_rad,
               double cov_trace, bool in_eclipse, double rate_err, double sun_x, double sun_y,
-              double sun_z, bool est_valid, std::optional<double> rate_magnitude) {
+              double sun_z, bool est_valid, std::optional<double> rate_magnitude,
+              PendingReadings pending) {
   work[UNAVAILABLE_SLOT] = 0.0;
   // Standalone callers supply a state. Propagators pass the selected onboard speed.
   const double body_rate = rate_magnitude ? *rate_magnitude : rate_norm(y[4], y[5], y[6]);
@@ -1341,7 +1368,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
       bool tripped = false;
       bool missing = false;
       if (mkind == FDIR_ANGULAR_RATE) {
-        missing = std::isnan(body_rate);
+        missing = std::isnan(body_rate) && !pending.gyro;
         tripped = body_rate > limit;
       } else if (mkind == FDIR_WHEEL_SAT) {
         missing =
@@ -1352,7 +1379,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
           for (std::size_t j = 0; j < n_check; ++j) {
             const double h_max = obc.rw_max_momentum[j];
             const double momentum = y[13 + static_cast<Eigen::Index>(j)];
-            if (h_max <= 0.0 || std::isnan(momentum)) {
+            if (h_max <= 0.0 || (std::isnan(momentum) && !pending.wheels)) {
               missing = true;
             } else if (std::abs(momentum) / h_max > limit) {
               tripped = true;
@@ -1548,10 +1575,11 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
     const int c_end = obc.cond_trans_end[static_cast<std::size_t>(state)];
     for (int k = c_start; k < c_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
-      const auto decision = eval_cond_rpn(
-          obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], y, elapsed_s, epoch_jd, obc, work,
-          ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
-      if (decision == Decision::Unknown && entered_state < 0 && work[UNAVAILABLE_SLOT] == 0.0)
+      const auto [decision, missing] =
+          eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], y, elapsed_s,
+                        epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y,
+                        sun_z, est_valid, body_rate, pending);
+      if (missing && entered_state < 0 && work[UNAVAILABLE_SLOT] == 0.0)
         work[UNAVAILABLE_SLOT] = static_cast<double>(k + 1);
       if (decision == Decision::True) {
         if (entered_state < 0) {

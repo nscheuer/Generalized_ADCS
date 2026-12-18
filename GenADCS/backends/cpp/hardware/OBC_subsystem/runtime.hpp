@@ -188,6 +188,13 @@ inline void merge_adcs_command(int &pending_mode, int &pending_goal, int mode,
   }
 }
 
+// Direct measurements whose first sampling opportunity follows this OBC tick.
+struct PendingReadings {
+  bool wheels = false;
+  bool gyro = false;
+  bool rate_error = false; // Gyro pending, but the reference rate is available.
+};
+
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
@@ -199,7 +206,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double sun_x = std::numeric_limits<double>::quiet_NaN(),
               double sun_y = std::numeric_limits<double>::quiet_NaN(),
               double sun_z = std::numeric_limits<double>::quiet_NaN(), bool est_valid = true,
-              std::optional<double> rate_magnitude = std::nullopt);
+              std::optional<double> rate_magnitude = std::nullopt, PendingReadings pending = {});
 
 std::tuple<int, int, int>
 step_obc(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,

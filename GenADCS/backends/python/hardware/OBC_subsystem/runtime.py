@@ -121,6 +121,17 @@ _CONDITION_STACK_SIZE = 32
 _Timer = tuple[float, int, int, list[int]]
 
 
+class PendingReadings(NamedTuple):
+    """Direct measurements whose first sampling opportunity follows this OBC tick."""
+
+    wheels: bool = False
+    gyro: bool = False
+    rate_error: bool = False  # Gyro pending, but the reference rate is available.
+
+
+_NO_PENDING_READINGS = PendingReadings()
+
+
 class OBCRuntime(NamedTuple):
     """Flat numeric representation of OBC state machine, FDIR, and triggers."""
 
@@ -1157,8 +1168,13 @@ def _eval_cond_rpn(
     sun_z: float,
     est_valid: bool,
     body_rate: float,
-) -> int:
+    pending: PendingReadings,
+) -> tuple[int, bool]:
     stack = np.empty(_CONDITION_STACK_SIZE, dtype=np.int8)
+    # Keep the reason for an unknown separate from its three-valued result.
+    # A decisive subexpression discards its missing inputs. NOT and HoldFor
+    # preserve an unknown, including the reason it is unknown.
+    missing = np.empty(_CONDITION_STACK_SIZE, dtype=np.bool_)
     sp = 0
     w_sq = 0.0
     for j in range(13, y.size):
@@ -1187,6 +1203,11 @@ def _eval_cond_rpn(
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         param = obc.cond_op_param[op_i]
+        previous = sp
+        if kind == _COND_AND or kind == _COND_OR:
+            missing[sp - 2] = (stack[sp - 2] == _UNKNOWN and missing[sp - 2]) or (
+                stack[sp - 1] == _UNKNOWN and missing[sp - 1]
+            )
         if kind == _COND_AND:
             sp -= 1
             stack[sp - 1] = min(stack[sp - 1], stack[sp])
@@ -1245,6 +1266,7 @@ def _eval_cond_rpn(
             idx = int(obc.cond_op_fov_idx[op_i])
             if not np.isfinite(r_norm):
                 stack[sp] = _UNKNOWN
+                missing[sp] = True
                 sp += 1
                 continue
             if not sat_ecef_ready:
@@ -1306,7 +1328,23 @@ def _eval_cond_rpn(
         elif kind == _COND_EST_VALID:
             stack[sp] = _condition(est_valid)
             sp += 1
-    return int(stack[0]) if sp > 0 else _FALSE
+        if sp > previous and stack[previous] == _UNKNOWN:
+            if kind in (
+                _COND_WHEEL_ABOVE,
+                _COND_WHEEL_BELOW,
+                _COND_WHEEL_SAT_ABOVE,
+                _COND_WHEEL_SAT_BELOW,
+            ):
+                missing[previous] = not pending.wheels
+            elif kind in (_COND_RATE_ABOVE, _COND_RATE_BELOW):
+                missing[previous] = not pending.gyro
+            elif kind in (_COND_RATE_ERR_ABOVE, _COND_RATE_ERR_BELOW):
+                missing[previous] = not pending.rate_error
+            else:
+                missing[previous] = True
+    if sp == 0:
+        return _FALSE, False
+    return int(stack[0]), stack[0] == _UNKNOWN and missing[0]
 
 
 @njit(cache=True, nogil=True)
@@ -1352,6 +1390,7 @@ def _eval_entry_conditions(
             sun_z,
             est_valid,
             body_rate,
+            _NO_PENDING_READINGS,
         )
 
 
@@ -1406,6 +1445,7 @@ def _step_obc_core(
     est_valid: bool = True,
     body_rate: float = -1.0,
     onboard_y: np.ndarray | None = None,
+    pending: PendingReadings = _NO_PENDING_READINGS,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
     if ace_rad < 0.0:
@@ -1441,7 +1481,7 @@ def _step_obc_core(
             tripped = False
             missing = False
             if mkind == _FDIR_ANGULAR_RATE:
-                missing = np.isnan(body_rate)
+                missing = np.isnan(body_rate) and not pending.gyro
                 tripped = body_rate > limit
             elif mkind == _FDIR_WHEEL_SAT:
                 missing = y.size <= 13 or obc.rw_max_momentum.size != y.size - 13
@@ -1449,7 +1489,7 @@ def _step_obc_core(
                     n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
                     for j in range(n_rw_check):
                         h_max = obc.rw_max_momentum[j]
-                        if h_max <= 0.0 or np.isnan(y[13 + j]):
+                        if h_max <= 0.0 or (np.isnan(y[13 + j]) and not pending.wheels):
                             missing = True
                         elif abs(y[13 + j]) / h_max > limit:
                             tripped = True
@@ -1643,7 +1683,7 @@ def _step_obc_core(
     c_start = obc.cond_trans_start[state]
     c_end = obc.cond_trans_end[state]
     for k in range(c_start, c_end):
-        decision = _eval_cond_rpn(
+        decision, missing = _eval_cond_rpn(
             obc.cond_trans_op_start[k],
             obc.cond_trans_op_end[k],
             y,
@@ -1660,8 +1700,9 @@ def _step_obc_core(
             sun_z,
             est_valid,
             body_rate,
+            pending,
         )
-        if decision == _UNKNOWN and entered_state < 0 and work[UNAVAILABLE_SLOT] == 0.0:
+        if missing and entered_state < 0 and work[UNAVAILABLE_SLOT] == 0.0:
             work[UNAVAILABLE_SLOT] = k + 1
         if decision == _TRUE and entered_state < 0:
             c_target = obc.cond_trans_target[k]

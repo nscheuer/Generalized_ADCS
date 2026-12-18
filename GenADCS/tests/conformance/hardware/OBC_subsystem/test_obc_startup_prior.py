@@ -49,8 +49,11 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEAbove,
     ACEBelow,
     ACEMonitor,
+    AltitudeAbove,
     AngularRateMonitor,
     CovarianceAbove,
+    HoldFor,
+    MissionTimeAfter,
     Mode,
     OBCSubsystem,
     RateAbove,
@@ -59,6 +62,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     RateErrorBelow,
     StateMachine,
     Transition,
+    Trigger,
 )
 
 BACKENDS = ("Python", "C", "Rust")
@@ -345,10 +349,77 @@ def test_rate_observation_before_attitude_fix(
             State(AttitudeState(IDENTITY, z * rate), orbit),
             _solver(path),
             backend=backend,
-            onboard_inputs=OnboardInputs(on_missing="inhibit"),
+            onboard_inputs=OnboardInputs() if enabled else OnboardInputs(on_missing="inhibit"),
             resultsformat=ResultsFormat(obc_mode=True),
         )
         modes = result.satellites["sat_000"].fields["obc_mode"]
         np.testing.assert_array_equal(
             modes[:, 0], [0, expected, expected] if enabled else [0, 0, 0]
         )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", SOLVERS)
+def test_strict_gyro_startup_only_waits_for_the_reading(backend: str, path: str) -> None:
+    zero = np.zeros(3)
+    orbit = OrbitalState.from_cartesian((7e6, 0, 0), (0, 7500.0, 0), 2_461_000.5)
+    state = State(AttitudeState(IDENTITY, np.array([0.04, 0.0, 0.0])), orbit)
+
+    def modes(
+        guard: Trigger | AngularRateMonitor,
+        *,
+        enabled: bool = True,
+        goal: AngularRateGoal | NadirGoal | None = None,
+    ) -> np.ndarray:
+        track = ADCSMode(
+            "track",
+            goal=goal if goal is not None else AngularRateGoal(zero),
+            estimator=AttitudeQUEST(),
+            sensors={"*": enabled},
+        )
+        adcs = ADCSSubsystem(
+            sensors=[Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-14 * np.eye(3), zero)],
+            state_machine=ADCSStateMachine(initial="track", modes=[track]),
+        )
+        if isinstance(guard, AngularRateMonitor):
+            fdir = FDIR([guard], safe_mode="safe")
+            transitions = []
+        else:
+            fdir = None
+            transitions = [Transition("wait", "safe", guard)]
+        obc = OBCSubsystem(
+            state_machine=StateMachine(
+                initial="wait",
+                modes=[Mode("wait"), Mode("safe")],
+                transitions=transitions,
+            ),
+            fdir=fdir,
+        )
+        result = simulate(
+            Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+            Environment(),
+            DynamicsConfig(),
+            state,
+            _solver(path),
+            backend=backend,
+            resultsformat=ResultsFormat(obc_mode=True),
+        )
+        return result.satellites["sat_000"].fields["obc_mode"][:, 0]
+
+    for guard in (AngularRateMonitor(0.02), RateErrorAbove(0.02), ~RateBelow(0.02)):
+        np.testing.assert_array_equal(modes(guard), [0, 1, 1])
+        with pytest.raises(ValueError, match="angular_rate") as error:
+            modes(guard, enabled=False)
+        assert "0.25" in str(error.value)
+
+    # A pending reading is unknown through negation. It cannot start a timer.
+    np.testing.assert_array_equal(modes(HoldFor(~RateBelow(0.02), 0.25)), [0, 0, 1])
+    # Only an unresolved dependency should raise, even in a compound guard.
+    altitude = AltitudeAbove(0.0)
+    spin = RateAbove(0.02)
+    known = MissionTimeAfter(0.0)
+    np.testing.assert_array_equal(modes((altitude | known) & spin), [0, 1, 1])
+    with pytest.raises(ValueError, match="orbit"):
+        modes(altitude & spin)
+    with pytest.raises(ValueError, match="orbit"):
+        modes(RateErrorAbove(0.02), goal=NadirGoal(constrain_roll=True))
