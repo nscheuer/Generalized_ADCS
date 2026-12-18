@@ -982,6 +982,10 @@ fn quaternion_pd_step<'py>(
     }
     let kp_m = extract_mat3(py, kp)?;
     let kd_m = extract_mat3(py, kd)?;
+    // The array kernel assumes validated attitudes. Direct binding calls can
+    // otherwise turn a zero error quaternion into a valid-looking command.
+    math_native::qnormalize_checked(super::controller::feedback_quaternion(qd_v, q_v))
+        .map_err(PyValueError::new_err)?;
     let out = native_quaternion_pd_step(
         q_v,
         w_v,
