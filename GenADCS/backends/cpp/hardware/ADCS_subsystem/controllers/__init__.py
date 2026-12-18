@@ -22,6 +22,7 @@ from .._adcs_subsystem import (
     QPAllocator,
     QuaternionPD,
     Wisniewski,
+    WisniewskiPD,
     allocate_lp,
     allocate_qp,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "Lovera",
     "MagSpin",
     "Wisniewski",
+    "WisniewskiPD",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

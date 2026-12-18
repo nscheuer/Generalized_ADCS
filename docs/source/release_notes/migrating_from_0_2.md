@@ -51,8 +51,17 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 ## Magnetic controllers
 
-Version 0.2 always added the gyroscopic torque in these two laws. `Lovera` and
-`Wisniewski` now leave it out by default. Magnetorquers can only produce the
+`Wisniewski` is again the 0.2.2 sliding-mode law, with the same gains
+`lambda_s` and `lambda_q`, so 0.2.2 gains carry over. Two things differ, as for
+`Lovera`: the gyroscopic term is opt-in (below), and when a magnetorquer reaches
+its limit 3.0 clips each magnetorquer on its own, so the dipole direction can
+change, where 0.2.2 scaled the whole dipole down. The constant-gain PD law with
+`kp` and `kd` that carried the name during 3.0 development is now
+`WisniewskiPD`, and runs saved with it load as `WisniewskiPD`. See
+[Wisniewski](../backends/hardware/controllers/wisniewski.md).
+
+Version 0.2 always added the gyroscopic torque in `Lovera` and `Wisniewski`.
+Both now leave it out by default. Magnetorquers can only produce the
 part perpendicular to the magnetic field, and that part can slow down settling
 or, with stored wheel momentum, worsen the pointing. Pass
 `gyro_compensation=True` to get the 0.2 behaviour. It can help with

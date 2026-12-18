@@ -49,7 +49,7 @@ active mode's controller. Without a state machine it uses `adcs.controller`.
 
 | Active controller | What runs on that tick |
 |---|---|
-| `BDot`, `BCross`, `Lovera`, `Wisniewski`, `MagSpin` or `AttitudeController` | The existing compiled implementation runs directly. |
+| `BDot`, `BCross`, `Lovera`, `Wisniewski`, `WisniewskiPD`, `MagSpin` or `AttitudeController` | The existing compiled implementation runs directly. |
 | `CustomController(fn)` | Numba compiles the law. Use a Numba-compatible function or an existing `@njit` function. Decorate any user-defined helpers with `@njit`. Incompatible code raises a compilation error. |
 | `CustomController.from_python(fn)` | A compiled wrapper uses [Numba's object mode](https://numba.readthedocs.io/en/stable/user/withobjmode.html) to call ordinary Python once. The simulator waits for the callback, then resumes compiled command limiting and propagation. Exceptions stop the run. |
 

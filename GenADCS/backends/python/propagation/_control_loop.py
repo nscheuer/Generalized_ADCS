@@ -25,6 +25,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller impo
     CTRL_LOVERA,
     CTRL_MAGSPIN,
     CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
@@ -795,6 +796,7 @@ def step_ctrl(
             CTRL_ATTITUDE,
             CTRL_LOVERA,
             CTRL_WISNIEWSKI,
+            CTRL_WISNIEWSKI_PD,
             CTRL_MAGSPIN,
             CTRL_CUSTOM,
         ):
