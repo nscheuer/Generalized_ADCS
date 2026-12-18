@@ -158,7 +158,7 @@ class SimulationResult:
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
-    configuration: dict | None = None
+    configuration: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)

@@ -35,11 +35,19 @@ $$
 On all three backends, call `model.advance(dt)` once per elapsed interval.
 Then `model.apply(value, dt)` reads the current bias. Calling `apply` again
 does not advance time or draw noise. Its `dt` and `rng` arguments are kept
-for compatibility. For a vector of length `n`, use
+for compatibility. Pass a flat measurement of shape `(n,)` to `Bias.apply`.
+For a single channel pass `[value]` and expect a one-element vector, including
+on C++. To expand a scalar bias model to a vector of length `n`, use
 `model = model.broadcast_to(n)` before the first advance. Sensors do this
 automatically. The Rust Python bindings also accept a vector directly on
 a named scalar model. In that case every component shares the same bias,
 including the same random walk.
+
+Pass the initial bias, diffusion, drift rate, scale error and each bound
+as a scalar or a nonempty vector of channel values. Scalars broadcast to
+the number of channels. `Bias` rejects row, column and higher-dimensional
+arrays with `ValueError`. To represent several independent sensors, create
+one model per sensor.
 
 ## Using a model on a sensor
 

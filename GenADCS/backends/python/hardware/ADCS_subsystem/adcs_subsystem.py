@@ -46,7 +46,8 @@ class ADCSSubsystem:
     ``estimator`` and ``controller`` provide the subsystem defaults. A
     ``state_machine`` can select them by mode. An ``orbit_estimator``
     requires a GNSS receiver. With ``use_estimated_orbit=True``, attitude
-    references and goals use the estimated orbit once available.
+    references use the estimated orbit once available. A controller that
+    needs an orbit requires a GNSS fix or an orbit filter prior.
     """
 
     reaction_wheels: Sequence[ReactionWheel] = ()

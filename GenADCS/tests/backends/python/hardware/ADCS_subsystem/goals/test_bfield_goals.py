@@ -17,7 +17,6 @@ from GenADCS.backends.python.environment.ephemeris.de421 import DE421
 from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import IGRF14
 from GenADCS.backends.python.hardware.ADCS_subsystem import goals
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals._bfield_kernels import (
-    FIELD_RATE_STEP_S,
     _bfield_goal,
     _bfield_reference,
 )
@@ -236,17 +235,14 @@ def test_custom_boresight() -> None:
     np.testing.assert_allclose(_body_axes(q)[1], -_unit(b), rtol=0, atol=1e-14)
 
 
-def test_field_model_central_difference(runtime: _Runtime, igrf: IGRF14) -> None:
-    """The model path uses B at r and a +-1 s central difference along the arc."""
+def test_field_model_analytic_rate(runtime: _Runtime, igrf: IGRF14) -> None:
+    """The model path uses B at r and the model's analytic dB/dt along v."""
     state = _state([6.9e6, 1.2e6, -0.4e6], [-1.1e3, 6.8e3, 3.1e3])
     r, v = state[7:10], state[10:13]
-    a = -MU * r / np.linalg.norm(r) ** 3
-    h = FIELD_RATE_STEP_S
-    assert h == 1.0
-    b = igrf.field_inertial_tesla(r, JD)
-    b_plus = igrf.field_inertial_tesla(r + v * h + 0.5 * a * h * h, JD + h / 86400.0)
-    b_minus = igrf.field_inertial_tesla(r - v * h + 0.5 * a * h * h, JD - h / 86400.0)
-    b_dot = (b_plus - b_minus) / (2.0 * h)
+    b, b_dot = igrf.field_and_rate_inertial_tesla(r, v, JD)
+    # Same field to rounding: the rate kernel sums the series in its own order,
+    # which can change the last bit (seen on x86).
+    np.testing.assert_allclose(b, igrf.field_inertial_tesla(r, JD), rtol=1e-14, atol=0)
     for mode, cls in ((ALONG, goals.BFieldGoal), (AGAINST, goals.AntiBFieldGoal), (PERP, goals.PerpBFieldGoal)):
         for constrain_roll in (False, True):
             q, w = cls(constrain_roll=constrain_roll).reference(state, JD, runtime)

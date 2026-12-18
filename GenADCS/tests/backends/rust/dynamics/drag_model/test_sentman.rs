@@ -46,8 +46,16 @@ fn erf_and_erfc_match_high_precision_table() {
         (-2.0, -0.9953222650189527, 1.9953222650189528),
     ];
     for (x, erf_x, erfc_x) in table {
-        assert!((erf(x) - erf_x).abs() <= 4e-16 * erf_x.abs(), "erf({x}) = {}", erf(x));
-        assert!((erfc(x) - erfc_x).abs() <= 1e-15 * erfc_x, "erfc({x}) = {}", erfc(x));
+        assert!(
+            (erf(x) - erf_x).abs() <= 4e-16 * erf_x.abs(),
+            "erf({x}) = {}",
+            erf(x)
+        );
+        assert!(
+            (erfc(x) - erfc_x).abs() <= 1e-15 * erfc_x,
+            "erfc({x}) = {}",
+            erfc(x)
+        );
     }
     assert_eq!(erfc(30.0), 0.0);
     assert_eq!(erfc(-30.0), 2.0);
@@ -58,21 +66,39 @@ fn erf_and_erfc_match_high_precision_table() {
 fn panel_forces_and_torques_match_quadrature_reference() {
     let p = SentmanParameters::default();
     assert_eq!(
-        (p.gas_temperature, p.wall_temperature, p.accommodation, p.molecular_mass_amu),
+        (
+            p.gas_temperature,
+            p.wall_temperature,
+            p.accommodation,
+            p.molecular_mass_amu
+        ),
         (900.0, 300.0, 0.93, 16.0)
     );
     let cases = [
         (0.0, [0.0, 0.0, -0.0013693593389751833]),
         (30.0, [-0.0005002162732258916, 0.0, -0.001053120595629143]),
         (60.0, [-0.0005002162734362537, 0.0, -0.000400556554747748]),
-        (90.0, [-4.1469806579556264e-05, 0.0, -1.2029072995459008e-05]),
+        (
+            90.0,
+            [-4.1469806579556264e-05, 0.0, -1.2029072995459008e-05],
+        ),
     ];
     for (degrees, expected) in cases {
-        let (force, torque) =
-            sentman_drag(incidence(degrees), IDENTITY, 1e-11, &NORMAL, Some(&ARM), &AREA, &p)
-                .unwrap();
+        let (force, torque) = sentman_drag(
+            incidence(degrees),
+            IDENTITY,
+            1e-11,
+            &NORMAL,
+            Some(&ARM),
+            &AREA,
+            &p,
+        )
+        .unwrap();
         assert!(close(force, expected, 1e-12), "force at {degrees} deg");
-        assert!(close(torque, cross(ARM[0], expected), 1e-12), "torque at {degrees} deg");
+        assert!(
+            close(torque, cross(ARM[0], expected), 1e-12),
+            "torque at {degrees} deg"
+        );
     }
 }
 
@@ -80,7 +106,7 @@ fn panel_forces_and_torques_match_quadrature_reference() {
 fn coefficients_match_closed_forms_and_limits() {
     let p = SentmanParameters::default();
     let s = sentman_speed_ratio(7600.0, 900.0, 16.0);
-    let vre = sentman_reemission_ratio(7600.0, 300.0, 0.93, 16.0);
+    let vre = sentman_reemission_ratio(7600.0, 300.0, 0.93, 16.0).unwrap();
     let expected_s = 7600.0 / (2.0f64 * 1.380649e-23 * 900.0 / (16.0 * 1.66053906660e-27)).sqrt();
     assert!((s - expected_s).abs() < 1e-12);
     let sqrt_pi = std::f64::consts::PI.sqrt();
@@ -94,8 +120,13 @@ fn coefficients_match_closed_forms_and_limits() {
     assert!((cl[0] - (0.5 / (s * s) + 0.5 * vre / s)).abs() < 1e-15);
     // Edge-on floor grows as sqrt(T_inf).
     let floor = |t: f64| {
-        let q = SentmanParameters { gas_temperature: t, ..p };
-        sentman_coefficients([7600.0, 0.0, 0.0], &NORMAL, &q).unwrap().0[0]
+        let q = SentmanParameters {
+            gas_temperature: t,
+            ..p
+        };
+        sentman_coefficients([7600.0, 0.0, 0.0], &NORMAL, &q)
+            .unwrap()
+            .0[0]
     };
     assert!((floor(1500.0) / floor(600.0) - (1500.0f64 / 600.0).sqrt()).abs() < 1e-14);
     // Back face shadowed; zero density and zero speed give zero.
@@ -111,8 +142,18 @@ fn coefficients_match_closed_forms_and_limits() {
 
 #[test]
 fn cold_beam_equals_projected_area_with_cd_two() {
-    let normals = [[0.0, 0.0, 1.0], [0.6, 0.8, 0.0], [-1.0, 0.0, 0.0], [0.0, -0.8, 0.6]];
-    let arms = [[0.1, 0.0, 0.2], [0.0, -0.3, 0.1], [0.2, 0.2, 0.0], [-0.1, 0.1, 0.3]];
+    let normals = [
+        [0.0, 0.0, 1.0],
+        [0.6, 0.8, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -0.8, 0.6],
+    ];
+    let arms = [
+        [0.1, 0.0, 0.2],
+        [0.0, -0.3, 0.1],
+        [0.2, 0.2, 0.0],
+        [-0.1, 0.1, 0.3],
+    ];
     let areas = [0.5, 1.0, 0.25, 2.0];
     let cold = SentmanParameters {
         gas_temperature: 1e-12,
@@ -134,11 +175,26 @@ fn cold_beam_equals_projected_area_with_cd_two() {
 fn invalid_parameters_and_panels_are_rejected() {
     let p = SentmanParameters::default();
     for bad in [
-        SentmanParameters { accommodation: 1.5, ..p },
-        SentmanParameters { gas_temperature: 0.0, ..p },
-        SentmanParameters { wall_temperature: -1.0, ..p },
-        SentmanParameters { molecular_mass_amu: 0.0, ..p },
-        SentmanParameters { gas_temperature: f64::NAN, ..p },
+        SentmanParameters {
+            accommodation: 1.5,
+            ..p
+        },
+        SentmanParameters {
+            gas_temperature: 0.0,
+            ..p
+        },
+        SentmanParameters {
+            wall_temperature: -1.0,
+            ..p
+        },
+        SentmanParameters {
+            molecular_mass_amu: 0.0,
+            ..p
+        },
+        SentmanParameters {
+            gas_temperature: f64::NAN,
+            ..p
+        },
     ] {
         assert!(bad.validate().is_err());
         assert!(sentman_coefficients([0.0, 0.0, 7600.0], &NORMAL, &bad).is_err());
@@ -158,4 +214,18 @@ fn invalid_parameters_and_panels_are_rejected() {
     )
     .unwrap();
     assert!(force.iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn reemission_ratio_small_speed_and_invalid_speeds() {
+    let small_speed: f64 = 0.5;
+    let mass = 16.0 * 1.66053906660e-27;
+    let expected = (0.5
+        * (1.0 + 0.93 * (4.0 * 1.380649e-23 * 300.0 / (mass * small_speed * small_speed) - 1.0)))
+        .sqrt();
+    let got = sentman_reemission_ratio(small_speed, 300.0, 0.93, 16.0).unwrap();
+    assert!((got - expected).abs() <= 1e-15 * expected);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(sentman_reemission_ratio(bad, 300.0, 0.93, 16.0).is_err());
+    }
 }

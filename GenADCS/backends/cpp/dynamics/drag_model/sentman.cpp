@@ -27,11 +27,21 @@ double sentman_speed_ratio(double speed, double gas_temperature, double molecula
   return speed / std::sqrt(2.0 * kBoltzmann * gas_temperature / mass);
 }
 
-double sentman_reemission_ratio(double speed, double wall_temperature, double accommodation,
-                                double molecular_mass_amu) {
+namespace {
+double reemission_ratio_unchecked(double speed, double wall_temperature, double accommodation,
+                                  double molecular_mass_amu) {
   const double mass = molecular_mass_amu * kAtomicMass;
   const double thermal = 4.0 * kBoltzmann * wall_temperature / (mass * speed * speed);
   return std::sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)));
+}
+} // namespace
+
+double sentman_reemission_ratio(double speed, double wall_temperature, double accommodation,
+                                double molecular_mass_amu) {
+  if (!(speed > 0.0) || !std::isfinite(speed)) {
+    throw std::invalid_argument("speed must be positive and finite");
+  }
+  return reemission_ratio_unchecked(speed, wall_temperature, accommodation, molecular_mass_amu);
 }
 
 std::pair<Eigen::VectorXd, Eigen::VectorXd> sentman_coefficients(const V &velocity_b,
@@ -48,7 +58,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> sentman_coefficients(const V &veloci
   }
   const double s = sentman_speed_ratio(speed, p.gas_temperature, p.molecular_mass_amu);
   const double reemission =
-      sentman_reemission_ratio(speed, p.wall_temperature, p.accommodation, p.molecular_mass_amu);
+      reemission_ratio_unchecked(speed, p.wall_temperature, p.accommodation, p.molecular_mass_amu);
   const double g = 1.0 / (2.0 * s * s);
   const double q = 1.0 + g;
   for (Eigen::Index k = 0; k < count; ++k) {

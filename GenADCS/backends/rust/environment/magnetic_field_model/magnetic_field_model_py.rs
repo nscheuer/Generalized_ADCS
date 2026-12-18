@@ -16,6 +16,17 @@ impl MagneticFieldModel {
         ))
     }
 
+    fn field_and_rate_inertial_tesla(
+        &self,
+        _position_inertial_m: &PyAny,
+        _velocity_inertial_m_s: &PyAny,
+        _epoch_jd: f64,
+    ) -> PyResult<()> {
+        Err(pyo3::exceptions::PyNotImplementedError::new_err(
+            "Choose a magnetic field model",
+        ))
+    }
+
     fn field(&self, _position_inertial_m: &PyAny, _epoch_jd: f64) -> PyResult<()> {
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",

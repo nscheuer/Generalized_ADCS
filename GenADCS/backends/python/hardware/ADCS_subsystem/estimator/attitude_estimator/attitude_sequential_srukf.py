@@ -38,7 +38,7 @@ from .direction_updates import (
 )
 from .direction_updates import ungated_latent_measurement as latent_measurement
 from .direction_updates import ungated_measurement as direction_measurement
-from .innovation import attitude_nees, innovation_solve, sqrt_factor_singular
+from .innovation import attitude_nees, innovation_solve, report_skipped_update, sqrt_factor_singular
 from .process_model import discrete_noise, propagate
 
 
@@ -414,6 +414,7 @@ def _correct_srukf(
     w_c: np.ndarray,
     s_r: np.ndarray,
     residual: np.ndarray,
+    gyro_mount: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     m = dz_pts.shape[1]
     solution = srukf_gain(dx_pts, dz_pts, w_c, s_r)
@@ -427,10 +428,17 @@ def _correct_srukf(
     )
     w_next = w + delta[3:]
 
-    u_mat = gain @ s_z
-    s_raw = s_mat.copy()
-    for j in range(m):
-        s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
+    if gyro_mount is not None:
+        # Factor the Joseph form in the reset QR below. A downdate can
+        # erase the small remaining rate variance of a precise gyro.
+        a = np.eye(6)
+        a[:, 3:] -= gain @ gyro_mount
+        s_raw = np.hstack((a @ s_mat, gain @ s_r))
+    else:
+        u_mat = gain @ s_z
+        s_raw = s_mat.copy()
+        for j in range(m):
+            s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
 
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
@@ -482,7 +490,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     s_mat = _cholesky_psd(p)
     if model is not None and model[0][0] == 1:
@@ -562,20 +570,17 @@ def step(
         if kind == 0:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_pts = z_pts - z_mean
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
-            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, mount)
             if correction is None:
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -604,9 +609,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -664,9 +667,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:

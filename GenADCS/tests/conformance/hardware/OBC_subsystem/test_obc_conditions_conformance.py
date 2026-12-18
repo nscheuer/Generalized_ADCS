@@ -241,19 +241,24 @@ def _run_rate_err(backend: str, steps: int) -> tuple[np.ndarray, np.ndarray]:
         state,
         CoupledSolver(CoupledRK4Propagator(dt=dt), tf=steps * dt),
         backend=backend,
-        resultsformat=ResultsFormat(N=1, obc_mode=True, satellite_rate=True, satellite_attitude=True),
+        resultsformat=ResultsFormat(
+            N=1, obc_mode=True, satellite_rate=True, satellite_attitude=True, estimated_rate=True
+        ),
     )
     sat = result.satellites["sat_000"]
     assert np.isfinite(sat.satellite_attitude).all()
     assert np.isfinite(sat.satellite_rate).all()
-    return sat.fields["obc_mode"][:, 0], sat.satellite_rate
+    # The OBC runs before the current sample, starting from the zero rate prior.
+    assert sat.estimated_rate is not None
+    observed = np.vstack((np.zeros(3), sat.estimated_rate[:-1]))
+    return sat.fields["obc_mode"][:, 0], observed
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_rate_error_condition_fires_after_spin_up(backend: str) -> None:
     # The rate goal asks for 0.5 rad/s about Z while the body is coasting at
     # rest, so rate_err starts at 0.5 and the wheel controller spins the body
-    # up; once the true rate is within 0.1 rad/s of the goal the OBC switches.
+    # up; once the estimated rate is within 0.1 rad/s of the goal the OBC switches.
     mode, rate = _run_rate_err(backend, steps=160)
     error = np.linalg.norm(rate - np.array([0.0, 0.0, 0.5]), axis=1)
     np.testing.assert_array_equal(mode, np.logical_or.accumulate(error < 0.1))

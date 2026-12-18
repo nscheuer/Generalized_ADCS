@@ -64,6 +64,7 @@ Eigen::MatrixXd tangent_covariance(const Eigen::Vector4d &q,
   return 0.5 * (result + result.transpose()).eval();
 }
 void require_seven_state(const State &state) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != 7 || state.covariance.cols() != 7) {
     throw std::invalid_argument("EKF covariance must be 7x7");
   }

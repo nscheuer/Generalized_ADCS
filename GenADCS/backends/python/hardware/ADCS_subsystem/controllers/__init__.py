@@ -12,6 +12,7 @@ from .feedforward import Feedforward, Passthrough
 from .lovera import Lovera
 from .magspin import MagSpin
 from .wisniewski import Wisniewski
+from .wisniewski_pd import WisniewskiPD
 
 __all__ = [
     "Controller",
@@ -25,6 +26,7 @@ __all__ = [
     "Lovera",
     "MagSpin",
     "Wisniewski",
+    "WisniewskiPD",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

@@ -154,6 +154,8 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
     )
     disturbances = prepare_body_disturbances(forces, torques, com)
     return SimpleNamespace(
+        onboard_inputs=getattr(satellite, "_onboard_inputs", None),
+        onboard_member=getattr(satellite, "_onboard_member", 0),
         **disturbances,
         disturbance_seed=0,
         mu=mu, radius=radius, mass=mass, inertia=inertia,

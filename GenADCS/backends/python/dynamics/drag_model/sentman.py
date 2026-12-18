@@ -141,6 +141,18 @@ def sentman_speed_ratio(speed: float, gas_temperature: float, molecular_mass_amu
 
 
 @njit(cache=True, nogil=True)
+def _reemission_ratio_unchecked(
+    speed: float,
+    wall_temperature: float,
+    accommodation: float,
+    molecular_mass_amu: float,
+) -> float:
+    mass = molecular_mass_amu * ATOMIC_MASS_KG
+    thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed)
+    return math.sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)))
+
+
+@njit(cache=True, nogil=True)
 def sentman_reemission_ratio(
     speed: float,
     wall_temperature: float,
@@ -161,9 +173,9 @@ def sentman_reemission_ratio(
     :return: Re-emission speed ratio [-].
     :rtype: float
     """
-    mass = molecular_mass_amu * ATOMIC_MASS_KG
-    thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed)
-    return math.sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)))
+    if not (speed > 0.0) or not math.isfinite(speed):
+        raise ValueError("speed must be positive and finite")
+    return _reemission_ratio_unchecked(speed, wall_temperature, accommodation, molecular_mass_amu)
 
 
 @njit(cache=True, nogil=True)
@@ -205,7 +217,7 @@ def sentman_drag_coefficients(
     if speed == 0.0:
         return drag, lift
     s = sentman_speed_ratio(speed, gas_temperature, molecular_mass_amu)
-    reemission = sentman_reemission_ratio(
+    reemission = _reemission_ratio_unchecked(
         speed, wall_temperature, accommodation, molecular_mass_amu
     )
     g = 1.0 / (2.0 * s * s)

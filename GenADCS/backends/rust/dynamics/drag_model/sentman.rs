@@ -200,8 +200,7 @@ pub fn sentman_speed_ratio(speed: f64, gas_temperature: f64, molecular_mass_amu:
     speed / (2.0 * BOLTZMANN_J_K * gas_temperature / mass).sqrt()
 }
 
-/// Re-emission speed over flow speed, v_re / V (Koppenwallner form).
-pub fn sentman_reemission_ratio(
+fn reemission_ratio_unchecked(
     speed: f64,
     wall_temperature: f64,
     accommodation: f64,
@@ -210,6 +209,24 @@ pub fn sentman_reemission_ratio(
     let mass = molecular_mass_amu * ATOMIC_MASS_KG;
     let thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed);
     (0.5 * (1.0 + accommodation * (thermal - 1.0))).sqrt()
+}
+
+/// Re-emission speed over flow speed, v_re / V (Koppenwallner form).
+pub fn sentman_reemission_ratio(
+    speed: f64,
+    wall_temperature: f64,
+    accommodation: f64,
+    molecular_mass_amu: f64,
+) -> Result<f64, &'static str> {
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err("speed must be positive and finite");
+    }
+    Ok(reemission_ratio_unchecked(
+        speed,
+        wall_temperature,
+        accommodation,
+        molecular_mass_amu,
+    ))
 }
 
 /// Per-panel drag and lift coefficients (C_D, C_L).
@@ -234,7 +251,7 @@ pub fn sentman_coefficients(
     }
     let sqrt_pi = std::f64::consts::PI.sqrt();
     let s = sentman_speed_ratio(speed, p.gas_temperature, p.molecular_mass_amu);
-    let reemission = sentman_reemission_ratio(
+    let reemission = reemission_ratio_unchecked(
         speed,
         p.wall_temperature,
         p.accommodation,

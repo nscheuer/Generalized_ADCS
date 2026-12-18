@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace omni::propagation {
@@ -85,10 +86,8 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
                             const Progress &progress,
                             std::size_t record_every, const Observer &observe,
                             const SignalCheck &check_signal,
-                            std::size_t stop_every) {
-  if (stop_every == 0) stop_every = record_every;
-  if (stop_every && (!record_every || record_every % stop_every != 0))
-    throw std::invalid_argument("stop_every must divide record_every");
+                            std::optional<std::size_t> observer_every) {
+  const auto stop_every = observer_every.value_or(observe ? record_every : 0);
   if (!std::isfinite(dt) || dt <= 0) {
     throw std::invalid_argument("dt must be finite and positive");
   }
@@ -113,6 +112,9 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   std::size_t completed_main = 0;
   double t = 0, h = std::min(dt, max_step);
   const double interval = stop_every ? dt * stop_every : 0.;
+  DOP853DenseOutput dense;
+  std::size_t record_step = record_every;
+  double next_record = record_step * dt;
   std::size_t sample_idx = 1;
   double next_sample = interval;
   // Noisy constant torques and leak forces are held over each plant step dt,
@@ -164,27 +166,55 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       const bool hit_hold =
           hold > 0 && next_hold < tf &&
           std::abs((t + step) - next_hold) <= grid_rtol * std::abs(t + step);
-      if (hit_sample)
-        t = time_reached(next_sample, tf) ? tf : next_sample;
-      else if (hit_hold)
-        t = time_reached(next_hold, tf) ? tf : next_hold;
-      else
-        t += step;
+      const double start = t;
+      t = hit_sample ? next_sample : (hit_hold ? next_hold : start + step);
+      // Anchor only full ticks to the base clock. Preserve off-grid events.
+      if (!hit_sample && !hit_hold && !event_limited && step == dt) {
+        const double tick = std::round(start / dt);
+        const double end = (tick + 1.0) * dt;
+        if (start == tick * dt && end > start)
+          t = end;
+      }
+      if (time_reached(t, tf))
+        t = tf;
+      check_integration_state(workspace.next, p.radius, t);
+
+      // Record all interior points before any endpoint action can change
+      // controls, sensor state or the current disturbance draw. The observer
+      // receives no control tick and only sees a copy of the physical state.
+      if (record_every && !time_reached(next_record, t)) {
+        dense.prepare(y, jd + start / 86400., step, p, workspace);
+        do {
+          Vector sample = dense.sample(y, (next_record - start) / step, p);
+          check_integration_state(sample, p.radius, next_record);
+          if (observe && observe(next_record, sample, true, -1))
+            throw std::invalid_argument("DOP853 observer changed the plant at an interpolated row");
+          times.push_back(next_record);
+          states.push_back(std::move(sample));
+          record_step += record_every;
+          next_record = record_step * dt;
+        } while (!time_reached(next_record, t));
+      }
+
       y.swap(workspace.next);
       f.swap(workspace.k[12]);
-      check_integration_state(y, p.radius, t);
-      // Keep the exact integer stop index even at unrecorded ADCS ticks.
-      // A terminal stop is always returned by the native integrator.
+      // Preserve the observer clock at unrecorded ticks. At a coincident
+      // output, the observer updates the control first and records only once.
       const auto stop = sample_idx * stop_every;
       const long long stop_step = hit_sample ? static_cast<long long>(stop) : -1;
-      const bool recorded = interval == 0 ||
-          (hit_sample && (stop % record_every == 0 || t == tf));
-      if (observe && observe(t, y, recorded, stop_step) && t < tf) {
+      const bool hit_record = record_every && time_reached(t, next_record);
+      const bool recorded = !record_every || hit_record || t == tf;
+      const double time = hit_record && t != tf ? next_record : t;
+      if (observe && observe(time, y, recorded, stop_step) && t < tf) {
         derivative(y, jd + t / 86400., p, f);
       }
       if (recorded) {
-        times.push_back(t);
+        times.push_back(time);
         states.push_back(y);
+      }
+      if (hit_record) {
+        record_step += record_every;
+        next_record = record_step * dt;
       }
       if (hit_sample) {
         ++sample_idx;
@@ -224,11 +254,6 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     if (completed_main < main_total) {
       progress(main_total - completed_main);
     }
-  }
-  if (interval > 0 && std::abs(times.back() - tf) > grid_rtol * tf) {
-    if (observe) observe(tf, y, true, -1);
-    times.push_back(tf);
-    states.push_back(y);
   }
   return output(times, states);
 }
