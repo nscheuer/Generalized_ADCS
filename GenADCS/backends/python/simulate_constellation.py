@@ -380,7 +380,7 @@ def simulate_constellation(
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
-            sat.adcs.sensors,
+            (model_sat if model_sat is not None else sat).adcs.sensors,
         )
         if synchronous:
             prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))

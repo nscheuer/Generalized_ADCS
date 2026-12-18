@@ -128,6 +128,7 @@ def process_model(
     optical_coefficients: np.ndarray,
     dipole: np.ndarray,
     mu: float,
+    thruster_torques: np.ndarray | None = None,
 ) -> tuple:
     """Pack validated numeric inputs into the tuple the kernels read.
 
@@ -161,6 +162,7 @@ def process_model(
         _owned(dipole, dtype=np.float64).reshape(3),
         np.array([float(mu)]),
         np.zeros(ENVIRONMENT_SIZE + wheel_axes.shape[0] + 1),
+        np.zeros((0, 3)) if thruster_torques is None else _owned(thruster_torques),
     )
 
 

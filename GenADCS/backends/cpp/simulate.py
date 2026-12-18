@@ -270,6 +270,7 @@ def _prepare_model(satellite, model_satellite, environment):
     hardware = _prepare(
         model_satellite, environment, SimpleNamespace(forces=(), torques=()), is_model=True
     )
+    hardware.model_residual_dipole = getattr(model_satellite, "model_residual_dipole", None)
     adcs = model_satellite.adcs
     # Only the devices are read: the model's own flight software is ignored.
     devices = SimpleNamespace(
