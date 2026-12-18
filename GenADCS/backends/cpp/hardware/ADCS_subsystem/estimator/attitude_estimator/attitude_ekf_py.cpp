@@ -122,7 +122,14 @@ void bind_estimator_ekf(py::module_ &m) {
       "sensor_config the list of Sensor entries. A non-finite reading is skipped; a finite "
       "reading that cannot be used raises a warning.");
   m.def("ekf_tracker_residual", &AttitudeEKF::tracker_residual, py::arg("quaternion"),
-        py::arg("measured"), py::arg("mounting_quaternion"));
+        py::arg("measured"), py::arg("mounting_quaternion"),
+        "Return the EKF star-tracker residual Log(z conj(M q)) as a rotation vector in sensor "
+        "axes (rad). quaternion is the scalar-first Hamilton quaternion q from GCRF to body axes, "
+        "measured the tracker reading z, taken in the hemisphere of M q, and mounting_quaternion "
+        "the scalar-first quaternion M from body to sensor axes (normalized here).");
   m.def("ekf_tracker_jacobian", &AttitudeEKF::tracker_jacobian, py::arg("quaternion"),
-        py::arg("residual"), py::arg("mounting_quaternion"));
+        py::arg("residual"), py::arg("mounting_quaternion"),
+        "Return the 3 x 4 matrix H = -d residual / d q of ekf_tracker_residual with respect to "
+        "the four raw quaternion components, through the normalization. residual is "
+        "ekf_tracker_residual at quaternion.");
 }

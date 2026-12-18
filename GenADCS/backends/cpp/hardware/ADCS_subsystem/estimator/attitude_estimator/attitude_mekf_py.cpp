@@ -140,13 +140,31 @@ void bind_estimator_mekf(py::module_ &m) {
       "sensor_config the list of Sensor entries. A non-finite reading is skipped; a finite "
       "reading that cannot be used raises a warning.");
   m.def("direction_prediction", &direction_prediction, py::arg("sensor"), py::arg("quaternion"),
-        py::arg("clipped") = true, py::arg("fov_gate") = true);
+        py::arg("clipped") = true, py::arg("fov_gate") = true,
+        "Return the predicted reading of a magnetometer, coarse Sun sensor or fine Sun or Earth "
+        "sensor at the scalar-first attitude quaternion from GCRF to body axes, with the sensor "
+        "bias added. With clipped false the coarse Sun sensor value is left before its cosine "
+        "cut-off and output clip. With fov_gate true a fine sensor whose target is outside its "
+        "field of view gives NaN.");
   m.def("direction_attitude_jacobian", &direction_attitude_jacobian, py::arg("sensor"),
-        py::arg("quaternion"), py::arg("expected"), py::arg("clipped"), py::arg("full"));
-  m.def("direction_bias_jacobian", &direction_bias_jacobian, py::arg("sensor"),
-        py::arg("expected"));
+        py::arg("quaternion"), py::arg("expected"), py::arg("clipped"), py::arg("full"),
+        "Return the Jacobian of direction_prediction with respect to the left attitude error e at "
+        "Exp(e) q, one row per reading and three columns. expected is the prediction at "
+        "quaternion; a row that a saturation or clip holds constant is zero. With full true the "
+        "columns are the four raw quaternion components, through the normalization.");
+  m.def("direction_bias_jacobian", &direction_bias_jacobian, py::arg("sensor"), py::arg("expected"),
+        "Return the diagonal of the derivative of the clipped prediction of a direction sensor "
+        "with respect to its bias: one per reading inside the limits and zero where a saturation "
+        "or clip holds the reading. expected is the clipped prediction with the bias estimate.");
   m.def("mekf_tracker_residual", &AttitudeMEKF::tracker_residual, py::arg("quaternion"),
-        py::arg("measured"), py::arg("mounting_quaternion"));
+        py::arg("measured"), py::arg("mounting_quaternion"),
+        "Return the MEKF star-tracker residual Log(z conj(M q)) as a rotation vector in sensor "
+        "axes (rad). quaternion is the scalar-first Hamilton quaternion q from GCRF to body axes, "
+        "measured the tracker reading z and mounting_quaternion the scalar-first quaternion M "
+        "from body to sensor axes (normalized here).");
   m.def("mekf_tracker_jacobian", &AttitudeMEKF::tracker_jacobian, py::arg("residual"),
-        py::arg("mounting_quaternion"));
+        py::arg("mounting_quaternion"),
+        "Return the 3 x 3 matrix H = -d residual / d e of mekf_tracker_residual with respect to "
+        "the left attitude error e in Exp(e) q. residual is mekf_tracker_residual at the "
+        "same attitude.");
 }
