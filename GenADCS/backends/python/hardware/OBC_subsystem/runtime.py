@@ -161,8 +161,7 @@ class OBCRuntime(NamedTuple):
     state_rw_mask: np.ndarray
     state_mtq_mask: np.ndarray
     state_thruster_mask: np.ndarray
-    # Top-level mode index per OBC state; an ACE debounce timer resets when the
-    # top-level mode changes:
+    # Top-level mode index per OBC state.
     state_root: np.ndarray
     tc_trans_sensor_mask: np.ndarray
     tc_trans_rw_mask: np.ndarray
@@ -497,6 +496,11 @@ class _ModeTree:
         self.roots: list[int] = []
         for root, mode in enumerate(modes):
             for leaf in mode.submodes or (mode,):
+                if leaf.submodes:
+                    raise ValueError(
+                        "OBC supports at most two mode levels. Flatten "
+                        f"{mode.name}.{leaf.name}.{leaf.submodes[0].name} before simulation."
+                    )
                 self.names.append(f"{mode.name}.{leaf.name}" if mode.submodes else mode.name)
                 self.modes.append(leaf)
                 self.parents.append(mode if mode.submodes else None)
@@ -1010,11 +1014,15 @@ def _enter_state(
         else:
             work[after_base + i] = -1.0
     _refresh_next_timed(target, obc, work)
-    # A latched fault suspends monitoring, so no ACE window can span it.
-    # Keep uninterrupted windows across normal submode switches.
-    if work[3] != 0.0 or obc.state_root[prev] != obc.state_root[target]:
-        for i in range(after_base + obc.n_after_timers, work.size):
-            work[i] = -1.0
+    # Each ACE timer follows its monitor's scope. A latched fault suspends all monitors.
+    for i in range(obc.fdir_monitor_ace_slot.size):
+        slot = obc.fdir_monitor_ace_slot[i]
+        if slot >= 0 and (
+            work[3] != 0.0
+            or not obc.fdir_monitor_scope[i, prev]
+            or not obc.fdir_monitor_scope[i, target]
+        ):
+            work[slot] = -1.0
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
     return target, adcs_m, adcs_g

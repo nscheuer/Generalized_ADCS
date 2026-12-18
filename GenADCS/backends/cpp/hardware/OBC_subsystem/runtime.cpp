@@ -267,11 +267,12 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
     }
   }
   refresh_next_timed(target, obc, work);
-  // A latched fault suspends monitoring, so no ACE window can span it.
-  // Keep uninterrupted windows across normal submode switches.
-  if (work[3] != 0.0 || obc.state_root[prev] != obc.state_root[tgt]) {
-    for (std::size_t i = after_base + n_after; i < work.size(); ++i) {
-      work[i] = -1.0;
+  // Each ACE timer follows its monitor's scope. A latched fault suspends all monitors.
+  for (std::size_t i = 0; i < obc.fdir_monitor_ace_slot.size(); ++i) {
+    const int slot = obc.fdir_monitor_ace_slot[i];
+    if (slot >= 0 &&
+        (work[3] != 0.0 || !obc.fdir_monitor_scope[i][prev] || !obc.fdir_monitor_scope[i][tgt])) {
+      work[static_cast<std::size_t>(slot)] = -1.0;
     }
   }
   const int adcs_m = obc.state_adcs_mode[static_cast<std::size_t>(target)];
@@ -337,6 +338,11 @@ struct ModeTree {
         add_leaf(mode.name, mode, nullptr, root);
       }
       for (const Mode &submode : mode.submodes) {
+        if (!submode.submodes.empty()) {
+          throw std::invalid_argument("OBC supports at most two mode levels. Flatten " + mode.name +
+                                      "." + submode.name + "." + submode.submodes.front().name +
+                                      " before simulation.");
+        }
         add_leaf(mode.name + "." + submode.name, submode, &mode, root);
       }
     }

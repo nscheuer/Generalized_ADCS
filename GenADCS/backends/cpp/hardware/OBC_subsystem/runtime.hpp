@@ -94,8 +94,7 @@ struct OBCRuntime {
   std::vector<std::vector<std::int8_t>> state_rw_mask;
   std::vector<std::vector<std::int8_t>> state_mtq_mask;
   std::vector<std::vector<std::int8_t>> state_thruster_mask;
-  // Top-level mode index per OBC state; an ACE debounce timer resets when the
-  // top-level mode changes:
+  // Top-level mode index per OBC state.
   std::vector<int> state_root;
   std::vector<std::vector<std::int8_t>> tc_trans_sensor_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_rw_mask;
