@@ -1696,6 +1696,25 @@ impl SimulationSampler {
         if inhibit || self.health == Health::Blocked {
             self.previous_time = time;
             self.scratch_estimate.fill(f64::NAN);
+            // Missing references block the attitude solve, not the independent gyro.
+            if inhibit && self.health == Health::Acquiring {
+                let base = match self.estimate.as_mut() {
+                    Some(EstimateState::Quest(est)) => Some(&mut est.base),
+                    Some(EstimateState::Triad(base)) => Some(base),
+                    Some(EstimateState::Request(est)) => Some(&mut est.base),
+                    _ => None,
+                };
+                if let Some(base) = base {
+                    if let Some(rate) = super::attitude_determination::determination_rate(
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                    ) {
+                        base.rate = rate;
+                        self.scratch_estimate[4..7].copy_from_slice(&rate);
+                        self.gyro_valid = true;
+                    }
+                }
+            }
             // A restarted filter must see just the next wheel impulse,
             // including when the failed update stopped between samples.
             if self.wheel_speeds.is_none()

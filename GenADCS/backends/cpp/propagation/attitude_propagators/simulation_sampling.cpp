@@ -762,7 +762,13 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
                                        "attitude estimator needs orbit");
     if (!estimator_failed())
       health_ = Health::Acquiring;
-    gyro_valid_ = false;
+    // Missing references block the attitude solve, not the independent gyro.
+    gyro_valid_ = !estimator_failed() && (quest_ || triad_ || request_) &&
+                  est::determination_rate(readings_, devices_, estimate_.rate);
+    if (gyro_valid_) {
+      if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
+        it->second.row(0) = estimate_.rate.transpose();
+    }
     blocked = true;
   }
   if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
