@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_ekf::{self, AttitudeEKF, Mat7};
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::base::{AttitudeEstimator, Mat3};
 use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
@@ -321,6 +321,7 @@ fn ekf_step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_ekf::step(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -328,9 +329,10 @@ fn ekf_step(
         parse_psd(py, acceleration_psd)?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
 }
 

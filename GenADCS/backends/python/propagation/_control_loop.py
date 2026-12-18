@@ -349,7 +349,7 @@ def _obc_sun_position_km(cur_jd, segments, times, data):
         return ephemeris_position(
             BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
         )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - Numba allows only Exception (see below)
         # Numba only catches Exception and must leave the handler before
         # raising a new exception with the dynamic Julian date.
         pass

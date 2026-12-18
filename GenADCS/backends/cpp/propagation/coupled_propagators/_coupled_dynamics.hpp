@@ -6,6 +6,7 @@
 #include <Eigen/Dense>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <utility>
@@ -29,6 +30,9 @@ private:
 
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
+  /// Called at the first reading an attitude filter could not use in a run,
+  /// with the sensor index and the time. Python sets it to raise a warning.
+  std::function<void(std::size_t, double)> report_first_skip;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
                   inverse_inertia = Eigen::Matrix3d::Identity(),
                   inverse_bus_inertia = Eigen::Matrix3d::Identity();

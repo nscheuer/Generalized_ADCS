@@ -682,14 +682,13 @@ bool SimulationSampler::any_skipped() const {
 }
 
 // Say once per run that an update was skipped; the counts hold the rest.
+// The runtime's hook raises the Python warning; a native-only run just counts.
 void SimulationSampler::report_first_skip(double time) const {
+  if (!runtime_.report_first_skip)
+    return;
   for (std::size_t i = 0; i < skipped_.size(); ++i) {
     if (skipped_[i] > 0.0) {
-      std::ostringstream text;
-      text << "WARNING: measurement update of sensor " << i << " skipped at t = " << time
-           << " s (singular innovation covariance or non-finite prediction). "
-              "Record skipped_measurements to count all of them.\n";
-      std::cerr << text.str();
+      runtime_.report_first_skip(i, time);
       return;
     }
   }

@@ -21,7 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .base import AttitudeFilter
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -232,7 +232,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
             for j in range(i + 1):
                 l_c[i, j] *= d[i]
         return l_c
-    except Exception:
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; one ValueError
         raise ValueError("UKF covariance factorization failed after correlation repair")
 
 
@@ -637,7 +637,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -713,13 +713,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual, mount
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential UKF gyro update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
@@ -746,13 +744,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -807,13 +803,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential UKF direction update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)

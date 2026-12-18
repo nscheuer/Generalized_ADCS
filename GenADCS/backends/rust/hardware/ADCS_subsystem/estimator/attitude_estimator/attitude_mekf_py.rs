@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
@@ -67,6 +69,7 @@ pub(crate) fn parse_sensor_config(
 ) -> PyResult<SensorConfig> {
     let item = |index| value.get_item(index);
     let code: Vec<i64> = item(0)?.call_method0("tolist")?.extract()?;
+    let n_sensors = code.len();
     let orientation = rows(py, item(1)?)?;
     let misalignment = rows(py, item(2)?)?;
     let bias = rows(py, item(3)?)?;
@@ -182,8 +185,21 @@ pub(crate) fn parse_sensor_config(
         enabled,
         offsets,
         reference,
-        ..SensorConfig::default()
+        // A direct filter call counts its skipped readings here and warns.
+        skipped: vec![Cell::new(0.0); n_sensors],
     })
+}
+
+/// Raise one Python warning for each reading a direct filter call skipped,
+/// with the same text as the Python and C++ backends.
+pub(crate) fn warn_skipped(py: Python<'_>, config: &SensorConfig) -> PyResult<()> {
+    let counts: Vec<f64> = config.skipped.iter().map(Cell::get).collect();
+    if counts.iter().all(|&count| count == 0.0) {
+        return Ok(());
+    }
+    py.import("GenADCS.backends.shared.skipped_updates")?
+        .call_method1("warn_skipped_updates", (counts,))?;
+    Ok(())
 }
 
 #[pyclass(name="AttitudeMEKF",extends=PyAttitudeEstimator)]
@@ -377,6 +393,7 @@ fn step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_mekf::step(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -384,9 +401,10 @@ fn step(
         matrix(py, acceleration_psd, "acceleration_psd")?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
 }
 

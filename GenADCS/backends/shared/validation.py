@@ -217,8 +217,12 @@ _POSITIVE_SETTINGS = (
 )
 
 
+#: Size of the noise covariance of each sensor type; the others measure 3 axes.
+_NOISE_SIZES = {"FineSunSensor": 2, "FineEarthSensor": 2, "GNSS": 6}
+
+
 def _validate_device_settings(adcs: Any) -> None:
-    """Name the device and the setting when a vector, limit or field of view is invalid.
+    """Name the device and the setting when a vector, limit, noise or field of view is invalid.
 
     Constructors check these too, but a device can be edited before the run.
     """
@@ -248,6 +252,19 @@ def _validate_device_settings(adcs: Any) -> None:
                     continue
                 if not (np.isfinite(value) and value > 0.0):
                     raise ValueError(f"{label}.{field} must be finite and positive, got {value!r}")
+            noise = getattr(device, "noise", None) if group == "sensors" else None
+            if noise is not None:
+                size = _NOISE_SIZES.get(_type_name(device), 3)
+                matrix = np.asarray(noise, dtype=np.float64)
+                if matrix.shape != (size, size) or not np.isfinite(matrix).all():
+                    raise ValueError(
+                        f"{label}.noise must be a finite {size}x{size} covariance, got {noise!r}"
+                    )
+            variance = getattr(device, "noise_variance", None)
+            if variance is not None and not (np.isfinite(variance) and variance > 0.0):
+                raise ValueError(
+                    f"{label}.noise_variance must be finite and positive, got {variance!r}"
+                )
             limit = np.pi if _type_name(device) == "AutonomousStarTracker" else np.pi / 2
             for field, shape in (("fov_half_angle", ()), ("fov_half_angles", (2,))):
                 value = getattr(device, field, None)

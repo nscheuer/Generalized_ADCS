@@ -1,4 +1,5 @@
 #include "attitude_ekf.hpp"
+#include "skipped_updates_py.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -8,8 +9,7 @@ namespace py = pybind11;
 using namespace omni::hardware::estimator;
 
 void bind_estimator_ekf(py::module_ &m) {
-  m.def("sample_ekf", &AttitudeEKF::sample,
-        py::call_guard<py::gil_scoped_release>());
+  m.def("sample_ekf", counted_sample(&AttitudeEKF::sample));
   py::class_<AttitudeEKF, AttitudeEstimator>(m, "AttitudeEKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p,
                        py::object acceleration_psd,
@@ -50,30 +50,27 @@ void bind_estimator_ekf(py::module_ &m) {
         AttitudeEKF::correct({q, w, p}, residual, h, covariance).state;
     return py::make_tuple(result.quaternion, result.rate, result.covariance);
   });
-  m.def("ekf_correct_gyro", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p,
-                               Eigen::Vector3d measured_rate,
-                               Eigen::Matrix3d mounting,
-                               Eigen::Matrix3d covariance) {
-    const auto result = AttitudeEKF::correct_gyro({q, w, p}, measured_rate,
-                                                  mounting, covariance)
-                            .state;
-    return py::make_tuple(result.quaternion, result.rate, result.covariance);
-  });
-  m.def("ekf_correct_star_tracker", [](Eigen::Vector4d q, Eigen::Vector3d w,
-                                       Matrix7 p, Eigen::Vector4d measured,
-                                       Eigen::Vector4d mounting,
-                                       Eigen::Matrix3d covariance) {
-    const auto result = AttitudeEKF::correct_star_tracker({q, w, p}, measured,
-                                                          mounting, covariance)
-                            .state;
-    return py::make_tuple(result.quaternion, result.rate, result.covariance);
-  });
-  m.def("ekf_step", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p,
-                       Eigen::Matrix3d acceleration_psd, double dt,
-                       const Eigen::VectorXd &readings,
-                       const std::vector<Sensor> &sensors) {
-    const State result =
-        AttitudeEKF::step({q, w, p}, acceleration_psd, dt, readings, sensors);
-    return py::make_tuple(result.quaternion, result.rate, result.covariance);
-  });
+  m.def("ekf_correct_gyro",
+        [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p, Eigen::Vector3d measured_rate,
+           Eigen::Matrix3d mounting, Eigen::Matrix3d covariance) {
+          const auto result =
+              AttitudeEKF::correct_gyro({q, w, p}, measured_rate, mounting, covariance).state;
+          return py::make_tuple(result.quaternion, result.rate, result.covariance);
+        });
+  m.def("ekf_correct_star_tracker",
+        [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p, Eigen::Vector4d measured,
+           Eigen::Vector4d mounting, Eigen::Matrix3d covariance) {
+          const auto result =
+              AttitudeEKF::correct_star_tracker({q, w, p}, measured, mounting, covariance).state;
+          return py::make_tuple(result.quaternion, result.rate, result.covariance);
+        });
+  m.def("ekf_step",
+        [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p, Eigen::Matrix3d acceleration_psd,
+           double dt, const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors) {
+          const CountedSensors counted(sensors);
+          const State result =
+              AttitudeEKF::step({q, w, p}, acceleration_psd, dt, readings, counted.sensors());
+          counted.warn();
+          return py::make_tuple(result.quaternion, result.rate, result.covariance);
+        });
 }

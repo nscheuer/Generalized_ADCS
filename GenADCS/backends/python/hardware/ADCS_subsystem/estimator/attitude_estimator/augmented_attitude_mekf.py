@@ -32,7 +32,7 @@ from ...sensors.kernels import (
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve, magnetic_projection
+from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
 # kg m^2. Keep estimated diagonal moments away from zero in the rate
@@ -803,13 +803,11 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, r_update, h_update, noise
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:
@@ -868,13 +866,11 @@ def _step_augmented(
                 q, w, aug_state, p, residual, h, noise
             )
             clamp_inertia_augmented(aug_state, aug_meta)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
 
         if diagnostics is not None and flags & 0x370:

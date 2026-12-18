@@ -2,7 +2,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::AUGMENTED_DIAGNOSTIC_FIELDS;
 use super::augmented_attitude_mekf_py::{
     dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_bias_map,
@@ -497,6 +497,7 @@ fn step_augmented_srukf(
         dt, &reading, &cfg, alpha, beta, kappa,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &cfg)?;
 
     let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
     let tuple = [

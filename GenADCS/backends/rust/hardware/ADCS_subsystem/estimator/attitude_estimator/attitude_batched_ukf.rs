@@ -10,7 +10,7 @@
 //!
 //! A fine sensor reading is fused whenever it is finite (the sensor saw the target); sigma
 //! points are not tested against the field of view. A sensor with a finite reading that
-//! cannot be used is skipped with a warning on stderr. Diagnostics describe the last update
+//! cannot be used is skipped and counted (see `SensorConfig::report_skipped`). Diagnostics describe the last update
 //! of the tick. For a stacked update NIS uses all accepted rows. The diagnostic vectors
 //! show at most the first three components.
 

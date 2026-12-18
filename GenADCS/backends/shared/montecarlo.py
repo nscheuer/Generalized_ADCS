@@ -759,7 +759,7 @@ def simulate_mc(
                     if sub:
                         r_params[f"sat_{i:03d}"] = sub
                 run_solver = _apply_timing(timing_config, base_solver, rng, r_params)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 if sub:
                     r_params[f"sat_{i:03d}"] = sub
@@ -775,7 +775,7 @@ def simulate_mc(
                     environment=environment, recorded=rec,
                 )
                 run_solver = _apply_timing(timing_config, base_solver, rng, rec)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 cases.append((None, None, None, r_seed, rec, run_solver))
                 continue
@@ -824,7 +824,7 @@ def simulate_mc(
             if case[0] is not None:
                 try:
                     runs[r] = _exec_mc_case(case, context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(r, exc)
             if progress:
                 print(f"\rMonte Carlo ({backend}): {r + 1}/{n_runs}", end="", flush=True)
@@ -838,7 +838,7 @@ def simulate_mc(
             if cases[0][0] is not None:
                 try:
                     runs[0] = _exec_mc_case(cases[0], context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(0, exc)
             start_idx = 1
             if progress:
@@ -872,7 +872,7 @@ def simulate_mc(
                         runs[idx] = fut.result()
                     except KeyboardInterrupt:
                         raise
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                         _record_failure(idx, exc)
                     completed += 1
                     if progress:
