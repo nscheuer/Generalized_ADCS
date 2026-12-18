@@ -181,7 +181,7 @@ class SimulationResult:
         """Whether :meth:`rerun` can make the call again from what this result holds."""
         return isinstance(self.configuration, dict) and bool(self.configuration.get("rerunnable", False))
 
-    def to_inputs(self, backend: str | None = None) -> dict:
+    def to_inputs(self, backend: str | None = None) -> dict[str, Any]:
         """Rebuild the keyword arguments of the call that made this result.
 
         The dictionary holds ``satellite``, ``environment``, ``dynamics``,

@@ -1,5 +1,7 @@
 use super::fine_earth_sensor::FineEarthSensor as Native;
+use super::sensor_py::bind_inputs;
 use super::sensor_py::{bias_draw, bias_model, bias_model_object};
+use pyo3::types::{PyDict, PyTuple};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64; N]> {
@@ -30,6 +32,9 @@ fn mat2(py: Python<'_>, x: &PyAny) -> PyResult<[[f64; 2]; 2]> {
 fn out(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
 }
+
+const MEASUREMENT_INPUTS: [(&str, &str); 2] =
+    [("earth_inertial", "earth"), ("attitude", "attitude")];
 
 #[pyclass(name = "FineEarthSensor")]
 pub struct PyFineEarthSensor {
@@ -113,6 +118,7 @@ impl PyFineEarthSensor {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -145,12 +151,17 @@ impl PyFineEarthSensor {
     fn set_estimate_bias(&mut self, x: bool) {
         self.inner.estimate_bias = x
     }
+    /// Return two sensor angles (rad) without noise or bias for an inertial direction.
+    ///
+    /// Also accepts `earth` for `earth_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude)")]
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noiseless_biasfree_measurement(
@@ -159,12 +170,17 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return two sensor angles (rad) with bias only for an inertial direction.
+    ///
+    /// Also accepts `earth` for `earth_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude)")]
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noiseless_biased_measurement(
@@ -173,12 +189,17 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return two sensor angles (rad) with noise only for an inertial direction.
+    ///
+    /// Also accepts `earth` for `earth_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude)")]
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noisy_biasfree_measurement(
@@ -187,12 +208,17 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return two sensor angles (rad) with noise and bias for an inertial direction.
+    ///
+    /// Also accepts `earth` for `earth_inertial`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude)")]
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noisy_biased_measurement(
@@ -201,16 +227,29 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return the measurement Jacobian with respect to the sensor bias.
     fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         out(py, self.inner.jacobian_bias())
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
+    ///
+    /// Also accepts `earth` for `earth_inertial`, `delta` for `delta_quaternion`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude, delta_quaternion)")]
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
-        delta: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude, delta] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("earth_inertial", "earth"),
+                ("attitude", "attitude"),
+                ("delta_quaternion", "delta"),
+            ],
+        )?;
         out(
             py,
             self.inner.jacobian_relative_quaternion(
@@ -220,13 +259,25 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
+    ///
+    /// Also accepts `earth` for `earth_inertial`, `delta` for `delta_mrp`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude, delta_mrp)")]
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
-        delta: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude, delta] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("earth_inertial", "earth"),
+                ("attitude", "attitude"),
+                ("delta_mrp", "delta"),
+            ],
+        )?;
         out(
             py,
             self.inner.jacobian_relative_mrp(
@@ -236,13 +287,25 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Return the measurement Jacobian for a body rotation vector (rad).
+    ///
+    /// Also accepts `earth` for `earth_inertial`, `delta` for `delta_angle`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, earth_inertial, attitude, delta_angle)")]
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        earth: &PyAny,
-        attitude: &PyAny,
-        delta: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [earth, attitude, delta] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("earth_inertial", "earth"),
+                ("attitude", "attitude"),
+                ("delta_angle", "delta"),
+            ],
+        )?;
         out(
             py,
             self.inner.jacobian_relative_angle_vector(
@@ -252,6 +315,7 @@ impl PyFineEarthSensor {
             ),
         )
     }
+    /// Check sensor enablement and any applicable visibility limits.
     #[pyo3(signature=(earth_inertial,attitude,earth_visible=true))]
     fn availability(
         &self,
@@ -266,6 +330,7 @@ impl PyFineEarthSensor {
             earth_visible,
         ))
     }
+    /// Return the Fisher information matrix for the body attitude error.
     #[pyo3(signature=(earth_inertial,attitude,earth_visible=true))]
     fn fisher_information_matrix(
         &self,

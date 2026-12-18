@@ -24,7 +24,10 @@ from .simulationresult.record import (
     with_actuator_logs,
 )
 from .simulationresult.resultsformat import ResultsFormat, fleet_results_format, with_orbit_record
-from .space_weather import warn_if_constellation_leaves_space_weather
+from .space_weather import (
+    fleet_weather_checked,
+    warn_if_constellation_leaves_space_weather,
+)
 from .validation import (
     normalize_model_satellites,
     warn_if_j_gravity_unused,
@@ -32,7 +35,7 @@ from .validation import (
 
 
 class Members(NamedTuple):
-    """One entry per satellite. ``models`` holds ``None`` where no model satellite is set."""
+    """One entry per satellite. ``models`` holds ``None`` where the truth is assumed."""
 
     satellites: list
     dynamics: list
@@ -67,7 +70,9 @@ def simulate_native_constellation(
 
     sat_list, dyn_list, state_list = normalize_native_inputs(satellites, dynamics, states)
     epoch_jd = constellation_epoch(state_list)
-    warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_constellation_leaves_space_weather(
+        environment, dyn_list, epoch_jd, solver, satellites=sat_list
+    )
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     model_list = normalize_model_satellites(model_satellites, sat_list)
@@ -78,12 +83,16 @@ def simulate_native_constellation(
         and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator"
     )
     # Even with one shared RK4 log, every member must supply the requested fields.
+    assumed = []
     for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
-        prepare_run(sat, environment, dyn, solver, resultsformat, backend, model_sat)
+        entries = prepare_run(sat, environment, dyn, solver, resultsformat, backend, model_sat)
+        # A member's estimators share one model. Its controllers read only the
+        # nominal mounting and the actuators, which the default leaves as they are.
+        assumed.append(entries[0][1] if model_sat is None and entries else model_sat)
 
     check_fleet_biases(resultsformat, sat_list, model_list)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
-    members = Members(sat_list, dyn_list, state_list, model_list, seeds)
+    members = Members(sat_list, dyn_list, state_list, assumed, seeds)
 
     if synchronous:
         return _run_rk4(
@@ -97,7 +106,7 @@ def simulate_native_constellation(
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
         member_format = with_orbit_record(resultsformat, sat)
-        with fleet_member_biases(sat, member_format):
+        with fleet_weather_checked(environment, state_list[i]), fleet_member_biases(sat, member_format):
             return simulate(
                 sat,
                 environment,

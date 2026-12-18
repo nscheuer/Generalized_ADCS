@@ -30,6 +30,8 @@ from .direction_updates import (
 )
 from .process_model import discrete_noise, propagate
 
+# Radians. Keep the sigma quaternion vector norm <= 0.95, away from the
+# half-turn where the rotation vector changes branch.
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
 

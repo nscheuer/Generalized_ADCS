@@ -39,6 +39,7 @@ from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
+    clamp_inertia_augmented,
     _direction_measurement,
     _rk4_propagate_state,
     _to_inertia_vec6,
@@ -429,15 +430,6 @@ def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_m
 
 
 @njit(cache=True, nogil=True)
-def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
-    if aug_meta[1] == 1:
-        idx_j = aug_meta[2]
-        for k in range(3):
-            if aug_state[idx_j + k] < 1.0e-5:
-                aug_state[idx_j + k] = 1.0e-5
-
-
-@njit(cache=True, nogil=True)
 def _sigma_points_from_factor_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -521,11 +513,7 @@ def _propagate_sigma_points_augmented(
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
 
     for k in range(count):
-        if aug_meta[1] == 1:
-            idx_j = aug_meta[2]
-            for m in range(3):
-                if aug_prop[k, idx_j + m] < 1.0e-5:
-                    aug_prop[k, idx_j + m] = 1.0e-5
+        clamp_inertia_augmented(aug_prop[k], aug_meta)
         if dynamics is not None:
             q_prop[k], w_prop[k] = augmented_process.propagate_point(
                 q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
@@ -550,7 +538,7 @@ def _propagate_sigma_points_augmented(
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
     aug_mean = w_m @ aug_prop if n_aug > 0 else np.zeros(0)
-    _clamp_inertia_augmented(aug_mean, aug_meta)
+    clamp_inertia_augmented(aug_mean, aug_meta)
     deviations = _state_deviations_augmented(
         q_prop, w_prop, aug_prop, q_mean, w_mean, aug_mean
     )
@@ -657,7 +645,7 @@ def _correct_unscented_augmented(
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     aug_next = aug_state + delta[6:]
-    _clamp_inertia_augmented(aug_next, aug_meta)
+    clamp_inertia_augmented(aug_next, aug_meta)
     p_raw = p - gain @ p_zz @ gain.T
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)

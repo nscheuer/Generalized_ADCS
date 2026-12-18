@@ -428,6 +428,85 @@ def test_magnetorquer_torque_is_commanded_dipole_cross_field(backend: str, kind:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", (*COUPLED, "split"))
+@pytest.mark.parametrize("devices", [False, True])
+def test_passive_control_histories(backend: str, kind: str, devices: bool) -> None:
+    """A passive satellite can still have sensors, actuators and a firing thruster."""
+    from contextlib import nullcontext
+
+    origin = (0.0, 0.0, 0.0)
+    axis = (0.0, 0.0, 1.0)
+    adcs = ADCSSubsystem(
+        N=4,
+        sensors=[_gyro()] if devices else [],
+        reaction_wheels=[ReactionWheel(origin, axis, 0.001, 0.04, 0.5)] if devices else [],
+        magnetorquers=[Magnetorquer(origin, axis, 0.5)] if devices else [],
+        thrusters=[_thruster(), _thruster(enabled=False)],
+    )
+    initial = State(
+        AttitudeState(IDENTITY, np.zeros(3)),
+        _orbit(),
+        WheelMomentumState(wheel_momentum=np.zeros(int(devices))),
+    )
+    fmt = ResultsFormat(
+        N=2,
+        goal_attitude=True,
+        goal_rate=True,
+        feedforward_attitude=True,
+        feedforward_rate=True,
+        feedforward_torque=True,
+        reference_torque=True,
+        commanded_wheel_torque=True,
+        commanded_magnetic_dipole=True,
+        thruster_enabled=True,
+    )
+    opts = {"ignore_thruster_force": True} if kind == "split" else {}
+    with pytest.warns(ThrusterForceIgnoredWarning) if kind == "split" else nullcontext():
+        result = simulate(
+            Satellite(_geometry(False), adcs),
+            Environment(magnetic_field=IGRF14()),
+            DynamicsConfig(),
+            initial,
+            _solver(kind, 0.25, 1.0, **opts),
+            backend=backend,
+            resultsformat=fmt,
+        )
+    member = result.satellites["sat_000"]
+    out = member.fields
+    np.testing.assert_array_equal(member.times_s, [0.0, 0.5, 1.0])
+    for name in ("goal_attitude", "feedforward_attitude"):
+        np.testing.assert_array_equal(out[name], np.full((3, 4), np.nan))
+    for name in ("goal_rate", "feedforward_rate", "feedforward_torque", "reference_torque"):
+        np.testing.assert_array_equal(out[name], np.full((3, 3), np.nan))
+    for name in ("commanded_wheel_torque", "commanded_magnetic_dipole"):
+        np.testing.assert_array_equal(out[name], np.zeros((3, int(devices))))
+    np.testing.assert_array_equal(out["thruster_enabled"], np.tile([1.0, 0.0], (3, 1)))
+
+
+@pytest.mark.parametrize("state_machine", [False, True])
+def test_missing_control_log_still_raises_for_active_satellite(state_machine: bool) -> None:
+    from GenADCS.backends.shared.simulationresult.record import record_samples
+
+    if state_machine:
+        adcs = ADCSSubsystem(
+            state_machine=ADCSStateMachine(initial="idle", modes=[ADCSMode("idle")])
+        )
+    else:
+        adcs = ADCSSubsystem(controller=BDot(1e4))
+    with pytest.raises(ValueError, match="reference_torque was requested"):
+        record_samples(
+            [0.0],
+            np.zeros((1, 13)),
+            ResultsFormat(reference_torque=True),
+            Satellite(_geometry(False), adcs),
+            Environment(),
+            DynamicsConfig(),
+            EPOCH,
+            "Python",
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_actuator_logs_are_returned_only_when_requested(backend: str) -> None:
     out = _bdot_run(backend, "coupled_rk4", n_steps=4)
     assert "commanded_magnetic_dipole" not in out

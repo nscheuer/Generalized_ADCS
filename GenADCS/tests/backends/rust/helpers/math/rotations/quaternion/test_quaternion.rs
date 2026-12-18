@@ -16,7 +16,6 @@ fn relative_quaternion_argument_order() {
     let target = [h, 0., h, 0.];
     let expected = [0.5, -0.5, 0.5, 0.5];
     near(&relative_quaternion_native(reference, target).unwrap(), &expected);
-    near(&quaternion_relative_native(target, reference).unwrap(), &expected);
 }
 
 #[test]

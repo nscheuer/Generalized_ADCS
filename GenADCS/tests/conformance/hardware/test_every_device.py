@@ -281,6 +281,58 @@ def test_monte_carlo_trials_match_single_runs(device: str, backend: str) -> None
         )
 
 
+@cache
+def _model_runs(backend: str) -> tuple[Histories, Histories]:
+    """Use the same mismatched hardware as an onboard model and then as the plant."""
+    model = _satellite()
+    tilt = np.array([1.0, 0.01, -0.02, 0.04])
+    sensors = list(model.adcs.sensors)
+    for index, sensor in enumerate(sensors):
+        if isinstance(sensor, GNSS):
+            # GNSS has no mounting. Change its uncertainty instead.
+            sensors[index] = GNSS(100.0 * np.eye(6), np.zeros(6))
+        else:
+            sensor.misalignment = tilt / np.linalg.norm(tilt)
+    model.adcs.sensors = sensors
+    for device in (*model.adcs.reaction_wheels, *model.adcs.magnetorquers):
+        x, y, z = device.orientation
+        device.orientation = (-x, -y, -z)
+        if isinstance(device, ReactionWheel):
+            device.max_torque = 1e-5
+        else:
+            device.max_dipole = 1e-3
+    model.adcs.thrusters[0].thrust = 2 * THRUST
+    result = simulate(
+        *_inputs(_satellite()),
+        model_satellite=model,
+        backend=backend,
+        resultsformat=_format(),
+        seed=SEED,
+    )
+    return result.satellites["sat_000"].fields, _single(backend, model)
+
+
+@every_backend
+@every_device
+def test_model_satellite_keeps_the_physical_devices(device: str, backend: str) -> None:
+    """At the first tick the two plants have identical states and noise draws."""
+    field = OUTPUT[device]
+    modeled, swapped = _model_runs(backend)
+    actual = _plain(backend)[field][0]
+    alternate = swapped[field][0]
+    assert np.isfinite(alternate).all()
+    assert not np.array_equal(actual, alternate)
+    if device in SENSORS or device == "Thruster":
+        # Calibration cannot alter a raw reading or the thrust of a scheduled burn.
+        np.testing.assert_array_equal(modeled[field][0], actual)
+    else:
+        # Both controllers use the same smaller limits. Reversing only the
+        # physical axes reverses the torque from the same device commands.
+        assert np.any(alternate)
+        assert not np.array_equal(modeled[field][0], actual)
+        np.testing.assert_allclose(modeled[field][0], -alternate, rtol=1e-10, atol=1e-15)
+
+
 @every_backend
 @every_device
 def test_a_saved_run_repeats_the_device(device: str, backend: str) -> None:

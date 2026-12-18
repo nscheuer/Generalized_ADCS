@@ -30,6 +30,12 @@ returned times are 0, 1 and 2 seconds. Only full recording intervals count.
 The recording clock is independent of the sensor and controller clock
 set by ``ADCSSubsystem.N``.
 
+With coupled DOP853, recording times also constrain the adaptive steps.
+Changing ``ResultsFormat.N`` can change the numerical result at a shared
+time. To compare different output rates on exactly the same trajectory,
+record once and take a subset of the rows. See
+:ref:`dop853-recording` for step limits and a convergence check.
+
 * ``sat.fields`` maps each recorded name to a two-dimensional array with
   one row per time. A scalar has one column. For example, use
   ``sat.eclipse_state[:, 0]`` for a one-dimensional illumination history.
@@ -183,6 +189,15 @@ For example, the second gyroscope occupies columns ``3:6``.
      - The same two angles for the direction to Earth's centre.
    * - ``gnss_clean``, ``gnss_reading``
      - Six inertial components, position (m) followed by velocity (m/s).
+   * - ``sensor_biases``
+     - True bias of every sensor at the last ADCS tick, in
+       ``satellite.adcs.sensors`` order and in the units of each bias
+       argument. It follows ``LinearDrift`` and ``RandomWalkBias`` and
+       leaves out scale-factor errors. A star tracker applies no bias, so
+       its columns are zero. The columns are the number of bias
+       components: 3 for a gyroscope, magnetometer, star tracker or
+       accelerometer, 1 for a coarse Sun sensor, 2 for a fine Sun or Earth
+       sensor and 6 for GNSS.
 
 Estimates and filter diagnostics
 --------------------------------
@@ -270,6 +285,11 @@ Modes and commands
      - Signed body torque command per wheel (N m) and dipole command per
        magnetorquer (A m²) along the mounted axes. Commands are held
        between ADCS ticks. Saturation can limit the actual effect.
+
+When neither a controller nor an ADCS or OBC state machine is configured,
+requested goal, feedforward and reference fields contain ``NaN``. Wheel and
+magnetic commands are zero, with one column per installed device. Thrusters
+retain their configured enable flags.
 
 API reference
 -------------
