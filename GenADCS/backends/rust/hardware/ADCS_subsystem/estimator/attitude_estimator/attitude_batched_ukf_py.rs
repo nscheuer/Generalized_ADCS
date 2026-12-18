@@ -222,9 +222,10 @@ fn batched_ukf_predict(
 /// Predict a UKF state over dt seconds at constant body rate, apply the valid gyroscope,
 /// magnetometer, star tracker and coarse Sun sensor readings as one stacked update, then each fine
 /// Sun or fine Earth reading on its own, and return (q, w, p). readings is the flat reading vector,
-/// sensor_config the sensor configuration arrays of the Python backend and references a 3 x 3 array
-/// whose rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the
-/// Earth centre.
+/// sensor_config the sensor configuration arrays of the Python backend and references an array of
+/// shape (3, 3) whose rows are the inertial magnetic field (tesla), the vector to the Sun and the
+/// vector to the Earth centre. A fourth row, as attitude_references of the Python backend returns,
+/// is accepted and not read.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
 #[allow(clippy::too_many_arguments)]
