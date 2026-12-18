@@ -132,7 +132,8 @@ using a narrow baffle.
 
 A photodiode cannot tell direct sunlight from sunlight reflected off the
 Earth. `CoarseSunSensor(..., albedo=0.3)` adds this earthshine to the
-reading, in all three backends:
+reading in all three backends. Outside the cone, the contribution from
+nadir is zero. When nadir lies inside the cone, the contribution is
 
 $$y_\oplus = k\, a \left(\frac{R_\oplus}{|\mathbf{r}|}\right)^2
 \max(\hat{\mathbf{r}}\cdot\hat{\mathbf{s}}_\oplus, 0)\,
@@ -148,14 +149,13 @@ at the sub-satellite point, so the term is zero over the night side.
 - The term is added before bias, noise and saturation. The scale-factor error
   scales it too. In eclipse the reading stays `NaN`. It draws no random
   numbers, so seeded runs keep their noise.
-- `simulate()` adds it to the truth readings only. The filters predict the
-  plain cosine law, so earthshine is an unmodelled error for them.
+- `simulate()` adds it to the truth readings only. The filters predict only
+  direct sunlight admitted by the cone, so earthshine is an unmodelled
+  error for them.
 - The measurement and Jacobian methods take an optional `position`
   (satellite, inertial, m). Then `sun_inertial` must be the satellite-to-Sun
   vector in metres. `earthshine_measurement(sun, attitude, position)` gives
   the term alone. In Rust these are the `*_at` methods.
-- With an albedo, the C++ sampler gates the sensor on illumination only, as
-  Python and Rust do. Without one it keeps its field-of-view gate.
 
 The model is GenADCS 0.2.2's `SunSensorWithEarthshine`: the Earth is one
 Lambertian point at the sub-satellite point. It leaves out the integration
