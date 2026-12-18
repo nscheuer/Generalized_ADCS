@@ -484,14 +484,18 @@ def predict_augmented(
         increment = rotation_vector_to_quaternion(rotation)
         q_next = normalize_quaternion(multiply(increment, q))
         w_next = w.copy()
-        phi = np.eye(n_total)
-        phi[:3, :3] = quaternion_to_dcm(increment)
-        phi[:3, 3:6] = -so3_left_jacobian(rotation) * dt
+        top = np.zeros((6, n_total))
+        top[:3, :3] = quaternion_to_dcm(increment)
+        top[:3, 3:6] = -so3_left_jacobian(rotation) * dt
+        for i in range(3, 6):
+            top[i, i] = 1.0
     else:
         q_next, w_next = _rk4_propagate_state(
             q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt
         )
-        f_mat = np.zeros((n_total, n_total))
+        # The parameters are random walks, so only the six attitude and rate
+        # rows of the error dynamics are nonzero.
+        f_mat = np.zeros((6, n_total))
         f_mat[:3, :3] = -skew(w)
         f_mat[:3, 3:6] = -np.eye(3)
 
@@ -524,20 +528,23 @@ def predict_augmented(
             fm = _omega_dot(q, w, am, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
             f_mat[3:6, 6 + j] = (fp - fm) / (2.0 * step_j)
 
+        # Third-order series for the same six rows. Rows 6 and below of the
+        # full matrix are zero, so each product needs only the left 6 x 6 block.
         f_dt = f_mat * dt
-        f_dt2 = f_dt @ f_dt
-        f_dt3 = f_dt2 @ f_dt
-        phi = np.eye(n_total) + f_dt + 0.5 * f_dt2 + (1.0 / 6.0) * f_dt3
+        f_dt2 = np.ascontiguousarray(f_dt[:, :6]) @ f_dt
+        f_dt3 = np.ascontiguousarray(f_dt2[:, :6]) @ f_dt
+        top = np.zeros((6, n_total))
+        for i in range(6):
+            top[i, i] = 1.0
+        top = top + f_dt + 0.5 * f_dt2 + (1.0 / 6.0) * f_dt3
 
-    noise = np.zeros((n_total, n_total))
+    noise = np.empty((6, 6))
     noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
-    noise[:3, 3:6] = -acceleration_psd * (dt**2 / 2.0)
-    noise[3:6, :3] = noise[:3, 3:6]
-    noise[3:6, 3:6] = acceleration_psd * dt
-    for j in range(n_aug):
-        noise[6 + j, 6 + j] = aug_psd[j] * dt
+    noise[:3, 3:] = -acceleration_psd * (dt**2 / 2.0)
+    noise[3:, :3] = noise[:3, 3:]
+    noise[3:, 3:] = acceleration_psd * dt
 
-    return q_next, w_next, aug_state.copy(), propagate_covariance(phi, p, noise)
+    return q_next, w_next, aug_state.copy(), propagate_covariance(top, p, noise, aug_psd * dt)
 
 
 @njit(cache=True, nogil=True)

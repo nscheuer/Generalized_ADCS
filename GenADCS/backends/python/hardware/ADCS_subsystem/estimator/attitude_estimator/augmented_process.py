@@ -98,15 +98,15 @@ def predict_mekf(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Linearize the same dynamics used for the mean, including parameter errors."""
     q_next, w_next = propagate_point(q, w, state, meta, model, inputs, dt)
-    noise: np.ndarray
-    phi6, noise = process_noise(q, w, state, meta, psd, aug_psd, model, inputs, dt)
+    local, interval = _at_parameters(state, meta, model, inputs)
+    phi6, qd = discrete_noise(q, w, psd, local, interval, dt)
     n = 6 + state.size
-    phi = np.eye(n)
-    phi[:6, :6] = phi6
+    # Only these six rows are built: a parameter is a random walk.
+    top = np.zeros((6, n))
+    top[:, :6] = phi6
     # Only the physical parameters drive angular acceleration.
     first = 6 + meta[0]
     if first < n:
-        local, interval = _at_parameters(state, meta, model, inputs)
         f = np.zeros((n, n))
         f[:6, :6] = error_jacobians(q, w, local, interval)[0]
         for j in range(meta[0], state.size):
@@ -117,27 +117,60 @@ def predict_mekf(
             fp = _acceleration(q, w, plus, meta, model, inputs)
             fm = _acceleration(q, w, minus, meta, model, inputs)
             f[3:6, 6 + j] = (fp - fm) / (2.0 * delta)
-        phi[:6, first:] = matrix_exponential(f * dt)[:6, first:]
-    return q_next, w_next, state.copy(), propagate_covariance(phi, p, noise)
+        top[:, first:] = matrix_exponential(f * dt)[:6, first:]
+    walk = aug_psd[: state.size] * dt
+    return q_next, w_next, state.copy(), propagate_covariance(top, p, qd, walk)
 
 
 @njit(cache=True, nogil=True)
-def propagate_covariance(phi: np.ndarray, p: np.ndarray, noise: np.ndarray) -> np.ndarray:
-    """Propagate a six-state transition with additional random-walk states.
+def propagate_covariance(
+    top: np.ndarray, p: np.ndarray, noise: np.ndarray, parameter_noise: np.ndarray
+) -> np.ndarray:
+    """Covariance after a six-state transition with random-walk parameters.
 
-    Only the top six rows of phi differ from the identity. The top rows of
-    phi @ p therefore contain both the new cross covariance and everything
-    needed for the attitude and rate block. Noise on the extra states is
-    diagonal. Keep the dense calculation for an asymmetric incoming matrix.
+    The parameters behind the six attitude and rate errors do not move in a
+    prediction and their noise is independent of everything else. The
+    function takes only what that model has, so no other transition or noise
+    can be passed to it:
+
+    - ``top`` (6 x n): the first six rows of the transition. The other rows
+      are identity rows and are not an argument.
+    - ``p`` (n x n): the prior covariance.
+    - ``noise`` (6 x 6): the process noise of the attitude and rate errors.
+    - ``parameter_noise`` (n - 6): the variance added to each parameter.
+
+    The result is ``Phi p Phi^T + Q`` made symmetric, with
+    ``Phi = [[top], [0, I]]`` and ``Q = blkdiag(noise, diag(parameter_noise))``.
+    Only the first six rows and columns change, plus the parameter diagonal.
+    A parameter with its own dynamics or with noise correlated with another
+    state needs the dense product, not this function.
     """
     n = p.shape[0]
+    if p.ndim != 2 or p.shape[1] != n or n < 6:
+        raise ValueError("covariance must be n x n with n >= 6")
+    if top.ndim != 2 or top.shape[0] != 6 or top.shape[1] != n:
+        raise ValueError("transition must be the six attitude and rate rows, 6 x n")
+    if noise.ndim != 2 or noise.shape[0] != 6 or noise.shape[1] != 6:
+        raise ValueError("noise must be the 6 x 6 attitude and rate block")
+    if parameter_noise.ndim != 1 or parameter_noise.shape[0] != n - 6:
+        raise ValueError("parameter_noise must hold one variance per parameter")
+
     for i in range(6, n):
         for j in range(i):
             if p[i, j] != p[j, i]:
-                full = phi @ p @ phi.T + noise
+                # Keep the dense calculation for an asymmetric incoming
+                # matrix. The identity rows are written here, not passed in.
+                phi = np.eye(n)
+                phi[:6] = top
+                added = np.zeros((n, n))
+                added[:6, :6] = noise
+                for k in range(6, n):
+                    added[k, k] = parameter_noise[k - 6]
+                full = phi @ p @ phi.T + added
                 return 0.5 * (full + full.T)
 
-    top = phi[:6]
+    # The top rows of Phi @ p hold both the new cross covariance and
+    # everything needed for the attitude and rate block.
     rows = top @ p
     attitude_rate = rows @ top.T
     predicted = p.copy()
@@ -150,5 +183,5 @@ def propagate_covariance(phi: np.ndarray, p: np.ndarray, noise: np.ndarray) -> n
         for j in range(6, n):
             predicted[i, j] = predicted[j, i] = rows[i, j]
     for i in range(6, n):
-        predicted[i, i] += noise[i, i]
+        predicted[i, i] += parameter_noise[i - 6]
     return predicted
