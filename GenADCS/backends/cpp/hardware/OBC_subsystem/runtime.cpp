@@ -32,6 +32,8 @@ void check_condition_stack(const std::vector<int> &ops, int start, int end) {
   int depth = 0;
   for (int i = start; i < end; ++i) {
     const int kind = ops[static_cast<std::size_t>(i)];
+    if (kind < CONDITION_CODE_MIN || kind > CONDITION_CODE_MAX)
+      throw std::invalid_argument("unknown OBC condition opcode");
     if (kind == COND_AND || kind == COND_OR) {
       --depth;
     } else if (kind != COND_NOT && kind != COND_HOLD_FOR) {
