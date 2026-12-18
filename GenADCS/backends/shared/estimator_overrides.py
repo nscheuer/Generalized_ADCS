@@ -56,8 +56,8 @@ def _member_pairs(plan: tuple[Override, ...], satellite: Any) -> list:
     slots = _filters(satellite)
     pairs = []
     for entry in plan:
-        # A prior draw can replace the subsystem estimator but keep a mode
-        # that originally referred to the same filter. Cover both copies.
+        # A custom draw may replace a filter. Resolve each original slot
+        # and deduplicate modes that still share one estimator.
         for slot in entry.slots:
             estimator = slots.get(slot)
             if estimator is None or type(estimator).__name__ != entry.kind:
