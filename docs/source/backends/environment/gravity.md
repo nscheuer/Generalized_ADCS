@@ -23,7 +23,7 @@ The inertial $z$ axis is the symmetry axis of the field. The model does not depe
 
 `evaluate(position_inertial_m, epoch_jd=0.0)` returns the central plus zonal acceleration in m/s² in inertial axes. It always uses the Earth constants above, so use `ZonalForceModel` to evaluate the field for the body of an `Environment`.
 
-To apply the field in a simulation, add a `ZonalForceModel(geometry, environment, degrees)` to `dynamics.forces`. Without it the propagators apply central gravity only, from the body.
+To apply the field in a simulation, add a `ZonalForceModel(geometry, environment, degrees)` to `dynamics.forces`. Without it, gravity from the central body is point-mass gravity. Other forces, such as drag and thrust, still apply.
 
 ```python
 from GenADCS import Environment, J2
@@ -45,20 +45,3 @@ zonal = ZonalForceModel(satellite.geometry, environment)
 .. autoclass:: GenADCS.backends.python.environment.gravity.j_gravity_model.JGravityModel
    :members: evaluate, uses_default_coefficients
 ```
-
-<!-- Python module pages: generated start -->
-
-## Python modules
-
-```{toctree}
-:maxdepth: 1
-
-J2 <../python_reference/environment/gravity/j2>
-J3 <../python_reference/environment/gravity/j3>
-J4 <../python_reference/environment/gravity/j4>
-J5 <../python_reference/environment/gravity/j5>
-J6 <../python_reference/environment/gravity/j6>
-J Gravity Model <../python_reference/environment/gravity/j_gravity_model>
-```
-
-<!-- Python module pages: generated end -->

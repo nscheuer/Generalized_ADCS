@@ -4,12 +4,14 @@ For split simulation, `simulate()` accepts `RK4AttitudePropagator` or `Reference
 
 ## Mathematical Model
 
-Let $\mathbf{q} = [q_w, q_x, q_y, q_z]^T$ be the body-from-inertial attitude quaternion $\mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ (scalar-first Hamilton) and $\boldsymbol{\omega} \in \mathbb{R}^3$ be the body angular velocity. The rotational state evolves under quaternion kinematics and Euler's rotational equation for a rigid spacecraft with inertia tensor $\mathbf{J}$, external torque $\boldsymbol{\tau}_{\text{ext}}$, control torque $\boldsymbol{\tau}_{\text{ctrl}}$, and reaction wheel angular momentum $\mathbf{h}_w$:
+Let $\mathbf{q} = [q_w, q_x, q_y, q_z]^T$ be the body-from-inertial attitude quaternion $\mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ (scalar-first Hamilton) and $\boldsymbol{\omega} \in \mathbb{R}^3$ be the body angular velocity. The rotational state evolves under quaternion kinematics and Euler's rotational equation for a rigid spacecraft with inertia tensor $\mathbf{J}$, external torque $\boldsymbol{\tau}_{\text{ext}}$, control torque $\boldsymbol{\tau}_{\text{ctrl}}$ (including the reaction wheels), and total reaction wheel angular momentum $\mathbf{h}_w$:
 
 $$
 \dot{\mathbf{q}} = -\frac{1}{2}\begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix} \otimes \mathbf{q}, \qquad
-\mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + \boldsymbol{\tau}_{\text{ctrl}} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w)
+\mathbf{J}_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + \boldsymbol{\tau}_{\text{ctrl}} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w)
 $$
+
+$\mathbf{J}_{\text{bus}}$ is $\mathbf{J}$ without the wheel rotors' inertia about their spin axes. See [Attitude propagators](../propagation/attitude_propagators.md) for its definition and the wheel momentum equation.
 
 Writing the attitude state as $\mathbf{x} = [\mathbf{q}^T, \boldsymbol{\omega}^T]^T$ with $\dot{\mathbf{x}} = \mathbf{f}(t, \mathbf{x})$, a fixed-step 4th-order Runge-Kutta (RK4) step of size $\Delta t$ advances $\mathbf{x}_n$ to $\mathbf{x}_{n+1}$ via:
 
@@ -25,7 +27,10 @@ $$
 
 followed by quaternion renormalization $\mathbf{q}_{n+1} \leftarrow \mathbf{q}_{n+1} / \|\mathbf{q}_{n+1}\|_2$.
 
-In split mode the orbit enters $\mathbf{f}$ through the torques. Each RK4 stage uses the position and velocity from the selected Keplerian or SGP4 propagator at the stage time. Use $t_n$ for $\mathbf{k}_1$, $t_n + \Delta t/2$ for $\mathbf{k}_2$ and $\mathbf{k}_3$, and $t_n + \Delta t$ for $\mathbf{k}_4$.
+In split mode the torques depend on the orbit. Each RK4 stage uses the
+position and velocity from the selected Keplerian or SGP4 propagator.
+Stage $\mathbf{k}_1$ uses $t_n$, stages $\mathbf{k}_2$ and $\mathbf{k}_3$
+use $t_n + \Delta t/2$, and stage $\mathbf{k}_4$ uses $t_n + \Delta t$.
 
 ## API Reference
 

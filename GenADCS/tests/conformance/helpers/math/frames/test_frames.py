@@ -92,6 +92,10 @@ def test_body_transform_and_covariance_contract(frames: Any) -> None:
 def test_vector_argument_validation(frames: Any, bad: Any) -> None:
     with pytest.raises(ValueError):
         frames.convert_vector(bad, "GCRF", "GCRF")
+    with pytest.raises(ValueError):
+        frames.ecef_to_geodetic(bad)
+    with pytest.raises(ValueError):
+        frames.gcrf_position_to_geodetic(bad, 2451545.0, 2451545.0)
 
 
 def test_frame_rotation_context_and_inverse_contract(frames: Any) -> None:
@@ -181,3 +185,51 @@ def test_lvlh_and_geodetic_public_contract(frames: Any) -> None:
         result = np.asarray(frames.ecef_to_geodetic(position))
         assert result.shape == (3,)
         assert result[0] == pytest.approx(latitude, abs=2e-6)
+
+
+@pytest.mark.parametrize(
+    "latitude,longitude,height_km",
+    [
+        (0.0, 107.0, 35786.0),
+        (40.0, -122.0, -0.4),
+        (-63.0, 90.0, 0.0),
+        (89.9999, 33.0, 400.0),
+        (-89.999999, -70.0, 0.0),
+        (89.999999999, 33.0, 400.0),
+        (-89.999999999999, -70.0, 800.0),
+        (90.0, 0.0, 400.0),
+        (-90.0, 0.0, 0.0),
+    ],
+)
+@pytest.mark.parametrize("via_gcrf", [False, True], ids=["ecef", "gcrf"])
+def test_geodetic_height_through_poles(
+    frames: Any, latitude: float, longitude: float, height_km: float, via_gcrf: bool
+) -> None:
+    # Independent WGS84 forward calculation. Use colatitude to retain the
+    # tiny distance from the axis and make that distance zero at either pole.
+    a = 6378137.0
+    f = 1.0 / 298.257223563
+    e2 = f * (2.0 - f)
+    colatitude = np.deg2rad(90.0 - abs(latitude))
+    sin_lat = np.sign(latitude) * np.cos(colatitude)
+    cos_lat = np.sin(colatitude)
+    n = a / np.sqrt(1.0 - e2 * sin_lat**2)
+    rho = (n + 1000.0 * height_km) * cos_lat
+    z = (n * (1.0 - e2) + 1000.0 * height_km) * sin_lat
+    lon = np.deg2rad(longitude)
+    xyz = np.array([rho * np.cos(lon), rho * np.sin(lon), z])
+    if via_gcrf:
+        context = (2461376.7492002402, 2461376.75, 1e-6, -2e-6)
+        position = frames.ecef_to_gcrf_matrix(*context) @ xyz
+        result = frames.gcrf_position_to_geodetic(position, *context)
+    else:
+        result = frames.ecef_to_geodetic(xyz)
+
+    lat_deg, lon_deg, alt_km = result
+    assert lat_deg == pytest.approx(latitude, abs=1e-10)
+    assert alt_km == pytest.approx(height_km, abs=1e-8)  # 10 micrometres
+    # Longitude has no unique value on the axis. Its effect on position
+    # elsewhere decreases with the radius of the parallel.
+    if rho > 0.0:
+        delta = np.deg2rad(lon_deg - longitude)
+        assert 2.0 * rho * abs(np.sin(delta / 2.0)) < 1e-5

@@ -48,9 +48,9 @@ def _make_mtqs() -> list[Magnetorquer]:
 def test_lovera_validation_and_requires_magnetometer() -> None:
     assert issubclass(Lovera, Controller)
     with pytest.raises(ValueError):
-        Lovera(kp=-1.0, kd=1.0)
+        Lovera(kp=np.nan, kd=1.0)
     with pytest.raises(ValueError):
-        Lovera(kp=1.0, kd=-1.0)
+        Lovera(kp=1.0, kd=np.inf)
     with pytest.raises(ValueError):
         Lovera(kp=1.0, kd=1.0, epsilon=0.0)
 

@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
-Gyroscope::Gyroscope(V p, Q q, Q mis, double saturation, M covariance, V b,
+Gyroscope::Gyroscope(V p, QuatArray q, QuatArray mis, double saturation, M covariance, V b,
                      bool est_bias)
     : position(p), orientation(kernels::normalize(q)),
       misalignment(kernels::normalize(mis)), saturation_value(saturation),
@@ -24,7 +24,7 @@ void Gyroscope::set_bias_model(const omni::bias::Bias &model) {
 void Gyroscope::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
   sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
-                       seed);
+                       seed, random_stream);
 }
 
 Gyroscope::V Gyroscope::measure(const V &rate, bool with_bias,
@@ -64,10 +64,10 @@ Gyroscope::V Gyroscope::noisy_biased_measurement(const V &rate) {
 }
 
 Gyroscope::M Gyroscope::jacobian_angular_velocity() const {
-  return {{{{1, 0, 0}}, {{0, 1, 0}}, {{0, 0, 1}}}};
+  return kernels::mounting_dcm(orientation, misalignment);
 }
 Gyroscope::M Gyroscope::jacobian_bias() const {
-  return jacobian_angular_velocity();
+  return kernels::identity();
 }
 bool Gyroscope::availability() const { return enabled; }
 } // namespace omni::hardware::sensors

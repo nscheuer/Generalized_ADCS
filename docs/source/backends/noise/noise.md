@@ -33,6 +33,8 @@ noise = Noise(1e-6 * np.eye(3), mean=[1e-3, 0.0, 0.0], bounds=(-5e-3, 5e-3))
 y = noise.apply(np.zeros(3), 0.1)
 ```
 
+For repeatable standalone draws, see the [seeding examples](index.md).
+
 ## API Reference
 
 ::::{tab-set}
@@ -91,9 +93,14 @@ y = noise.apply(np.zeros(3), 0.1)
 
       Per-axis (lower, upper) limits on the noise sample, if configured.
 
+   .. cpp:function:: void set_seed(std::uint64_t value)
+
+      Set the seed and rewind the standalone draw counter to zero.
+
    .. cpp:member:: std::uint64_t seed
 
-      Random seed for deterministic sampling.
+      Current seed. In native C++, call ``set_seed`` to restart sampling.
+      Writing the field directly leaves ``tick`` unchanged.
 
    .. cpp:member:: std::uint64_t tick
 
@@ -113,6 +120,8 @@ y = noise.apply(np.zeros(3), 0.1)
    :field cholesky_factor: ``Option<Vec<Vec<f64>>>`` — Lower-triangular Cholesky factor, if configured.
    :field mean: ``Option<Vec<f64>>`` — Constant noise offset, if configured.
    :field bounds: ``Option<(Vec<f64>, Vec<f64>)>`` — Per-axis (lower, upper) limits on the noise sample, if configured.
+   :field seed: ``u64`` — Seed of this object's standalone draws, zero by default.
+   :field tick: ``u64`` — Number of standalone draws since the seed was set.
 
 .. describe:: fn Noise::new(covariance: Option<Vec<Vec<f64>>>) -> Result<Self, &'static str>
 
@@ -134,9 +143,13 @@ y = noise.apply(np.zeros(3), 0.1)
 
    Apply correlated Gaussian noise to ``value`` using an explicit standard normal ``draw``.
 
-.. describe:: fn Noise::apply(&self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str>
+.. describe:: fn Noise::set_seed(&mut self, seed: u64)
 
-   Apply additive correlated Gaussian noise to ``value`` using an internal tick counter.
+   Set the seed and restart this object's standalone draws at tick zero.
+
+.. describe:: fn Noise::apply(&mut self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str>
+
+   Apply additive correlated Gaussian noise to ``value`` and advance this object's draw counter.
 ```
 :::
 

@@ -235,10 +235,18 @@ impl Runtime {
         };
         let torque_nominal = vector3("disturbance_torque_nominal")?;
         let force_nominal = vector3("disturbance_force_nominal")?;
+        let profiles: Vec<super::body_disturbances::Profile> = value
+            .getattr("disturbance_profiles")?
+            .call_method0("tolist")?
+            .extract()?;
+        if !profiles.is_empty() && profiles.len() != factors.len() {
+            return Err(PyValueError::new_err("disturbance profiles must match factors"));
+        }
         let body_disturbances = BodyDisturbances {
             torque_nominal,
             force_nominal,
             factors,
+            profiles,
             arms: rows3(py, value.getattr("disturbance_arms")?)?,
             is_force: value
                 .getattr("disturbance_is_force")?

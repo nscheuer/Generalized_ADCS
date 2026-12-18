@@ -23,7 +23,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate
-from .innovation import innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -55,8 +55,9 @@ def predict(
     q: np.ndarray, w: np.ndarray, p: np.ndarray, acceleration_psd: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate the nominal state and its left/body attitude error."""
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
+    # q maps inertial to body, so a body rate w turns it by -w * dt.
     rotation = -w * dt
     increment = rotation_vector_to_quaternion(rotation)
     q_next = normalize_quaternion(multiply(increment, q))
@@ -82,14 +83,14 @@ def predict_dynamics(
     model,
     inputs,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+    """Propagate with the rigid-body process model.
 
     The mean follows normalized RK4 of the estimator dynamics; ``Phi`` and
     ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,
     plus the held actuator-noise term.
     """
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
+    if not np.isfinite(dt) or dt < 0.0:
+        raise ValueError("dt must be finite and nonnegative")
     phi, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     q_next, w_next = propagate(q, w, model, inputs, dt)
     result = phi @ p @ phi.T + noise
@@ -167,18 +168,23 @@ def step(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
-    model=None,
-    inputs=None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
     Readings are applied one sensor at a time in sensor-list order.
-    References contain inertial magnetic, Sun and Earth vectors (three rows).
+    References have four rows: the inertial magnetic, Sun and Earth vectors, then
+    the illumination in the first column (see ``attitude_references``).
     Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
     estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped. Without a
     dynamics ``model`` (see ``process_model``) the prediction is constant rate.
+    ``skipped`` (one entry per sensor) counts the readings whose update was not
+    possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
@@ -204,7 +210,7 @@ def step(
         kind = code[i]
         if kind == 1 or kind == 3 or kind == 4 or kind == 5:
             q, w, p = update_direction(
-                q, w, p, readings, sensor_config, references, False, i
+                q, w, p, readings, sensor_config, references, False, i, skipped=skipped
             )
             continue
         if kind != 0 and kind != 2:
@@ -228,13 +234,19 @@ def step(
                 q, w, p = correct_gyro(
                     q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
                 )
-            except Exception:
-                print("WARNING: MEKF gyro update skipped (innovation covariance is singular)")
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    report_skipped_update(i)
         else:
             try:
                 q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
-            except Exception:
-                print("WARNING: MEKF star tracker update skipped (innovation covariance is singular)")
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+                if skipped is not None:
+                    skipped[i] += 1.0
+                else:
+                    report_skipped_update(i)
     return q, w, p
 
 
@@ -250,10 +262,11 @@ def step_with_diagnostics(
     flags: int,
     truth_q: np.ndarray,
     truth_w: np.ndarray,
-    diagnostics: np.ndarray,
-    references=None,
-    model=None,
-    inputs=None,
+    diagnostics: np.ndarray | None,
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compiled update; diagnostics describe the last valid measurement at a tick.
 
@@ -283,7 +296,7 @@ def step_with_diagnostics(
         kind = code[i]
         if enabled[i] and (kind == 1 or kind == 3 or kind == 4 or kind == 5):
             q, w, p = update_direction(
-                q, w, p, readings, sensor_config, references, False, i, flags, diagnostics
+                q, w, p, readings, sensor_config, references, False, i, flags, diagnostics, skipped
             )
             continue
         if not enabled[i] or (kind != 0 and kind != 2):
@@ -313,7 +326,10 @@ def step_with_diagnostics(
         s = h @ p @ h.T + r
         solved, ok = innovation_solve(s, h @ p)
         if not ok:
-            print("WARNING: MEKF measurement update skipped (innovation covariance is singular)")
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
         gain = solved.T
         delta = gain @ residual
@@ -329,8 +345,11 @@ def step_with_diagnostics(
             diagnostics[17:35] = gain.ravel()
         try:
             q, w, p = correct(q, w, p, residual, h, r)
-        except Exception:
-            print("WARNING: MEKF correction failed (singular innovation); skipping measurement")
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
     if flags & 4:
         diagnostics[35:44] = p[:3, :3].ravel()
@@ -341,8 +360,5 @@ def step_with_diagnostics(
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        try:
-            diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
-        except Exception:
-            diagnostics[13] = np.nan
+        diagnostics[13] = attitude_nees(p, error)
     return q, w, p

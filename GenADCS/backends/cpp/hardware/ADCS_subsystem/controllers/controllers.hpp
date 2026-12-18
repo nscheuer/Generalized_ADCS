@@ -21,5 +21,6 @@
 #include "magspin.hpp"
 #include "runtime.hpp"
 #include "wisniewski.hpp"
+#include "wisniewski_pd.hpp"
 
 #endif

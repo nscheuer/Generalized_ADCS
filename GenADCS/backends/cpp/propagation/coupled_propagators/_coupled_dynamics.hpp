@@ -6,8 +6,11 @@
 #include <Eigen/Dense>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 namespace omni::environment {
@@ -27,14 +30,33 @@ private:
            std::shared_ptr<const omni::environment::DE421>> models_;
 };
 
+// A missing policy preserves the legacy input selection for native callers.
+struct OnboardInputs {
+  bool ideal_attitude, ideal_rate, ideal_orbit, inhibit;
+  std::size_t member;
+
+  [[noreturn]] void missing(double time, const char *subsystem, const std::string &mode,
+                            const std::string &reason) const;
+};
+
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
+  /// Called at the first reading an attitude filter could not use in a run,
+  /// with the sensor index and the time. Python sets it to raise a warning.
+  std::function<void(std::size_t, double)> report_first_skip;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
                   inverse_inertia = Eigen::Matrix3d::Identity(),
                   inverse_bus_inertia = Eigen::Matrix3d::Identity();
   Eigen::VectorXd zonals, areas, drag_coefficients, wheel_inertias,
       wheel_commands, wheel_max_momentum, mtq_max_dipole, dipole_commands,
       thruster_thrust;
+  // Keep the existing command storage for native callers. Telemetry and
+  // the estimator read the controller requests before plant limits.
+  Vector &requested_wheel() { return wheel_commands; }
+  const Vector &requested_wheel() const { return wheel_commands; }
+  Vector &requested_dipole() { return dipole_commands; }
+  const Vector &requested_dipole() const { return dipole_commands; }
+
   // Held physical inputs when a model requests more than the plant can
   // deliver. Empty vectors mean the requests can be used directly.
   Eigen::VectorXd applied_wheel, applied_dipole;
@@ -61,6 +83,8 @@ struct Runtime {
   Eigen::Vector3d disturbance_torque_nominal = Eigen::Vector3d::Zero(),
                   disturbance_force_nominal = Eigen::Vector3d::Zero();
   std::vector<Eigen::Matrix3d> disturbance_factors;
+  // Empty for covariance-only disturbances. Rows are mean, lower and upper.
+  std::vector<Eigen::Matrix3d> disturbance_profiles;
   std::vector<Eigen::Vector3d> disturbance_arms;
   std::vector<bool> disturbance_is_force;
   std::vector<std::uint32_t> disturbance_streams;
@@ -76,10 +100,16 @@ struct Runtime {
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
   std::unique_ptr<omni::environment::WMM> wmm;
+  std::optional<OnboardInputs> onboard_inputs;
   Runtime() = default;
   void initialize_models();
 };
 Vector derivative(const Vector &y, double jd, const Runtime &runtime);
+/// Write the state derivative into @p dy, which must not be @p y. Does not
+/// allocate once @p dy has the size of the state.
+/// An RK4 trial supplies @p step_start to distinguish existing wheel stops.
+void derivative(const Vector &y, double jd, const Runtime &runtime, Vector &dy,
+                const Vector *step_start = nullptr);
 void project(Vector &y, const Runtime &runtime);
 /// Draw the constant-torque and body-fixed force noise for plant step @p tick
 /// with the runtime's disturbance_seed. The held values stay fixed until the

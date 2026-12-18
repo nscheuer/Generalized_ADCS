@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from numba import njit
+from numba.extending import register_jitable
 
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
@@ -14,14 +15,20 @@ from GenADCS.backends.python.environment.ephemeris import (
     eclipse_state,
     ephemeris_position,
 )
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
+from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
+    CTRL_BCROSS,
+    CTRL_BDOT,
     CTRL_CUSTOM,
     CTRL_LOVERA,
     CTRL_MAGSPIN,
+    CTRL_NONE,
     CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
@@ -32,7 +39,19 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     sync_actuator_enable,
     validate_desaturation_targets,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_QUEST,
+    EST_TRIAD,
+    EST_REQUEST,
+    EstimatorRuntime,
+    EstimatorTable,
+    FAULT_AGE,
+    HOLD_COMMAND,
+    UNAVAILABLE,
+    GYRO_VALID,
     build_estimator_table,
     end_thruster_interval,
     snapshot_thrusters,
@@ -43,12 +62,19 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_ANGULAR_RATE,
+    GOAL_NONE,
+    GOAL_QUATERNION,
+    GOAL_TWO_VECTOR,
+    GOAL_VECTOR,
     GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
     enabled_bitmask,
     evaluate_goal,
+    goal_pointing_axis,
+    pointing_roll,
     init_adcs_work,
     prepare_adcs_sm,
     require_goal_field_model,
@@ -57,13 +83,17 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
+    OBC_EST_FAILED,
+    OBC_UNAVAILABLE,
+    _rate_norm,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
+    unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
-    SECONDS_PER_DAY,
+    RuntimeParameters,
     prepare_runtime,
 )
 
@@ -72,7 +102,13 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
 _NO_DYNAMICS = SimpleNamespace(forces=(), torques=())
 
 
-def prepare_model(satellite, model_satellite, runtime, sensor_config, environment):
+def prepare_model(
+    satellite: Satellite,
+    model_satellite: Satellite | None,
+    runtime: RuntimeParameters,
+    sensor_config: SensorConfig,
+    environment: Environment,
+) -> tuple[RuntimeParameters, SensorConfig]:
     """Return the runtime and sensor arrays one model satellite describes.
 
     Without a model satellite these are the truth ``runtime`` and
@@ -84,8 +120,18 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
     """
     if model_satellite is None or model_satellite is satellite:
         return runtime, sensor_config
-    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS)
+    hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS, is_model=True)
+    dipole = getattr(model_satellite, "model_residual_dipole", None)
     model_runtime = runtime._replace(
+        normals=hardware.normals,
+        arms=hardware.arms,
+        areas=hardware.areas,
+        drag_coefficients=hardware.drag_coefficients,
+        optical_coefficients=hardware.optical_coefficients,
+        dipole=runtime.dipole if dipole is None else dipole,
+        thruster_axes=hardware.thruster_axes,
+        thruster_arms=hardware.thruster_arms,
+        thruster_thrust=hardware.thruster_thrust,
         inertia=hardware.inertia,
         inverse_inertia=hardware.inverse_inertia,
         wheel_axes=hardware.wheel_axes,
@@ -99,30 +145,42 @@ def prepare_model(satellite, model_satellite, runtime, sensor_config, environmen
     model_config = prepare_sensors(
         model_satellite.adcs.sensors if sensor_config[0].size else [], environment
     )
-    model_config = (*model_config[:8], sensor_config[8], *model_config[9:])
-    return model_runtime, model_config
+    return model_runtime, model_config._replace(enabled=sensor_config.enabled)
 
 
-def model_bus_inertia(model_runtime) -> np.ndarray:
+def model_bus_inertia(model_runtime: RuntimeParameters) -> np.ndarray:
     """Inertia without the wheel rotors' spin-axis inertia."""
-    bus_inertia = model_runtime.inertia.copy()
-    for w_i in range(model_runtime.wheel_axes.shape[0]):
-        bus_inertia -= model_runtime.wheel_inertias[w_i] * np.outer(
-            model_runtime.wheel_axes[w_i], model_runtime.wheel_axes[w_i]
-        )
-    return bus_inertia
+    return bus_inertia_excluding_rotors(
+        model_runtime.inertia, model_runtime.wheel_axes, model_runtime.wheel_inertias
+    )
 
 
 def prepare_control_loop(
     satellite: Satellite,
-    runtime,
+    runtime: RuntimeParameters,
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
     sensor_config: SensorConfig | None = None,
-    environment=None,
+    environment: Environment | None = None,
     model_satellite: Satellite | None = None,
-    estimator_models=None,
-):
+    estimator_models: list[tuple[object, Satellite | None]] | None = None,
+    member: int = 0,
+) -> tuple[
+    ControllerRuntime,
+    ADCSSMRuntime,
+    OBCRuntime,
+    int,
+    int,
+    int,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    EstimatorRuntime,
+    int,
+    EstimatorTable,
+    RuntimeParameters,
+]:
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
     The last two entries are the estimator table's index of the subsystem
@@ -199,8 +257,8 @@ def prepare_control_loop(
         bus_inertia=bus_inertia,
         sensor_orientation=ctrl_orientation,
     )
-    # The targets are checked against the real wheels' capacity.
-    validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
+    # The controller plans against its model. The plant enforces its own limits.
+    validate_desaturation_targets(ctrl_rt, ctrl_runtime.wheel_max_momentum)
     obc_runtime = prepare_obc(
         satellite.obc,
         adcs_sm_runtime,
@@ -210,6 +268,15 @@ def prepare_control_loop(
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
     )
+    if obc_runtime.enabled:
+        from GenADCS.backends.shared.session import _claim_session
+
+        # Guards and FDIR use the controller's assumed capacity. Keep the
+        # physical wheels for device masks and momentum saturation.
+        obc_runtime = obc_runtime._replace(rw_max_momentum=ctrl_runtime.wheel_max_momentum)
+
+        if _claim_session(member) is not None:
+            obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
@@ -302,31 +369,139 @@ def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment
 
 
 @njit(cache=True, nogil=True)
+def _obc_sun_position_km(cur_jd, segments, times, data):
+    """Report the failing OBC tick even in a compiled propagation loop."""
+    try:
+        return ephemeris_position(
+            BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
+        )
+    except Exception:  # noqa: BLE001, S110 - Numba allows only Exception (see below)
+        # Numba only catches Exception and must leave the handler before
+        # raising a new exception with the dynamic Julian date.
+        pass
+    raise ValueError("OBC Sun position unavailable at UTC JD", cur_jd)
+
+
+@njit(cache=True, nogil=True)
+def _pointing_state(
+    state: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    machine: ADCSSMRuntime,
+    goal: int,
+) -> np.ndarray:
+    """Resolve the free roll from the same attitude the feedback law sees."""
+    if estimator_kind > 0 and pointing_roll(goal, machine.goal_kinds, machine.goal_params) == 0:
+        # Retain the caller's orbit and leave both the plant and the log reference intact.
+        state = state.copy()
+        state[:4] = estimate_q
+    return state
+
+
+@njit(cache=True, nogil=True)
+def _orbital_goal(goal: int) -> bool:
+    return goal not in (GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR)
+
+
+@njit(cache=True, nogil=True)
+def check_obc_inputs(
+    rules: OBCRuntime, work: np.ndarray, mode: int, time: float, orbit: OrbitRuntime | None
+) -> None:
+    if orbit is not None and orbit.sources.strict and work[OBC_UNAVAILABLE] != 0:
+        raise ValueError(
+            "OBC condition needs "
+            + unavailable_signal(rules, int(work[OBC_UNAVAILABLE]))
+            + ". satellite, mode, t=, condition",
+            orbit.sources.member,
+            mode,
+            time,
+            int(work[OBC_UNAVAILABLE]),
+        )
+
+
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
-    obc_runtime,
-    adcs_sm_runtime,
+    obc_runtime: OBCRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
     goal_idx: int,
     y: np.ndarray,
     cur_jd: float,
-    runtime,
+    runtime: RuntimeParameters,
     estimator_kind: int,
     estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    unavailable: bool = False,
+    failed: bool = False,
+    gyro_valid: bool = False,
+    orbit: OrbitRuntime | None = None,
 ):
-    """Compute (ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid) for OBC."""
+    """Resolve OBC comparisons from the selected prior or last completed update."""
     ace_rad = np.nan
     rate_err = np.nan
-    if (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond) and goal_idx > 0:
+    cold = estimate_p.size > 0 and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+    est_valid = (
+        not unavailable
+        and not cold
+        and (not estimator_kind or (np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)))
+    )
+    # A valid gyro observation and a two-direction fix are independent.
+    determination = estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+    rate_valid = not failed and (gyro_valid if determination else est_valid)
+    rate = estimate_w if estimator_kind else y[4:7]
+    onboard = y
+    q = estimate_q if estimator_kind else y[:4]
+    attitude_valid = est_valid
+    has_orbit = True
+    if orbit is not None and orbit.sources.selected:
+        # OBC precedes sampling. Read the prior or previous solution without
+        # altering either the state seen by sensors or the interactive log.
+        onboard = y.copy()
+        est_valid = est_valid and estimator_kind > 0
+        attitude_valid = orbit.sources.ideal_attitude or est_valid
+        if orbit.sources.ideal_attitude:
+            q = y[:4]
+        if attitude_valid:
+            onboard[:4] = q
+        else:
+            onboard[:4] = np.nan
+        if orbit.sources.ideal_rate:
+            rate = y[4:7]
+            rate_valid = True
+        elif not estimator_kind:
+            rate_valid = False
+        if rate_valid:
+            onboard[4:7] = rate
+        else:
+            onboard[4:7] = np.nan
+        if orbit.use_estimated:
+            has_orbit = orbit.status[0] != 0
+            if has_orbit:
+                onboard[7:13] = orbit.x
+            else:
+                onboard[7:13] = np.nan
+    body_rate = _rate_norm(rate[0], rate[1], rate[2]) if rate_valid else np.nan
+    # A moving direction needs a roll reference to express its rate in body axes.
+    if (
+        (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond)
+        and 0 < goal_idx < adcs_sm_runtime.goal_kinds.size
+        and (has_orbit or not _orbital_goal(adcs_sm_runtime.goal_kinds[goal_idx]))
+        and (
+            attitude_valid
+            or pointing_roll(goal_idx, adcs_sm_runtime.goal_kinds, adcs_sm_runtime.goal_params) != 0
+            or adcs_sm_runtime.goal_kinds[goal_idx] == GOAL_VECTOR
+        )
+    ):
         q_g_ace, w_g_ref = evaluate_goal(
             goal_idx,
             adcs_sm_runtime.goal_kinds,
             adcs_sm_runtime.goal_params,
-            y,
+            _pointing_state(onboard, estimator_kind, q, adcs_sm_runtime, goal_idx),
             cur_jd,
             runtime,
         )
-        if obc_runtime.has_ace_cond and not np.isnan(q_g_ace[0]):
-            cq = estimate_q if estimator_kind else y[0:4]
+        if obc_runtime.has_ace_cond and attitude_valid and not np.isnan(q_g_ace[0]):
+            cq = q
             dot_q = abs(
                 cq[0] * q_g_ace[0]
                 + cq[1] * q_g_ace[1]
@@ -336,23 +511,19 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and not np.isnan(w_g_ref[0]):
-            dw0 = y[4] - w_g_ref[0]
-            dw1 = y[5] - w_g_ref[1]
-            dw2 = y[6] - w_g_ref[2]
-            rate_err = math.sqrt(dw0 * dw0 + dw1 * dw1 + dw2 * dw2)
+        if obc_runtime.has_rate_err_cond and rate_valid and np.isfinite(w_g_ref[0]):
+            dw0 = rate[0] - w_g_ref[0]
+            dw1 = rate[1] - w_g_ref[1]
+            dw2 = rate[2] - w_g_ref[2]
+            rate_err = _rate_norm(dw0, dw1, dw2)
     cov_trace = np.trace(estimate_p) if estimator_kind else np.nan
     in_eclipse = False
     sun_x = np.nan
     sun_y = np.nan
     sun_z = np.nan
-    if (
-        (obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond)
-        and runtime.ephemeris_segments.shape[0] > 0
-    ):
-        sun_pos = 1000.0 * ephemeris_position(
-            BODY_SUN,
-            utc_jd_to_tdb_jd(cur_jd),
+    if has_orbit and (obc_runtime.has_eclipse_cond or obc_runtime.has_sun_cond):
+        sun_pos = 1000.0 * _obc_sun_position_km(
+            cur_jd,
             runtime.ephemeris_segments,
             runtime.ephemeris_times,
             runtime.ephemeris_data,
@@ -361,17 +532,67 @@ def compute_obc_cond_inputs(
         sun_y = sun_pos[1]
         sun_z = sun_pos[2]
         if obc_runtime.has_eclipse_cond:
-            _, in_u, in_p = eclipse_state(y[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
+            _, in_u, in_p = eclipse_state(onboard[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
-    est_valid = True if not estimator_kind else (not np.isnan(estimate_q[0]))
-    return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
+    if not est_valid:
+        cov_trace = np.nan
+    return (
+        ace_rad,
+        cov_trace,
+        in_eclipse,
+        rate_err,
+        sun_x,
+        sun_y,
+        sun_z,
+        bool(est_valid),
+        body_rate,
+        onboard,
+    )
+
+
+@register_jitable
+def initial_obc_inputs(
+    obc_runtime: OBCRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    adcs_work: np.ndarray,
+    cmd_mode: int,
+    cmd_goal: int,
+    y: np.ndarray,
+    initial_jd: float,
+    runtime: RuntimeParameters,
+    est_rt: EstimatorRuntime,
+    est_inherit: int,
+    orbit_rt: OrbitRuntime | None = None,
+):
+    """Preview the goal and estimator together before the first OBC decision.
+
+    The initial OBC binding and any ADCS timeline commands due at zero select
+    the prior. Preview on a copy so the actual OBC transition can still change
+    the mode before the first sample. Never hand off the preview's prior.
+    """
+    mode, goal = step_adcs_sm(0.0, adcs_sm_runtime, adcs_work.copy(), cmd_mode, cmd_goal)
+    idx = adcs_sm_runtime.mode_default_estimator[mode] if adcs_sm_runtime.enabled else est_inherit
+    n = est_rt.p_dims[idx]
+    return compute_obc_cond_inputs(
+        obc_runtime,
+        adcs_sm_runtime,
+        goal,
+        y,
+        initial_jd,
+        runtime,
+        est_rt.kinds[idx],
+        est_rt.quaternions[idx],
+        est_rt.rates[idx],
+        est_rt.covariances[idx, : n * n].reshape((n, n)),
+        orbit=orbit_rt,
+    )
 
 
 def init_control_loop_state(
     y: np.ndarray,
     initial_jd: float,
     dt: float,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     ctrl_rt: ControllerRuntime,
     adcs_sm_runtime: ADCSSMRuntime,
@@ -382,9 +603,9 @@ def init_control_loop_state(
     mtq_enabled: np.ndarray,
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
-    estimator_kind: int = 0,
-    estimate_q: np.ndarray | None = None,
-    estimate_p: np.ndarray | None = None,
+    est_rt: EstimatorRuntime,
+    est_inherit: int,
+    orbit_rt: OrbitRuntime | None = None,
 ):
     """Initialize OBC, ADCS SM, and controller work arrays and apply t=0 masks.
 
@@ -392,8 +613,6 @@ def init_control_loop_state(
     initial-state masks, then the masks of a state or telecommand entered at
     t=0), then the ADCS state machine takes the OBC's command and applies its
     mode masks. The t=0 sensor sample and controller call come after this.
-    OBC conditions see the initial estimate and the goal the ADCS tracks once
-    it takes the OBC's initial command (a dry run of the ADCS state machine).
     """
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
@@ -411,26 +630,49 @@ def init_control_loop_state(
         apply_hw_mask(obc_runtime.state_rw_mask[init_obc_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_obc_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_obc_state], runtime.thruster_enabled)
-        init_goal = active_adcs_goal
-        if adcs_sm_every > 0:
-            _, init_goal = step_adcs_sm(
-                0.0, adcs_sm_runtime, adcs_work.copy(), pending_cmd_mode, pending_cmd_goal
-            )
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
+        (
+            init_ace,
+            init_cov,
+            init_ecl,
+            init_rerr,
+            init_sx,
+            init_sy,
+            init_sz,
+            init_ev,
+            init_speed,
+            init_onboard,
+        ) = initial_obc_inputs(
             obc_runtime,
             adcs_sm_runtime,
-            init_goal,
+            adcs_work,
+            pending_cmd_mode,
+            pending_cmd_goal,
             y,
             initial_jd,
             runtime,
-            estimator_kind,
-            y[0:4] if estimate_q is None else estimate_q,
-            np.empty((0, 0)) if estimate_p is None else estimate_p,
+            est_rt,
+            est_inherit,
+            orbit_rt,
         )
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
-            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
-            init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
+            y,
+            0.0,
+            initial_jd,
+            dt * obc_every,
+            obc_runtime,
+            obc_work,
+            init_ace,
+            init_cov,
+            init_ecl,
+            init_rerr,
+            init_sx,
+            init_sy,
+            init_sz,
+            init_ev,
+            init_speed,
+            init_onboard,
         )
+        check_obc_inputs(obc_runtime, obc_work, init_obc_state, 0.0, orbit_rt)
         if entered_0 >= 0:
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
             apply_hw_mask(obc_runtime.state_rw_mask[entered_0], rw_enabled)
@@ -484,7 +726,7 @@ def step_obc_and_sm(
     dt_obc: float,
     on_obc: bool,
     on_adcs_sm: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime: OBCRuntime,
@@ -492,6 +734,7 @@ def step_obc_and_sm(
     adcs_work: np.ndarray,
     estimator_kind: int,
     estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
     active_obc_mode: int,
     active_adcs_mode: int,
     active_adcs_goal: int,
@@ -504,6 +747,8 @@ def step_obc_and_sm(
     ctrl_rt: ControllerRuntime,
     thruster_changes: np.ndarray,
     cov_trace: float = -1.0,
+    est_work: np.ndarray | None = None,
+    orbit_rt: OrbitRuntime | None = None,
 ):
     """Step the OBC clock, the ADCS state machine, and the hardware masks.
 
@@ -514,10 +759,21 @@ def step_obc_and_sm(
     """
     if cov_trace < 0.0:
         cov_trace = np.nan
-    old_torque = snapshot_thrusters(thruster_changes, runtime)
+    old_thrusters = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
-        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
+        (
+            ace_rad,
+            _cov_ignored,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+            body_rate,
+            onboard,
+        ) = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
             active_adcs_goal,
@@ -526,12 +782,37 @@ def step_obc_and_sm(
             runtime,
             estimator_kind,
             estimate_q,
+            estimate_w,
             np.empty((0, 0)),
+            est_work is not None and est_work[UNAVAILABLE] != 0.0,
+            est_work is not None and est_work[FAULT_AGE] > 0,
+            est_work is not None and est_work[GYRO_VALID] != 0,
+            orbit_rt,
         )
+        if est_work is not None:
+            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            if est_work[UNAVAILABLE]:
+                cov_trace = np.nan
+        previous_obc_mode = active_obc_mode
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
-            y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
-            ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+            y,
+            elapsed_s,
+            cur_jd,
+            dt_obc,
+            obc_runtime,
+            obc_work,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+            body_rate,
+            onboard,
         )
+        check_obc_inputs(obc_runtime, obc_work, previous_obc_mode, elapsed_s, orbit_rt)
         if entered_s >= 0:
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])
             apply_hw_mask(obc_runtime.state_rw_mask[entered_s], rw_enabled)
@@ -565,7 +846,13 @@ def step_obc_and_sm(
             hw_dirty = True
 
     if hw_dirty:
-        end_thruster_interval(thruster_changes, old_torque, elapsed_s, y, runtime)
+        navigation = None
+        if orbit_rt is not None and orbit_rt.use_estimated:
+            if orbit_rt.status[0]:
+                navigation = orbit_rt.x
+            elif orbit_rt.sources.selected:
+                navigation = np.full(6, np.nan)
+        end_thruster_interval(thruster_changes, old_thrusters, elapsed_s, y, runtime, navigation)
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,
@@ -587,15 +874,47 @@ def step_obc_and_sm(
 
 
 @njit(cache=True, nogil=True, inline="always")
-def apply_plant_limits(runtime):
+def apply_plant_limits(runtime: RuntimeParameters) -> None:
     """Limit the held physical inputs without changing the flight software's requests."""
     if runtime.limit_commands:
-        for i in range(runtime.wheel_commands.size):
+        applied_wheel = runtime.wheel_commands
+        applied_dipole = runtime.dipole_commands
+        for i in range(applied_wheel.size):
             limit = runtime.wheel_max_torque[i]
-            runtime.wheel_commands[i] = min(max(runtime.requested_wheel[i], -limit), limit)
-        for i in range(runtime.dipole_commands.size):
+            applied_wheel[i] = min(max(runtime.requested_wheel[i], -limit), limit)
+        for i in range(applied_dipole.size):
             limit = runtime.mtq_max_dipole[i]
-            runtime.dipole_commands[i] = min(max(runtime.requested_dipole[i], -limit), limit)
+            applied_dipole[i] = min(max(runtime.requested_dipole[i], -limit), limit)
+
+
+@njit(cache=True, nogil=True)
+def controller_goal(
+    kind: int,
+    goal: int,
+    machine: ADCSSMRuntime,
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: object,
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float], int]:
+    """Evaluate the active goal on every control tick, independent of recording."""
+    if (
+        kind == CTRL_MAGSPIN
+        and 0 <= goal < machine.goal_kinds.size
+        and machine.goal_kinds[goal] == GOAL_QUATERNION
+    ):
+        raise ValueError(
+            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+        )
+    q_goal, w_goal = evaluate_goal(
+        goal, machine.goal_kinds, machine.goal_params, state, epoch_jd, runtime
+    )
+    axis = (0.0, 0.0, 1.0)
+    roll = -1
+    if kind == CTRL_MAGSPIN or kind == CTRL_CUSTOM:
+        axis = goal_pointing_axis(goal, machine.goal_params)
+    if kind == CTRL_CUSTOM:
+        roll = pointing_roll(goal, machine.goal_kinds, machine.goal_params)
+    return q_goal, w_goal, axis, roll
 
 
 @njit(cache=True, nogil=True)
@@ -605,7 +924,7 @@ def step_ctrl(
     cur_jd: float,
     dt_ctrl: float,
     on_ctrl: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     reading_row: np.ndarray,
     estimator_kind: int,
@@ -622,7 +941,11 @@ def step_ctrl(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
-    goal_y=None,
+    goal_y: np.ndarray | None = None,
+    orbit_missing: bool = False,
+    orbit_rt: OrbitRuntime | None = None,
+    est_work: np.ndarray | None = None,
+    loaded_kind: int = 0,
 ):
     """Step the controller with the post-update estimate and the current mode.
 
@@ -640,40 +963,89 @@ def step_ctrl(
             if adcs_sm_runtime.enabled
             else default_ctrl_idx
         )
-        if ctrl_idx != prev_ctrl_idx:
+        changed = ctrl_idx != prev_ctrl_idx
+        if changed:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
-        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
-            if (
-                ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
-                and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
-            ):
-                raise ValueError(
-                    "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
-                )
-            if goal_y is None:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    y,
-                    cur_jd,
-                    runtime,
-                )
-            else:
-                q_g, w_g = evaluate_goal(
-                    active_adcs_goal,
-                    adcs_sm_runtime.goal_kinds,
-                    adcs_sm_runtime.goal_params,
-                    goal_y,
-                    cur_jd,
-                    runtime,
-                )
-        else:
-            q_g = np.full(4, np.nan, dtype=np.float64)
-            w_g = np.full(3, np.nan, dtype=np.float64)
+        law = ctrl_rt.kinds[ctrl_idx]
+        independent = law in (CTRL_NONE, CTRL_BDOT, CTRL_BCROSS)
+        selected = orbit_rt is not None and orbit_rt.sources.selected
+        target = adcs_sm_runtime.goal_kinds[active_adcs_goal] if active_adcs_goal > 0 else GOAL_NONE
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
+        inhibit = estimator_kind < 0
+        if orbit_rt is not None and selected and not independent:
+            options = orbit_rt.sources
+            needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
+            if options.ideal_attitude:
+                ctrl_q = y[:4]
+            elif estimator_kind <= 0 and not needs_attitude:
+                ctrl_q = np.array([1.0, 0.0, 0.0, 0.0])
+            if options.ideal_rate:
+                ctrl_w = y[4:7]
+            rate_valid = estimator_kind > 0
+            if loaded_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
+                rate_valid = est_work is not None and est_work[GYRO_VALID] != 0
+            missing = ""
+            if needs_attitude and not options.ideal_attitude and estimator_kind <= 0:
+                missing = "attitude"
+            elif not options.ideal_rate and not rate_valid:
+                missing = "angular_rate"
+            elif orbit_missing and _orbital_goal(target):
+                missing = "orbit"
+            # A numerical failure has its own bounded recovery policy.
+            if est_work is None or not est_work[FAULT_AGE]:
+                inhibit = len(missing) > 0
+                if inhibit and options.strict:
+                    raise ValueError(
+                        "Controller needs " + missing + ". satellite, ADCS mode, t=",
+                        options.member,
+                        active_adcs_mode,
+                        elapsed_s,
+                    )
+        if inhibit and not independent:
+            # Keep applying plant limits and masks during a bounded hold.
+            if changed or estimator_kind != HOLD_COMMAND:
+                runtime.requested_wheel[:] = 0.0
+                runtime.requested_dipole[:] = 0.0
+            apply_plant_limits(runtime)
+            return (
+                prev_ctrl_idx,
+                np.full(3, np.nan),
+                np.full(4, np.nan),
+                np.full(3, np.nan),
+                np.full(3, np.nan),
+            )
+        # Check the active goal only after the receiver update. Passive
+        # modes and controllers driven solely by sensors need no orbit.
+        if (
+            orbit_missing
+            and not selected
+            and not independent
+            and active_adcs_goal > 0
+            and _orbital_goal(target)
+        ):
+            raise ValueError(
+                "Controller goal requires an orbit estimate before the first GNSS fix. "
+                "Enable GNSS or supply an OrbitEKF prior. ADCS mode and time (s)",
+                active_adcs_mode,
+                elapsed_s,
+            )
+        reference = _pointing_state(
+            y if goal_y is None else goal_y,
+            1 if selected else estimator_kind,
+            ctrl_q,
+            adcs_sm_runtime,
+            active_adcs_goal,
+        )
+        q_g, w_g, goal_axis, roll = controller_goal(
+            law,
+            0 if selected and independent else active_adcs_goal,
+            adcs_sm_runtime,
+            reference,
+            cur_jd,
+            runtime,
+        )
         last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
             ctrl_idx,
             dt_ctrl,
@@ -689,6 +1061,8 @@ def step_ctrl(
             runtime.requested_wheel,
             runtime.requested_dipole,
             elapsed_s,
+            goal_axis,
+            roll,
         )
         apply_plant_limits(runtime)
     return (
@@ -705,7 +1079,7 @@ def record_control_row(
     rec_idx: int,
     y: np.ndarray,
     cur_jd: float,
-    runtime,
+    runtime: RuntimeParameters,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_every: int,
     adcs_sm_every: int,

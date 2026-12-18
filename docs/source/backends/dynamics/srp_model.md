@@ -93,7 +93,7 @@ $$
 ```{toctree}
 :maxdepth: 1
 
-SRP Model Projected Area <../python_reference/dynamics/srp_model/projected_area>
+Projected Area <../python_reference/dynamics/srp_model/projected_area>
 ```
 
 <!-- Python module pages: generated end -->

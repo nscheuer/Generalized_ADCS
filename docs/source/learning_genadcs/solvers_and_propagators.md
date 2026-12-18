@@ -29,17 +29,21 @@ two integration paths:
 |---|---|---|
 | `CoupledRK4Propagator(dt)` | coupled | Fixed-step 4th-order Runge-Kutta on the full 6-DOF + wheel-momentum state. Predictable cost; the default for general missions. |
 | `CoupledDOP853Propagator(dt, rtol, atol)` | coupled | Adaptive 8(5,3) Dormand-Prince integrator on the same coupled state. Uses `rtol` and `atol` to control local error between scheduled stops. |
-| `KeplerianOrbitalPropagator(dt)` | split, orbit | Exact, fast two-body Keplerian propagation when orbital perturbations (`J2`, drag, SRP, thrusters) are not needed. |
+| `KeplerianOrbitalPropagator(dt)` | split, orbit | Analytic two-body Keplerian propagation when orbital perturbations (`J2`, drag, SRP, thrusters) are not needed. |
 | `SGP4OrbitalPropagator(dt, tle=None)` | split, orbit | SGP4/SDP4 from a two-line element set, or from a TLE fitted to the initial state. Includes WGS-72 `J2`-`J4` and B* drag, evaluated at absolute time; other orbit forces are rejected. |
 | `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian or SGP4 orbit. |
 | `ReferenceAttitudePropagator(dt, mode)` | split, attitude | Prescribed attitude (`"nadir"`, `"along-track"`, or `"sun"`) without integrating Euler's equations — useful for orbit, power, or sensor-geometry studies. |
 
-`AdaptiveRK45AttitudePropagator` exists in the API but raises
-`NotImplementedError` in 0.3.0.
+The Python API exports `AdaptiveRK45AttitudePropagator` as a placeholder.
+Its `step()` raises `NotImplementedError` and the split solver rejects it at
+setup. Use `RK4AttitudePropagator` for integrated split attitude or
+`CoupledDOP853Propagator` for adaptive coupled integration. See the
+{ref}`backend support table <solver-backend-support>`
+when using custom laws or multiple satellites.
 
 ## Choosing between `Solver` (split) and `CoupledSolver`
 
-- **Use `CoupledSolver`** to integrate orbit forces, including zonal gravity,
+- **Use `CoupledSolver`** to integrate orbital forces, including zonal gravity,
   drag, solar radiation pressure, third-body gravity and thrust. Thrusters
   apply both forces and torques in coupled mode. Choose
   `CoupledDOP853Propagator` for adaptive error control.
@@ -50,11 +54,11 @@ two integration paths:
 
 ### Closed-loop timing
 
-In `simulate()`, DOP853 stops for scheduled ADCS updates, an active OBC
-state machine and requested output rows. These clocks can force short steps
-even when the dynamics are smooth. For example, if the ADCS runs every two
-steps and results are recorded every three, the common stop interval is
-`dt`. The ADCS still runs only every `2 * dt`.
+In `simulate()`, DOP853 stops for scheduled ADCS and OBC updates. It can
+interpolate an output inside an accepted step. For example, with the ADCS
+running every two ticks and output every three, an update occurs at
+`2 * dt` and a recording at `3 * dt`. The next ADCS tick is still at
+`4 * dt`. See {ref}`dop853-recording` for step limits and interpolation.
 
 For a fast control loop, start with RK4 and compare runtime at the accuracy
 you need. DOP853 can cost more when frequent stops leave little room for
@@ -89,14 +93,12 @@ backend: Rust  (Python times include Numba compilation on the first run)
   a mix. Both halves of a split solver must use the same `dt`.
 - The split path supports a Keplerian or SGP4 orbit with RK4 or Reference
   attitude.
-- The split path cannot apply a force to the orbit. On every backend,
-  `simulate()` raises a `ValueError` before propagating if a split solver is
-  given zonal gravity terms, SRP or third-body forces, a nonzero body-fixed
-  force or, by default, a thruster with nonzero thrust. This includes a
-  disabled thruster because a state machine could enable it later.
-  A Keplerian orbit rejects a drag force model. When fitting a TLE for SGP4,
-  a projected-area drag force or torque model can supply B\*. SGP4 accounts
-  for drag internally. Use a `CoupledSolver` to integrate the drag force.
+- A split solver rejects nonzero zonal gravity terms, SRP and third-body forces,
+  nonzero body-fixed forces and, by default, thrusters with positive thrust
+  after bias. A disabled thruster counts because a state machine could enable
+  it later. A Keplerian orbit rejects a drag force model. When fitting a TLE
+  for SGP4, a projected-area drag force or torque model can supply B\*.
+  SGP4 accounts for drag internally.
 - Thrusters used for attitude control can run on the split path with
   `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`:
   their torque acts on the attitude, their net force is not applied to the

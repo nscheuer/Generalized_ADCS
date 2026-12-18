@@ -1,4 +1,4 @@
-# Drag Model Projected Area
+# Projected Area
 
 `GenADCS.backends.python.dynamics.drag_model.projected_area`
 

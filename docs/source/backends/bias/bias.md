@@ -29,6 +29,26 @@ $$
 \mathbf{y} = (\mathbf{1} + \mathbf{f}) \odot \mathbf{y}_{\text{nom}} + \mathbf{b}_k
 $$
 
+(standalone-bias-apply)=
+## Applying a standalone model in Python
+
+On all three backends, call `model.advance(dt)` once per elapsed interval.
+Then `model.apply(value, dt)` reads the current bias. Calling `apply` again
+does not advance time or draw noise. Its `dt` and `rng` arguments are kept
+for compatibility. Pass a flat measurement of shape `(n,)` to `Bias.apply`.
+For a single channel pass `[value]` and expect a one-element vector, including
+on C++. To expand a scalar bias model to a vector of length `n`, use
+`model = model.broadcast_to(n)` before the first advance. Sensors do this
+automatically. The Rust Python bindings also accept a vector directly on
+a named scalar model. In that case every component shares the same bias,
+including the same random walk.
+
+Pass the initial bias, diffusion, drift rate, scale error and each bound
+as a scalar or a nonempty vector of channel values. Scalars broadcast to
+the number of channels. `Bias` rejects row, column and higher-dimensional
+arrays with `ValueError`. To represent several independent sensors, create
+one model per sensor.
+
 ## Using a model on a sensor
 
 Every sensor except the star tracker accepts a model as its `bias` argument, in place of a constant vector. The sensor keeps its own copy in `bias_model`, sized to its output (a scalar model is repeated on every axis; any other size is an error), and `sensor.bias` is always the current bias vector.
@@ -36,7 +56,7 @@ Every sensor except the star tracker accepts a model as its `bias` argument, in 
 - `simulate()` advances the bias once per sensor tick, also while the sensor is disabled or outside its field of view. The first sample uses the initial value. The random-walk draw for sensor $i$ at tick $k$ comes from the Philox stream `(seed, k, 0x80000000 + i)`, so a run repeats with its seed, does not depend on the other sensors, and follows the same walk on the Python, C++ and Rust backends.
 - Saturation applies to the scaled, biased value. The recorded `*_clean` reading is the ideal value: it has no bias and no scale-factor error.
 - The estimator is not told about the model. It keeps the sensor's initial bias; an augmented estimator can estimate the bias of a sensor with `estimate_bias=True`, and `Bias.process_psd()` gives the matching process noise.
-- A standalone sensor is advanced with `sensor.advance_bias(elapsed_seconds)`, optionally with your own standard-normal draw.
+- A {ref}`standalone sensor <standalone-sensor-streams>` is advanced with `sensor.advance_bias(elapsed_seconds)`, optionally with your own standard-normal draw.
 
 ---
 

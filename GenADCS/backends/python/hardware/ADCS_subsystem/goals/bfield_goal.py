@@ -15,10 +15,11 @@ class BFieldGoal(MagneticFieldGoal):
     and leaves roll free, as in 0.2.2. With ``constrain_roll=True`` body +X
     follows the along-track direction projected normal to
     :math:`\hat{\mathbf{B}}` (radial when they are parallel), as for
-    :class:`~GenADCS.backends.python.hardware.ADCS_subsystem.goals.sun_goal.SunGoal`. The reference rate is the turn rate of the pointing
+    :class:`SunGoal`. The reference rate is the turn rate of the pointing
     direction (roll free) or the exact body rate of the frame (roll fixed),
-    with :math:`\dot{\mathbf{B}}` from a 1 s central difference of the field
-    model along the two-body arc.
+    with the exact :math:`\dot{\mathbf{B}}` of the field model along the
+    motion: the field gradient times the velocity, the Earth's rotation and
+    the secular variation.
 
     Differs from 0.2.2: ``BField_Goal`` used a zero reference rate; a zero
     rate makes the controller lag a target that turns at about twice the

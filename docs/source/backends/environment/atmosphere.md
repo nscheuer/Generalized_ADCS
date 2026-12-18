@@ -24,6 +24,8 @@ All positions are inertial metres, all dates are UTC Julian dates and density is
 
 Each index is the pinned value if you gave one, else the recorded value for the UTC day, else the fallback (150, 150, 4). `indices(epoch_jd)` returns the `(f107, f107a, ap)` the model uses at a date. `density(position_inertial_m, epoch_jd, ...)` returns the density; its keyword arguments override the indices for that call only. `NRLMSISE00.density_geodetic` takes explicit indices and ignores the model's settings.
 
+The Python-facing density methods raise `ValueError` if NRLMSISE-00 returns a negative or nonfinite density. A negative geodetic height alone does not trigger this check. A finite result outside the model's altitude range does not establish that the extrapolation is accurate. Separately, propagation checks the position magnitude against the configured body's spherical radius at the initial state and after accepted steps.
+
 The compiled integrators use the daily-Ap mode only. The seven-value `ap_array` of the standalone `density` call is not used inside a simulation.
 
 ## SpaceWeather
@@ -62,20 +64,3 @@ Drag needs an atmosphere. Without one, or with a user subclass of `AtmosphericMo
 .. autoclass:: GenADCS.backends.python.environment.atmosphere.SMAD.smad.SMADAtmosphere
    :members: interpolate, log_density
 ```
-
-<!-- Python module pages: generated start -->
-
-## Python modules
-
-```{toctree}
-:maxdepth: 1
-
-Nrlmsise00 Core <../python_reference/environment/atmosphere/NRMLSISE00/_nrlmsise00_core>
-Nrlmsise00 Data <../python_reference/environment/atmosphere/NRMLSISE00/_nrlmsise00_data>
-Nrlmsise00 <../python_reference/environment/atmosphere/NRMLSISE00/nrlmsise00>
-Smad <../python_reference/environment/atmosphere/SMAD/smad>
-Atmospheric Model <../python_reference/environment/atmosphere/atmospheric_model>
-Space Weather <../python_reference/environment/atmosphere/space_weather/space_weather>
-```
-
-<!-- Python module pages: generated end -->

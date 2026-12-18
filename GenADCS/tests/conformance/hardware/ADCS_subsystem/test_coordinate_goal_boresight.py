@@ -1,4 +1,4 @@
-"""CoordinateGoal boresight option, checked against closed-form geometry.
+"""Coordinate and orbital boresight options checked against closed-form geometry.
 
 The reference line of sight uses the WGS84 geodetic-to-ECEF formula written
 out here and the Python backend's IAU ECEF->GCRF matrix (a separately tested
@@ -121,13 +121,15 @@ def test_boresight_points_at_the_coordinate(
     goals: Any, runtime: Any, boresight: tuple[float, float, float]
 ) -> None:
     b = np.asarray(boresight) / np.linalg.norm(boresight)
-    goal = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight)
+    goal = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight, constrain_roll=True)
     np.testing.assert_allclose(goal._boresight, b, rtol=0, atol=1e-15)
     q, w = goal.reference(STATE, EPOCH_JD, runtime)
     dcm = _hamilton_dcm(np.asarray(q))
     np.testing.assert_allclose(dcm.T @ b, _line_of_sight(), rtol=0, atol=1e-9)
     # The rotated frame and rate are rot * default for the same rotation.
-    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM).reference(STATE, EPOCH_JD, runtime)
+    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM, constrain_roll=True).reference(
+        STATE, EPOCH_JD, runtime
+    )
     rot = dcm @ _hamilton_dcm(np.asarray(q0)).T
     np.testing.assert_allclose(rot @ [0.0, 0.0, 1.0], b, rtol=0, atol=1e-12)
     np.testing.assert_allclose(np.asarray(w), rot @ np.asarray(w0), rtol=0, atol=1e-15)
@@ -139,10 +141,12 @@ def test_boresight_points_at_the_coordinate(
 def test_boresight_rotation_matches_closed_form(
     goals: Any, runtime: Any, boresight: tuple[float, float, float], rot: np.ndarray
 ) -> None:
-    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM).reference(STATE, EPOCH_JD, runtime)
-    q, w = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight).reference(
+    q0, w0 = goals.CoordinateGoal(LAT, LON, ALT_KM, constrain_roll=True).reference(
         STATE, EPOCH_JD, runtime
     )
+    q, w = goals.CoordinateGoal(
+        LAT, LON, ALT_KM, boresight=boresight, constrain_roll=True
+    ).reference(STATE, EPOCH_JD, runtime)
     np.testing.assert_allclose(
         _hamilton_dcm(np.asarray(q)),
         rot @ _hamilton_dcm(np.asarray(q0)),
@@ -157,3 +161,56 @@ def test_invalid_boresight_raises(goals: Any, boresight: tuple[float, float, flo
     with pytest.raises(ValueError):
         goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight)
 
+
+@pytest.mark.parametrize("pole", [-1.0, 1.0])
+@pytest.mark.parametrize("tilt", [0.0, 1e-180, 1e-15, 1e-9, 1.4e-6, 1.43e-6, 1e-5])
+def test_constrained_boresight_near_poles(
+    goals: Any, runtime: Any, pole: float, tilt: float
+) -> None:
+    """Preserve the chosen meridian for tilts above roundoff at the antipode."""
+    # Near -Z, the axial component can round to -1 while tilt remains nonzero.
+    axis = np.array([-math.sqrt(0.75), 0.5, 0.0])
+    b = np.array([tilt * axis[1], -tilt * axis[0], pole])
+    if tilt == 0.0 or (pole < 0.0 and tilt == 1e-180):
+        mount = _R_MINUS_Z if pole < 0 else np.eye(3)
+    else:
+        # Independent axis-angle quaternion for the known mounting meridian.
+        half = 0.5 * math.atan2(tilt, pole)
+        mount = _hamilton_dcm(np.r_[math.cos(half), math.sin(half) * axis])
+
+    # At +X with velocity along +Y, the unmounted nadir rows are +Y, -Z, -X.
+    radius, speed = 6.8e6, 7640.0
+    state = np.r_[1.0, np.zeros(6), radius, 0.0, 0.0, 0.0, speed, 0.0]
+    nadir = goals.NadirGoal(boresight=b, constrain_roll=True)
+    q, w = nadir.reference(state, EPOCH_JD, runtime)
+    frame = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]])
+    np.testing.assert_allclose(_hamilton_dcm(q), mount @ frame, rtol=0, atol=2e-14)
+    np.testing.assert_allclose(w, mount @ [0.0, -speed / radius, 0.0], rtol=0, atol=1e-15)
+
+    # Ground tracking uses a separate frame construction and mounting path.
+    target = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=b, constrain_roll=True)
+    q, _ = target.reference(STATE, EPOCH_JD, runtime)
+    z = _line_of_sight()
+    y = np.cross(z, STATE[10:13])
+    y /= np.linalg.norm(y)
+    frame = np.stack((np.cross(y, z), y, z))
+    np.testing.assert_allclose(_hamilton_dcm(q), mount @ frame, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("goal_kind", ["nadir", "coordinate"])
+def test_roundoff_at_minus_z_keeps_the_half_turn_about_x(
+    goals: Any, runtime: Any, goal_kind: str
+) -> None:
+    """An intended half-turn about X must not change roll due to sin(pi)."""
+    if goal_kind == "nadir":
+        make_goal, args = goals.NadirGoal, ()
+    else:
+        make_goal, args = goals.CoordinateGoal, (LAT, LON, ALT_KM)
+    exact = make_goal(*args, boresight=[0.0, 0.0, -1.0], constrain_roll=True)
+    rounded = make_goal(
+        *args, boresight=[math.sin(math.pi), 0.0, math.cos(math.pi)], constrain_roll=True
+    )
+    q0, w0 = exact.reference(STATE, EPOCH_JD, runtime)
+    q, w = rounded.reference(STATE, EPOCH_JD, runtime)
+    np.testing.assert_array_equal(_hamilton_dcm(q), _hamilton_dcm(q0))
+    np.testing.assert_array_equal(w, w0)

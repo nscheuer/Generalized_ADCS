@@ -47,3 +47,12 @@ fn class_constructors_rotation_and_group_operations() {
         assert!((shadow.to_dcm(py).unwrap().m - m.m).norm() < 1e-12);
     });
 }
+#[test]
+fn relative_rotation_is_target_after_inverse_reference() {
+    // Quarter turns about i (reference) and j (target): j * inverse(i) = [1, -1, 1, 1] / 2.
+    let quarter = std::f64::consts::SQRT_2 - 1.;
+    let relative = mrp_relative_native([0., quarter, 0.], [quarter, 0., 0.]).unwrap();
+    for (value, expected) in relative.iter().zip([-1. / 3., 1. / 3., 1. / 3.]) {
+        assert!((value - expected).abs() < 1e-12);
+    }
+}

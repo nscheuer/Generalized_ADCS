@@ -17,6 +17,12 @@ or look up field units and coordinate frames, see :doc:`shared/simulationresult`
 Run a simulation
 ----------------
 
+Follow the :doc:`source map for all three backends </start_here>` from
+configuration through propagation and control to the result.
+
+See :doc:`limitations` for custom Python callbacks, supported controller
+stages and restrictions on force models and solvers.
+
 .. grid:: 1 2 2 2
    :gutter: 3
 
@@ -31,7 +37,7 @@ Run a simulation
       :link: propagation/index
       :link-type: doc
 
-      Coupled RK4 and DOP853, Keplerian and SGP4 orbits, RK4 and reference attitude,
+      Coupled RK4 and DOP853, Keplerian orbits, RK4 and reference attitude,
       and the closed control loop they all run.
 
    .. grid-item-card:: State
@@ -120,7 +126,8 @@ Model the environment and errors
       :link-type: doc
 
       The ``Noise`` and ``GaussianWhiteNoise`` classes that the constant-torque
-      and body-fixed force models use. Sensors take a noise covariance matrix.
+      and body-fixed force models use. Sensors take a covariance
+      matrix or, for ``CoarseSunSensor``, a scalar ``noise_variance``.
       The uniform, quantization, Gauss–Markov and flicker classes are not
       applied by any model yet.
 
@@ -166,6 +173,7 @@ The whole configuration API
 .. toctree::
    :hidden:
 
+   limitations
    state/index
    config/index
    hardware/index

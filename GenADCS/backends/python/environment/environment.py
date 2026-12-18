@@ -12,7 +12,7 @@ from .star_catalogue import StarCatalogue
 class Environment:
     r"""Container for environmental models used by a simulation.
 
-    :param planetary_body: Central planetary body model (defaults to :class:`~GenADCS.backends.python.environment.planetary_body.earth.Earth`).
+    :param planetary_body: Central planetary body model (defaults to :class:`Earth`).
     :type planetary_body: PlanetaryBody
     :param atmosphere: Optional atmospheric density/temperature model.
     :type atmosphere: AtmosphericModel | None

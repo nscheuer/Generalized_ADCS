@@ -1,6 +1,6 @@
 #include "_geometry.hpp"
 namespace omni::dynamics {
-M rotation(const Q &q) {
+M rotation(const QuatVector &q) {
   const double w = q[0], x = q[1], y = q[2], z = q[3];
   M r;
   r << w * w + x * x - y * y - z * z, 2 * (x * y - w * z), 2 * (x * z + w * y),

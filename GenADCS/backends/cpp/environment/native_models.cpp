@@ -1,4 +1,5 @@
 #include "conversions.hpp"
+#include "kernel_directory.hpp"
 #include "native_helpers.hpp"
 #include "time/conversions.hpp"
 #include <algorithm>
@@ -122,6 +123,10 @@ HarmonicData read_shc(const std::filesystem::path &path, int nmin, int nmax) {
 }
 std::filesystem::path
 environment_data_path(const std::filesystem::path &relative) {
+  const auto &bundled = package_kernel_directory();
+  if (!bundled.empty()) {
+    return bundled / relative;
+  }
   const std::filesystem::path root = std::filesystem::path(__FILE__)
                                          .parent_path()
                                          .parent_path()

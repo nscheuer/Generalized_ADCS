@@ -1,4 +1,4 @@
-# Gravity Gradient Model Static
+# Static
 
 `GenADCS.backends.python.dynamics.gravity_gradient_model.static`
 

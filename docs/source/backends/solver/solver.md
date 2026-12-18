@@ -10,8 +10,8 @@ In split mode, both propagators must share the same time step $\Delta t_{\text{o
 
 The [split solver](orbital_solver.md) follows a Keplerian or SGP4 orbit.
 Neither propagator applies thrust to the orbit. By default, `simulate()`
-raises `ValueError` for a thruster with nonzero thrust, even when initially
-disabled. To use thrusters for attitude control, pass
+raises `ValueError` if a thruster can deliver positive thrust after bias,
+even when initially disabled. To use thrusters for attitude control, pass
 `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`.
 
 - With RK4 attitude propagation, thrusters contribute torque

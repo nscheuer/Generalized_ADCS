@@ -1,4 +1,4 @@
-# ADCS Omni C++ modules
+# GenADCS C++ modules
 
 `state/state.hpp` and `state/state.cpp` implement the aggregate state.
 `attitude_state.hpp/.cpp`, `internal_state.hpp/.cpp`, and
@@ -75,7 +75,7 @@ from GenADCS.backends.cpp.state import AttitudeState, OrbitalState, InternalStat
 
 state = State(
     AttitudeState([1, 0, 0, 0], [0, 0, 0]),
-    OrbitalState.from_cartesian([7000, 0, 0], [0, 7.5, 0], 2451545.0),
+    OrbitalState.from_cartesian([7.0e6, 0, 0], [0, 7.5e3, 0], 2451545.0),
     InternalState([0.1]),
 )
 record = state.to_record()
@@ -92,15 +92,10 @@ geometry = SatelliteGeometry(12.5, [[2, 0, 0], [0, 3, 0], [0, 0, 4]],
                              panels=[SatellitePanel((1, 0, 0), (0.0, 1.5707963267948966, 0.0), (2, 1))])
 ```
 
-Run the translation-layer check after building:
+Run the native unit tests after building. From the repository root:
 
 ```bash
-python debug/debug_OMNI/debug_state_c_translation.py
-python debug/debug_OMNI/debug_frames_c_translation.py
-python debug/debug_OMNI/debug_helpers_c_translation.py
-python debug/debug_OMNI/debug_adcs_subsystem_c_translation.py
-python debug/debug_OMNI/debug_satellite_geometry_c_translation.py
-python debug/debug_OMNI/debug_environment_c_translation.py
+just -f build.cpp.just test
 ```
 
 The C++ `OrbitalState.from_keplerian()` stores the elements, matching the
@@ -132,8 +127,9 @@ points remain available for callers that do not need simulation sampling.
 
 Coupled RK4 and DOP853 simulations also sample sensors and update persistent
 estimator state inside native integration, with the GIL released. DOP853 stops
-at the common recording/sensor grid; rejected trial steps do not sample sensors
-or advance the estimator. Native progress uses the same completed/total and
+for scheduled control and sensor updates. It interpolates output times inside
+accepted steps. Rejected trial steps do not sample sensors or advance the
+estimator. Native progress uses the same completed/total and
 step/s display as Keplerian + RK4 and includes sampling and estimation work.
 Python performs result assembly after the native simulation returns.
 

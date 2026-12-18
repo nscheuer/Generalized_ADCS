@@ -22,10 +22,12 @@ fn attitude_angle(q: [f64; 4]) -> f64 {
 
 #[test]
 fn test_wisniewski_validation_and_requires_magnetometer() {
-    assert!(Wisniewski::new(GainInput::Scalar(-1.0), GainInput::Scalar(1.0)).is_err());
-    assert!(Wisniewski::new(GainInput::Scalar(1.0), GainInput::Scalar(-1.0)).is_err());
+    assert!(Wisniewski::new(GainInput::Scalar(f64::NAN), GainInput::Scalar(1.0)).is_err());
+    assert!(Wisniewski::new(GainInput::Scalar(1.0), GainInput::Scalar(f64::INFINITY)).is_err());
 
     let wis = Wisniewski::new(GainInput::Scalar(100.0), GainInput::Scalar(500.0)).unwrap();
+    assert!(!wis.gyro_compensation);
+    assert_eq!(wis.kind(), crate::controllers::CTRL_WISNIEWSKI);
     assert!(wis.validate_sensors(&[]).is_err());
     assert!(wis.validate_sensors(&["Gyroscope"]).is_err());
     assert!(wis.validate_sensors(&["Magnetometer"]).is_ok());
@@ -33,9 +35,8 @@ fn test_wisniewski_validation_and_requires_magnetometer() {
 
 #[test]
 fn test_wisniewski_reduces_attitude_error_in_inclined_orbit() {
-    let wis: Arc<dyn Controller> = Arc::new(
-        Wisniewski::new(GainInput::Scalar(0.03), GainInput::Scalar(30.0)).unwrap(),
-    );
+    let wis: Arc<dyn Controller> =
+        Arc::new(Wisniewski::new(GainInput::Scalar(0.001), GainInput::Scalar(0.001)).unwrap());
     let mut table = ControllerTable::new();
     let idx = table.register(Some(wis));
     let rt = prepare_controllers(
@@ -46,7 +47,7 @@ fn test_wisniewski_reduces_attitude_error_in_inclined_orbit() {
         Some(&mut table),
         None,
         None,
-        None,
+        Some([[0.15, 0.0, 0.0], [0.0, 0.12, 0.0], [0.0, 0.0, 0.08]]),
         None,
     )
     .unwrap();
@@ -122,15 +123,15 @@ fn test_wisniewski_reduces_attitude_error_in_inclined_orbit() {
             q[i] += 0.5 * dt_dyn * dq[i];
         }
         let qn = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-        for i in 0..4 {
-            q[i] /= qn;
+        for value in q.iter_mut() {
+            *value /= qn;
         }
     }
 
     assert!(any_nonzero);
     let final_err = attitude_angle(q);
     assert!(
-        final_err < initial_err,
-        "expected final_err ({final_err}) < initial_err ({initial_err})"
+        final_err < 0.1 * initial_err,
+        "expected final_err ({final_err}) < 0.1 initial_err ({initial_err})"
     );
 }

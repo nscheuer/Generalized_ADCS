@@ -1,3 +1,5 @@
+// Scalar-first Hamilton quaternions. Attitude maps GCRF to body.
+// See docs/source/CONVENTIONS.md for composition and frame direction.
 pub fn axis_angle_to_quaternion_native(axis: [f64; 3], angle: f64) -> Result<[f64; 4], &'static str> {
     let norm = dot(&axis, &axis).sqrt();
     if norm == 0.0 {

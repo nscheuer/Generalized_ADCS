@@ -42,19 +42,3 @@ The compiled propagators evaluate `IGRF14`, `WMM` and `CHAOS8`, and no other cla
 .. autoclass:: GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8.CHAOS8
    :show-inheritance:
 ```
-
-<!-- Python module pages: generated start -->
-
-## Python modules
-
-```{toctree}
-:maxdepth: 1
-
-Spherical Harmonics <../python_reference/environment/magnetic_field_model/_spherical_harmonics>
-Chaos8 <../python_reference/environment/magnetic_field_model/chaos8/chaos8>
-Igrf14 <../python_reference/environment/magnetic_field_model/igrf14/igrf14>
-Python module <../python_reference/environment/magnetic_field_model/magnetic_field_model>
-Wmm <../python_reference/environment/magnetic_field_model/wmm/wmm>
-```
-
-<!-- Python module pages: generated end -->

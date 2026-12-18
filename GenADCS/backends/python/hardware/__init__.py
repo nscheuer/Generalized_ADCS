@@ -9,6 +9,8 @@ from .ADCS_subsystem import (
     Controller as Controller,
     ControllerInput as ControllerInput,
     CustomController as CustomController,
+    PointingKind as PointingKind,
+    PointingReference as PointingReference,
     Desaturation as Desaturation,
     Feedback as Feedback,
     Feedforward as Feedforward,
@@ -25,6 +27,7 @@ from .ADCS_subsystem import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
 )
 from .ADCS_subsystem import (
     CustomEstimator as CustomEstimator,
@@ -51,6 +54,7 @@ from .OBC_subsystem import (
     CovarianceAbove as CovarianceAbove,
     CovarianceBelow as CovarianceBelow,
     CovarianceMonitor as CovarianceMonitor,
+    EstimatorFailed as EstimatorFailed,
     EstimatorValid as EstimatorValid,
     FDIRMonitor as FDIRMonitor,
     FDIRTriggered as FDIRTriggered,
@@ -67,7 +71,7 @@ from .OBC_subsystem import (
     RateBelow as RateBelow,
     RateErrorAbove as RateErrorAbove,
     RateErrorBelow as RateErrorBelow,
-    StateMachine as OBCStateMachine,
+    StateMachine as OBCStateMachine,  # noqa: F401  (re-exported for the hardware namespace)
     SunAngleAbove as SunAngleAbove,
     SunAngleBelow as SunAngleBelow,
     Telecommand as Telecommand,

@@ -39,9 +39,9 @@ Feedback <../python_reference/hardware/ADCS_subsystem/controllers/feedback/feedb
 Mrpfeedbacklinearization <../python_reference/hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization>
 Quaternionpd <../python_reference/hardware/ADCS_subsystem/controllers/feedback/quaternionpd>
 Feedforward <../python_reference/hardware/ADCS_subsystem/controllers/feedforward/feedforward>
-Controllers Runtime <../python_reference/hardware/ADCS_subsystem/controllers/runtime>
+Runtime <../python_reference/hardware/ADCS_subsystem/controllers/runtime>
 Fdir <../python_reference/hardware/OBC_subsystem/fdir>
-OBC Subsystem Runtime <../python_reference/hardware/OBC_subsystem/runtime>
+Runtime <../python_reference/hardware/OBC_subsystem/runtime>
 ```
 
 <!-- Python module pages: generated end -->

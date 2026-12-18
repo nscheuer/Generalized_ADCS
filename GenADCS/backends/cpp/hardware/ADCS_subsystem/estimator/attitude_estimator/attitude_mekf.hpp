@@ -1,5 +1,6 @@
 #pragma once
 #include "base.hpp"
+#include <iostream>
 #include <map>
 #include <string>
 #include <vector>
@@ -20,7 +21,17 @@ struct Sensor {
   Eigen::Vector3d normal = Eigen::Vector3d::UnitZ();
   Eigen::Vector2d fov = Eigen::Vector2d::Zero();
   double sensitivity = 0.0, saturation = 0.0, noise_std = 0.0;
+  /// Skipped updates of this sensor are counted here: by a simulation, or by
+  /// the Python binding of a direct filter call, which then warns.
+  double *skipped = nullptr;
 };
+/// Count a finite reading that a filter could not use. The update and the
+/// reason only document the call site: every backend reports the same text.
+inline void report_skipped(const Sensor &sensor, const std::string & /*update*/,
+                           const std::string & /*reason*/) {
+  if (sensor.skipped)
+    ++*sensor.skipped;
+}
 struct Correction {
   State state;
   Eigen::Vector3d innovation;
@@ -53,7 +64,7 @@ public:
                             const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
-  /// Propagate with the rigid-body process model (v0.2.2 behaviour): RK4 mean,
+  /// Propagate with the rigid-body process model using an RK4 mean,
   /// Van Loan Phi and Qd at the prior mean plus the held actuator noise.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,

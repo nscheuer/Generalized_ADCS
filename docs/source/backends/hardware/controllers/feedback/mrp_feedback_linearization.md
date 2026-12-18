@@ -6,6 +6,15 @@
 
 Because GenADCS quaternions are body-from-inertial ($\mathbf{q}_{b \leftarrow i}$), the MRP vector satisfying $\dot{\boldsymbol{\sigma}} = \frac{1}{4} B(\boldsymbol{\sigma}) \boldsymbol{\omega}$ is $\boldsymbol{\sigma} = -\operatorname{MRP}(\mathbf{q})$, and similarly $\boldsymbol{\sigma}_d = -\operatorname{MRP}(\mathbf{q}_d)$. To avoid shadow-set discontinuities, when $\|\boldsymbol{\sigma}_d\|_2^2 > 10^{-12}$, $\boldsymbol{\sigma}_d$ is switched to its shadow set $-\boldsymbol{\sigma}_d / \|\boldsymbol{\sigma}_d\|_2^2$ whenever that reduces $\|\boldsymbol{\sigma} - \boldsymbol{\sigma}_d\|_2$.
 
+At an exact half-turn the scalar quaternion component is zero, and the two
+signs of the unit rotation axis describe the same attitude. For both the
+current and desired quaternion, the controller chooses the axis whose
+largest-magnitude component is positive. Ties go to X, then Y, then Z.
+The nearest desired shadow still wins, with an equal distance retaining
+the chosen sign. This gives identical commands for $q$ and $-q$ at the
+boundary. Approaching the boundary from opposite sides can still give
+different commands.
+
 The MRP kinematic matrix and its time derivative are:
 
 $$

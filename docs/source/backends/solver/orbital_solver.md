@@ -8,7 +8,10 @@ responds to drag.
 
 ### Keplerian orbit
 
-The Keplerian propagator describes unperturbed two-body motion in inertial coordinates. The spacecraft position $\mathbf{r} \in \mathbb{R}^3$ and velocity $\mathbf{v} = \dot{\mathbf{r}} \in \mathbb{R}^3$ obey central-body gravity only (with gravitational parameter $\mu$ and radius $r = \|\mathbf{r}\|_2$):
+The Keplerian propagator describes two-body motion in inertial coordinates.
+Let $\mathbf{r}$ be the spacecraft position, $r=\|\mathbf{r}\|_2$ its
+distance from the central body and $\mu$ that body's gravitational
+parameter. The acceleration is
 
 $$
 \ddot{\mathbf{r}} = -\frac{\mu}{r^3}\mathbf{r}
@@ -27,9 +30,9 @@ fit and the use of a supplied element set.
 ## Forces in split mode
 
 Both paths reject additional nonzero zonal gravity terms, solar radiation
-pressure forces and third-body forces. Use a `CoupledSolver` to integrate
-these forces or a separate drag force. The [thruster opt-in](solver.md)
-allows attitude control while leaving the orbit unaffected by thrust.
+pressure forces, third-body forces and nonzero body-fixed forces.
+Use a `CoupledSolver` to integrate these forces or a separate drag force.
+The [thruster opt-in](solver.md) allows attitude control while leaving the orbit unaffected by thrust.
 
 ## API Reference
 

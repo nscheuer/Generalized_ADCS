@@ -16,7 +16,7 @@
 #include <stdexcept>
 namespace omni::propagation {
 using V = Eigen::Vector3d;
-using Q = Eigen::Vector4d;
+using QuatVector = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
 std::shared_ptr<const omni::environment::DE421>
 EphemerisCache::get(const std::filesystem::path &path) {
@@ -40,7 +40,7 @@ void Runtime::initialize_models() {
   if (srp_force || srp_torque || third_body) {
     ephemeris = load_ephemeris();
   }
-  if (residual_dipole || dipole_commands.size() > 0) {
+  if (residual_dipole || requested_dipole().size() > 0) {
     if (magnetic_kind == 1) {
       igrf = std::make_unique<omni::environment::IGRF14>();
     } else if (magnetic_kind == 2) {
@@ -71,25 +71,31 @@ void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
   }
   V torque = r.disturbance_torque_nominal, force = r.disturbance_force_nominal;
   for (std::size_t k = 0; k < r.disturbance_factors.size(); ++k) {
-    // The model kernels with a zero nominal value return the noise alone.
+    // Shift and clip only the noise. The nominal loads are already in the sums.
+    const M *profile = r.disturbance_profiles.empty() ? nullptr : &r.disturbance_profiles.at(k);
     if (r.disturbance_is_force[k]) {
       const V draw = omni::dynamics::body_fixed_force_body(
           V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
-          r.disturbance_streams[k]);
+          r.disturbance_streams[k], profile);
       force += draw;
       torque += r.disturbance_arms[k].cross(draw);
     } else {
       torque += omni::dynamics::constant_torque(
           V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
-          r.disturbance_streams[k]);
+          r.disturbance_streams[k], profile);
     }
   }
   r.disturbance_torque_b = torque;
   r.disturbance_force_b = force;
 }
 Vector derivative(const Vector &y, double jd, const Runtime &r) {
-
-  Q q = y.segment<4>(0);
+  Vector dy;
+  derivative(y, jd, r, dy);
+  return dy;
+}
+void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
+                const Vector *step_start) {
+  QuatVector q = y.segment<4>(0);
   q.normalize();
   const V omega = y.segment<3>(4), pos = y.segment<3>(7),
           vel = y.segment<3>(10);
@@ -120,7 +126,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
           omni::environment::eclipse_state(pos, sun, r.radius, omni::environment::kSunRadiusM));
     }
   }
-  if (r.residual_dipole || r.dipole_commands.size() > 0) {
+  if (r.residual_dipole || r.requested_dipole().size() > 0) {
     field = r.igrf    ? r.igrf->field_inertial_tesla(pos, jd)
             : r.chaos ? r.chaos->field_inertial_tesla(pos, jd)
                       : r.wmm->field_inertial_tesla(pos, jd);
@@ -164,19 +170,19 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   if (r.residual_dipole) {
     torque += omni::dynamics::residual_dipole(r.dipole, field, q);
   }
-  const auto &wheel_input =
-      r.applied_wheel.size() ? r.applied_wheel : r.wheel_commands;
-  const auto &dipole_input =
-      r.applied_dipole.size() ? r.applied_dipole : r.dipole_commands;
-  if (dipole_input.size() > 0) {
+  const auto &applied_wheel =
+      r.applied_wheel.size() ? r.applied_wheel : r.requested_wheel();
+  const auto &applied_dipole =
+      r.applied_dipole.size() ? r.applied_dipole : r.requested_dipole();
+  if (applied_dipole.size() > 0) {
     V mtq_dipole_body = V::Zero();
-    for (Eigen::Index i = 0; i < dipole_input.size(); ++i) {
-      mtq_dipole_body += r.mtq_axes.row(i).transpose() * dipole_input[i];
+    for (Eigen::Index i = 0; i < applied_dipole.size(); ++i) {
+      mtq_dipole_body += r.mtq_axes.row(i).transpose() * applied_dipole[i];
     }
     torque += omni::dynamics::residual_dipole(mtq_dipole_body, field, q);
   }
-  for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
-    torque += r.wheel_axes.row(i).transpose() * wheel_input[i];
+  for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
+    torque += r.wheel_axes.row(i).transpose() * applied_wheel[i];
   }
   torque += r.disturbance_torque_b;
   if (r.body_fixed_force) {
@@ -206,13 +212,13 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
   }
   V h = r.inertia * omega;
-  for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
+  for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
     h += r.wheel_axes.row(i).transpose() * y[13 + i];
   }
   V omegadot =
-      (wheel_input.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
+      (applied_wheel.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
       (torque - omega.cross(h));
-  Vector dy = Vector::Zero(y.size());
+  dy.setZero(y.size());
   dy[0] = 0.5 * q.tail<3>().dot(omega);
   dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
   dy[2] = -0.5 * (q[0] * omega[1] + omega[2] * q[1] - omega[0] * q[3]);
@@ -220,37 +226,44 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   dy.segment<3>(4) = omegadot;
   dy.segment<3>(7) = vel;
   dy.segment<3>(10) = accel + force / r.mass;
+  // An RK4 trial can reach a stop before the accepted state does. Only
+  // enforce a stop already reached at the start of this substep. The gyro
+  // term above still uses the actual stage momenta.
+  const Vector &start = step_start ? *step_start : y;
   bool any_at_limit = false;
-  for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
-    if (std::abs(y[13 + i]) >= r.wheel_max_momentum[i]) {
+  for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
+    if (std::abs(start[13 + i]) >= r.wheel_max_momentum[i]) {
       any_at_limit = true;
       break;
     }
   }
   if (!any_at_limit) {
-    for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
-      dy[13 + i] = -wheel_input[i] -
+    for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
+      dy[13 + i] = -applied_wheel[i] -
                    r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
     }
-    return dy;
+    return;
   }
-  const Eigen::Index n_wheels = wheel_input.size();
-  std::vector<bool> active(static_cast<std::size_t>(n_wheels), true);
+  const Eigen::Index n_wheels = applied_wheel.size();
+  // Until the rates are known, the wheel slots of dy mark the wheels that are
+  // still free (1) or held at their limit (0).
+  dy.segment(13, n_wheels).setOnes();
   V eff_torque = torque;
   const V gyro = omega.cross(h);
   while (true) {
     bool changed = false;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (!active[static_cast<std::size_t>(i)]) {
+      if (dy[13 + i] == 0.0) {
         continue;
       }
       const double rate =
-          -wheel_input[i] -
+          -applied_wheel[i] -
           r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
-      if ((y[13 + i] >= r.wheel_max_momentum[i] && rate > 0.0) ||
-          (y[13 + i] <= -r.wheel_max_momentum[i] && rate < 0.0)) {
-        active[static_cast<std::size_t>(i)] = false;
-        eff_torque -= r.wheel_axes.row(i).transpose() * wheel_input[i];
+      const double limit = r.wheel_max_momentum[i];
+      if ((start[13 + i] >= limit && y[13 + i] >= limit && rate > 0.0) ||
+          (start[13 + i] <= -limit && y[13 + i] <= -limit && rate < 0.0)) {
+        dy[13 + i] = 0.0;
+        eff_torque -= r.wheel_axes.row(i).transpose() * applied_wheel[i];
         changed = true;
       }
     }
@@ -259,7 +272,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
     M eff_inertia = r.inertia;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (active[static_cast<std::size_t>(i)]) {
+      if (dy[13 + i] != 0.0) {
         const V axis = r.wheel_axes.row(i).transpose();
         eff_inertia -= r.wheel_inertias[i] * (axis * axis.transpose());
       }
@@ -268,11 +281,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   }
   dy.segment<3>(4) = omegadot;
   for (Eigen::Index i = 0; i < n_wheels; ++i) {
-    dy[13 + i] = active[static_cast<std::size_t>(i)]
-                     ? (-wheel_input[i] -
+    dy[13 + i] = dy[13 + i] != 0.0
+                     ? (-applied_wheel[i] -
                         r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
                      : 0.0;
   }
-  return dy;
 }
 } // namespace omni::propagation

@@ -1,8 +1,22 @@
 # Installing Generalized ADCS 0.3.0
 
-Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The Rust backend builds on Python 3.10 to 3.12 only: its `pyo3` 0.20 bindings refuse newer interpreters. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
+## One installation for all three backends
 
-## Python backend
+Once a release with matching wheels is published, use a CPython 3.12 virtual environment and run
+
+```bash
+python -m pip install GenADCS
+```
+
+The wheel contains the Python, C++ and Rust backends and the model data. The initial build targets Linux x86-64 (glibc 2.28+), Windows x86-64 and macOS 14+ on Apple Silicon. No native compiler is required when pip finds a matching wheel. To require a wheel and avoid a local build, add `--only-binary=GenADCS`. Development builds can be installed directly from the **Test source and wheel distributions** workflow by downloading the matching artifact, extracting the zip and passing its `.whl` path to `python -m pip install`.
+
+If pip selects the source distribution, or when you run `python -m pip install .`, it compiles both native backends. Use CPython 3.10–3.12, a C++17 compiler and Rust 1.89 or newer with Cargo. On Windows run in an x64 Visual Studio developer shell. Build isolation installs CMake, Ninja and pybind11. Cargo fetches locked dependencies and CMake downloads checksum-pinned Eigen 3.4.0. For an existing Eigen source tree, set `GENADCS_EIGEN_SOURCE_DIR` to its root including the COPYING files. Rust's PyO3 0.20 bindings do not support Python 3.13+.
+
+To reproduce the release build locally, run `python -m pip install build` and `python -m build` at the checkout root. This builds a wheel from the newly generated source archive in `dist/`. CI repairs native dependencies, installs the wheel in a fresh environment, imports each extension and checks model data and a simulation on all three backends. The bundled native dependency notices live in `GenADCS/backends/native_licenses`. Eigen source is available from [the upstream release](https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz).
+
+## Editable checkout for Python development
+
+`pip install -e .` needs Python 3.10 or newer and skips native compilation. CI uses Python 3.12.
 
 ```bash
 git clone https://github.com/nscheuer/Generalized_ADCS.git
@@ -15,18 +29,14 @@ python GenADCS/examples/quickstart.py
 
 The first simulation on the Python backend compiles its Numba kernels before it starts, under a progress bar labelled "Compiling Numba kernels". The compiled code is cached, so this happens once per solver configuration. Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68): the first quickstart run took 158 s and the second 1 s.
 
-## Development setup
-
-For the test recipes below, use an activated Python 3.12 environment in the repository root. This version supports both the pinned dependencies and the Rust bindings. Install the test runner, parallel workers and C++ build tools with the following commands.
+For a pinned development/CI environment (including docs and C++ build tooling), use CPython 3.12 for all three backends. Install the pinned dependencies before the editable package.
 
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .
 ```
 
-For documentation builds, also run `python -m pip install -r docs/requirements.txt` and build both native backends so Sphinx can import them.
-
-## C++ and Rust backends (optional)
+## Building native backends in an editable checkout
 
 Both build with [`just`](https://github.com/casey/just) recipes from the same activated environment. CMake and pybind11 come from `requirements.txt`.
 
@@ -35,13 +45,13 @@ just -f build.cpp.just build    # needs a C++17 compiler, Ninja, sccache and Eig
 just -f build.rust.just build   # needs Cargo (rustup) and sccache
 ```
 
+The C++ Python extensions locate the default ephemeris, magnetic coefficients and star catalogue under the imported `GenADCS/kernels/environment` directory. Keep these data files with the package when moving a build. Standalone C++ programs still use the source tree by default. An explicit ephemeris or catalogue path takes precedence.
+
 ## Choosing a backend
 
-Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. The C++ and Rust backends must be built first (see above).
+Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. In an editable checkout, build the corresponding native backend before selecting it.
 
 ## Tests
-
-Run the [development setup](#development-setup) and both native builds above before running all three test recipes. The Python recipe includes bindings, conformance and differential tests that load both sets of extensions.
 
 ```bash
 just -f build.python.just test

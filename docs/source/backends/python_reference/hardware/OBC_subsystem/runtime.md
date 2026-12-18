@@ -1,4 +1,4 @@
-# OBC Subsystem Runtime
+# Runtime
 
 `GenADCS.backends.python.hardware.OBC_subsystem.runtime`
 

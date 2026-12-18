@@ -108,7 +108,7 @@ def _parse_date(text: str) -> float:
 
 
 class SpaceWeather:
-    """Daily F10.7, F10.7A and Ap record used by :class:`~GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00.NRLMSISE00`.
+    """Daily F10.7, F10.7A and Ap record used by :class:`NRLMSISE00`.
 
     Build it with :meth:`from_csv`, :meth:`from_arrays` or :meth:`download`.
     Row ``i`` covers the UTC day starting at ``start_jd + i``.

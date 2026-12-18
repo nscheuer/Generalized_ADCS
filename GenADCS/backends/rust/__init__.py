@@ -1,7 +1,21 @@
-"""Rust-backed ADCS Omni components."""
+"""Rust-backed GenADCS components."""
+
+from functools import partial
+
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs
+from GenADCS.backends.shared.montecarlo import MCConfig, MonteCarloConfig
+from GenADCS.backends.shared.montecarlo import simulate_mc as _simulate_mc
+from GenADCS.backends.shared.montecarlo_model import with_model_dipole
+
+# Bind functions after Python attaches the same-named submodules to this package.
+from .simulate import MonteCarloResult, ResultsFormat, SimulationResult, simulate
+from .simulate_constellation import simulate_constellation
+
+simulate_mc = partial(_simulate_mc, backend="Rust")
 
 __all__ = [
     "MCConfig",
+    "OnboardInputs",
     "MonteCarloConfig",
     "MonteCarloResult",
     "ResultsFormat",
@@ -9,21 +23,5 @@ __all__ = [
     "simulate",
     "simulate_constellation",
     "simulate_mc",
+    "with_model_dipole",
 ]
-
-
-def __getattr__(name):
-    if name in ("MCConfig", "MonteCarloConfig", "simulate_mc"):
-        from importlib import import_module
-        mod = import_module("GenADCS.backends.shared.montecarlo")
-        return getattr(mod, name)
-    if name == "simulate_constellation":
-        from importlib import import_module
-        mod = import_module(".simulate_constellation", __name__)
-        return getattr(mod, name)
-    if name in __all__:
-        from importlib import import_module
-        simulation = import_module(".simulate", __name__)
-        return getattr(simulation, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-

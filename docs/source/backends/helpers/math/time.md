@@ -133,8 +133,7 @@ $$
 ```{toctree}
 :maxdepth: 1
 
-Time Grid <../../python_reference/helpers/math/time/_time_grid>
-Time Conversions <../../python_reference/helpers/math/time/conversions>
+Conversions <../../python_reference/helpers/math/time/conversions>
 ```
 
 <!-- Python module pages: generated end -->

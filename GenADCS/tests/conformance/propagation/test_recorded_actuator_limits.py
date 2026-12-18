@@ -1,6 +1,7 @@
 """Electrical requests may exceed the actuator limits known to the plant."""
 
 import numpy as np
+import pytest
 
 from GenADCS import (
     ADCSSubsystem,
@@ -11,6 +12,7 @@ from GenADCS import (
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
+    Thruster,
 )
 from GenADCS.backends.python.environment import IGRF14
 from GenADCS.backends.shared.simulationresult.record import record_samples
@@ -89,3 +91,48 @@ def test_actuator_fields_preserve_existing_format_positions():
     fmt = ResultsFormat(*([False] * 45), 7, *([False] * 29), True)
     assert fmt.N == 7 and fmt.commanded_magnetic_dipole
     assert not fmt.thruster_enabled
+
+
+@pytest.mark.parametrize(
+    "name", ["commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled"]
+)
+@pytest.mark.parametrize("installed, width", [(True, 0), (True, 2), (False, 1)])
+def test_direct_actuator_log_requires_one_column_per_device(
+    name: str, installed: bool, width: int
+) -> None:
+    origin, axis = (0.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+    adcs = ADCSSubsystem(
+        reaction_wheels=[ReactionWheel(origin, axis, 0.001, 0.04, 0.5)] if installed else [],
+        magnetorquers=[Magnetorquer(origin, axis, 0.5)] if installed else [],
+        thrusters=[Thruster(origin, axis, 0.01, 220.0)] if installed else [],
+    )
+    with pytest.raises(ValueError, match=name):
+        record_samples(
+            [0.0, 0.5],
+            np.zeros((2, 13 + int(installed))),
+            ResultsFormat(**{name: True}),
+            Satellite(SatelliteGeometry(4.0, np.eye(3)), adcs),
+            Environment(),
+            DynamicsConfig(),
+            2461000.5,
+            "Python",
+            {name: np.zeros((2, width))},
+        )
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_absent_actuators_keep_zero_width_histories(explicit: bool) -> None:
+    names = ("commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled")
+    result = record_samples(
+        [0.0, 0.5],
+        np.zeros((2, 13)),
+        ResultsFormat(**dict.fromkeys(names, True)),
+        Satellite(SatelliteGeometry(4.0, np.eye(3)), ADCSSubsystem()),
+        Environment(),
+        DynamicsConfig(),
+        2461000.5,
+        "Python",
+        {name: np.empty((2, 0)) for name in names} if explicit else None,
+    )
+    for name in names:
+        assert result.satellites["sat_000"].fields[name].shape == (2, 0)

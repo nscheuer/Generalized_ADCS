@@ -3,15 +3,20 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
-use super::augmented_attitude_mekf::so3_left_jacobian;
+use super::attitude_sequential_ukf::{
+    chart_limited_alpha, fine_deviations, matmul6, second_order_noise,
+};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
+use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize, so3_left_jacobian};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, rotvec_to_quat as rotation_vector_to_quaternion,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -24,7 +29,7 @@ pub struct AttitudeSequentialSRUKF {
     pub kappa: f64,
     /// `true`: a fine Sun/Earth update adds the computed second-order
     /// covariance to its noise, as in `AttitudeSequentialUKF`, and refactors
-    /// the square-root noise factor. Default `false`.
+    /// the square-root noise factor. Default `true`.
     pub fine_sensor_underweighting: bool,
     /// Off by default. When set, a fine Sun or fine Earth sensor that returns
     /// no reading is used as "target outside the field of view".
@@ -46,7 +51,7 @@ impl AttitudeSequentialSRUKF {
             alpha,
             beta,
             kappa,
-            fine_sensor_underweighting: false,
+            fine_sensor_underweighting: true,
             fine_sensor_no_reading_update: false,
         })
     }
@@ -493,8 +498,8 @@ fn predict_sqrt(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
@@ -591,8 +596,8 @@ fn predict_sqrt_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         return predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa);
@@ -602,7 +607,7 @@ fn predict_sqrt_dynamics(
     let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
     let mut w_mean = [0.0; 3];
     for k in 0..SIGMA_COUNT {
-        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt)?;
         q_prop[k] = qk;
         w_prop[k] = wk;
         for i in 0..3 {
@@ -690,6 +695,7 @@ fn correct_srukf_m<const M: usize>(
     w_c: &[f64; SIGMA_COUNT],
     s_r: [[f64; M]; M],
     residual: [f64; 3],
+    gyro_mount: Option<Mat3>,
 ) -> Result<SquareRootCorrection, &'static str> {
     // Build compound matrix of size (12 + M) x M (max 15 x M).
     let mut compound = [[0.0; M]; 15];
@@ -761,19 +767,6 @@ fn correct_srukf_m<const M: usize>(
     let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
     let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
 
-    let mut s_raw = s_mat;
-    for j in 0..M {
-        let mut u_col = [0.0; 6];
-        for a in 0..6 {
-            let mut sum = 0.0;
-            for k in j..M {
-                sum += gain[a][k] * s_z[k][j];
-            }
-            u_col[a] = sum;
-        }
-        s_raw = cholupdate(s_raw, u_col, -1.0, false)?;
-    }
-
     let mut reset = identity6();
     let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
@@ -781,17 +774,52 @@ fn correct_srukf_m<const M: usize>(
             reset[i][j] = jl[i][j];
         }
     }
-    let mut a_post = [[0.0; 6]; 6];
-    for i in 0..6 {
-        for j in 0..6 {
-            let mut sum = 0.0;
-            for k in 0..6 {
-                sum += reset[j][k] * s_raw[k][i];
+    let s_next = if let Some(mount) = gyro_mount {
+        // QR of the reset Joseph factors [ (I - K H) S, K S_r ] transposed.
+        let mut map = identity6();
+        for i in 0..6 {
+            for j in 0..3 {
+                for k in 0..M {
+                    map[i][j + 3] -= gain[i][k] * mount[k][j];
+                }
             }
-            a_post[i][j] = sum;
         }
-    }
-    let s_next = qr_to_lower::<6, 6>(a_post, 6);
+        let prior = matmul6(reset, matmul6(map, s_mat));
+        let mut factors = [[0.0; 6]; 9];
+        for i in 0..6 {
+            for j in 0..6 {
+                factors[i][j] = prior[j][i];
+            }
+        }
+        for j in 0..6 {
+            for k in 0..6 {
+                for h in 0..M {
+                    let kg = reset[j][k] * gain[k][h];
+                    for i in 0..M {
+                        factors[6 + i][j] += kg * s_r[h][i];
+                    }
+                }
+            }
+        }
+        qr_to_lower::<9, 6>(factors, 6 + M)
+    } else {
+        let mut s_raw = s_mat;
+        for (j, _) in s_z.iter().enumerate() {
+            let mut u_col = [0.0; 6];
+            for a in 0..6 {
+                let mut sum = 0.0;
+                for k in j..M {
+                    sum += gain[a][k] * s_z[k][j];
+                }
+                u_col[a] = sum;
+            }
+            s_raw = cholupdate(s_raw, u_col, -1.0, false)?;
+        }
+        qr_to_lower::<6, 6>(
+            super::attitude_sequential_ukf::transpose6(matmul6(reset, s_raw)),
+            6,
+        )
+    };
 
     let mut p_zz = [[0.0; 3]; 3];
     for a in 0..M {
@@ -838,6 +866,7 @@ fn correct_srukf(
     residual: [f64; 3],
     width: usize,
     extra_noise: Option<[[f64; 2]; 2]>,
+    gyro_mount: Option<Mat3>,
 ) -> Result<SquareRootCorrection, &'static str> {
     match width {
         1 => {
@@ -846,14 +875,14 @@ fn correct_srukf(
             } else {
                 [[chol_i[0][0]]]
             };
-            correct_srukf_m::<1>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correct_srukf_m::<1>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, None)
         }
         2 => {
             let mut s_r = [[chol_i[0][0], chol_i[0][1]], [chol_i[1][0], chol_i[1][1]]];
             if let Some(extra) = extra_noise {
                 s_r = noise_sqrt_plus(s_r, extra);
             }
-            correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, None)
         }
         3 => {
             let s_r = [
@@ -861,7 +890,7 @@ fn correct_srukf(
                 [chol_i[1][0], chol_i[1][1], chol_i[1][2]],
                 [chol_i[2][0], chol_i[2][1], chol_i[2][2]],
             ];
-            correct_srukf_m::<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            correct_srukf_m::<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, gyro_mount)
         }
         _ => Err("unsupported measurement width"),
     }
@@ -879,7 +908,7 @@ fn record_measurement_diagnostics(
     p_zz: Mat3,
     post_residual: [f64; 3],
     gain: [[f64; 3]; 6],
-) -> Result<(), &'static str> {
+) {
     for a in 0..3 {
         out[43 + a] = if a < width { residual[a] } else { f64::NAN };
         out[57 + a] = if a < width { post_residual[a] } else { f64::NAN };
@@ -891,13 +920,12 @@ fn record_measurement_diagnostics(
             };
         }
     }
-    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
+    out[55] = innovation_nis(p_zz, width, residual).unwrap_or(f64::NAN);
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
         }
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1027,33 +1055,16 @@ fn step_impl(
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mount = dcm(mount_q);
-            let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
-            let mut z_mean = [0.0; 3];
-            for k in 0..SIGMA_COUNT {
-                let rot_w = mul3v(mount, w_pts[k]);
-                z_pts[k] = [
-                    rot_w[0] + config.bias[i][0],
-                    rot_w[1] + config.bias[i][1],
-                    rot_w[2] + config.bias[i][2],
-                ];
-                z_mean[0] += w_m[k] * z_pts[k][0];
-                z_mean[1] += w_m[k] * z_pts[k][1];
-                z_mean[2] += w_m[k] * z_pts[k][2];
-            }
-            let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
-            for k in 0..SIGMA_COUNT {
-                dz_pts[k] = [
-                    z_pts[k][0] - z_mean[0],
-                    z_pts[k][1] - z_mean[1],
-                    z_pts[k][2] - z_mean[2],
-                ];
-            }
+            // A fixed bias shifts only the mean. Rotate deviations directly.
+            let central = mul3v(mount, w);
+            let z_mean: [f64; 3] = std::array::from_fn(|a| central[a] + config.bias[i][a]);
+            let dz_pts = dx_pts.map(|dx| mul3v(mount, [dx[3], dx[4], dx[5]]));
             let residual = [
                 observed[0] - z_mean[0],
                 observed[1] - z_mean[1],
                 observed[2] - z_mean[2],
             ];
-            let corr = match correct_srukf(
+            let Some(corr) = srukf_correction(correct_srukf(
                 q,
                 w,
                 s_mat,
@@ -1066,12 +1077,15 @@ fn step_impl(
                 residual,
                 3,
                 None,
-            ) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential SRUKF gyro update skipped ({msg})");
-                    continue;
-                }
+                Some(mount),
+            ))?
+            else {
+                config.report_skipped(
+                    i,
+                    "sequential SRUKF gyro",
+                    "innovation covariance is singular",
+                );
+                continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_rot = mul3v(mount, corr.w);
@@ -1080,9 +1094,7 @@ fn step_impl(
                     observed[1] - (post_rot[1] + config.bias[i][1]),
                     observed[2] - (post_rot[2] + config.bias[i][2]),
                 ];
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential SRUKF gyro diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -1101,7 +1113,7 @@ fn step_impl(
             }
             let obs_q = normalize([observed[0], observed[1], observed[2], observed[3]]);
             let residual = quaternion_to_rotation_vector(mul(obs_q, z_mean_conj));
-            let corr = match correct_srukf(
+            let Some(corr) = srukf_correction(correct_srukf(
                 q,
                 w,
                 s_mat,
@@ -1114,19 +1126,20 @@ fn step_impl(
                 residual,
                 3,
                 None,
-            ) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential SRUKF star tracker update skipped ({msg})");
-                    continue;
-                }
+                None,
+            ))?
+            else {
+                config.report_skipped(
+                    i,
+                    "sequential SRUKF star tracker",
+                    "innovation covariance is singular",
+                );
+                continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
                 let post_res = quaternion_to_rotation_vector(mul(obs_q, conjugate(post_pred)));
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential SRUKF star tracker diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -1201,7 +1214,7 @@ fn step_impl(
                 }
             }
 
-            let corr = match correct_srukf(
+            let Some(corr) = srukf_correction(correct_srukf(
                 q,
                 w,
                 s_mat,
@@ -1214,12 +1227,15 @@ fn step_impl(
                 residual,
                 meas_width,
                 extra_noise,
-            ) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential SRUKF direction update skipped ({msg})");
-                    continue;
-                }
+                None,
+            ))?
+            else {
+                config.report_skipped(
+                    i,
+                    "sequential SRUKF direction",
+                    "innovation covariance is singular",
+                );
+                continue;
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
@@ -1234,16 +1250,14 @@ fn step_impl(
                         };
                     }
                 }
-                if let Err(msg) = record_measurement_diagnostics(
+                record_measurement_diagnostics(
                     out,
                     meas_width,
                     residual,
                     corr.p_zz,
                     post_res,
                     corr.gain,
-                ) {
-                    eprintln!("WARNING: sequential SRUKF direction diagnostics skipped ({msg})");
-                }
+                );
             }
             q = corr.q;
             w = corr.w;
@@ -1478,23 +1492,7 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky_n(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential SRUKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
-        }
+        out[56] = super::innovation::attitude_nees(&p, &error);
     }
     state.base.quaternion = q;
     state.base.rate = w;
@@ -1515,86 +1513,6 @@ fn s_times_s_t(s: Mat6) -> Mat6 {
         }
     }
     p
-}
-
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-#[inline]
-fn rotation_vector_to_quaternion(v: [f64; 3]) -> [f64; 4] {
-    rotation_to_q(v)
-}
-
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
 }
 
 fn identity6() -> Mat6 {

@@ -1,4 +1,4 @@
-# Quaternion Conversions
+# Conversions
 
 `GenADCS.backends.python.helpers.math.rotations.quaternion.conversions`
 

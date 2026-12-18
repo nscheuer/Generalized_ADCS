@@ -43,7 +43,6 @@ coupled_propagators
 :maxdepth: 1
 
 Control Loop <../python_reference/propagation/_control_loop>
-Sensor History <../python_reference/propagation/_sensor_history>
 Propagator <../python_reference/propagation/propagator>
 ```
 

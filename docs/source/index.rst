@@ -47,6 +47,8 @@ development.
 Start here
 ----------
 
+Trace a run in :doc:`start_here` or look up :doc:`CONVENTIONS`.
+
 .. grid:: 1 2 2 4
    :gutter: 3
 
@@ -72,16 +74,14 @@ Start here
       :link: backends/index
       :link-type: doc
 
-      Every component, with Python, C++ and Rust tabs.
+      Component guides with Python, C++ and Rust tabs where available.
 
 What you can do with Generalized ADCS
 -------------------------------------
 
-The downloads show the code for this documentation version. To run an
-example, use the matching script under ``GenADCS/examples/`` in a source
-checkout and run it from the repository root. This preserves the paths
-the script uses to import GenADCS. For C++ or Rust, follow the
-:doc:`local build instructions <local_build>` first.
+Each example download matches this version of the guide. To run an example
+with its companion files, use the matching script under ``GenADCS/examples``
+in the checkout.
 
 .. grid:: 1 2 2 2
    :gutter: 3
@@ -92,14 +92,16 @@ the script uses to import GenADCS. For C++ or Rust, follow the
       Rust backend by changing one argument to ``simulate()``.
 
       :doc:`Learning GenADCS <learning_genadcs/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/benchmarks/single_import_backend_switch.py>`__
+      :download:`Example <../../GenADCS/examples/benchmarks/single_import_backend_switch.py>`
 
    .. grid-item-card:: Model sensors and actuators
 
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and
-      fine Sun sensors, Earth sensors and GNSS; reaction wheels and
-      magnetorquers; zero-mean Gaussian noise set by a covariance matrix on
-      each sensor, and bias models on every sensor but the star tracker.
+      Model gyroscopes, magnetometers, accelerometers, star trackers, coarse
+      and fine Sun sensors, Earth sensors, GNSS, reaction wheels and
+      magnetorquers. Set Gaussian sensor noise with a covariance matrix or,
+      for ``CoarseSunSensor``, a scalar ``noise_variance``. Augmented attitude
+      filters can estimate biases for gyroscopes, magnetometers, coarse and
+      fine Sun sensors and fine Earth sensors with ``estimate_bias=True``.
 
       :doc:`Hardware API <backends/hardware/index>` ·
       :download:`Example <../../GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>` ·
@@ -112,13 +114,14 @@ the script uses to import GenADCS. For C++ or Rust, follow the
       DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure,
       gravity gradient, residual dipole and lunisolar perturbations.
 
+      :doc:`Environment API <backends/environment/index>` ·
       :doc:`Dynamics API <backends/dynamics/index>` ·
       :download:`Example <../../GenADCS/examples/plotting/ephemeris/srp_torque.py>` ·
       :doc:`Lesson <learning_adcs/disturbance_torques>`
 
    .. grid-item-card:: Design attitude controllers
 
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin
+      B-dot and B-cross detumbling, Lovera, Wisniewski, WisniewskiPD and MagSpin
       magnetic control, and a modular controller built from MRP feedback,
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 
@@ -152,22 +155,24 @@ the script uses to import GenADCS. For C++ or Rust, follow the
       estimator diagnostics and modes, or replay a run in the 3-D Godot
       viewer and render it to video.
 
-      :doc:`Helpers API <backends/helpers/index>` ·
+      :doc:`Plotting API <backends/shared/plotting>` ·
+      :doc:`Viewer API <backends/shared/viewer>` ·
       :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>` ·
       :doc:`Plotting <learning_genadcs/plotting_results>` ·
       :doc:`Viewer <learning_genadcs/viewer>`
 
    .. grid-item-card:: Add your own models
 
-      Contribute a model by adding it to the Python backend and, to run it on
-      C++ and Rust, to each native backend. ``simulate()`` runs only the
-      built-in classes: the Python backend rejects a goal, sensor or estimator
-      of your own with a ``TypeError``, and a controller of your own goes
-      through ``CustomController``. Conformance and differential tests check that the
-      C++ and Rust backends match Python.
+      On the Python backend, use
+      :doc:`CustomController.from_python <backends/hardware/controllers/custom>`
+      for a control law or
+      :doc:`CustomEstimator.from_python <backends/hardware/custom_estimator>`
+      for an attitude update. Both call regular Python while propagation
+      stays compiled with Numba enabled. To add a goal or sensor, implement
+      it in each backend that will run it.
 
       :doc:`Contributing <contributing/index>` ·
-      `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/fe05cfb2cccb80fcff441a061305dbf9e3303289/GenADCS/tests>`__
+      `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/tests>`__
 
 Research
 --------
@@ -204,6 +209,8 @@ and models.
 
    installation/index
    local_build
+   start_here
+   CONVENTIONS
    learning_genadcs/index
    learning_adcs/index
 

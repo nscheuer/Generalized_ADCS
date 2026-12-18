@@ -1,4 +1,4 @@
-# Estimator Runtime
+# Runtime
 
 `GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime`
 

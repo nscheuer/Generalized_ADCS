@@ -44,6 +44,25 @@ Eigen::Vector3d wheel_coupled_angular_acceleration(
                        torque - angular_velocity.cross(total_momentum));
 }
 
+Eigen::VectorXd relative_wheel_momentum_derivative(
+    const Eigen::VectorXd &motor_torque,
+    const Eigen::Vector3d &angular_acceleration,
+    const Eigen::Matrix<double, Eigen::Dynamic, 3> &wheel_axes,
+    const Eigen::VectorXd &wheel_inertias) {
+  if (wheel_axes.rows() != motor_torque.size() ||
+      wheel_inertias.size() != motor_torque.size()) {
+    throw std::invalid_argument("expected one torque, axis and inertia per wheel");
+  }
+  if (!motor_torque.allFinite() || !angular_acceleration.allFinite() ||
+      !wheel_axes.allFinite() || !wheel_inertias.allFinite() ||
+      (wheel_inertias.array() <= 0).any()) {
+    throw std::invalid_argument(
+        "wheel inputs must be finite and wheel inertias positive");
+  }
+  return motor_torque -
+         wheel_inertias.cwiseProduct(wheel_axes * angular_acceleration);
+}
+
 Eigen::VectorXd wheel_momentum_derivative(
     const Eigen::VectorXd &wheel_torque,
     const Eigen::Vector3d &angular_acceleration,

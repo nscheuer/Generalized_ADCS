@@ -1,4 +1,4 @@
-# MRP Kernels
+# Kernels
 
 `GenADCS.backends.python.helpers.math.rotations.mrp.kernels`
 

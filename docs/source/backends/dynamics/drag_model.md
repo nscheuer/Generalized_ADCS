@@ -212,7 +212,7 @@ dynamics = DynamicsConfig(forces=[SentmanDragForceModel(geometry, gas_temperatur
 ```{toctree}
 :maxdepth: 1
 
-Drag Model Projected Area <../python_reference/dynamics/drag_model/projected_area>
+Projected Area <../python_reference/dynamics/drag_model/projected_area>
 Sentman <../python_reference/dynamics/drag_model/sentman>
 ```
 

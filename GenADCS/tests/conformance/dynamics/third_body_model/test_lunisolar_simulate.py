@@ -37,6 +37,7 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.dynamics import LunisolarForceModel
+from GenADCS.tests.conformance._oracles import import_oracle
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "dop853")
@@ -243,7 +244,7 @@ def test_lunisolar_displacement_matches_reference_with_de421_gm(
 
 
 def test_table_matches_jplephem() -> None:
-    spk = pytest.importorskip("jplephem.spk")
+    spk = import_oracle("jplephem.spk")
     kernel = spk.SPK.open(str(DE421._packaged_ephemeris_path()))
     try:
         for time_s, sun, moon in SUN_MOON_TABLE:

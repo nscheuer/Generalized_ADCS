@@ -13,7 +13,6 @@ class Solver {
   tf : float | None
   progress : bool
   progress_chunk_steps : int
-  ignore_thruster_force : bool
 }
 note top of Solver
   Give either <b>coupled</b>, or both
@@ -75,8 +74,8 @@ AttitudeSolver --> ReferenceAttitudePropagator : prescribed\nattitude
 AttitudeSolver ..> AdaptiveRK45AttitudePropagator
 
 legend bottom left
-  Split mode pairs Keplerian or SGP4 orbit
-  with RK4 or prescribed attitude.
-  Use a coupled solver to integrate orbit forces.
+  simulate() runs the split path in
+  simulate_uncoupled(): Keplerian orbit
+  plus RK4 or Reference attitude only.
 endlegend
 @enduml

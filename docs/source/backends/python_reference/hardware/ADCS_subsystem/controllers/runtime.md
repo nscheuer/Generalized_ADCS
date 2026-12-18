@@ -1,4 +1,4 @@
-# Controllers Runtime
+# Runtime
 
 `GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime`
 

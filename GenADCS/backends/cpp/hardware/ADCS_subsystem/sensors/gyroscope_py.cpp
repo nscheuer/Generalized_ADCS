@@ -64,7 +64,8 @@ void bind_sensors_gyroscope(py::module_ &module) {
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
-           py::arg("estimate_bias") = false)
+           py::arg("estimate_bias") = false,
+           "Create a gyroscope with body-frame position (m) and saturation in rad/s.")
       .def_property_readonly("position",
                              [](const native_sensors::Gyroscope &s) {
                                return vector_array(s.position);
@@ -100,37 +101,48 @@ void bind_sensors_gyroscope(py::module_ &module) {
                  s.noiseless_biasfree_measurement(
                      native_sensors::kernels::read_vector3(
                          rate, "angular_velocity_body")));
-           })
+           },
+           py::arg("angular_velocity_body"),
+           "Return the sensor-frame rate (rad/s) without noise or bias for a body rate.")
       .def("noiseless_biased_measurement",
            [](const native_sensors::Gyroscope &s, py::object rate) {
              return native_sensors::kernels::array_vector(
                  s.noiseless_biased_measurement(
                      native_sensors::kernels::read_vector3(
                          rate, "angular_velocity_body")));
-           })
+           },
+           py::arg("angular_velocity_body"),
+           "Return the sensor-frame rate (rad/s) with bias only for a body rate.")
       .def("noisy_biasfree_measurement",
            [](native_sensors::Gyroscope &s, py::object rate) {
              return native_sensors::kernels::array_vector(
                  s.noisy_biasfree_measurement(
                      native_sensors::kernels::read_vector3(
                          rate, "angular_velocity_body")));
-           })
+           },
+           py::arg("angular_velocity_body"),
+           "Return the sensor-frame rate (rad/s) with noise only for a body rate.")
       .def("noisy_biased_measurement",
            [](native_sensors::Gyroscope &s, py::object rate) {
              return native_sensors::kernels::array_vector(
                  s.noisy_biased_measurement(
                      native_sensors::kernels::read_vector3(
                          rate, "angular_velocity_body")));
-           })
+           },
+           py::arg("angular_velocity_body"),
+           "Return the sensor-frame rate (rad/s) with noise and bias for a body rate.")
       .def("jacobian_angular_velocity",
            [](const native_sensors::Gyroscope &s) {
              return matrix_array(s.jacobian_angular_velocity());
-           })
+           },
+           "Return the sensor rate Jacobian with respect to body rate (rad/s).")
       .def("jacobian_bias",
            [](const native_sensors::Gyroscope &s) {
              return matrix_array(s.jacobian_bias());
-           })
-      .def("availability", &native_sensors::Gyroscope::availability);
+           },
+           "Return the measurement Jacobian with respect to the sensor bias.")
+      .def("availability", &native_sensors::Gyroscope::availability,
+           "Check sensor enablement and any applicable visibility limits.");
   py::class_<native_sensors::Gyroscope> sensor(module.attr("Gyroscope"));
   native_sensors::sensor_bias::bind(sensor);
 }

@@ -32,25 +32,21 @@ sat = reloaded.satellites["sat_000"]
 print(reloaded.backend, reloaded.epoch_jd, sat.times_s.shape)
 ```
 
-## Recording every `N` steps with `ResultsFormat`
+## Recording at intervals of `N * dt` with `ResultsFormat`
 
-With `simulate()`, the default `ResultsFormat(N=1)` saves the initial
-state and every full `dt` interval. The default fields are
-`satellite_attitude`, `satellite_rate` and `satellite_wheel_momenta`.
-Increase `N` to store fewer rows. The output spacing is `N * dt` seconds.
-DOP853 can take several internal steps between outputs and must stop for
-scheduled measurements even when no row is due.
+`ResultsFormat(N=1)` saves the initial state and every full `dt` interval.
+It selects `satellite_attitude`, `satellite_rate` and `satellite_wheel_momenta`
+by default. An estimator can request additional fields through `record`.
+Increase `N` to store fewer rows. The spacing is `N * dt` seconds.
 
-Check `sat.times_s` before comparing two runs. With `dt=0.25` s, `N=2`
-and `tf=1.375` s, the saved times are 0, 0.5 and 1 s. The solver still
-advances to the requested end time. A final partial interval adds no
-extra row. See [solver timing](../backends/solver/index.md)
-for endpoints near the grid.
+For example, with `dt=0.25` s, `N=2` and `tf=1.375` s, `sat.times_s` holds
+0, 0.5 and 1 s. The solver advances to 1.375 s without adding a row for
+the final partial interval. See [solver timing](../backends/solver/index.md)
+for endpoints near the recording grid.
 
-Use `"atmospheric_density" in sat.fields` to check whether a run recorded
-density. If the field was omitted, `sat.atmospheric_density` returns `None`.
-Use that check to distinguish missing data from a recorded zero. An unknown attribute raises
-`AttributeError`.
+Use `"atmospheric_density" in sat.fields` to check whether the run recorded
+density. An omitted field returns `None`, which distinguishes it from a
+recorded zero. An unknown attribute raises `AttributeError`.
 
 ```{image} /_static/diagrams/save_every_n_steps-light.svg
 :class: only-light
@@ -161,10 +157,8 @@ Some runs cannot be stored whole. `reloaded.rerunnable` is then `False`,
   `simulate(**inputs)`.
 - A class you defined yourself (a subclass of a GenADCS model, for example)
   is not stored. The part is named in the reason.
-
-A custom DE421 kernel is recorded by its resolved path on Python, C++ and
-Rust. The HDF5 file does not contain the kernel itself. Keep the same file at
-that path for replay. The bundled kernel needs no custom path.
+- A DE421 kernel other than the packaged one is stored by its file path on the
+  Python backend and refused on the others, which do not keep the path.
 
 A `MonteCarloResult` file keeps its own schema (6). Its satellites carry their
 `configuration` group, so `to_satellite()` works on every run, but the file

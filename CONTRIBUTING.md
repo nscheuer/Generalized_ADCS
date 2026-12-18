@@ -34,7 +34,12 @@ If you are new to the project, these are good first contributions:
 
 ## Development Setup
 
-Follow the [development setup](INSTALL.md#development-setup) for the test tools and native backends. The [installation guide](https://nscheuer.github.io/Generalized_ADCS/installation/index.html) covers the Python runtime.
+For all three backends, use an activated CPython 3.12 environment in the
+[checkout](INSTALL.md). Run `just -f build.python.just build` to install
+the pinned requirements and the editable package. Build the native
+extensions in the same environment before running cross-backend tests.
+See [Building native backends](INSTALL.md#building-native-backends-in-an-editable-checkout)
+for prerequisites and commands.
 
 ## Testing & Documentation
 
@@ -47,8 +52,46 @@ For new features or significant changes, please ensure that:
 
 Helpful guides:
 
+- [Formatting, lint and the optional commit hook](docs/source/contributing/quality.rst)
 - [Sphinx Documentation](https://nscheuer.github.io/Generalized_ADCS/contributing/documentation.html)
 - [Tests](https://nscheuer.github.io/Generalized_ADCS/contributing/index.html#tests)
+
+### Compiled sensor layouts and OBC codes
+
+Edit `tools/runtime_spec.json` when adding a sensor kind, OBC condition,
+FDIR monitor, or magnetic model code. Keep existing numeric IDs stable.
+The sensor order also selects the C++ variant alternative. The measurement
+width is the recorded width, so a star tracker has four components even
+though its small-angle noise has three.
+
+Run `python tools/generate_runtime_spec.py` and commit its outputs with the
+specification. Check them with `python tools/generate_runtime_spec.py --check`.
+The generator reads the WGS 84 equatorial radius from
+`GenADCS/backends/shared/earth_constants.py`. State offsets refer to the
+integrator state. They do not describe estimator covariance columns.
+
+### External reference checks
+
+With the C++ and Rust extensions built, run the same required references as the
+integration jobs with
+
+```sh
+python -m pip install -e '.[dev,test-oracles]'
+GENADCS_REQUIRE_ORACLES=1 NUMBA_DISABLE_JIT=1 python -m pytest GenADCS/tests/conformance
+```
+
+The `test-oracles` extra supplies Vallado's SGP4 verification files and Skyfield
+for the attitude and targeting references, jplephem for DE421 solar, lunar and
+star tracker checks, and chaosmagpy for live CHAOS-8.7 comparisons. These tests
+use packaged data. Missing reference packages skip the affected checks in a
+local run unless `GENADCS_REQUIRE_ORACLES=1` is set, as it is in CI.
+
+The Ubuntu `compiled` job in [ci-integration.yml](.github/workflows/ci-integration.yml)
+also runs a single-process JIT subset covering the Python simulation-loop smoke
+tests, frame conversions, lunisolar acceleration, attitude MEKF and orbit EKF
+updates, Vallado propagation, CHAOS-8.7, DE421 tables and Skyfield target
+positions. The full conformance and differential suites run with JIT disabled on
+all three operating systems.
 
 ## License Terms for Contributions
 

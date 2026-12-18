@@ -6,20 +6,19 @@ Each ``<name>.puml`` here becomes two files the docs embed:
     docs/source/_static/diagrams/<name>-dark.svg
 
 The theme comes from ``_theme-light.iuml`` or ``_theme-dark.iuml``, which this
-script includes right after ``@startuml``. Some sources also set node colors.
+script includes right after ``@startuml``. Diagram sources therefore hold no
+colors of their own.
 
-PlantUML uses a pinned jar and a headless Java runtime. The themes select
-Smetana and request DejaVu Sans. Font substitution and renderer differences
-can change SVG bytes even when the labels match. Some committed diagrams
-were rendered separately with Graphviz. Use named diagrams to limit updates
-and review the light and dark outputs before committing them.
+PlantUML is a pinned jar cached outside the repo, so every machine produces
+the same SVGs. Java is required; Graphviz is not, because the theme selects
+PlantUML's built-in Smetana layout engine.
 
 Usage::
 
     python docs/diagrams/render.py              # render every diagram
-    python docs/diagrams/render.py solvers_propagators  # render one pair
-    python docs/diagrams/render.py --check      # compare exact SVG bytes
-    python docs/diagrams/render.py --download --check  # fetch the pinned jar and compare
+    python docs/diagrams/render.py states loop  # render only these
+    python docs/diagrams/render.py --check      # fail if any SVG is stale
+    python docs/diagrams/render.py --download   # fetch the pinned jar first
 """
 
 from __future__ import annotations
@@ -142,7 +141,7 @@ def main() -> int:
                 print(f"wrote {target.relative_to(REPO)}")
 
     if stale:
-        print("SVG bytes differ or files are missing. Review the source, fonts and renderer before replacing these files.")
+        print("Out of date; run python docs/diagrams/render.py and commit:")
         for path in stale:
             print(f"  {path}")
         return 1

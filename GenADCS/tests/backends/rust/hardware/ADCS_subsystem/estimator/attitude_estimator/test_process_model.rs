@@ -99,7 +99,7 @@ fn spherical_torque_free_mean_keeps_constant_rate() {
     let u = inputs([0.0; 3]);
     let (mut q, mut w) = (q0, w0);
     for _ in 0..200 {
-        (q, w) = propagate(q, w, &m, &u, 0.5);
+        (q, w) = propagate(q, w, &m, &u, 0.5).unwrap();
     }
     let rate = (w0[0] * w0[0] + w0[1] * w0[1] + w0[2] * w0[2]).sqrt();
     let axis = w0.map(|x| x / rate);
@@ -115,7 +115,10 @@ fn fast_rotation_is_split_into_substeps() {
     // 2.5 rad in one 5 s prediction: a single RK4 step is off by ~1e-3 rad,
     // 25 substeps of 0.1 rad keep the closed form to ~1e-7.
     let q0 = [1.0, 0.0, 0.0, 0.0];
-    let (q, _) = propagate(q0, [0.0, 0.3, 0.4], &model(diag3(1.0, 1.0, 1.0)), &inputs([0.0; 3]), 5.0);
+    let (q, _) = propagate(
+        q0, [0.0, 0.3, 0.4], &model(diag3(1.0, 1.0, 1.0)), &inputs([0.0; 3]), 5.0,
+    )
+    .unwrap();
     quat_close(q, rotated(q0, [0.0, 0.6, 0.8], 2.5), 1e-6);
 }
 
@@ -132,7 +135,7 @@ fn axisymmetric_torque_free_rate_nutates_at_the_closed_form_frequency() {
     let dt = 0.25;
     let h0 = inertial_momentum(q0, [it * w0[0], it * w0[1], i3 * w0[2]]);
     for _ in 0..800 {
-        (q, w) = propagate(q, w, &m, &u, dt);
+        (q, w) = propagate(q, w, &m, &u, dt).unwrap();
     }
     let t = 800.0 * dt;
     let expected = [
@@ -163,7 +166,7 @@ fn constant_torque_along_the_rate_follows_the_closed_form() {
     let (mut q, mut w) = (q0, axis.map(|a| a * w0n));
     let dt = 1.0;
     for _ in 0..60 {
-        (q, w) = propagate(q, w, &m, &u, dt);
+        (q, w) = propagate(q, w, &m, &u, dt).unwrap();
     }
     let t = 60.0;
     let rate = w0n + taun * t / inertia;
@@ -213,7 +216,7 @@ fn internal_wheel_torque_conserves_total_inertial_momentum() {
             start: env,
             end: env,
         };
-        let (qn, wn, hn) = super::process_model::rk4_step(q, w, &h, &model, &inputs, 0.25);
+        let (qn, wn, hn) = super::process_model::rk4_step(q, w, &h, &model, &inputs, 0.25).unwrap();
         q = qn;
         w = wn;
         h = hn;
@@ -235,7 +238,7 @@ fn central_difference_transition(
     u: &ProcessInputs,
     dt: f64,
 ) -> Mat6 {
-    let (q1, w1) = propagate(q, w, m, u, dt);
+    let (q1, w1) = propagate(q, w, m, u, dt).unwrap();
     let eps = 1e-6;
     let mut phi = [[0.0; 6]; 6];
     for j in 0..6 {
@@ -250,7 +253,7 @@ fn central_difference_transition(
                 [1.0, 0.0, 0.0, 0.0]
             };
             let perturbed = [w[0] + d[3], w[1] + d[4], w[2] + d[5]];
-            let (qp, wp) = propagate(q_mul(dq, q), perturbed, m, u, dt);
+            let (qp, wp) = propagate(q_mul(dq, q), perturbed, m, u, dt).unwrap();
             // Left error of the perturbed result: Log(qp q1^*).
             let rel = q_mul(qp, [q1[0], -q1[1], -q1[2], -q1[3]]);
             let rel = if rel[0] < 0.0 { rel.map(|x| -x) } else { rel };
@@ -318,6 +321,55 @@ fn zero_rate_spherical_dynamics_matches_the_constant_rate_predict() {
 }
 
 #[test]
+fn dynamics_predictors_reject_invalid_steps() {
+    let m = model(diag3(1.0, 1.0, 1.0));
+    let u = inputs([0.0; 3]);
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let w = [0.0; 3];
+    let p = eye6(1e-6);
+    let psd = [[0.0; 3]; 3];
+    for dt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1] {
+        assert!(attitude_mekf::predict_dynamics(q, w, p, psd, dt, &m, &u).is_err());
+        assert!(attitude_ekf::predict_dynamics(q, w, [[0.0; 7]; 7], psd, dt, &m, &u).is_err());
+        for predict in [
+            attitude_sequential_ukf::predict_dynamics,
+            attitude_sequential_srukf::predict_dynamics,
+        ] {
+            assert!(predict(q, w, p, psd, dt, 1.0, 2.0, 0.0, &m, &u).is_err());
+        }
+    }
+}
+
+#[test]
+fn gravity_gradient_requires_a_nonzero_sampled_position() {
+    let mut m = model(diag3(1.0, 2.0, 3.0));
+    let mut u = inputs([0.0; 3]);
+    let predict = |m: &ProcessModel, u: &ProcessInputs| {
+        attitude_mekf::predict_dynamics(
+            [1.0, 0.0, 0.0, 0.0], [0.0; 3], eye6(1e-3), [[0.0; 3]; 3], 1.0, m, u,
+        )
+    };
+    u.start[0] = 0.0;
+    u.end[0] = 0.0;
+    // With no gravity-gradient term, the position slots are unused.
+    assert!(predict(&m, &u).is_ok());
+    m.flags = GRAVITY_GRADIENT;
+    for (start, end) in [(0.0, 0.0), (7e6, 0.0), (7e6, -7e6)] {
+        u.start[0] = start;
+        u.end[0] = end;
+        assert_eq!(predict(&m, &u).unwrap_err(), "gravity gradient is undefined at the body's centre");
+    }
+    // A single RK4 step samples 0, 1/2 and 1, never the crossing at 1/4.
+    u.end[0] = -21e6;
+    assert!(predict(&m, &u).is_ok());
+    // At 0.15 rad/s the prediction uses two substeps and now samples 1/4.
+    let result = attitude_mekf::predict_dynamics(
+        [1.0, 0.0, 0.0, 0.0], [0.15, 0.0, 0.0], eye6(1e-3), [[0.0; 3]; 3], 1.0, &m, &u,
+    );
+    assert_eq!(result.unwrap_err(), "gravity gradient is undefined at the body's centre");
+}
+
+#[test]
 fn every_plain_filter_mean_follows_the_constant_torque_closed_form() {
     let inertia = 0.4;
     let axis = [0.0, 0.6, 0.8];
@@ -382,6 +434,25 @@ fn constant_rate_option_is_bit_identical_to_the_previous_step() {
     let a = attitude_ekf::step(q, w, p7, psd, 1.5, &[], &config).unwrap();
     let b = attitude_ekf::step_process(q, w, p7, psd, 1.5, &[], &config, None).unwrap();
     assert_eq!(a, b);
+}
+
+#[test]
+fn process_inertia_is_symmetric_before_validation_and_use() {
+    let options = |j| PropagationOptions::new("dynamics", Some(j), vec![], None);
+    let mut j = diag3(10.0, 10.0, 10.0);
+    j[0][1] = 1e-7;
+    let mut expected = j;
+    expected[0][1] = 5e-8;
+    expected[1][0] = 5e-8;
+    assert_eq!(options(j).unwrap().inertia, Some(expected));
+    assert_eq!(model(j).inertia, expected);
+    j[0][1] = 0.200001;
+    j[1][0] = 0.2;
+    assert!(options(j).is_err());
+    // The lower triangle alone would give a positive definite matrix.
+    j[0][1] = 10.0 + 2e-8;
+    j[1][0] = 10.0 - 1e-8;
+    assert!(options(j).is_err());
 }
 
 #[test]
@@ -483,7 +554,7 @@ fn magnetic_and_gravity_torques_match_hand_computation() {
     let moment: [f64; 3] =
         std::array::from_fn(|i| (0..3).map(|j| MTQ_AXES[j][i] * COMMAND[j]).sum());
     let mtq = cross(moment, field_b);
-    assert_vec_close(body_torque(q, &torque_model(0), &torque_inputs(), s), mtq);
+    assert_vec_close(body_torque(q, &torque_model(0), &torque_inputs(), s).unwrap(), mtq);
 
     let position: [f64; 3] = std::array::from_fn(|i| (1.0 - s) * POS0[i] + s * POS1[i]);
     let radius = norm(position);
@@ -497,7 +568,8 @@ fn magnetic_and_gravity_torques_match_hand_computation() {
         &torque_model(RESIDUAL_DIPOLE | GRAVITY_GRADIENT),
         &torque_inputs(),
         s,
-    );
+    )
+    .unwrap();
     assert_vec_close(all, expected);
 }
 
@@ -506,7 +578,8 @@ fn magnetorquer_columns_of_the_jacobian() {
     // B[3..6, j] = J^-1 (a_j x R B_start); the attitude rows are zero.
     let q = torque_q();
     let field_b = apply(body_from_inertial(q), FIELD0);
-    let (_, b) = error_jacobians(q, [0.01, -0.02, 0.03], &torque_model(0), &torque_inputs());
+    let (_, b) =
+        error_jacobians(q, [0.01, -0.02, 0.03], &torque_model(0), &torque_inputs()).unwrap();
     assert_eq!(b.len(), 18);
     for (j, axis) in MTQ_AXES.iter().enumerate() {
         let c = cross(*axis, field_b);

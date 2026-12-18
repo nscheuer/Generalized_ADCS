@@ -45,16 +45,50 @@ $$J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T).$$
 
 Set `center_of_mass` to the same offset. It determines the lever arms for panels, thrusters and body-fixed forces without changing the inertia. A [body-fixed force](../backends/dynamics/body_fixed_force_model.md) at `point_b` has lever arm `point_b - center_of_mass`. With `point_b=None` it acts through the centre of mass and produces no torque. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
 
-### Specify the actual wheel axis
+### Check inputs that still have the right shape
 
-If an old script sets a nonzero `ReactionWheel.misalignment`, put the actual
-spin axis in body coordinates in `orientation` and leave `misalignment` at
-`(0, 0, 0)`. Earlier 3.0 runs ignored this offset. To reproduce the old
-simulated mounting, keep the original `orientation` and clear the offset.
+| Input | What to check in the new simulation |
+| --- | --- |
+| Orbit elements | `OrbitalState.from_keplerian` and `to_keplerian` use metres and radians. Convert any old kilometre and degree inputs. The TLE methods are `from_tle` and `to_tle`. |
+| Panel normal | `SatellitePanel.orientation` takes XYZ Euler angles in radians. For a normal along body +X, use `(0, np.pi / 2, 0)`. Passing `(1, 0, 0)` rotates the local +Z normal by one radian around X. Check the defaults `cd=2.2` and `eta_a=1.0`. |
+| Six-state covariance | The MEKF and six-state UKFs take attitude error first and body rate second. To move from rate-first order, permute both rows and columns, including the cross terms. This permutation alone does not convert units or attitude-error conventions. |
+| Estimator hardware | Pass your design as `model_satellite` in place of the old `est_satellite`. Use [per-filter overrides](../backends/hardware/satellite.md) when the filters have different calibrations. |
+
+For a coupled run with J2 alone, include
+`ZonalForceModel(geometry, environment, degrees=(2,))` in `DynamicsConfig.forces`.
+With no zonal model the orbit has central gravity only unless you add other forces.
+`NRLMSISE00()` uses fixed solar fluxes of 150 sfu and Ap of 4. Supply
+[`space_weather`](../backends/environment/atmosphere.md) to use recorded values.
+
+The [attitude filters](../backends/hardware/estimator.md) include only the
+disturbance torques you select in `disturbance_torques`. The default is empty.
+For an estimated sensor bias, set `sensor_bias_psd` to model random walk
+in the filter. Its default is zero even when the simulated sensor drifts.
 
 ### Desaturation targets are per wheel
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
+
+## Magnetic controllers
+
+`Wisniewski` is again the 0.2.2 sliding-mode law, with the same gains
+`lambda_s` and `lambda_q`, so 0.2.2 gains carry over. Two things differ, as for
+`Lovera`: the gyroscopic term is opt-in (below), and when a magnetorquer reaches
+its limit 3.0 clips each magnetorquer on its own, so the dipole direction can
+change, where 0.2.2 scaled the whole dipole down. The constant-gain PD law with
+`kp` and `kd` that carried the name during 3.0 development is now
+`WisniewskiPD`, and runs saved with it load as `WisniewskiPD`. See
+[Wisniewski](../backends/hardware/controllers/wisniewski.md).
+
+Version 0.2 always added the gyroscopic torque in `Lovera` and `Wisniewski`.
+Both now leave it out by default. Magnetorquers can only produce the
+part perpendicular to the magnetic field, and that part can slow down settling
+or, with stored wheel momentum, worsen the pointing. Pass
+`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+larger wheel momentum, so compare both. Saved configurations without the option
+load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
+gyroscopic torque. The option does not add feedforward for a changing
+reference rate.
 
 ## The simulation call
 
@@ -73,12 +107,6 @@ from GenADCS import simulate
 result = simulate(satellite, environment, dynamics, state, solver, backend="Python")
 ```
 
-Use `simulate()` for the complete control loop. If an earlier Python script
-relied on a coupled propagator’s `integrate()` call to run the controller,
-replace that call with the example above. Direct integration propagates
-the dynamics alone. Compare the first actuator command and mode transition
-as well as the final orbit.
-
 | Concern | 0.2.2 | 3.0 |
 | --- | --- | --- |
 | Hardware | a `Satellite` plus a separate controller, estimator and orbit estimator passed to `simulate` | `Satellite(geometry=..., adcs=ADCSSubsystem(...), obc=...)`. Sensors, estimator, orbit estimator, controller and ADCS state machine live in `satellite.adcs`. |
@@ -89,19 +117,12 @@ as well as the final orbit.
 | Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |
 | Output | `SimulationResults` | `SimulationResult`: `result.satellites["sat_000"]`, with `times_s` and `fields[...]`. `ResultsFormat` selects what is recorded. |
 
-The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed on the seed, the tick and the sensor index, so a run does not depend on the recording interval.
+The 3.0 `simulate` also takes `resultsformat` and `seed`. The seed, tick and sensor index select the random draw for each sensor. Changing the recording interval preserves these draws. Coupled DOP853 interpolates output between accepted steps. The default maximum step now equals `dt`. Pass `max_step=np.inf` for unrestricted adaptive growth, and check convergence before relying on the result. See {ref}`dop853-recording`.
 
 ### Checking a port against an earlier run
 
-- **Accelerometer.** Check a clean free-fall sample before comparing noisy
-  readings. Even with Sun and Moon gravity enabled, it should read zero.
-  A 1 mN body-fixed force on a 10 kg satellite gives a specific force of
-  $10^{-4}$ m/s² along the force direction.
-- **Wheel saturation.** For an augmented filter, compare the change in signed
-  wheel momentum over the interval with the requested torque integrated over
-  that interval. A wheel that reaches its limit partway through delivers
-  only part of the requested impulse.
 - **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
+- **Ground pointing.** `Coordinate_Goal` left roll free and so does `CoordinateGoal` by default. Pass `constrain_roll=True` to put body +X along the projected velocity.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
 - **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
@@ -127,100 +148,6 @@ The 3.0 filters, sensors and models are new implementations. The table gives the
 | `Ephemeris`, `DE421` | `DE421` |
 | `StarCatalog` | `StarCatalogue` (import it from `GenADCS.backends.python.environment`) |
 | `MCConfig`, `simulate_mc` | `MonteCarloConfig` (`MCConfig` is an alias), `simulate_mc` |
-
-## Comparing outputs from earlier 3.0 builds
-
-### Porting configuration inputs
-
-For `CoordinateGoal`, `CoordinateFMCGoal`, `InFOV` and
-`GroundStationElevationAbove`, change `alt=1.25` to `alt_km=1.25`.
-Both denote 1,250 metres above the reference ellipsoid. Leave the spherical
-orbit thresholds `AltitudeBelow` and `AltitudeAbove` in metres (`alt_m`).
-
-Pass flat three-element vectors and four-element scalar-first quaternions.
-For a standalone scalar bias model shared across several axes, explicitly
-expand it with `model = model.broadcast_to(n)`. Check ADCS binding keys
-when constructing a mode.
-
-For `MagSpin`, set the goal’s body boresight to the instrument axis and
-choose the momentum axis independently. The goal supplies the target
-direction. The controller steers angular momentum `H = Jω` towards it.
-An offset instrument can sweep around that direction. A two-vector goal
-supplies its first direction, and MagSpin leaves roll uncontrolled.
-
-### Forces and recording
-
-To recover the former force total, request both `gravity_force` and
-`environmental_force` and add them. Use `environmental_torque` for the former
-torque total. If you use the new totals, remove any separate addition of
-actuator effort to avoid counting it twice. Use keyword arguments for
-`ResultsFormat`, including `N` for the recording interval.
-
-Use a pair such as `("reaction_wheel", 0)` to select one actuator in a
-device mask. A bare integer can index a sensor but cannot identify which
-actuator list to use. Put a broad setting first and individual exceptions last.
-
-### Estimation
-
-Augmented MEKF, UKF and square-root UKF simulations also default to dynamics
-prediction. A bias-only model can opt into constant rate. Estimating physical
-parameters requires dynamics. Check which hardware model each estimator
-uses before requesting bias fields. In a mixed fleet, one augmented filter
-can have zero bias columns while another has three. Read each satellite’s
-array separately. A member without an eligible filter cannot supply an
-augmented diagnostic.
-
-When recreating an earlier 3.0 run in code, set `propagation="constant_rate"`
-on each `AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`,
-`AttitudeBatchedUKF` or `AttitudeSequentialSRUKF` that used the old predictor.
-New instances default to `"dynamics"` (#425). This choice affects how the
-filter predicts motion between measurements. The simulation still propagates
-the spacecraft with its configured solver and dynamics.
-
-For a saved version 1 configuration that predates the predictor options,
-the loader restores constant rate automatically. This preserves the choice
-of predictor. The covariance reset and other numerical changes below can
-still affect the trajectory.
-
-For `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF`, set `kappa=0.0`
-to reproduce the previous sigma-point scaling (#483). Leaving it at
-`None` now selects `3 - n`, even when you enable no additional state
-blocks. For example, a twelve-state filter uses `-9`. This option controls
-the sigma-point spread. It does not undo the covariance reset change.
-
-When comparing UKF runs, check acquisition separately from steady tracking.
-The new reset changes the covariance after a correction. It leaves that
-correction unchanged, but the next reading sees the transformed uncertainty.
-With a broad initial attitude distribution, a fine sensor can give a large
-first correction and leave the filter overconfident. Compare the time to
-acquire and the error against the reported uncertainty. If you have an
-independent initial attitude, use it. For the sequential UKF and SRUKF,
-compare the default with `fine_sensor_underweighting=False` using the same
-initial error, sensor geometry and noise seed. The default reduces the
-gain on fine Sun and Earth readings. A wide initial distribution can still
-lead to slow acquisition. See the [estimator guide](../backends/hardware/estimator.md).
-
-## Repeating a saved 3.0 run
-
-Load the file with a version that understands the HDF5 `configuration` groups.
-A file from an earlier 3.0 build can have the same schema number and contain
-only the recorded samples and hardware metadata. Check `result.rerunnable`
-before calling `result.rerun()`. When it is true, `result.to_inputs()` gives
-you the arguments to change for a new run.
-
-A run with a separate controller or estimator satellite uses version 2 of
-the saved run configuration. The results schema has its own version.
-An earlier reader may display the history and still be unable to reconstruct
-the inputs, even if it reports that the run is replayable. Use a reader
-that supports version 2 and check each assumed model before rerunning.
-When replacing a callback estimator, reconnect any hardware override to
-the new estimator object.
-
-A saved [custom controller](../backends/hardware/controllers/custom.md) or
-[custom estimator](../backends/hardware/custom_estimator.md) keeps its settings
-but omits the callable. Reattach your original law to the inputs before
-running again. A Monte Carlo file retains satellite configurations but omits
-the run inputs for each member. See [Saving and loading results](../learning_genadcs/saving_results.md).
 
 ## Not in 3.0
 

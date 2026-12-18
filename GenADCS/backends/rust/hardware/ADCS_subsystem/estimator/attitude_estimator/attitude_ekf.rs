@@ -4,6 +4,10 @@ use super::attitude_mekf::SensorConfig;
 use super::base::{is_psd, Mat3, Mat6, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, ProcessInputs, ProcessModel, PropagationOptions};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+};
 
 pub type Mat7 = [[f64; 7]; 7];
 
@@ -95,10 +99,10 @@ pub fn predict(
             q6[i + 3][j + 3] = acceleration_psd[i][j] * dt;
         }
     }
-    predict_general(q, w, p, |x| transition(x, dt), q6)
+    predict_general(q, w, p, |x| Ok(transition(x, dt)), q6)
 }
 
-/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+/// Propagate with the rigid-body process model.
 ///
 /// The transition is the central difference of the RK4 step in the full
 /// seven-state, as in [`predict`]; the noise is the Van Loan error-state `Qd`
@@ -119,7 +123,7 @@ pub fn predict_dynamics(
         process_model::discrete_noise(normalize(q), w, acceleration_psd, model, inputs, dt)?;
     // Fixed substep count so the central differences see one smooth map.
     let steps = process_model::substeps(w, dt);
-    let step = |x: [f64; 7]| -> [f64; 7] {
+    let step = |x: [f64; 7]| {
         let (qn, wn) = process_model::propagate_steps(
             normalize([x[0], x[1], x[2], x[3]]),
             [x[4], x[5], x[6]],
@@ -127,8 +131,8 @@ pub fn predict_dynamics(
             inputs,
             dt,
             steps,
-        );
-        [qn[0], qn[1], qn[2], qn[3], wn[0], wn[1], wn[2]]
+        )?;
+        Ok([qn[0], qn[1], qn[2], qn[3], wn[0], wn[1], wn[2]])
     };
     predict_general(q, w, p, step, q6)
 }
@@ -154,14 +158,14 @@ fn predict_general(
     q: [f64; 4],
     w: [f64; 3],
     p: Mat7,
-    step: impl Fn([f64; 7]) -> [f64; 7],
+    step: impl Fn([f64; 7]) -> Result<[f64; 7], &'static str>,
     q6: Mat6,
 ) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
     let mut x = [0.0; 7];
     x[..4].copy_from_slice(&q);
     x[4..].copy_from_slice(&w);
 
-    let mut xp = step(x);
+    let mut xp = step(x)?;
     if dot4([xp[0], xp[1], xp[2], xp[3]], q) < 0.0 {
         for i in 0..4 {
             xp[i] = -xp[i];
@@ -177,8 +181,8 @@ fn predict_general(
         let mut minus = x;
         plus[col] += eps;
         minus[col] -= eps;
-        let mut yp = step(plus);
-        let mut ym = step(minus);
+        let mut yp = step(plus)?;
+        let mut ym = step(minus)?;
         if dot4([yp[0], yp[1], yp[2], yp[3]], q_next) < 0.0 {
             for i in 0..4 {
                 yp[i] = -yp[i];
@@ -436,7 +440,7 @@ pub fn step_process(
                     p = corr.covariance;
                 }
                 Ok(None) => {}
-                Err(msg) => eprintln!("WARNING: EKF direction update skipped ({msg})"),
+                Err(msg) => config.report_skipped(i, "EKF direction", msg),
             }
             continue;
         }
@@ -473,7 +477,7 @@ pub fn step_process(
                 w = wn;
                 p = pn;
             }
-            Err(msg) => eprintln!("WARNING: EKF measurement update skipped ({msg})"),
+            Err(msg) => config.report_skipped(i, "EKF measurement", msg),
         }
     }
     Ok((q, w, p))
@@ -548,7 +552,7 @@ pub fn step_diagnostics_process(
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
                 Err(msg) => {
-                    eprintln!("WARNING: EKF direction update skipped ({msg})");
+                    config.report_skipped(i, "EKF direction", msg);
                     continue;
                 }
             };
@@ -575,7 +579,6 @@ pub fn step_diagnostics_process(
                 }
                 out[68] = nis;
             } else {
-                eprintln!("WARNING: EKF direction innovation covariance is singular; NIS set to NaN");
                 out[68] = f64::NAN;
             }
             let err_j = state_error_jacobian(q);
@@ -633,7 +636,7 @@ pub fn step_diagnostics_process(
         let corr = match correct_detailed(q, w, p, residual, h, r) {
             Ok(corr) => corr,
             Err(msg) => {
-                eprintln!("WARNING: EKF measurement update skipped ({msg})");
+                config.report_skipped(i, "EKF measurement", msg);
                 continue;
             }
         };
@@ -646,7 +649,6 @@ pub fn step_diagnostics_process(
         if let Some(sinv) = inverse_submatrix(corr.s, 3) {
             out[68] = dot3(residual, mul3v(sinv, residual));
         } else {
-            eprintln!("WARNING: EKF innovation covariance is singular; NIS set to NaN");
             out[68] = f64::NAN;
         }
         out[70..73].copy_from_slice(&corr.post_residual);
@@ -700,33 +702,7 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        let mut l = [[0.0; 6]; 6];
-        let mut z = [0.0; 6];
-        let mut pd_ok = true;
-        for a in 0..6 {
-            for b in 0..=a {
-                let v = err_cov[a][b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-                if a == b {
-                    if v <= 0.0 || !v.is_finite() {
-                        pd_ok = false;
-                        break;
-                    }
-                    l[a][b] = v.sqrt();
-                } else {
-                    l[a][b] = v / l[b][b];
-                }
-            }
-            if !pd_ok {
-                break;
-            }
-            z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-        }
-        if pd_ok {
-            out[69] = z.iter().map(|x| x * x).sum();
-        } else {
-            eprintln!("WARNING: EKF NEES skipped (EKF tangent covariance is singular)");
-            out[69] = f64::NAN;
-        }
+        out[69] = super::innovation::attitude_nees(&err_cov, &error);
     }
     state.quaternion = q;
     state.rate = w;
@@ -780,85 +756,6 @@ fn tangent_covariance(q: [f64; 4], p: Mat7) -> Mat7 {
 
 fn dot4(a: [f64; 4], b: [f64; 4]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
-}
-
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
 }
 
 fn identity7() -> Mat7 {

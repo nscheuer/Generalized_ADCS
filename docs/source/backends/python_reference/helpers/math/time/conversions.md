@@ -1,4 +1,4 @@
-# Time Conversions
+# Conversions
 
 `GenADCS.backends.python.helpers.math.time.conversions`
 

@@ -2,86 +2,163 @@
 
 from __future__ import annotations
 
+import ast
 import os
+import shutil
 from collections import Counter
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "GenADCS" / "backends" / "python"
-OUTPUT = ROOT / "docs" / "source" / "backends" / "python_reference"
 
 BACKENDS = ("python", "cpp", "rust")
 
 
 def module_name(path: Path) -> str:
-    return ".".join(("GenADCS", "backends", "python", *path.relative_to(SOURCE).with_suffix("").parts))
+    return ".".join(
+        ("GenADCS", "backends", "python", *path.relative_to(SOURCE).with_suffix("").parts)
+    )
 
 
 def title_for(path: Path) -> str:
     words = path.stem.replace("_", " ").split()
-    return " ".join(word.upper() if word.lower() in {"srp", "obc", "gnss", "ekf", "ukf", "srukf", "mrp", "dcm", "j2", "j3", "j4", "j5", "j6"}
-                    else word.capitalize() for word in words)
+    acronyms = {
+        "adcs",
+        "dcm",
+        "ekf",
+        "gnss",
+        "j2",
+        "j3",
+        "j4",
+        "j5",
+        "j6",
+        "mrp",
+        "obc",
+        "sgp4",
+        "srp",
+        "srukf",
+        "tle",
+        "ukf",
+    }
+    return " ".join(
+        word.upper() if word.lower() in acronyms else word.capitalize() for word in words
+    )
 
 
-def _write_changed(path: Path, text: str) -> None:
-    if not path.exists() or path.read_text(encoding="utf-8") != text:
-        path.write_text(text, encoding="utf-8")
+@cache
+def package_exports(initializer: Path) -> frozenset[str]:
+    """Read explicit package imports without loading compiled extensions."""
+    if not initializer.is_file():
+        return frozenset()
+    return frozenset(
+        alias.asname or alias.name
+        for node in ast.parse(initializer.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if not (alias.asname or alias.name).startswith("_")
+    )
 
 
-START = "<!-- Python module pages: generated start -->"
-END = "<!-- Python module pages: generated end -->"
-ROOT_START = ".. Auto-discovered API pages"
-ROOT_END = ".. End auto-discovered API pages"
-GENERATED = "The API below is generated from the module and function docstrings, including any equations they contain."
+def reexported_classes(source: Path, wrapper: Path) -> str:
+    """Document public classes that a native wrapper imports from its extension.
+
+    The Sphinx module directive skips re-exports. Request these classes directly
+    while leaving the module directive in place for locally defined functions.
+    """
+    tree = ast.parse(wrapper.read_text(encoding="utf-8"))
+    names = {
+        elt.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)
+        and isinstance(node.value, (ast.List, ast.Tuple))
+        for elt in node.value.elts
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+    }
+    names.intersection_update(package_exports(wrapper))
+    if not names:
+        return ""
+    module = ".".join(wrapper.relative_to(ROOT).with_suffix("").parts)
+    return "".join(
+        f"\n.. autoclass:: {module}.{node.name}\n   :members:\n   :undoc-members:\n   :no-index:\n"
+        for node in ast.parse(source.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef) and node.name in names
+    )
 
 
-def _is_generated(page: Path) -> bool:
-    lines = page.read_text(encoding="utf-8").splitlines()
-    return len(lines) >= 5 and lines[2].startswith("`GenADCS.backends.python.") and lines[4] == GENERATED
+def native_class_docs(source: Path, counterpart: Path) -> str:
+    """Some bindings export classes directly from the corresponding package."""
+    exports = package_exports(counterpart.parent / "__init__.py")
+    if not exports:
+        return ""
+    package = ".".join(counterpart.parent.relative_to(ROOT).parts)
+    classes = [
+        node.name
+        for node in ast.parse(source.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef) and node.name in exports
+    ]
+    return "\n".join(
+        f".. autoclass:: {package}.{name}\n   :members:\n   :undoc-members:\n   :no-index:\n"
+        for name in classes
+    )
 
 
-def write_module_page(source: Path, title: str) -> None:
-    target = OUTPUT / source.relative_to(SOURCE).with_suffix(".md")
-    if target.exists() and not _is_generated(target):
-        raise ValueError(f"Refusing to overwrite a handwritten page at {target}")
+def write_module_page(source: Path, output: Path, title: str | None = None) -> None:
+    target = output / source.relative_to(SOURCE).with_suffix(".md")
     target.parent.mkdir(parents=True, exist_ok=True)
     module = module_name(source)
+    title = title or title_for(source)
     text = f"# {title}\n\n`{module}`\n\n"
     text += "The API below is generated from the module and function docstrings, including any equations they contain.\n\n"
-    if module == "GenADCS.backends.python.simulate":
-        text += ("`model_satellite` describes the hardware assumed by the controller and estimators. "
-                 "Use `estimator_models` to override it for individual estimators. "
-                 "See {ref}`the model satellite <model-satellite>`.\n\n")
-    elif module == "GenADCS.backends.python.simulate_constellation":
-        text += ("Pass one shared model to `model_satellites` or one model per state. "
-                 "A `None` entry uses that satellite's actual hardware. "
-                 "See {ref}`the model satellite <model-satellite>`.\n\n")
+    if source == SOURCE / "simulate.py":
+        text += (
+            "`model_satellite` sets the controller and estimator hardware assumptions. "
+            "Use `estimator_models` for individual filters. Without either option, "
+            "attitude filters assume zero sensor bias and misalignment. "
+            "See {ref}`the model satellite <model-satellite>`.\n\n"
+        )
+    elif source == SOURCE / "simulate_constellation.py":
+        text += (
+            "Pass one shared design or one per spacecraft to `model_satellites`. "
+            "See {ref}`the model satellite <model-satellite>` for calibration assumptions.\n\n"
+        )
     text += "## API\n\n::::{tab-set}\n\n"
     relative = source.relative_to(SOURCE)
     for backend in BACKENDS:
         counterpart = ROOT / "GenADCS" / "backends" / backend / relative
-        if not counterpart.is_file():
-            continue
-        backend_module = module.replace(".python.", f".{backend}.", 1)
-        text += (f":::{{tab-item}} {'C++' if backend == 'cpp' else backend.capitalize()}\n"
-                 f":sync: {backend}\n\n"
-                 "```{eval-rst}\n"
-                 f".. automodule:: {backend_module}\n"
-                 "   :members:\n"
-                 "   :undoc-members: false\n"
-                 "   :show-inheritance:\n"
-                 "   :no-index:\n"
-                 "```\n\n:::\n\n")
+        if counterpart.is_file():
+            backend_module = module.replace(".python.", f".{backend}.", 1)
+            reference = (
+                f".. automodule:: {backend_module}\n"
+                "   :members:\n"
+                "   :undoc-members: false\n"
+                "   :show-inheritance:\n"
+                "   :no-index:\n"
+            )
+            if backend != "python":
+                reference += reexported_classes(source, counterpart)
+        else:
+            reference = native_class_docs(source, counterpart)
+            if not reference:
+                continue
+        label = "C++" if backend == "cpp" else backend.capitalize()
+        text += (
+            f":::{{tab-item}} {label}\n:sync: {backend}\n\n"
+            f"```{{eval-rst}}\n{reference}```\n\n:::\n\n"
+        )
     text += "::::\n"
-    _write_changed(target, text)
+    target.write_text(text, encoding="utf-8")
 
 
-def topic_for(source: Path) -> Path:
+def topic_for(source: Path, output: Path) -> Path:
     parts = source.relative_to(SOURCE).parts
     if len(parts) == 1:
-        return OUTPUT.parent / "index.rst"
-    category = OUTPUT.parent / parts[0]
-    candidates = [p for p in category.rglob("*.md") if OUTPUT not in p.parents] if category.exists() else []
+        return output.parent / "index.rst"
+    category = output.parent / parts[0]
+    candidates = (
+        [p for p in category.rglob("*.md") if output not in p.parents] if category.exists() else []
+    )
     names = [*parts[:-1], source.stem]
     matches = [p for p in candidates if p.stem != "index" and p.stem in names]
     if matches:
@@ -89,87 +166,112 @@ def topic_for(source: Path) -> Path:
     return category / "index.md"
 
 
-def _update_navigation(path: Path, block: str, *, root: bool = False) -> None:
-    """Replace only the generated block, preserving the rest of the guide."""
-    start, end = (ROOT_START, ROOT_END) if root else (START, END)
+def remove_navigation(path: Path, start: str, end: str) -> None:
+    """Remove only the generated block from a staged copy of a guide."""
     text = path.read_text(encoding="utf-8")
-    before, marker, rest = text.partition(start)
-    if marker:
-        _, closed, after = rest.partition(end)
-        if not closed:
-            raise ValueError(f"Missing end marker for generated navigation in {path}")
-        if not block:
-            before = before.rstrip() + "\n"
-            after = after.removeprefix("\n")
-        text = before + block + after
-    elif block:
-        text = text.rstrip() + "\n\n" + block + "\n"
-    _write_changed(path, text)
+    before, found, rest = text.partition(start)
+    if not found:
+        return
+    _, closed, after = rest.partition(end)
+    if not closed:
+        raise ValueError(f"Missing navigation end marker {end!r} in {path}")
+    path.write_text(before + after.lstrip("\n"), encoding="utf-8")
 
 
-def write_topic_navigation(topics: dict[Path, list[Path]], titles: dict[Path, str]) -> None:
-    root_index = OUTPUT.parent / "index.rst"
-    root_text = root_index.read_text(encoding="utf-8").split(ROOT_START)[0]
+def write_topic_navigation(titles: dict[Path, str], output: Path) -> None:
+    start = "<!-- Python module pages: generated start -->"
+    end = "<!-- Python module pages: generated end -->"
+    topics: dict[Path, list[Path]] = {}
+    for page in titles:
+        source = SOURCE / page.relative_to(output).with_suffix(".py")
+        topics.setdefault(topic_for(source, output), []).append(page)
+    root_index = output.parent / "index.rst"
+    root_marker = ".. Auto-discovered API pages"
+    root_end = ".. End auto-discovered API pages"
+    remove_navigation(root_index, root_marker, root_end)
+    for topic in output.parent.rglob("*.md"):
+        if output not in topic.parents:
+            remove_navigation(topic, start, end)
     root_entries: list[Path] = []
     for topic, pages in topics.items():
-        if topic == root_index:
-            root_entries.extend(pages)
-            continue
         if not topic.exists():
             topic.parent.mkdir(parents=True, exist_ok=True)
-            _write_changed(topic, f"# {topic.parent.name.replace('_', ' ').title()}\n")
-        if (topic.name == "index.md" and topic.parent.parent == OUTPUT.parent
-                and f"{topic.parent.name}/index" not in root_text):
+            topic.write_text(
+                f"# {topic.parent.name.replace('_', ' ').title()}\n\n", encoding="utf-8"
+            )
+        if (
+            topic.name == "index.md"
+            and topic.parent.parent == output.parent
+            and f"{topic.parent.name}/index" not in root_index.read_text(encoding="utf-8")
+        ):
             root_entries.append(topic)
-        lines = [START, "", "## Python modules", "", "```{toctree}", ":maxdepth: 1", ""]
+        if topic.suffix == ".rst":
+            root_entries.extend(pages)
+            continue
+        lines = [start, "", "## Python modules", "", "```{toctree}", ":maxdepth: 1", ""]
         for page in sorted(pages):
             link = Path(os.path.relpath(page, topic.parent)).with_suffix("").as_posix()
-            label = "Python module" if page.stem == topic.stem else titles[page]
+            label = titles[page]
             lines.append(f"{label} <{link}>")
-        lines.extend(["```", "", END])
-        _update_navigation(topic, "\n".join(lines))
-    for path in OUTPUT.parent.rglob("*.md"):
-        if OUTPUT not in path.parents and path not in topics and START in path.read_text(encoding="utf-8"):
-            _update_navigation(path, "")
-    lines = []
+        lines.extend(["```", "", end, ""])
+        with topic.open("a", encoding="utf-8") as out:
+            out.write("\n" + "\n".join(lines))
     if root_entries:
-        lines = [ROOT_START, "", ".. toctree::", "   :hidden:", ""]
-        for page in sorted(root_entries):
-            lines.append("   " + Path(os.path.relpath(page, root_index.parent)).with_suffix("").as_posix())
-        lines.extend(["", ROOT_END])
-    _update_navigation(root_index, "\n".join(lines), root=True)
+        lines = [root_marker, "", ".. toctree::", "   :hidden:", ""]
+        lines.extend(
+            "   " + Path(os.path.relpath(p, root_index.parent)).with_suffix("").as_posix()
+            for p in sorted(root_entries)
+        )
+        lines.extend(["", root_end])
+        text = root_index.read_text(encoding="utf-8").rstrip()
+        root_index.write_text(text + "\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
 
 
-def main() -> None:
-    topics: dict[Path, list[Path]] = {}
-    sources: dict[Path, Path] = {}
-    for source in sorted(SOURCE.rglob("*.py")):
-        if source.name == "__init__.py":
-            continue
-        topic = topic_for(source)
-        relative = source.relative_to(SOURCE)
-        # This concept guide describes the base class. Keep the existing
-        # reference page for the standalone field functions and native tabs.
-        if topic.stem == source.stem and relative.as_posix() != "environment/magnetic_field_model/magnetic_field_model.py":
-            continue
-        page = OUTPUT / relative.with_suffix(".md")
-        topics.setdefault(topic, []).append(page)
-        sources[page] = source
+def _link_or_copy(source: Path, target: Path) -> None:
+    """Share read-only inputs where possible, with a fallback for Windows."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.symlink_to(source, target_is_directory=True)
+    except OSError:
+        shutil.copytree(source, target)
 
-    counts = Counter(title_for(page) for page in sources)
-    titles = {}
-    for page, source in sources.items():
+
+def stage_sources(doctreedir: Path) -> Path:
+    """Build the module pages and navigation in Sphinx's cache, never in the checkout."""
+    original = ROOT / "docs" / "source"
+    staged = doctreedir / "genadcs-docs"
+    if staged.resolve().is_relative_to(original.resolve()):
+        raise ValueError("choose a Sphinx build directory outside docs/source")
+    if staged.exists():
+        shutil.rmtree(staged)
+    source_dir = staged / "docs" / "source"
+    # Only the guides need writable copies. Keep relative lesson includes working.
+    shutil.copytree(
+        original,
+        source_dir,
+        ignore=shutil.ignore_patterns("_static", "python_reference", "__pycache__"),
+    )
+    _link_or_copy(original / "_static", source_dir / "_static")
+    _link_or_copy(ROOT / "GenADCS" / "examples", staged / "GenADCS" / "examples")
+    output = source_dir / "backends" / "python_reference"
+    package_exports.cache_clear()
+    modules = sorted(path for path in SOURCE.rglob("*.py") if path.name != "__init__.py")
+    pages = {
+        output / source.relative_to(SOURCE).with_suffix(".md"): source
+        for source in modules
+        if topic_for(source, output).stem != source.stem
+    }
+    counts = Counter(title_for(page) for page in pages)
+    titles: dict[Path, str] = {}
+    for page, source in pages.items():
         title = title_for(page)
         if counts[title] > 1:
             title = f"{title_for(page.parent)} {title}"
         titles[page] = title
-        write_module_page(source, title)
-    write_topic_navigation(topics, titles)
-    for page in OUTPUT.rglob("*.md"):
-        if page not in sources and _is_generated(page):
-            page.unlink()
-    print(f"Generated {len(sources)} Python module pages under {OUTPUT.relative_to(ROOT)}")
+        write_module_page(source, output, title)
+    write_topic_navigation(titles, output)
+    return source_dir
 
 
 if __name__ == "__main__":
-    main()
+    print(stage_sources(ROOT / "docs" / "_build" / "doctrees"))

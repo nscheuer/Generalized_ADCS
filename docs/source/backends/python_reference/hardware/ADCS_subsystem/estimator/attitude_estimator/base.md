@@ -1,4 +1,4 @@
-# Attitude Estimator Base
+# Base
 
 `GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.base`
 

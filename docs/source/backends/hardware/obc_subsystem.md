@@ -4,9 +4,142 @@ The On-Board Computer (`OBCSubsystem`) executes the mission `StateMachine` and F
 
 The `state_machine` is optional. Without one the OBC has no modes, so its `FDIR` and timeline have nothing to act on and the simulation runs as it does with no OBC.
 
+## Defining rules and scheduling commands
+
+Build the modes and transitions before constructing the mission. Constructor
+lists are copied into tuples. A mode's bindings, its sensor and actuator
+masks, and the FDIR rules are read-only. To change a rule, construct a new
+mode or state machine. This applies to the Python interface for all three
+backends.
+
+A `Telecommand` trigger defines what a mode does when that command arrives.
+The time of arrival belongs to the editable OBC schedule.
+
+```python
+from GenADCS.backends.python.hardware import (
+    Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition,
+)
+
+mission = OBCStateMachine(
+    initial="idle",
+    modes=[Mode("idle"), Mode("track")],
+    transitions=[Transition("idle", "track", Telecommand("START"))],
+)
+obc = OBCSubsystem(state_machine=mission, N=4)
+obc.timeline.append((1.1, "START"))
+```
+
+Pass `obc` to the satellite. With a 0.25 s integration step, the first OBC
+tick at or after 1.1 s is 2 s. If the new mode commands the ADCS and the
+ADCS ticks every three steps, it receives that command at 2.25 s.
+
+Before another run, use `obc.timeline[0] = (2.1, "START")` to reschedule
+the command, `obc.timeline[:] = entries` to replace the schedule, or
+`obc.timeline.clear()` to remove it. Both `mission.timeline` and
+`obc.timeline` accept `(time_s, command)` or `(time_s, command, goal)`.
+They own independent copies of their input lists. For equal times the
+mission entries precede the subsystem entries, preserving order within each
+schedule. Each simulation takes a snapshot at preparation. Editing the
+list from a callback affects the next run only.
+
+The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
+goal timeline. It executes on ADCS ticks.
+
+## Pausing a simulation to send a command
+
+Use `SimulationSession` when the next command depends on what happens
+during the run. It runs the same solver once on a worker thread. Pausing
+keeps the filter history, random draws, pending inputs, timers and
+controller memory. Ordinary `simulate()` starts no session or worker.
+
+The example below uses the `START` transition defined above. Pass the
+satellite with that OBC installed and remove the example's scheduled
+`START` so the decision is made during the run. The solver must cover at
+least two seconds.
+
+```python
+from GenADCS import SimulationSession
+
+obc.timeline.clear()
+with SimulationSession(satellite, environment, dynamics, state, solver) as sim:
+    snapshot = sim.advance_to(1.1)
+    if snapshot.obc_mode == "idle":
+        sim.send_command("START")
+    result = sim.finish()
+```
+
+- `advance_to(t)` pauses immediately **before** the first OBC tick at or
+  after `t` seconds. With the clocks above, the call pauses at 2 s.
+  `advance_to(0)` permits commands before initialization of the first tick.
+  A second request for the current tick returns the same snapshot.
+  An earlier time or a request beyond the last OBC tick raises an error.
+- `sim.telemetry` is the returned snapshot. It contains `time_s`,
+  `obc_mode`, scalar-first quaternion `attitude`, body `rate` (rad/s),
+  inertial `position` (m) and `velocity` (m/s), and `wheel_momenta` (N m s).
+  These are read-only copies of simulation truth before the OBC decision.
+  Use care when modeling ground decisions with limited measurements.
+- `send_command("START")` schedules an arrival for the current tick.
+  `send_command("START", time_s=3.5)` queues a future arrival. Before the
+  first advance, the current time is zero. Commands must exist as triggers
+  in this mission. Define their goal and hardware masks in advance. The
+  command returns a sequence number. It does not force a mode switch.
+- `advance_to` and `finish` resume processing. Fault protection has priority
+  and can leave an arrival pending until another tick. At equal times the
+  mission schedule precedes the subsystem schedule, then live arrivals
+  follow in submission order. A command sent now follows already-due
+  arrivals even when the clock rounds slightly below a decimal timestamp.
+- `finish()` returns a normal simulation result. Leaving the context without
+  finishing cancels the run. Use the session from the creating thread.
+  Leave inputs unchanged while the session is open. It accepts decisions
+  at pauses only, with no wall-clock deadline or background network input.
+
+### Replay and command outcomes
+
+When commands were submitted, `result.configuration["live_commands"]`
+records satellite, sequence, name, submission and arrival times, handling
+time and status. An applied command matched a transition, an ignored one
+had no match in the active mode, and a pending one remained unprocessed
+at the end. Times are in simulated seconds. The normal replay timeline
+includes these arrivals after the original subsystem entries. The original
+count is `result.configuration["pre_run_command_count"]`. The input satellite
+is unchanged. For a rerunnable configuration, saving and reloading the
+result and calling `rerun()` reproduces the run without a live source.
+The usual restrictions for custom callbacks and model overrides apply.
+
+### Selecting a constellation member
+
+For a coupled RK4 constellation, select one recipient for the lifetime
+of the session. Other members retain their own command schedules, even
+if all members were built from the same satellite. Each snapshot is for
+the selected member. It is not a synchronized observation of the fleet.
+
+```python
+with SimulationSession.for_constellation(
+    satellites, environment, dynamics, states, solver, recipient="sat_001"
+) as sim:
+    sim.advance_to(1.1)
+    sim.send_command("START")
+    fleet_result = sim.finish()
+```
+
+## Swath and timing
+
 Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h)$ lies within the off-nadir cone $\theta \le \theta_{\max}$:
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
+
+## Mode bindings
+
+The simulator reads three case-sensitive keys in `Mode.bindings`.
+
+- `adcs` selects a mode by name, a goal object, or a pair `(mode_name, goal)`.
+- `sensors` and `actuators` each take a device mask, for example `{"actuators": {"main": False}}`.
+
+A submode inherits each omitted key separately from its parent.
+The simulator warns about `sensor`, `actuator`, `goal` and capitalization mistakes.
+It ignores these keys during simulation and leaves other metadata alone.
+For example, `{"actuator": {"main": False}}` leaves the thruster enabled if it was already on.
+The diagram can display `goal`, but only `adcs` commands that goal.
 
 ## Timed transitions
 
@@ -32,6 +165,130 @@ $D - t \le 4 \epsilon |t|$, where $\epsilon = 2^{-52}$ is binary64 machine
 epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
 seconds as tied. Two genuinely different deadlines can fall on the same tick
 and still be ordered by time.
+
+## What the flight software can see
+
+Pass an `OnboardInputs` selection to `simulate`, `simulate_constellation`,
+`simulate_mc` or a simulation session. For example, to test a controller
+with a real attitude filter, a perfectly known orbit and ideal wheel readings,
+add this argument to the simulation.
+
+```python
+from GenADCS import OnboardInputs
+
+inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
+# Pass onboard_inputs=inputs alongside the usual simulation arguments.
+```
+
+| Input | Default in `OnboardInputs()` | Explicit alternative |
+| --- | --- | --- |
+| `attitude` | Active estimator's quaternion | `"ideal"` gives the simulated orientation |
+| `angular_rate` | Active rate estimate or an available gyro reading for a determination method | `"ideal"` gives the simulated body rate |
+| `orbit` | Navigation prior or latest solution | `"ideal"` gives the simulated position and velocity |
+| `wheel_momentum` | No telemetry | `"ideal"` supplies simulated rotor momentum |
+
+Each choice is independent. An ideal orbit leaves the attitude and rate
+estimates in use. A fixed quaternion controller can work without an orbit.
+For an idealized pointing experiment without an estimator, set
+`attitude="ideal"` and `angular_rate="ideal"` and supply the other signals
+the experiment needs. A passive spacecraft needs none of these choices.
+
+Hardware knowledge is a separate question. Passing `model_satellite=satellite`
+gives the onboard models the spacecraft's hardware parameters. It cannot supply
+a missing orbit, attitude, rate or wheel reading. Wheel users must opt into
+ideal momentum readings at setup, including consumers in later modes.
+A noisy wheel telemetry model is not implemented.
+
+With `on_missing="raise"`, a required input that is unavailable stops the run.
+For a mission that deliberately waits for acquisition, choose
+`on_missing="inhibit"`. Unknown comparisons cannot select a mode, and a
+dependent controller requests zero until it has the inputs it needs.
+Independent telecommands, valid alternative transitions and sensor-only
+controllers can still run. A numerical estimator failure follows the separate
+fault policy below. The OBC uses the prior or the most recent completed
+update. A controller can use a measurement made later on that same tick.
+
+For a fleet, pass one selection or a list with one per member. The saved run
+configuration records the selection for replay. Physics, sensor generation
+and truth logs continue to use the simulated state.
+
+During migration, omitting `onboard_inputs` preserves the previous implicit
+sources. Pass `OnboardInputs()` to check that a scenario can run without any
+ideal state reads.
+
+## Body rate for transitions and fault monitors
+
+`RateAbove`, `RateBelow` and `AngularRateMonitor` compare the magnitude of
+the onboard body rate. `RateErrorAbove` and `RateErrorBelow` subtract the
+goal rate before taking the magnitude. With an active rate filter, the OBC
+uses the prior of the selected ADCS mode at time zero, then the last
+completed estimate. The OBC runs before sensor sampling, so a gyro update
+can change the decision on the next OBC tick at the earliest. Older runs
+used the simulated body rate and may switch modes at different times.
+
+QUEST, TRIAD and REQUEST have no rate prior. An enabled gyro can supply a
+rate before the first attitude solution, starting at the OBC tick after the
+sample. Without a finite gyro reading on the last sample, rate comparisons
+are unavailable. A moving free-roll reference also needs an attitude fix.
+A failed filter leaves these comparisons unavailable. Use `EstimatorFailed()`
+for recovery. With explicit inputs, a mode without a rate estimate needs an ideal
+rate if it uses a rate condition.
+
+### When a reading is unavailable
+
+An unavailable comparison stays unknown under `Not`. For example,
+`Not(ACEAbove(0.1))` cannot establish that the pointing error is small
+before the first attitude solution. A missing reading breaks a continuous
+`HoldFor` interval. An independent true alternative in an OR condition
+can still trigger a transition. A measured rate of zero is a valid reading.
+
+Wheel saturation fractions use the controller model's momentum limits.
+The physical wheels still saturate at the spacecraft's actual limits.
+
+## Attitude estimator health
+
+By default, `simulate()` stops on a detected numerical failure. To model
+onboard recovery, set `estimator_failure` on an `OBCSubsystem` with a state
+machine. Define any transition to a backup mode in the mission.
+
+| `estimator_failure` | Detected numerical failure | Loss of a determination solution |
+| --- | --- | --- |
+| `"raise"` (default) | Stop the simulation with an error. | Request zero and retry on later samples. |
+| `"zero"` | Block the failed filter and request zero. | Request zero and retry. |
+| `"hold"` | Block the failed filter and hold briefly, then request zero. | Hold briefly, then request zero while retrying. |
+
+For `"hold"`, set `estimator_hold_ticks` to a positive integer. The first
+failed **ADCS** update counts as tick one. Leave it at zero for the other
+policies.
+A hold ends when the solution recovers, the controller changes or the
+tick limit expires. Hardware masks and actuator limits still apply.
+These rules cover wheel torque and magnetic dipole requests from controllers
+that use the estimate. B-dot and B-cross continue to use their sensor
+readings. During first acquisition there is no command to hold, so
+estimate-dependent requests are zero.
+
+- **Acquisition and loss.** QUEST, TRIAD and REQUEST can lack the geometry
+  for a solution. Their missing attitude covariance is an all-NaN $3 \times 3$
+  block. Before the first fix, `EstimatorValid()` and `EstimatorFailed()` are
+  both false. Losing a fix sets `EstimatorFailed()` until a usable solution
+  returns. With explicit inputs, ideal feedback alone cannot make
+  `EstimatorValid()` true. Older runs with implicit sources count a mode
+  without an estimator as valid unless a fault is outstanding.
+- **Numerical failure.** The post-update checks reject a zero or non-finite
+  quaternion, non-finite rates or augmented states, non-finite entries in
+  the required covariance block and variances below $-10^{-12}$. A large
+  finite uncertainty alone is a separate condition for `CovarianceAbove`
+  or `CovarianceMonitor`. Configuration errors and arbitrary exceptions
+  from solvers or user callbacks can still stop the simulation.
+- **Recovery.** A blocked filter needs a different estimator or entry to an
+  ADCS mode with `reset_estimator=True`. The new estimator uses its own
+  prior. The fault clears on a successful update, so switching modes or
+  disabling estimation alone cannot clear it.
+
+The OBC observes the latest completed ADCS update. `HoldFor` measures
+seconds starting when the OBC first observes its condition. A fault that
+clears between OBC ticks can go unseen. See the
+{doc}`backup mode example </learning_genadcs/state_machines>`.
 
 ## API Reference
 
@@ -69,9 +326,9 @@ and still be ordered by time.
 
    On-Board Computer executing the state machine and FDIR every N steps.
 
-   .. cpp:function:: OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr, std::shared_ptr<FDIR> fdir = nullptr, int N = 1, std::vector<TimelineEntry> timeline = {})
+   .. cpp:function:: OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr, std::shared_ptr<FDIR> fdir = nullptr, int N = 1, std::vector<TimelineEntry> timeline = {}, std::string estimator_failure = "raise", int estimator_hold_ticks = 0)
 
-      Construct an OBCSubsystem with optional state machine, FDIR, cadence N, and timeline.
+      Construct the OBC with its state machine, FDIR, cadence, timeline and estimator failure policy.
 
 .. cpp:class:: FDIRMonitor
 
@@ -108,6 +365,7 @@ and still be ordered by time.
    :field fdir: Optional ``FDIR`` supervisor.
    :field N: Execution cadence in steps.
    :field timeline: Telecommand timeline entries.
+   :field estimator_failure: ``EstimatorFailure::Raise`` (default), ``EstimatorFailure::Zero`` or ``EstimatorFailure::Hold(ticks)``.
 
 .. describe:: trait FDIRMonitor
 

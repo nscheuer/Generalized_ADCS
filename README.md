@@ -30,6 +30,8 @@
 
 ## Start here
 
+[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md)
+
 <table>
   <tr>
     <td><a href="https://nscheuer.github.io/Generalized_ADCS/installation/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-installation-dark.svg"><img src="assets/tile-installation-light.svg" width="400" alt="Installation: set up a checkout and build the backends"></picture></a></td>
@@ -45,8 +47,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/poster-dark.svg">
-    <img src="assets/poster-light.svg" width="880" alt="Generalized ADCS 3.0, a Python-compatible ADCS mission simulator. Simulation steps per second for attitude plus orbit, slowest to fastest: Generalized ADCS 2.x 769, 3.0 Python 49,882 (65 times 2.x), Basilisk 68,546, 3.0 C++ 638,387 (830 times 2.x), 3.0 Rust 1,195,970 (1,555 times 2.x).">
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/speed-dark.svg">
+    <img src="benchmarks/results/speed-light.svg" width="880" alt="Warm simulation steps per second for coupled propagation and orbit alone. The table below gives the values for each tool.">
   </picture>
 </p>
 
@@ -55,23 +57,25 @@
 
 | Tool | Attitude + orbit [steps/s] | Orbit only [steps/s] | Position error, 1 orbit [m] | Attitude error, 1 orbit [deg] |
 |:--|:-:|:-:|:-:|:-:|
-| **Generalized ADCS 3.0 · Rust** | **1,195,970** | **1,192,751** | **2.08e-07** | **1.1e-08** |
-| **Generalized ADCS 3.0 · C++** | **638,387** | **634,512** | **2.04e-07** | **1.1e-08** |
-| **Generalized ADCS 3.0 · Python (Numba)** | **49,882** | **92,275** | **2.04e-07** | **1.1e-08** |
-| Generalized ADCS 2.x | 769 | 8,355 | 2.22e-04 | 9.4e-11 |
-| Basilisk | 68,546 | 80,377 | 2.09e-07 | 1.0e-08 |
-| Orekit | — | 354,683 | 2.00e-07 | — |
+| **Generalized ADCS 3.0 · Rust** | **2,182,456** | **2,246,580** | **2.12e-07** | **1.1e-08** |
+| **Generalized ADCS 3.0 · C++** | **1,450,085** | **1,442,993** | **2.14e-07** | **1.1e-08** |
+| **Generalized ADCS 3.0 · Python (Numba)** | **168,043** | **160,349** | **2.14e-07** | **1.1e-08** |
+| Generalized ADCS 2.x | 1,674 | 14,642 | 2.48e-07 | 3.2e-11 |
+| Basilisk | 129,484 | 126,249 | 2.12e-07 | 1.1e-08 |
+| Orekit | — | 875,622 | 2.21e-07 | — |
 
 <!-- benchmarks:end -->
 
-**Reading the errors.** The archived run used a nominal comparison time. A 29 ns
-offset in the 2.x orbit accounts for about 0.22 mm of travel. The roughly
-0.2 µm differences among the other tools are near the precision of that
-reference. These numbers cannot rank the integrators by accuracy.
+**Reading the table.** The [recorded run](benchmarks/results/results.json)
+used an Intel Core i9-13900K on WSL2. It measures one orbit after warm-up,
+with recording at each step. For an even number of timing samples, the
+runner uses the slower of the two middle elapsed times. These rates describe
+the workloads on this machine. To compare revisions, run both on the same
+machine with matching inputs.
 
-The [current benchmark scripts](benchmarks) compare each tool at its actual
-final epoch and use the updated gravity constants. Regenerate all rows
-together when comparing versions.
+The [reference calculation](benchmarks) compares each tool at the epoch of
+its own final state. The GenADCS 2.x position error in this run is about
+0.25 µm. The archived 0.22 mm figure used a different comparison epoch.
 
 ## What you can do with Generalized ADCS
 
@@ -84,7 +88,7 @@ together when comparing versions.
     </td>
     <td width="50%" valign="top">
       <b>Model sensors and actuators</b><br>
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; zero-mean Gaussian noise set by a covariance matrix on each sensor, and bias models on every sensor but the star tracker.<br>
+      Model gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors, GNSS, reaction wheels and magnetorquers. Set Gaussian sensor noise with a covariance matrix or, for <code>CoarseSunSensor</code>, a scalar <code>noise_variance</code>. Augmented attitude filters can estimate biases for gyroscopes, magnetometers, coarse and fine Sun sensors and fine Earth sensors with <code>estimate_bias=True</code>.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
     </td>
   </tr>
@@ -92,18 +96,19 @@ together when comparing versions.
     <td valign="top">
       <b>Simulate the space environment</b><br>
       IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/environment/index.html">Environment API</a> · <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
     </td>
     <td valign="top">
       <b>Design attitude controllers</b><br>
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller built from MRP feedback, L2 or L∞ allocation and Hogan–Schaub momentum desaturation.<br>
+      B-dot and B-cross detumbling, Lovera, Wisniewski (sliding mode), WisniewskiPD and MagSpin magnetic control, and a modular controller with MRP feedback linearization or quaternion PD, L2, L∞, LP or QP allocation and optional Hogan–Schaub momentum management.<br>
+      <a href="docs/source/backends/hardware/goals.md">Goals</a> include nadir, zenith, along-track, cross-track, velocity, Sun, parallel, antiparallel or perpendicular magnetic field, ground coordinates with or without forward motion compensation, one or two vectors, quaternion, angular rate and no goal.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers/index.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
     </td>
   </tr>
   <tr>
     <td valign="top">
       <b>Estimate attitude</b><br>
-      EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
+      TRIAD, QUEST and REQUEST attitude determination, EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF. Augmented MEKF, UKF and square-root UKF models can also estimate sensor bias, residual dipole, external torque or inertia. For orbit estimation, use OrbitGNSS or OrbitEKF.<br>
       Bring a regular Python estimator with <code>CustomEstimator.from_python(fn, ...)</code> or compile your update with <code>CustomEstimator(fn, ...)</code>.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="docs/source/backends/hardware/custom_estimator.md">Custom estimator guide</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py">Gyro example</a>
     </td>
@@ -117,14 +122,14 @@ together when comparing versions.
     <td valign="top">
       <b>Visualize the results</b><br>
       Plot attitude, rates, sensors, environment, torques, wheel momentum, estimator diagnostics and modes, or replay a run in the 3-D Godot viewer and render it to video.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/helpers/index.html">Helpers API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/shared/plotting.html">Plotting API</a> · <a href="https://nscheuer.github.io/Generalized_ADCS/backends/shared/viewer.html">Viewer API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
     </td>
     <td valign="top">
       <b>Try your own controller</b><br>
       Use <code>CustomController.from_python(fn)</code> to call regular Python on active ADCS ticks while the simulator and built-in controllers stay compiled. Use <code>CustomController(fn)</code> to compile the law too.<br>
       <a href="docs/source/backends/hardware/controllers/custom.md">Quick start and timings</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a><br>
       <b>Add your own models</b><br>
-      Contribute a model by adding it to the Python backend and, to run it on C++ and Rust, to each native backend. <code>simulate()</code> runs only the built-in classes: the Python backend rejects a goal, sensor or estimator of your own with a <code>TypeError</code>, and a controller of your own goes through <code>CustomController</code>. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
+      On the Python backend, use <a href="docs/source/backends/hardware/custom_estimator.md"><code>CustomEstimator.from_python(update, quaternion, rate, covariance)</code></a> for a regular Python attitude update. Propagation stays compiled with Numba enabled. To add a goal or sensor, implement it in each backend that will run it.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>
@@ -136,17 +141,17 @@ together when comparing versions.
 | Area | Included | In C++ and Rust |
 |---|---|:-:|
 | **Sensors** | gyroscope, magnetometer, accelerometer, star tracker, coarse and fine sun sensors, fine Earth sensor, GNSS | ✅ |
-| **Actuators** | reaction wheels, magnetorquers | ✅ |
-| **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF | ✅ |
+| **Actuators** | reaction wheels, magnetorquers, on/off thrusters | ✅ |
+| **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF, augmented MEKF, UKF and square-root UKF, TRIAD, QUEST, REQUEST, orbit EKF and GNSS orbit fix | ✅ |
 | **Custom estimators** | User-defined Numba updates and ordinary Python callbacks | Python backend only |
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
-| **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
-| **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
+| **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole, constant torque and body-fixed force | ✅ |
+| **Propagation** | coupled RK4 and DOP853, Keplerian and SGP4 orbits | ✅ |
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
-| **Noise** | zero-mean Gaussian white noise on every sensor, set by a covariance matrix (Gauss-Markov, flicker, quantization and uniform noise are not simulated in any backend) | ✅ |
-| **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
+| **Noise** | Gaussian white noise on sensors, specified by variance or covariance | ✅ |
+| **Control** | B-dot, B-cross, MagSpin, Lovera, Wisniewski, WisniewskiPD, QuaternionPD and MRPFeedbackLinearized feedback, feedforward, L2, L∞, LP and QP allocation, Hogan–Schaub momentum desaturation | ✅ |
 | **Custom control** | User-defined Numba laws and ordinary Python callbacks | Python backend only |
-| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |
+| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, parallel, antiparallel or perpendicular to the magnetic field, ground coordinate with or without forward motion compensation, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 
 </details>

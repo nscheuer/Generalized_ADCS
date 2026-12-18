@@ -1,11 +1,23 @@
 Installation
 ============
 
-Choose your operating system. These steps install the Python package with pip.
+For releases with native wheels, use a CPython 3.12 virtual environment.
+
+.. code-block:: bash
+
+   python -m pip install GenADCS
+
+The wheel includes all three backends. The initial targets are Linux x86-64
+(glibc 2.28+), Windows x86-64 and Apple Silicon on macOS 14+. To require a
+prebuilt wheel, add ``--only-binary=GenADCS``. If pip selects the source
+archive it needs a C++17 compiler, Rust 1.89+ with Cargo and CPython 3.10–3.12.
+
+Editable checkout
+-----------------
+
+These steps install the Python backend from a checkout without compiling C++ or Rust.
 Python 3.10 or newer is required. See :doc:`../local_build` to compile the
-C++ and Rust backends. The Rust backend needs Python 3.10 to 3.12.
-For test tools and native test builds, follow the
-:doc:`contributor setup <../contributing/index>` after activating the environment.
+C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
 
 .. tab-set::
 
@@ -16,8 +28,8 @@ For test tools and native test builds, follow the
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         python3 -m venv .venv
-         source .venv/bin/activate
+         python3 -m venv venv
+         source venv/bin/activate
          python -m pip install --upgrade pip
          python -m pip install -e .
 
@@ -30,8 +42,8 @@ For test tools and native test builds, follow the
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         py -3 -m venv .venv
-         .\.venv\Scripts\Activate.ps1
+         py -3 -m venv venv
+         .\venv\Scripts\Activate.ps1
          python -m pip install --upgrade pip
          python -m pip install -e .
 
@@ -44,8 +56,8 @@ For test tools and native test builds, follow the
 
          git clone https://github.com/nscheuer/Generalized_ADCS.git
          cd Generalized_ADCS
-         python3 -m venv .venv
-         source .venv/bin/activate
+         python3 -m venv venv
+         source venv/bin/activate
          python -m pip install --upgrade pip
          python -m pip install -e .
 
@@ -63,7 +75,9 @@ Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68), the first run of
 
 Build a simulation with ``from GenADCS import ...`` and select
 ``backend="Python"``, ``backend="C"``, or ``backend="Rust"`` when calling
-``simulate()``. The latter two require the local build.
+``simulate()``. An editable checkout requires a local
+build to use the latter two. For the pinned test environment, follow
+:doc:`the contributor setup <../contributing/index>`.
 
 The older 0.2.x ``ADCS`` package is on PyPI as
 `generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its guide

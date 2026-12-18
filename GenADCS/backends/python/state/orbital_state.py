@@ -254,7 +254,7 @@ class OrbitalState:
         :type position: object
         :param velocity: Cartesian velocity vector in m/s with shape ``(3,)``.
         :type velocity: object
-        :param julian_date: Epoch Julian date.
+        :param julian_date: Epoch Julian date (UTC).
         :type julian_date: float
         :param ephemeris: Optional ephemeris model for celestial body queries.
         :type ephemeris: EphemerisModel | None
@@ -290,7 +290,7 @@ class OrbitalState:
         :type argument_of_periapsis: float
         :param true_anomaly: True anomaly in radians.
         :type true_anomaly: float
-        :param julian_date: Epoch Julian date.
+        :param julian_date: Epoch Julian date (UTC).
         :type julian_date: float
         :param ephemeris: Optional ephemeris model for celestial body queries.
         :type ephemeris: EphemerisModel | None
@@ -356,7 +356,7 @@ class OrbitalState:
 
         TLEs hold SGP4 mean elements, so these lines are an approximation and
         not an SGP4 fit to the state (B* is 0); use
-        :func:`~GenADCS.backends.python.propagation.orbital_propagators.sgp4_orbital_propagator.fit_tle` for a fitted set.
+        :func:`GenADCS.backends.python.propagation.fit_tle` for a fitted set.
 
         :param satellite_number: Five-digit catalogue number, 0 to 99999.
         :type satellite_number: int

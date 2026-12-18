@@ -3,12 +3,19 @@ import runpy
 import sys
 from pathlib import Path
 
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
+
 sys.path.insert(0, os.path.abspath('../..'))
 
 project = 'Generalized ADCS'
 copyright = '2026, Niclas Scheuer, Patrick McKeen'
 author = 'Niclas Scheuer, Patrick McKeen'
-release = '0.3.0'
+# Use the metadata from this checkout, including historical release builds.
+with (Path(__file__).resolve().parents[2] / "pyproject.toml").open("rb") as metadata:
+    release = tomllib.load(metadata)["project"]["version"]
 
 extensions = [
     'sphinx.ext.autodoc',
@@ -152,33 +159,9 @@ def autodoc_skip_reexports(app, what, name, obj, skip, options):
     return skip
 
 
-def index_generated_classes(app, doctree):
-    """Provide link targets for classes without a dedicated API entry."""
-    from sphinx import addnodes
-    from sphinx.util.nodes import make_id
-
-    if not app.env.docname.startswith("backends/python_reference/"):
-        return
-    domain = app.env.get_domain("py")
-    for desc in doctree.findall(addnodes.desc):
-        if desc.get("domain") != "py" or desc.get("objtype") != "class":
-            continue
-        signature = desc[0]
-        module = signature.get("module") or ""
-        if not module.startswith("GenADCS.backends.python.") or signature["ids"]:
-            continue
-        # The module tabs use :no-index: to avoid duplicating the topic pages.
-        # Sphinx lets a regular entry supersede an alias in either read order.
-        name = f"{module}.{signature['fullname']}"
-        anchor = make_id(app.env, doctree, "", name)
-        signature["ids"].append(anchor)
-        doctree.note_explicit_target(signature)
-        domain.note_object(name, "class", anchor, aliased=True, location=signature)
-
-
 def setup(app):
     # Discover backend modules before Sphinx scans the source tree.
     generator = Path(__file__).resolve().parents[1] / "generate_python_api.py"
-    runpy.run_path(str(generator))["main"]()
+    stage_sources = runpy.run_path(str(generator))["stage_sources"]
+    app.srcdir = stage_sources(Path(app.doctreedir))
     app.connect("autodoc-skip-member", autodoc_skip_reexports)
-    app.connect("doctree-read", index_generated_classes)

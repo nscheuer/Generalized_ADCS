@@ -47,6 +47,7 @@ from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
     AttitudeController,
+    GroundStationElevationAbove,
     InFOV,
     L2Allocator,
     MissionTimeAfter,
@@ -62,6 +63,7 @@ from GenADCS.backends.python.hardware import (
     Transition,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+from GenADCS.backends.python.helpers.math.frames import ecef_to_gcrf_matrix
 
 BACKENDS = ("Python", "C", "Rust")
 PATHS = ("coupled_rk4", "coupled_dop853", "split")
@@ -316,6 +318,35 @@ def test_obc_mode_thruster_switch_at_t0_keeps_the_thruster_off(
     np.testing.assert_allclose(_rate_z(_run(backend, path, adcs, obc)), 0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_misspelled_actuator_binding_warns_and_leaves_thruster_on(backend: str) -> None:
+    mode = Mode("coast", bindings={"actuator": {"main": False}, "payload": {"camera": False}})
+    mission = OBCStateMachine(initial="coast", modes=[mode], transitions=[])
+    obc = OBCSubsystem(N=1, state_machine=mission)
+    adcs = ADCSSubsystem(thrusters=[_thruster()], N=1)
+    for _ in range(2):
+        with pytest.warns(UserWarning, match="coast.*'actuator'.*'actuators'") as seen:
+            sat = _run(backend, "coupled_rk4", adcs, obc)
+        assert sum("ignores binding" in str(item.message) for item in seen) == 1
+        np.testing.assert_allclose(_rate_z(sat)[-1], TORQUE_Z / INERTIA * TF, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_submode_inherits_parent_mask_while_setting_goal(backend: str) -> None:
+    child = Mode("point", bindings={"adcs": QuaternionGoal(tuple(GOAL_A))})
+    parent = Mode(
+        "coast",
+        submodes=[child],
+        initial_submode="point",
+        bindings={"actuators": {"main": False}},
+    )
+    mission = OBCStateMachine(initial="coast", modes=[parent], transitions=[])
+    adcs = ADCSSubsystem(thrusters=[_thruster()], N=1, controller=_controller())
+    sat = _run(backend, "coupled_rk4", adcs, OBCSubsystem(N=1, state_machine=mission))
+    np.testing.assert_allclose(_rate_z(sat), 0.0, atol=1e-12)
+    np.testing.assert_allclose(_goal_rows(sat)[0], GOAL_A, atol=1e-12)
+
+
 @pytest.mark.parametrize("enable", [False, True], ids=["inherit-off", "explicit-on"])
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -392,3 +423,127 @@ def test_fov_goal_override_is_only_for_a_direct_trigger(
     goal = _goal_rows(_run(backend, path, adcs, obc))
     expected = GOAL_A if condition == "direct" else GOAL_B
     np.testing.assert_allclose(goal, np.tile(expected, (len(goal), 1)), atol=1e-12, rtol=0)
+
+
+_FOV_EPOCH = 2_461_000.5
+
+
+def _run_fov(
+    backend: str,
+    nested: bool,
+    point: InFOV | GroundStationElevationAbove,
+    position: np.ndarray,
+    velocity: np.ndarray,
+    tf: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    # Both input vectors use the ECEF basis at the initial tick. Velocity is inertial.
+    rotation = ecef_to_gcrf_matrix(_FOV_EPOCH, _FOV_EPOCH)
+    state = State(
+        AttitudeState(orientation=IDENTITY, rates=np.zeros(3)),
+        OrbitalState.from_cartesian(rotation @ position, rotation @ velocity, _FOV_EPOCH),
+    )
+    trigger = point & MissionTimeAfter(0.0) if nested else point
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="off",
+            modes=[Mode("off"), Mode("on")],
+            transitions=[Transition("off", "on", trigger)],
+        )
+    )
+    result = simulate(
+        Satellite(SatelliteGeometry(10.0, INERTIA * np.eye(3)), obc=obc),
+        Environment(planetary_body=Earth()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=tf, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(obc_mode=True, satellite_position=True),
+    )
+    fields = result.satellites["sat_000"].fields
+    return fields["obc_mode"][:, 0], fields["satellite_position"]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+def test_in_fov_fires_on_the_first_visible_tick(backend: str, nested: bool) -> None:
+    # Climbing brings the site into view sooner than a fixed-radius estimate predicts.
+    angle = np.deg2rad(30.0)
+    radial = np.array([np.cos(angle), np.sin(angle), 0.0])
+    east = np.array([-np.sin(angle), np.cos(angle), 0.0])
+    point = InFOV(0.0, 0.0, max_off_nadir_deg=70.0)
+    mode, positions = _run_fov(
+        backend, nested, point, 7e6 * radial, 2000.0 * radial - 9700.0 * east, tf=60.0
+    )
+    # At (0°, 0°) visibility starts above the equatorial tangent plane.
+    times = _FOV_EPOCH + np.arange(len(positions)) / 86400.0
+    up = np.array([ecef_to_gcrf_matrix(t, t)[:, 0] for t in times])
+    lines = positions - 6_378_137.0 * up
+    visible = np.sum(lines * up, axis=1) >= 0.0
+    cos_off = np.sum(lines * positions, axis=1) / (
+        np.linalg.norm(lines, axis=1) * np.linalg.norm(positions, axis=1)
+    )
+    expected = np.flatnonzero(visible & (cos_off >= np.cos(np.deg2rad(70.0))))
+    assert expected[0] == 48
+    assert np.flatnonzero(mode)[0] == expected[0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+@pytest.mark.parametrize(
+    "height_km, elevation, heading, limit, visible",
+    [
+        pytest.param(0.0, 0.1, 1, 70.0, True, id="surface-north"),
+        pytest.param(0.0, 0.0, 1, 70.0, True, id="tangent"),
+        pytest.param(-0.4, 10.0, 1, 70.0, True, id="below-datum"),
+        pytest.param(0.0, -0.1, -1, 70.0, False, id="surface-south"),
+        pytest.param(1.0, -0.5, 1, 70.0, False, id="below-local-horizontal"),
+        pytest.param(1.0, 0.1, 1, 70.0, True, id="above-local-horizontal"),
+        pytest.param(1.0, 0.1, 1, 65.0, False, id="outside-cone"),
+    ],
+)
+def test_in_fov_requires_local_horizon_and_off_nadir_cone(
+    backend: str,
+    nested: bool,
+    height_km: float,
+    elevation: float,
+    heading: int,
+    limit: float,
+    visible: bool,
+) -> None:
+    # Construct the line of sight in the local north/up basis at 45°N, 0°E.
+    # At 1 km, the -0.5° ray clears Earth but is below the local horizontal.
+    # At +0.1° the off-nadir angle is about 68.65°, between 65° and 70°.
+    up = np.array([1.0, 0.0, 1.0]) / np.sqrt(2.0)
+    north = np.array([-1.0, 0.0, 1.0]) / np.sqrt(2.0)
+    e2 = 1.0 - (1.0 - 1.0 / 298.257223563) ** 2
+    radius = 6_378_137.0 / np.sqrt(1.0 - 0.5 * e2)
+    site = radius * up * [1.0, 1.0, 1.0 - e2] + 1000.0 * height_km * up
+    el = np.deg2rad(elevation)
+    position = site + 2_500_000.0 * (heading * np.cos(el) * north + np.sin(el) * up)
+    point = InFOV(45.0, 0.0, alt_km=height_km, max_off_nadir_deg=limit)
+    mode, _ = _run_fov(backend, nested, point, position, np.array([0.0, 7600.0, 0.0]))
+    assert mode[0] == visible
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+def test_in_fov_rejects_coincident_points(backend: str, nested: bool) -> None:
+    point = InFOV(0.0, 0.0, alt_km=500.0, max_off_nadir_deg=90.0)
+    position = np.array([6_878_137.0, 0.0, 0.0])
+    with np.errstate(invalid="raise", divide="raise"):
+        mode, _ = _run_fov(backend, nested, point, position, np.array([0.0, 7600.0, 0.0]))
+    assert mode[0] == 0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_cone_and_elevation_resolve_near_zenith(backend: str) -> None:
+    # At the equator a 500 km vertical and 2 cm horizontal offset make the
+    # zenith angle 2.29 microdegrees and the off-nadir angle 2.13 microdegrees.
+    position = np.array([6_878_137.0, 0.02, 0.0])
+    velocity = np.array([0.0, 7600.0, 0.0])
+    for trigger in (
+        InFOV(0.0, 0.0, max_off_nadir_deg=1e-6),
+        GroundStationElevationAbove(0.0, 0.0, min_el_deg=90.0 - 1e-6),
+    ):
+        mode, _ = _run_fov(backend, False, trigger, position, velocity)
+        assert mode[0] == 0

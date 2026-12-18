@@ -1,4 +1,4 @@
-# SRP Model Projected Area
+# Projected Area
 
 `GenADCS.backends.python.dynamics.srp_model.projected_area`
 

@@ -1,9 +1,11 @@
 #include "augmented_attitude_mekf.hpp"
+#include "augmented_inputs_py.hpp"
+#include "skipped_updates_py.hpp"
+#include <cmath>
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include <cmath>
 #include <stdexcept>
 
 namespace py = pybind11;
@@ -152,7 +154,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                        std::optional<Eigen::Vector3d> initial_external_torque,
                        py::object external_torque_psd,
                        std::optional<Eigen::Matrix3d> inertia,
-                       py::object record_obj) {
+                       py::object record_obj, const std::string &propagation,
+                       std::vector<std::string> disturbance_torques,
+                       std::optional<Eigen::VectorXd> control_noise) {
              std::set<std::string> record;
              if (!record_obj.is_none()) {
                for (py::handle item : record_obj) {
@@ -197,7 +201,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                  initial_sensor_bias, estimate_inertia, init_j, j_psd,
                  estimate_residual_dipole, initial_residual_dipole, d_psd,
                  estimate_external_torque, initial_external_torque, t_psd,
-                 inertia, record);
+                 inertia, record, propagation,
+                 std::move(disturbance_torques), std::move(control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(),
@@ -213,7 +218,10 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
            py::arg("initial_external_torque") = std::nullopt,
            py::arg("external_torque_psd") = 0.0,
            py::arg("inertia") = std::nullopt,
-           py::arg("record") = py::tuple())
+           py::arg("record") = py::tuple(),
+           py::arg("propagation") = "dynamics",
+           py::arg("disturbance_torques") = std::vector<std::string>{},
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeMEKF &self) -> py::object {
                                if (self.sensor_bias_psd_is_scalar) {
@@ -276,36 +284,33 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
           return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
         });
 
-  m.def("step_augmented",
-        [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state,
-           Eigen::MatrixXd p, Eigen::Matrix3d acceleration_psd,
-           Eigen::VectorXd aug_psd, std::array<Eigen::Index, 8> aug_meta,
-           Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> sensor_bias_map,
-           Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
-           Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
-           std::vector<Sensor> sensors,
-           std::optional<Eigen::Vector3d> mag_field_i) {
-          auto s = AugmentedAttitudeMEKF::step_augmented(
-              q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta,
-              sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-              dt, readings, sensors,
-              mag_field_i.has_value() ? &(*mag_field_i) : nullptr);
-          return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
-        },
-        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"),
-        py::arg("acceleration_psd"), py::arg("aug_psd"), py::arg("aug_meta"),
-        py::arg("sensor_bias_map"), py::arg("nominal_inertia"),
-        py::arg("applied_torque"), py::arg("wheel_momentum"), py::arg("dt"),
-        py::arg("readings"), py::arg("sensors"),
-        py::arg("mag_field_i") = std::nullopt);
+  m.def(
+      "step_augmented",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
+         Eigen::Matrix3d acceleration_psd, Eigen::VectorXd aug_psd,
+         std::array<Eigen::Index, 8> aug_meta,
+         Eigen::Matrix<Eigen::Index, Eigen::Dynamic, Eigen::Dynamic> sensor_bias_map,
+         Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
+         Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
+         std::vector<Sensor> sensors, std::optional<Eigen::Vector3d> mag_field_i) {
+        check_bias_map(sensor_bias_map, sensors, aug_meta[0]);
+        const CountedSensors counted(std::move(sensors));
+        auto s = AugmentedAttitudeMEKF::step_augmented(
+            q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+            nominal_inertia, applied_torque, wheel_momentum, dt, readings, counted.sensors(),
+            mag_field_i.has_value() ? &(*mag_field_i) : nullptr);
+        counted.warn();
+        return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("acceleration_psd"),
+      py::arg("aug_psd"), py::arg("aug_meta"), py::arg("sensor_bias_map"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("dt"), py::arg("readings"), py::arg("sensors"),
+      py::arg("mag_field_i") = std::nullopt);
 
-  m.def("sample_augmented_mekf",
-        &AugmentedAttitudeMEKF::sample_augmented_mekf,
-        py::call_guard<py::gil_scoped_release>(),
-        py::arg("estimator"), py::arg("times"), py::arg("truth"),
-        py::arg("readings"), py::arg("sensors"), py::arg("interval"),
-        py::arg("fields"), py::arg("satellite_inertia") = std::nullopt,
-        py::arg("applied_torques") = Eigen::MatrixXd(),
-        py::arg("wheel_momenta") = Eigen::MatrixXd(),
-        py::arg("mag_fields_i") = Eigen::MatrixXd());
+  m.def("sample_augmented_mekf", counted_sample(&AugmentedAttitudeMEKF::sample_augmented_mekf),
+        py::arg("estimator"), py::arg("times"), py::arg("truth"), py::arg("readings"),
+        py::arg("sensors"), py::arg("interval"), py::arg("fields"),
+        py::arg("satellite_inertia") = std::nullopt, py::arg("applied_torques") = Eigen::MatrixXd(),
+        py::arg("wheel_momenta") = Eigen::MatrixXd(), py::arg("mag_fields_i") = Eigen::MatrixXd());
 }

@@ -3,7 +3,7 @@
 Positions are metres, Julian dates are UTC, and density is kg/m³. The model
 uses default F10.7 = F10.7A = 150 sfu and Ap = 4 when indices are omitted.
 :class:`NRLMSISE00` can instead pin indices or look them up by date in a
-recorded :class:`~GenADCS.backends.python.environment.atmosphere.space_weather.space_weather.SpaceWeather`
+recorded :class:`~GenADCS.backends.python.environment.atmosphere.space_weather.SpaceWeather`
 table. The numerical model and coefficient tables are implemented in Numba
 modules.
 """
@@ -22,6 +22,13 @@ from GenADCS.backends.python.helpers.math.time import (
 from ..atmospheric_model import AtmosphericModel
 from ..space_weather.space_weather import SpaceWeather, space_weather_indices
 from ._nrlmsise00_core import msis_gtd7
+
+
+@njit(cache=True, nogil=True)
+def _checked_density(density: float) -> float:
+    if not np.isfinite(density) or density < 0.0:
+        raise ValueError("NRLMSISE-00 returned a negative or nonfinite density")
+    return density
 
 
 @njit(cache=True, nogil=True)
@@ -63,7 +70,7 @@ def nrlmsise00_density_geodetic(
     """
     local_solar_time = (seconds_utc / 3600.0 + longitude_deg / 15.0) % 24.0
     ap_history = np.full(7, -1.0)
-    return msis_gtd7(
+    density = msis_gtd7(
         day_of_year_utc,
         seconds_utc,
         altitude_km,
@@ -76,6 +83,7 @@ def nrlmsise00_density_geodetic(
         ap_history,
         effective_density,
     ).d[5]
+    return _checked_density(density)
 
 
 @njit(cache=True, nogil=True)
@@ -127,9 +135,10 @@ def nrlmsise00_density(
         if len(ap_array) != 7:
             raise ValueError("ap_array must contain seven Ap values")
         ap_history = ap_array
-    return msis_gtd7(
+    density = msis_gtd7(
         doy, sec, alt_km, lat, lon, lst, f107a, f107, ap, ap_history, effective_density
     ).d[5]
+    return _checked_density(density)
 
 
 class NRLMSISE00(AtmosphericModel):

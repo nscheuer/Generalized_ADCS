@@ -74,14 +74,37 @@ adcs = ADCSSubsystem(sensors=[GNSS(noise, np.zeros(6)), ...], estimator=Attitude
 fmt = ResultsFormat(estimated_position=True, estimated_velocity=True, estimated_orbit_covariance=True)
 ```
 
-With `use_estimated_orbit=True` (the default, as in 0.2.2) the attitude
-estimator's reference models (magnetic field, Sun vector, Earth vector) and
-the controller's goal use the estimated position and velocity once an
-estimate exists, and the true orbit before that. With `False` the estimator
-runs and is recorded, but everything else keeps the true orbit; the attitude
-results are then identical to a run without an orbit estimator. Sensor
-readings, OBC conditions (eclipse, ground station) and the recorded
-`goal_attitude`/`goal_rate` always use the true orbit.
+An explicit `OnboardInputs` selection takes precedence over
+`use_estimated_orbit`. With `orbit="estimated"`, the OBC, controller and
+attitude filter use onboard navigation. An orbital condition before the first
+measurement requires a prior. An attitude filter may also need an orbit to
+predict environmental torques or compute magnetic, Sun and Earth references.
+If a required orbit is missing, the run stops unless the caller selected
+`on_missing="inhibit"`. The filter cannot use a later GNSS fix to fill an
+earlier interval. With `orbit="ideal"` these consumers use the simulated
+orbit even if an orbit estimate is also being recorded. See
+{doc}`Onboard inputs <obc_subsystem>` for the other state sources.
+
+With an orbit estimator and the default `use_estimated_orbit=True`, a
+controller that needs an orbit uses the navigation solution after the
+current GNSS sample. If no receiver has supplied a fix and the filter
+has no prior, the first such command now stops the run. Older runs used
+the true spacecraft position and velocity before the first fix.
+
+For example, a spacecraft with `OrbitGNSS` can coast with its receiver
+off, then enable it on entry to nadir pointing. A fix on the entry tick
+is sufficient. If the mission needs to point before the first fix, supply
+an `OrbitEKF` prior. After a fix, `OrbitGNSS` keeps its last solution
+through a dropout. Fixed quaternion, rate and inertial vector goals need
+no navigation solution. Neither do B-dot, B-cross and passive modes.
+
+When `onboard_inputs` is omitted, set `use_estimated_orbit=False` to give controllers and attitude filters the
+true orbit while still recording the orbit estimator. Without an orbit
+estimator these paths continue to use the true orbit. Attitude-estimator
+reference models (magnetic field, Sun vector, Earth vector) still use the
+true orbit until an estimate exists. Sensor readings, OBC conditions
+(eclipse, ground station) and the geometric `goal_attitude` and `goal_rate`
+logs always use the true orbit.
 
 The `expected_reading_missing` counter uses the orbit selected for the attitude
 estimator. For example, a biased GNSS reading can put the estimated spacecraft
@@ -197,10 +220,10 @@ tests).
 ```{toctree}
 :maxdepth: 1
 
-Orbit Estimator Base <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/base>
+Base <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/base>
 Orbit EKF <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/orbit_ekf>
 Orbit GNSS <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/orbit_gnss>
-Orbit Estimator Runtime <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/runtime>
+Runtime <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/runtime>
 ```
 
 <!-- Python module pages: generated end -->

@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
-CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
+CoarseSunSensor::CoarseSunSensor(V p, QuatArray q, QuatArray m, V n, double sens, double sat,
                                  double var, double b, double fov,
                                  bool est_bias, double albedo_value,
                                  double radius)
@@ -17,14 +17,20 @@ CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
       bias(b), fov_half_angle(fov), estimate_bias(est_bias) {
   const double norm = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] +
                                 normal[2] * normal[2]);
-  if (norm == 0 || sensitivity <= 0 || saturation_value <= 0) {
-    throw std::invalid_argument(
-        "normal must be nonzero; sensitivity and saturation positive");
+  if (norm == 0) {
+    throw std::invalid_argument("normal must be nonzero");
   }
-  if (noise_variance <= 0 || fov_half_angle <= 0 ||
-      fov_half_angle > std::acos(-1.0) / 2) {
-    throw std::invalid_argument(
-        "noise variance and FOV must be positive; FOV <= pi/2");
+  if (sensitivity <= 0) {
+    throw std::invalid_argument("sensitivity must be positive");
+  }
+  if (saturation_value <= 0) {
+    throw std::invalid_argument("saturation_value must be positive");
+  }
+  if (noise_variance <= 0) {
+    throw std::invalid_argument("noise_variance must be positive");
+  }
+  if (fov_half_angle <= 0 || fov_half_angle > std::acos(-1.0) / 2) {
+    throw std::invalid_argument("fov_half_angle must be in (0, pi/2]");
   }
   for (double &x : normal) {
     x /= norm;
@@ -54,8 +60,7 @@ CoarseSunSensor::V CoarseSunSensor::sun_from_earth(const V &s,
   return {{s[0] + p[0], s[1] + p[1], s[2] + p[2]}};
 }
 
-double CoarseSunSensor::earthshine_measurement(const V &s, const Q &q,
-                                               const V &p) const {
+double CoarseSunSensor::earthshine_measurement(const V &s, const QuatArray &q, const V &p) const {
   if (albedo == 0.0) {
     return 0.0;
   }
@@ -73,11 +78,11 @@ void CoarseSunSensor::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
   std::array<double, 1> value{bias};
   sensor_bias::advance(bias_model, value, elapsed_seconds, standard_normal_draw,
-                       seed);
+                       seed, random_stream);
   bias = value[0];
 }
 
-double CoarseSunSensor::measure(const V &sun, const Q &attitude, bool with_bias,
+double CoarseSunSensor::measure(const V &sun, const QuatArray &attitude, bool with_bias,
                                 bool with_noise, double earthshine) {
   double draw = 0;
   if (with_noise) {
@@ -100,46 +105,42 @@ double CoarseSunSensor::measure(const V &sun, const Q &attitude, bool with_bias,
       noise_std, saturation_value, with_bias, with_noise, draw, earthshine);
 }
 
-double CoarseSunSensor::noiseless_biasfree_measurement(const V &s,
-                                                       const Q &q) const {
+double CoarseSunSensor::noiseless_biasfree_measurement(const V &s, const QuatArray &q) const {
   return const_cast<CoarseSunSensor *>(this)->measure(s, q, false, false);
 }
-double CoarseSunSensor::noiseless_biased_measurement(const V &s,
-                                                     const Q &q) const {
+double CoarseSunSensor::noiseless_biased_measurement(const V &s, const QuatArray &q) const {
   return const_cast<CoarseSunSensor *>(this)->measure(s, q, true, false);
 }
-double CoarseSunSensor::noisy_biasfree_measurement(const V &s, const Q &q) {
+double CoarseSunSensor::noisy_biasfree_measurement(const V &s, const QuatArray &q) {
   return measure(s, q, false, true);
 }
-double CoarseSunSensor::noisy_biased_measurement(const V &s, const Q &q) {
+double CoarseSunSensor::noisy_biased_measurement(const V &s, const QuatArray &q) {
   return measure(s, q, true, true);
 }
-double CoarseSunSensor::noiseless_biasfree_measurement(const V &s, const Q &q,
+double CoarseSunSensor::noiseless_biasfree_measurement(const V &s, const QuatArray &q,
                                                        const V &p) const {
   return const_cast<CoarseSunSensor *>(this)->measure(
       s, q, false, false, earthshine_measurement(s, q, p));
 }
-double CoarseSunSensor::noiseless_biased_measurement(const V &s, const Q &q,
+double CoarseSunSensor::noiseless_biased_measurement(const V &s, const QuatArray &q,
                                                      const V &p) const {
   return const_cast<CoarseSunSensor *>(this)->measure(
       s, q, true, false, earthshine_measurement(s, q, p));
 }
-double CoarseSunSensor::noisy_biasfree_measurement(const V &s, const Q &q,
-                                                   const V &p) {
+double CoarseSunSensor::noisy_biasfree_measurement(const V &s, const QuatArray &q, const V &p) {
   return measure(s, q, false, true, earthshine_measurement(s, q, p));
 }
-double CoarseSunSensor::noisy_biased_measurement(const V &s, const Q &q,
-                                                 const V &p) {
+double CoarseSunSensor::noisy_biased_measurement(const V &s, const QuatArray &q, const V &p) {
   return measure(s, q, true, true, earthshine_measurement(s, q, p));
 }
 double CoarseSunSensor::jacobian_bias() const { return 1.0; }
 
 template <typename Delta>
-CoarseSunSensor::V
-CoarseSunSensor::earthshine_jacobian(const V &s, const Q &q, const Delta &d,
-                                     int kind, const V &p) const {
-  V row = kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment,
-                                                normal, sensitivity, d, kind);
+CoarseSunSensor::V CoarseSunSensor::earthshine_jacobian(const V &s, const QuatArray &q,
+                                                        const Delta &d, int kind,
+                                                        const V &p) const {
+  V row = kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment, normal,
+                                                sensitivity, d, kind);
   if (albedo == 0.0) {
     return row;
   }
@@ -151,49 +152,41 @@ CoarseSunSensor::earthshine_jacobian(const V &s, const Q &q, const Delta &d,
   }
   return row;
 }
-CoarseSunSensor::V
-CoarseSunSensor::jacobian_relative_quaternion(const V &s, const Q &q,
-                                              const Q &d, const V &p) const {
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_quaternion(const V &s, const QuatArray &q,
+                                                                 const QuatArray &d,
+                                                                 const V &p) const {
   return earthshine_jacobian(s, q, d, 0, p);
 }
-CoarseSunSensor::V CoarseSunSensor::jacobian_relative_mrp(const V &s,
-                                                          const Q &q,
-                                                          const V &d,
-                                                          const V &p) const {
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_mrp(const V &s, const QuatArray &q,
+                                                          const V &d, const V &p) const {
   return earthshine_jacobian(s, q, d, 1, p);
 }
-CoarseSunSensor::V
-CoarseSunSensor::jacobian_relative_angle_vector(const V &s, const Q &q,
-                                                const V &d,
-                                                const V &p) const {
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_angle_vector(const V &s, const QuatArray &q,
+                                                                   const V &d, const V &p) const {
   return earthshine_jacobian(s, q, d, 2, p);
 }
 
-CoarseSunSensor::V
-CoarseSunSensor::jacobian_relative_quaternion(const V &s, const Q &q,
-                                              const Q &d) const {
-  return kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment,
-                                               normal, sensitivity, d, 0);
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_quaternion(const V &s, const QuatArray &q,
+                                                                 const QuatArray &d) const {
+  return kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment, normal, sensitivity,
+                                               d, 0);
 }
-CoarseSunSensor::V CoarseSunSensor::jacobian_relative_mrp(const V &s,
-                                                          const Q &q,
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_mrp(const V &s, const QuatArray &q,
                                                           const V &d) const {
   return kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment,
                                                normal, sensitivity, d, 1);
 }
-CoarseSunSensor::V
-CoarseSunSensor::jacobian_relative_angle_vector(const V &s, const Q &q,
-                                                const V &d) const {
-  return kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment,
-                                               normal, sensitivity, d, 2);
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_angle_vector(const V &s, const QuatArray &q,
+                                                                   const V &d) const {
+  return kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment, normal, sensitivity,
+                                               d, 2);
 }
-bool CoarseSunSensor::availability(const V &s, const Q &q, bool visible) const {
+bool CoarseSunSensor::availability(const V &s, const QuatArray &q, bool visible) const {
   return kernels::coarse_sun_available(s, q, orientation, misalignment, normal,
                                        fov_half_angle, enabled, visible);
 }
-CoarseSunSensor::M
-CoarseSunSensor::fisher_information_matrix(const V &s, const Q &q,
-                                           bool visible) const {
+CoarseSunSensor::M CoarseSunSensor::fisher_information_matrix(const V &s, const QuatArray &q,
+                                                              bool visible) const {
   if (availability(s, q, visible)) {
     return kernels::coarse_sun_information(s, q, orientation, misalignment,
                                            normal, sensitivity, noise_variance);
