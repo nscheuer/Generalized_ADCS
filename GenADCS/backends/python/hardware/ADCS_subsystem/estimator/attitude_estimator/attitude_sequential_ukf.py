@@ -389,6 +389,7 @@ def _correct_unscented(
     w_c: np.ndarray,
     r: np.ndarray,
     residual: np.ndarray,
+    gyro_mount: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
@@ -402,7 +403,14 @@ def _correct_unscented(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
     )
     w_next = w + delta[3:]
-    p_raw = p - gain @ p_zz @ gain.T
+    if gyro_mount is not None:
+        # Joseph form for H = [0, mount]. Avoid subtracting nearly equal
+        # covariances when gyro noise is small compared to rate uncertainty.
+        a = np.eye(6)
+        a[:, 3:] -= gain @ gyro_mount
+        p_raw = a @ p @ a.T + gain @ r @ gain.T
+    else:
+        p_raw = p - gain @ p_zz @ gain.T
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
     # to first order in (e - delta), for any size of delta.
@@ -696,15 +704,14 @@ def step(
         if kind == 0:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_pts = z_pts - z_mean
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
-                    q, w, p, dx_pts, dz_pts, w_c, r, residual
+                    q, w, p, dx_pts, dz_pts, w_c, r, residual, mount
                 )
             except Exception:
                 if skipped is not None:

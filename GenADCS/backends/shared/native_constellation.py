@@ -31,6 +31,7 @@ from .space_weather import (
 from .validation import (
     normalize_model_satellites,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 
@@ -89,6 +90,9 @@ def simulate_native_constellation(
         # A member's estimators share one model. Its controllers read only the
         # nominal mounting and the actuators, which the default leaves as they are.
         assumed.append(entries[0][1] if model_sat is None and entries else model_sat)
+        # Other solvers delegate to simulate(), which issues its own warning.
+        if synchronous:
+            warn_if_mekf_step_unreliable(sat, solver)
 
     check_fleet_biases(resultsformat, sat_list, model_list)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
