@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from GenADCS.backends.shared.onboard_inputs import FleetInputs
 from GenADCS.backends.shared.constellation import member_threads
 from GenADCS.backends.shared.native_constellation import Members, simulate_native_constellation
 from GenADCS.backends.shared.simulationresult import SimulationResult
@@ -77,6 +78,8 @@ def simulate_constellation(
     seed: int | np.integer = 0,
     model_satellites=None,
     estimator_models=None,
+    *,
+    onboard_inputs: FleetInputs = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites synchronously in C++.
 
@@ -95,6 +98,7 @@ def simulate_constellation(
         seed,
         model_satellites,
         estimator_models=estimator_models,
+        onboard_inputs=onboard_inputs,
         expected="C",
         integrate_rk4=_integrate_rk4,
         simulate=simulate,

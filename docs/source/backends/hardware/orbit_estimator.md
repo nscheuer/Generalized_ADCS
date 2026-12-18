@@ -74,6 +74,17 @@ adcs = ADCSSubsystem(sensors=[GNSS(noise, np.zeros(6)), ...], estimator=Attitude
 fmt = ResultsFormat(estimated_position=True, estimated_velocity=True, estimated_orbit_covariance=True)
 ```
 
+An explicit `OnboardInputs` selection takes precedence over
+`use_estimated_orbit`. With `orbit="estimated"`, the OBC, controller and
+attitude filter use onboard navigation. An orbital condition before the first
+measurement requires a prior. An attitude filter may also need an orbit to
+predict environmental torques or compute magnetic, Sun and Earth references.
+If a required orbit is missing, the run stops unless the caller selected
+`on_missing="inhibit"`. The filter cannot use a later GNSS fix to fill an
+earlier interval. With `orbit="ideal"` these consumers use the simulated
+orbit even if an orbit estimate is also being recorded. See
+{doc}`Onboard inputs <obc_subsystem>` for the other state sources.
+
 With an orbit estimator and the default `use_estimated_orbit=True`, a
 controller that needs an orbit uses the navigation solution after the
 current GNSS sample. If no receiver has supplied a fix and the filter
@@ -87,7 +98,7 @@ an `OrbitEKF` prior. After a fix, `OrbitGNSS` keeps its last solution
 through a dropout. Fixed quaternion, rate and inertial vector goals need
 no navigation solution. Neither do B-dot, B-cross and passive modes.
 
-Set `use_estimated_orbit=False` to give controllers and attitude filters the
+When `onboard_inputs` is omitted, set `use_estimated_orbit=False` to give controllers and attitude filters the
 true orbit while still recording the orbit estimator. Without an orbit
 estimator these paths continue to use the true orbit. Attitude-estimator
 reference models (magnetic field, Sun vector, Earth vector) still use the

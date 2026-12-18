@@ -250,6 +250,7 @@ from GenADCS.backends.shared.montecarlo import (
     simulate_mc as simulate_mc,
 )
 from GenADCS.backends.shared.montecarlo_model import with_model_dipole
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs
 from GenADCS.backends.shared.session import SimulationSession as SimulationSession
 
 from .simulate import MonteCarloResult as MonteCarloResult
@@ -395,6 +396,7 @@ __all__ = [
     "KeplerianOrbitalPropagator",
     "LinearDrift",
     "MCConfig",
+    "OnboardInputs",
     "MagneticFieldModel",
     "Magnetorquer",
     "MonteCarloConfig",

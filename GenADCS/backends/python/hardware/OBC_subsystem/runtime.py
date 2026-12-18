@@ -1044,6 +1044,57 @@ def _restart_fired_timers(
             work[_OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
 
 
+@njit(cache=True, nogil=True)
+def unavailable_signal(obc: OBCRuntime, slot: int) -> str:
+    """Name the dependencies of the first unresolved monitor or transition."""
+    index = abs(slot) - 1
+    if slot < 0:
+        kind = obc.fdir_monitor_kinds[index]
+        if kind == _FDIR_ANGULAR_RATE:
+            return "angular_rate"
+        if kind == _FDIR_COV:
+            return "covariance"
+        if kind == _FDIR_WHEEL_SAT:
+            return "wheel_momentum"
+        return "attitude or orbit reference"
+    if index >= obc.cond_trans_target.size:
+        return "orbit"
+    signal = ""
+    for op in range(obc.cond_trans_op_start[index], obc.cond_trans_op_end[index]):
+        kind = obc.cond_op_kind[op]
+        if kind in (_COND_RATE_ABOVE, _COND_RATE_BELOW):
+            needed = "angular_rate"
+        elif kind in (_COND_ACE_ABOVE, _COND_ACE_BELOW):
+            needed = "attitude or orbit reference"
+        elif kind in (_COND_RATE_ERR_ABOVE, _COND_RATE_ERR_BELOW):
+            needed = "angular_rate or attitude/orbit reference"
+        elif kind in (
+            _COND_ALT_ABOVE,
+            _COND_ALT_BELOW,
+            _COND_IN_FOV,
+            _COND_IN_ECLIPSE,
+            _COND_GS_ELEV_ABOVE,
+        ):
+            needed = "orbit"
+        elif kind in (_COND_SUN_ANGLE_ABOVE, _COND_SUN_ANGLE_BELOW):
+            needed = "attitude or orbit"
+        elif kind in (_COND_COV_ABOVE, _COND_COV_BELOW):
+            needed = "covariance"
+        elif kind in (
+            _COND_WHEEL_ABOVE,
+            _COND_WHEEL_BELOW,
+            _COND_WHEEL_SAT_ABOVE,
+            _COND_WHEEL_SAT_BELOW,
+        ):
+            needed = "wheel_momentum"
+        else:
+            continue
+        if len(signal) and signal != needed:
+            return "compound condition input (attitude, angular_rate, orbit, wheel_momentum or covariance)"
+        signal = needed
+    return signal if len(signal) else "condition input"
+
+
 @njit(cache=True, nogil=True, inline="always")
 def _rate_norm(x: float, y: float, z: float) -> float:
     """Avoid overflow and underflow from squaring the components before comparison."""

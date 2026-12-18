@@ -65,7 +65,7 @@ public:
       bool use_estimated_orbit = true, const EstimatorModels *models = nullptr,
       const GNSSNoiseFactors *gnss_model = nullptr);
   void allocate(Eigen::Index rows);
-  void sample(const Vector &state, double time, std::uint64_t tick);
+  void sample(const Vector &state, double time, std::uint64_t tick, int mode = 0);
   void record(Eigen::Index row);
   void set_sensor_enabled(const std::vector<bool> &enabled);
   // Close a held-torque interval before an actuator mask takes effect.
@@ -82,8 +82,11 @@ public:
   bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
-  /// Position and velocity the attitude references and the goal use: the
-  /// orbit estimate when it exists and is selected, otherwise the truth.
+  /// A requested estimate has no implicit fallback before the first fix.
+  bool missing_orbit() const {
+    return runtime_.onboard_inputs && !runtime_.onboard_inputs->ideal_orbit &&
+           (!orbit_estimator_ || !orbit_estimate_.valid);
+  }
   Eigen::Matrix<double, 6, 1> orbit_reference(const Vector &state) const;
   /// Call after sampling, only for a controller that needs an orbit.
   void require_controller_orbit(int mode) const;
@@ -112,6 +115,7 @@ private:
   bool gyro_valid_ = false;
   bool recover_ = false;
   std::size_t satellite_index_ = 0;
+  bool missing_attitude_orbit(double time) const;
   void update_attitude(const Vector &state, double time);
   void check_solution();
   const char *estimator_name() const;
