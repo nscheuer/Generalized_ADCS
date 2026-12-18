@@ -29,6 +29,7 @@ from GenADCS import (
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     KeplerianOrbitalPropagator,
     Magnetorquer,
     OrbitalSolver,
@@ -184,4 +185,5 @@ def test_bdot_evaluates_active_goal_even_without_recording(backend, path, record
             _solver(path, tf=0.0),
             backend=backend,
             resultsformat=ResultsFormat(N=1, goal_attitude=record),
+            onboard_inputs=OnboardInputs(attitude="ideal", orbit="ideal"),
         )

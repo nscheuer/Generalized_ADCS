@@ -957,18 +957,27 @@ def step_ctrl(
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
         inhibit = estimator_kind < 0
-        if orbit_rt is not None and selected and not independent:
+        evaluate_reference = True
+        if orbit_rt is not None and selected:
             options = orbit_rt.sources
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
+            # Keep validating a configured reference when it can be formed.
+            # A sensor-only law must also run without navigation or attitude.
+            if independent:
+                evaluate_reference = (
+                    not needs_attitude or options.ideal_attitude or estimator_kind > 0
+                ) and not (orbit_missing and _orbital_goal(target))
             if options.ideal_attitude:
                 ctrl_q = y[:4]
-            elif estimator_kind <= 0 and not needs_attitude:
+            elif estimator_kind <= 0 and (independent or not needs_attitude):
                 ctrl_q = np.array([1.0, 0.0, 0.0, 0.0])
             if options.ideal_rate:
                 ctrl_w = y[4:7]
             rate_valid = estimator_kind > 0
             if loaded_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
                 rate_valid = est_work is not None and est_work[GYRO_VALID] != 0
+            if independent and not options.ideal_rate and not rate_valid:
+                ctrl_w = np.zeros(3)
             missing = ""
             if needs_attitude and not options.ideal_attitude and estimator_kind <= 0:
                 missing = "attitude"
@@ -977,7 +986,7 @@ def step_ctrl(
             elif orbit_missing and _orbital_goal(target):
                 missing = "orbit"
             # A numerical failure has its own bounded recovery policy.
-            if est_work is None or not est_work[FAULT_AGE]:
+            if not independent and (est_work is None or not est_work[FAULT_AGE]):
                 inhibit = len(missing) > 0
                 if inhibit and options.strict:
                     raise ValueError(
@@ -1023,7 +1032,7 @@ def step_ctrl(
         )
         q_g, w_g, goal_axis, roll = controller_goal(
             law,
-            0 if selected and independent else active_adcs_goal,
+            active_adcs_goal if evaluate_reference else 0,
             adcs_sm_runtime,
             reference,
             cur_jd,
