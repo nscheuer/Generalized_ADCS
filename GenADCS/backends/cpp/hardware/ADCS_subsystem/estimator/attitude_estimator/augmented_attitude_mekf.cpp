@@ -45,6 +45,8 @@ Eigen::Matrix3d build_inertia(const Eigen::Matrix<double, 6, 1> &j6) {
   return j;
 }
 
+} // namespace
+
 Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                           const Eigen::VectorXd &aug_state,
                           const std::array<Eigen::Index, 8> &aug_meta,
@@ -80,6 +82,39 @@ Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
   return j.ldlt().solve(rhs);
 }
 
+Eigen::MatrixXd
+omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                   const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
+                   const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+                   const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
+  const Eigen::Matrix3d j =
+      aug_meta[1] == 1 ? build_inertia(aug_state.segment<6>(aug_meta[2])) : nominal_inertia;
+  Eigen::MatrixXd jacobian = Eigen::MatrixXd::Zero(3, 6 + aug_state.size());
+  if (aug_meta[3] == 1 && mag_field_i.allFinite()) {
+    const Eigen::Index idx_d = aug_meta[4];
+    const Eigen::Matrix3d r_bi = quat(q).normalized().toRotationMatrix();
+    const Eigen::Matrix3d field_cross = skew(Eigen::Vector3d(r_bi * mag_field_i));
+    jacobian.leftCols<3>() = -(skew(Eigen::Vector3d(aug_state.segment<3>(idx_d))) * field_cross);
+    jacobian.middleCols(6 + idx_d, 3) = -field_cross;
+  }
+  jacobian.middleCols<3>(3) = skew(Eigen::Vector3d(j * w + wheel_momentum)) - skew(w) * j;
+  if (aug_meta[1] == 1) {
+    const Eigen::Vector3d wdot = omega_dot(q, w, aug_state, aug_meta, nominal_inertia,
+                                           applied_torque, wheel_momentum, mag_field_i);
+    for (int k = 0; k < 6; ++k) {
+      Eigen::Matrix<double, 6, 1> unit = Eigen::Matrix<double, 6, 1>::Zero();
+      unit[k] = 1.0;
+      const Eigen::Matrix3d e = build_inertia(unit);
+      jacobian.col(6 + aug_meta[2] + k) = -(e * wdot) - w.cross(e * w);
+    }
+  }
+  if (aug_meta[5] == 1) {
+    jacobian.middleCols(6 + aug_meta[6], 3) = Eigen::Matrix3d::Identity();
+  }
+  return j.ldlt().solve(jacobian);
+}
+
+namespace {
 std::pair<Eigen::Vector4d, Eigen::Vector3d> rk4_propagate_state(
     const Eigen::Vector4d &q, const Eigen::Vector3d &w,
     const Eigen::VectorXd &aug_state,
@@ -445,6 +480,10 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
   const bool dynamic_mode =
       (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
 
+  // The simulation passes its process model: the mean and transition of
+  // AugmentedProcess, as Python augmented_process.predict_mekf and Rust
+  // AugmentedProcess::predict_mekf. Without one this is the standalone
+  // prediction, as Python and Rust predict_augmented.
   if (process) {
     auto [next_q, next_w] = process->predict(q, w, aug_state, dt);
     Eigen::MatrixXd transition;
@@ -477,49 +516,8 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     f_mat.topLeftCorner<3, 3>() = -skew(w);
     f_mat.block<3, 3>(0, 3) = -Eigen::Matrix3d::Identity();
 
-    const double eps = 1e-6;
-    for (int j = 0; j < 3; ++j) {
-      Eigen::Vector3d d = Eigen::Vector3d::Zero();
-      d[j] = eps;
-      const Eigen::Vector4d qp = vec(expmap(d) * quat(q));
-      const Eigen::Vector4d qm = vec(expmap(-d) * quat(q));
-      const Eigen::Vector3d fp =
-          omega_dot(qp, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      const Eigen::Vector3d fm =
-          omega_dot(qm, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      f_mat.block<3, 1>(3, j) = (fp - fm) / (2.0 * eps);
-    }
-
-    for (int j = 0; j < 3; ++j) {
-      Eigen::Vector3d wp = w;
-      Eigen::Vector3d wm = w;
-      wp[j] += eps;
-      wm[j] -= eps;
-      const Eigen::Vector3d fp =
-          omega_dot(q, wp, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      const Eigen::Vector3d fm =
-          omega_dot(q, wm, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      f_mat.block<3, 1>(3, 3 + j) = (fp - fm) / (2.0 * eps);
-    }
-
-    for (Eigen::Index j = 0; j < n_aug; ++j) {
-      const double step_j = eps * std::max(1.0, std::abs(aug_state[j]));
-      Eigen::VectorXd ap = aug_state;
-      Eigen::VectorXd am = aug_state;
-      ap[j] += step_j;
-      am[j] -= step_j;
-      const Eigen::Vector3d fp =
-          omega_dot(q, w, ap, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      const Eigen::Vector3d fm =
-          omega_dot(q, w, am, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      f_mat.block<3, 1>(3, 6 + j) = (fp - fm) / (2.0 * step_j);
-    }
+    f_mat.middleRows(3, 3) = omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia,
+                                                applied_torque, wheel_momentum, mag_field_i);
 
     const Eigen::MatrixXd f_dt = f_mat * dt;
     const Eigen::MatrixXd f_dt2 = f_dt * f_dt;
