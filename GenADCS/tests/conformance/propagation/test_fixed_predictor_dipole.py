@@ -169,3 +169,23 @@ def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
     with pytest.warns(UserWarning, match="legacy residual_dipole"):
         replay = run.rerun()
     np.testing.assert_array_equal(replay.satellites["sat_000"].fields["estimated_rate"], expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_explicit_moment_keeps_each_members_own_hardware(backend: str, tmp_path: Path) -> None:
+    # Reusing one physical design in a fleet is common. On reload each
+    # member becomes its own object, so edits must follow that member.
+    sat = g.Satellite(g.SatelliteGeometry(4.0, np.diag([0.08, 0.06, 0.05])), g.ADCSSubsystem())
+    env, dyn, state, solver = _inputs()
+    models = [g.with_model_dipole(sat, np.zeros(3)), g.with_model_dipole(sat, dyn)]
+    result = g.simulate_constellation(
+        [sat, sat], env, dyn, [state, state], solver, backend=backend, model_satellites=models
+    )
+    restored = g.SimulationResult.load(result.save(tmp_path / "members.h5")).to_inputs()
+    first, second = restored["satellites"]
+    a, b = restored["model_satellites"]
+    assert first is not second
+    assert a.design_satellite is first
+    assert b.design_satellite is second
+    np.testing.assert_array_equal(a.model_residual_dipole, 0.0)
+    np.testing.assert_array_equal(b.model_residual_dipole, MOMENT)

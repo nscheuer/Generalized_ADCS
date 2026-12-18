@@ -130,9 +130,13 @@ def _encode_models(models, plants, backend: str):
     plants = _as_list(plants)
     indices = {id(plant): i for i, plant in enumerate(plants)}
 
-    def encode(model):
+    def encode(model, member=None):
         if model is None:
             return None
+        # A repeated plant becomes one object per member on replay. Preserve
+        # each own-plant reference, including inside a fixed dipole model.
+        if member is not None and member < len(plants) and model is plants[member]:
+            return {"plant_index": member}
         if id(model) in indices:
             return {"plant_index": indices[id(model)]}
         dipole = getattr(model, "model_residual_dipole", None)
@@ -141,7 +145,7 @@ def _encode_models(models, plants, backend: str):
 
             design = model.design_satellite
             return {
-                "design_satellite": encode(design),
+                "design_satellite": encode(design, member),
                 "model_residual_dipole": with_model_dipole(design, dipole).model_residual_dipole,
             }
         try:
@@ -150,12 +154,7 @@ def _encode_models(models, plants, backend: str):
             raise NotStoredError(f"cannot save model satellite: {exc}") from exc
 
     if isinstance(models, (list, tuple)):
-        # A repeated plant becomes one object per member on replay. Keep an
-        # explicit own-plant calibration bound to that member after editing.
-        return [
-            {"plant_index": i} if i < len(plants) and model is plants[i] else encode(model)
-            for i, model in enumerate(models)
-        ]
+        return [encode(model, i) for i, model in enumerate(models)]
     return encode(models)
 
 
