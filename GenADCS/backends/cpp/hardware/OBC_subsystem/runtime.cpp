@@ -1111,16 +1111,13 @@ static bool visible(const Eigen::Vector3d &sat, const PlaceECEF &place, double l
          std::atan2(rel.cross(sat).norm(), rel.dot(sat)) <= limit + tol;
 }
 
-static bool eval_cond_rpn(int op_start, int op_end,
-                          const Eigen::Ref<const Eigen::VectorXd> &y,
-                          double elapsed_s, double epoch_jd,
-                          const OBCRuntime &obc, std::vector<double> &work,
-                          double ace_rad, double cov_trace,
-                          bool in_eclipse, double rate_err, double sun_x,
-                          double sun_y, double sun_z, bool est_valid) {
+static bool eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> &y,
+                          double elapsed_s, double epoch_jd, const OBCRuntime &obc,
+                          std::vector<double> &work, double ace_rad, double cov_trace,
+                          bool in_eclipse, double rate_err, double sun_x, double sun_y,
+                          double sun_z, bool est_valid, double body_rate) {
   bool stack[kConditionStackSize] = {};
   int sp = 0;
-  const double body_rate = rate_norm(y[4], y[5], y[6]);
   double w_sq = 0.0;
   for (Eigen::Index j = 13; j < y.size(); ++j) {
     w_sq += y[j] * y[j];
@@ -1301,14 +1298,13 @@ static void eval_entry_conditions(int state,
                                   std::vector<double> &work, double ace_rad,
                                   double cov_trace, bool in_eclipse,
                                   double rate_err, double sun_x, double sun_y,
-                                  double sun_z, bool est_valid) {
+                                  double sun_z, bool est_valid, double body_rate) {
   const auto s = static_cast<std::size_t>(state);
   for (int k = obc.cond_trans_start[s]; k < obc.cond_trans_end[s]; ++k) {
     const auto ku = static_cast<std::size_t>(k);
-    (void)eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work, ace_rad,
-                        cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
-                        est_valid);
+    (void)eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], y, elapsed_s,
+                        epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y,
+                        sun_z, est_valid, body_rate);
   }
 }
 
@@ -1316,7 +1312,9 @@ std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, double epoch_jd,
               double /*dt_obc*/, const OBCRuntime &obc, std::vector<double> &work, double ace_rad,
               double cov_trace, bool in_eclipse, double rate_err, double sun_x, double sun_y,
-              double sun_z, bool est_valid) {
+              double sun_z, bool est_valid, std::optional<double> rate_magnitude) {
+  // Standalone callers supply a state. Propagators pass the selected onboard speed.
+  const double body_rate = rate_magnitude ? *rate_magnitude : rate_norm(y[4], y[5], y[6]);
   int state = static_cast<int>(work[0]);
   int cmd_mode = -1;
   int cmd_goal = -1;
@@ -1330,7 +1328,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
       const double limit = obc.fdir_monitor_thresholds[i];
       bool tripped = false;
       if (mkind == FDIR_ANGULAR_RATE) {
-        tripped = rate_norm(y[4], y[5], y[6]) > limit;
+        tripped = body_rate > limit;
       } else if (mkind == FDIR_WHEEL_SAT) {
         if (y.size() > 13 && !obc.rw_max_momentum.empty()) {
           const std::size_t n_check = std::min(
@@ -1373,26 +1371,21 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         tripped = cov_trace > limit;
       }
       if (tripped) {
-          work[3] = 1.0;
-          int fdir_target = obc.fdir_monitor_targets[i];
-          const int f_start =
-              obc.fdir_trans_start[static_cast<std::size_t>(state)];
-          const int f_end =
-              obc.fdir_trans_end[static_cast<std::size_t>(state)];
-          for (int k = f_start; k < f_end; ++k) {
-            const int mon_filter =
-                obc.fdir_trans_monitor[static_cast<std::size_t>(k)];
-            if (mon_filter < 0 || mon_filter == static_cast<int>(i)) {
-              fdir_target = obc.fdir_trans_target[static_cast<std::size_t>(k)];
-              break;
-            }
+        work[3] = 1.0;
+        int fdir_target = obc.fdir_monitor_targets[i];
+        const int f_start = obc.fdir_trans_start[static_cast<std::size_t>(state)];
+        const int f_end = obc.fdir_trans_end[static_cast<std::size_t>(state)];
+        for (int k = f_start; k < f_end; ++k) {
+          const int mon_filter = obc.fdir_trans_monitor[static_cast<std::size_t>(k)];
+          if (mon_filter < 0 || mon_filter == static_cast<int>(i)) {
+            fdir_target = obc.fdir_trans_target[static_cast<std::size_t>(k)];
+            break;
           }
-          const auto [st, cm, cg] =
-              enter_state(fdir_target, elapsed_s, obc, work, -1);
-          eval_entry_conditions(st, y, elapsed_s, epoch_jd, obc, work, ace_rad,
-                                cov_trace, in_eclipse, rate_err, sun_x, sun_y,
-                                sun_z, est_valid);
-          return {st, cm, cg, st, -1};
+        }
+        const auto [st, cm, cg] = enter_state(fdir_target, elapsed_s, obc, work, -1);
+        eval_entry_conditions(st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                              rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
+        return {st, cm, cg, st, -1};
       }
     }
   }
@@ -1513,9 +1506,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         state = st;
         entered_state = state;
         merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-        eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
-                              ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
-                              sun_y, sun_z, est_valid);
+        eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                              in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
         return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
       }
     }
@@ -1530,10 +1522,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
     const int c_end = obc.cond_trans_end[static_cast<std::size_t>(state)];
     for (int k = c_start; k < c_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
-      if (eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work, ace_rad,
-                        cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
-                        est_valid)) {
+      if (eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], y, elapsed_s,
+                        epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y,
+                        sun_z, est_valid, body_rate)) {
         if (entered_state < 0) {
           const int c_target = obc.cond_trans_target[ku];
           if (c_target != state) {
@@ -1547,9 +1538,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
                                work);
           entered_state = state;
           merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-          eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
-                                ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
-                                sun_y, sun_z, est_valid);
+          eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                                in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
           return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
         }
       }

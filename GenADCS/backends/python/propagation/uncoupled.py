@@ -21,6 +21,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -160,7 +161,7 @@ def _init_uncoupled_step0(
         apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_state], runtime.thruster_enabled)
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = (
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev, init_speed = (
             initial_obc_inputs(
                 obc_runtime,
                 adcs_sm_runtime,
@@ -175,8 +176,21 @@ def _init_uncoupled_step0(
             )
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
-            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
-            init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
+            y,
+            0.0,
+            initial_jd,
+            dt * obc_every,
+            obc_runtime,
+            obc_work,
+            init_ace,
+            init_cov,
+            init_ecl,
+            init_rerr,
+            init_sx,
+            init_sy,
+            init_sz,
+            init_ev,
+            init_speed,
         )
         # The OBC's masks go on before the ADCS state machine steps, so the
         # ADCS mode masks applied below take precedence (as in C++ and Rust).
@@ -278,6 +292,7 @@ def _init_uncoupled_step0(
                 last_ff_w,
                 last_ref_torque,
                 goal_y=goal_state(y, orbit),
+                orbit_missing=missing_goal_orbit(orbit_rt),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -455,7 +470,7 @@ def _simulate_uncoupled_loop(
         # sample even when the tick is not retained in the output history.
         if on_obc or on_adcs:
             loaded = est_work[0]
-            kind = est_rt.kinds[loaded] if loaded >= 0 else 0
+            kind = int(est_rt.kinds[loaded]) if loaded >= 0 else 0
             (
                 active_obc_mode,
                 active_adcs_mode,
@@ -463,11 +478,31 @@ def _simulate_uncoupled_loop(
                 pending_cmd_mode,
                 pending_cmd_goal,
             ) = step_obc_and_sm(
-                y, completed * dt, jd_now, dt * obc_every, on_obc, on_adcs,
-                runtime, sensor_config, adcs_sm_runtime, obc_runtime, obc_work, adcs_work,
-                kind, live.q, active_obc_mode, active_adcs_mode, active_adcs_goal,
-                pending_cmd_mode, pending_cmd_goal, rw_enabled, mtq_enabled,
-                base_wheel_max, base_mtq_max, ctrl_rt,
+                y,
+                completed * dt,
+                jd_now,
+                dt * obc_every,
+                on_obc,
+                on_adcs,
+                runtime,
+                sensor_config,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                kind,
+                live.q,
+                live.w,
+                active_obc_mode,
+                active_adcs_mode,
+                active_adcs_goal,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                ctrl_rt,
                 est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
                 est_work,
@@ -536,6 +571,7 @@ def _simulate_uncoupled_loop(
                     last_ff_w,
                     last_ref_torque,
                     goal_state(y, orbit),
+                    missing_goal_orbit(orbit_rt),
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q

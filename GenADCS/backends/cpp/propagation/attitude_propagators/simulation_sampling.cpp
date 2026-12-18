@@ -951,6 +951,16 @@ SimulationSampler::orbit_reference(const Vector &state) const {
     return orbit_estimate_.state();
   return state.segment<6>(7);
 }
+void SimulationSampler::require_controller_orbit(int mode) const {
+  if (orbit_estimator_ && use_estimated_orbit_ && !orbit_estimate_.valid) {
+    std::ostringstream error;
+    error << "Controller goal requires an orbit estimate before the first GNSS fix"
+          << " (satellite " << satellite_index_ << ", ADCS mode " << mode
+          << ", t=" << orbit_previous_time_ << " s). Enable GNSS or supply an OrbitEKF prior.";
+    throw std::invalid_argument(error.str());
+  }
+}
+
 Vector SimulationSampler::goal_state(const Vector &state) const {
   Vector out = state;
   out.segment<6>(7) = orbit_reference(state);

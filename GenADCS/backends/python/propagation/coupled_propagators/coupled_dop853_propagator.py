@@ -30,6 +30,7 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EstimatorLive,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -44,6 +45,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -238,7 +240,7 @@ def _integrate_adaptive_chunk(
     est_rt=None,
     est_inherit: int = 0,
     est_work: np.ndarray | None = None,
-    live=None,
+    live: EstimatorLive | None = None,
     cov_start: int = 7,
     estimates: np.ndarray | None = None,
     estimator_flags: int = 0,
@@ -502,6 +504,7 @@ def _integrate_adaptive_chunk(
                         adcs_work,
                         kind,
                         live.q,
+                        live.w,
                         int(sm_scalars[1]),
                         int(sm_scalars[2]),
                         int(sm_scalars[3]),
@@ -610,6 +613,7 @@ def _integrate_adaptive_chunk(
                             last_ff_w,
                             last_ref_torque,
                             goal_y,
+                            missing_goal_orbit(orbit_rt),
                         )
                         last_ff_torque[:] = ff_t
                         last_ff_q[:] = ff_q
@@ -992,6 +996,7 @@ class CoupledDOP853Propagator:
                 last_ff_w,
                 last_ref_torque,
                 goal_y=goal_state(y, orbit),
+                orbit_missing=missing_goal_orbit(orbit_rt),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q

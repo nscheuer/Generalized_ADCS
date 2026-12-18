@@ -1087,10 +1087,10 @@ def _eval_cond_rpn(
     sun_y: float,
     sun_z: float,
     est_valid: bool,
+    body_rate: float,
 ) -> bool:
     stack = np.zeros(_CONDITION_STACK_SIZE, dtype=np.bool_)
     sp = 0
-    rate_norm = _rate_norm(y[4], y[5], y[6])
     w_sq = 0.0
     for j in range(13, y.size):
         w_sq += y[j] * y[j]
@@ -1123,10 +1123,10 @@ def _eval_cond_rpn(
         elif kind == _COND_NOT:
             stack[sp - 1] = not stack[sp - 1]
         elif kind == _COND_RATE_BELOW:
-            stack[sp] = rate_norm < param
+            stack[sp] = body_rate < param
             sp += 1
         elif kind == _COND_RATE_ABOVE:
-            stack[sp] = rate_norm > param
+            stack[sp] = body_rate > param
             sp += 1
         elif kind == _COND_ACE_BELOW:
             stack[sp] = (not np.isnan(ace_rad)) and (ace_rad < param)
@@ -1244,6 +1244,7 @@ def _eval_entry_conditions(
     sun_y: float,
     sun_z: float,
     est_valid: bool,
+    body_rate: float,
 ) -> None:
     """Evaluate a just-entered state's condition transitions without firing them.
 
@@ -1269,6 +1270,7 @@ def _eval_entry_conditions(
             sun_y,
             sun_z,
             est_valid,
+            body_rate,
         )
 
 
@@ -1321,6 +1323,7 @@ def _step_obc_core(
     sun_y: float = np.nan,
     sun_z: float = np.nan,
     est_valid: bool = True,
+    body_rate: float = -1.0,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
     if ace_rad < 0.0:
@@ -1329,6 +1332,9 @@ def _step_obc_core(
         cov_trace = np.nan
     if rate_err < 0.0:
         rate_err = np.nan
+    if body_rate < 0.0:
+        # Only standalone callers omit the speed. NaN means unavailable.
+        body_rate = _rate_norm(y[4], y[5], y[6])
     state = int(work[0])
     cmd_mode = -1
     cmd_goal = -1
@@ -1346,7 +1352,7 @@ def _step_obc_core(
             limit = obc.fdir_monitor_thresholds[i]
             tripped = False
             if mkind == _FDIR_ANGULAR_RATE:
-                tripped = _rate_norm(y[4], y[5], y[6]) > limit
+                tripped = body_rate > limit
             elif mkind == _FDIR_WHEEL_SAT:
                 if y.size > 13 and obc.rw_max_momentum.size > 0:
                     n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
@@ -1378,21 +1384,34 @@ def _step_obc_core(
             elif mkind == _FDIR_COV:
                 tripped = cov_trace > limit
             if tripped:
-                    work[3] = 1.0
-                    fdir_target = obc.fdir_monitor_targets[i]
-                    f_start = obc.fdir_trans_start[state]
-                    f_end = obc.fdir_trans_end[state]
-                    for k in range(f_start, f_end):
-                        mon_filter = obc.fdir_trans_monitor[k]
-                        if mon_filter < 0 or mon_filter == i:
-                            fdir_target = obc.fdir_trans_target[k]
-                            break
-                    st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
-                    _eval_entry_conditions(
-                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                        in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
-                    )
-                    return st, cm, cg, st, -1
+                work[3] = 1.0
+                fdir_target = obc.fdir_monitor_targets[i]
+                f_start = obc.fdir_trans_start[state]
+                f_end = obc.fdir_trans_end[state]
+                for k in range(f_start, f_end):
+                    mon_filter = obc.fdir_trans_monitor[k]
+                    if mon_filter < 0 or mon_filter == i:
+                        fdir_target = obc.fdir_trans_target[k]
+                        break
+                st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
+                _eval_entry_conditions(
+                    st,
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
+                    body_rate,
+                )
+                return st, cm, cg, st, -1
 
     # 2. Telecommand & auto-completion wake-up check.
     tc_idx = int(work[1])
@@ -1499,8 +1518,21 @@ def _step_obc_core(
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                 _eval_entry_conditions(
-                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    state,
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
+                    body_rate,
                 )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
@@ -1527,6 +1559,7 @@ def _step_obc_core(
             sun_y,
             sun_z,
             est_valid,
+            body_rate,
         ):
             if entered_state < 0:
                 c_target = obc.cond_trans_target[k]
@@ -1540,8 +1573,21 @@ def _step_obc_core(
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                 _eval_entry_conditions(
-                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    state,
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
+                    body_rate,
                 )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 

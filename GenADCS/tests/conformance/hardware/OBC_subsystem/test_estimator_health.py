@@ -55,6 +55,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     EstimatorValid,
     HoldFor,
     Mode,
+    RateBelow,
     OBCSubsystem,
     StateMachine,
     Transition,
@@ -326,8 +327,12 @@ def test_unrepresentable_covariance_without_controller(
         )
     machine = StateMachine(
         initial="normal",
-        modes=[Mode("normal"), Mode("fault")],
-        transitions=[Transition("normal", "fault", EstimatorFailed())],
+        modes=[Mode("normal"), Mode("fault"), Mode("false_recovery")],
+        transitions=[
+            Transition("normal", "fault", EstimatorFailed()),
+            # A failed filter cannot use the true zero rate to leave recovery.
+            Transition("fault", "false_recovery", RateBelow(0.1)),
+        ],
     )
     obc = OBCSubsystem(
         state_machine=machine,

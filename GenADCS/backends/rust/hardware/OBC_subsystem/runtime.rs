@@ -1280,10 +1280,10 @@ fn eval_cond_rpn(
     rate_err: f64,
     sun_pos: [f64; 3],
     est_valid: bool,
+    body_rate: f64,
 ) -> bool {
     let mut stack = [false; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
-    let body_rate = rate_norm(y[4], y[5], y[6]);
     let mut wheel_norm = 0.0;
     if y.len() > 13 {
         let mut h_sq = 0.0;
@@ -1500,6 +1500,7 @@ fn eval_entry_conditions(
     rate_err: f64,
     sun_pos: [f64; 3],
     est_valid: bool,
+    body_rate: f64,
 ) {
     for k in obc.cond_trans_start[state]..obc.cond_trans_end[state] {
         let _ = eval_cond_rpn(
@@ -1516,6 +1517,7 @@ fn eval_entry_conditions(
             rate_err,
             sun_pos,
             est_valid,
+            body_rate,
         );
     }
 }
@@ -1547,8 +1549,20 @@ pub fn step_obc_core(
     est_valid: bool,
 ) -> (usize, i64, i64, i64, i64) {
     step_obc_with_matches(
-        y, elapsed_s, epoch_jd, dt_obc, obc, work, ace_rad, cov_trace, in_eclipse,
-        rate_err, sun_pos, est_valid, None,
+        y,
+        elapsed_s,
+        epoch_jd,
+        dt_obc,
+        obc,
+        work,
+        ace_rad,
+        cov_trace,
+        in_eclipse,
+        rate_err,
+        sun_pos,
+        est_valid,
+        rate_norm(y[4], y[5], y[6]),
+        None,
     )
 }
 
@@ -1568,6 +1582,7 @@ pub fn step_obc_with_matches(
     rate_err: f64,
     sun_pos: [f64; 3],
     est_valid: bool,
+    body_rate: f64,
     mut matches: Option<&mut [bool]>,
 ) -> (usize, i64, i64, i64, i64) {
     let mut state = work[0] as usize;
@@ -1581,7 +1596,7 @@ pub fn step_obc_with_matches(
             let mkind = obc.fdir_monitor_kinds[i];
             let limit = obc.fdir_monitor_thresholds[i];
             let tripped = match mkind {
-                FDIR_ANGULAR_RATE => rate_norm(y[4], y[5], y[6]) > limit,
+                FDIR_ANGULAR_RATE => body_rate > limit,
                 FDIR_WHEEL_SAT => {
                     let mut hit = false;
                     if y.len() > 13 && !obc.rw_max_momentum.is_empty() {
@@ -1629,24 +1644,24 @@ pub fn step_obc_with_matches(
                 _ => false,
             };
             if tripped {
-                    work[3] = 1.0;
-                    let mut fdir_target = obc.fdir_monitor_targets[i];
-                    let f_start = obc.fdir_trans_start[state];
-                    let f_end = obc.fdir_trans_end[state];
-                    for k in f_start..f_end {
-                        let mon_filter = obc.fdir_trans_monitor[k];
-                        if mon_filter < 0 || mon_filter == i as i64 {
-                            fdir_target = obc.fdir_trans_target[k];
-                            break;
-                        }
+                work[3] = 1.0;
+                let mut fdir_target = obc.fdir_monitor_targets[i];
+                let f_start = obc.fdir_trans_start[state];
+                let f_end = obc.fdir_trans_end[state];
+                for k in f_start..f_end {
+                    let mon_filter = obc.fdir_trans_monitor[k];
+                    if mon_filter < 0 || mon_filter == i as i64 {
+                        fdir_target = obc.fdir_trans_target[k];
+                        break;
                     }
-                    let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
-                    eval_entry_conditions(
-                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
-                        rate_err, sun_pos, est_valid,
-                    );
-                    return (st, cm, cg, st as i64, -1);
                 }
+                let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
+                eval_entry_conditions(
+                    st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                    rate_err, sun_pos, est_valid, body_rate,
+                );
+                return (st, cm, cg, st as i64, -1);
+            }
         }
     }
 
@@ -1759,7 +1774,7 @@ pub fn step_obc_with_matches(
                 (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                 eval_entry_conditions(
                     state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
-                    rate_err, sun_pos, est_valid,
+                    rate_err, sun_pos, est_valid, body_rate,
                 );
                 return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
             }
@@ -1789,6 +1804,7 @@ pub fn step_obc_with_matches(
                     rate_err,
                     sun_pos,
                     est_valid,
+                    body_rate,
                 ) {
                     if entered_state < 0 {
                         let cond_target = obc.cond_trans_target[k];
@@ -1815,7 +1831,7 @@ pub fn step_obc_with_matches(
                         (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                         eval_entry_conditions(
                             state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                            in_eclipse, rate_err, sun_pos, est_valid,
+                            in_eclipse, rate_err, sun_pos, est_valid, body_rate,
                         );
                         return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
                     }

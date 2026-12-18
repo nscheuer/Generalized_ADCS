@@ -8,8 +8,7 @@ use adcs_subsystem::controllers::runtime::{
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
-    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
-    GOAL_QUATERNION,
+    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{
     init_obc_work, merge_adcs_command, rate_norm, step_obc_with_matches, OBCRuntime,
@@ -22,6 +21,7 @@ use super::Runtime;
 /// The OBC sees either an unsampled prior at startup or the last live estimate.
 struct ObcEstimate {
     quaternion: Option<[f64; 4]>,
+    rate: Option<[f64; 3]>,
     covariance_trace: f64,
     health: Health,
 }
@@ -31,6 +31,7 @@ impl ObcEstimate {
         let health = Health::Valid.switched(estimator.is_some_and(EstimateState::is_determination));
         Self {
             quaternion: estimator.map(EstimateState::quaternion),
+            rate: estimator.map(EstimateState::rate),
             covariance_trace: estimator
                 .filter(|_| health == Health::Valid)
                 .map_or(f64::NAN, EstimateState::covariance_trace),
@@ -41,6 +42,7 @@ impl ObcEstimate {
     fn live(sampler: &SimulationSampler) -> Self {
         Self {
             quaternion: sampler.estimate.as_ref().map(EstimateState::quaternion),
+            rate: sampler.estimate.as_ref().map(EstimateState::rate),
             covariance_trace: sampler.covariance_trace(),
             health: sampler.health,
         }
@@ -57,6 +59,7 @@ fn compute_obc_cond_inputs(
     y: &[f64],
     jd: f64,
     estimate: &ObcEstimate,
+    rate: [f64; 3],
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
 ) -> Result<(f64, f64, bool, f64, [f64; 3], bool), String> {
@@ -87,9 +90,9 @@ fn compute_obc_cond_inputs(
             ace_rad = 2.0 * dq.acos();
         }
         if obc_rt.has_rate_err_cond && gw[0].is_finite() {
-            let dw0 = y[4] - gw[0];
-            let dw1 = y[5] - gw[1];
-            let dw2 = y[6] - gw[2];
+            let dw0 = rate[0] - gw[0];
+            let dw1 = rate[1] - gw[1];
+            let dw2 = rate[2] - gw[2];
             rate_err = rate_norm(dw0, dw1, dw2);
         }
     }
@@ -545,6 +548,13 @@ impl ControlLoopContext {
         if let Some(live) = &mut self.live {
             live.pause_if_due(t, y, &self.obc_work, &mut self.obc_rt)?;
         }
+        // A determination has no rate prior at startup. A failed filter must
+        // never switch back to the true rate.
+        let rate = match (estimate.health, estimate.rate) {
+            (Health::Valid, Some(rate)) => rate,
+            (Health::Lost | Health::Blocked, _) => [f64::NAN; 3],
+            _ => [y[4], y[5], y[6]],
+        };
         let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) =
             compute_obc_cond_inputs(
                 &self.obc_rt,
@@ -555,13 +565,25 @@ impl ControlLoopContext {
                 y,
                 jd,
                 &estimate,
+                rate,
                 runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
                 runtime.radius,
             )?;
         self.obc_work[ESTIMATOR_FAILED_SLOT] = f64::from(estimate.health.failed());
         let step = step_obc_with_matches(
-            y, t, jd, dt, &self.obc_rt, &mut self.obc_work, ace_rad, cov_trace,
-            in_eclipse, rate_err, sun_pos, est_valid,
+            y,
+            t,
+            jd,
+            dt,
+            &self.obc_rt,
+            &mut self.obc_work,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_pos,
+            est_valid,
+            rate_norm(rate[0], rate[1], rate[2]),
             self.live.as_mut().map(|live| live.matched.as_mut_slice()),
         );
         if let Some(live) = &self.live {
@@ -886,6 +908,28 @@ impl ControlLoopContext {
             // Free roll depends on the feedback attitude even with an exact
             // orbit. The geometric goal is evaluated separately in record().
             let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
+                // Check only after the current GNSS sample, and only if the
+                // active controller consumes a goal that needs navigation.
+                // OBC bindings can add goal objects after the ADCS kind table
+                // has been compiled. Ask the object that evaluate_goal uses.
+                let goal = self
+                    .adcs_sm_rt
+                    .goal_objects
+                    .get(self.active_adcs_goal as usize)
+                    .ok_or_else(|| format!("Unknown ADCS goal {}", self.active_adcs_goal))?;
+                if needs_estimate
+                    && goal.requires_orbit()
+                    && sampler
+                        .orbit
+                        .as_ref()
+                        .is_some_and(|orbit| orbit.use_estimated && !orbit.estimate.valid)
+                {
+                    return Err(format!(
+                        "Controller goal requires an orbit estimate before the first GNSS fix \
+                         (ADCS mode {}, t={t} s). Enable GNSS or supply an OrbitEKF prior.",
+                        self.active_adcs_mode
+                    ));
+                }
                 let use_attitude = sampler.has_estimator() && sampler.health == Health::Valid;
                 let state = if use_attitude || sampler.uses_estimated_orbit() {
                     sampler.goal_state_into(y, &mut self.scratch_goal);
