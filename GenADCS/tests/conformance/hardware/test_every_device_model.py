@@ -191,8 +191,11 @@ def test_a_distrusted_sensor_is_ignored_onboard_only(sensor: str, backend: str) 
             assert weight == 0.0, field
         elif field != "estimated_position" or sensor == "GNSS":
             assert weight > 1e-8, field  # the sensor matters to this estimate
+        # A rounding floor: a sensor with a small effect (GNSS on the rate) can
+        # differ from the switched-off run by rounding alone, e.g. Rust on x86.
+        scale = float(np.max(np.abs(off[field])))
         np.testing.assert_allclose(
-            distrusted[field], off[field], rtol=0, atol=1e-6 * weight, err_msg=field
+            distrusted[field], off[field], rtol=0, atol=1e-6 * weight + 1e-10 * scale, err_msg=field
         )
     receiver = RECEIVER * (DISTRUST if sensor == "GNSS" else 1.0)
     covariance = distrusted["estimated_orbit_covariance"][0].reshape(6, 6)
