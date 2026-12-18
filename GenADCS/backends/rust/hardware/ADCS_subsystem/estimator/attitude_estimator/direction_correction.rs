@@ -328,6 +328,124 @@ fn predict_direction(
     }
 }
 
+/// Jacobian of the prediction of direction sensor `index` in the left attitude error.
+///
+/// The derivative of [`latent_prediction`] (`clipped` false) or
+/// [`direction_prediction`] (`clipped` true) at `Exp(e) q` with respect to `e`
+/// at zero, one row per reading (rows past the width are zero). `expected` is
+/// that prediction at `q`: a row that a saturation or clip holds constant is
+/// zero. With `full` the four columns are instead the raw quaternion
+/// components, through the normalisation; otherwise the fourth is zero.
+///
+/// The reference turns into the sensor frame as `M R(q) v`, which moves by
+/// `-M [R(q) v x] e`. The magnetometer reads it directly; the coarse Sun
+/// sensor reads `sensitivity * normal . M R(q) v / |v|` (the cosine law, held
+/// at zero behind the sensor when clipped); the fine sensors read the two
+/// `atan2` angles, whose gradients are `(z, 0, -x) / (x^2 + z^2)` and
+/// `(0, z, -y) / (y^2 + z^2)`.
+pub fn direction_attitude_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    expected: &[f64; 3],
+    clipped: bool,
+    full: bool,
+) -> Result<(usize, [[f64; 4]; 3]), &'static str> {
+    let reference = config
+        .reference
+        .get(index)
+        .copied()
+        .ok_or("magnetic and optical corrections require inertial references")?;
+    let mount = dcm(normalize(mul(
+        config.misalignment[index],
+        config.orientation[index],
+    )));
+    let body = mul3v(dcm(normalize(q)), reference);
+    let rotated = math_native::matmul3(mount, skew(body)).map(|row| row.map(|x| -x));
+    let scalars = config
+        .scalars
+        .get(index)
+        .copied()
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let mut h = [[0.0; 3]; 3];
+    let width = match config.code[index] {
+        1 => {
+            for row in 0..3 {
+                if expected[row].abs() < scalars[0] {
+                    h[row] = rotated[row];
+                }
+            }
+            3
+        }
+        3 => {
+            let normal = config.normal.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
+            let norm = dot3(reference, reference).sqrt();
+            let lit = dot3(normal, mul3v(mount, body)) > 0.0;
+            if norm > 0.0 && (!clipped || (lit && expected[0] > 0.0 && expected[0] < scalars[0])) {
+                for col in 0..3 {
+                    h[0][col] = scalars[1]
+                        * (0..3).map(|k| normal[k] * rotated[k][col]).sum::<f64>()
+                        / norm;
+                }
+            }
+            1
+        }
+        4 | 5 => {
+            let s = mul3v(mount, body);
+            let xden = s[0] * s[0] + s[2] * s[2];
+            let yden = s[1] * s[1] + s[2] * s[2];
+            for col in 0..3 {
+                h[0][col] = (s[2] * rotated[0][col] - s[0] * rotated[2][col]) / xden;
+                h[1][col] = (s[2] * rotated[1][col] - s[1] * rotated[2][col]) / yden;
+            }
+            2
+        }
+        _ => return Err("unsupported direction sensor code"),
+    };
+    let mut result = [[0.0; 4]; 3];
+    if full {
+        let lift = math_native::quaternion_error_jacobian(q);
+        for row in 0..width {
+            for col in 0..4 {
+                result[row][col] = (0..3).map(|k| h[row][k] * lift[k][col]).sum();
+            }
+        }
+    } else {
+        for row in 0..width {
+            result[row][..3].copy_from_slice(&h[row]);
+        }
+    }
+    Ok((width, result))
+}
+
+/// Derivative of the clipped prediction of direction sensor `index` in its bias.
+///
+/// The diagonal: reading `k` depends only on bias `k`. `expected` is the
+/// clipped prediction with the bias estimate. The bias adds before the clamp,
+/// so the derivative is one inside the limits and zero where the clamp holds
+/// the reading: a magnetometer axis with `|expected| >= saturation`, a coarse
+/// Sun reading at zero or at saturation (behind the sensor the reading is the
+/// bias, clamped). The fine sensors add their bias without a clamp.
+pub fn direction_bias_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    expected: &[f64; 3],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    let saturation = config.scalars.get(index).map_or(0.0, |s| s[0]);
+    match config.code.get(index) {
+        Some(1) => Ok((
+            3,
+            expected.map(|x| if x.abs() < saturation { 1.0 } else { 0.0 }),
+        )),
+        Some(3) => {
+            let inside = expected[0] > 0.0 && expected[0] < saturation;
+            Ok((1, [if inside { 1.0 } else { 0.0 }, 0.0, 0.0]))
+        }
+        Some(4 | 5) => Ok((2, [1.0, 1.0, 0.0])),
+        _ => Err("unsupported direction sensor code"),
+    }
+}
+
 /// Pivoted square root for nearly exact scalar directions, including zero pivots.
 fn direction_factor<const N: usize>(mut p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
     let mut l = [[0.0; N]; N];
@@ -363,7 +481,7 @@ fn direction_factor<const N: usize>(mut p: [[f64; N]; N]) -> Result<[[f64; N]; N
 /// Apply a direction-sensor measurement update to a 6-state MEKF or 7-state EKF state.
 ///
 /// Returns `Ok(None)` when the predicted measurement is unavailable (outside FOV) or when
-/// the finite-difference Jacobian is non-finite.
+/// its Jacobian is non-finite.
 pub fn correct_direction<const N: usize>(
     q: [f64; 4],
     w: [f64; 3],
@@ -385,30 +503,14 @@ pub fn correct_direction<const N: usize>(
     }
 
     let mut h = [[0.0; N]; 3];
-    let eps = 1e-7;
     let cols = if full { 4 } else { 3 };
-    for j in 0..cols {
-        let (qp, qm) = if full {
-            let mut plus = q;
-            let mut minus = q;
-            plus[j] += eps;
-            minus[j] -= eps;
-            (normalize(plus), normalize(minus))
-        } else {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let dq_p = rotation_to_q(d);
-            let dq_m = rotation_to_q([-d[0], -d[1], -d[2]]);
-            (normalize(mul(dq_p, q)), normalize(mul(dq_m, q)))
-        };
-        let (_, pred_p) = latent_prediction(config, index, qp)?;
-        let (_, pred_m) = latent_prediction(config, index, qm)?;
-        for row in 0..width {
-            let deriv = (pred_p[row] - pred_m[row]) / (2.0 * eps);
-            if !deriv.is_finite() {
+    let (_, attitude) = direction_attitude_jacobian(config, index, q, &expected, false, full)?;
+    for row in 0..width {
+        for j in 0..cols {
+            if !attitude[row][j].is_finite() {
                 return Ok(None);
             }
-            h[row][j] = deriv;
+            h[row][j] = attitude[row][j];
         }
     }
 

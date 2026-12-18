@@ -77,4 +77,37 @@ inline Eigen::Matrix3d so3_left_jacobian(const Eigen::Vector3d &v) {
   return Eigen::Matrix3d::Identity() + a * k + b * (k * k);
 }
 
+/// Inverse of so3_left_jacobian: I - [v x] / 2 + c [v x]^2 with
+/// c = 1 / t^2 - (1 + cos t) / (2 t sin t) and t = |v|. It is the derivative
+/// of Log under a left perturbation: Log(Exp(d) Exp(v)) = v + J_l(v)^-1 d to
+/// first order; the right form is J_r(v)^-1 = J_l(-v)^-1. Below 1e-2 rad the
+/// series 1/12 + t^2/720 + t^4/30240 is used (next term under 1e-18), where
+/// the closed form cancels. Finite up to pi, as far as Log goes.
+inline Eigen::Matrix3d so3_left_jacobian_inverse(const Eigen::Vector3d &v) {
+  const double angle = v.norm();
+  const Eigen::Matrix3d k = skew(v);
+  double c = 0.0;
+  if (angle < 1e-2) {
+    const double square = angle * angle;
+    c = 1.0 / 12.0 + square / 720.0 + square * square / 30240.0;
+  } else {
+    c = 1.0 / (angle * angle) - (1.0 + std::cos(angle)) / (2.0 * angle * std::sin(angle));
+  }
+  return Eigen::Matrix3d::Identity() - 0.5 * k + c * (k * k);
+}
+
+/// Left rotation vector of a change in the four raw components of q: the 3x4
+/// matrix 2 [-v | w I + [v x]] / |q| of the unit quaternion (w, v) = q / |q|.
+/// A change dq normalises to Exp(e) q / |q| with e this matrix times dq, to
+/// first order. It annihilates q, so it includes the normalisation.
+inline Eigen::Matrix<double, 3, 4> quaternion_error_jacobian(const Eigen::Vector4d &q) {
+  const double norm = q.norm();
+  const Eigen::Vector4d unit = q / norm;
+  Eigen::Matrix<double, 3, 4> result;
+  result.col(0) = -2.0 * unit.tail<3>() / norm;
+  result.rightCols<3>() =
+      2.0 * (unit[0] * Eigen::Matrix3d::Identity() + skew(unit.tail<3>())) / norm;
+  return result;
+}
+
 } // namespace omni::math
