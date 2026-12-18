@@ -6,7 +6,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-LAWS = ("QuaternionPD", "MRPFeedbackLinearized", "Lovera", "Wisniewski")
+LAWS = ("QuaternionPD", "MRPFeedbackLinearized", "Lovera", "Wisniewski", "WisniewskiPD")
+# The sliding-mode Wisniewski names its two gains lambda_s and lambda_q.
+GAINS = {"Wisniewski": ("lambda_s", "lambda_q")}
+
+
+def _gains(law: str) -> tuple[str, str]:
+    return GAINS.get(law, ("kp", "kd"))
 
 
 @pytest.mark.parametrize("law", LAWS)
@@ -17,7 +23,7 @@ def test_damping_accepts_rotated_null_direction(adcs_api: Any, law: str, scale: 
     v = np.array([1.0, -2.0, 1.0])
     kd = scale * (np.outer(u, u) / 29.0 + np.outer(v, v) / 12.0)
     controller = getattr(adcs_api, law)(np.eye(3), kd)
-    np.testing.assert_array_equal(controller.kd, kd)
+    np.testing.assert_array_equal(getattr(controller, _gains(law)[1]), kd)
 
 
 @pytest.mark.parametrize("law", LAWS)
@@ -26,8 +32,9 @@ def test_gains_preserve_directed_coupling(adcs_api: Any, law: str, scale: float)
     kp = scale * np.array([[0, -1, 0], [2, 0, 0], [0, 0, 0]])
     kd = scale * np.array([[1, 0, 0], [0, 0, 3], [0, 2, -1]])
     controller = getattr(adcs_api, law)(kp, kd)
-    np.testing.assert_array_equal(controller.kp, kp)
-    np.testing.assert_array_equal(controller.kd, kd)
+    first, second = _gains(law)
+    np.testing.assert_array_equal(getattr(controller, first), kp)
+    np.testing.assert_array_equal(getattr(controller, second), kd)
 
 
 @pytest.mark.parametrize("law", LAWS)
@@ -43,8 +50,8 @@ def test_signed_scalars_and_strided_gain_vectors(adcs_api: Any, law: str) -> Non
             controller.to_matrices()
             if hasattr(controller, "to_matrices")
             else (
-                controller.kp,
-                controller.kd,
+                getattr(controller, _gains(law)[0]),
+                getattr(controller, _gains(law)[1]),
             )
         )
         np.testing.assert_array_equal(actual[0], kp)
@@ -65,9 +72,10 @@ def test_gain_shape_and_finiteness(adcs_api: Any, law: str) -> None:
         np.ones((1, 3)),
         np.eye(4),
     ):
-        with pytest.raises(ValueError, match="kp must be"):
+        first, second = _gains(law)
+        with pytest.raises(ValueError, match=f"{first} must be"):
             make(invalid, 1.0)
-        with pytest.raises(ValueError, match="kd must be"):
+        with pytest.raises(ValueError, match=f"{second} must be"):
             make(1.0, invalid)
 
 

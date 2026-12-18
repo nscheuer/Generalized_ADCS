@@ -1,5 +1,6 @@
 #include "coupled_dop853_propagator.hpp"
 #include "_dop853_coefficients.hpp"
+#include "_dop853_dense_coefficients.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -54,6 +55,45 @@ double dop853_attempt(const Vector &y, const Vector &f, double jd, double h,
           : std::abs(h) * n5 / std::sqrt((n5 + 0.01 * n3) * y.size());
   return error;
 }
+void DOP853DenseOutput::prepare(const Vector &y, double jd, double h, const Runtime &p,
+                                DOP853Workspace &w) {
+  // Extra stages use the same controls and held noise as the accepted step.
+  // Never overwrite its endpoint or the derivative used for the next step.
+  for (int i = 0; i < 3; ++i) {
+    w.trial = y;
+    for (int j = 0; j < 13 + i; ++j) {
+      if (A_EXTRA[i][j] != 0)
+        w.trial += h * A_EXTRA[i][j] * w.k[j];
+    }
+    derivative(w.trial, jd + C_EXTRA[i] * h / 86400., p, w.k[13 + i]);
+  }
+  coefficients_[0] = w.next - y;
+  coefficients_[1] = h * w.k[0] - coefficients_[0];
+  coefficients_[2] = 2. * coefficients_[0] - h * (w.k[12] + w.k[0]);
+  for (int i = 0; i < 4; ++i) {
+    auto &row = coefficients_[i + 3];
+    row.setZero(y.size());
+    for (int j = 0; j < 16; ++j) {
+      if (D[i][j] != 0)
+        row += D[i][j] * w.k[j];
+    }
+    row *= h;
+  }
+}
+
+Vector DOP853DenseOutput::sample(const Vector &y, double x, const Runtime &p) const {
+  // Nested form in alternating x and 1-x, with x measured from the start.
+  Vector out = Vector::Zero(y.size());
+  for (int i = 6; i >= 0; --i) {
+    out += coefficients_[i];
+    out *= i % 2 == 0 ? x : 1. - x;
+  }
+  out += y;
+  out.head<4>().normalize();
+  project(out, p);
+  return out;
+}
+
 // The held-wheel switch in derivative() is a discontinuity, so no step may
 // straddle it. A wheel driven outward and within its error scale
 // atol + rtol * limit of the limit is set onto the limit, its momentum goes to

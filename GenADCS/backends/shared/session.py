@@ -156,8 +156,21 @@ class SimulationSession:
     and must leave the original inputs unchanged until it is closed.
     """
 
-    def __init__(self, satellite, environment, dynamics, state, solver, backend="Python",
-                 resultsformat=None, seed=0, model_satellite=None, estimator_models=None):
+    def __init__(
+        self,
+        satellite,
+        environment,
+        dynamics,
+        state,
+        solver,
+        backend="Python",
+        resultsformat=None,
+        seed=0,
+        model_satellite=None,
+        estimator_models=None,
+        *,
+        onboard_inputs=None,
+    ):
         obc = getattr(satellite, "obc", None)
         if obc is None or obc.state_machine is None:
             raise ValueError("a session requires an OBC state machine")
@@ -186,10 +199,19 @@ class SimulationSession:
         if _reached(self._tf, (ticks + 1) * interval):
             ticks += 1
         self._last_tick = ticks * interval
-        self._args = dict(satellite=satellite, environment=environment, dynamics=dynamics,
-                          state=state, solver=solver, backend=normalize_backend(backend),
-                          resultsformat=resultsformat, seed=seed, model_satellite=model_satellite,
-                          estimator_models=estimator_models)
+        self._args = {
+            "satellite": satellite,
+            "environment": environment,
+            "dynamics": dynamics,
+            "state": state,
+            "solver": solver,
+            "backend": normalize_backend(backend),
+            "resultsformat": resultsformat,
+            "seed": seed,
+            "model_satellite": model_satellite,
+            "estimator_models": estimator_models,
+            "onboard_inputs": onboard_inputs,
+        }
         self._exchange = _Exchange()
         self._thread = None
         self._closed = False
@@ -203,9 +225,21 @@ class SimulationSession:
         self._send_now = 0.0
 
     @classmethod
-    def for_constellation(cls, satellites, environment, dynamics, states, solver, *,
-                          recipient: str, backend="Python", resultsformat=None,
-                          seed=0, model_satellites=None):
+    def for_constellation(
+        cls,
+        satellites,
+        environment,
+        dynamics,
+        states,
+        solver,
+        *,
+        recipient: str,
+        backend="Python",
+        resultsformat=None,
+        seed=0,
+        model_satellites=None,
+        onboard_inputs=None,
+    ):
         """Inspect and command one member of a coupled RK4 constellation."""
         active = getattr(solver, "coupled", None) or solver
         if type(getattr(active, "propagator", None)).__name__ != "CoupledRK4Propagator":
@@ -220,12 +254,22 @@ class SimulationSession:
             satellite = satellites[index]
         else:
             satellite = satellites
-        session = cls(satellite, environment, dynamics, states[index], solver, backend,
-                      resultsformat, seed)
+        session = cls(
+            satellite, environment, dynamics, states[index], solver, backend, resultsformat, seed
+        )
         session._exchange.member = index
-        session._args = dict(satellites=satellites, environment=environment, dynamics=dynamics,
-                             states=states, solver=solver, backend=normalize_backend(backend),
-                             resultsformat=resultsformat, seed=seed, model_satellites=model_satellites)
+        session._args = {
+            "satellites": satellites,
+            "environment": environment,
+            "dynamics": dynamics,
+            "states": states,
+            "solver": solver,
+            "backend": normalize_backend(backend),
+            "resultsformat": resultsformat,
+            "seed": seed,
+            "model_satellites": model_satellites,
+            "onboard_inputs": onboard_inputs,
+        }
         return session
 
     def __enter__(self):

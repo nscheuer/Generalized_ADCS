@@ -1,4 +1,4 @@
-"""Hardware assumed by flight software during a Monte Carlo experiment."""
+"""Hardware and fixed magnetic moments assumed by flight software."""
 
 import copy
 from dataclasses import dataclass
@@ -8,7 +8,7 @@ import numpy as np
 
 
 @dataclass(frozen=True, slots=True)
-class _DisturbanceModel:
+class SatelliteWithDipole:
     """Keep the prediction dipole separate from the plant's magnetic torque."""
 
     design_satellite: Any
@@ -23,12 +23,27 @@ class _DisturbanceModel:
         return self.design_satellite.adcs
 
 
-def with_model_dipole(satellite: Any, dipole: Any) -> _DisturbanceModel:
-    """Attach a fixed body-frame dipole in A m² to the predictor's hardware."""
+def with_model_dipole(satellite: Any, dipole: Any) -> SatelliteWithDipole:
+    """Pair predictor hardware with a fixed body-frame magnetic moment in A m².
+
+    Pass a three-vector or a DynamicsConfig to copy its static residual
+    dipole (zero when absent). Supply the result as ``model_satellite`` or
+    an individual entry in ``estimator_models``. Only the filter's
+    ``disturbance_torques`` setting enables this term.
+    """
+    if isinstance(satellite, SatelliteWithDipole):
+        satellite = satellite.design_satellite
+    if hasattr(dipole, "torques"):
+        moments = [
+            t.dipole_b for t in dipole.torques if type(t).__name__ == "StaticResidualDipoleModel"
+        ]
+        if len(moments) > 1:
+            raise ValueError("expected at most one StaticResidualDipoleModel")
+        dipole = moments[0] if moments else np.zeros(3)
     moment = np.array(dipole, dtype=np.float64, copy=True)
     if moment.shape != (3,) or not np.isfinite(moment).all():
         raise ValueError("model residual dipole must be a finite 3-vector")
-    return _DisturbanceModel(satellite, moment)
+    return SatelliteWithDipole(satellite, moment)
 
 
 def _nominal_thruster(thruster: Any) -> Any:
@@ -64,13 +79,22 @@ def _hardware(satellite: Any, *, calibrated: bool) -> Any:
     return type(satellite)(satellite.geometry, devices)
 
 
+def _predicts_dipole(satellite: Any) -> bool:
+    from .validation import predicts_fixed_dipole, run_estimators
+
+    return any(predicts_fixed_dipole(estimator) for estimator in run_estimators(satellite.adcs))
+
+
 def _fixed_model(design: Any, dynamics: Any, config: Any, model: Any) -> Any:
     """Resolve each member before drawing a plant. Keep unchanged runs cheap."""
     if isinstance(model, str):
         if model != "as_built":
             raise ValueError("expected a satellite model or 'as_built'")
         return model
-    custom = config is not None and config.custom is not None
+    if isinstance(model, SatelliteWithDipole):
+        hardware = _hardware(model.design_satellite, calibrated=True)
+        return with_model_dipole(hardware, model.model_residual_dipole)
+    fixed_dipole = _predicts_dipole(design)
     if model is None:
         hardware_draw = config is not None and any(
             value is not None
@@ -84,8 +108,10 @@ def _fixed_model(design: Any, dynamics: Any, config: Any, model: Any) -> Any:
                 config.custom,
             )
         )
-        if not hardware_draw and not any(
-            t.bias or any(t.misalignment) for t in design.adcs.thrusters
+        if (
+            not fixed_dipole
+            and not hardware_draw
+            and not any(t.bias or any(t.misalignment) for t in design.adcs.thrusters)
         ):
             # Direct simulation already assumes uncalibrated sensors.
             return None
@@ -95,12 +121,9 @@ def _fixed_model(design: Any, dynamics: Any, config: Any, model: Any) -> Any:
             raise TypeError("expected a satellite model or 'as_built'")
         model = _hardware(model, calibrated=True)
 
-    if custom or (config is not None and config.residual_dipole is not None):
-        moment = np.zeros(3)
-        for torque in dynamics.torques:
-            if type(torque).__name__ == "StaticResidualDipoleModel":
-                moment += np.asarray(torque.dipole_b)
-        model = with_model_dipole(model, moment)
+    # A custom draw may install a filter that was absent from the design.
+    if fixed_dipole or (config is not None and config.custom is not None):
+        return with_model_dipole(model, dynamics)
     return model
 
 
@@ -124,18 +147,26 @@ def ensemble_models(
     )
 
 
-def model_arguments(models: tuple[Any, ...], plant: Any, fleet: bool) -> dict[str, Any]:
-    """Resolve the explicit as-built choice only once the plant has been drawn."""
+def model_arguments(
+    models: tuple[Any, ...], plant: Any, dynamics: Any, fleet: bool
+) -> dict[str, Any]:
+    """Resolve explicit as-built hardware and dipoles after drawing the plant."""
     if all(model is None for model in models):
         return {}
+
+    def resolve(model: Any, sat: Any, dyn: Any) -> Any:
+        if not isinstance(model, str):
+            return model
+        return with_model_dipole(sat, dyn) if _predicts_dipole(sat) else sat
+
     if fleet:
         return {
             "model_satellites": [
-                sat if isinstance(model, str) else model
-                for model, sat in zip(models, plant, strict=True)
+                resolve(model, sat, dyn)
+                for model, sat, dyn in zip(models, plant, dynamics, strict=True)
             ]
         }
-    return {"model_satellite": plant if isinstance(models[0], str) else models[0]}
+    return {"model_satellite": resolve(models[0], plant, dynamics)}
 
 
 def custom_inputs(satellite: Any, dynamics: Any, state: Any) -> tuple[Any, Any, Any]:

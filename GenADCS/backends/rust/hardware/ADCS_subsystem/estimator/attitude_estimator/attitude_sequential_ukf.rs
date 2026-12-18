@@ -603,6 +603,29 @@ pub(crate) struct UnscentedCorrection {
     pub(crate) p_zz: Mat3,
 }
 
+/// Joseph form for a gyro with H = [0, mount]. Keep the prior and sensor
+/// contributions separate to avoid subtracting nearly equal covariances.
+fn gyro_posterior(p: Mat6, gain: [[f64; 3]; 6], mount: Mat3, r: Mat3) -> Mat6 {
+    let mut map = identity6();
+    for i in 0..6 {
+        for j in 0..3 {
+            for k in 0..3 {
+                map[i][j + 3] -= gain[i][k] * mount[k][j];
+            }
+        }
+    }
+    let mut post = matmul6(matmul6(map, p), transpose6(map));
+    for i in 0..6 {
+        let kr = mul3v(r, gain[i]);
+        for j in 0..6 {
+            for k in 0..3 {
+                post[i][j] += kr[k] * gain[j][k];
+            }
+        }
+    }
+    post
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn correct_unscented(
     q: [f64; 4],
@@ -614,6 +637,7 @@ pub(crate) fn correct_unscented(
     r: Mat3,
     residual: [f64; 3],
     width: usize,
+    gyro_mount: Option<Mat3>,
 ) -> Result<UnscentedCorrection, &'static str> {
     let mut p_zz = [[0.0; 3]; 3];
     for a in 0..width {
@@ -673,27 +697,32 @@ pub(crate) fn correct_unscented(
     let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
     let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
 
-    // p_raw = p - gain * p_zz * gain^T
-    let mut gp = [[0.0; 3]; 6];
-    for a in 0..6 {
-        for b in 0..width {
-            let mut sum = 0.0;
-            for k in 0..width {
-                sum += gain[a][k] * p_zz[k][b];
+    let p_raw = if let Some(mount) = gyro_mount {
+        gyro_posterior(p, gain, mount, r)
+    } else {
+        // p_raw = p - gain * p_zz * gain^T
+        let mut gp = [[0.0; 3]; 6];
+        for a in 0..6 {
+            for b in 0..width {
+                let mut sum = 0.0;
+                for k in 0..width {
+                    sum += gain[a][k] * p_zz[k][b];
+                }
+                gp[a][b] = sum;
             }
-            gp[a][b] = sum;
         }
-    }
-    let mut p_raw = [[0.0; 6]; 6];
-    for a in 0..6 {
-        for b in 0..6 {
-            let mut sum = 0.0;
-            for k in 0..width {
-                sum += gp[a][k] * gain[b][k];
+        let mut p_raw = [[0.0; 6]; 6];
+        for a in 0..6 {
+            for b in 0..6 {
+                let mut sum = 0.0;
+                for k in 0..width {
+                    sum += gp[a][k] * gain[b][k];
+                }
+                p_raw[a][b] = p[a][b] - sum;
             }
-            p_raw[a][b] = p[a][b] - sum;
         }
-    }
+        p_raw
+    };
 
     let mut reset = identity6();
     let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
@@ -935,33 +964,27 @@ fn step_impl(
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mount = dcm(mount_q);
-            let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
-            let mut z_mean = [0.0; 3];
-            for k in 0..SIGMA_COUNT {
-                let rot_w = mul3v(mount, w_pts[k]);
-                z_pts[k] = [
-                    rot_w[0] + config.bias[i][0],
-                    rot_w[1] + config.bias[i][1],
-                    rot_w[2] + config.bias[i][2],
-                ];
-                z_mean[0] += w_m[k] * z_pts[k][0];
-                z_mean[1] += w_m[k] * z_pts[k][1];
-                z_mean[2] += w_m[k] * z_pts[k][2];
-            }
-            let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
-            for k in 0..SIGMA_COUNT {
-                dz_pts[k] = [
-                    z_pts[k][0] - z_mean[0],
-                    z_pts[k][1] - z_mean[1],
-                    z_pts[k][2] - z_mean[2],
-                ];
-            }
+            // A fixed bias shifts only the mean. Rotate deviations directly.
+            let central = mul3v(mount, w);
+            let z_mean: [f64; 3] = std::array::from_fn(|a| central[a] + config.bias[i][a]);
+            let dz_pts = dx_pts.map(|dx| mul3v(mount, [dx[3], dx[4], dx[5]]));
             let residual = [
                 observed[0] - z_mean[0],
                 observed[1] - z_mean[1],
                 observed[2] - z_mean[2],
             ];
-            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
+            let corr = match correct_unscented(
+                q,
+                w,
+                p,
+                &dx_pts,
+                &dz_pts,
+                &w_c,
+                r,
+                residual,
+                3,
+                Some(mount),
+            ) {
                 Ok(corr) => corr,
                 Err(msg) => {
                     config.report_skipped(i, "sequential UKF gyro", msg);
@@ -994,13 +1017,14 @@ fn step_impl(
             }
             let obs_q = normalize([observed[0], observed[1], observed[2], observed[3]]);
             let residual = quaternion_to_rotation_vector(mul(obs_q, z_mean_conj));
-            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    config.report_skipped(i, "sequential UKF star tracker", msg);
-                    continue;
-                }
-            };
+            let corr =
+                match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3, None) {
+                    Ok(corr) => corr,
+                    Err(msg) => {
+                        config.report_skipped(i, "sequential UKF star tracker", msg);
+                        continue;
+                    }
+                };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
                 let post_res = quaternion_to_rotation_vector(mul(obs_q, conjugate(post_pred)));
@@ -1076,14 +1100,15 @@ fn step_impl(
                 }
             }
 
-            let corr =
-                match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width) {
-                    Ok(corr) => corr,
-                    Err(msg) => {
-                        config.report_skipped(i, "sequential UKF direction", msg);
-                        continue;
-                    }
-                };
+            let corr = match correct_unscented(
+                q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width, None,
+            ) {
+                Ok(corr) => corr,
+                Err(msg) => {
+                    config.report_skipped(i, "sequential UKF direction", msg);
+                    continue;
+                }
+            };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
                 let mut post_res = [f64::NAN; 3];

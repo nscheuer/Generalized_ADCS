@@ -117,7 +117,7 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Design attitude controllers
 
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin
+      B-dot and B-cross detumbling, Lovera, Wisniewski, WisniewskiPD and MagSpin
       magnetic control, and a modular controller built from MRP feedback,
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 

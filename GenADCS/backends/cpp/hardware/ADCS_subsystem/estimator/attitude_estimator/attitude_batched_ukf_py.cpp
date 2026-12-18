@@ -1,4 +1,5 @@
 #include "attitude_batched_ukf.hpp"
+#include "skipped_updates_py.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -8,8 +9,7 @@ namespace py = pybind11;
 using namespace omni::hardware::estimator;
 
 void bind_estimator_batched_ukf(py::module_ &m) {
-  m.def("sample_batched_ukf", &AttitudeBatchedUKF::sample,
-        py::call_guard<py::gil_scoped_release>());
+  m.def("sample_batched_ukf", counted_sample(&AttitudeBatchedUKF::sample));
   py::class_<AttitudeBatchedUKF, AttitudeEstimator>(m, "AttitudeBatchedUKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                        py::object acceleration_psd, double alpha, double beta,
@@ -63,9 +63,10 @@ void bind_estimator_batched_ukf(py::module_ &m) {
          Eigen::Matrix3d acceleration_psd, double dt,
          const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
          double alpha, double beta, double kappa) {
-        const State result = AttitudeBatchedUKF::step(
-            {q, w, p}, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa);
+        const CountedSensors counted(sensors);
+        const State result = AttitudeBatchedUKF::step({q, w, p}, acceleration_psd, dt, readings,
+                                                      counted.sensors(), alpha, beta, kappa);
+        counted.warn();
         return py::make_tuple(result.quaternion, result.rate, result.covariance);
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"),

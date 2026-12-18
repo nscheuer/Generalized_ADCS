@@ -2,14 +2,17 @@
 #include "propagation/coupled_propagators/coupled_dop853_propagator.hpp"
 #include "propagation/coupled_propagators/integrate.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace omni::propagation;
+static_assert(kMaxDop853Trials == 2147483647);
 
 // Stop k must be k * record_every * dt, never a running sum of step sizes, and
 // the last stop exactly tf. With record_every = 1 the stop is exactly k * dt;
@@ -47,6 +50,41 @@ void stops_stay_on_the_dt_grid(const Runtime &runtime, const Vector &state,
   if (trajectory.times.back() != tf ||
       std::abs(trajectory.states.back()[0] - std::cos(0.05 * tf)) > 1e-7) {
     throw std::runtime_error("coupled DOP853 final stop mismatch");
+  }
+}
+
+// Controller every two steps, recording every three. The torque switches
+// at t=0.5 and t=1.0. A record at 0.75 must see the old command even though
+// the integrator has accepted the full step to the switch at 1.0.
+void dense_output_between_control_ticks(Runtime &runtime, const Vector &state) {
+  std::vector<long long> ticks;
+  std::vector<double> saved;
+  const auto observe = [&](double t, const Vector &, bool recorded, long long step) {
+    if (step >= 0) {
+      ticks.push_back(step);
+      runtime.disturbance_torque_b[2] = step == 2 ? 0.01 : 0.;
+    }
+    if (recorded) {
+      saved.push_back(t);
+      if (t == 0.75 && runtime.disturbance_torque_b[2] != 0.01)
+        throw std::runtime_error("DOP853 recorded a future command");
+    }
+    return step >= 0;
+  };
+  const auto result =
+      integrate_dop853(state, 2451545.0, 0.25, 3.125, runtime, 1e-9, Vector::Constant(13, 1e-12),
+                       1.0, 1e-6, {}, 3, observe, {}, 2);
+  if (ticks != std::vector<long long>{0, 2, 4, 6, 8, 10, 12} ||
+      saved != std::vector<double>{0., 0.75, 1.5, 2.25, 3., 3.125} || result.times != saved)
+    throw std::runtime_error("DOP853 confused recording with control ticks");
+  for (std::size_t i = 0; i < saved.size(); ++i) {
+    const double t = saved[i];
+    const double pulse = std::min(0.5, std::max(0., t - 0.5));
+    const double coast = std::max(0., t - 1.);
+    const double angle = 0.1 * t + 0.005 * (pulse * pulse + coast);
+    if (std::abs(result.states[i][6] - (0.1 + 0.01 * pulse)) > 1e-12 ||
+        std::abs(result.states[i][3] + std::sin(angle / 2.)) > 1e-10)
+      throw std::runtime_error("DOP853 dense output missed a torque switch");
   }
 }
 } // namespace
@@ -128,5 +166,6 @@ int main() {
   stops_stay_on_the_dt_grid(runtime, state, 0.2, 1, 0.2);
   stops_stay_on_the_dt_grid(runtime, state, 0.1, 3, 0.1);
 
+  dense_output_between_control_ticks(runtime, state);
   return 0;
 }

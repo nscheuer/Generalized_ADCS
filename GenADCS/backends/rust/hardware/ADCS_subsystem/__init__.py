@@ -25,6 +25,7 @@ from .controllers import (
     Passthrough,
     QuaternionPD,
     Wisniewski,
+    WisniewskiPD,
 )
 from .sensors import Sensor
 from .estimator.attitude_estimator import (
@@ -82,6 +83,7 @@ __all__ = [
     "BCross",
     "Lovera",
     "Wisniewski",
+    "WisniewskiPD",
     "MagSpin",
     "AttitudeController",
     "Feedforward",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 
 import numpy as np
 from numba import njit
@@ -17,7 +18,7 @@ from .goal import shortest_arc_goal_quaternion
 
 
 @njit(cache=True, nogil=True, inline="always")
-def _unit_rate(vector, derivative):
+def unit_rate(vector: np.ndarray, derivative: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     length = np.linalg.norm(vector)
     if length <= 0.0:
         raise ValueError("reference direction is undefined")
@@ -57,7 +58,9 @@ def _boresight_rotation(boresight: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 @njit(cache=True, nogil=True)
-def _orbit_axes(position, velocity, mu):
+def orbit_axes(
+    position: np.ndarray, velocity: np.ndarray, mu: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return the radial and along-track unit vectors and their time derivatives.
 
     The derivatives follow two-body motion, ``a = -mu r / |r|^3``.
@@ -66,7 +69,7 @@ def _orbit_axes(position, velocity, mu):
     if radius <= 0.0:
         raise ValueError("orbital frame is undefined at zero position")
     acceleration = -mu * position / radius**3
-    radial, radial_dot = _unit_rate(position, velocity)
+    radial, radial_dot = unit_rate(position, velocity)
 
     tangent_raw = velocity - np.dot(velocity, radial) * radial
     tangent_dot_raw = (
@@ -74,12 +77,18 @@ def _orbit_axes(position, velocity, mu):
         - (np.dot(acceleration, radial) + np.dot(velocity, radial_dot)) * radial
         - np.dot(velocity, radial) * radial_dot
     )
-    tangent, tangent_dot = _unit_rate(tangent_raw, tangent_dot_raw)
+    tangent, tangent_dot = unit_rate(tangent_raw, tangent_dot_raw)
     return radial, radial_dot, tangent, tangent_dot, acceleration
 
 
 @njit(cache=True, nogil=True)
-def _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight):
+def frame_reference(
+    z: np.ndarray,
+    z_dot: np.ndarray,
+    x_raw: np.ndarray,
+    x_dot_raw: np.ndarray,
+    boresight: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     """Build the reference quaternion and body rate from a pointing axis.
 
     ``z`` is the inertial direction of body +Z and ``x_raw`` the inertial
@@ -92,10 +101,10 @@ def _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight):
     scalar_dot = np.dot(x_dot_raw, z) + np.dot(x_raw, z_dot)
     x_projected = x_raw - scalar * z
     x_projected_dot = x_dot_raw - scalar_dot * z - scalar * z_dot
-    x, x_dot = _unit_rate(x_projected, x_projected_dot)
+    x, x_dot = unit_rate(x_projected, x_projected_dot)
     y_raw = np.cross(z, x)
     y_dot_raw = np.cross(z_dot, x) + np.cross(z, x_dot)
-    body_y, body_y_dot = _unit_rate(y_raw, y_dot_raw)
+    body_y, body_y_dot = unit_rate(y_raw, y_dot_raw)
     body_x = np.cross(body_y, z)
     body_x_dot = np.cross(body_y_dot, z) + np.cross(body_y, z_dot)
 
@@ -116,11 +125,19 @@ def _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight):
 
 
 @njit(cache=True, nogil=True)
-def _pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll):
+def pointing_reference(
+    state: np.ndarray,
+    z: np.ndarray,
+    z_dot: np.ndarray,
+    x_raw: np.ndarray,
+    x_dot_raw: np.ndarray,
+    boresight: np.ndarray,
+    constrain_roll: bool,
+) -> tuple[np.ndarray, np.ndarray]:
     """Reference for pointing ``boresight`` along the inertial direction ``z``.
 
     When ``constrain_roll`` is True, ``x_raw`` fixes roll through
-    :func:`_frame_reference`. When False, the shortest-arc rotation from the
+    :func:`frame_reference`. When False, the shortest-arc rotation from the
     current attitude aligns the boresight with zero roll torque, and the
     reference rate is the turn rate of ``z``, ``z x z_dot``, in body axes.
     """
@@ -129,13 +146,19 @@ def _pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_
         w_inertial = np.cross(z, z_dot)
         rate = quaternion_to_dcm(quaternion) @ w_inertial
         return quaternion, rate
-    return _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
+    return frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
 
 
 @njit(cache=True, nogil=True)
 def _reference(
-    state, epoch_jd, runtime, mode, boresight, constrain_roll=False, sun_orbit_normal=False
-):
+    state: np.ndarray,
+    epoch_jd: float,
+    runtime: Any,
+    mode: int,
+    boresight: np.ndarray,
+    constrain_roll: bool = False,
+    sun_orbit_normal: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
     """Construct attitude/rate using the propagator's moving-frame convention.
 
     Body +Z (or ``boresight``) is the primary pointing axis. When
@@ -147,14 +170,12 @@ def _reference(
     """
     position = state[7:10]
     velocity = state[10:13]
-    radial, radial_dot, tangent, tangent_dot, acceleration = _orbit_axes(
+    radial, radial_dot, tangent, tangent_dot, acceleration = orbit_axes(
         position, velocity, runtime.mu
     )
     orbit_normal_raw = np.cross(position, velocity)
     orbit_normal_dot_raw = np.cross(position, acceleration)
-    orbit_normal, orbit_normal_dot = _unit_rate(
-        orbit_normal_raw, orbit_normal_dot_raw
-    )
+    orbit_normal, orbit_normal_dot = unit_rate(orbit_normal_raw, orbit_normal_dot_raw)
 
     if mode == 0:  # nadir
         z, z_dot = -radial, -radial_dot
@@ -169,7 +190,7 @@ def _reference(
         z, z_dot = orbit_normal, orbit_normal_dot
         x_raw, x_dot_raw = radial, radial_dot
     elif mode == 4:  # instantaneous velocity
-        z, z_dot = _unit_rate(velocity, acceleration)
+        z, z_dot = unit_rate(velocity, acceleration)
         x_raw, x_dot_raw = radial, radial_dot
     else:  # Sun-pointing
         tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
@@ -182,7 +203,7 @@ def _reference(
         )
         sun *= 1000.0
         sun_velocity *= 1000.0
-        z, z_dot = _unit_rate(sun - position, sun_velocity - velocity)
+        z, z_dot = unit_rate(sun - position, sun_velocity - velocity)
         if sun_orbit_normal:
             x_raw, x_dot_raw = orbit_normal, orbit_normal_dot
         else:
@@ -191,9 +212,7 @@ def _reference(
         if np.linalg.norm(projected) < 1e-10:
             x_raw, x_dot_raw = radial, radial_dot
 
-    return _pointing_reference(
-        state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll
-    )
+    return pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll)
 
 
 @njit(cache=True, nogil=True)

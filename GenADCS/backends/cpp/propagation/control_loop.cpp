@@ -55,6 +55,165 @@ Eigen::Vector3d obc_sun_position_m(
   }
 }
 
+bool needs_orbit(int kind) {
+  return kind != omni::hardware::GOAL_NONE && kind != omni::hardware::GOAL_QUATERNION &&
+         kind != omni::hardware::GOAL_ANGULAR_RATE && kind != omni::hardware::GOAL_VECTOR &&
+         kind != omni::hardware::GOAL_TWO_VECTOR;
+}
+
+int goal_kind(const omni::hardware::ADCSSMRuntime &machine, int goal) {
+  return goal > 0 ? machine.goal_kinds.at(static_cast<std::size_t>(goal))
+                  : omni::hardware::GOAL_NONE;
+}
+
+std::string mode_name(const std::vector<std::string> &names, int mode) {
+  const auto index = static_cast<std::size_t>(mode);
+  return index < names.size() ? names[index] : std::to_string(mode);
+}
+
+// The OBC records the unresolved condition or monitor, not every missing
+// input. Report the dependencies of that decision only.
+std::string unavailable_signal(const omni::hardware::obc::OBCRuntime &rules, double slot) {
+  namespace obc = omni::hardware::obc;
+  const auto index = static_cast<std::size_t>(std::abs(slot)) - 1;
+  if (slot < 0) {
+    switch (rules.fdir_monitor_kinds.at(index)) {
+    case obc::FDIR_ANGULAR_RATE:
+      return "angular_rate";
+    case obc::FDIR_COV:
+      return "covariance";
+    case obc::FDIR_WHEEL_SAT:
+      return "wheel_momentum";
+    default:
+      return "attitude or orbit reference";
+    }
+  }
+  if (index >= rules.cond_trans_target.size())
+    return "orbit"; // Direct InFOV transition.
+  std::string signal;
+  for (int op = rules.cond_trans_op_start[index]; op < rules.cond_trans_op_end[index]; ++op) {
+    const char *input;
+    switch (rules.cond_op_kind[static_cast<std::size_t>(op)]) {
+    case obc::COND_RATE_ABOVE:
+    case obc::COND_RATE_BELOW:
+      input = "angular_rate";
+      break;
+    case obc::COND_ACE_ABOVE:
+    case obc::COND_ACE_BELOW:
+      input = "attitude or orbit reference";
+      break;
+    case obc::COND_RATE_ERR_ABOVE:
+    case obc::COND_RATE_ERR_BELOW:
+      input = "angular_rate or attitude/orbit reference";
+      break;
+    case obc::COND_ALT_ABOVE:
+    case obc::COND_ALT_BELOW:
+    case obc::COND_IN_FOV:
+    case obc::COND_IN_ECLIPSE:
+    case obc::COND_GS_ELEV_ABOVE:
+      input = "orbit";
+      break;
+    case obc::COND_SUN_ANGLE_BELOW:
+    case obc::COND_SUN_ANGLE_ABOVE:
+      input = "attitude or orbit";
+      break;
+    case obc::COND_COV_ABOVE:
+    case obc::COND_COV_BELOW:
+      input = "covariance";
+      break;
+    case obc::COND_WHEEL_ABOVE:
+    case obc::COND_WHEEL_BELOW:
+    case obc::COND_WHEEL_SAT_ABOVE:
+    case obc::COND_WHEEL_SAT_BELOW:
+      input = "wheel_momentum";
+      break;
+    default:
+      continue;
+    }
+    if (!signal.empty() && signal != input)
+      return "compound condition input (attitude, angular_rate, orbit, wheel_momentum or "
+             "covariance)";
+    signal = input;
+  }
+  return signal.empty() ? "condition input" : signal;
+}
+
+// The OBC uses the last completed update (or the initial mode's prior).
+// Preserve unknown signals for condition logic, including negation and timers.
+auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime,
+                const SimulationSampler &sampler, double time, double jd, double dt, int goal,
+                bool has_estimator, bool valid, bool rate_valid, Eigen::Vector4d q,
+                Eigen::Vector3d rate, double trace) {
+  namespace obc = omni::hardware::obc;
+  const auto &machine = ctx.adcs_sm_rt;
+  const auto &rules = ctx.obc_rt;
+  const auto &policy = runtime.onboard_inputs;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const bool orbit_available = !sampler.missing_orbit();
+  bool attitude_available = valid;
+  Vector selected;
+  if (policy) {
+    selected = sampler.goal_state(y);
+    valid = valid && has_estimator;
+    attitude_available = policy->ideal_attitude || valid;
+    if (policy->ideal_attitude)
+      q = y.head<4>();
+    else if (!attitude_available)
+      q.setConstant(nan);
+    if (policy->ideal_rate)
+      rate = y.segment<3>(4);
+    else if (!has_estimator || !rate_valid)
+      rate.setConstant(nan);
+    selected.head<4>() = q;
+    selected.segment<3>(4) = rate;
+  }
+  const Vector &state = policy ? selected : y;
+  double ace = nan;
+  double rate_err = nan;
+  if ((rules.has_ace_cond || rules.has_rate_err_cond) &&
+      can_compare_goal(machine, goal, attitude_available) &&
+      (orbit_available || !needs_orbit(goal_kind(machine, goal)))) {
+    // Goal constructors validate all 13 components. Fill only the unused
+    // arguments of a goal whose actual dependencies were checked above.
+    Eigen::Matrix<double, 13, 1> reference = state.head<13>();
+    if (attitude_available)
+      reference.head<4>() = q;
+    else if (policy)
+      reference.head<4>() = Eigen::Vector4d::UnitX();
+    if (!orbit_available)
+      reference.tail<6>().setZero();
+    if (policy && !rate.allFinite())
+      reference.segment<3>(4).setZero();
+    const auto [gq, gw] =
+        omni::hardware::evaluate_goal(goal, machine, reference, jd, ctx.goal_runtime);
+    if (rules.has_ace_cond && attitude_available && std::isfinite(gq[0]))
+      ace = 2.0 * std::acos(std::min(1.0, std::abs(q.dot(gq))));
+    if (rules.has_rate_err_cond && std::isfinite(gw[0]))
+      rate_err = obc::rate_norm(rate[0] - gw[0], rate[1] - gw[1], rate[2] - gw[2]);
+  }
+  bool eclipse = false;
+  Eigen::Vector3d sun = Eigen::Vector3d::Constant(nan);
+  if (orbit_available && (rules.has_eclipse_cond || rules.has_sun_cond)) {
+    sun = obc_sun_position_m(ctx.goal_runtime, jd);
+    if (rules.has_eclipse_cond) {
+      const auto [sf, umbra, penumbra] =
+          omni::environment::eclipse_state(Eigen::Vector3d(state.segment<3>(7)), sun,
+                                           runtime.radius, omni::environment::kSunRadiusM);
+      (void)sf;
+      eclipse = umbra || penumbra;
+    }
+  }
+  ctx.obc_work[obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
+  const auto decision = obc::step_obc_core(state, time, jd, dt * ctx.obc_every, rules, ctx.obc_work,
+                                           ace, trace, eclipse, rate_err, sun[0], sun[1], sun[2],
+                                           valid, obc::rate_norm(rate[0], rate[1], rate[2]));
+  const double missing = ctx.obc_work[obc::UNAVAILABLE_SLOT];
+  if (policy && !policy->inhibit && missing != 0.0)
+    policy->missing(time, "OBC", mode_name(rules.mode_names, ctx.active_obc_mode),
+                    "unavailable " + unavailable_signal(rules, missing));
+  return decision;
+}
+
 void apply_obc_state_masks(
     int state_id, const omni::hardware::obc::OBCRuntime &obc_rt,
     std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
@@ -211,66 +370,35 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       std::tie(init_mode, init_goal) =
           omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe, pending_cmd_mode, pending_cmd_goal);
     }
+    bool init_has_estimator = sampler.has_estimator();
     bool init_ev = sampler.estimator_valid();
     Eigen::Vector4d init_q =
         sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
+    Eigen::Vector3d init_rate = sampler.has_estimator() && init_ev
+                                    ? sampler.estimate().rate
+                                    : Eigen::Vector3d(y.segment<3>(4));
     double init_cov = sampler.has_estimator() && init_ev ? sampler.estimate().covariance.trace()
                                                          : std::numeric_limits<double>::quiet_NaN();
     if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty()) {
       namespace est = omni::hardware::estimator;
       const auto *prior =
           adcs_sm_rt.mode_default_estimator.at(static_cast<std::size_t>(init_mode)).get();
+      init_has_estimator = prior != nullptr;
       // Determinations need their first solution before either guard is usable.
       init_ev = !dynamic_cast<const est::AttitudeQUEST *>(prior) &&
                 !dynamic_cast<const est::AttitudeTRIAD *>(prior) &&
                 !dynamic_cast<const est::AttitudeREQUEST *>(prior);
       init_q = prior ? prior->quaternion : Eigen::Vector4d(y.head<4>());
+      // QUEST, TRIAD and REQUEST have no rate prior before their first sample.
+      init_rate = prior && init_ev ? prior->rate : Eigen::Vector3d(y.segment<3>(4));
       init_cov =
           prior && init_ev ? prior->covariance.trace() : std::numeric_limits<double>::quiet_NaN();
     }
-    double init_ace = std::numeric_limits<double>::quiet_NaN();
-    double init_rate_err = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
-        can_compare_goal(adcs_sm_rt, init_goal, init_ev)) {
-      // Free roll is defined relative to the same attitude as the comparison.
-      Eigen::Matrix<double, 13, 1> goal_state = y.head<13>();
-      if (init_ev)
-        goal_state.head<4>() = init_q;
-      const auto [gq, gw] = omni::hardware::evaluate_goal(init_goal, adcs_sm_rt, goal_state,
-                                                          initial_jd, goal_runtime);
-      if (obc_rt.has_ace_cond && init_ev && std::isfinite(gq[0])) {
-        const double dq = std::min(1.0, std::abs(init_q.dot(gq)));
-        init_ace = 2.0 * std::acos(dq);
-      }
-      if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
-        init_rate_err = omni::hardware::obc::rate_norm(
-            y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
-      }
-    }
-    bool init_ecl = false;
-    double init_sx = std::numeric_limits<double>::quiet_NaN();
-    double init_sy = std::numeric_limits<double>::quiet_NaN();
-    double init_sz = std::numeric_limits<double>::quiet_NaN();
-    if (obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) {
-      const Eigen::Vector3d sun_pos =
-          obc_sun_position_m(goal_runtime, initial_jd);
-      init_sx = sun_pos[0];
-      init_sy = sun_pos[1];
-      init_sz = sun_pos[2];
-      if (obc_rt.has_eclipse_cond) {
-        const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
-            Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-            omni::environment::kSunRadiusM);
-        (void)sf;
-        init_ecl = in_u || in_p;
-      }
-    }
-    obc_work[omni::hardware::obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
+    if (!init_ev)
+      init_rate.setConstant(std::numeric_limits<double>::quiet_NaN());
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
-        omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
-                                           obc_rt, obc_work, init_ace, init_cov,
-                                           init_ecl, init_rate_err, init_sx,
-                                           init_sy, init_sz, init_ev);
+        decide_obc(*this, y, runtime, sampler, 0.0, initial_jd, dt, init_goal, init_has_estimator,
+                   init_ev, init_ev, init_q, init_rate, init_cov);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -324,13 +452,14 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       }
       prev_est_mode = active_adcs_mode;
     }
-    sampler.sample(y, 0.0, 0);
+    sampler.sample(y, 0.0, 0, active_adcs_mode);
     run_controller(y, initial_jd, dt * sensor_every, runtime, sampler);
   }
 }
 
 void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt_adcs,
-                                        Runtime &runtime, const SimulationSampler &sampler) {
+                                        Runtime &runtime, const SimulationSampler &sampler,
+                                        double time) {
   if (!ctrl_rt.enabled)
     return;
   const std::size_t ctrl_idx =
@@ -366,7 +495,30 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   const bool independent = kind == omni::hardware::controllers::CTRL_NONE ||
                            kind == omni::hardware::controllers::CTRL_BDOT ||
                            kind == omni::hardware::controllers::CTRL_BCROSS;
-  if (!independent && !sampler.estimator_valid()) {
+  const auto &policy = runtime.onboard_inputs;
+  const int goal = policy && independent ? 0 : active_adcs_goal;
+  const int target = goal_kind(adcs_sm_rt, goal);
+  const bool attitude = sampler.has_estimator() && sampler.estimator_valid();
+  const bool rate =
+      sampler.has_estimator() && sampler.rate_available() && sampler.estimate().rate.allFinite();
+  // A numerical failure still follows the configured estimator recovery
+  // policy. Missing inputs during acquisition are handled independently.
+  bool suppress = !sampler.estimator_valid();
+  if (policy && !independent && !failed) {
+    const char *missing = nullptr;
+    if (target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE &&
+        !policy->ideal_attitude && !attitude)
+      missing = "attitude";
+    else if (!policy->ideal_rate && !rate)
+      missing = "angular_rate";
+    else if (needs_orbit(target) && sampler.missing_orbit())
+      missing = "orbit";
+    if (missing && !policy->inhibit)
+      policy->missing(time, "ADCS", mode_name(adcs_sm_rt.mode_names, active_adcs_mode),
+                      std::string("controller needs ") + missing);
+    suppress = missing != nullptr;
+  }
+  if (!independent && suppress) {
     if (!hold) {
       runtime.wheel_commands.setZero();
       runtime.dipole_commands.setZero();
@@ -379,17 +531,30 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
     apply_plant_limits(runtime);
     return;
   }
-  const Eigen::Vector4d q_est =
-      sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
-  const Eigen::Vector3d w_est =
-      sampler.has_estimator() ? sampler.estimate().rate : Eigen::Vector3d(y.segment<3>(4));
-  // Choose the orbit as before, but resolve free roll from the feedback
-  // attitude. The independent goal log still evaluates the plant state.
+  Eigen::Vector4d q_est = Eigen::Vector4d::UnitX();
+  Eigen::Vector3d w_est = Eigen::Vector3d::Zero();
+  if (policy ? policy->ideal_attitude : !sampler.has_estimator())
+    q_est = y.head<4>();
+  else if (!policy || attitude)
+    q_est = sampler.estimate().quaternion;
+  if (policy ? policy->ideal_rate : !sampler.has_estimator())
+    w_est = y.segment<3>(4);
+  else if (!policy || rate)
+    w_est = sampler.estimate().rate;
+
+  if (!policy && !independent && needs_orbit(target))
+    sampler.require_controller_orbit(active_adcs_mode);
   auto goal_state = sampler.goal_state(y);
-  if (sampler.estimator_valid())
+  if (policy || sampler.estimator_valid())
     goal_state.head<4>() = q_est;
+  if (policy) {
+    goal_state.segment<3>(4) = w_est;
+    // Only a goal independent of navigation can reach this point without a fix.
+    if (sampler.missing_orbit())
+      goal_state.segment<6>(7).setZero();
+  }
   const auto [gq, gw] =
-      omni::hardware::evaluate_goal(active_adcs_goal, adcs_sm_rt, goal_state, epoch, goal_runtime);
+      omni::hardware::evaluate_goal(goal, adcs_sm_rt, goal_state, epoch, goal_runtime);
   const Eigen::VectorXd h_wheels =
       (y.size() > 13) ? Eigen::VectorXd(y.tail(y.size() - 13)) : Eigen::VectorXd::Zero(0);
   std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
@@ -420,52 +585,21 @@ bool ControlLoopContext::on_step_pre_record(
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
     if (obc_rt.session) obc_rt.pause_for_commands(elapsed_now, y, obc_work);
-    double ace_rad = std::numeric_limits<double>::quiet_NaN();
-    double rate_err = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
-        can_compare_goal(adcs_sm_rt, active_adcs_goal, sampler.estimator_valid())) {
-      Eigen::Matrix<double, 13, 1> goal_state = y.head<13>();
-      if (sampler.has_estimator() && sampler.estimator_valid())
-        goal_state.head<4>() = sampler.estimate().quaternion;
-      const auto [gq, gw] = omni::hardware::evaluate_goal(active_adcs_goal, adcs_sm_rt, goal_state,
-                                                          epoch_now, goal_runtime);
-      if (obc_rt.has_ace_cond && sampler.estimator_valid() && std::isfinite(gq[0])) {
-        const double dq = std::min(1.0, std::abs(goal_state.head<4>().dot(gq)));
-        ace_rad = 2.0 * std::acos(dq);
-      }
-      if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
-        rate_err = omni::hardware::obc::rate_norm(
-            y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
-      }
-    }
-    const double cov_trace = sampler.has_estimator() && sampler.estimator_valid()
-                                 ? sampler.estimate().covariance.trace()
-                                 : std::numeric_limits<double>::quiet_NaN();
-    bool in_eclipse = false;
-    double sun_x = std::numeric_limits<double>::quiet_NaN();
-    double sun_y = std::numeric_limits<double>::quiet_NaN();
-    double sun_z = std::numeric_limits<double>::quiet_NaN();
-    if (obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) {
-      const Eigen::Vector3d sun_pos =
-          obc_sun_position_m(goal_runtime, epoch_now);
-      sun_x = sun_pos[0];
-      sun_y = sun_pos[1];
-      sun_z = sun_pos[2];
-      if (obc_rt.has_eclipse_cond) {
-        const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
-            Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-            omni::environment::kSunRadiusM);
-        (void)sf;
-        in_eclipse = in_u || in_p;
-      }
-    }
-    obc_work[omni::hardware::obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
-    const bool est_valid = sampler.estimator_valid();
+    // Use the last completed update, before sampling sensors on this tick.
+    Eigen::Vector3d rate = y.segment<3>(4);
+    if (!sampler.rate_available())
+      rate.setConstant(std::numeric_limits<double>::quiet_NaN());
+    else if (sampler.has_estimator())
+      rate = sampler.estimate().rate;
+    const Eigen::Vector4d q =
+        sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
+    const double trace = sampler.has_estimator() && sampler.estimator_valid()
+                             ? sampler.estimate().covariance.trace()
+                             : std::numeric_limits<double>::quiet_NaN();
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
-        omni::hardware::obc::step_obc_core(
-            y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work,
-            ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
-            est_valid);
+        decide_obc(*this, y, runtime, sampler, elapsed_now, epoch_now, dt, active_adcs_goal,
+                   sampler.has_estimator(), sampler.estimator_valid(), sampler.rate_available(), q,
+                   rate, trace);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -528,9 +662,9 @@ bool ControlLoopContext::on_step_pre_record(
       }
       prev_est_mode = active_adcs_mode;
     }
-    sampler.sample(y, elapsed_now,
-                   completed / static_cast<std::size_t>(sensor_every));
-    run_controller(y, epoch_now, dt * sensor_every, runtime, sampler);
+    sampler.sample(y, elapsed_now, completed / static_cast<std::size_t>(sensor_every),
+                   active_adcs_mode);
+    run_controller(y, epoch_now, dt * sensor_every, runtime, sampler, elapsed_now);
   }
   return hw_dirty || (sensor_tick && ctrl_rt.enabled);
 }

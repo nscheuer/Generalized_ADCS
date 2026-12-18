@@ -8,10 +8,6 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
-    normalize_quaternion,
-)
-
 from ..controller import feedback_quaternion, half_turn_axis
 from .feedback import FB_QUATERNION_PD, Feedback, to_gain_matrix
 
@@ -33,7 +29,10 @@ def quaternion_pd_step(
     # GenADCS quaternions are body-from-inertial (q_b_from_i), so the active
     # error quaternion satisfying q_err_dot = +1/2 q_err * (0, omega_e) is q_d * q^*.
     q_err = feedback_quaternion(q_d, q)
-    q_err = normalize_quaternion(q_err)
+    norm = np.sqrt(np.dot(q_err, q_err))
+    if norm == 0.0 or not np.isfinite(norm):
+        raise ValueError("quaternion must be finite and nonzero")
+    q_err = q_err / norm
     if q_err[0] < 0.0:
         q_err = -q_err
     q_e = q_err[1:4]

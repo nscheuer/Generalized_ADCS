@@ -301,11 +301,8 @@ pub(super) fn simulate_coupled(
         // RK4 already observes every step. Adaptive propagation still has to
         // stop at ADCS and OBC ticks even when no output row is due.
         let traj = if adaptive {
-            let stop_every = if record_every == 0 {
-                0
-            } else {
-                gcd(gcd(record_every, sensor_every), obc_every)
-            };
+            // Dense output handles recording, independently of the flight clocks.
+            let stop_every = gcd(sensor_every, obc_every);
             integrate_dop853_scheduled(
                 y,
                 jd,

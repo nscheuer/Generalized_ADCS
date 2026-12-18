@@ -30,10 +30,8 @@ returned times are 0, 1 and 2 seconds. Only full recording intervals count.
 The recording clock is independent of the sensor and controller clock
 set by ``ADCSSubsystem.N``.
 
-With coupled DOP853, recording times also constrain the adaptive steps.
-Changing ``ResultsFormat.N`` can change the numerical result at a shared
-time. To compare different output rates on exactly the same trajectory,
-record once and take a subset of the rows. See
+With coupled DOP853, a row inside an accepted step uses dense output.
+Changing the output stride leaves the integration schedule unchanged. See
 :ref:`dop853-recording` for step limits and a convergence check.
 
 * ``sat.fields`` maps each recorded name to a two-dimensional array with
@@ -226,8 +224,11 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        append the enabled states. For a mode with an n × n covariance,
        reshape the first n² entries. Extra columns are padded with ``NaN``.
    * - ``estimated_sensor_biases``
-     - Estimated bias components of selected sensors in sensor-list order,
-       in the units of each reading.
+     - Estimated bias components in sensor-list order and in the units of
+       each reading. At least one augmented filter must have a sensor
+       with an estimated bias in its own hardware model. In a constellation,
+       every member needs an augmented filter. A member without estimated
+       biases then records zero columns.
    * - ``estimated_inertia``
      - Six body inertia entries ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]`` (kg m²).
    * - ``estimated_residual_dipole``, ``estimated_external_torque``
@@ -256,8 +257,9 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        finite readings that the attitude filter could not use because the
        innovation covariance was singular or the prediction was not finite.
        The count includes ticks between saved rows and continues when the
-       estimator changes. NaN without a valid estimator update. One warning
-       is printed at the first skip, whether or not this field is recorded.
+       estimator changes. NaN without a valid estimator update. One
+       ``RuntimeWarning`` is raised at the first skip, whether or not this
+       field is recorded.
 
 Modes and commands
 ------------------

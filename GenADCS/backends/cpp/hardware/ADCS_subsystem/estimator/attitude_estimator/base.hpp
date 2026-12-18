@@ -21,6 +21,13 @@ struct State {
   Eigen::Vector3d rate;
   Eigen::MatrixXd covariance;
 };
+/// Reject a zero quaternion passed to a filter step function, as Python's
+/// quaternion normalization does.
+inline void require_nonzero_quaternion(const Eigen::Vector4d &q) {
+  if (q.norm() == 0.0) {
+    throw std::invalid_argument("quaternion must have nonzero norm");
+  }
+}
 class AttitudeEstimator {
 public:
   AttitudeEstimator(Eigen::Vector4d quaternion, Eigen::Vector3d rate,

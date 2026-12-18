@@ -41,7 +41,15 @@ impl<'a> AugmentedProcess<'a> {
         if meta.estimate_inertia {
             let model = self.model.to_mut();
             model.inertia = build_inertia(&state[meta.idx_inertia..]);
-            model.inverse_bus = inverse3(model.inertia)
+            let mut bus = model.inertia;
+            for (axis, &jr) in model.wheel_axes.iter().zip(&model.wheel_inertias) {
+                for r in 0..3 {
+                    for c in 0..3 {
+                        bus[r][c] -= jr * axis[r] * axis[c];
+                    }
+                }
+            }
+            model.inverse_bus = inverse3(bus)
                 .filter(|a| a.iter().flatten().all(|v| v.is_finite()))
                 .ok_or("singular estimated inertia during prediction")?;
         }
@@ -199,5 +207,102 @@ impl<'a> AugmentedProcess<'a> {
         s.aug_state = state;
         s.covariance = covariance;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process_model::ENVIRONMENT_SIZE;
+
+    #[test]
+    fn estimate_inertia_wheel_command_vs_observed_impulse() {
+        let state = [0.05, 0.06, 0.07, 0.0, 0.0, 0.0];
+        let meta = AugmentedMeta {
+            n_bias: 0,
+            n_aug: 6,
+            estimate_inertia: true,
+            idx_inertia: 0,
+            estimate_residual_dipole: false,
+            idx_dipole: 0,
+            estimate_external_torque: false,
+            idx_torque: 0,
+        };
+        let mut env = [f64::NAN; ENVIRONMENT_SIZE];
+        env[14] = 0.0;
+        env[15] = 0.0;
+        env[16] = 0.0;
+        let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let expected = 0.001 / (0.05 - 0.003);
+
+        let model_raw = ProcessModel::new(
+            0,
+            id,
+            vec![[1.0, 0.0, 0.0]],
+            vec![0.003],
+            Vec::new(),
+            &[0.0],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            [0.0; 3],
+            3.986_004_415e14,
+        )
+        .unwrap();
+        let inputs_raw = ProcessInputs {
+            commands: vec![0.001],
+            momentum: vec![0.0],
+            start: env,
+            end: env,
+        };
+        let mut proc_raw = AugmentedProcess::new(&model_raw, inputs_raw, meta);
+        proc_raw.set_parameters(&state).unwrap();
+        let (_, w_raw) = propagate(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            &proc_raw.model,
+            &proc_raw.inputs,
+            1.0,
+        )
+        .unwrap();
+        assert!((w_raw[0] - expected).abs() < 1e-13);
+        assert!(w_raw[1].abs() < 1e-13);
+        assert!(w_raw[2].abs() < 1e-13);
+
+        let model_imp = ProcessModel::new(
+            0,
+            id,
+            vec![[1.0, 0.0, 0.0]],
+            vec![0.0],
+            Vec::new(),
+            &[0.0],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            [0.0; 3],
+            3.986_004_415e14,
+        )
+        .unwrap();
+        let inputs_imp = ProcessInputs {
+            commands: vec![0.001 * 50.0 / 47.0],
+            momentum: vec![0.0],
+            start: env,
+            end: env,
+        };
+        let mut proc_imp = AugmentedProcess::new(&model_imp, inputs_imp, meta);
+        proc_imp.set_parameters(&state).unwrap();
+        let (_, w_imp) = propagate(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            &proc_imp.model,
+            &proc_imp.inputs,
+            1.0,
+        )
+        .unwrap();
+        assert!((w_imp[0] - expected).abs() < 1e-13);
     }
 }

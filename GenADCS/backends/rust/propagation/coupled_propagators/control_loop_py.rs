@@ -17,6 +17,7 @@ use adcs_subsystem::controllers::lovera::Lovera;
 use adcs_subsystem::controllers::magspin::MagSpin;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
 use adcs_subsystem::controllers::wisniewski::Wisniewski;
+use adcs_subsystem::controllers::wisniewski_pd::WisniewskiPD;
 use adcs_subsystem::goals::{
     shared_field_model, AlongTrackGoal, AngularRateGoal, AntiBFieldGoal, BFieldGoal,
     CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal, NadirGoal, NoGoal, PerpBFieldGoal,
@@ -274,9 +275,16 @@ fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             Ok(Some(Arc::new(law)))
         }
         "Wisniewski" => {
+            let lambda_s = GainInput::Matrix(obj.getattr("lambda_s")?.extract()?);
+            let lambda_q = GainInput::Matrix(obj.getattr("lambda_q")?.extract()?);
+            let mut law = Wisniewski::new(lambda_s, lambda_q).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
+        }
+        "WisniewskiPD" => {
             let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
             let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
-            let mut law = Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?;
+            let mut law = WisniewskiPD::new(kp, kd).map_err(PyValueError::new_err)?;
             law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
             Ok(Some(Arc::new(law)))
         }
@@ -960,7 +968,6 @@ pub(super) fn build_control_loop_context(
     }
     let sensor_type_refs: Vec<&str> = sensor_types.iter().map(String::as_str).collect();
 
-    let mut rw_max_momentum: Vec<f64> = Vec::new();
     let mut rw_max_torque: Vec<f64> = Vec::new();
     let mut rw_enabled_init: Vec<bool> = Vec::new();
     let rws_py = adcs.getattr("reaction_wheels")?;
@@ -972,12 +979,6 @@ pub(super) fn build_control_loop_context(
             } else {
                 true
             };
-            let h_max = if rw.hasattr("max_momentum")? {
-                rw.getattr("max_momentum")?.extract::<f64>()?
-            } else {
-                0.0
-            };
-            rw_max_momentum.push(h_max);
             rw_max_torque.push(rw.getattr("max_torque")?.extract::<f64>()?);
             rw_enabled_init.push(en);
         }
@@ -1080,6 +1081,13 @@ pub(super) fn build_control_loop_context(
         Some(o) => Some(extract_obc_subsystem(o, masks, &mut eph)?),
         None => None,
     };
+    // OBC guards, FDIR and desaturation share the assumed wheel capacity.
+    // The plant still clips at its own limit.
+    let assumed: Option<ModelSatellite> = sampler.controller_model.clone();
+    let capacity = match assumed.as_ref() {
+        Some(model) => &model.wheel_max_momentum,
+        None => &runtime.wheel_max_momentum,
+    };
     let obc_rt = prepare_obc_with_rw_limits(
         obc_native.as_ref(),
         &adcs_mode_to_id,
@@ -1088,7 +1096,7 @@ pub(super) fn build_control_loop_context(
         &rw_name_refs,
         &mtq_name_refs,
         &thruster_name_refs,
-        &rw_max_momentum,
+        capacity,
     )
     .map_err(PyValueError::new_err)?;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
@@ -1114,7 +1122,6 @@ pub(super) fn build_control_loop_context(
 
     // The controllers assume their model satellite's inertia and actuators
     // (the plant's without one).
-    let assumed: Option<ModelSatellite> = sampler.controller_model.clone();
     let (rw_max_torque, plant_wheel_max) = match assumed.as_ref() {
         Some(model) => (model.wheel_max_torque.clone(), rw_max_torque),
         None => (rw_max_torque, Vec::new()),
@@ -1163,10 +1170,6 @@ pub(super) fn build_control_loop_context(
         Some(bus_inertia),
     )
     .map_err(PyValueError::new_err)?;
-    let capacity = match assumed.as_ref() {
-        Some(model) => &model.wheel_max_momentum,
-        None => &runtime.wheel_max_momentum,
-    };
     adcs_subsystem::controllers::runtime::validate_desaturation_targets(&ctrl_rt, capacity)
         .map_err(PyValueError::new_err)?;
 

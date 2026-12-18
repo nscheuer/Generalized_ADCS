@@ -7,12 +7,13 @@ use super::bcross::step as bcross_step;
 use super::bdot::step as bdot_step;
 use super::controller::{
     Controller, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA,
-    CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
+    CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
 };
 use super::feedback::Mat3;
 use super::lovera::step_with_gyro as lovera_step;
 use super::magspin::step_with_goal_axis as magspin_step;
-use super::wisniewski::step_with_gyro as wisniewski_step;
+use super::wisniewski::step as wisniewski_step;
+use super::wisniewski_pd::step_with_gyro as wisniewski_pd_step;
 
 pub const CTRL_PARAM_WIDTH: usize = 8;
 
@@ -478,18 +479,19 @@ pub fn step_controller_with_goal_axis(
         return (nan_3, nan_q, nan_3, nan_3);
     }
 
-    let gyro_torque =
-        if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI) && ctrl_rt.params[ctrl_idx][1] != 0.0 {
-            let mut momentum = super::controller::mat3_vec(&ctrl_rt.total_inertia, omega);
-            for (axis, &h) in ctrl_rt.wheel_axes.iter().zip(wheel_momenta) {
-                for j in 0..3 {
-                    momentum[j] += axis[j] * h;
-                }
+    let gyro_torque = if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI | CTRL_WISNIEWSKI_PD)
+        && ctrl_rt.params[ctrl_idx][1] != 0.0
+    {
+        let mut momentum = super::controller::mat3_vec(&ctrl_rt.total_inertia, omega);
+        for (axis, &h) in ctrl_rt.wheel_axes.iter().zip(wheel_momenta) {
+            for j in 0..3 {
+                momentum[j] += axis[j] * h;
             }
-            Some(super::controller::cross3(omega, momentum))
-        } else {
-            None
-        };
+        }
+        Some(super::controller::cross3(omega, momentum))
+    } else {
+        None
+    };
 
     if kind == CTRL_LOVERA {
         wheel_commands.fill(0.0);
@@ -517,7 +519,31 @@ pub fn step_controller_with_goal_axis(
     if kind == CTRL_WISNIEWSKI {
         wheel_commands.fill(0.0);
         if !dipole_commands.is_empty() {
+            // The table keeps lambda_s in the kp slot and lambda_q in the kd slot.
             let tau_des = wisniewski_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                &ctrl_rt.kp[ctrl_idx],
+                &ctrl_rt.kd[ctrl_idx],
+                &ctrl_rt.total_inertia,
+                readings,
+                sensor_config,
+                &ctrl_rt.mtq_pinv,
+                &ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+                gyro_torque,
+            );
+            return (nan_3, q_goal, w_goal, tau_des);
+        }
+        return (nan_3, q_goal, w_goal, nan_3);
+    }
+
+    if kind == CTRL_WISNIEWSKI_PD {
+        wheel_commands.fill(0.0);
+        if !dipole_commands.is_empty() {
+            let tau_des = wisniewski_pd_step(
                 q,
                 omega,
                 q_goal,

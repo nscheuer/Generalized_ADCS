@@ -1,12 +1,12 @@
 """Python-facing orchestration for the compiled C++ propagators."""
 
 import math
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
 from GenADCS.backends.shared.sensor_records import build_sensor, lower_sensor
@@ -15,14 +15,19 @@ from GenADCS.backends.shared.simulationresult import MonteCarloResult, Simulatio
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    ResultsFormat,
+    single_results_format,
+)
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 
@@ -328,8 +333,20 @@ def _native_models(satellite, model_satellite, entries, environment):
 
 
 @records_configuration()
-def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0,
-             model_satellite=None, estimator_models=None):
+def simulate(
+    satellite,
+    environment,
+    dynamics,
+    state,
+    solver,
+    backend="C",
+    resultsformat=None,
+    seed=0,
+    model_satellite=None,
+    estimator_models=None,
+    *,
+    onboard_inputs: OnboardInputs | None = None,
+):
     """Integrate with the C++ propagator and assemble the sampled result in Python.
 
     ``model_satellite`` is the hardware the controllers and estimators assume
@@ -351,6 +368,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         environment, dynamics, state, solver, satellite=satellite
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -367,15 +385,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if not isinstance(resultsformat, ResultsFormat):
         raise TypeError("resultsformat must be a ResultsFormat")
     _check_adcs_estimators(satellite.adcs, environment)
+    flight = flight_view(satellite, onboard_inputs)
+    if model_satellite is satellite:
+        model_satellite = None
     if isinstance(resultsformat.N, bool) or not isinstance(resultsformat.N, int) or resultsformat.N < 1:
         raise ValueError("ResultsFormat.N must be a positive integer")
     adcs = getattr(satellite, "adcs", None)
-    estimator = getattr(adcs, "estimator", None)
-    if estimator is not None and estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in estimator.record})
-    orbit_estimator = getattr(adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, "C")
@@ -456,9 +473,10 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
                 raise ValueError("Sun-pointing reference attitude requires an ephemeris")
             attitude_mode = {0: "nadir", 1: "along-track", 2: "sun"}[attitude.mode]
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
-        runtime = _prepare(satellite, environment, dynamics)
+
+        runtime = _prepare(flight, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, entry_models, environment
+            flight, model_satellite, entry_models, environment
         )
         sgp4_tle = None
         sgp4_residual_s = 0.0
@@ -486,9 +504,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         if prop_name not in ("CoupledRK4Propagator", "CoupledDOP853Propagator"):
             raise TypeError("native coupled simulation requires RK4 or DOP853")
         adaptive = prop_name == "CoupledDOP853Propagator"
-        runtime = _prepare(satellite, environment, dynamics)
+        runtime = _prepare(flight, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, entry_models, environment
+            flight, model_satellite, entry_models, environment
         )
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])
