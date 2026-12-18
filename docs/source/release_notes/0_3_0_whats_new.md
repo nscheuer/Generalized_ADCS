@@ -69,6 +69,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 ### Estimation (3.0 series)
 
 - **Singular measurements.** The filters scale the innovation covariance to unit diagonal before testing the Cholesky pivots. A sequential filter skips a singular reading and warns. The batched UKF drops the failing sensor block and retains the usable blocks (#415).
+- **Skipped direction readings.** When a fine Earth or Sun sensor sees its target but the estimated direction lies outside the field of view, the EKF, MEKF and augmented MEKF still skip the reading. The simulation now counts it in `skipped_measurements` for that sensor and warns on the first skip (#942).
 - **Magnetometer bias.** For an unsaturated magnetometer with a fixed bias and a nonzero predicted field, the EKF and MEKF condition the two direction components on the radial reading. When the augmented MEKF estimates that bias it uses all three components. UKFs predict all three at each sigma point (#415). See [Attitude estimator](../backends/hardware/estimator.md).
 - **UKF sigma points.** The sequential UKF, SRUKF and batched UKF shrink the sigma-point spread when the attitude sigma exceeds 58.6 degrees instead of clipping the attitude part of long sigma columns (#284). The Rust UKFs solve for the gain instead of inverting the innovation covariance (#285).
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
