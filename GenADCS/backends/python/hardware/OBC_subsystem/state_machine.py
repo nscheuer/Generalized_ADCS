@@ -229,7 +229,8 @@ class ACEAbove(Trigger):
 class WheelAbove(Trigger):
     """Transition when reaction-wheel momentum norm ||h_rw|| > threshold (N m s).
 
-    The condition is false if the state contains no wheel momenta.
+    The condition cannot be evaluated if the state contains no wheel momenta:
+    it does not fire, and neither does its negation.
     """
 
     threshold: float
@@ -242,7 +243,8 @@ class WheelAbove(Trigger):
 class WheelBelow(Trigger):
     """Transition when reaction-wheel momentum norm ||h_rw|| < threshold (N m s).
 
-    The condition is false if the state contains no wheel momenta.
+    The condition cannot be evaluated if the state contains no wheel momenta:
+    it does not fire, and neither does its negation.
     """
 
     threshold: float
