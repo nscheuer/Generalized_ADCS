@@ -13,8 +13,11 @@ class ResultsFormat:
 
     Each Boolean option selects the field of the same name. By default
     the simulation records attitude, body rate and wheel momenta. The
-    positive integer ``N`` sets the spacing in full solver steps, starting
-    at zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    positive integer ``N`` sets the spacing to ``N * dt`` seconds from time
+    zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    Coupled DOP853 ends steps at recording times. Changing ``N`` can
+    therefore change the numerical trajectory. For identical histories
+    at common times, record once and select rows from that run.
 
     Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
     in newton metres in the body frame, about the centre of mass. Each
@@ -135,6 +138,7 @@ class ResultsFormat:
     AOCS_force: bool = False
     AOCS_torque: bool = False
     skipped_measurements: bool = False
+    sensor_biases: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:
@@ -180,3 +184,8 @@ def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFo
     if estimator is None or not estimator.record:
         return resultsformat
     return replace(resultsformat, **{name: True for name in estimator.record})
+
+
+def single_results_format(resultsformat: ResultsFormat | None, satellite: Any) -> ResultsFormat:
+    """Include the same mode, subsystem and orbit requests as a one-member fleet."""
+    return with_orbit_record(fleet_results_format(resultsformat, (satellite,)), satellite)

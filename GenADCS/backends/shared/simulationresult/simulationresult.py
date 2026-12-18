@@ -158,7 +158,7 @@ class SimulationResult:
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
-    configuration: dict | None = None
+    configuration: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -181,7 +181,7 @@ class SimulationResult:
         """Whether :meth:`rerun` can make the call again from what this result holds."""
         return isinstance(self.configuration, dict) and bool(self.configuration.get("rerunnable", False))
 
-    def to_inputs(self, backend: str | None = None) -> dict:
+    def to_inputs(self, backend: str | None = None) -> dict[str, Any]:
         """Rebuild the keyword arguments of the call that made this result.
 
         The dictionary holds ``satellite``, ``environment``, ``dynamics``,

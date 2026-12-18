@@ -70,7 +70,7 @@ fn mean_offset_is_added_to_every_draw() {
         vec![0.0, 1e-24, 0.0],
         vec![0.0, 0.0, 1e-24],
     ];
-    let noise = Noise::new(Some(tiny.clone()))
+    let mut noise = Noise::new(Some(tiny.clone()))
         .unwrap()
         .with_mean_and_bounds(Some(mean.clone()), None)
         .unwrap();
@@ -107,7 +107,7 @@ fn bounds_clip_the_shifted_sample_for_a_known_draw() {
 fn bounded_unit_noise_clips_at_the_gaussian_tail_rate() {
     // 2 Phi(-0.1) = erfc(0.1 / sqrt 2) = 0.920344325445942 (closed form).
     let expected = 0.920344325445942_f64;
-    let noise = Noise::new(Some(vec![vec![1.0]]))
+    let mut noise = Noise::new(Some(vec![vec![1.0]]))
         .unwrap()
         .with_mean_and_bounds(None, Some((vec![-0.1], vec![0.1])))
         .unwrap();
@@ -176,10 +176,33 @@ fn covariance_draw_uses_the_whole_tick_and_advances_across_blocks() {
 
 #[test]
 fn white_noise_does_not_reuse_previous_axes() {
-    let model = GaussianWhiteNoise::new(1.).unwrap();
+    let mut model = GaussianWhiteNoise::new(1.).unwrap();
     let rows: Vec<_> = (0..64).map(|_| model.apply(&[0.; 6], 1.)).collect();
     for w in rows.windows(3) {
         assert_ne!(w[0][2], w[2][0]);
         assert_ne!(w[0][2..], w[2][..4]);
     }
+}
+
+#[test]
+fn each_object_keeps_its_own_seed_and_draw_count() {
+    let eye = || Noise::new(Some(vec![vec![1.0, 0.0], vec![0.0, 1.0]])).unwrap();
+    let (mut first, mut second, mut other) = (eye(), eye(), eye());
+    other.set_seed(5);
+    let alone: Vec<_> = (0..4)
+        .map(|_| first.apply(&[0.0; 2], 1.0).unwrap())
+        .collect();
+    // Draws of another object, seeded or not, do not move this one.
+    for expected in &alone {
+        other.apply(&[0.0; 2], 1.0).unwrap();
+        assert_eq!(&second.apply(&[0.0; 2], 1.0).unwrap(), expected);
+    }
+    // Seed zero, tick by tick, as the Python and C++ models draw.
+    for (tick, expected) in alone.iter().enumerate() {
+        assert_eq!(&eye().gaussian_sample(0, tick as u64).unwrap(), expected);
+    }
+    first.set_seed(0);
+    assert_eq!(first.apply(&[0.0; 2], 1.0).unwrap(), alone[0]);
+    let mut white = GaussianWhiteNoise::new(1.0).unwrap();
+    assert_eq!(white.apply(&[0.0; 2], 1.0), alone[0]);
 }

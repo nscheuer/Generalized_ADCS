@@ -51,8 +51,17 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 ## Magnetic controllers
 
-Version 0.2 always added the gyroscopic torque in these two laws. `Lovera` and
-`Wisniewski` now leave it out by default. Magnetorquers can only produce the
+`Wisniewski` is again the 0.2.2 sliding-mode law, with the same gains
+`lambda_s` and `lambda_q`, so 0.2.2 gains carry over. Two things differ, as for
+`Lovera`: the gyroscopic term is opt-in (below), and when a magnetorquer reaches
+its limit 3.0 clips each magnetorquer on its own, so the dipole direction can
+change, where 0.2.2 scaled the whole dipole down. The constant-gain PD law with
+`kp` and `kd` that carried the name during 3.0 development is now
+`WisniewskiPD`, and runs saved with it load as `WisniewskiPD`. See
+[Wisniewski](../backends/hardware/controllers/wisniewski.md).
+
+Version 0.2 always added the gyroscopic torque in `Lovera` and `Wisniewski`.
+Both now leave it out by default. Magnetorquers can only produce the
 part perpendicular to the magnetic field, and that part can slow down settling
 or, with stored wheel momentum, worsen the pointing. Pass
 `gyro_compensation=True` to get the 0.2 behaviour. It can help with
@@ -88,7 +97,7 @@ result = simulate(satellite, environment, dynamics, state, solver, backend="Pyth
 | Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |
 | Output | `SimulationResults` | `SimulationResult`: `result.satellites["sat_000"]`, with `times_s` and `fields[...]`. `ResultsFormat` selects what is recorded. |
 
-The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed on the seed, the tick and the sensor index, so a run does not depend on the recording interval.
+The 3.0 `simulate` also takes `resultsformat` and `seed`. The seed, tick and sensor index select the random draw for each sensor. Changing the recording interval preserves these draws. Coupled DOP853 interpolates output between accepted steps. The default maximum step now equals `dt`. Pass `max_step=np.inf` for unrestricted adaptive growth, and check convergence before relying on the result. See {ref}`dop853-recording`.
 
 ### Checking a port against an earlier run
 

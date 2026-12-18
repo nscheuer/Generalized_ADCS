@@ -13,7 +13,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -154,6 +154,8 @@ def correct(
     h: np.ndarray,
     covariance: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    # The additive update could turn a zero quaternion into a nonzero one.
+    normalize_quaternion(q)
     s = h @ p @ h.T + covariance
     solved, ok = innovation_solve(s, h @ p)
     if not ok:
@@ -208,7 +210,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
@@ -258,17 +260,17 @@ def step(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
+                report_skipped_update(i)
             continue
         gain = solved.T
         delta = gain @ residual
         try:
             q_next, w_next, p_next = correct(q, w, p, residual, h, r)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
+                report_skipped_update(i)
             continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain

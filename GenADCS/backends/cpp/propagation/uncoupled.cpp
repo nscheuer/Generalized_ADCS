@@ -434,8 +434,8 @@ SeparateSimulation simulate_uncoupled(
       runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-      orbit_estimator, use_estimated_orbit,
-      ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr);
+      orbit_estimator, use_estimated_orbit, ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr,
+      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr);
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
@@ -477,7 +477,9 @@ SeparateSimulation simulate_coupled(
     throw std::invalid_argument("invalid coupled simulation interval");
   // Only DOP853 needs extra stops for the flight-computer clocks.
   // Every RK4 step already reaches the observer, recorded or not.
-  int stop_every = record_every;
+  // Observation times are handled by dense output. Only the physical
+  // clocks determine when integration must stop for a control update.
+  int stop_every = 0;
   if (adaptive) {
     if (sensor_every > 0) stop_every = std::gcd(stop_every, sensor_every);
     if (ctrl_ctx && ctrl_ctx->active) {
@@ -499,8 +501,8 @@ SeparateSimulation simulate_coupled(
       runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-      orbit_estimator, use_estimated_orbit,
-      ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr);
+      orbit_estimator, use_estimated_orbit, ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr,
+      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr);
   sampler.allocate(alloc_rows);
   Eigen::Index row = 0;
   long long last_tick = -1;
@@ -626,12 +628,13 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
       m.ctrl_ctx->allocate(alloc_rows, m.runtime.wheel_commands.size(),
                            m.runtime.dipole_commands.size(), fields);
     }
-    samplers.emplace_back(
-        m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
-        m.ctrl_ctx ? m.ctrl_ctx->mode_estimators()
-                   : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-        m.orbit_estimator, m.use_estimated_orbit,
-        m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr);
+    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
+                          m.ctrl_ctx
+                              ? m.ctrl_ctx->mode_estimators()
+                              : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
+                          m.orbit_estimator, m.use_estimated_orbit,
+                          m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr,
+                          m.ctrl_ctx ? &m.ctrl_ctx->gnss_model : nullptr);
     samplers.back().set_satellite_index(s);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;

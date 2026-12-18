@@ -16,11 +16,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorLive,
     EstimatorRuntime,
     live_trace,
+    loaded_estimator_kind,
     new_estimator_work,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -59,6 +61,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 from ._control_loop import (
     apply_plant_limits,
     initial_obc_inputs,
+    check_obc_inputs,
     controller_goal,
     prepare_control_loop,
     step_obc_and_sm,
@@ -160,24 +163,49 @@ def _init_uncoupled_step0(
         apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_state], runtime.thruster_enabled)
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = (
-            initial_obc_inputs(
-                obc_runtime,
-                adcs_sm_runtime,
-                adcs_work,
-                pending_cmd_mode,
-                pending_cmd_goal,
-                y,
-                initial_jd,
-                runtime,
-                est_rt,
-                est_inherit,
-            )
+        (
+            init_ace,
+            init_cov,
+            init_ecl,
+            init_rerr,
+            init_sx,
+            init_sy,
+            init_sz,
+            init_ev,
+            init_speed,
+            init_onboard,
+        ) = initial_obc_inputs(
+            obc_runtime,
+            adcs_sm_runtime,
+            adcs_work,
+            pending_cmd_mode,
+            pending_cmd_goal,
+            y,
+            initial_jd,
+            runtime,
+            est_rt,
+            est_inherit,
+            orbit_rt,
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
-            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
-            init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
+            y,
+            0.0,
+            initial_jd,
+            dt * obc_every,
+            obc_runtime,
+            obc_work,
+            init_ace,
+            init_cov,
+            init_ecl,
+            init_rerr,
+            init_sx,
+            init_sy,
+            init_sz,
+            init_ev,
+            init_speed,
+            init_onboard,
         )
+        check_obc_inputs(obc_runtime, obc_work, int(init_state), 0.0, orbit_rt)
         # The OBC's masks go on before the ADCS state machine steps, so the
         # ADCS mode masks applied below take precedence (as in C++ and Rust).
         if entered_obc_0 >= 0:
@@ -244,6 +272,8 @@ def _init_uncoupled_step0(
             est_idx, active_adcs_mode, True, est_work, est_rt, live,
             y, initial_jd, 0.0, runtime, sensor_config, reading[0],
             estimator_flags, estimates, 0, cov_start, orbit[0:3], orbit_record_width(orbit_rt),
+            orbit_state=orbit,
+            orbit_rt=orbit_rt,
         )
         if ctrl_rt.enabled:
             # Command the first ADCS period from the t=0 state, as the
@@ -278,6 +308,10 @@ def _init_uncoupled_step0(
                 last_ff_w,
                 last_ref_torque,
                 goal_y=goal_state(y, orbit),
+                orbit_missing=missing_goal_orbit(orbit_rt),
+                orbit_rt=orbit_rt,
+                est_work=est_work,
+                loaded_kind=loaded_estimator_kind(est_rt, est_work),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -455,7 +489,7 @@ def _simulate_uncoupled_loop(
         # sample even when the tick is not retained in the output history.
         if on_obc or on_adcs:
             loaded = est_work[0]
-            kind = est_rt.kinds[loaded] if loaded >= 0 else 0
+            kind = int(est_rt.kinds[loaded]) if loaded >= 0 else 0
             (
                 active_obc_mode,
                 active_adcs_mode,
@@ -463,14 +497,35 @@ def _simulate_uncoupled_loop(
                 pending_cmd_mode,
                 pending_cmd_goal,
             ) = step_obc_and_sm(
-                y, completed * dt, jd_now, dt * obc_every, on_obc, on_adcs,
-                runtime, sensor_config, adcs_sm_runtime, obc_runtime, obc_work, adcs_work,
-                kind, live.q, active_obc_mode, active_adcs_mode, active_adcs_goal,
-                pending_cmd_mode, pending_cmd_goal, rw_enabled, mtq_enabled,
-                base_wheel_max, base_mtq_max, ctrl_rt,
+                y,
+                completed * dt,
+                jd_now,
+                dt * obc_every,
+                on_obc,
+                on_adcs,
+                runtime,
+                sensor_config,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                kind,
+                live.q,
+                live.w,
+                active_obc_mode,
+                active_adcs_mode,
+                active_adcs_goal,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                ctrl_rt,
                 est_rt.thruster_changes,
                 live_trace(est_rt, live, est_work),
                 est_work,
+                orbit_rt,
             )
         if sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0:
             tick = completed // sensor_every
@@ -510,6 +565,8 @@ def _simulate_uncoupled_loop(
                 y, jd_now, dt * sensor_every, runtime, sensor_config, reading[index],
                 estimator_flags, estimates, tick, cov_start, orbit[0:3],
                 orbit_record_width(orbit_rt), history_every,
+                orbit_state=orbit,
+                orbit_rt=orbit_rt,
             )
             if ctrl_rt.enabled:
                 prev_ctrl_idx, ff_t, ff_q, ff_w, ref_t = step_ctrl(
@@ -536,6 +593,10 @@ def _simulate_uncoupled_loop(
                     last_ff_w,
                     last_ref_torque,
                     goal_state(y, orbit),
+                    missing_goal_orbit(orbit_rt),
+                    orbit_rt=orbit_rt,
+                    est_work=est_work,
+                    loaded_kind=loaded_estimator_kind(est_rt, est_work),
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -823,7 +884,8 @@ def simulate_uncoupled(
     orbit_rt = prepare_orbit_runtime(
         getattr(satellite.adcs, "orbit_estimator", None),
         getattr(satellite.adcs, "use_estimated_orbit", True),
-        satellite.adcs.sensors,
+        (model_satellite if model_satellite is not None else satellite).adcs.sensors,
+        satellite,
     )
     wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
     bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia

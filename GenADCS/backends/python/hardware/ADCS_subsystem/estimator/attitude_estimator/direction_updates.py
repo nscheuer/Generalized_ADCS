@@ -21,7 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
-from .innovation import innovation_nis, innovation_solve, magnetic_projection
+from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 from .censored_measurement import censored_measurement_update, non_detection_moments
 
@@ -354,7 +354,7 @@ def update(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: direction update skipped (innovation covariance is singular)")
+                report_skipped_update(i)
             continue
         gain = solved.T
         delta = gain @ residual

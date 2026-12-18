@@ -36,6 +36,14 @@ pub fn gcrf_to_ecef_matrix_native(jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> 
     CACHE.with(|c| c.set(Some((key, out))));
     out
 }
+/// GCRF-to-ECEF matrix and its exact time derivative [1/s]; see `gcrf_ecef_and_rate`.
+pub fn gcrf_to_ecef_matrix_and_rate_native(jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> (M, M) {
+    gcrf_ecef_and_rate(jd_ut1, jd_tt, xp, yp)
+}
+/// Time derivative [1/s] of `gcrf_to_ecef_matrix_native`.
+pub fn gcrf_to_ecef_matrix_rate_native(jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> M {
+    gcrf_ecef_and_rate(jd_ut1, jd_tt, xp, yp).1
+}
 pub fn ecef_to_gcrf_matrix_native(jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> M {
     tr(gcrf_to_ecef_matrix_native(jd_ut1, jd_tt, xp, yp))
 }

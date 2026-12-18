@@ -112,6 +112,31 @@ double gmst82(double jd_ut1) {
   return turns * (2.0 * kPi);
 }
 
+// Time derivatives of r1, r2, r3 for d(angle)/dt = rate.
+Matrix3 r1_rate(double angle, double rate) {
+  const double cosine = std::cos(angle) * rate;
+  const double sine = std::sin(angle) * rate;
+  Matrix3 result;
+  result << 0.0, 0.0, 0.0, 0.0, -sine, -cosine, 0.0, cosine, -sine;
+  return result;
+}
+
+Matrix3 r2_rate(double angle, double rate) {
+  const double cosine = std::cos(angle) * rate;
+  const double sine = std::sin(angle) * rate;
+  Matrix3 result;
+  result << -sine, 0.0, cosine, 0.0, 0.0, 0.0, -cosine, 0.0, -sine;
+  return result;
+}
+
+Matrix3 r3_rate(double angle, double rate) {
+  const double cosine = std::cos(angle) * rate;
+  const double sine = std::sin(angle) * rate;
+  Matrix3 result;
+  result << -sine, -cosine, 0.0, cosine, -sine, 0.0, 0.0, 0.0, 0.0;
+  return result;
+}
+
 Matrix3 teme_to_ecef_internal(double jd_ut1, double xp, double yp) {
   // Polar motion is the passive ROT2(-xp) ROT1(-yp) in active-matrix form.
   return r2(xp) * r1(yp) * r3(-gmst82(jd_ut1));
@@ -121,13 +146,11 @@ Matrix3 gcrf_to_frame_matrix(Frame frame, const FrameContext &context) {
   if (frame == Frame::Gcrf) {
     return Matrix3::Identity();
   }
-  if ((frame == Frame::Ecef) || (frame == Frame::Teme)) {
-    if (!context.jd_ut1.has_value()) {
-      throw std::invalid_argument("jd_ut1 is required for ECEF or TEME conversions");
-    }
-    if (!context.jd_tt.has_value()) {
-      throw std::invalid_argument("jd_tt is required for ECEF or TEME conversions");
-    }
+  if ((frame == Frame::Ecef) && !context.jd_ut1.has_value()) {
+    throw std::invalid_argument("jd_ut1 is required for ECEF conversions");
+  }
+  if (((frame == Frame::Ecef) || (frame == Frame::Teme)) && !context.jd_tt.has_value()) {
+    throw std::invalid_argument("jd_tt is required for ECEF or TEME conversions");
   }
   if (frame == Frame::Ecef) {
     return gcrf_to_ecef_matrix(context.jd_ut1.value(), context.jd_tt.value(), context.xp,
@@ -198,6 +221,85 @@ Matrix3 gcrf_to_ecef_matrix(double jd_ut1, double jd_tt, double xp, double yp) {
   const Matrix3 out = teme_to_ecef_internal(jd_ut1, xp, yp) * gcrf_to_teme_internal(jd_tt);
   cache = {true, jd_ut1, jd_tt, xp, yp, out};
   return out;
+}
+
+std::pair<Matrix3, Matrix3> gcrf_to_ecef_matrix_and_rate(double jd_ut1, double jd_tt, double xp,
+                                                         double yp) {
+  require_finite(jd_ut1, "jd_ut1");
+  require_finite(jd_tt, "jd_tt");
+  require_finite(xp, "xp");
+  require_finite(yp, "yp");
+  const double t = (jd_tt - kJ2000) / kDaysPerCentury;
+  const double t_dot = 1.0 / (kDaysPerCentury * kSecondsPerDay);
+  const double t_squared = t * t;
+  const double t_cubed = t_squared * t;
+  const double zeta =
+      (2306.2181 * t + 0.30188 * t_squared + 0.017998 * t_cubed) * kArcsecondsToRadians;
+  const double zeta_dot =
+      (2306.2181 + 2.0 * 0.30188 * t + 3.0 * 0.017998 * t_squared) * kArcsecondsToRadians * t_dot;
+  const double z =
+      (2306.2181 * t + 1.09468 * t_squared + 0.018203 * t_cubed) * kArcsecondsToRadians;
+  const double z_dot =
+      (2306.2181 + 2.0 * 1.09468 * t + 3.0 * 0.018203 * t_squared) * kArcsecondsToRadians * t_dot;
+  const double theta =
+      (2004.3109 * t - 0.42665 * t_squared - 0.041833 * t_cubed) * kArcsecondsToRadians;
+  const double theta_dot =
+      (2004.3109 - 2.0 * 0.42665 * t - 3.0 * 0.041833 * t_squared) * kArcsecondsToRadians * t_dot;
+  const Matrix3 p3z = r3(z), p2 = r2(-theta), p3zeta = r3(zeta);
+  const Matrix3 precession = p3z * p2 * p3zeta;
+  const Matrix3 precession_dot = r3_rate(z, z_dot) * p2 * p3zeta +
+                                 p3z * r2_rate(-theta, -theta_dot) * p3zeta +
+                                 p3z * p2 * r3_rate(zeta, zeta_dot);
+
+  const NutationTerms terms = nutation_4term(jd_tt);
+  const double omega = (125.04452 - 1934.136261 * t) * kDegreesToRadians;
+  const double omega_dot = -1934.136261 * kDegreesToRadians * t_dot;
+  const double mean_sun = (280.4665 + 36000.7698 * t) * kDegreesToRadians;
+  const double mean_sun_dot = 36000.7698 * kDegreesToRadians * t_dot;
+  const double mean_moon = (218.3165 + 481267.8813 * t) * kDegreesToRadians;
+  const double mean_moon_dot = 481267.8813 * kDegreesToRadians * t_dot;
+  const double dpsi_dot =
+      (-17.20 * std::cos(omega) * omega_dot - 2.64 * std::cos(2.0 * mean_sun) * mean_sun_dot -
+       0.46 * std::cos(2.0 * mean_moon) * mean_moon_dot +
+       0.42 * std::cos(2.0 * omega) * omega_dot) *
+      kArcsecondsToRadians;
+  const double deps_dot =
+      (-9.20 * std::sin(omega) * omega_dot - 1.14 * std::sin(2.0 * mean_sun) * mean_sun_dot -
+       0.20 * std::sin(2.0 * mean_moon) * mean_moon_dot +
+       0.18 * std::sin(2.0 * omega) * omega_dot) *
+      kArcsecondsToRadians;
+  const double eps_dot =
+      (-0.013004167 - 2.0 * 1.64e-7 * t + 3.0 * 5.04e-7 * t_squared) * kDegreesToRadians * t_dot;
+  const Matrix3 n1 = r1(terms.eps + terms.deps), n3 = r3(terms.dpsi), n1m = r1(-terms.eps);
+  const Matrix3 nutation = n1 * n3 * n1m;
+  const Matrix3 nutation_dot = r1_rate(terms.eps + terms.deps, eps_dot + deps_dot) * n3 * n1m +
+                               n1 * r3_rate(terms.dpsi, dpsi_dot) * n1m +
+                               n1 * n3 * r1_rate(-terms.eps, -eps_dot);
+  const double equation_equinoxes = terms.dpsi * std::cos(terms.eps);
+  const double equation_equinoxes_dot =
+      dpsi_dot * std::cos(terms.eps) - terms.dpsi * std::sin(terms.eps) * eps_dot;
+  const Matrix3 equinox = r3(-equation_equinoxes);
+  const Matrix3 equinox_dot = r3_rate(-equation_equinoxes, -equation_equinoxes_dot);
+  const Matrix3 teme = equinox * nutation * precession;
+  const Matrix3 teme_dot = equinox_dot * nutation * precession +
+                           equinox * nutation_dot * precession +
+                           equinox * nutation * precession_dot;
+
+  const double t_ut1 = (jd_ut1 - kJ2000) / kDaysPerCentury;
+  const double gmst = gmst82(jd_ut1);
+  const double gmst_dot = ((876600.0 * 3600.0 + 8640184.812866) + 2.0 * 0.093104 * t_ut1 -
+                           3.0 * 6.2e-6 * t_ut1 * t_ut1) *
+                          (2.0 * kPi / kSecondsPerDay) * t_dot;
+  const Matrix3 polar = r2(xp) * r1(yp);
+  const Matrix3 spin = r3(-gmst);
+  const Matrix3 spin_dot = r3_rate(-gmst, -gmst_dot);
+  const Matrix3 matrix = polar * spin * teme;
+  const Matrix3 rate = polar * (spin_dot * teme + spin * teme_dot);
+  return {matrix, rate};
+}
+
+Matrix3 gcrf_to_ecef_matrix_rate(double jd_ut1, double jd_tt, double xp, double yp) {
+  return gcrf_to_ecef_matrix_and_rate(jd_ut1, jd_tt, xp, yp).second;
 }
 
 Matrix3 ecef_to_gcrf_matrix(double jd_ut1, double jd_tt, double xp, double yp) {

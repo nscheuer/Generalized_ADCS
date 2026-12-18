@@ -32,17 +32,18 @@ from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
+    clamp_inertia_augmented,
 )
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _augmented_post_residual,
     _build_process_noise_augmented,
-    _clamp_inertia_augmented,
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
+from .innovation import report_skipped_update
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -100,6 +101,7 @@ def _predict_sqrt_augmented(
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
     n_total = s_mat.shape[0]
@@ -218,7 +220,7 @@ def _correct_srukf_augmented(
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     aug_next = aug_state + delta[6:]
-    _clamp_inertia_augmented(aug_next, aug_meta)
+    clamp_inertia_augmented(aug_next, aug_meta)
 
     u_mat = gain @ s_z
     s_raw = s_mat.copy()
@@ -428,11 +430,7 @@ def _step_augmented_srukf(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: augmented SRUKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
             if kind == 4 or kind == 5:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
@@ -450,9 +448,7 @@ def _step_augmented_srukf(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         q, w, aug_state, s_mat, s_z, gain = correction
         if diagnostics is not None and flags & 0x370:

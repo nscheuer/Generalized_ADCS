@@ -44,7 +44,7 @@ M read_matrix(py::handle value, const char *name) {
 V read_vector3(py::handle value, const char *name) {
   return read_vector<3>(value, name);
 }
-Q read_quaternion(py::handle value, const char *name) {
+QuatArray read_quaternion(py::handle value, const char *name) {
   return read_vector<4>(value, name);
 }
 py::array_t<double> array_vector(const V &v) {

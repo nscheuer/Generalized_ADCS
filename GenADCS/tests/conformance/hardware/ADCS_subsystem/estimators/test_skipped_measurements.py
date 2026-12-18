@@ -115,19 +115,22 @@ def test_fleet_members_keep_their_own_counts(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_one_warning_names_the_first_skip(backend: str, capfd: Any) -> None:
-    result = simulate(
-        _satellite(AttitudeMEKF, (SINGULAR,)),
-        ENVIRONMENT,
-        DYNAMICS,
-        _state(),
-        _solver(),
-        backend=backend,
-        resultsformat=ResultsFormat(),
-        seed=1,
-    )
+def test_one_warning_names_the_first_skip(backend: str) -> None:
+    with pytest.warns(RuntimeWarning) as caught:
+        result = simulate(
+            _satellite(AttitudeMEKF, (SINGULAR,)),
+            ENVIRONMENT,
+            DYNAMICS,
+            _state(),
+            _solver(),
+            backend=backend,
+            resultsformat=ResultsFormat(),
+            seed=1,
+        )
     assert result.satellites["sat_000"].skipped_measurements is None
-    captured = capfd.readouterr()
-    text = captured.out + captured.err
-    assert text.count("WARNING") == 1, text
-    assert "measurement update of sensor 1 skipped at t = 0" in text
+    messages = [str(w.message) for w in caught if "skipped" in str(w.message)]
+    assert len(messages) == 1, messages
+    assert messages[0] == (
+        "measurement update of sensor 1 skipped at t = 0 s (singular innovation "
+        "covariance or non-finite prediction). Record skipped_measurements to count all of them."
+    )

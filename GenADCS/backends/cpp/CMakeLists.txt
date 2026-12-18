@@ -606,6 +606,7 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/lovera.cpp
     hardware/ADCS_subsystem/controllers/magspin.cpp
     hardware/ADCS_subsystem/controllers/wisniewski.cpp
+    hardware/ADCS_subsystem/controllers/wisniewski_pd.cpp
     hardware/ADCS_subsystem/controllers/attitude_controller.cpp
     hardware/ADCS_subsystem/controllers/runtime.cpp
     hardware/ADCS_subsystem/controllers/feedforward/passthrough.cpp
@@ -626,9 +627,12 @@ target_compile_features(controllers_native_core PUBLIC cxx_std_17)
 # Python (Numba) and Rust never fuse a*b + c into an fma; GCC and Clang may. The QP
 # allocator's effort term amplifies such last-bit differences in A into different
 # commands, so build it without contraction to match the other backends.
+# The feedback error also needs separately rounded products. An FMA can
+# give an exact half-turn a small signed scalar and reverse the torque.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     set_source_files_properties(
         hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+        hardware/ADCS_subsystem/controllers/controller.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_include_directories(controllers_native_core PUBLIC
@@ -645,6 +649,7 @@ if(BUILD_TESTING)
         test_lovera
         test_magspin
         test_wisniewski
+        test_wisniewski_pd
         test_attitudecontroller
         feedforward/test_passthrough
         feedback/test_mrpfeedbacklinearization

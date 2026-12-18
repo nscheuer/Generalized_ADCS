@@ -1,11 +1,11 @@
 #include "attitude_batched_ukf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
-#include "batched_ukf_diagnostics.hpp"
-#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
+#include "batched_ukf_diagnostics.hpp"
 #include "direction_correction.hpp"
+#include "filter_limits.hpp"
+#include "innovation.hpp"
 
-#include <vector>
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace omni::hardware::estimator {
 namespace {
@@ -23,7 +24,6 @@ constexpr int kDim = AttitudeBatchedUKF::COVARIANCE_SIZE;
 constexpr int kSigmaCount = 2 * kDim + 1;
 constexpr int kStackMaxMeas = 48;
 constexpr double kPi = 3.14159265358979323846;
-const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
 using omni::math::expmap;
@@ -75,8 +75,8 @@ inline double chart_limited_alpha(double alpha, double kappa,
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
   const double root = std::sqrt(kDim + kappa);
   const double spread = alpha * root * largest;
-  if (std::isfinite(spread) && spread > kChartLimitAngle) {
-    return kChartLimitAngle / (root * largest);
+  if (std::isfinite(spread) && spread > detail::kChartLimitRad) {
+    return detail::kChartLimitRad / (root * largest);
   }
   return alpha;
 }
@@ -582,14 +582,9 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
       const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
 
-      Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        z_pts.row(k) =
-            (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
-      }
-      const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
-      dz_buf.template middleRows<3>(m_total) =
-          (z_pts.rowwise() - z_mean.transpose()).transpose();
+      // A fixed bias shifts only the mean. Rotate deviations directly.
+      const Eigen::Vector3d z_mean = mount * w + sensor.bias;
+      dz_buf.template middleRows<3>(m_total) = mount * dx_pts.rightCols<3>().transpose();
       res_buf.template segment<3>(m_total) = observed - z_mean;
       r_buf.template block<3, 3>(m_total, m_total) =
           sensor_noise_matrix<3>(sensor);
@@ -649,10 +644,10 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     Eigen::VectorXd res_all = res_buf.head(m_total);
 
     auto solved = innovation_solve(p_zz, p_xz.transpose());
+    std::vector<Eigen::Index> rows;
     if (!solved) {
       // Drop only the offending sensors: keep each block, in sensor order,
       // while the kept rows still pass the shared singular test.
-      std::vector<Eigen::Index> rows;
       for (const auto &block : blocks) {
         std::vector<Eigen::Index> trial = rows;
         for (Eigen::Index k = 0; k < block[2]; ++k)
@@ -699,7 +694,32 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     q = (expmap(delta.head<3>()) * q).normalized();
     w = w + delta.tail<3>();
 
-    const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
+    Matrix6 p_raw;
+    // A retained gyro can remove almost the entire rate prior. Form the
+    // covariance of corrected sigma errors plus independent sensor noise.
+    // For a linear measurement this is precisely the Joseph update.
+    const auto kept = [&](const auto &block) {
+      return rows.empty() || std::binary_search(rows.begin(), rows.end(), block[1]);
+    };
+    if (std::any_of(blocks.begin(), blocks.end(), [&](const auto &block) {
+          return kept(block) && sensors[block[0]].code == 0;
+        })) {
+      auto errors = dx_pts.eval();
+      Matrix6 noise = Matrix6::Zero();
+      Eigen::Index col = 0;
+      for (const auto &block : blocks) {
+        if (!kept(block))
+          continue;
+        const auto start = block[1], width = block[2];
+        const auto k = gain.middleCols(col, width);
+        errors -= dz_t.middleRows(start, width).transpose() * k.transpose();
+        noise += k * r_all.block(start, start, width, width) * k.transpose();
+        col += width;
+      }
+      p_raw = errors.transpose() * w_c.asDiagonal() * errors + noise;
+    } else {
+      p_raw = p - gain * p_zz * gain.transpose();
+    }
     Matrix6 reset = Matrix6::Identity();
     reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
@@ -799,6 +819,7 @@ State AttitudeBatchedUKF::predict(const State &state,
                                   const Eigen::Matrix3d &acceleration_psd,
                                   double dt, double alpha, double beta,
                                   double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -818,6 +839,7 @@ State AttitudeBatchedUKF::predict_dynamics(const State &state,
                                 double dt, const ProcessModel &model,
                                 const ProcessInputs &inputs, double alpha,
                                 double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -835,6 +857,7 @@ State AttitudeBatchedUKF::step(const State &state,
                                double dt, const Eigen::VectorXd &readings,
                                const std::vector<Sensor> &sensors,
                                double alpha, double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");

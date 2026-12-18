@@ -24,12 +24,18 @@ struct ModelSatellite {
   std::vector<omni::hardware::Sensor> sensors;
   /// Total inertia, rotors included (kg m^2).
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity();
-  /// Wheel spin axes (one row each), rotor inertias and torque limits.
+  /// Wheel spin axes (one row each), rotor inertias, torque and momentum limits.
   Eigen::MatrixXd wheel_axes;
-  Eigen::VectorXd wheel_inertias, wheel_max_torque;
+  Eigen::VectorXd wheel_inertias, wheel_max_torque, wheel_max_momentum;
   /// Magnetorquer axes (one row each) and dipole limits.
   Eigen::MatrixXd mtq_axes;
   Eigen::VectorXd mtq_max_dipole;
+  /// Panel geometry and optical and drag coefficients used in prediction.
+  Eigen::MatrixXd normals, arms, optical_coefficients;
+  Eigen::VectorXd areas, drag_coefficients;
+  std::optional<Eigen::Vector3d> residual_dipole;
+  Eigen::MatrixXd thruster_axes, thruster_arms;
+  Eigen::VectorXd thruster_thrust;
   /// Inertia without the wheel rotors' spin-axis inertia.
   Eigen::Matrix3d bus_inertia() const;
 };
@@ -38,6 +44,9 @@ struct ModelSatellite {
 using EstimatorModels =
     std::map<const omni::hardware::estimator::AttitudeEstimator *,
              ModelSatellite>;
+
+// One assumed noise factor per GNSS receiver in plant order.
+using GNSSNoiseFactors = std::vector<omni::hardware::sensors::GNSS::M6>;
 
 // Owned by one simulation. No Python objects or callbacks enter this runtime.
 /// Per-simulation sensor sampler and attitude estimator runner.
@@ -49,16 +58,14 @@ public:
   // inertia and actuator axes. The plant sensors always sample the truth.
   SimulationSampler(
       Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
-      const omni::hardware::estimator::AttitudeEstimator *estimator,
-      double epoch, std::uint64_t seed, std::set<std::string> fields,
-      std::vector<const omni::hardware::estimator::AttitudeEstimator *>
-          mode_estimators = {},
-      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
-          nullptr,
-      bool use_estimated_orbit = true,
-      const EstimatorModels *models = nullptr);
+      const omni::hardware::estimator::AttitudeEstimator *estimator, double epoch,
+      std::uint64_t seed, std::set<std::string> fields,
+      std::vector<const omni::hardware::estimator::AttitudeEstimator *> mode_estimators = {},
+      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator = nullptr,
+      bool use_estimated_orbit = true, const EstimatorModels *models = nullptr,
+      const GNSSNoiseFactors *gnss_model = nullptr);
   void allocate(Eigen::Index rows);
-  void sample(const Vector &state, double time, std::uint64_t tick);
+  void sample(const Vector &state, double time, std::uint64_t tick, int mode = 0);
   void record(Eigen::Index row);
   void set_sensor_enabled(const std::vector<bool> &enabled);
   // Close a held-torque interval before an actuator mask takes effect.
@@ -67,13 +74,22 @@ public:
   const Eigen::VectorXd &readings() const { return readings_; }
   void set_estimator_recovery(bool enabled) { recover_ = enabled; }
   void set_satellite_index(std::size_t index) { satellite_index_ = index; }
+  bool rate_available() const {
+    return !estimator_failed() &&
+           ((quest_ || triad_ || request_) ? gyro_valid_ : estimator_valid());
+  }
   bool estimator_valid() const { return health_ == Health::Valid; }
   bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
-  /// Position and velocity the attitude references and the goal use: the
-  /// orbit estimate when it exists and is selected, otherwise the truth.
+  /// A requested estimate has no implicit fallback before the first fix.
+  bool missing_orbit() const {
+    return runtime_.onboard_inputs && !runtime_.onboard_inputs->ideal_orbit &&
+           (!orbit_estimator_ || !orbit_estimate_.valid);
+  }
   Eigen::Matrix<double, 6, 1> orbit_reference(const Vector &state) const;
+  /// Call after sampling, only for a controller that needs an orbit.
+  void require_controller_orbit(int mode) const;
   /// `state` with [7:13] replaced by orbit_reference(state).
   Vector goal_state(const Vector &state) const;
   bool has_orbit_estimator() const { return orbit_estimator_ != nullptr; }
@@ -96,8 +112,10 @@ private:
   // corrupted filter must wait for a fresh prior before it can run again.
   enum class Health { Valid, Acquiring, Lost, Blocked };
   Health health_ = Health::Valid;
+  bool gyro_valid_ = false;
   bool recover_ = false;
   std::size_t satellite_index_ = 0;
+  bool missing_attitude_orbit(double time) const;
   void update_attitude(const Vector &state, double time);
   void check_solution();
   const char *estimator_name() const;
@@ -127,7 +145,7 @@ private:
     double time;
     Vector state;
     Vector commands;
-    Eigen::Vector3d torque;
+    std::vector<bool> enabled;
   };
   // Only changes since the last estimator tick. The filter selected at the
   // next tick decides whether to replay these prediction intervals.

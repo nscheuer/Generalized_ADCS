@@ -1,9 +1,10 @@
 #include "augmented_attitude_mekf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
-#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "augmented_diagnostics.hpp"
 #include "direction_correction.hpp"
+#include "filter_limits.hpp"
+#include "innovation.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -432,6 +433,7 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt,
     AugmentedProcess *process) {
+  require_nonzero_quaternion(q);
   detail::validate_augmented_predict_inputs(
       q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
       applied_torque, wheel_momentum, dt);
@@ -545,6 +547,7 @@ AugmentedState AugmentedAttitudeMEKF::correct_augmented(
     const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
     const Eigen::VectorXd &residual, const Eigen::MatrixXd &h,
     const Eigen::MatrixXd &r_cov) {
+  require_nonzero_quaternion(q);
   return correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov).state;
 }
 
@@ -748,14 +751,7 @@ AugmentedState step_impl(
 
     try {
       st = correct_sensor(st, residual, h, noise, log);
-      if (aug_meta[1] == 1) {
-        const Eigen::Index idx_j = aug_meta[2];
-        for (Eigen::Index k = 0; k < 3; ++k) {
-          if (st.aug_state[idx_j + k] < 1e-5) {
-            st.aug_state[idx_j + k] = 1e-5;
-          }
-        }
-      }
+      detail::clamp_inertia_augmented(st.aug_state, aug_meta);
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
@@ -779,6 +775,7 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     const Eigen::Vector3d &wheel_momentum, double dt,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override) {
+  require_nonzero_quaternion(q_in);
   return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd,
                    aug_meta, sensor_bias_map, nominal_inertia, applied_torque,
                    wheel_momentum, dt, readings, sensors, mag_field_i_override,

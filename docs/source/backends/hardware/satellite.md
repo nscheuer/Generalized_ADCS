@@ -21,17 +21,24 @@ $$
 
 `simulate(..., model_satellite=...)` (and `simulate_constellation(..., model_satellites=...)`) gives the flight software its own description of the hardware, as the estimated satellite did in GenADCS 0.2.2. It is an ordinary `Satellite` of the same backend. The plant always integrates the truth `satellite`, and its sensors sample the truth. Each attitude estimator can use a different model.
 
-The saved configuration contains the plant hardware only. If you supply a separate model satellite, `model_satellites` or `estimator_models`, keep the original inputs to repeat the run. You can save and inspect the result, but `rerun()` and `to_inputs()` raise `NotStoredError` to prevent silently using the plant in place of the model.
+The saved configuration keeps a separate model alongside the plant.
+`rerun()` and `to_inputs()` restore the original hardware assumptions,
+including a shared model or a mixture of models and `None` in a constellation.
+These runs use version 2 of the run configuration so older readers refuse to
+replay them with different assumptions. The result file layout is unchanged.
+Per-estimator overrides (`estimator_models`) still require the original inputs.
+For those runs, both methods raise `NotStoredError`.
 
 - **Hardware assumptions** include total inertia, wheel axes and rotor inertias, wheel torque and magnetorquer dipole limits, and magnetorquer axes. Magnetic control laws use the model's mounting to interpret raw gyro and magnetometer readings.
 - **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records keep those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.
 - **Predicting actuator torque.** Plain attitude filters with `propagation="dynamics"` use the requested wheel torques. Augmented filters with rotational dynamics infer the average wheel torque from changes in simulated wheel momentum, using the wheel axes from the estimator’s model. Both use the requested magnetic dipoles and the assumed magnetorquer axes.
-- **Attitude filters** take their sensor mounting, misalignment, known bias, measurement noise $\mathbf{R}$, field of view, limits and `estimate_bias` flags from their model where applicable. An explicit estimator `inertia` or `control_noise` overrides the model defaults. The orbit estimator still uses the plant GNSS configuration.
+- **Attitude filters** take their sensor mounting, misalignment, known bias, measurement noise $\mathbf{R}$, field of view, limits and `estimate_bias` flags from their model where applicable. An explicit estimator `inertia` or `control_noise` overrides the model defaults.
+- **Orbit estimation.** The physical GNSS receivers supply the readings and determine which samples are available. `OrbitEKF` weights those readings with the GNSS noise covariance on `model_satellite`. Without a separate model it uses the plant's configured noise. In a Monte Carlo run the original design supplies this covariance by default.
 - **Device order** must agree. Count, class and `name` must match for sensors, reaction wheels, magnetorquers and thrusters. Readings, commands and hardware masks address devices by position and name. A mismatch raises `ValueError`.
 - **Flight software** always comes from the plant. This includes the controller, estimators, state machine, update period and OBC. The model's versions are ignored. Goals keep their own boresights.
-- **Disturbance torques** for plain filters are selected by each estimator's `disturbance_torques` option. The model can change the inertia and actuator geometry used during prediction. The environment, panel data, residual dipole, thruster geometry, enable masks and simulated wheel momenta still come from the plant.
+- **Disturbance torques** are selected by each filter's `disturbance_torques` option. Prediction uses the model's panels and thruster geometry with the commanded firing schedule. A weak thruster can deliver less torque than the filter predicts. For a {ref}`fixed magnetic moment <fixed-magnetic-moment>`, use `with_model_dipole(model, vector)` or explicitly copy the dynamics setting with `with_model_dipole(model, dynamics)`. Monte Carlo keeps the original design moment by default. The environment, active masks and simulated wheel momenta still come from the run.
 
-`model_satellite` sets the default for controllers and attitude estimators. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
+`model_satellite` sets the default for controllers, attitude estimators and the orbit filter. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant, with its true sensor misalignment and bias. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
 
 ```python
 result = simulate(
@@ -41,9 +48,39 @@ result = simulate(
 )
 ```
 
-`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`. Each model applies to all attitude estimators on that spacecraft. Python constellation runs support a single subsystem estimator per spacecraft.
+`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`.
+For individual filters, pass one `estimator_models` mapping or iterable of pairs per
+spacecraft, in the same order as `states`. A member entry of `None` leaves its
+default intact. A pair `(filter, None)` gives that filter its physical hardware.
 
-Without either argument, flight software uses the plant parameters. To study a 10% total inertia error in the Python backend, copy the plant and change only its inertia. The feedback-linearised controller uses the resulting bus inertia $\mathbf{J}_{\text{bus}}$ from the equation above. With fixed rotor inertias, the bus inertia need not scale by exactly 1.1.
+```python
+# The first satellite keeps its design. Only the second filter uses the calibration.
+result = simulate_constellation(
+    [first, second], environment, dynamics, states, solver,
+    model_satellites=[design1, design2],
+    estimator_models=[None, [(second.adcs.estimator, calibration)]],
+)
+```
+
+Python constellation runs support one subsystem estimator per spacecraft.
+A mode-specific estimator raises `NotImplementedError` there. C++ and Rust
+also support filters attached to ADCS modes. For fleets with individual
+overrides, each native worker integrates a whole spacecraft. Without
+overrides the native coupled RK4 solver keeps its batched path.
+The controller and orbit filter retain their spacecraft's default model.
+The physical sensors always generate the readings.
+
+Without either argument, flight software uses the plant parameters, except that attitude filters assume zero sensor misalignment and zero sensor bias. The simulated readings still contain both errors, so an uncalibrated sensor shifts the estimate. There are three ways to choose what the filters know:
+
+| Call | Misalignment and bias assumed by the filters |
+|---|---|
+| `simulate(satellite, ...)` | Zero |
+| `simulate(satellite, ..., model_satellite=satellite)` | The true values (bias at the start of the run) |
+| `simulate(satellite, ..., model_satellite=model)` | The values configured on `model`, such as a calibration result |
+
+For one filter only, use `estimator_models={filter: None}` for the true values or `{filter: model}` for your own. A saved run without per-filter overrides repeats any of the three choices in the table.
+
+To study a 10% total inertia error in the Python backend, copy the plant and change only its inertia. The feedback-linearised controller uses the resulting bus inertia $\mathbf{J}_{\text{bus}}$ from the equation above. With fixed rotor inertias, the bus inertia need not scale by exactly 1.1.
 
 ```python
 import copy

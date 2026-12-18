@@ -2,6 +2,7 @@
 #define ADCS_OMNI_HARDWARE_ADCS_SUBSYSTEM_CONTROLLERS_CONTROLLER_HPP
 
 #include <Eigen/Core>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,21 @@ inline constexpr int CTRL_ATTITUDE = 3;
 inline constexpr int CTRL_LOVERA = 4;
 inline constexpr int CTRL_WISNIEWSKI = 5;
 inline constexpr int CTRL_MAGSPIN = 6;
+inline constexpr int CTRL_WISNIEWSKI_PD = 8;
+
+// Return target * conjugate(current) for attitude feedback.
+Eigen::Vector4d feedback_quaternion(const Eigen::Vector4d &target, const Eigen::Vector4d &current);
+
+// At a half-turn choose the largest component positive, breaking ties X, Y, Z.
+inline Eigen::Vector3d half_turn_axis(Eigen::Vector3d axis) {
+  int pivot = 0;
+  for (int i = 1; i < 3; ++i)
+    if (std::abs(axis[i]) > std::abs(axis[pivot]))
+      pivot = i;
+  if (axis[pivot] < 0.0)
+    axis = -axis;
+  return axis;
+}
 
 struct SensorEntry {
   int code = -1; // 0 = gyroscope, 1 = magnetometer

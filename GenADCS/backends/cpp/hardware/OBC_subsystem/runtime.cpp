@@ -22,6 +22,15 @@ namespace {
 
 constexpr int kConditionStackSize = 32;
 
+// False < unknown < true. A decisive operand resolves an AND (min) or OR (max).
+enum class Decision { False, Unknown, True };
+
+Decision condition(bool holds, bool available = true) {
+  if (!available)
+    return Decision::Unknown;
+  return holds ? Decision::True : Decision::False;
+}
+
 double radians(double degrees) {
   return degrees * std::acos(-1.0) / 180.0;
 }
@@ -32,6 +41,8 @@ void check_condition_stack(const std::vector<int> &ops, int start, int end) {
   int depth = 0;
   for (int i = start; i < end; ++i) {
     const int kind = ops[static_cast<std::size_t>(i)];
+    if (kind < CONDITION_CODE_MIN || kind > CONDITION_CODE_MAX)
+      throw std::invalid_argument("unknown OBC condition opcode");
     if (kind == COND_AND || kind == COND_OR) {
       --depth;
     } else if (kind != COND_NOT && kind != COND_HOLD_FOR) {
@@ -1076,7 +1087,7 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   work[1] = 0.0;
   work[2] = std::numeric_limits<double>::infinity();
   work[3] = 0.0;
-  work[4] = 0.0; // Retain the work array layout for existing callers.
+  work[UNAVAILABLE_SLOT] = 0.0;
   work[ESTIMATOR_FAILED_SLOT] = 0.0;
   const auto ns = static_cast<std::size_t>(runtime.n_states);
   const auto init = static_cast<std::size_t>(runtime.initial_state);
@@ -1109,23 +1120,22 @@ static bool visible(const Eigen::Vector3d &sat, const PlaceECEF &place, double l
          std::atan2(rel.cross(sat).norm(), rel.dot(sat)) <= limit + tol;
 }
 
-static bool eval_cond_rpn(int op_start, int op_end,
-                          const Eigen::Ref<const Eigen::VectorXd> &y,
-                          double elapsed_s, double epoch_jd,
-                          const OBCRuntime &obc, std::vector<double> &work,
-                          double ace_rad, double cov_trace,
-                          bool in_eclipse, double rate_err, double sun_x,
-                          double sun_y, double sun_z, bool est_valid) {
-  bool stack[kConditionStackSize] = {};
+static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> &y,
+                          double elapsed_s, double epoch_jd, const OBCRuntime &obc,
+                          std::vector<double> &work, double ace_rad, double cov_trace,
+                          bool in_eclipse, double rate_err, double sun_x, double sun_y,
+                          double sun_z, bool est_valid, double body_rate) {
+  Decision stack[kConditionStackSize] = {};
   int sp = 0;
-  const double body_rate = rate_norm(y[4], y[5], y[6]);
   double w_sq = 0.0;
   for (Eigen::Index j = 13; j < y.size(); ++j) {
     w_sq += y[j] * y[j];
   }
   const double wheel_norm = std::sqrt(w_sq);
   double max_sat = 0.0;
-  bool has_sat = (y.size() > 13) && (!obc.rw_max_momentum.empty());
+  bool has_sat = y.size() > 13 &&
+                 obc.rw_max_momentum.size() == static_cast<std::size_t>(y.size() - 13) &&
+                 !std::isnan(wheel_norm);
   if (has_sat) {
     const std::size_t n_check = std::min(
         static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
@@ -1153,67 +1163,67 @@ static bool eval_cond_rpn(int op_start, int op_end,
     switch (kind) {
     case COND_AND:
       --sp;
-      stack[sp - 1] = stack[sp - 1] && stack[sp];
+      stack[sp - 1] = std::min(stack[sp - 1], stack[sp]);
       break;
     case COND_OR:
       --sp;
-      stack[sp - 1] = stack[sp - 1] || stack[sp];
+      stack[sp - 1] = std::max(stack[sp - 1], stack[sp]);
       break;
     case COND_NOT:
-      stack[sp - 1] = !stack[sp - 1];
+      if (stack[sp - 1] != Decision::Unknown)
+        stack[sp - 1] = condition(stack[sp - 1] == Decision::False);
       break;
     case COND_RATE_BELOW:
-      stack[sp++] = body_rate < param;
+      stack[sp++] = condition(body_rate < param, body_rate >= 0.0);
       break;
     case COND_RATE_ABOVE:
-      stack[sp++] = body_rate > param;
+      stack[sp++] = condition(body_rate > param, body_rate >= 0.0);
       break;
     case COND_ACE_BELOW:
-      stack[sp++] = std::isfinite(ace_rad) && (ace_rad < param);
+      stack[sp++] = condition(ace_rad < param, std::isfinite(ace_rad));
       break;
     case COND_ACE_ABOVE:
-      stack[sp++] = std::isfinite(ace_rad) && (ace_rad > param);
+      stack[sp++] = condition(ace_rad > param, std::isfinite(ace_rad));
       break;
     case COND_WHEEL_ABOVE:
-      stack[sp++] = (y.size() > 13) && (wheel_norm > param);
+      stack[sp++] = condition(wheel_norm > param, y.size() > 13 && !std::isnan(wheel_norm));
       break;
     case COND_WHEEL_BELOW:
-      stack[sp++] = (y.size() > 13) && (wheel_norm < param);
+      stack[sp++] = condition(wheel_norm < param, y.size() > 13 && !std::isnan(wheel_norm));
       break;
     // NaN means unavailable. A positive overflow exceeds every finite threshold.
     case COND_COV_ABOVE:
-      stack[sp++] = cov_trace > param;
+      stack[sp++] = condition(cov_trace > param, cov_trace >= 0.0);
       break;
     case COND_COV_BELOW:
-      stack[sp++] = 0.0 <= cov_trace && cov_trace < param;
+      stack[sp++] = condition(cov_trace < param, cov_trace >= 0.0);
       break;
     case COND_IN_ECLIPSE:
-      stack[sp++] = in_eclipse;
+      stack[sp++] = condition(in_eclipse, std::isfinite(r_norm));
       break;
     case COND_AFTER: {
       // The clock of this transition, started when its source set was entered.
       const double start_t =
           work[OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers) +
                static_cast<std::size_t>(obc.cond_op_fov_idx[idx])];
-      stack[sp++] = start_t >= 0.0 && time_reached(elapsed_s, start_t + param);
+      stack[sp++] = condition(start_t >= 0.0 && time_reached(elapsed_s, start_t + param));
       break;
     }
     case COND_HOLD_FOR: {
       const std::size_t slot =
           OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
-      if (stack[sp - 1]) {
+      if (stack[sp - 1] == Decision::True) {
         if (work[slot] < 0.0) {
           work[slot] = elapsed_s;
         }
-        stack[sp - 1] = time_reached(elapsed_s, work[slot] + param);
+        stack[sp - 1] = condition(time_reached(elapsed_s, work[slot] + param));
       } else {
         work[slot] = -1.0;
-        stack[sp - 1] = false;
       }
       break;
     }
     case COND_MISSION_TIME_AFTER:
-      stack[sp++] = time_reached(elapsed_s, param);
+      stack[sp++] = condition(time_reached(elapsed_s, param));
       break;
     case COND_IN_FOV:
     case COND_GS_ELEV_ABOVE: {
@@ -1221,18 +1231,18 @@ static bool eval_cond_rpn(int op_start, int op_end,
       const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
       const bool seen = visible(rot.transpose() * r_sat, obc.cond_fov_ecef[site],
                                 obc.cond_fov_limit_rad[site], kind);
-      stack[sp++] = obc.cond_fov_negate[site] ? !seen : seen;
+      stack[sp++] = condition(seen != obc.cond_fov_negate[site], std::isfinite(r_norm));
       break;
     }
     case COND_SUN_ANGLE_BELOW:
     case COND_SUN_ANGLE_ABOVE: {
-      bool ok = false;
+      Decision result = Decision::Unknown;
       if (std::isfinite(sun_x) && std::isfinite(sun_y) &&
           std::isfinite(sun_z)) {
         const Eigen::Vector3d sun_rel(sun_x - r_sat[0], sun_y - r_sat[1],
                                       sun_z - r_sat[2]);
         const double s_norm = sun_rel.norm();
-        if (s_norm > 0.0) {
+        if (s_norm > 0.0 && std::isfinite(s_norm)) {
           const Eigen::Vector3d u_sun_eci = sun_rel / s_norm;
           const double qw = y[0], qx = y[1], qy = y[2], qz = y[3];
           Eigen::Matrix3d dcm;
@@ -1248,43 +1258,43 @@ static bool eval_cond_rpn(int op_start, int op_end,
           const Eigen::Vector3d u_sun_body = dcm * u_sun_eci;
           const auto sidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
           const double cos_ang = obc.cond_sun_boresights[sidx].dot(u_sun_body);
-          ok = (kind == COND_SUN_ANGLE_BELOW)
-                   ? (cos_ang > obc.cond_sun_cos[sidx])
-                   : (cos_ang < obc.cond_sun_cos[sidx]);
+          const bool matches = kind == COND_SUN_ANGLE_BELOW ? cos_ang > obc.cond_sun_cos[sidx]
+                                                            : cos_ang < obc.cond_sun_cos[sidx];
+          result = condition(matches, std::isfinite(cos_ang));
         }
       }
-      stack[sp++] = ok;
+      stack[sp++] = result;
       break;
     }
     case COND_ALT_BELOW:
-      stack[sp++] = alt_m < param;
+      stack[sp++] = condition(alt_m < param, std::isfinite(alt_m));
       break;
     case COND_ALT_ABOVE:
-      stack[sp++] = alt_m > param;
+      stack[sp++] = condition(alt_m > param, std::isfinite(alt_m));
       break;
     case COND_WHEEL_SAT_BELOW:
-      stack[sp++] = has_sat && (max_sat < param);
+      stack[sp++] = condition(max_sat < param, has_sat);
       break;
     case COND_WHEEL_SAT_ABOVE:
-      stack[sp++] = has_sat && (max_sat > param);
+      stack[sp++] = condition(max_sat > param, has_sat);
       break;
     case COND_RATE_ERR_BELOW:
-      stack[sp++] = 0.0 <= rate_err && rate_err < param;
+      stack[sp++] = condition(rate_err < param, rate_err >= 0.0);
       break;
     case COND_RATE_ERR_ABOVE:
-      stack[sp++] = rate_err > param;
+      stack[sp++] = condition(rate_err > param, rate_err >= 0.0);
       break;
     case COND_EST_FAILED:
-      stack[sp++] = work[ESTIMATOR_FAILED_SLOT] != 0.0;
+      stack[sp++] = condition(work[ESTIMATOR_FAILED_SLOT] != 0.0);
       break;
     case COND_EST_VALID:
-      stack[sp++] = est_valid && work[ESTIMATOR_FAILED_SLOT] == 0.0;
+      stack[sp++] = condition(est_valid && work[ESTIMATOR_FAILED_SLOT] == 0.0);
       break;
     default:
       break;
     }
   }
-  return sp > 0 ? stack[0] : false;
+  return sp > 0 ? stack[0] : Decision::False;
 }
 
 // Evaluate a just-entered state's condition transitions without firing them.
@@ -1299,14 +1309,13 @@ static void eval_entry_conditions(int state,
                                   std::vector<double> &work, double ace_rad,
                                   double cov_trace, bool in_eclipse,
                                   double rate_err, double sun_x, double sun_y,
-                                  double sun_z, bool est_valid) {
+                                  double sun_z, bool est_valid, double body_rate) {
   const auto s = static_cast<std::size_t>(state);
   for (int k = obc.cond_trans_start[s]; k < obc.cond_trans_end[s]; ++k) {
     const auto ku = static_cast<std::size_t>(k);
-    (void)eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work, ace_rad,
-                        cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
-                        est_valid);
+    (void)eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], y, elapsed_s,
+                        epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y,
+                        sun_z, est_valid, body_rate);
   }
 }
 
@@ -1314,7 +1323,10 @@ std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, double epoch_jd,
               double /*dt_obc*/, const OBCRuntime &obc, std::vector<double> &work, double ace_rad,
               double cov_trace, bool in_eclipse, double rate_err, double sun_x, double sun_y,
-              double sun_z, bool est_valid) {
+              double sun_z, bool est_valid, std::optional<double> rate_magnitude) {
+  work[UNAVAILABLE_SLOT] = 0.0;
+  // Standalone callers supply a state. Propagators pass the selected onboard speed.
+  const double body_rate = rate_magnitude ? *rate_magnitude : rate_norm(y[4], y[5], y[6]);
   int state = static_cast<int>(work[0]);
   int cmd_mode = -1;
   int cmd_goal = -1;
@@ -1327,16 +1339,22 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
       const int mkind = obc.fdir_monitor_kinds[i];
       const double limit = obc.fdir_monitor_thresholds[i];
       bool tripped = false;
+      bool missing = false;
       if (mkind == FDIR_ANGULAR_RATE) {
-        tripped = rate_norm(y[4], y[5], y[6]) > limit;
+        missing = std::isnan(body_rate);
+        tripped = body_rate > limit;
       } else if (mkind == FDIR_WHEEL_SAT) {
+        missing =
+            y.size() <= 13 || obc.rw_max_momentum.size() != static_cast<std::size_t>(y.size() - 13);
         if (y.size() > 13 && !obc.rw_max_momentum.empty()) {
           const std::size_t n_check = std::min(
               static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
           for (std::size_t j = 0; j < n_check; ++j) {
             const double h_max = obc.rw_max_momentum[j];
-            if (h_max > 0.0 &&
-                std::abs(y[13 + static_cast<Eigen::Index>(j)]) / h_max > limit) {
+            const double momentum = y[13 + static_cast<Eigen::Index>(j)];
+            if (h_max <= 0.0 || std::isnan(momentum)) {
+              missing = true;
+            } else if (std::abs(momentum) / h_max > limit) {
               tripped = true;
               break;
             }
@@ -1349,7 +1367,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
             work[static_cast<std::size_t>(ace_slot)] = -1.0;
           }
         } else {
-          const bool above = std::isfinite(ace_rad) && (ace_rad > limit);
+          missing = !std::isfinite(ace_rad);
+          const bool above = !missing && ace_rad > limit;
           if (ace_slot >= 0) {
             // Debounce: the error must stay above the limit for the monitor
             // duration before commanding the target mode.
@@ -1368,29 +1387,27 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
           }
         }
       } else if (mkind == FDIR_COV) {
+        missing = !(cov_trace >= 0.0);
         tripped = cov_trace > limit;
       }
+      if (missing && !tripped && work[UNAVAILABLE_SLOT] == 0.0)
+        work[UNAVAILABLE_SLOT] = -static_cast<double>(i + 1);
       if (tripped) {
-          work[3] = 1.0;
-          int fdir_target = obc.fdir_monitor_targets[i];
-          const int f_start =
-              obc.fdir_trans_start[static_cast<std::size_t>(state)];
-          const int f_end =
-              obc.fdir_trans_end[static_cast<std::size_t>(state)];
-          for (int k = f_start; k < f_end; ++k) {
-            const int mon_filter =
-                obc.fdir_trans_monitor[static_cast<std::size_t>(k)];
-            if (mon_filter < 0 || mon_filter == static_cast<int>(i)) {
-              fdir_target = obc.fdir_trans_target[static_cast<std::size_t>(k)];
-              break;
-            }
+        work[3] = 1.0;
+        int fdir_target = obc.fdir_monitor_targets[i];
+        const int f_start = obc.fdir_trans_start[static_cast<std::size_t>(state)];
+        const int f_end = obc.fdir_trans_end[static_cast<std::size_t>(state)];
+        for (int k = f_start; k < f_end; ++k) {
+          const int mon_filter = obc.fdir_trans_monitor[static_cast<std::size_t>(k)];
+          if (mon_filter < 0 || mon_filter == static_cast<int>(i)) {
+            fdir_target = obc.fdir_trans_target[static_cast<std::size_t>(k)];
+            break;
           }
-          const auto [st, cm, cg] =
-              enter_state(fdir_target, elapsed_s, obc, work, -1);
-          eval_entry_conditions(st, y, elapsed_s, epoch_jd, obc, work, ace_rad,
-                                cov_trace, in_eclipse, rate_err, sun_x, sun_y,
-                                sun_z, est_valid);
-          return {st, cm, cg, st, -1};
+        }
+        const auto [st, cm, cg] = enter_state(fdir_target, elapsed_s, obc, work, -1);
+        eval_entry_conditions(st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                              rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
+        return {st, cm, cg, st, -1};
       }
     }
   }
@@ -1494,7 +1511,11 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
   // 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
-  if (fov_start < fov_end) {
+  if (fov_start < fov_end && !y.segment<3>(7).allFinite()) {
+    if (work[UNAVAILABLE_SLOT] == 0.0)
+      work[UNAVAILABLE_SLOT] = static_cast<double>(obc.cond_trans_target.size() +
+                                                   static_cast<std::size_t>(fov_start) + 1);
+  } else if (fov_start < fov_end) {
     const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
     const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(7);
     for (int k = fov_start; k < fov_end; ++k) {
@@ -1511,9 +1532,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         state = st;
         entered_state = state;
         merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-        eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
-                              ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
-                              sun_y, sun_z, est_valid);
+        eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                              in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
         return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
       }
     }
@@ -1528,10 +1548,12 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
     const int c_end = obc.cond_trans_end[static_cast<std::size_t>(state)];
     for (int k = c_start; k < c_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
-      if (eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work, ace_rad,
-                        cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
-                        est_valid)) {
+      const auto decision = eval_cond_rpn(
+          obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], y, elapsed_s, epoch_jd, obc, work,
+          ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
+      if (decision == Decision::Unknown && entered_state < 0 && work[UNAVAILABLE_SLOT] == 0.0)
+        work[UNAVAILABLE_SLOT] = static_cast<double>(k + 1);
+      if (decision == Decision::True) {
         if (entered_state < 0) {
           const int c_target = obc.cond_trans_target[ku];
           if (c_target != state) {
@@ -1545,9 +1567,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
                                work);
           entered_state = state;
           merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-          eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
-                                ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
-                                sun_y, sun_z, est_valid);
+          eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                                in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate);
           return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
         }
       }

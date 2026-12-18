@@ -76,13 +76,14 @@ struct ControlLoopContext {
   // The model satellite each estimator assumes (see EstimatorModels); the
   // simulation loops hand it to the sampler. Empty: all assume the plant.
   EstimatorModels estimator_models;
+  GNSSNoiseFactors gnss_model;
 
   // The estimators of the ADCS modes (null entries: none), for the sampler.
   std::vector<const omni::hardware::estimator::AttitudeEstimator *>
   mode_estimators() const;
 
   void run_controller(const Vector &y, double epoch, double dt_adcs, Runtime &runtime,
-                      const SimulationSampler &sampler);
+                      const SimulationSampler &sampler, double time = 0.0);
 
   void on_init(const Vector &y, double initial_jd, double dt, int sensor_every,
                Runtime &runtime, SimulationSampler &sampler);

@@ -11,6 +11,7 @@ pub mod lovera;
 pub mod magspin;
 pub mod runtime;
 pub mod wisniewski;
+pub mod wisniewski_pd;
 
 pub use allocator::{
     allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, saturate_wheels, Allocator,
@@ -23,7 +24,7 @@ pub use bdot::BDot;
 pub use controller::{
     allocate_dipoles, magnetic_attitude_error, read_first_sensor_body, Controller, NoController,
     SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE,
-    CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
 };
 pub use desaturation::{
     hogan_schaub_mtq_dump, hogan_schaub_u0, DesatTarget, Desaturation, HoganSchaubManagement,
@@ -41,6 +42,7 @@ pub use runtime::{
     validate_desaturation_targets, ControllerRuntime, ControllerTable, CTRL_PARAM_WIDTH,
 };
 pub use wisniewski::Wisniewski;
+pub use wisniewski_pd::WisniewskiPD;
 
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_allocation_geometry.rs"]
@@ -90,3 +92,7 @@ mod test_qpallocator;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_allocator_sizes.rs"]
 mod test_allocator_sizes;
+
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_wisniewski_pd.rs"]
+mod test_wisniewski_pd;

@@ -10,9 +10,26 @@ the compiled loop cannot execute that override. See
 
 Each controller forms its own error from the reference, and none of them rotates $\boldsymbol{\omega}_{\text{ref}}$:
 
-- `Lovera` and `Wisniewski` use $\mathbf{q}_{\text{err}} = \mathbf{q} \otimes \mathbf{q}_{\text{ref}}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
+- `Lovera`, `Wisniewski` and `WisniewskiPD` use $\mathbf{q}_{\text{err}} = \mathbf{q} \otimes \mathbf{q}_{\text{ref}}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
+
+## Mounting a boresight with fixed roll
+
+With `constrain_roll=True`, the orbit, Sun, magnetic-field and coordinate goals
+first build the reference frame for body +Z. A custom `boresight` rotates that
+frame and its reference rate through the shortest rotation from +Z to the
+specified body axis. Very small mounting tilts still count.
+
+At −Z, many half-turns align the boresight. GenADCS uses a half-turn about
+body +X. This convention also applies when the normalized axis points
+toward −Z and its horizontal length is at most four double-precision machine
+epsilons (about $8.88 \times 10^{-16}$). That keeps `[sin(pi), 0, cos(pi)]`
+and `[0, 0, -1]` at the same roll.
+
+Above this roundoff threshold, the rotation axis depends on the azimuth of
+the mounting tilt. Approaching −Z along different meridians can therefore
+give different rolls even when the boresights nearly coincide.
 
 ## Sun pointing and roll
 
@@ -42,8 +59,10 @@ $\hat{\mathbf{z}}\times\dot{\hat{\mathbf{z}}}$ in body axes. With
 along-track direction projected normal to the pointing axis, or along the
 radial direction when the two are parallel, and the reference rate is the
 exact body rate of this frame. In both cases
-$\dot{\mathbf{B}}$ comes from a central difference of the field model over
-$\pm 1$ s along the two-body arc. A simulation with one of these goals and no
+$\dot{\mathbf{B}}$ is the exact rate of the field model along the motion:
+the field gradient times the velocity, plus the Earth's rotation under the
+spacecraft and the secular variation of the coefficients (static CHAOS field
+excepted). A simulation with one of these goals and no
 field model stops at setup with a `ValueError`. A standalone
 `goal.reference(state, epoch_jd, runtime)` reads the model from
 `runtime.magnetic_kind` (1 IGRF14, 2 CHAOS8, 3 WMM).
@@ -131,7 +150,7 @@ state_machine = ADCSStateMachine(
 
 A custom `CoordinateGoal` boresight rotates the fixed-roll frame by the minimal rotation that takes $+Z$ to it.
 
-$\dot{\hat{\mathbf{z}}}$ is a central difference along the two-body orbit and includes the Earth's rotation. Outside its pass window `CoordinateFMCGoal` uses the nadir direction for $\hat{\mathbf{z}}$ in both cases.
+$\dot{\hat{\mathbf{z}}}$ is exact: it includes the spacecraft velocity and the full rate of the Earth-orientation matrix (rotation, precession and nutation). For `CoordinateFMCGoal` it also includes the motion of the slowed aim point (closest approach stays fixed along the two-body orbit); its forward-motion model turns the Earth at the nominal 7.292115e-5 rad/s, as before. Outside its pass window `CoordinateFMCGoal` uses the nadir direction for $\hat{\mathbf{z}}$ in both cases.
 
 Fixed roll is undefined when both the velocity and the radial direction are parallel to the line of sight, and the goal then raises `ValueError`. Free roll does not have this limit. `CoordinateFMCGoal` fixes roll by default because an imager needs the footprint to move along a known detector axis.
 
