@@ -39,6 +39,7 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 - **Euler angles.** `quaternion_to_euler321` returns the 3-2-1 angles of the body relative to the inertial frame, the same as `EulerAnglePlot` (#357, #270). It applied the 0.2.2 formula to the new quaternion and returned the angles of the inverse attitude before. `MRPPlot` and `RodriguezPlot` plot the parameters of the body relative to the inertial frame (#270).
 - **Epoch.** `OrbitalState.julian_date` is a UTC Julian date. Body positions from `OrbitalState.sun_position`, `moon_position` and `body_position` are in metres at the TDB epoch (#301).
 - **Result files.** `SimulationResult.save` writes HDF5 schema version 5, and `SimulationResult.load` reads only that version.
+- **Native keyword names.** The C++ and Rust bindings take the Python backend's parameter names as keywords. C++ bindings that showed `arg0`-style names now accept keywords. 101 Rust functions and methods changed their keyword names to match (for example `v` to `vector_i`, `jd` to `utc_jd`, `density_kg_m3` to `density`); a call that used an old Rust keyword raises `TypeError`. Positional calls are unchanged (#635).
 
 ### Constants (3.0 series)
 
