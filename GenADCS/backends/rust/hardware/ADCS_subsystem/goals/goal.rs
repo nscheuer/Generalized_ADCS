@@ -198,7 +198,14 @@ pub(crate) fn shortest_arc_goal_quaternion(
     }
 
     let c = vec_dot(u_b, body_dir);
-    let v = vec_cross(u_b, body_dir);
+    let mut v = vec_cross(u_b, body_dir);
+    // Remove roundoff along the boresight before normalizing a tiny turn axis.
+    if c < 0.0 {
+        let drift = vec_dot(v, body_dir);
+        for i in 0..3 {
+            v[i] -= drift * body_dir[i];
+        }
+    }
     let sin2 = vec_dot(v, v);
     // Near opposition 1 + cos(theta) can round to zero while the axis
     // is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.

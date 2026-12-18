@@ -247,3 +247,20 @@ def test_free_roll_unresolved_opposition_keeps_the_fallback_axis(
         goal = goals.VectorGoal(target, body_axis=axis)
         q, _ = goal.reference(STATE, EPOCH_JD, runtime)
         np.testing.assert_array_equal(q, expected)
+
+
+@pytest.mark.parametrize("offset", [1e-15, 1e-14, 1e-12, 1e-8])
+def test_free_roll_opposite_oblique_axes_align_the_boresight(
+    goals: Any, runtime: Any, offset: float
+) -> None:
+    """Near a half-turn the axis is ill-conditioned, but the pointing is not."""
+    rng = np.random.default_rng(939)
+    for _ in range(32):
+        axis = rng.normal(size=3)
+        axis /= np.linalg.norm(axis)
+        transverse = np.cross(axis, rng.normal(size=3))
+        target = -axis + offset * transverse / np.linalg.norm(transverse)
+        target /= np.linalg.norm(target)
+        goal = goals.VectorGoal(target, body_axis=axis)
+        q, _ = goal.reference(STATE, EPOCH_JD, runtime)
+        np.testing.assert_allclose(_hamilton_dcm(np.asarray(q)) @ target, axis, rtol=0, atol=4e-15)

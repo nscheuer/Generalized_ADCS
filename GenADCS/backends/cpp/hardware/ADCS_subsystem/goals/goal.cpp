@@ -80,7 +80,10 @@ Quaternion shortest_arc_goal_quaternion(const Quaternion &q_cur,
   }
 
   const double c = u_b.dot(body_dir);
-  const Vector3 v = u_b.cross(body_dir);
+  Vector3 v = u_b.cross(body_dir);
+  // Remove roundoff along the boresight before normalizing a tiny turn axis.
+  if (c < 0.0)
+    v -= v.dot(body_dir) * body_dir;
   const double sin2 = v.squaredNorm();
   // Near opposition 1 + cos(theta) can round to zero while the axis
   // is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.
