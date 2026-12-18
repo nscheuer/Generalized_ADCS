@@ -20,7 +20,9 @@ from GenADCS.backends.shared._runtime_spec import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
     THRUSTER,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_NONE
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
+    ORBIT_NONE,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
 )
