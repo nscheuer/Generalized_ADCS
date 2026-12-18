@@ -915,14 +915,20 @@ pub(super) fn attach_orbit_estimator(
         .map_err(PyValueError::new_err)
 }
 
-pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> PyResult<PyObject> {
+/// Consume the completed histories once. Each sensor pair moves into NumPy,
+/// while the packed orbit and attitude histories are split into independent fields.
+pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> PyResult<PyObject> {
     let result = PyDict::new(py);
     let rows = sampler.recorded_rows;
-    for k in 0..8 {
+    let sensors = sampler
+        .recorded_clean
+        .into_iter()
+        .zip(sampler.recorded_reading);
+    for (k, (clean, reading)) in sensors.enumerate() {
         let cols = sampler.counts[k];
-        let clean = Array2::from_shape_vec((rows, cols), sampler.recorded_clean[k].clone())
+        let clean = Array2::from_shape_vec((rows, cols), clean)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let reading = Array2::from_shape_vec((rows, cols), sampler.recorded_reading[k].clone())
+        let reading = Array2::from_shape_vec((rows, cols), reading)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item(format!("{}_clean", SENSOR_NAMES[k]), clean.into_pyarray(py))?;
         result.set_item(
@@ -930,9 +936,9 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             reading.into_pyarray(py),
         )?;
     }
-    if let Some(orbit) = sampler.orbit.as_ref() {
+    if let Some(orbit) = sampler.orbit {
         let width = adcs_subsystem::estimator::orbit_estimator::base::ORBIT_RECORD_WIDTH;
-        let values = Array2::from_shape_vec((rows, width), orbit.recorded.clone())
+        let values = Array2::from_shape_vec((rows, width), orbit.recorded)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         for (name, start, end) in [
             ("estimated_position", 0, 3),
@@ -947,7 +953,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
     }
     let layout = &sampler.layout;
     if layout.width > 0 {
-        let e = Array2::from_shape_vec((rows, layout.width), sampler.recorded_estimates.clone())
+        let e = Array2::from_shape_vec((rows, layout.width), sampler.recorded_estimates)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         // One layout for every estimator of the run (see RecordLayout).
         let slices: [(&str, usize, usize); 11] = [
@@ -977,15 +983,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         }
         let expected = Array2::from_shape_vec(
             (rows, sampler.expected_width),
-            sampler.recorded_expected_missing.clone(),
+            sampler.recorded_expected_missing,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
-        let skipped = Array2::from_shape_vec(
-            (rows, sampler.specs.len()),
-            sampler.recorded_skipped.clone(),
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let skipped = Array2::from_shape_vec((rows, sampler.specs.len()), sampler.recorded_skipped)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("skipped_measurements", skipped.into_pyarray(py))?;
         if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();

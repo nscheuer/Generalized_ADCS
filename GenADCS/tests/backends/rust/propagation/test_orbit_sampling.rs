@@ -250,3 +250,31 @@ fn gnss_switch_refreshes_readings_and_preserves_each_sensors_noise() {
         assert_eq!(covariance[0][1], if first { 0.0 } else { 1.5 });
     }
 }
+
+#[test]
+fn completed_sensor_histories_transfer_their_buffers_to_numpy() {
+    let mut s = sampler();
+    s.sample(&state(), 0.0, 0, &runtime()).unwrap();
+    s.record(true);
+    s.record(false);
+    let clean = s.recorded_clean[6].as_ptr();
+    let reading = s.recorded_reading[6].as_ptr();
+    let fix = s.recorded_reading[6][0];
+
+    pyo3::prepare_freethreaded_python();
+    pyo3::Python::with_gil(|py| {
+        let output = crate::sensor_sampling::sampler_to_pydict(py, s).unwrap();
+        for (name, ptr) in [("gnss_clean", clean), ("gnss_reading", reading)] {
+            let field = output.as_ref(py).get_item(name).unwrap();
+            let array = field.downcast::<numpy::PyArray2<f64>>().unwrap();
+            assert_eq!(array.data().cast_const(), ptr);
+            let rows = array.readonly();
+            let view = rows.as_array();
+            assert_eq!(view.shape(), [2, 6]);
+            assert!(view.row(1).iter().all(|value| value.is_nan()));
+            if name == "gnss_reading" {
+                assert_eq!(view[[0, 0]], fix);
+            }
+        }
+    });
+}
