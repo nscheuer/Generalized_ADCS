@@ -11,12 +11,19 @@ AugmentedProcess::AugmentedProcess(const ProcessModel &model, const ProcessInput
     : model_(model), inputs_(inputs), layout_(layout), known_torque_(inputs.end.segment<3>(14)) {}
 
 void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
-  // Physical parameter filters use full inertia and observed wheel impulse.
-  // The impulse already includes rotor acceleration (see SimulationSampler).
+  // SimulationSampler passes observed wheel impulse (which already includes
+  // rotor acceleration) with zeroed wheel_inertias in the process model.
+  // Direct callers passing raw motor commands keep non-zero wheel_inertias,
+  // so subtract the rotor spin-axis inertia here to match process_model.
   if (layout_[1]) {
     const auto j = state.segment<6>(layout_[2]);
     model_.inertia << j[0], j[3], j[4], j[3], j[1], j[5], j[4], j[5], j[2];
-    model_.inverse_bus = model_.inertia.inverse();
+    Eigen::Matrix3d bus = model_.inertia;
+    for (Eigen::Index i = 0; i < model_.wheel_axes.rows(); ++i) {
+      const Eigen::Vector3d axis = model_.wheel_axes.row(i).transpose();
+      bus -= model_.wheel_inertias[i] * (axis * axis.transpose());
+    }
+    model_.inverse_bus = bus.inverse();
     if (!model_.inverse_bus.allFinite())
       throw std::runtime_error("singular estimated inertia during prediction");
   }
@@ -32,20 +39,21 @@ void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
   }
 }
 
-std::pair<Eigen::Vector4d, Eigen::Vector3d>
-AugmentedProcess::predict(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                          const Eigen::VectorXd &state, double dt) {
+std::pair<Eigen::Vector4d, Eigen::Vector3d> AugmentedProcess::predict(const Eigen::Vector4d &q,
+                                                                      const Eigen::Vector3d &w,
+                                                                      const Eigen::VectorXd &state,
+                                                                      double dt) {
   set_parameters(state);
   return propagate(q, w, model_, inputs_, dt);
 }
 
-Eigen::MatrixXd AugmentedProcess::noise(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-    const Eigen::VectorXd &state, const Eigen::Matrix3d &acceleration_psd,
-    const Eigen::VectorXd &aug_psd, double dt, Eigen::MatrixXd *transition) {
+Eigen::MatrixXd AugmentedProcess::noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                        const Eigen::VectorXd &state,
+                                        const Eigen::Matrix3d &acceleration_psd,
+                                        const Eigen::VectorXd &aug_psd, double dt,
+                                        Eigen::MatrixXd *transition) {
   set_parameters(state);
-  const auto [phi, qd] =
-      discrete_noise(q, w, acceleration_psd, model_, inputs_, dt);
+  const auto [phi, qd] = discrete_noise(q, w, acceleration_psd, model_, inputs_, dt);
   const auto n = 6 + state.size();
   Eigen::MatrixXd noise = Eigen::MatrixXd::Zero(n, n);
   noise.topLeftCorner<6, 6>() = qd;

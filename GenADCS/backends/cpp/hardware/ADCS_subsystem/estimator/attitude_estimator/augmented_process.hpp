@@ -24,9 +24,10 @@ public:
   Eigen::Vector3d acceleration(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                const Eigen::VectorXd &state);
   /// d acceleration / d state (3 x n). With wdot = M (tau - w x (J w + sum
-  /// a_i h_i)), M = J^-1 once the inertia is estimated (otherwise the bus
-  /// inverse), E_k = dJ/dp_k: inertia M(-E_k wdot - w x E_k w + k r_b x E_k
-  /// r_b), the last term only with gravity gradient (k = 3 mu / r^3);
+  /// a_i h_i)), M the inverse of the bus inertia J - sum J_i a_i a_i^T (rebuilt
+  /// from the estimated J when the inertia is estimated, so dM^-1/dp_k = E_k),
+  /// E_k = dJ/dp_k: inertia M(-E_k wdot - w x E_k w + k r_b x E_k r_b), the
+  /// last term only with gravity gradient (k = 3 mu / r^3);
   /// residual dipole -M [B_b]x when the field is defined; external torque M;
   /// sensor biases zero.
   Eigen::MatrixXd parameter_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
