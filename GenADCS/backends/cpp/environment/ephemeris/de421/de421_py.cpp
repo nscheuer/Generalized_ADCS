@@ -106,10 +106,11 @@ void bind_ephemeris_de421_de421(py::module_ &module) {
             return vectorized_epoch(
                 epoch, [&](double jd) { return self.position_eci(t, jd, o); });
           },
-          py::arg("target"), py::arg("epoch_jd_tdb"), py::arg("observer") = "earth",
+          py::arg("target"), py::arg("epoch_jd_tdb"), py::kw_only(), py::arg("observer") = "earth",
           "Return the geometric position of target relative to observer (km) at a Julian date in "
           "TDB. target is a body name such as sun, moon or mars, or a body identifier. observer "
-          "is a body name and defaults to earth. An array of epochs returns one row per epoch.")
+          "is keyword-only, a body name or identifier, and defaults to earth. An array of epochs "
+          "returns one row per epoch.")
       .def(
           "velocity_eci",
           [](const env::DE421 &self, py::object target, py::object epoch,
@@ -118,21 +119,22 @@ void bind_ephemeris_de421_de421(py::module_ &module) {
             return vectorized_epoch(
                 epoch, [&](double jd) { return self.velocity_eci(t, jd, o); });
           },
-          py::arg("target"), py::arg("epoch_jd_tdb"), py::arg("observer") = "earth",
+          py::arg("target"), py::arg("epoch_jd_tdb"), py::kw_only(), py::arg("observer") = "earth",
           "Return the geometric velocity of target relative to observer (km/s) at a Julian date "
           "in TDB. target is a body name such as sun, moon or mars, or a body identifier. "
-          "observer is a body name and defaults to earth. An array of epochs returns one row per "
-          "epoch.")
+          "observer is keyword-only, a body name or identifier, and defaults to earth. An array "
+          "of epochs returns one row per epoch.")
       .def(
           "state_eci",
           [](const env::DE421 &self, py::object target, double jd,
              py::object observer) {
             return self.state_eci(body_name(target), jd, body_name(observer));
           },
-          py::arg("target"), py::arg("epoch_jd_tdb"), py::arg("observer") = "earth",
+          py::arg("target"), py::arg("epoch_jd_tdb"), py::kw_only(), py::arg("observer") = "earth",
           "Return the geometric position (km) and velocity (km/s) of target relative to observer "
           "at one Julian date in TDB. target is a body name such as sun, moon or mars, or a body "
-          "identifier. observer is a body name and defaults to earth.")
+          "identifier. observer is keyword-only, a body name or identifier, and defaults to "
+          "earth.")
       .def("position", &env::DE421::position, py::arg("body_id"), py::arg("epoch_jd"),
            "Return the Earth-centered position of a body (km) at a Julian date in TDB. body_id is "
            "0 for the Sun, 1 for the Earth (a zero vector) and 2 for the Moon.")
