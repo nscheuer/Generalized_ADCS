@@ -41,7 +41,15 @@ def environment():
     return g.Environment(ephemeris=g.DE421(), magnetic_field=g.IGRF14())
 
 
-def _run(environment, adcs, solver=None, orbit=None, **record):
+def _run(
+    environment: g.Environment,
+    adcs: g.ADCSSubsystem,
+    solver: g.Solver | g.CoupledSolver | None = None,
+    orbit: g.OrbitalState | None = None,
+    *,
+    onboard_inputs: g.OnboardInputs | None = None,
+    **record: bool,
+):
     if solver is None:
         solver = g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False)
     if orbit is None:
@@ -60,6 +68,7 @@ def _run(environment, adcs, solver=None, orbit=None, **record):
         backend="Python",
         resultsformat=g.ResultsFormat(satellite_position=True, **record),
         seed=123,
+        onboard_inputs=onboard_inputs,
     ).satellites["sat_000"]
     np.testing.assert_array_equal(result.times_s, [0.0, DT, 2 * DT])
     assert (
@@ -158,7 +167,8 @@ def test_compiled_attitude_estimator(environment, model):
             estimate_bias=augmented,
         )
     ]
-    if model in (est.AttitudeQUEST, est.AttitudeTRIAD, est.AttitudeREQUEST):
+    determination = model in (est.AttitudeQUEST, est.AttitudeTRIAD, est.AttitudeREQUEST)
+    if determination:
         # Sensor +Z looks toward Earth (-X). Nadir and the magnetic field
         # give two independent directions for the attitude solution.
         sensors.extend(
@@ -189,6 +199,7 @@ def test_compiled_attitude_estimator(environment, model):
         estimated_attitude=True,
         estimated_rate=True,
         estimated_covariance=True,
+        onboard_inputs=g.OnboardInputs(orbit="ideal") if determination else None,
     )
     assert np.isfinite(out.estimated_covariance).all()
     np.testing.assert_allclose(out.estimated_rate[-1], W, atol=1e-4)
@@ -239,7 +250,7 @@ def test_compiled_orbit_estimator(environment, model):
     ],
     ids=lambda goal: type(goal).__name__,
 )
-def test_compiled_goal(environment, goal):
+def test_compiled_goal(environment: g.Environment, goal: goals.Goal) -> None:
     ctrl = g.AttitudeController(feedback=g.QuaternionPD(kp=0.01, kd=0.02))
     mode = ADCSMode("point", goal=goal, controller=ctrl)
     adcs = g.ADCSSubsystem(
@@ -249,7 +260,15 @@ def test_compiled_goal(environment, goal):
         ],
         state_machine=ADCSStateMachine(initial="point", modes=[mode]),
     )
-    out = _run(environment, adcs, goal_attitude=True, goal_rate=True)
+    out = _run(
+        environment,
+        adcs,
+        goal_attitude=True,
+        goal_rate=True,
+        onboard_inputs=g.OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
     if isinstance(goal, goals.AngularRateGoal):
         np.testing.assert_allclose(out.goal_rate, np.tile(W, (3, 1)))
     elif isinstance(goal, goals.NoGoal):

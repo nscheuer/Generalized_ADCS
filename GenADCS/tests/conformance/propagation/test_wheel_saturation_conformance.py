@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from GenADCS import OnboardInputs
 
 
 def _dcm(q: np.ndarray) -> np.ndarray:
@@ -92,7 +93,14 @@ def test_idle_wheel_at_limit_conserves_momentum(
         )
 
     result = backend.simulate(
-        satellite, environment, backend.config.DynamicsConfig(), state, solver
+        satellite,
+        environment,
+        backend.config.DynamicsConfig(),
+        state,
+        solver,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
     fields = result.satellites["sat_000"].fields
@@ -154,6 +162,9 @@ def test_controller_cannot_push_saturated_wheel_further(backend: SimpleNamespace
         state,
         solver,
         resultsformat=backend.ResultsFormat(commanded_wheel_torque=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
     fields = result.satellites["sat_000"].fields

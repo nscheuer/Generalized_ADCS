@@ -30,6 +30,7 @@ def run_example(*, show: bool = True, backend: str = backend):
         Earth,
         Environment,
         InternalState,
+        OnboardInputs,
         OrbitalState,
         ReactionWheel,
         ResultsFormat,
@@ -130,6 +131,7 @@ def run_example(*, show: bool = True, backend: str = backend):
             estimated_rate=True,
             estimated_inertia=True,
         ),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     sat_res = result.satellites["sat_000"]
     print(f"[{backend}] Final estimated inertia:", sat_res.estimated_inertia[-1])

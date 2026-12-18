@@ -27,6 +27,7 @@ from GenADCS import (  # noqa: E402
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -104,9 +105,23 @@ initial = State(
     orbit=OrbitalState.from_cartesian(position=radius * sun_direction, velocity=speed * tangent, julian_date=jd0),
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=1500.0, progress=False)
-result = simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend, seed=17,
-                  resultsformat=ResultsFormat(N=10, estimated_attitude=True, estimated_rate=True,
-                                              estimated_sensor_biases=True, estimated_residual_dipole=True))
+result = simulate(
+    satellite,
+    environment,
+    dynamics,
+    initial,
+    solver,
+    backend=lesson.backend,
+    seed=17,
+    onboard_inputs=OnboardInputs(orbit="ideal"),
+    resultsformat=ResultsFormat(
+        N=10,
+        estimated_attitude=True,
+        estimated_rate=True,
+        estimated_sensor_biases=True,
+        estimated_residual_dipole=True,
+    ),
+)
 
 run = result.satellites["sat_000"]
 dots = np.abs(np.sum(np.asarray(run.satellite_attitude) * np.asarray(run.estimated_attitude), axis=1))

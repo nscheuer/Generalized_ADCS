@@ -22,6 +22,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -112,6 +113,9 @@ def _pointing_errors(goal_name: str, backend: str) -> tuple[np.ndarray, np.ndarr
         CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=1500.0),
         backend=backend,
         resultsformat=rf,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
     errors = []
     for q, b, v in zip(res.satellite_attitude, res.magnetic_field, res.satellite_velocity):
@@ -176,6 +180,9 @@ def test_magspin_runs_with_field_goal(backend: str) -> None:
         backend=backend,
         resultsformat=ResultsFormat(
             N=8, goal_attitude=True, goal_rate=True, commanded_magnetic_dipole=True
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
     assert np.all(np.isfinite(res.goal_attitude[1:]))

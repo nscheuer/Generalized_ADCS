@@ -3,6 +3,7 @@ from typing import cast
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import IGRF14, Earth, Environment
 from GenADCS.backends.python.environment.ephemeris import EphemerisModel
@@ -328,6 +329,7 @@ def test_ekf_tracks_tumbling_truth_with_magnetometer_and_gyro() -> None:
             estimated_attitude=True,
             estimated_attitude_covariance=True,
         ),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
 
     truth = rows.fields["satellite_attitude"]

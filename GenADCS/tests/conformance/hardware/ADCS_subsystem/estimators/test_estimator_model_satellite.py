@@ -59,13 +59,13 @@ from GenADCS import (
     simulate_constellation,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
-from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
     ADCSStateMachine,
 )
+from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 SINGLE_RUNS = tuple(
@@ -309,7 +309,12 @@ def test_v1_before_the_calibration_flag_keeps_known_bias(fleet: bool, tmp_path: 
 
     path = run.save(tmp_path / "legacy.h5")
     with h5py.File(path, "r+") as file:
-        del file["configuration"].attrs["model_is_satellite"]
+        configuration = file["configuration"]
+        assert isinstance(configuration, h5py.Group)
+        configuration.attrs["version"] = 1
+        del configuration["onboard_inputs"]
+        del configuration.attrs["has_model_block"]
+        del configuration.attrs["model_is_satellite"]
     saved = SimulationResult.load(path)
     for member in saved.rerun().satellites.values():
         np.testing.assert_allclose(
@@ -692,6 +697,7 @@ def test_calibrating_one_filter_does_not_reveal_the_drawn_dipole(backend: str) -
         g.MCConfig(residual_dipole=lambda _: [1.0, 0.0, 0.0]),
         n_runs=1,
         estimator_models={filter_: None},
+        onboard_inputs=g.OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=g.ResultsFormat(estimated_rate=True, satellite_rate=True),
     )

@@ -33,6 +33,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -143,6 +144,9 @@ def _run(backend: str, path: str, adcs: ADCSSubsystem, obc: OBCSubsystem | None)
         state,
         _solver(path),
         backend=backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
         resultsformat=ResultsFormat(
             N=1, goal_attitude=True, satellite_rate=True, adcs_mode=True
         ),
@@ -457,6 +461,7 @@ def _run_fov(
         state,
         CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=tf, progress=False),
         backend=backend,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         resultsformat=ResultsFormat(obc_mode=True, satellite_position=True),
     )
     fields = result.satellites["sat_000"].fields

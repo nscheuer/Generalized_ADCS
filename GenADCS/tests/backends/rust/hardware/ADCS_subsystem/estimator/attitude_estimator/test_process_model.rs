@@ -6,7 +6,7 @@ use super::attitude_sequential_srukf;
 use super::attitude_sequential_ukf;
 use super::base::{Mat3, Mat6};
 use super::process_model::{
-    body_torque, discrete_noise, error_jacobians, propagate, ProcessInputs, ProcessModel,
+    body_torque, error_jacobians, error_transition, propagate, ProcessInputs, ProcessModel,
     PropagationOptions, Propagation, ENVIRONMENT_SIZE, GRAVITY_GRADIENT, RESIDUAL_DIPOLE,
     THRUSTER,
 };
@@ -308,8 +308,9 @@ fn assert_mat6_close(actual: &Mat6, expected: &Mat6, tol: f64) {
     }
 }
 
-/// Van Loan's exp(F dt) against the RK4 step's own derivative: the gap,
-/// 3.6e-7 here, is exp(F dt) with F frozen at the step start, not F.
+/// The filters' Phi is the RK4 step's own derivative (issue #882, part 4), so
+/// it matches the Richardson difference to its error; exp(F dt) with F frozen
+/// at the step start differed by 3.6e-7.
 #[test]
 fn error_transition_matches_the_derivative_of_the_rk4_step() {
     let inertia = diag3(0.12, 0.09, 0.05);
@@ -320,8 +321,8 @@ fn error_transition_matches_the_derivative_of_the_rk4_step() {
     let q = q.map(|x| x / n);
     let w = [0.04, -0.03, 0.05];
     let dt = 0.02;
-    let (phi, _) = discrete_noise(q, w, diag3(0.0, 0.0, 0.0), &m, &u, dt).unwrap();
-    assert_mat6_close(&phi, &numerical_transition(q, w, &m, &u, dt), 5e-7);
+    let phi = error_transition(q, w, &m, &u, dt, None, 0).unwrap().phi;
+    assert_mat6_close(&phi, &numerical_transition(q, w, &m, &u, dt), 1e-10);
 }
 
 #[test]
@@ -620,9 +621,9 @@ fn attitude_dependent_torque_block_of_the_transition_matches_the_rk4_step() {
     // 1.5 A m^2 along the body field, so the step-start torque is only the
     // 1e-7 N m gravity gradient and the start-of-step Jacobian holds over the
     // step, while d(m x R B)/dtheta is still |m| |B| / J ~ 5e-4 s^-2. With
-    // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3.
-    // exp(F dt) differs from the RK4 step's own derivative by 8.9e-6, the
-    // linearization over the step.
+    // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3. Phi
+    // is the RK4 step's own derivative (issue #882, part 4); exp(F dt)
+    // differed from it by 8.9e-6, the linearization over the step.
     let q = torque_q();
     let m = torque_model(RESIDUAL_DIPOLE | GRAVITY_GRADIENT);
     let mut u = torque_inputs();
@@ -637,12 +638,12 @@ fn attitude_dependent_torque_block_of_the_transition_matches_the_rk4_step() {
         .collect();
     let w = [0.002, -0.0015, 0.0025];
     let dt = 2.0;
-    let (phi, _) = discrete_noise(q, w, diag3(0.0, 0.0, 0.0), &m, &u, dt).unwrap();
+    let phi = error_transition(q, w, &m, &u, dt, None, 0).unwrap().phi;
     let expected = numerical_transition(q, w, &m, &u, dt);
     let block = expected[3..6]
         .iter()
         .flat_map(|row| row[0..3].iter())
         .fold(0.0_f64, |a, x| a.max(x.abs()));
     assert!(block > 8e-4, "rate-from-attitude block {block}");
-    assert_mat6_close(&phi, &expected, 1.2e-5);
+    assert_mat6_close(&phi, &expected, 1e-10);
 }

@@ -51,6 +51,7 @@ from GenADCS import (
     Earth,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -292,16 +293,18 @@ def _run(
         adcs_mode=True,
     )
     fields.update(fmt)
-    return simulate(
+    result = simulate(
         satellite,
         Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
         DynamicsConfig(forces=[], torques=[]),
         state,
         _solver(solver, tf),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         seed=seed,
         resultsformat=ResultsFormat(N=1, **fields),
-    ).satellites["sat_000"].fields
+    )
+    return result.satellites["sat_000"].fields
 
 
 def _covariances(fields: dict[str, np.ndarray], n: int = 6) -> np.ndarray:

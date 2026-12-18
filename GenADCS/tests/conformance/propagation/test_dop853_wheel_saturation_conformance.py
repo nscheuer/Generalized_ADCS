@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from GenADCS import OnboardInputs
 
 
 def _dcm(q: np.ndarray) -> np.ndarray:
@@ -81,6 +82,9 @@ def test_dop853_slew_into_wheel_saturation(
             propagation_backend.propagation.CoupledDOP853Propagator(dt),
             tf=60.0,
             progress=False,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
         ),
     )
 
