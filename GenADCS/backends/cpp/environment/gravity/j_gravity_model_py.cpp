@@ -41,8 +41,10 @@ void bind_gravity_j_gravity_model(py::module_ &module) {
       .def_property_readonly("uses_default_coefficients",
                              &env::JGravityModel::uses_default_coefficients)
       .def_property_readonly("degree", &env::JGravityModel::degree)
-      .def_static("acceleration_inertial_m_s2",
-                  &env::gravity_acceleration_inertial_m_s2);
+      .def_static("acceleration_inertial_m_s2", &env::gravity_acceleration_inertial_m_s2,
+                  py::arg("position_inertial_m"), py::arg("epoch_jd"),
+                  py::arg("gravitational_parameter_m3_s2"), py::arg("reference_radius_m"),
+                  py::arg("zonal_coefficients"));
   module.attr("JGravityModel").attr("degree") = py::none();
   module.attr("EARTH_ZONAL_COEFFICIENTS") = py::module_::import("numpy").attr(
       "array")(py::make_tuple(
@@ -51,6 +53,8 @@ void bind_gravity_j_gravity_model(py::module_ &module) {
       env::kEarthZonalCoefficients[4]));
   module.attr("EARTH_MU_M3_S2") = env::kEarthGravityMuM3S2;
   module.attr("EARTH_REFERENCE_RADIUS_M") = env::kEarthGravityReferenceRadiusM;
-  module.def("gravity_acceleration_inertial_m_s2",
-             &env::gravity_acceleration_inertial_m_s2);
+  module.def("gravity_acceleration_inertial_m_s2", &env::gravity_acceleration_inertial_m_s2,
+             py::arg("position_inertial_m"), py::arg("epoch_jd"),
+             py::arg("gravitational_parameter_m3_s2"), py::arg("reference_radius_m"),
+             py::arg("zonal_coefficients"));
 }

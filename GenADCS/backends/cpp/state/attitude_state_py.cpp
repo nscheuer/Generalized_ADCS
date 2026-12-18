@@ -23,6 +23,6 @@ void bind_attitude_state(py::module_ &m) {
       .def_property_readonly(
           "quaternion_array",
           [](const AttitudeState &s) { return to_array(s.quaternion_array()); })
-      .def_static("from_python", &attitude_from_python)
+      .def_static("from_python", &attitude_from_python, py::arg("state"))
       .def("to_python", [](const AttitudeState &s) { return to_python(s); });
 }

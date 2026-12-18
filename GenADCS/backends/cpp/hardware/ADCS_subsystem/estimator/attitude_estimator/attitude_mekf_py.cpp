@@ -6,7 +6,9 @@
 namespace py = pybind11;
 using namespace omni::hardware::estimator;
 void bind_estimator_mekf(py::module_ &m) {
-  m.def("sample", counted_sample(&AttitudeMEKF::sample));
+  m.def("sample", counted_sample(&AttitudeMEKF::sample), py::arg("estimator"), py::arg("times"),
+        py::arg("truth"), py::arg("readings"), py::arg("sensors"), py::arg("interval"),
+        py::arg("fields"));
   py::class_<Sensor>(m, "Sensor")
       .def(py::init<>())
       .def_readwrite("code", &Sensor::code)
@@ -48,37 +50,49 @@ void bind_estimator_mekf(py::module_ &m) {
            py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
            py::arg("disturbance_torques") = std::vector<std::string>{},
            py::arg("control_noise") = std::optional<Eigen::VectorXd>{});
-  m.def("predict", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
-                      Eigen::Matrix3d a, double dt) {
-    auto s = AttitudeMEKF::predict({q, w, p}, a, dt);
-    return py::make_tuple(s.quaternion, s.rate, s.covariance);
-  });
-  m.def("correct", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
-                      Eigen::Vector3d residual, Eigen::Matrix<double, 3, 6> h,
-                      Eigen::Matrix3d r) {
-    auto s = AttitudeMEKF::correct({q, w, p}, residual, h, r).state;
-    return py::make_tuple(s.quaternion, s.rate, s.covariance);
-  });
-  m.def("correct_gyro", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
-                           Eigen::Vector3d measured, Eigen::Matrix3d mounting,
-                           Eigen::Matrix3d r) {
-    auto s = AttitudeMEKF::correct_gyro({q, w, p}, measured, mounting, r).state;
-    return py::make_tuple(s.quaternion, s.rate, s.covariance);
-  });
-  m.def("correct_star_tracker", [](Eigen::Vector4d q, Eigen::Vector3d w,
-                                   Matrix6 p, Eigen::Vector4d measured,
-                                   Eigen::Vector4d mounting,
-                                   Eigen::Matrix3d r) {
-    auto s =
-        AttitudeMEKF::correct_star_tracker({q, w, p}, measured, mounting, r)
-            .state;
-    return py::make_tuple(s.quaternion, s.rate, s.covariance);
-  });
-  m.def("step", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a, double dt,
-                   Eigen::VectorXd readings, std::vector<Sensor> sensors) {
-    const CountedSensors counted(std::move(sensors));
-    auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, counted.sensors());
-    counted.warn();
-    return py::make_tuple(s.quaternion, s.rate, s.covariance);
-  });
+  m.def(
+      "predict",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a, double dt) {
+        auto s = AttitudeMEKF::predict({q, w, p}, a, dt);
+        return py::make_tuple(s.quaternion, s.rate, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"), py::arg("dt"));
+  m.def(
+      "correct",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Vector3d residual,
+         Eigen::Matrix<double, 3, 6> h, Eigen::Matrix3d r) {
+        auto s = AttitudeMEKF::correct({q, w, p}, residual, h, r).state;
+        return py::make_tuple(s.quaternion, s.rate, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("p"), py::arg("residual"), py::arg("h"),
+      py::arg("covariance"));
+  m.def(
+      "correct_gyro",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Vector3d measured,
+         Eigen::Matrix3d mounting, Eigen::Matrix3d r) {
+        auto s = AttitudeMEKF::correct_gyro({q, w, p}, measured, mounting, r).state;
+        return py::make_tuple(s.quaternion, s.rate, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("p"), py::arg("measured_rate"), py::arg("mounting"),
+      py::arg("covariance"));
+  m.def(
+      "correct_star_tracker",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Vector4d measured,
+         Eigen::Vector4d mounting, Eigen::Matrix3d r) {
+        auto s = AttitudeMEKF::correct_star_tracker({q, w, p}, measured, mounting, r).state;
+        return py::make_tuple(s.quaternion, s.rate, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("p"), py::arg("measured_quaternion"),
+      py::arg("mounting_quaternion"), py::arg("covariance"));
+  m.def(
+      "step",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a, double dt,
+         Eigen::VectorXd readings, std::vector<Sensor> sensors) {
+        const CountedSensors counted(std::move(sensors));
+        auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, counted.sensors());
+        counted.warn();
+        return py::make_tuple(s.quaternion, s.rate, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"), py::arg("dt"),
+      py::arg("readings"), py::arg("sensor_config"));
 }
