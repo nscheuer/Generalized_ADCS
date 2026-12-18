@@ -14,6 +14,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -108,6 +109,9 @@ def test_wheel_monitor_uses_design_capacity(
             state,
             _solver(path),
             backend=backend,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
             model_satellite=_spacecraft(design_limit, 4e-4),
             resultsformat=ResultsFormat(obc_mode=True, satellite_wheel_momenta=True),
         )

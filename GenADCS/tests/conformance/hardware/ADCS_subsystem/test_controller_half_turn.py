@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -103,6 +104,7 @@ def test_magnetic_half_turn_uses_the_same_error_as_pd(
             resultsformat=g.ResultsFormat(
                 commanded_magnetic_dipole=True, magnetometer_reading=True
             ),
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
         ).satellites["sat_000"]
         field = np.asarray(out.fields["magnetometer_reading"][0], dtype=float).reshape(3)
         torque = np.array([-2e-6, 0.0, 0.0])

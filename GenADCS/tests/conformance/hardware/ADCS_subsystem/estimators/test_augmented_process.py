@@ -37,6 +37,7 @@ def _run(backend, estimator, *, rate=ZERO, bias=False, wheel=False, thrust=False
     return g.simulate(
         sat, g.Environment(), g.DynamicsConfig(forces=[], torques=[]), state,
         g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=DT, progress=False),
+        onboard_inputs=g.OnboardInputs(wheel_momentum="ideal" if wheel else None),
         backend=backend, resultsformat=g.ResultsFormat(
             estimated_rate=True, estimated_attitude=True, estimated_covariance=True,
         ),

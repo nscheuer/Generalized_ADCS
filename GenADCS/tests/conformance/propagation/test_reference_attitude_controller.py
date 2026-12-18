@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
 from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
@@ -63,6 +64,7 @@ def test_reference_attitude_records_commands_without_actuating(backend):
         solver,
         backend=backend,
         resultsformat=fields,
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
     # Circular nadir tracking gives a constant rate about -y. For a spherical

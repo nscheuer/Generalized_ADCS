@@ -24,7 +24,11 @@ from typing import Any
 from collections.abc import Mapping
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.onboard_inputs import OnboardInputs, member_inputs
+from GenADCS.backends.shared.onboard_inputs import (
+    DEFAULT_INPUTS,
+    LEGACY_INPUTS,
+    OnboardInputs,
+)
 
 from . import codecs, satellite_codec
 from .codecs import NotStoredError
@@ -125,6 +129,10 @@ def check(configuration: Any) -> dict:
             f"Unsupported run configuration version {configuration.get('version')!r}; "
             f"this GenADCS reads versions {VERSION}, {MODEL_VERSION} and {INPUTS_VERSION}"
         )
+    if configuration["version"] != INPUTS_VERSION and (
+        "onboard_inputs" in configuration or "has_model_block" in configuration
+    ):
+        raise NotStoredError("source selection does not match the saved run version")
     return configuration
 
 
@@ -187,8 +195,13 @@ def _restore_models(configuration, satellites, target, common) -> None:
             return satellites[index]
         return satellite_codec.decode_satellite(entry, target, default_backend=target)
 
-    if configuration["version"] == INPUTS_VERSION and name not in configuration:
-        return
+    if configuration["version"] == INPUTS_VERSION:
+        # Early v3 snapshots only stored this key when a model was present.
+        expected = configuration.get("has_model_block", name in configuration)
+        if expected is not (name in configuration):
+            raise NotStoredError("inconsistent model satellite configuration")
+        if not expected:
+            return
     models = configuration.get(name)
     if fleet and isinstance(models, list):
         if len(models) != len(configuration["states"]):
@@ -254,6 +267,9 @@ def inputs(result, backend: str | None = None) -> dict:
               "seed": int(configuration["seed"])}
     if configuration["version"] == INPUTS_VERSION:
         common["onboard_inputs"] = _restore_onboard_inputs(configuration)
+    else:
+        # Preserve the pre-policy sources on rerun and simulate(**to_inputs()).
+        common["onboard_inputs"] = LEGACY_INPUTS
     _restore_models(configuration, satellites, target, common)
     if not configuration["constellation"]:
         if configuration.get("model_is_satellite", False):
@@ -323,10 +339,12 @@ def _needs_reattachment(block) -> str | None:
 
 def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list | None]:
     """``(run part, satellite blocks)`` for the arguments of one call."""
+    from GenADCS.backends.shared.preparation import run_options
+
     try:
-        backend = normalize_backend(arguments["backend"])
+        backend, seed = run_options(arguments["backend"], arguments["seed"])
     except ValueError:
-        return None, None  # simulate() itself reports the unknown backend
+        return None, None  # The entry point reports an invalid backend or seed first.
     given = arguments["satellites" if constellation else "satellite"]
     try:
         blocks = [satellite_codec.snapshot(s, backend, arguments["environment"]) for s in _as_list(given)]
@@ -335,27 +353,39 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
                       stacklevel=4)
         blocks = None
     environment = arguments["environment"]
-    header = _header(backend, object_backend(environment, backend), constellation, 0)
+    header = _header(backend, object_backend(environment, backend), constellation, seed)
     policy = arguments.get("onboard_inputs")
-    if policy is not None:
-        if constellation:
-            member_inputs(policy, len(arguments["states"]))
-        elif not isinstance(policy, OnboardInputs):
-            raise TypeError("onboard_inputs must be OnboardInputs")
-        header["onboard_inputs"] = (
-            asdict(policy) if isinstance(policy, OnboardInputs) else [asdict(p) for p in policy]
-        )
+    if policy is None:
+        policy = DEFAULT_INPUTS
+    if policy is not LEGACY_INPUTS:
+        # Only serialize here. Each entry point validates the selection
+        # against its normalized members after checking backend and seed.
+        if isinstance(policy, OnboardInputs):
+            header["onboard_inputs"] = asdict(policy)
+        elif (
+            constellation
+            and isinstance(policy, (tuple, list))
+            and all(isinstance(item, OnboardInputs) for item in policy)
+        ):
+            header["onboard_inputs"] = [asdict(item) for item in policy]
+        else:
+            return None, None
         header["version"] = INPUTS_VERSION
     try:
-        header["seed"] = int(arguments["seed"])
         # Do not consume a one-shot iterator of per-estimator overrides.
         overrides = arguments.get("estimator_models")
         empty = isinstance(overrides, (Mapping, list, tuple)) and not overrides
         if overrides is not None and not empty:
             return not_rerunnable(header, "per-estimator model satellites were not stored"), blocks
         run = encode_run(
-            environment, arguments["dynamics"], arguments["states" if constellation else "state"],
-            arguments["solver"], backend, arguments["resultsformat"], arguments["seed"], constellation,
+            environment,
+            arguments["dynamics"],
+            arguments["states" if constellation else "state"],
+            arguments["solver"],
+            backend,
+            arguments["resultsformat"],
+            seed,
+            constellation,
             one_satellite=not isinstance(given, (list, tuple)) or len(given) == 1,
             model_is_satellite=arguments.get("model_satellite") is given,
         )
@@ -364,7 +394,8 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         if models is not None and not run["model_is_satellite"]:
             run[name] = _encode_models(models, given, backend)
             run["version"] = MODEL_VERSION
-        if policy is not None:
+        if policy is not LEGACY_INPUTS:
+            run["has_model_block"] = name in run
             run["version"] = INPUTS_VERSION
             run["onboard_inputs"] = header["onboard_inputs"]
     except NotStoredError as exc:

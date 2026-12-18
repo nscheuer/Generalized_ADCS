@@ -25,6 +25,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -348,6 +349,9 @@ def test_simulate_requires_field_model(backend: str) -> None:
             _initial_state(),
             solver,
             backend=SIM_BACKEND[backend],
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
 
 
@@ -378,6 +382,9 @@ def test_obc_command_switches_to_anti_field(backend: str) -> None:
         solver,
         backend=SIM_BACKEND[backend],
         resultsformat=rf,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
     model = _igrf(backend)
     modes = np.asarray(sat.obc_mode).ravel()

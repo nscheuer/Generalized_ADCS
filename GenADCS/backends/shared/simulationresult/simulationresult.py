@@ -158,7 +158,7 @@ class SimulationResult:
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
-    configuration: dict | None = None
+    configuration: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -190,6 +190,11 @@ class SimulationResult:
         ``simulate()`` was entered, built with the classes of the backend that
         built the originals. ``backend`` asks for another backend's classes
         and solver instead; the numbers of such a run can differ.
+
+        The ``onboard_inputs`` argument preserves the original state sources.
+        For run configurations from before this option (versions 1 and 2),
+        leave its replay marker in place to reproduce the old behavior.
+        Replace it with ``OnboardInputs(...)`` to select new sources.
 
         Raises ``NotStoredError`` when the result does not hold the whole
         configuration, with the reason, and ``ValueError`` when it holds none.

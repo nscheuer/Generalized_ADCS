@@ -36,6 +36,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -170,6 +171,7 @@ def _first_tick(backend: str, controller: object) -> tuple[np.ndarray, np.ndarra
         resultsformat=ResultsFormat(
             N=1, commanded_magnetic_dipole=True, magnetometer_reading=True
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
     ).satellites["sat_000"]
     dipole = np.asarray(sat.commanded_magnetic_dipole, dtype=np.float64)
     field = np.asarray(sat.magnetometer_reading, dtype=np.float64).reshape(
@@ -344,6 +346,9 @@ def test_gyroscopic_torque_projection_through_rate_goal(
             backend=backend,
             resultsformat=ResultsFormat(
                 N=1, magnetometer_reading=True, commanded_magnetic_dipole=True
+            ),
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
             ),
         ).satellites["sat_000"]
         np.testing.assert_allclose(

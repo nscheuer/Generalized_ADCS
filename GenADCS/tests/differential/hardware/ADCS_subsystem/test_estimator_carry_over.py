@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
@@ -121,23 +122,28 @@ def run_mixed(backend: str, reset_fine: bool = False) -> dict:
         SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
         ADCSSubsystem(sensors=_sensors(), state_machine=machine),
     )
-    return simulate(
-        satellite,
-        Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
-        DynamicsConfig(forces=[], torques=[]),
-        _state(),
-        CoupledSolver(CoupledRK4Propagator(1.0), tf=16.0),
-        backend=backend,
-        resultsformat=ResultsFormat(
-            N=1,
-            satellite_attitude=True,
-            estimated_attitude=True,
-            estimated_covariance=True,
-            estimated_sensor_biases=True,
-            adcs_mode=True,
-        ),
-        seed=3,
-    ).satellites["sat_000"].fields
+    return (
+        simulate(
+            satellite,
+            Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
+            DynamicsConfig(forces=[], torques=[]),
+            _state(),
+            CoupledSolver(CoupledRK4Propagator(1.0), tf=16.0),
+            backend=backend,
+            resultsformat=ResultsFormat(
+                N=1,
+                satellite_attitude=True,
+                estimated_attitude=True,
+                estimated_covariance=True,
+                estimated_sensor_biases=True,
+                adcs_mode=True,
+            ),
+            seed=3,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
+        )
+        .satellites["sat_000"]
+        .fields
+    )
 
 
 def _error_rad(q: np.ndarray, q_true: np.ndarray) -> float:
@@ -222,16 +228,23 @@ def test_mode_without_estimator_matches_across_backends() -> None:
             SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
             ADCSSubsystem(sensors=_sensors(), state_machine=machine),
         )
-        results[backend] = simulate(
-            satellite,
-            Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
-            DynamicsConfig(forces=[], torques=[]),
-            _state(),
-            CoupledSolver(CoupledRK4Propagator(1.0), tf=10.0),
-            backend=backend,
-            resultsformat=ResultsFormat(N=1, estimated_attitude=True, estimated_covariance=True),
-            seed=3,
-        ).satellites["sat_000"].fields
+        results[backend] = (
+            simulate(
+                satellite,
+                Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
+                DynamicsConfig(forces=[], torques=[]),
+                _state(),
+                CoupledSolver(CoupledRK4Propagator(1.0), tf=10.0),
+                backend=backend,
+                resultsformat=ResultsFormat(
+                    N=1, estimated_attitude=True, estimated_covariance=True
+                ),
+                seed=3,
+                onboard_inputs=OnboardInputs(orbit="ideal"),
+            )
+            .satellites["sat_000"]
+            .fields
+        )
     python = results["Python"]
     off = np.zeros(11, dtype=bool)
     off[4:7] = True

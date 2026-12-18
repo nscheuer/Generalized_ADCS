@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
-from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
+from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
 from GenADCS.backends.shared.sensor_records import build_sensor, lower_sensor
@@ -341,7 +341,7 @@ def simulate(
     model_satellite=None,
     estimator_models=None,
     *,
-    onboard_inputs: OnboardInputs | None = None,
+    onboard_inputs: SingleInputs = None,
 ):
     """Integrate with the C++ propagator and assemble the sampled result in Python.
 

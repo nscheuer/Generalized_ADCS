@@ -1,7 +1,7 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
-from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
+from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -75,7 +75,7 @@ def simulate(
     model_satellite=None,
     estimator_models=None,
     *,
-    onboard_inputs: OnboardInputs | None = None,
+    onboard_inputs: SingleInputs = None,
 ):
     """Validate configuration and run the Rust simulation entrypoint.
 
