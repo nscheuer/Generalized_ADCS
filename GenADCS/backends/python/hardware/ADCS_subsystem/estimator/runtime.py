@@ -1029,6 +1029,7 @@ TERMINAL = 6  # do not retry a corrupt filter until a reset or replacement
 UNAVAILABLE = 7
 GYRO_VALID = 8  # a fresh body-rate observation on the last determination tick
 PREDICTION_GAP = 9  # skipped sensor periods, -1 if the input history was lost
+ATTITUDE_STARTED = 10  # run-wide, including across mode switches
 ZERO_COMMAND = -1
 HOLD_COMMAND = -2
 
@@ -1036,7 +1037,7 @@ HOLD_COMMAND = -2
 def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
     """Prepare switch bookkeeping, recovery policy and per-satellite health."""
     hold = -1 if obc is None or obc.estimator_failure == "raise" else obc.estimator_hold_ticks
-    return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0, 0], dtype=np.int64)
+    return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0, 0, 0], dtype=np.int64)
 
 
 @njit(cache=True, nogil=True)

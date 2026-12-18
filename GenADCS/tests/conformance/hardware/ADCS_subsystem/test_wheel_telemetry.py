@@ -12,11 +12,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 from GenADCS.backends.python.hardware.OBC_subsystem import (
+    FDIR,
     Mode,
     OBCSubsystem,
     StateMachine,
     Transition,
     WheelSaturationAbove,
+    WheelSaturationMonitor,
 )
 
 DT = 0.25
@@ -43,6 +45,7 @@ def spacecraft(
     rotor: float = 1e-5,
     every: int = 1,
     monitor: bool = False,
+    fdir: bool = False,
     controller: bool = False,
     estimator: AttitudeEstimator | None = None,
 ) -> g.Satellite:
@@ -59,13 +62,16 @@ def spacecraft(
         )
         machine = ADCSStateMachine("point", [point])
     obc = None
-    if monitor:
+    if monitor or fdir:
         obc = OBCSubsystem(
             state_machine=StateMachine(
                 "wait",
                 [Mode("wait"), Mode("dump")],
-                transitions=[Transition("wait", "dump", WheelSaturationAbove(0.75))],
-            )
+                transitions=[Transition("wait", "dump", WheelSaturationAbove(0.75))]
+                if monitor
+                else [],
+            ),
+            fdir=FDIR([WheelSaturationMonitor(0.75)], safe_mode="dump") if fdir else None,
         )
     return g.Satellite(
         g.SatelliteGeometry(4.0, 0.1 * np.eye(3)),
@@ -138,18 +144,25 @@ def test_measured_controller_uses_model_rotor_inertia(backend: str, path: str) -
 
 @BACKENDS
 @SOLVERS
-def test_obc_waits_for_first_sample(backend: str, path: str) -> None:
+@pytest.mark.parametrize("fdir", [False, True])
+def test_obc_waits_for_first_sample(backend: str, path: str, fdir: bool) -> None:
     # The wheel is halfway to its physical limit, but the onboard model
     # infers 100% from the same shaft speed. No transition before sampling.
-    sat = spacecraft(g.WheelSpeedSensor(), monitor=True)
+    sat = spacecraft(g.WheelSpeedSensor(), monitor=not fdir, fdir=fdir)
     model = spacecraft(rotor=2e-5)
-    options = g.OnboardInputs(wheel_momentum="measured", on_missing="inhibit")
-    result = run(backend, path, sat, model=model, options=options)
-    fields = result.satellites["sat_000"].fields
-    np.testing.assert_array_equal(fields["obc_mode"][:, 0], [0, 1, 1, 1, 1])
-    np.testing.assert_allclose(fields["satellite_wheel_momenta"][:, 2], -0.001)
-    with pytest.raises(ValueError, match="wheel"):
-        run(backend, path, sat, model=model)
+    inhibit = g.OnboardInputs(wheel_momentum="measured", on_missing="inhibit")
+    for options in (MEASURED, inhibit):
+        result = run(backend, path, sat, model=model, options=options)
+        fields = result.satellites["sat_000"].fields
+        np.testing.assert_array_equal(fields["obc_mode"][:, 0], [0, 1, 1, 1, 1])
+        np.testing.assert_allclose(fields["satellite_wheel_momenta"][:, 2], -0.001)
+
+    # The disabled encoder has now had a sampling opportunity. Strict mode
+    # reports the missing reading at the next OBC decision, not at startup.
+    off = spacecraft(g.WheelSpeedSensor(enabled=False), monitor=not fdir, fdir=fdir)
+    with pytest.raises(ValueError, match="wheel") as error:
+        run(backend, path, off)
+    assert str(DT) in str(error.value)
 
 
 @BACKENDS

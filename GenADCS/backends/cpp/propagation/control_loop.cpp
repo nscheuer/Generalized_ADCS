@@ -160,9 +160,20 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
   const auto &policy = runtime.onboard_inputs;
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const bool orbit_available = !sampler.missing_orbit();
+  obc::PendingReadings pending;
   bool attitude_available = valid;
   Vector selected;
   if (policy) {
+    if (time == 0.0) {
+      // A determination has no rate prior. Defer only an installed gyro,
+      // never an absent estimator, orbit or goal.
+      pending.gyro = !policy->ideal_rate && has_estimator && !rate_valid &&
+                     std::any_of(ctx.ctrl_sensor_config.begin(), ctx.ctrl_sensor_config.end(),
+                                 [](const auto &sensor) {
+                                   return sensor.code == omni::hardware::SENSOR_GYROSCOPE;
+                                 });
+      pending.wheels = sampler.wheel_speeds().size() > 0;
+    }
     selected = sampler.goal_state(y);
     valid = valid && has_estimator;
     attitude_available = policy->ideal_attitude || valid;
@@ -209,6 +220,7 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
         omni::hardware::evaluate_goal(goal, machine, reference, jd, ctx.goal_runtime);
     if (rules.has_ace_cond && attitude_available && std::isfinite(gq[0]))
       ace = 2.0 * std::acos(std::min(1.0, std::abs(q.dot(gq))));
+    pending.rate_error = pending.gyro && gw.allFinite();
     if (rules.has_rate_err_cond && std::isfinite(gw[0]))
       rate_err = obc::rate_norm(rate[0] - gw[0], rate[1] - gw[1], rate[2] - gw[2]);
   }
@@ -225,9 +237,9 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
     }
   }
   ctx.obc_work[obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
-  const auto decision = obc::step_obc_core(state, time, jd, dt * ctx.obc_every, rules, ctx.obc_work,
-                                           ace, trace, eclipse, rate_err, sun[0], sun[1], sun[2],
-                                           valid, obc::rate_norm(rate[0], rate[1], rate[2]));
+  const auto decision = obc::step_obc_core(
+      state, time, jd, dt * ctx.obc_every, rules, ctx.obc_work, ace, trace, eclipse, rate_err,
+      sun[0], sun[1], sun[2], valid, obc::rate_norm(rate[0], rate[1], rate[2]), pending);
   const double missing = ctx.obc_work[obc::UNAVAILABLE_SLOT];
   if (policy && !policy->inhibit && missing != 0.0)
     policy->missing(time, "OBC", mode_name(rules.mode_names, ctx.active_obc_mode),

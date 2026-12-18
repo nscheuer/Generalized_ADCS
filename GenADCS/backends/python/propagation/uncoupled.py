@@ -175,6 +175,7 @@ def _init_uncoupled_step0(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
         ) = initial_obc_inputs(
             obc_runtime,
             adcs_sm_runtime,
@@ -186,6 +187,7 @@ def _init_uncoupled_step0(
             runtime,
             est_rt,
             est_inherit,
+            sensor_config,
             orbit_rt,
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
@@ -205,6 +207,7 @@ def _init_uncoupled_step0(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
         )
         check_obc_inputs(obc_runtime, obc_work, int(init_state), 0.0, orbit_rt)
         # The OBC's masks go on before the ADCS state machine steps, so the

@@ -79,6 +79,14 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 ### Mission logic (3.0 series)
 
+- **Delayed navigation (PR #912).** With `on_missing="inhibit"`, a filter waiting
+  for its first GNSS fix propagates the prior over the full wait if the
+  actuator commands stayed constant. If a command changed and the missing
+  orbit prevents replay, the filter instead treats its configured prior as
+  current at the fix and applies that sample's measurements immediately.
+  This discards the unmodeled motion during the wait. Choose a prior and
+  covariance appropriate for acquisition. This startup rule cannot restart
+  a filter that has already run or failed.
 - **Onboard inputs.** New runs use onboard estimates for attitude, angular
   rate and orbit. A missing required signal stops the run by default.
   Select ideal inputs explicitly or use `wheel_momentum="measured"` with
