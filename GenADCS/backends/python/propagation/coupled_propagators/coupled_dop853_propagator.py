@@ -7,7 +7,7 @@ Ordinary Differential Equations I: Nonstiff Problems", 2nd rev. ed., Springer,
 """
 
 import math
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import numpy as np
 from GenADCS.backends.shared._runtime_spec import (
@@ -935,6 +935,49 @@ def _integrate_adaptive_chunk(
     )
 
 
+class _AdaptiveHistory:
+    """Collect only the requested rows between adaptive chunk boundaries."""
+
+    def __init__(
+        self,
+        initial_state: np.ndarray,
+        mode: np.ndarray,
+        control: np.ndarray,
+        wheels: np.ndarray,
+        dipoles: np.ndarray,
+    ) -> None:
+        self.times = [np.array([0.0])]
+        self.states = [initial_state.reshape(1, initial_state.size)]
+        # Empty rows mark an unrequested field. A (1, 0) field is requested
+        # even if the vehicle has no actuators of that kind.
+        self.logs = [[first] for first in (mode, control, wheels, dipoles)]
+
+    def append(self, chunk: _ChunkResult) -> None:
+        """Skip the repeated endpoint and release unused backing storage."""
+        times, states, _, _, _, _, mode, control, wheels, dipoles, _, _ = chunk
+        if times.size <= 1:
+            return
+        self.times.append(times[1:].copy())
+        self.states.append(states[1:].copy())
+        for parts, log in zip(self.logs, (mode, control, wheels, dipoles), strict=True):
+            if parts[0].shape[0]:
+                parts.append(log[1:].copy())
+
+    def finish(
+        self, tf: float, y: np.ndarray, output_every: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Include an off-grid terminal state and hold its last recorded commands."""
+        times = np.concatenate(self.times)
+        states = np.concatenate(self.states)
+        logs = [np.concatenate(parts) if parts[0].shape[0] else parts[0] for parts in self.logs]
+        if output_every and abs(times[-1] - tf) > GRID_RTOL * tf:
+            times = np.append(times, tf)
+            states = np.vstack((states, y))
+            logs = [np.vstack((log, log[-1:])) if log.shape[0] else log for log in logs]
+        mode, control, wheels, dipoles = logs
+        return times, states, mode, control, wheels, dipoles
+
+
 class CoupledDOP853Propagator:
     r"""Adaptive DOP853 for the same coupled dynamics as RK4.
 
@@ -1264,25 +1307,8 @@ class CoupledDOP853Propagator:
             last_ref_torque[:] = ref_t
 
         has_sm = obc_every > 0 or adcs_sm_every > 0
-        init_sm_trace = (
-            np.full((1, 4), -1, dtype=np.int64)
-            if has_sm
-            else np.empty((0, 4), dtype=np.int64)
-        )
-        init_ctrl_log = (
-            np.full((1, 20), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 31)
-            else np.empty((0, 20), dtype=np.float64)
-        )
-        init_cmd_wheel = (
-            np.full((1, p.wheel_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 32)
-            else np.empty((0, 0), dtype=np.float64)
-        )
-        init_cmd_dipole = (
-            np.full((1, p.dipole_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 64)
-            else np.empty((0, 0), dtype=np.float64)
+        init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole = control_history(
+            1, has_sm, ctrl_log_flags, p.wheel_commands.size, p.dipole_commands.size
         )
         record_control_row(
             0,
@@ -1332,80 +1358,81 @@ class CoupledDOP853Propagator:
         t = 0.0
         trials_left = MAX_DOP853_TRIALS
         h = min(self.dt, self.max_step)
-        stage_rt = _stage_runtime(p)
+        # The kernels only read the selected fields of the stage runtime.
+        stage_rt = cast(_Runtime, _stage_runtime(p))
         f = _derivative(y, state.orbit.julian_date, stage_rt)
+        sample_idx = 0
+
+        def advance(limit: int, *, warmup: bool = False) -> _ChunkResult:
+            """Feed the current endpoint to the compiled loop. Isolate mutable controls on warmup."""
+            return _integrate_adaptive_chunk(
+                y,
+                f,
+                t,
+                h,
+                state.orbit.julian_date,
+                tf,
+                p,
+                stage_rt,
+                self.rtol,
+                atol,
+                self.max_step,
+                self.min_step,
+                limit,
+                sample_interval,
+                self.dt * sensor_every,
+                sensor_config,
+                clean,
+                reading,
+                seed,
+                est_rt,
+                est_inherit,
+                est_work,
+                live,
+                cov_start,
+                estimates,
+                estimator_flags,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work.copy() if warmup else obc_work,
+                adcs_work.copy() if warmup else adcs_work,
+                ctrl_work.copy() if warmup else ctrl_work,
+                default_ctrl_idx,
+                obc_every,
+                adcs_sm_every,
+                self.dt,
+                rw_enabled.copy() if warmup else rw_enabled,
+                mtq_enabled.copy() if warmup else mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                sm_scalars.copy() if warmup else sm_scalars,
+                last_ff_torque.copy() if warmup else last_ff_torque,
+                last_ff_q.copy() if warmup else last_ff_q,
+                last_ff_w.copy() if warmup else last_ff_w,
+                last_ref_torque.copy() if warmup else last_ref_torque,
+                ctrl_log_flags,
+                sensor_errors,
+                sample_idx,
+                orbit_rt,
+                history_every,
+                output_every,
+                trials_left,
+            )
+
         if progress:
             from tqdm import tqdm
 
             with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
-                _integrate_adaptive_chunk(
-                    y,
-                    f,
-                    t,
-                    h,
-                    state.orbit.julian_date,
-                    tf,
-                    p,
-                    stage_rt,
-                    self.rtol,
-                    atol,
-                    self.max_step,
-                    self.min_step,
-                    0,
-                    sample_interval,
-                    self.dt * sensor_every,
-                    sensor_config,
-                    clean,
-                    reading,
-                    seed,
-                    est_rt,
-                    est_inherit,
-                    est_work,
-                    live,
-                    cov_start,
-                    estimates,
-                    estimator_flags,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work.copy(),
-                    adcs_work.copy(),
-                    ctrl_work.copy(),
-                    default_ctrl_idx,
-                    obc_every,
-                    adcs_sm_every,
-                    self.dt,
-                    rw_enabled.copy(),
-                    mtq_enabled.copy(),
-                    base_wheel_max,
-                    base_mtq_max,
-                    sm_scalars.copy(),
-                    last_ff_torque.copy(),
-                    last_ff_q.copy(),
-                    last_ff_w.copy(),
-                    last_ref_torque.copy(),
-                    ctrl_log_flags,
-                    sensor_errors,
-                    0,
-                    orbit_rt,
-                    history_every,
-                    output_every,
-                    trials_left,
-                )
+                advance(0, warmup=True)
                 bar.update(1)
         else:
             tqdm = _QuietBar
         chunk_steps = progress_chunk_steps if progress else SIGNAL_CHUNK_STEPS
-        time_parts = [np.array([0.0])]
-        state_parts = [y.reshape(1, y.size)]
-        sm_parts = [init_sm_trace] if has_sm else []
-        ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & 31) else []
-        wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & 32) else []
-        dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
+        history = _AdaptiveHistory(y, init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole)
         full_steps, remainder = split_duration(tf, self.dt)
         main_step_count = full_steps + int(remainder > 0.0)
         completed_main_steps = 0
-        sample_idx = 0
         with tqdm(
             total=main_step_count,
             desc="Running Python (Numba)",
@@ -1415,86 +1442,9 @@ class CoupledDOP853Propagator:
             miniters=1,
         ) as bar:
             while t < tf:
-                (
-                    times,
-                    states,
-                    y,
-                    f,
-                    new_t,
-                    h,
-                    sm_chunk,
-                    ctrl_chunk,
-                    wheel_chunk,
-                    dipole_chunk,
-                    sample_idx,
-                    trials_left,
-                ) = _integrate_adaptive_chunk(
-                    y,
-                    f,
-                    t,
-                    h,
-                    state.orbit.julian_date,
-                    tf,
-                    p,
-                    stage_rt,
-                    self.rtol,
-                    atol,
-                    self.max_step,
-                    self.min_step,
-                    chunk_steps,
-                    sample_interval,
-                    self.dt * sensor_every,
-                    sensor_config,
-                    clean,
-                    reading,
-                    seed,
-                    est_rt,
-                    est_inherit,
-                    est_work,
-                    live,
-                    cov_start,
-                    estimates,
-                    estimator_flags,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
-                    ctrl_work,
-                    default_ctrl_idx,
-                    obc_every,
-                    adcs_sm_every,
-                    self.dt,
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
-                    sm_scalars,
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                    ctrl_log_flags,
-                    sensor_errors,
-                    sample_idx,
-                    orbit_rt,
-                    history_every,
-                    output_every,
-                    trials_left,
-                )
-                # Do not retain the backing capacity of sparse progress chunks.
-                if times.size > 1:
-                    time_parts.append(times[1:].copy())
-                    state_parts.append(states[1:, :].copy())
-                    if has_sm:
-                        sm_parts.append(sm_chunk[1:, :].copy())
-                    if ctrl_log_flags & 31:
-                        ctrl_parts.append(ctrl_chunk[1:, :].copy())
-                    if ctrl_log_flags & 32:
-                        wheel_parts.append(wheel_chunk[1:, :].copy())
-                    if ctrl_log_flags & 64:
-                        dipole_parts.append(dipole_chunk[1:, :].copy())
-                t = new_t
+                chunk = advance(chunk_steps)
+                history.append(chunk)
+                _, _, y, f, t, h, _, _, _, _, sample_idx, trials_left = chunk
                 current_main_steps = min(
                     main_step_count, split_duration(t, self.dt)[0]
                 )
@@ -1502,23 +1452,9 @@ class CoupledDOP853Propagator:
                     current_main_steps = main_step_count
                 bar.update(current_main_steps - completed_main_steps)
                 completed_main_steps = current_main_steps
-        times = np.concatenate(time_parts)
-        states = np.concatenate(state_parts)
-        sm_trace = np.concatenate(sm_parts) if has_sm else init_sm_trace
-        ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & 31) else init_ctrl_log
-        cmd_wheel_log = np.concatenate(wheel_parts) if (ctrl_log_flags & 32) else init_cmd_wheel
-        cmd_dipole_log = np.concatenate(dipole_parts) if (ctrl_log_flags & 64) else init_cmd_dipole
-        if output_every and abs(times[-1] - tf) > GRID_RTOL * tf:
-            times = np.append(times, tf)
-            states = np.vstack((states, y))
-            if has_sm:
-                sm_trace = np.vstack((sm_trace, sm_trace[-1:]))
-            if ctrl_log_flags & 31:
-                ctrl_log = np.vstack((ctrl_log, ctrl_log[-1:]))
-            if ctrl_log_flags & 32:
-                cmd_wheel_log = np.vstack((cmd_wheel_log, cmd_wheel_log[-1:]))
-            if ctrl_log_flags & 64:
-                cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
+        times, states, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log = history.finish(
+            tf, y, output_every
+        )
         result = (times, states)
         if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind:
             result = (*result, clean, reading, estimates)
