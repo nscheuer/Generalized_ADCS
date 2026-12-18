@@ -255,6 +255,7 @@ def test_single_estimator_records_follow_the_mode(backend: str, kind: str, overr
         _solver(kind),
         backend=backend,
         resultsformat=fmt,
+        onboard_inputs=_FILTERED,
     ).satellites["sat_000"]
     # At t=0 the gyro measures rate directly, with P=1e-5 I and R=4e-6 I.
     prior = np.array([0.0, 0.0, 0.03])
