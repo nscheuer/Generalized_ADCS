@@ -161,7 +161,7 @@ def test_invalid_fixed_moment(moment: object) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
+def test_missing_model_cannot_default_to_the_plant_dipole(backend: str) -> None:
     sat = _satellite()
     args = _inputs()
     run = g.simulate(
@@ -172,18 +172,12 @@ def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
         onboard_inputs=ORBIT,
         resultsformat=_results(),
     )
-    expected = run.satellites["sat_000"].fields["estimated_rate"]
-    # Before explicit moments, version 1 recorded the dynamics alone.
     config = run.configuration
     assert config is not None
-    config["version"] = 1
-    del config["model_satellite"], config["onboard_inputs"], config["has_model_block"]
-    with pytest.raises(ValueError, match="with_model_dipole"):
+    assert config["version"] == 4
+    config["estimator_models"]["default"] = None
+    with pytest.raises(ValueError, match="estimator model"):
         run.rerun()
-    del config["explicit_dipoles"]
-    with pytest.warns(UserWarning, match="legacy residual_dipole"):
-        replay = run.rerun()
-    np.testing.assert_array_equal(replay.satellites["sat_000"].fields["estimated_rate"], expected)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

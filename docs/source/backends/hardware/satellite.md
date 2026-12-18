@@ -24,12 +24,12 @@ $$
 (model-satellite-replay)=
 ### Replaying a model satellite
 
-For a replayable run, GenADCS records the hardware for each filter,
-including fixed magnetic moments. `rerun()` restores the assignments.
-`to_inputs()` returns the rebuilt spacecraft and a list of
-`(estimator, model)` pairs for the overrides. In a constellation it returns
-one list per member. An empty list means every filter inherits the member's
-default. An explicit `(estimator, None)` still selects the physical hardware.
+Every replayable run records the hardware for each filter, including fixed
+magnetic moments. `rerun()` restores these assignments. `to_inputs()` omits
+`estimator_models` when all filters inherit the default. Otherwise it returns
+a list of `(estimator, model)` pairs, or one list per constellation member.
+An empty list means every filter inherits that member's default.
+An explicit `(estimator, None)` selects the physical hardware.
 
 The rebuilt estimator belongs to the new spacecraft. Use that estimator
 when editing a run. A filter shared by several modes remains one filter.

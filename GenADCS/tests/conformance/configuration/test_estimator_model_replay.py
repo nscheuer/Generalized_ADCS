@@ -55,6 +55,30 @@ def rates(result: g.SimulationResult, member: int = 0) -> np.ndarray:
 
 
 @BACKENDS
+@pytest.mark.parametrize("empty_map", (False, True))
+def test_no_overrides_use_same_model_table_and_preserve_inheritance(
+    backend: str, empty_map: bool, tmp_path: Path
+) -> None:
+    plant = satellite(1, predictor())
+    options_ = options(backend)
+    if empty_map:
+        options_["estimator_models"] = {}
+    result = g.simulate(plant, state=initial(), **options_)
+    loaded = g.SimulationResult.load(result.save(tmp_path / "nominal.h5"))
+    config = loaded.configuration
+    assert config is not None and config["version"] == 4
+    assert config["estimator_models"] == {
+        "hardware": [],
+        "default": None,
+        "members": [[{"slots": [None], "kind": "AttitudeMEKF", "inherit": True}]],
+    }
+    assert "estimator_models" not in loaded.to_inputs()
+    repeated = loaded.rerun()
+    np.testing.assert_array_equal(rates(repeated), rates(result))
+    np.testing.assert_allclose(rates(repeated)[0], RATE + OFFSET, atol=1e-6)
+
+
+@BACKENDS
 def test_replay_rebinds_shared_filter_and_distinct_models(backend: str, tmp_path: Path) -> None:
     first, second, third = predictor(), predictor(), predictor()
     plant = satellite(1, first)
@@ -235,7 +259,6 @@ def test_mc_replays_realized_overrides(backend: str, fleet: bool, tmp_path: Path
     "corruption",
     [
         "missing",
-        "version",
         "legacy",
         "moment",
         "members",
@@ -262,8 +285,6 @@ def test_bad_overrides_cannot_silently_revert_to_defaults(corruption: str) -> No
     binding = block["members"][0][0]
     if corruption == "missing":
         del config["estimator_models"]
-    elif corruption == "version":
-        config["version"] = 3
     elif corruption == "legacy":
         config["model_is_satellite"] = True
     elif corruption == "moment":

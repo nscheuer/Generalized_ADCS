@@ -217,9 +217,10 @@ GenADCS version and machine.
     if saved.rerunnable:
         repeated_ensemble = saved.rerun()
 
-A complete replay runs members in order. If any trial failed or lacks its
-inputs, replay the available members individually. Older ensemble files
-without inputs still load for analysis.
+A complete replay runs members in order. Each trial must have a complete
+version 4 run configuration. If a trial failed or has an unsupported
+configuration, replay other available members individually. Earlier
+ensembles with the same file schema still load for analysis.
 
 The two file layouts have independent versions. Single runs use schema 5
 with satellites at the root. Ensembles use schema 6 with

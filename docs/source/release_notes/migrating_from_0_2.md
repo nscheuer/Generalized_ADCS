@@ -148,17 +148,16 @@ only. OBC conditions use the selected orbit and can switch at different
 times from older studies. See {doc}`the input choices and recovery behavior
 <../backends/hardware/obc_subsystem>`.
 
-Run configuration versions 1 and 2 keep their original onboard input
-selection on replay. Version 3 stores every input choice, including
-defaults. A run with individual `estimator_models` overrides uses version 4
-to store the same choices and each filter's assumed hardware. Passing no
-overrides or an empty mapping still writes version 3 for a new simulation.
-The HDF5 file layout is unchanged.
+New runs store their input choices and hardware assignments in run
+configuration version 4, even when every filter inherits the default.
+The HDF5 container versions remain 5 for simulations and 6 for ensembles.
 
-Use a reader that supports version 4 to replay a run with overrides.
-When adding overrides to inputs restored from version 1 or 2, set
-`onboard_inputs` explicitly to make the new result replayable. Older
-results missing their original overrides still require the original inputs.
+Files in these containers still open for analysis. For an earlier run
+configuration (versions 1–3), `rerunnable` is false and `to_inputs()` and
+`rerun()` raise an unsupported-version error. Use the original build to
+replay those runs, or rerun the original setup with explicit onboard
+sources and save a new result. Changing the version number in a file
+cannot reconstruct the missing inputs.
 
 ## Names
 

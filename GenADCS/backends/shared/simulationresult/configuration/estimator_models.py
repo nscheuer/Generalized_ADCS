@@ -59,7 +59,7 @@ def encode(plants: list, defaults, overrides: list, backend: str, fleet: bool) -
         if model is None:
             return None
         # A fleet can repeat one design. Its separate member blocks become
-        # independently editable on read, as in version 3.
+        # independently editable on read.
         if member is not None and member < len(plants) and model is plants[member]:
             return member
         if isinstance(model, SatelliteWithDipole):
@@ -168,6 +168,7 @@ def restore(block, plants, backend, fleet, count, common):
         assumed = default[i] if isinstance(default, list) else default
         resolve_estimator_models(plant, assumed, pairs, backend)
         overrides.append(pairs)
-    if not any(overrides) or not used.issuperset(range(len(plants), len(models))):
+    if not used.issuperset(range(len(plants), len(models))):
         raise CodecError("missing estimator model assignments")
-    common["estimator_models"] = overrides if fleet else overrides[0]
+    if any(overrides):
+        common["estimator_models"] = overrides if fleet else overrides[0]
