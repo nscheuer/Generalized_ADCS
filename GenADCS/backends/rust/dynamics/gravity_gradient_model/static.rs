@@ -40,16 +40,15 @@ fn cross(a: Vector3, b: Vector3) -> Vector3 {
     ]
 }
 
-/// Compute gravity-gradient torque in body coordinates.
-pub fn static_gravity_gradient_torque(
+/// Compute gravity-gradient torque in body coordinates using a precomputed DCM.
+pub fn static_gravity_gradient_torque_with_rot(
     position_i: Vector3,
-    q_b_from_i: Quaternion,
+    rot: Matrix3,
     inertia_b: Matrix3,
     gravitational_parameter: f64,
 ) -> Result<Vector3, &'static str> {
     if !position_i
         .iter()
-        .chain(q_b_from_i.iter())
         .chain(inertia_b.iter().flatten())
         .chain(std::iter::once(&gravitational_parameter))
         .all(|v| v.is_finite())
@@ -61,11 +60,29 @@ pub fn static_gravity_gradient_torque(
         return Err("gravity gradient is undefined at the body's centre");
     }
     let radial = mv(
-        rotation(q_b_from_i),
+        rot,
         [position_i[0] / r, position_i[1] / r, position_i[2] / r],
     );
     let ir = mv(inertia_b, radial);
     let t = cross(radial, ir);
     let scale = 3. * gravitational_parameter / r.powi(3);
     Ok([t[0] * scale, t[1] * scale, t[2] * scale])
+}
+
+/// Compute gravity-gradient torque in body coordinates.
+pub fn static_gravity_gradient_torque(
+    position_i: Vector3,
+    q_b_from_i: Quaternion,
+    inertia_b: Matrix3,
+    gravitational_parameter: f64,
+) -> Result<Vector3, &'static str> {
+    if !q_b_from_i.iter().all(|v| v.is_finite()) {
+        return Err("gravity-gradient inputs must be finite");
+    }
+    static_gravity_gradient_torque_with_rot(
+        position_i,
+        rotation(q_b_from_i),
+        inertia_b,
+        gravitational_parameter,
+    )
 }

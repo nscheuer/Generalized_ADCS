@@ -13,6 +13,11 @@ const MEASUREMENT_INPUTS: [(&str, &str); 3] = [
     ("attitude", "q"),
 ];
 
+/// Specific force (acceleration minus gravity) in sensor axes (m/s^2).
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Supply noise as a 3 x 3 covariance per reading.
+/// Bias and saturation_value are in m/s^2 per axis.
 #[pyclass(name = "Accelerometer")]
 pub struct PyAccelerometer {
     inner: Native,

@@ -41,7 +41,13 @@ py::array_t<double> matrix_array(const Matrix &values) {
 } // namespace
 
 void bind_sensors_accelerometer(py::module_ &module) {
-  py::class_<native_sensors::Accelerometer>(module, "Accelerometer")
+  py::class_<native_sensors::Accelerometer>(
+      module, "Accelerometer",
+      "Specific force (acceleration minus gravity) in sensor axes (m/s^2).\n\n"
+      "Position is in body-frame metres. The scalar-first quaternions orientation "
+      "and misalignment map body axes to sensor axes in that order. Supply noise "
+      "as a 3 x 3 covariance per reading. Bias and saturation_value are in m/s^2 "
+      "per axis.")
       .def(py::init([](py::object position, py::object orientation,
                        py::object misalignment, double saturation,
                        py::object noise, py::object bias, bool estimate_bias) {

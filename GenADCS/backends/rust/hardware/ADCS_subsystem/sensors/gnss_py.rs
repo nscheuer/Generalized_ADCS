@@ -23,6 +23,10 @@ const MEASUREMENT_INPUTS: [(&str, &str); 2] = [
     ("velocity_inertial", "velocity"),
 ];
 
+/// Inertial position (m) followed by velocity (m/s).
+///
+/// Supply noise as a 6 x 6 covariance per reading. Bias components follow the same position and
+/// velocity order.
 #[pyclass(name = "GNSS")]
 pub struct PyGNSS {
     inner: GNSS,

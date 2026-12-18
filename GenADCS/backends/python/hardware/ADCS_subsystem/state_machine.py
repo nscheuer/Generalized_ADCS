@@ -1,6 +1,11 @@
 """Subsystem-level ADCS state machine and compiled Goal table."""
 
 from __future__ import annotations
+from GenADCS.backends.shared._runtime_spec import (
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_WMM,
+)
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -541,13 +546,13 @@ def evaluate_goal(
             goal_params[goal_idx, :3],
             goal_params[goal_idx, 3] != 0.0,
         )
-    return nan_q, nan_w
+    raise ValueError("unknown goal code")
 
 
 def require_goal_field_model(goal_kinds: np.ndarray, magnetic_kind: int) -> None:
     """Raise when a magnetic-field goal is compiled without a field model."""
     kinds = np.asarray(goal_kinds)
-    if magnetic_kind not in (1, 2, 3) and np.any(
+    if magnetic_kind not in (MAGNETIC_IGRF14, MAGNETIC_CHAOS8, MAGNETIC_WMM) and np.any(
         (kinds >= GOAL_BFIELD) & (kinds <= GOAL_PERP_BFIELD)
     ):
         raise ValueError(

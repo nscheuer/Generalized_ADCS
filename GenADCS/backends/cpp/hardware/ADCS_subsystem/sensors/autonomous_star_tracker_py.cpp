@@ -22,7 +22,14 @@ py::array_t<double> vector_array(const std::array<double, N> &values) {
 } // namespace
 
 void bind_sensors_autonomous_star_tracker(py::module_ &module) {
-  py::class_<sensors::AutonomousStarTracker>(module, "AutonomousStarTracker")
+  py::class_<sensors::AutonomousStarTracker>(
+      module, "AutonomousStarTracker",
+      "Scalar-first quaternion from inertial to tracker axes.\n\n"
+      "Position is in body-frame metres. The scalar-first quaternions orientation "
+      "and misalignment map body axes to sensor axes in that order. Angles are in "
+      "radians. The Sun exclusion uses fov_half_angle (default pi/6). The star "
+      "count uses star_fov_half_angle. Supply noise as a 3 x 3 rotation-vector "
+      "covariance in rad^2. The tracker ignores a constant bias.")
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
                        double fov, bool estimate_bias,

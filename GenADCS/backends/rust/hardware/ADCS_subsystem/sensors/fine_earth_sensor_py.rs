@@ -36,6 +36,11 @@ fn out(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
 const MEASUREMENT_INPUTS: [(&str, &str); 2] =
     [("earth_inertial", "earth"), ("attitude", "attitude")];
 
+/// Two angles from the sensor's +Z boresight to Earth's centre.
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Supply fov_half_angles and bias in radians and
+/// noise as a 2 x 2 covariance in rad^2.
 #[pyclass(name = "FineEarthSensor")]
 pub struct PyFineEarthSensor {
     inner: Native,
