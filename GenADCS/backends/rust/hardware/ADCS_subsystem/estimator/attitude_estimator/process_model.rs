@@ -134,7 +134,7 @@ impl SaturationSettings {
             "inflate" => ("inflate", 3),
             _ => return Err("invalid saturation_policy"),
         };
-        if code == 3 {
+        if policy == "inflate" {
             if !inflation.is_some_and(|v| v.is_finite() && v > 1.) {
                 return Err("saturation_inflation must be finite and greater than 1 for inflate");
             }

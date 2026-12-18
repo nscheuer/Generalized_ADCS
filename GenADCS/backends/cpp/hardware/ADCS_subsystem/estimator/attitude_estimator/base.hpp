@@ -47,7 +47,7 @@ struct SaturationSettings {
       code = 3;
     else if (policy != "discard")
       throw std::invalid_argument("invalid saturation_policy");
-    if (code == 3) {
+    if (policy == "inflate") {
       if (!factor || !std::isfinite(*factor) || *factor <= 1.0)
         throw std::invalid_argument(
             "saturation_inflation must be finite and greater than 1 for inflate");
