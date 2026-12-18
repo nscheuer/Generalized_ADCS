@@ -19,11 +19,11 @@ use super::state_machine::{
     FDIRTriggered as NativeFDIRTriggered,
     GroundStationElevationAbove as NativeGroundStationElevationAbove, HardwareMaskSpec,
     HoldFor as NativeHoldFor, InEclipse as NativeInEclipse, InFOV as NativeInFOV,
-    MissionTimeAfter as NativeMissionTimeAfter, Mode as NativeMode, ModeBindings,
-    Not as NativeNot, Or as NativeOr, StateMachine as NativeStateMachine,
-    SunAngleAbove as NativeSunAngleAbove, SunAngleBelow as NativeSunAngleBelow,
-    Telecommand as NativeTelecommand, ThresholdTrigger as NativeThresholdTrigger, TimelineEntry,
-    Transition as NativeTransition, Trigger as NativeTrigger,
+    MissionTimeAfter as NativeMissionTimeAfter, Mode as NativeMode, ModeBindings, Not as NativeNot,
+    Or as NativeOr, StateMachine as NativeStateMachine, SunAngleAbove as NativeSunAngleAbove,
+    SunAngleBelow as NativeSunAngleBelow, Telecommand as NativeTelecommand,
+    ThresholdTrigger as NativeThresholdTrigger, TimelineEntry, Transition as NativeTransition,
+    Trigger as NativeTrigger, Unavailable as NativeUnavailable,
 };
 
 fn parse_mask(val: &PyAny) -> PyResult<Option<HardwareMaskSpec>> {
@@ -301,6 +301,8 @@ fn extract_trigger(t_ref: &PyAny) -> PyResult<NativeTrigger> {
         Ok(NativeTrigger::Or(or_tr.inner.clone()))
     } else if let Ok(not_tr) = t_ref.extract::<PyRef<PyNot>>() {
         Ok(NativeTrigger::Not(not_tr.inner.clone()))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyUnavailable>>() {
+        Ok(NativeTrigger::Unavailable(tr.inner.clone()))
     } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateBelow>>() {
         Ok(NativeTrigger::RateBelow(tr.inner))
     } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateAbove>>() {
@@ -746,6 +748,33 @@ impl PyNot {
     fn new(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<(Self, PyTrigger)> {
         let nat = extract_trigger(trigger.as_ref(py))?;
         let inner = NativeNot::new(nat).map_err(PyValueError::new_err)?;
+        Ok((
+            Self {
+                inner,
+                trigger_py: trigger,
+            },
+            PyTrigger,
+        ))
+    }
+
+    #[getter]
+    fn trigger(&self, py: Python<'_>) -> Py<PyAny> {
+        self.trigger_py.clone_ref(py)
+    }
+}
+
+#[pyclass(name = "Unavailable", extends = PyTrigger)]
+pub struct PyUnavailable {
+    pub(crate) inner: NativeUnavailable,
+    trigger_py: Py<PyAny>,
+}
+
+#[pymethods]
+impl PyUnavailable {
+    #[new]
+    fn new(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<(Self, PyTrigger)> {
+        let nat = extract_trigger(trigger.as_ref(py))?;
+        let inner = NativeUnavailable::new(nat).map_err(PyValueError::new_err)?;
         Ok((
             Self {
                 inner,
@@ -1599,6 +1628,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAnd>()?;
     module.add_class::<PyOr>()?;
     module.add_class::<PyNot>()?;
+    module.add_class::<PyUnavailable>()?;
     module.add_class::<PyRateBelow>()?;
     module.add_class::<PyRateAbove>()?;
     module.add_class::<PyACEBelow>()?;

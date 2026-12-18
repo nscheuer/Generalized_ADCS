@@ -39,6 +39,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     Telecommand,
     Transition,
     Trigger,
+    Unavailable,
 )
 
 INHIBIT = OnboardInputs(on_missing="inhibit")
@@ -50,6 +51,7 @@ def _modes(
     *,
     command: bool = False,
     inputs: OnboardInputs = INHIBIT,
+    replay: bool = False,
 ) -> np.ndarray:
     # QUEST has no prior and no measurements. In particular the real zero
     # attitude error cannot justify leaving acquisition.
@@ -89,6 +91,8 @@ def _modes(
         onboard_inputs=inputs,
         resultsformat=ResultsFormat(obc_mode=True),
     )
+    if replay:
+        result = result.rerun(backend=backend)
     return result.satellites["sat_000"].fields["obc_mode"][:, 0]
 
 
@@ -142,6 +146,17 @@ def test_strict_requires_a_source(backend: str, guard: Trigger, signal: str) -> 
         (AltitudeAbove(100_000.0), OnboardInputs(orbit="ideal"), [1, 1, 1]),
         # Ideal feedback does not turn an uninitialized estimator into a valid one.
         (EstimatorValid(), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        # Only an unresolved expression requests the backup mode.
+        (Unavailable(ACEAbove(0.1)), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(Not(ACEAbove(0.1))), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(RateBelow(0.1)), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(AltitudeAbove(0.0)), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(ACEAbove(0.1)), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        (Unavailable(ACEBelow(0.1)), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        (~Unavailable(ACEBelow(0.1)), OnboardInputs(), [0, 0, 0]),
+        (Unavailable(ACEAbove(0.1) | MissionTimeAfter(0.0)), OnboardInputs(), [0, 0, 0]),
+        (Unavailable(ACEAbove(0.1) & MissionTimeAfter(1.0)), OnboardInputs(), [0, 0, 0]),
+        (HoldFor(Unavailable(ACEAbove(0.1)), 0.25), OnboardInputs(), [0, 1, 1]),
         # An unavailable reading need not decide the compound condition.
         (ACEBelow(0.1) | MissionTimeAfter(0.0), OnboardInputs(), [1, 1, 1]),
         (ACEBelow(0.1) & MissionTimeAfter(1.0), OnboardInputs(), [0, 0, 0]),
@@ -151,3 +166,15 @@ def test_strict_accepts_a_definite_decision(
     backend: str, guard: Trigger, inputs: OnboardInputs, expected: list[int]
 ) -> None:
     np.testing.assert_array_equal(_modes(backend, guard, inputs=inputs), expected)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_replay_missing_reading_recovery(backend: str) -> None:
+    guard = HoldFor(Unavailable(ACEAbove(0.1)), 0.25)
+    modes = _modes(backend, guard, inputs=OnboardInputs(), replay=True)
+    np.testing.assert_array_equal(modes, [0, 1, 1])
+
+
+def test_unavailable_requires_a_condition() -> None:
+    with pytest.raises(TypeError, match="cannot be combined"):
+        Unavailable(Telecommand("override"))

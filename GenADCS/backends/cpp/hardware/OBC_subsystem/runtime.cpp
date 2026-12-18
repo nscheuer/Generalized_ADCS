@@ -45,7 +45,7 @@ void check_condition_stack(const std::vector<int> &ops, int start, int end) {
       throw std::invalid_argument("unknown OBC condition opcode");
     if (kind == COND_AND || kind == COND_OR) {
       --depth;
-    } else if (kind != COND_NOT && kind != COND_HOLD_FOR) {
+    } else if (kind != COND_NOT && kind != COND_UNAVAILABLE && kind != COND_HOLD_FOR) {
       ++depth;
       if (depth > kConditionStackSize) {
         throw std::invalid_argument(
@@ -597,6 +597,9 @@ private:
     } else if (const auto *inverse = dynamic_cast<const Not *>(t)) {
       visit(*inverse->trigger(), sources);
       emit(COND_NOT);
+    } else if (const auto *missing = dynamic_cast<const Unavailable *>(t)) {
+      visit(*missing->trigger(), sources);
+      emit(COND_UNAVAILABLE);
     } else if (const auto *after = dynamic_cast<const After *>(t)) {
       emit(COND_AFTER, after->duration(),
            static_cast<int>(after_timers.size()));
@@ -1172,6 +1175,9 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
     case COND_NOT:
       if (stack[sp - 1] != Decision::Unknown)
         stack[sp - 1] = condition(stack[sp - 1] == Decision::False);
+      break;
+    case COND_UNAVAILABLE:
+      stack[sp - 1] = condition(stack[sp - 1] == Decision::Unknown);
       break;
     case COND_RATE_BELOW:
       stack[sp++] = condition(body_rate < param, body_rate >= 0.0);

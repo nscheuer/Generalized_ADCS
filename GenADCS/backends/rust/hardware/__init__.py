@@ -59,6 +59,7 @@ _OBC_NAMES = {
     "And",
     "Or",
     "Not",
+    "Unavailable",
     "RateBelow",
     "RateAbove",
     "ACEBelow",

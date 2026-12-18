@@ -248,6 +248,18 @@ before the first attitude solution. A missing reading breaks a continuous
 `HoldFor` interval. An independent true alternative in an OR condition
 can still trigger a transition. A measured rate of zero is a valid reading.
 
+Use `Unavailable(condition)` for an explicit recovery transition. For example,
+`Unavailable(RateBelow(0.1))` is true when the rate comparison cannot be
+made. A known rate above or below the threshold makes this trigger false.
+`~Unavailable(condition)` tests whether the answer is known.
+
+The wrapper checks the result of the entire expression. A true alternative
+in an OR makes the answer known even if the other comparison lacks a reading.
+`HoldFor(Unavailable(RateBelow(0.1)), 2.0)` requires two seconds of
+continuous unavailability. This trigger handles its own comparison only.
+Other consumers still follow `on_missing`. The trigger checks availability
+at the decision time and does not measure the age of a sample.
+
 Wheel saturation fractions use the controller model's momentum limits.
 The physical wheels still saturate at the spacecraft's actual limits.
 

@@ -292,6 +292,11 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_property_readonly("trigger", &obc::Not::trigger)
       .def("__invert__", &obc::Not::trigger);
 
+  py::class_<obc::Unavailable, obc::Trigger, std::shared_ptr<obc::Unavailable>>(module,
+                                                                                "Unavailable")
+      .def(py::init<std::shared_ptr<obc::Trigger>>(), py::arg("trigger"))
+      .def_property_readonly("trigger", &obc::Unavailable::trigger);
+
   py::class_<obc::RateBelow, obc::Trigger, std::shared_ptr<obc::RateBelow>>(
       module, "RateBelow")
       .def(py::init<double>(), py::arg("threshold"))

@@ -36,7 +36,7 @@ fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
         }
         match kind {
             COND_AND | COND_OR => depth -= 1,
-            COND_NOT | COND_HOLD_FOR => {}
+            COND_NOT | COND_UNAVAILABLE | COND_HOLD_FOR => {}
             _ => {
                 depth += 1;
                 if depth > CONDITION_STACK_SIZE {
@@ -625,6 +625,10 @@ impl ConditionCompiler {
             Trigger::Not(t) => {
                 self.visit(&t.trigger, sources, rt)?;
                 emit(rt, COND_NOT, 0.0, -1);
+            }
+            Trigger::Unavailable(t) => {
+                self.visit(&t.trigger, sources, rt)?;
+                emit(rt, COND_UNAVAILABLE, 0.0, -1);
             }
             Trigger::After(t) => {
                 emit(rt, COND_AFTER, t.duration, self.after_timers.len() as i64);
@@ -1351,6 +1355,9 @@ fn eval_cond_rpn(
                     Decision::Unknown => Decision::Unknown,
                     Decision::True => Decision::False,
                 };
+            }
+            COND_UNAVAILABLE => {
+                stack[sp - 1] = condition(stack[sp - 1] == Decision::Unknown, true);
             }
             COND_RATE_BELOW => {
                 stack[sp] = condition(body_rate < param, body_rate >= 0.0);

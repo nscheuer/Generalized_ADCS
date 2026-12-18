@@ -22,6 +22,7 @@ from GenADCS.backends.shared._runtime_spec import (
     COND_AND as _COND_AND,
     COND_OR as _COND_OR,
     COND_NOT as _COND_NOT,
+    COND_UNAVAILABLE as _COND_UNAVAILABLE,
     COND_RATE_BELOW as _COND_RATE_BELOW,
     COND_RATE_ABOVE as _COND_RATE_ABOVE,
     COND_ACE_BELOW as _COND_ACE_BELOW,
@@ -92,6 +93,7 @@ from .state_machine import (
     MissionTimeAfter,
     Mode,
     Not,
+    Unavailable,
     Or,
     RateAbove,
     RateBelow,
@@ -346,7 +348,7 @@ def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
             raise ValueError("unknown OBC condition opcode")
         if kind in (_COND_AND, _COND_OR):
             depth -= 1
-        elif kind not in (_COND_NOT, _COND_HOLD_FOR):
+        elif kind not in (_COND_NOT, _COND_UNAVAILABLE, _COND_HOLD_FOR):
             depth += 1
             if depth > _CONDITION_STACK_SIZE:
                 raise ValueError(
@@ -411,9 +413,9 @@ class _ConditionCompiler:
             for sub in trig.triggers[1:]:
                 self._visit(sub, sources)
                 self._emit(operator)
-        elif isinstance(trig, Not):
+        elif isinstance(trig, (Not, Unavailable)):
             self._visit(trig.trigger, sources)
-            self._emit(_COND_NOT)
+            self._emit(_COND_NOT if isinstance(trig, Not) else _COND_UNAVAILABLE)
         elif isinstance(trig, RateBelow):
             self._emit(_COND_RATE_BELOW, float(trig.threshold))
         elif isinstance(trig, RateAbove):
@@ -1190,6 +1192,8 @@ def _eval_cond_rpn(
             stack[sp - 1] = max(stack[sp - 1], stack[sp])
         elif kind == _COND_NOT:
             stack[sp - 1] = -stack[sp - 1]
+        elif kind == _COND_UNAVAILABLE:
+            stack[sp - 1] = _condition(stack[sp - 1] == _UNKNOWN)
         elif kind == _COND_RATE_BELOW:
             stack[sp] = _condition(body_rate < param, not np.isnan(body_rate))
             sp += 1

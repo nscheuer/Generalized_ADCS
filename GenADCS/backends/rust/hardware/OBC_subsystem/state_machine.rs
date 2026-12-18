@@ -22,6 +22,7 @@ pub enum Trigger {
     And(And),
     Or(Or),
     Not(Not),
+    Unavailable(Unavailable),
     RateBelow(ThresholdTrigger),
     RateAbove(ThresholdTrigger),
     ACEBelow(ThresholdTrigger),
@@ -214,13 +215,34 @@ pub struct Not {
 
 impl Not {
     pub fn new(trigger: Trigger) -> Result<Self, String> {
-        if !trigger.is_condition() {
-            return Err("Telecommand, Completion, and FDIRTriggered cannot be combined with boolean operators".into());
-        }
         Ok(Self {
-            trigger: Box::new(trigger),
+            trigger: boxed_condition(trigger)?,
         })
     }
+}
+
+/// True only when the enclosed condition has no definite result on this tick.
+#[derive(Clone)]
+pub struct Unavailable {
+    pub trigger: Box<Trigger>,
+}
+
+impl Unavailable {
+    pub fn new(trigger: Trigger) -> Result<Self, String> {
+        Ok(Self {
+            trigger: boxed_condition(trigger)?,
+        })
+    }
+}
+
+fn boxed_condition(trigger: Trigger) -> Result<Box<Trigger>, String> {
+    if !trigger.is_condition() {
+        return Err(
+            "Telecommand, Completion, and FDIRTriggered cannot be combined with boolean operators"
+                .into(),
+        );
+    }
+    Ok(Box::new(trigger))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

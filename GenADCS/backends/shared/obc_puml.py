@@ -51,6 +51,8 @@ def format_trigger(trigger: Any) -> str:
         "RateErrorBelow", "RateErrorAbove",
     ):
         return f"{name}({trigger.threshold:g})"
+    if name == "Unavailable":
+        return f"Unavailable({format_trigger(trigger.trigger)})"
     if name == "Not":
         return f"!({format_trigger(trigger.trigger)})"
     if name == "And":
