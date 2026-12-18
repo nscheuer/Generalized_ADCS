@@ -90,12 +90,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
-from GenADCS.backends.shared._runtime_spec import (
-    ESTIMATOR_FAILED_SLOT,
-    SENSOR_GYROSCOPE,
-    SENSOR_MAGNETOMETER,
-    UNAVAILABLE_SLOT,
-)
+from GenADCS.backends.shared._runtime_spec import ESTIMATOR_FAILED_SLOT, UNAVAILABLE_SLOT
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
     prepare_runtime,
@@ -366,6 +361,7 @@ def _estimator_runtime(
         model_runtimes.append(views[id(model)][0])
         sensor_models.append(views[id(model)][1])
     from ..hardware.ADCS_subsystem.estimator.attitude_estimator.base import saturation_settings
+    from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER
 
     for row, estimator in enumerate(est_table.objects):
         config = sensor_models[row]
