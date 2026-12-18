@@ -114,6 +114,20 @@ fine Sun sensor, fine Earth sensor, GNSS and accelerometer, in that order.
 This changes seeded standalone draws. In `simulate()` the run seed,
 subsystem tick and sensor list position still select each draw.
 
+## Coarse Sun sensor acceptance
+
+The half-angle limits light reaching the photodiode. For example, at 60°
+incidence a sensor with unit sensitivity receives 0.5 through a 75° cone
+and zero through a 30° cone. Direct sunlight and reflected light from
+Earth are checked separately against the same cone. Bias, noise and
+output clipping still apply to a shaded diode. Eclipse and disabled
+sensor handling are unchanged.
+
+The estimators apply the cone to their predicted direct signal. At a
+sharp optical boundary, a local derivative cannot represent a jump in
+brightness. Check acquisition with realistic pointing uncertainty when
+using a narrow baffle.
+
 ## Earthshine on coarse Sun sensors
 
 A photodiode cannot tell direct sunlight from sunlight reflected off the

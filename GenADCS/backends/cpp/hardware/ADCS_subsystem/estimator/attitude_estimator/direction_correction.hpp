@@ -1,5 +1,6 @@
 #pragma once
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
+#include "../../sensors/kernels.hpp"
 #include "attitude_mekf.hpp"
 #include "censored_measurement.hpp"
 #include "innovation.hpp"
@@ -9,6 +10,11 @@
 #include <limits>
 
 namespace omni::hardware::estimator {
+inline double coarse_projection(const Sensor &sensor, const Eigen::Vector3d &direction) {
+  const double cosine = sensor.normal.dot(direction.normalized());
+  return sensors::kernels::outside_coarse_cone(cosine, sensor.fov[0]) ? 0.0 : cosine;
+}
+
 // All attitude sigma points can coincide even while rates or biases vary.
 // In this case the attitude error is exactly zero. Multiplying the common
 // quaternion by its conjugate can otherwise create a false cross-covariance.
@@ -195,14 +201,11 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
     // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
     if (!clipped) {
-      result[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-                  sensor.bias[0];
+      result[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return result;
     }
     result[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
+        sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) + sensor.bias[0],
         0.0, sensor.saturation);
     return result;
   }
@@ -253,7 +256,10 @@ inline Eigen::MatrixXd direction_attitude_jacobian(const Sensor &sensor, const E
   } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     h = Eigen::MatrixXd::Zero(1, 3);
     const double norm = sensor.reference.norm();
-    const bool lit = sensor.normal.dot(mount * body) > 0.0;
+    const double cosine = norm > 0.0 ? sensor.normal.dot(mount * body) / norm : 0.0;
+    if (sensors::kernels::outside_coarse_cone(cosine, sensor.fov[0]))
+      return h;
+    const bool lit = cosine > 0.0;
     if (norm > 0.0 && (!clipped || (lit && expected[0] > 0.0 && expected[0] < sensor.saturation)))
       h.row(0) = sensor.sensitivity * (sensor.normal.transpose() * rotated) / norm;
   } else {

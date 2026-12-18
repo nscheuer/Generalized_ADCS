@@ -1354,7 +1354,7 @@ fn measure_star_tracker(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: 
 
 /// Output of a coarse Sun sensor, with earthshine when it has an albedo.
 fn measure_coarse_sun(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: bool) -> f64 {
-    k::scalar_sun_measurement_with_earthshine(
+    k::scalar_sun_measurement_with_earthshine_in_cone(
         truth.sun_dir,
         truth.q,
         s.ori,
@@ -1367,6 +1367,7 @@ fn measure_coarse_sun(s: &SensorSpec, truth: &Truth, e: &SensorErrors, noisy: bo
         noisy,
         k::MeasurementNoise::when(noisy, e.draw[0]),
         earthshine(s, truth.q, truth.sun, truth.pos),
+        s.fov[0],
     )
 }
 

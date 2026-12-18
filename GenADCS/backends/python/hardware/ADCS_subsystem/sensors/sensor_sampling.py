@@ -546,6 +546,7 @@ def sample_sensors(
                     s[1],
                     albedo[i, 0],
                     albedo[i, 1],
+                    fov[i, 0],
                 )
             a = np.array(
                 [
@@ -563,6 +564,7 @@ def sample_sensors(
                         False,
                         None,
                         earthshine,
+                        fov[i, 0],
                     )
                 ]
             )
@@ -586,6 +588,7 @@ def sample_sensors(
                                 False,
                                 None,
                                 earthshine,
+                                fov[i, 0],
                             )
                         ]
                     ),
@@ -606,6 +609,7 @@ def sample_sensors(
                         True,
                         draw,
                         earthshine,
+                        fov[i, 0],
                     )
                 ]
             )

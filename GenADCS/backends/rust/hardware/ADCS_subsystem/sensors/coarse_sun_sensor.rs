@@ -136,7 +136,7 @@ impl CoarseSunSensor {
         if self.albedo == 0. {
             return Ok(0.);
         }
-        Ok(kernels::earthshine_measurement(
+        Ok(kernels::earthshine_measurement_in_cone(
             self.sun_from_earth(sun, position)?,
             position,
             attitude,
@@ -146,6 +146,7 @@ impl CoarseSunSensor {
             self.sensitivity,
             self.albedo,
             self.earth_radius,
+            self.fov_half_angle,
         ))
     }
     pub fn noiseless_biasfree_measurement_at(
@@ -241,6 +242,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             param,
+            self.fov_half_angle,
             false,
         );
         if self.albedo == 0. {
@@ -256,6 +258,7 @@ impl CoarseSunSensor {
             self.sensitivity,
             self.albedo,
             self.earth_radius,
+            self.fov_half_angle,
             param,
         );
         for i in 0..3 {
@@ -330,7 +333,7 @@ impl CoarseSunSensor {
     ) -> f64 {
         let applied = if bias {
             bias_model::effective(&self.bias_model, [self.bias], || {
-                [kernels::scalar_sun_measurement_with_earthshine(
+                [kernels::scalar_sun_measurement_with_earthshine_in_cone(
                     sun,
                     attitude,
                     self.orientation,
@@ -343,12 +346,13 @@ impl CoarseSunSensor {
                     false,
                     MeasurementNoise::Off,
                     earthshine,
+                    self.fov_half_angle,
                 )]
             })[0]
         } else {
             self.bias
         };
-        kernels::scalar_sun_measurement_with_earthshine(
+        kernels::scalar_sun_measurement_with_earthshine_in_cone(
             sun,
             attitude,
             self.orientation,
@@ -361,6 +365,7 @@ impl CoarseSunSensor {
             bias,
             noise,
             earthshine,
+            self.fov_half_angle,
         )
     }
     pub fn jacobian_bias(&self) -> f64 {
@@ -380,6 +385,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             Parameter::Quaternion(delta),
+            self.fov_half_angle,
             false,
         )
     }
@@ -392,6 +398,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             Parameter::Mrp(delta),
+            self.fov_half_angle,
             false,
         )
     }
@@ -409,6 +416,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             Parameter::Angle(delta),
+            self.fov_half_angle,
             false,
         )
     }
@@ -461,6 +469,7 @@ fn earthshine_attitude_jacobian(
     sensitivity: f64,
     albedo: f64,
     earth_radius: f64,
+    half_angle: f64,
     param: Parameter,
 ) -> Vec3 {
     let factor = kernels::earthshine_scale(sun_from_earth, position, albedo, earth_radius);
@@ -476,6 +485,7 @@ fn earthshine_attitude_jacobian(
         normal,
         sensitivity,
         param,
+        half_angle,
         true,
     )
     .map(|x| factor * x)
@@ -489,6 +499,7 @@ fn coarse_attitude_jacobian(
     normal: Vec3,
     sensitivity: f64,
     param: Parameter,
+    half_angle: f64,
     zero_at_grazing: bool,
 ) -> Vec3 {
     let sun_norm = dot(sun, sun).sqrt();
@@ -543,7 +554,10 @@ fn coarse_attitude_jacobian(
     // Test each positive part at the perturbed attitude. At grazing
     // incidence only direct Sun retains its illuminated-side slope.
     let incidence = dot(nb, rot);
-    if incidence < 0. || (zero_at_grazing && incidence == 0.) {
+    if incidence < 0.
+        || (zero_at_grazing && incidence == 0.)
+        || kernels::outside_coarse_cone(incidence, half_angle)
+    {
         return [0.; 3];
     }
     let mut out = [0.; 3];
