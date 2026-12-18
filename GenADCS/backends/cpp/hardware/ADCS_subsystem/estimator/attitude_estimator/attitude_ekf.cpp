@@ -245,26 +245,24 @@ State AttitudeEKF::step(const State &state,
                         const std::vector<Sensor> &sensors) {
   State current = predict(state, acceleration_psd, dt);
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index width = sensor.code == 0 || sensor.code == 1 ? 3
-                               : sensor.code == 2                   ? 4
-                               : sensor.code == 3                   ? 1
-                                                                    : 2;
+    const Eigen::Index width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;
         current = correct_direction(current, sensor, value).state;
@@ -274,7 +272,7 @@ State AttitudeEKF::step(const State &state,
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
       const Eigen::Matrix3d noise =
           sensor.noise_cholesky * sensor.noise_cholesky.transpose();
-      if (sensor.code == 0) {
+      if (sensor.code == SENSOR_GYROSCOPE) {
         current = correct_gyro(current, value.head<3>() - sensor.bias,
                                mount.toRotationMatrix(), noise)
                       .state;
@@ -379,26 +377,24 @@ void AttitudeEKF::update_sample(State &current,
     }
   };
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code > 5 || sensor.code < 0) {
+    if (!sensor.enabled || sensor.code > SENSOR_FINE_EARTH_SENSOR ||
+        sensor.code < SENSOR_GYROSCOPE) {
       continue;
     }
-    const int width = sensor.code == 0 || sensor.code == 1 ? 3
-                      : sensor.code == 2                   ? 4
-                      : sensor.code == 3                   ? 1
-                                                           : 2;
+    const int width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;
         const DirectionCorrection correction =
@@ -432,7 +428,7 @@ void AttitudeEKF::update_sample(State &current,
       const Eigen::Matrix3d noise =
           sensor.noise_cholesky * sensor.noise_cholesky.transpose();
       const EKFCorrection correction =
-          sensor.code == 0
+          sensor.code == SENSOR_GYROSCOPE
               ? correct_gyro(current, value.head<3>() - sensor.bias,
                              mount.toRotationMatrix(), noise)
               : correct_star_tracker(current, value.head<4>(), vec(mount), noise);

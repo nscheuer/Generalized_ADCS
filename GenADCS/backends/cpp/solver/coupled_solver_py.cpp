@@ -59,10 +59,12 @@ void bind_coupled_solver(py::module_ &module) {
       .def_readwrite("progress_chunk_steps",
                      &BoundCoupledSolver::progress_chunk_steps)
       .def_property_readonly("dt", &BoundCoupledSolver::dt)
-      .def("step",
-           [](BoundCoupledSolver &self, py::object state, py::object satellite,
-              py::object environment, py::object dynamics) {
-             return self.step(std::move(state), std::move(satellite),
-                              std::move(environment), std::move(dynamics));
-           });
+      .def(
+          "step",
+          [](BoundCoupledSolver &self, py::object state, py::object satellite,
+             py::object environment, py::object dynamics) {
+            return self.step(std::move(state), std::move(satellite), std::move(environment),
+                             std::move(dynamics));
+          },
+          py::arg("state"), py::arg("satellite"), py::arg("environment"), py::arg("dynamics"));
 }

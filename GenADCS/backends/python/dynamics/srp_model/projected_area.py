@@ -55,6 +55,49 @@ def _panel_srp_force_b(
 
 
 @njit(cache=True, nogil=True)
+def projected_area_srp_with_rot(
+    position_i: np.ndarray,
+    sun_position_i: np.ndarray,
+    rot: np.ndarray,
+    normals_b: np.ndarray,
+    arms_b: np.ndarray,
+    areas: np.ndarray,
+    optical_coefficients: np.ndarray,
+    illumination: float,
+    compute_force: bool,
+    compute_torque: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return SRP inertial force and body torque using a precomputed DCM."""
+    sun_direction_i = sun_position_i - position_i
+    distance = np.sqrt(np.dot(sun_direction_i, sun_direction_i))
+    if distance == 0.0:
+        raise ValueError("spacecraft and Sun positions coincide")
+    sun_direction_b = rot @ (sun_direction_i / distance)
+    pressure = SOLAR_PRESSURE_AT_1_AU_PA * (AU_M / distance) ** 2 * illumination
+    force_b = np.zeros(3)
+    torque_b = np.zeros(3)
+    for i in range(len(areas)):
+        cosine = np.dot(normals_b[i], sun_direction_b)
+        if cosine > 0.0:
+            specular, diffuse, absorptive = optical_coefficients[i]
+            face_force_b = (
+                -pressure
+                * areas[i]
+                * cosine
+                * (
+                    (absorptive + diffuse) * sun_direction_b
+                    + (2.0 * specular * cosine + (2.0 / 3.0) * diffuse) * normals_b[i]
+                )
+            )
+            if compute_force:
+                force_b += face_force_b
+            if compute_torque:
+                torque_b += np.cross(arms_b[i], face_force_b)
+    force_i = rot.T @ force_b if compute_force else np.zeros(3)
+    return force_i, torque_b
+
+
+@njit(cache=True, nogil=True)
 def projected_area_srp_force(
     position_i: np.ndarray,
     sun_position_i: np.ndarray,

@@ -22,7 +22,7 @@ void bind_native_models(py::module_ &module) {
              &env::magnetic_field_with_coefficients,
              py::arg("position_inertial_m"), py::arg("epoch_jd"), py::arg("g"),
              py::arg("h"), py::arg("nmax"));
-  module.def("_schmidt_table", &env::schmidt_table);
+  module.def("_schmidt_table", &env::schmidt_table, py::arg("nmax"));
   module.def(
       "read_shc",
       [](const std::filesystem::path &path, int nmin, int nmax) {

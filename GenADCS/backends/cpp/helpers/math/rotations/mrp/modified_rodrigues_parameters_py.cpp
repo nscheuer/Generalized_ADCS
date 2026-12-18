@@ -51,16 +51,17 @@ void bind_rotations_mrp_modified_rodrigues_parameters(py::module_ &module) {
       .def(py::init<const rotations::Vector3 &>(),
            py::arg("values") = rotations::Vector3::Zero())
       .def_static("identity", &rotations::ModifiedRodriguesParameters::identity)
-      .def_static("from_quaternion",
-                  &rotations::ModifiedRodriguesParameters::from_quaternion)
-      .def_static(
-          "from_quaternion_array",
-          &rotations::ModifiedRodriguesParameters::from_quaternion_array)
-      .def_static("from_axis_angle",
-                  &rotations::ModifiedRodriguesParameters::from_axis_angle)
+      .def_static("from_quaternion", &rotations::ModifiedRodriguesParameters::from_quaternion,
+                  py::arg("quaternion"))
+      .def_static("from_quaternion_array",
+                  &rotations::ModifiedRodriguesParameters::from_quaternion_array,
+                  py::arg("quaternion"))
+      .def_static("from_axis_angle", &rotations::ModifiedRodriguesParameters::from_axis_angle,
+                  py::arg("axis"), py::arg("angle"))
       .def_static("from_rotation_vector",
-                  &rotations::ModifiedRodriguesParameters::from_rotation_vector)
-      .def_static("from_dcm", &rotations::ModifiedRodriguesParameters::from_dcm)
+                  &rotations::ModifiedRodriguesParameters::from_rotation_vector,
+                  py::arg("rotation_vector"))
+      .def_static("from_dcm", &rotations::ModifiedRodriguesParameters::from_dcm, py::arg("matrix"))
       .def("switch_shadow_set",
            &rotations::ModifiedRodriguesParameters::switch_shadow_set)
       .def("normalized", &rotations::ModifiedRodriguesParameters::normalized)
@@ -74,8 +75,8 @@ void bind_rotations_mrp_modified_rodrigues_parameters(py::module_ &module) {
              return rotations::ModifiedRodriguesParameters::from_quaternion(
                  self.to_quaternion().inverse());
            })
-      .def("multiply", &mrp_from_quaternion_product)
-      .def("relative_to", &mrp_relative_to)
+      .def("multiply", &mrp_from_quaternion_product, py::arg("other"))
+      .def("relative_to", &mrp_relative_to, py::arg("reference"))
       .def("__mul__", &mrp_from_quaternion_product)
       .def(
           "__array__",

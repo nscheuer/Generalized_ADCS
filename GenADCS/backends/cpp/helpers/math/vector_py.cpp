@@ -24,9 +24,9 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_vector(py::module_ &module) {
-  module.def("cross", &math::cross);
-  module.def("norm", &math::norm);
-  module.def("normalize", &math::normalize);
-  module.def("unit", &math::unit);
-  module.def("skew", &math::skew);
+  module.def("cross", &math::cross, py::arg("a"), py::arg("b"));
+  module.def("norm", &math::norm, py::arg("vector"));
+  module.def("normalize", &math::normalize, py::arg("vector"));
+  module.def("unit", &math::unit, py::arg("vector"));
+  module.def("skew", &math::skew, py::arg("vector"));
 }
