@@ -56,14 +56,16 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
   check_integration_state(y, p.radius, 0.0);
   std::vector<double> times{0.};
   std::vector<Vector> states{y};
+  refresh_body_disturbances(p, 0);
   if (observe) observe(0.0, y, true, 0);
   const auto [full, remainder] = split_duration(tf, dt);
   RK4Workspace workspace;
   for (std::size_t i = 0; i < full + (remainder > 0); ++i) {
     double elapsed = i * dt, h = i == full ? remainder : dt;
-    refresh_body_disturbances(p, i);
     rk4_step(y, jd + elapsed / 86400., h, p, workspace);
     check_integration_state(y, p.radius, std::min((i + 1) * dt, tf));
+    if (i < full)
+      refresh_body_disturbances(p, i + 1);
     const bool recorded = (i + 1) % record_every == 0 || i + 1 == full + (remainder > 0);
     if (observe)
       observe(std::min((i + 1) * dt, tf), y, recorded,
@@ -105,6 +107,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   }
   std::vector<double> times{0.};
   std::vector<Vector> states{y};
+  refresh_body_disturbances(p, 0);
   if (observe) observe(0.0, y, true, 0);
   if (tf == 0) {
     return output(times, states);
@@ -122,7 +125,6 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   const double hold = p.disturbance_factors.empty() ? 0. : dt;
   std::uint64_t hold_tick = 0;
   double next_hold = hold;
-  refresh_body_disturbances(p, 0);
   Vector f = derivative(y, jd, p);
   DOP853Workspace workspace;
   std::size_t trials = 0;
@@ -164,8 +166,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
           interval > 0 &&
           std::abs((t + step) - next_sample) <= grid_rtol * std::abs(t + step);
       const bool hit_hold =
-          hold > 0 && next_hold < tf &&
-          std::abs((t + step) - next_hold) <= grid_rtol * std::abs(t + step);
+          hold > 0 && std::abs((t + step) - next_hold) <= grid_rtol * std::abs(t + step);
       const double start = t;
       t = hit_sample ? next_sample : (hit_hold ? next_hold : start + step);
       // Anchor only full ticks to the base clock. Preserve off-grid events.
@@ -205,7 +206,14 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       const bool hit_record = record_every && time_reached(t, next_record);
       const bool recorded = !record_every || hit_record || t == tf;
       const double time = hit_record && t != tf ? next_record : t;
-      if (observe && observe(time, y, recorded, stop_step) && t < tf) {
+      // Interior rows keep the old draw. A sensor at this endpoint uses the next one.
+      if (hit_hold) {
+        ++hold_tick;
+        next_hold = static_cast<double>(hold_tick + 1) * hold;
+        refresh_body_disturbances(p, hold_tick);
+      }
+      const bool mutated = observe && observe(time, y, recorded, stop_step);
+      if ((mutated || hit_hold) && t < tf) {
         derivative(y, jd + t / 86400., p, f);
       }
       if (recorded) {
@@ -219,12 +227,6 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       if (hit_sample) {
         ++sample_idx;
         next_sample = static_cast<double>(sample_idx * stop_every) * dt;
-      }
-      if (hit_hold) {
-        ++hold_tick;
-        next_hold = static_cast<double>(hold_tick + 1) * hold;
-        refresh_body_disturbances(p, hold_tick);
-        derivative(y, jd + t / 86400., p, f);
       }
       if (progress) {
         const auto main_done = std::min(

@@ -970,6 +970,7 @@ pub(super) struct OnboardInputs {
 }
 
 pub struct SimulationSampler {
+    pub(super) ignore_thruster_force: bool,
     pub(super) onboard: Option<OnboardInputs>,
     pub(super) onboard_mode: i64,
     pub(super) wheel_speeds: Option<WheelSpeedSampler>,
@@ -1097,6 +1098,7 @@ impl SimulationSampler {
             .collect();
         Self {
             specs,
+            ignore_thruster_force: false,
             sensor_chol3,
             counts,
             estimator_config,
@@ -1396,7 +1398,8 @@ impl SimulationSampler {
             [0.0; 3]
         };
         let specific = if self.counts[7] > 0 {
-            let d = super::derivative_vec(y, jd, r)?;
+            let mut d = vec![0.; y.len()];
+            super::derivative_with_force_policy(y, jd, r, &mut d, y, self.ignore_thruster_force)?;
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                 .map_err(|e| e.to_string())?;
             super::sub3(

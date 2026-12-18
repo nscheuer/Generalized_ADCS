@@ -100,7 +100,10 @@ from GenADCS.backends.python.propagation._sensor_history import (
     prepare_history_row,
 )
 from GenADCS.backends.python.state import State
-from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
+from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import (
+    set_reference_attitude,
+    set_reference_with_rates,
+)
 
 
 @njit(cache=True, nogil=True)
@@ -153,8 +156,6 @@ def _init_uncoupled_step0(
     active_adcs_goal = int(adcs_work[1])
     pending_cmd_mode = -1
     pending_cmd_goal = -1
-    entered_obc_0 = -1
-    fired_tc_0 = -1
     if obc_every > 0:
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
@@ -190,7 +191,7 @@ def _init_uncoupled_step0(
             sensor_config,
             orbit_rt,
         )
-        active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
+        active_obc_mode, cm, cg, _, _ = _step_obc_core(
             y,
             0.0,
             initial_jd,
@@ -208,20 +209,9 @@ def _init_uncoupled_step0(
             init_speed,
             init_onboard,
             pending,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, int(init_state), 0.0, orbit_rt)
-        # The OBC's masks go on before the ADCS state machine steps, so the
-        # ADCS mode masks applied below take precedence (as in C++ and Rust).
-        if entered_obc_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.state_thruster_mask[entered_obc_0], runtime.thruster_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
         pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
             pending_cmd_mode, pending_cmd_goal, cm, cg
         )
@@ -263,6 +253,8 @@ def _init_uncoupled_step0(
             seed,
             0,
             sensor_errors,
+            # Split solvers allow nonzero thrust only for its attitude torque.
+            ignore_thruster_force=True,
         )
         sample_wheel_speeds(orbit_rt.wheels, y, seed, 0, 0.0)
         orbit = orbit_tick(
@@ -395,6 +387,29 @@ def _orbit_after(
 
 
 @njit(cache=True, nogil=True)
+def _set_orbit_reference(
+    y: np.ndarray,
+    epoch_jd: float,
+    mode: int,
+    runtime: RuntimeParameters,
+    sgp4_record: np.ndarray,
+    initial_jd: float,
+    elapsed: float,
+) -> None:
+    if sgp4_record.size == 0:
+        set_reference_attitude(y, epoch_jd, mode, runtime)
+        return
+    # SGP4's reported velocity defines the tangent but can differ from dr/dt.
+    # Differentiate both channels at fixed offsets, independent of solver dt.
+    h = 0.2
+    r0, v0 = _orbit_after(y, runtime.mu, sgp4_record, initial_jd, elapsed, -h)
+    r1, v1 = _orbit_after(y, runtime.mu, sgp4_record, initial_jd, elapsed, h)
+    set_reference_with_rates(
+        y, epoch_jd, mode, runtime, (r1 - r0) / (2.0 * h), (v1 - v0) / (2.0 * h)
+    )
+
+
+@njit(cache=True, nogil=True)
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,
@@ -485,7 +500,15 @@ def _simulate_uncoupled_loop(
             )
         check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
-            set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
+            _set_orbit_reference(
+                y,
+                epoch_jd + step_dt / SECONDS_PER_DAY,
+                reference_mode,
+                runtime,
+                sgp4_record,
+                initial_jd,
+                orbit_elapsed + step_dt,
+            )
         completed = row + 1
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
@@ -545,6 +568,7 @@ def _simulate_uncoupled_loop(
                 seed,
                 tick,
                 sensor_errors,
+                ignore_thruster_force=True,
             )
             sample_wheel_speeds(orbit_rt.wheels, y, seed, tick, dt * sensor_every)
             orbit = orbit_tick(
@@ -874,7 +898,15 @@ def simulate_uncoupled(
         elapsed[-1] = tf
     output = np.empty((elapsed.size, y.size), dtype=np.float64)
     if reference_mode >= 0:
-        set_reference_attitude(y, state.orbit.julian_date, reference_mode, runtime)
+        _set_orbit_reference(
+            y,
+            state.orbit.julian_date,
+            reference_mode,
+            runtime,
+            sgp4_record,
+            state.orbit.julian_date,
+            sgp4_residual_s,
+        )
     output[0] = y
     sensor_config = prepare_sensors(
         satellite.adcs.sensors if sensor_every else [], environment
