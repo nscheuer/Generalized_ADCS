@@ -561,14 +561,14 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   const Eigen::VectorXd h_wheels = (y.size() > layout::BASE_SIZE)
                                        ? Eigen::VectorXd(y.tail(y.size() - layout::BASE_SIZE))
                                        : Eigen::VectorXd::Zero(0);
-  const auto output = omni::hardware::controllers::step_controller(
+  const auto controller_output = omni::hardware::controllers::step_controller(
       ctrl_idx, dt_adcs, q_est, w_est, gq, gw, h_wheels, sampler.readings(), ctrl_sensor_config,
       ctrl_rt, ctrl_work, runtime.wheel_commands, runtime.dipole_commands,
       controller_goal_axis(ctrl_rt, ctrl_idx, adcs_sm_rt, active_adcs_goal));
-  last_ff_torque = output.feedforward_torque;
-  last_ff_q = output.feedforward_attitude;
-  last_ff_w = output.feedforward_rate;
-  last_ref_torque = output.reference_torque;
+  last_ff_torque = controller_output.feedforward_torque;
+  last_ff_q = controller_output.feedforward_attitude;
+  last_ff_w = controller_output.feedforward_rate;
+  last_ref_torque = controller_output.reference_torque;
   apply_plant_limits(runtime);
 }
 
