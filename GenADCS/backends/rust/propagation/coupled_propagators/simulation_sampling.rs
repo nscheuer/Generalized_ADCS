@@ -274,10 +274,11 @@ pub struct ModelSatellite {
     pub specs: Vec<SensorSpec>,
     /// Total inertia, rotors included (kg m^2).
     pub inertia: [[f64; 3]; 3],
-    /// Wheel spin axes, rotor inertias and torque limits.
+    /// Wheel spin axes, rotor inertias, torque and momentum limits.
     pub wheel_axes: Vec<[f64; 3]>,
     pub wheel_inertias: Vec<f64>,
     pub wheel_max_torque: Vec<f64>,
+    pub wheel_max_momentum: Vec<f64>,
     /// Magnetorquer axes and dipole limits.
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
@@ -1886,6 +1887,7 @@ impl SimulationSampler {
         if model.wheel_axes.len() != r.wheel_commands.len()
             || model.wheel_inertias.len() != r.wheel_commands.len()
             || model.wheel_max_torque.len() != r.wheel_commands.len()
+            || model.wheel_max_momentum.len() != r.wheel_commands.len()
             || model.mtq_axes.len() != r.dipole_commands.len()
             || model.mtq_max_dipole.len() != r.dipole_commands.len()
         {

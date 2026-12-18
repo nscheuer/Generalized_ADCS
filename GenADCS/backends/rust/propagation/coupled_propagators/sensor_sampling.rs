@@ -675,6 +675,7 @@ pub(super) fn model_satellite(
         wheel_axes: rows("wheel_axes")?,
         wheel_inertias: values("wheel_inertias")?,
         wheel_max_torque,
+        wheel_max_momentum: values("wheel_max_momentum")?,
         mtq_axes: rows("mtq_axes")?,
         mtq_max_dipole: values("mtq_max_dipole")?,
         disturbances: ModelDisturbances {

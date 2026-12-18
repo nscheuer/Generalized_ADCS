@@ -143,7 +143,7 @@ def model_bus_inertia(model_runtime) -> np.ndarray:
 
 def prepare_control_loop(
     satellite: Satellite,
-    runtime,
+    runtime: RuntimeParameters,
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
     sensor_config: SensorConfig | None = None,
@@ -228,8 +228,8 @@ def prepare_control_loop(
         bus_inertia=bus_inertia,
         sensor_orientation=ctrl_orientation,
     )
-    # The targets are checked against the real wheels' capacity.
-    validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
+    # The controller plans against its model. The plant enforces its own limits.
+    validate_desaturation_targets(ctrl_rt, ctrl_runtime.wheel_max_momentum)
     obc_runtime = prepare_obc(
         satellite.obc,
         adcs_sm_runtime,
