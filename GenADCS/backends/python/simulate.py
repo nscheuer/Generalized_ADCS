@@ -19,6 +19,7 @@ from GenADCS.backends.shared.simulationresult.record import (
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -288,6 +289,7 @@ def simulate(
         environment, dynamics, state, solver, satellite=satellite
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:

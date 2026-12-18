@@ -12,6 +12,7 @@ from GenADCS.backends.shared.simulationresult.record import (
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 
@@ -92,6 +93,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
         environment, dynamics, state, solver, satellite=satellite
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     logged_format = resultsformat
     if resultsformat is not None:
