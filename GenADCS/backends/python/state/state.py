@@ -69,7 +69,7 @@ class State:
 
         :param record: Structured NumPy record or 1-element array produced by ``to_record``.
         :type record: np.ndarray | np.void
-        :param julian_date: Epoch Julian date.
+        :param julian_date: Epoch Julian date (UTC).
         :type julian_date: float
         :param ephemeris: Optional ephemeris model for celestial body queries.
         :type ephemeris: EphemerisModel | None

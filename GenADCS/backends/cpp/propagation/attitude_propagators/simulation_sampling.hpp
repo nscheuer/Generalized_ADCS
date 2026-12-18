@@ -213,6 +213,12 @@ private:
   // although the estimate, after that tick's update, expected one; empty when
   // not recorded. The estimate itself is not changed.
   std::vector<double> expected_missing_;
+  // Updates each sensor lost since the start of the run because a filter could
+  // not use its reading. The filters count through est::Sensor::skipped, which
+  // each update points here, so a copied sampler keeps its own counts.
+  std::vector<double> skipped_;
+  bool any_skipped() const;
+  void report_first_skip(double time) const;
   void count_missing_expected_readings(const Eigen::Vector3d &pos,
                                        const Eigen::Vector3d &sun);
   struct GNSSDevice {

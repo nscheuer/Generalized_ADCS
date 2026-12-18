@@ -1,5 +1,5 @@
 extends RefCounted
-## Atmosphere tables from `python -m ADCS.viz.assets build atmosphere`
+## Atmosphere tables from `python -m GenADCS.backends.shared.viewer.assets build atmosphere`
 ## (Hillaire 2020; transmittance parameterised as in Bruneton 2017).
 ##
 ## The GPU gets both tables as textures (shaders/atmosphere.gdshaderinc).

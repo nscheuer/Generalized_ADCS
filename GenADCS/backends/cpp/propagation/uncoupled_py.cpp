@@ -1071,9 +1071,27 @@ orbit_option(const py::object &adcs) {
   return {value.cast<const hardware::estimator::orbit::OrbitEstimator *>(), use};
 }
 
+/// Write progress text to Python's sys.stderr. The caller may have released the GIL.
+/// A failed write must not stop the run; Ctrl-C during the write is raised at the next check.
+void write_to_python_stderr(const std::string &text) {
+  py::gil_scoped_acquire acquire;
+  try {
+    const py::object stream = py::module_::import("sys").attr("stderr");
+    if (!stream.is_none()) {
+      stream.attr("write")(text);
+      stream.attr("flush")();
+    }
+  } catch (py::error_already_set &error) {
+    if (error.matches(PyExc_KeyboardInterrupt)) {
+      PyErr_SetInterrupt();
+    }
+  }
+}
+
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
+  omni::propagation::set_progress_writer(&write_to_python_stderr);
   const auto check_interrupted = omni::propagation::python_signal_check();
   module.def("set_interrupted", &omni::propagation::set_interrupted,
              py::arg("value"),
@@ -1240,38 +1258,40 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list(), py::arg("model_runtimes") = py::list(),
       py::arg("model_adcss") = py::list(), py::arg("threads") = 1);
-  module.def("integrate_separate_reference",
-             [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
-                double dt, double tf, int record_every,
-                const std::string &mode, bool progress,
-                std::size_t chunk_steps) {
-               if (chunk_steps == 0) throw py::value_error("progress_chunk_steps must be positive");
-               std::size_t completed = 0;
-               const auto started = std::chrono::steady_clock::now();
-               omni::propagation::SeparateProgress update;
-               if (progress) update = [&](std::size_t count) {
-                 completed += count;
-                 if (completed % chunk_steps == 0 || omni::propagation::time_reached(completed * dt, tf)) {
-                   const double seconds = std::chrono::duration<double>(
-                       std::chrono::steady_clock::now() - started).count();
-                   std::cerr << "\rRunning C++ (native): " << completed
-                             << "/" << omni::propagation::step_count(tf, dt)
-                             << " steps (" << completed / std::max(seconds, 1e-9)
-                             << " step/s)" << std::flush;
-                 }
-               };
-               py::gil_scoped_release release;
-               auto result = omni::propagation::integrate_separate_reference(
-                   initial, mu, initial_julian_date, dt, tf, record_every, mode, update,
-                   check_interrupted);
-               if (progress) std::cerr << '\n';
-               return result;
-             },
-             py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
-             py::arg("dt"), py::arg("tf"), py::arg("record_every"),
-             py::arg("mode"), py::arg("progress") = false,
-             py::arg("progress_chunk_steps") = 500,
-             "Propagate orbit with a prescribed attitude for tf seconds from UTC Julian date.");
+  module.def(
+      "integrate_separate_reference",
+      [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
+                          double dt, double tf, int record_every, const std::string &mode,
+                          bool progress, std::size_t chunk_steps) {
+        if (chunk_steps == 0)
+          throw py::value_error("progress_chunk_steps must be positive");
+        std::size_t completed = 0;
+        const auto started = std::chrono::steady_clock::now();
+        omni::propagation::SeparateProgress update;
+        if (progress)
+          update = [&](std::size_t count) {
+            completed += count;
+            if (completed % chunk_steps == 0 ||
+                omni::propagation::time_reached(completed * dt, tf)) {
+              const double seconds =
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+              omni::propagation::write_progress_line("Running C++ (native)", completed,
+                                                     omni::propagation::step_count(tf, dt),
+                                                     seconds);
+            }
+          };
+        py::gil_scoped_release release;
+        auto result = omni::propagation::integrate_separate_reference(
+            initial, mu, initial_julian_date, dt, tf, record_every, mode, update,
+            check_interrupted);
+        if (progress)
+          omni::propagation::write_progress("\n");
+        return result;
+      },
+      py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"), py::arg("dt"),
+      py::arg("tf"), py::arg("record_every"), py::arg("mode"), py::arg("progress") = false,
+      py::arg("progress_chunk_steps") = 500,
+      "Propagate orbit with a prescribed attitude for tf seconds from UTC Julian date.");
   module.def("integrate_separate_rk4",
              [check_interrupted](const Eigen::VectorXd &initial, double mu,
                 double initial_julian_date, double dt, double tf,

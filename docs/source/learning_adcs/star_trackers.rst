@@ -15,14 +15,17 @@ less than a rotation across it.
 The GenADCS ``AutonomousStarTracker`` (:doc:`../backends/hardware/sensors`)
 returns the attitude quaternion directly. Its ``noise`` is a 3 × 3
 covariance of small rotation angles (rad²) in tracker axes, where +z is the
-boresight. It has no solution while the Sun or Earth's center is within
-``fov_half_angle`` of the boresight: bright bodies blind the camera. Despite
-its name, ``fov_half_angle`` is not the optical field of view but a single
-exclusion angle used for both the Sun and Earth's center; values above 90°
-act as 90°.
+boresight. Bright bodies can blind the camera. The Sun blocks a solution
+when its angle from the boresight is less than ``fov_half_angle``. This
+Sun exclusion half-angle defaults to 30° and can extend beyond 90°.
+Set ``star_fov_half_angle`` separately for the catalogue star count.
+
+The tracker also rejects a boresight that intersects or grazes Earth.
+At 500 km altitude, the limb is about 68° from Earth's center. The
+``earth_limb_margin`` adds clearance beyond the limb and defaults to zero.
 
 The example gives a 3U CubeSat a tracker on body +z with 5 arcsec (1σ) of
-noise across the boresight and 40 arcsec about it, and a 40° exclusion angle.
+noise across the boresight and 40 arcsec about it, and a 40° Sun exclusion.
 The spacecraft turns about the orbit normal once every 20 minutes, so the
 boresight sweeps past the Sun and past Earth.
 
@@ -55,15 +58,14 @@ converts the difference to small rotation angles about the tracker axes. The
 lower plot shows the angle from the boresight to the Sun and to Earth's
 center. Gray periods have no solution.
 
-.. image:: ../_static/learning_adcs/attitude_sensors/star_tracker.png
-   :alt: Top, star tracker attitude error points: about x and y within about 15 arcsec, about the boresight up to about 100 arcsec, with gaps. Bottom, the boresight angles to the Sun and to Earth's center sweep between 0 and 180 degrees, and each gap lines up with one of them dropping below the 40-degree exclusion line.
-   :width: 100%
+``--save out`` writes the plot to ``out/star_tracker.png``. The dashed
+lines show the 40° Sun exclusion and the angle to Earth's limb.
 
-- The RMS error is 5.3, 5.3 and 40.3 arcsec about :math:`x`, :math:`y` and
-  the boresight :math:`z`, as set by the noise covariance.
-- The tracker has a solution in 689 of 1141 samples (60 %). The gaps line up
-  exactly with the times the Sun (239 samples) or Earth's center
-  (270 samples) is within 40° of the boresight (57 samples have both).
+- The RMS errors are 5.4, 5.4 and 39.7 arcsec about :math:`x`, :math:`y`
+  and the boresight :math:`z`.
+- The tracker has a solution in 539 of 1141 samples (47 %). The Sun blocks
+  239 samples and Earth blocks 460. Both conditions hold in 97 samples,
+  so the total number of missing readings is :math:`239+460-97=602`.
 - The Sun still blinds the tracker while the spacecraft is in eclipse: the
   model checks only the direction to the Sun.
 
@@ -77,13 +79,9 @@ the star tracker to remove the gyro drift when a solution returns.
    - Record the tracker with ``ResultsFormat(autonomous_star_tracker_clean=True,
      autonomous_star_tracker_reading=True)``. Rows without a solution are
      ``NaN``. ``StarTrackerPlot()`` plots the four quaternion components.
-   - The exclusion test uses the direction to Earth's *center*. Seen from
-     500 km, Earth's limb is about 68° from its center, so a
-     ``fov_half_angle`` that keeps the limb out of view also imposes an
-     exclusion of at least 68° around the Sun. Real trackers have separate
-     exclusion angles: about 25–45° for the Sun, about 15–30° beyond the
-     Earth limb (the angle from the boresight to Earth's center must exceed
-     :math:`\arcsin(R/r)` plus the limb exclusion), and about 10–20° for
-     the Moon. GenADCS has no Moon exclusion.
+   - Use separate angles in radians for the Sun, Earth limb and Moon.
+     For example, ``earth_limb_margin=np.deg2rad(15)`` requires about 83°
+     from nadir at 500 km altitude. Set ``moon_exclusion_half_angle`` to
+     enable a Moon exclusion cone. It defaults to zero.
    - Mount the tracker with ``orientation``: a quaternion from body to
      tracker axes. Point it away from the Sun and from nadir.

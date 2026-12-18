@@ -102,12 +102,16 @@ def _record_attitude_estimates(
 ) -> None:
     """Unpack one satellite's estimator log, including fields that move with its layout."""
     columns = packed_columns("estimate", "diagnostic")
-    # All modes share the space needed for the largest covariance. Missed
-    # readings occupy one column per fine sensor, just before the orbit log.
+    # All modes share the space needed for the largest covariance. The trailing
+    # blocks are missing fine readings, skipped updates and the orbit estimate.
     start, width = table.record_layout()
     columns["estimated_covariance"] = slice(start, start + width)
     end = estimates.shape[1] - orbit_width
-    columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
+    if resultsformat.skipped_measurements:
+        columns["skipped_measurements"] = slice(end - config[0].size, end)
+        end -= config[0].size
+    if resultsformat.expected_reading_missing:
+        columns["expected_reading_missing"] = slice(end - expected_reading_width(config), end)
 
     meta = table.augmented_meta()
     if meta is not None:
@@ -449,7 +453,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     estimator_flags, ctrl_log_flags = python_log_flags(resultsformat)
     # Validate the full set before any member of a constellation gets its first tick.
-    if estimator_flags & 0x3F0 and any(
+    if estimator_flags & 0x13F0 and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")

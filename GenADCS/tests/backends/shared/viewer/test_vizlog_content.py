@@ -3,6 +3,7 @@
 import re
 from datetime import datetime, timezone
 from importlib import import_module
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -257,7 +258,29 @@ def test_channels_that_cannot_be_rebuilt_are_left_out(tmp_path):
     np.testing.assert_array_equal(shared.read("sat_000", "boresight_body"), np.tile((0.0, 1.0, 0.0), (4, 1)))
 
     no_goal = _vizlog(tmp_path / "e", goal_attitude=None)
-    assert "pointing_err" not in no_goal and "boresight_body" not in no_goal
+    assert "pointing_err" not in no_goal
+    # The goals and adcs_goal still give the axis without a recorded goal attitude.
+    assert "boresight_body" in no_goal
+
+
+def test_the_boresight_arrow_follows_the_goal(log: VizLog, tmp_path: Path) -> None:
+    def arrows(vizlog: VizLog) -> dict[str, str]:
+        overlays = vizlog.scene["overlays"]
+        return {o["label"]: o["source"] for o in overlays if o["type"] == "arrow"}
+
+    assert arrows(log)["Boresight"] == "boresight_body"
+    # No arrow when the active goal's axis is unknown, not one along body +Z.
+    assert "Boresight" not in arrows(_vizlog(tmp_path / "unknown", adcs_goal=None))
+
+
+def test_the_estimated_boresight_uses_the_estimated_attitude(tmp_path: Path) -> None:
+    # Body from inertial: a quarter turn that takes inertial +Z to body +Y.
+    estimate = np.tile((np.sqrt(0.5), -np.sqrt(0.5), 0.0, 0.0), (4, 1))
+    goals = (NadirGoal(boresight=(0.0, 1.0, 0.0)), SunGoal(boresight=(0.0, 1.0, 0.0)))
+    log = _vizlog(tmp_path / "estimate", _satellite(goals=goals), estimated_attitude=estimate)
+    boresight = log.read("sat_000", "boresight_est")[:2]  # only these rows have a goal
+    np.testing.assert_allclose(boresight, np.tile((0.0, 0.0, 1.0), (2, 1)), atol=1e-7)
+    assert "boresight_est" in {o.get("source") for o in log.scene["overlays"]}
 
 
 # ---- render_video(keep_frames=True) never replaces an existing directory ----------------------

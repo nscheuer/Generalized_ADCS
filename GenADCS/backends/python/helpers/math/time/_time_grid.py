@@ -1,4 +1,6 @@
-"""Elapsed seconds on the solver time grid."""
+"""Solver times are elapsed seconds from the start of the run.
+See docs/source/CONVENTIONS.md.
+"""
 
 import math
 import sys

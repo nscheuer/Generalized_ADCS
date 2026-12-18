@@ -106,7 +106,7 @@ def _sensors(
     sensors = [
         Gyroscope(zero, unit, unit, 10.0, np.eye(3) * 1e-14, zero),
         Magnetometer(zero, unit, unit, 1e-3, np.eye(3) * 1e-16, zero),
-        # A 0.1 rad Sun and Earth exclusion cone (the default pi blanks it).
+        # A narrow Sun exclusion keeps the tracker available for this update.
         AutonomousStarTracker(
             zero, unit, tracker_mis, 10.0, np.eye(3) * 1e-14, zero, fov_half_angle=0.1
         ),

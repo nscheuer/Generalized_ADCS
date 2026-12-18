@@ -950,6 +950,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
+        let skipped = Array2::from_shape_vec(
+            (rows, sampler.specs.len()),
+            sampler.recorded_skipped.clone(),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        result.set_item("skipped_measurements", skipped.into_pyarray(py))?;
         if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));

@@ -14,9 +14,9 @@ def test_mrp_feedback_linearized_gain_validation() -> None:
     kp, kd = fb.to_matrices()
     assert kp.shape == (3, 3) and kd.shape == (3, 3)
     with pytest.raises(ValueError):
-        MRPFeedbackLinearized(kp=0.0, kd=1.0)
+        MRPFeedbackLinearized(kp=np.nan, kd=1.0)
     with pytest.raises(ValueError):
-        MRPFeedbackLinearized(kp=0.5, kd=-0.1)
+        MRPFeedbackLinearized(kp=0.5, kd=np.inf)
 
 
 def test_mrp_feedback_linearized_step_produces_restoring_torque() -> None:

@@ -150,6 +150,12 @@ def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
     return controllers
 
 
+def check_shape(name: str, value: np.ndarray, shape: tuple[int, ...]) -> None:
+    """Raise an error that names the setting when its shape is wrong."""
+    if value.shape != shape:
+        raise ValueError(f"{name} must have shape {shape}, got {value.shape}")
+
+
 def symmetric_geometry_inertia(value: object) -> np.ndarray:
     """Prepare one satellite's tensor without changing its input geometry.
 
@@ -199,6 +205,58 @@ def validate_wheel_torque(wheels: Collection[Any], *, is_model: bool = False) ->
             raise NotImplementedError(
                 f"ReactionWheel[{idx}].noise is not implemented for simulated wheel torque."
             )
+
+
+#: Settings that must be finite and positive. A sensor without saturation uses infinity.
+_POSITIVE_SETTINGS = (
+    "rotational_inertia",
+    "max_torque",
+    "max_momentum",
+    "max_dipole",
+    "saturation_value",
+)
+
+
+def _validate_device_settings(adcs: Any) -> None:
+    """Name the device and the setting when a vector, limit or field of view is invalid.
+
+    Constructors check these too, but a device can be edited before the run.
+    """
+    for group in _MODEL_DEVICE_GROUPS:
+        axis_size = 4 if group == "sensors" else 3
+        sizes = {"position": 3, "orientation": axis_size, "misalignment": axis_size}
+        for index, device in enumerate(getattr(adcs, group, ()) or ()):
+            label = f"{_type_name(device)}[{index}]"
+            for field, size in sizes.items():
+                value = getattr(device, field, None)
+                if value is None:
+                    continue
+                vector = np.asarray(value, dtype=np.float64)
+                nonzero = field == "orientation"
+                if (
+                    vector.shape != (size,)
+                    or not np.isfinite(vector).all()
+                    or (nonzero and not vector.any())
+                ):
+                    kind = "nonzero finite" if nonzero else "finite"
+                    raise ValueError(
+                        f"{label}.{field} must be a {kind} {size}-vector, got {value!r}"
+                    )
+            for field in _POSITIVE_SETTINGS:
+                value = getattr(device, field, None)
+                if value is None or (field == "saturation_value" and value == np.inf):
+                    continue
+                if not (np.isfinite(value) and value > 0.0):
+                    raise ValueError(f"{label}.{field} must be finite and positive, got {value!r}")
+            limit = np.pi if _type_name(device) == "AutonomousStarTracker" else np.pi / 2
+            for field, shape in (("fov_half_angle", ()), ("fov_half_angles", (2,))):
+                value = getattr(device, field, None)
+                if value is None:
+                    continue
+                angles = np.asarray(value, dtype=np.float64)
+                if angles.shape != shape or not ((angles > 0.0) & (angles <= limit)).all():
+                    bound = "pi" if limit == np.pi else "pi/2"
+                    raise ValueError(f"{label}.{field} must be in (0, {bound}], got {value!r}")
 
 
 def _validate_magnetorquers(adcs: Any, backend: str) -> None:
@@ -330,6 +388,7 @@ def validate_simulation_config(
     if adcs is None:
         return
 
+    _validate_device_settings(adcs)
     validate_wheel_torque(getattr(adcs, "reaction_wheels", ()) or ())
     _validate_magnetorquers(adcs, backend)
     _validate_initial_estimates(adcs)
@@ -456,6 +515,7 @@ def validate_model_satellite(satellite: Any, model: Any, backend: str = "Python"
                     f"model_satellite {group}[{index}] is named {model_name!r}; "
                     f"the satellite's is named {name!r}"
                 )
+    _validate_device_settings(model_adcs)
     validate_wheel_torque(getattr(model_adcs, "reaction_wheels", ()) or (), is_model=True)
     _validate_magnetorquers(model_adcs, backend)
     _validate_thrusters(model_adcs)

@@ -10,8 +10,8 @@ fn test_mrp_feedback_linearized_gain_validation() {
     let (kp, kd) = fb.to_matrices();
     assert_eq!(kp.len(), 3);
     assert_eq!(kd.len(), 3);
-    assert!(MRPFeedbackLinearized::new(0.0, 1.0).is_err());
-    assert!(MRPFeedbackLinearized::new(0.5, -0.1).is_err());
+    assert!(MRPFeedbackLinearized::new(f64::NAN, 1.0).is_err());
+    assert!(MRPFeedbackLinearized::new(0.5, f64::INFINITY).is_err());
 }
 
 #[test]

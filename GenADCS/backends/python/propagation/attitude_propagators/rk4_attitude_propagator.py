@@ -20,6 +20,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
+    rk4_with_wheel_events,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -33,8 +34,8 @@ from GenADCS.backends.python.state import (
 
 
 @njit(cache=True, nogil=True)
-def _attitude_derivative(
-    y: np.ndarray, epoch_jd: float, p: RuntimeParameters
+def attitude_derivative(
+    y: np.ndarray, epoch_jd: float, p: RuntimeParameters, step_start: np.ndarray
 ) -> np.ndarray:
     q = y[:4].copy()
     q /= np.sqrt(np.dot(q, q))
@@ -67,44 +68,9 @@ def _attitude_derivative(
             angular_momentum,
             omega_dot,
             p,
+            step_start,
         )
     return dy
-
-
-@njit(cache=True, nogil=True)
-def _rk4_attitude_step_on_orbit(
-    y: np.ndarray,
-    epoch_jd: float,
-    dt: float,
-    p: RuntimeParameters,
-    mid_position: np.ndarray,
-    mid_velocity: np.ndarray,
-    end_position: np.ndarray,
-    end_velocity: np.ndarray,
-) -> np.ndarray:
-    """Advance attitude by one RK4 step with the orbit given at the stage times.
-
-    Stage 1 uses the orbit in ``y``, stages 2 and 3 the orbit at ``dt / 2`` and
-    stage 4 the orbit at ``dt``. The result keeps the orbit of ``y``.
-    """
-    k1 = _attitude_derivative(y, epoch_jd, p)
-    stage = y + 0.5 * dt * k1
-    stage[7:10] = mid_position
-    stage[10:13] = mid_velocity
-    k2 = _attitude_derivative(stage, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    stage = y + 0.5 * dt * k2
-    stage[7:10] = mid_position
-    stage[10:13] = mid_velocity
-    k3 = _attitude_derivative(stage, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    stage = y + dt * k3
-    stage[7:10] = end_position
-    stage[10:13] = end_velocity
-    k4 = _attitude_derivative(stage, epoch_jd + dt / SECONDS_PER_DAY, p)
-    result = y + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-    result[:4] /= np.sqrt(np.dot(result[:4], result[:4]))
-    if p.wheel_commands.size:
-        project_wheel_momentum(result, p)
-    return result
 
 
 @njit(cache=True, nogil=True)
@@ -112,9 +78,7 @@ def _rk4_attitude_step(
     y: np.ndarray, epoch_jd: float, dt: float, p: RuntimeParameters
 ) -> np.ndarray:
     """Advance attitude by one RK4 step with the orbit frozen at ``y``."""
-    return _rk4_attitude_step_on_orbit(
-        y, epoch_jd, dt, p, y[7:10], y[10:13], y[7:10], y[10:13]
-    )
+    return rk4_with_wheel_events(y, epoch_jd, dt, p, attitude_derivative)
 
 
 @njit(cache=True, nogil=True)

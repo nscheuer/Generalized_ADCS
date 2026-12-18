@@ -11,6 +11,7 @@ file, and angles by the haversine formula on RA/Dec.
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +33,7 @@ RADIUS = 6_878_137.0
 EARTH_RADIUS = 6_378_137.0
 MOON_RADIUS = 1_737_400.0
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
-CONE = np.deg2rad(30.0)  # Sun exclusion cone of every tracker (Earth limb margin 0)
+CONE = np.deg2rad(30.0)  # Sun exclusion cone for the spinning spacecraft
 STAR_FOV = np.deg2rad(8.0)
 MOON_CONE = np.deg2rad(40.0)
 MAX_VMAG = 4.0
@@ -91,7 +92,7 @@ def _rotation(q: np.ndarray) -> np.ndarray:
 
 
 def _in_cone(direction_body: np.ndarray, half_angle: float) -> bool:
-    return direction_body[2] > 0 and np.arctan2(np.hypot(*direction_body[:2]), direction_body[2]) < half_angle
+    return np.arctan2(np.hypot(*direction_body[:2]), direction_body[2]) < half_angle
 
 
 def _start_attitude() -> np.ndarray:
@@ -202,18 +203,44 @@ def test_backends_agree_on_readings(runs: dict[str, dict]) -> None:
                                    atol=1e-4, err_msg=backend)
 
 
+@pytest.mark.parametrize("module", ("python", "cpp", "rust"))
+def test_sun_exclusion_uses_the_requested_angle(module: str) -> None:
+    sensors = import_module(f"GenADCS.backends.{module}.hardware.ADCS_subsystem.sensors")
+    args = (np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-10, np.zeros(3))
+
+    def sun(degrees: float) -> np.ndarray:
+        angle = np.deg2rad(degrees)
+        return 1.496e11 * np.array([np.sin(angle), 0.0, np.cos(angle)])
+
+    default = sensors.AutonomousStarTracker(*args)
+    assert default.fov_half_angle == np.pi / 6.0
+    assert not default.availability(IDENTITY, sun_inertial=sun(29.99))
+    assert default.availability(IDENTITY, sun_inertial=sun(30.01))
+
+    wide = sensors.AutonomousStarTracker(*args, np.deg2rad(120.0))
+    assert not wide.availability(IDENTITY, sun_inertial=sun(100.0))
+    assert not wide.availability(IDENTITY, sun_inertial=sun(119.99))
+    assert wide.availability(IDENTITY, sun_inertial=sun(120.01))
+    assert wide.availability(IDENTITY, sun_inertial=np.zeros(3))
+
+    # A direction exactly on the cone boundary leaves the tracker available.
+    side = np.array([1.0, 0.0, 0.0])
+    hemisphere = sensors.AutonomousStarTracker(*args, np.pi / 2.0)
+    assert hemisphere.availability(IDENTITY, sun_inertial=side)
+    assert not wide.availability(IDENTITY, sun_inertial=side)
+    full = sensors.AutonomousStarTracker(*args, np.pi)
+    assert not full.availability(IDENTITY, sun_inertial=sun(179.99))
+    assert full.availability(IDENTITY, sun_inertial=np.array([0.0, 0.0, -1.0]))
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_limb_and_wide_moon_exclusions(backend: str, tmp_path: Path) -> None:
+def test_limb_and_wide_sun_and_moon_exclusions(backend: str, tmp_path: Path) -> None:
     """A smaller eclipse sphere must not expose a star behind the tracker limb."""
     def direction(degrees):
         angle = np.deg2rad(degrees)
         return np.array([np.sin(angle), 0.0, np.cos(angle)])
 
-    def tracker(**kwargs):
-        return AutonomousStarTracker(
-            np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-10 * np.eye(3), np.zeros(3), CONE,
-            **kwargs,
-        )
+    args = (np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-10 * np.eye(3), np.zeros(3))
 
     # At 6,878,137 m the two spheres subtend 67.86 and 68.02 degrees.
     # The boresight is clear at 70 degrees from nadir. The two stars are
@@ -227,10 +254,12 @@ def test_limb_and_wide_moon_exclusions(backend: str, tmp_path: Path) -> None:
     # to the Moon as seen from this position. The Sun is 111.85 degrees away.
     epoch = 2460321.25
     trackers = [
-        tracker(min_stars=1, star_catalogue=hidden),
-        tracker(min_stars=1, star_catalogue=clear),
-        tracker(moon_exclusion_half_angle=np.deg2rad(120.0)),
-        tracker(moon_exclusion_half_angle=np.deg2rad(110.0)),
+        AutonomousStarTracker(*args, min_stars=1, star_catalogue=hidden),
+        AutonomousStarTracker(*args, min_stars=1, star_catalogue=clear),
+        AutonomousStarTracker(*args, moon_exclusion_half_angle=np.deg2rad(120.0)),
+        AutonomousStarTracker(*args, moon_exclusion_half_angle=np.deg2rad(110.0)),
+        AutonomousStarTracker(*args, fov_half_angle=np.deg2rad(120.0)),
+        AutonomousStarTracker(*args, fov_half_angle=np.deg2rad(110.0)),
     ]
     satellite = GenADCS.Satellite(
         GenADCS.SatelliteGeometry(4.0, np.diag([0.05, 0.05, 0.05])),
@@ -244,15 +273,18 @@ def test_limb_and_wide_moon_exclusions(backend: str, tmp_path: Path) -> None:
         satellite, env, GenADCS.DynamicsConfig(), state,
         GenADCS.CoupledSolver(GenADCS.CoupledRK4Propagator(0.1), tf=0.1, progress=False),
         backend=backend, resultsformat=GenADCS.ResultsFormat(
-            satellite_position=True, satellite_attitude=True, autonomous_star_tracker_clean=True,
+            satellite_position=True,
+            satellite_attitude=True,
+            autonomous_star_tracker_clean=True,
+            autonomous_star_tracker_reading=True,
         ),
     )
-    clean = result.satellites["sat_000"].fields["autonomous_star_tracker_clean"]
-    first = clean[0].reshape(-1, 4)
-    assert np.isnan(first[[0, 2]]).all()
-    assert np.isfinite(first[[1, 3]]).all()
+    for field in ("autonomous_star_tracker_clean", "autonomous_star_tracker_reading"):
+        first = result.satellites["sat_000"].fields[field][0].reshape(-1, 4)
+        assert np.isnan(first[[0, 2, 4]]).all()
+        assert np.isfinite(first[[1, 3, 5]]).all()
     log = VizLog.open(results_to_vizlog(result, tmp_path / "log"), mmap=False)
-    np.testing.assert_array_equal(log.read("sat_000", "user_sensor_active")[0], [0, 1, 0, 1])
+    np.testing.assert_array_equal(log.read("sat_000", "user_sensor_active")[0], [0, 1, 0, 1, 0, 1])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

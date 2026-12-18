@@ -1,3 +1,6 @@
+// Rotation vectors encode the axis times the angle in radians.
+// See docs/source/CONVENTIONS.md.
+
 #include "interpolation.hpp"
 #include <algorithm>
 #include <cmath>

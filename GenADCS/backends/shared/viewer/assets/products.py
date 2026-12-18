@@ -261,11 +261,21 @@ def build(
             builder = {"stars": _build_stars, "atmosphere": _build_atmosphere}.get(product.kind, _build_cube)
             files = builder(product, paths, out)
             manifest = {
-                "product": name, "description": product.description, "kind": product.kind,
-                "recipe_hash": rh, "params": product.params, "code_version": CODE_VERSION,
-                "inputs": {sid: {"sha256": input_sha[sid], "url": sources[sid]["url"]} for sid in product.inputs},
-                "frame": product.frame, "encoding": product.encoding,
-                "cube_convention": "OpenGL/Vulkan cube map; see ADCS/viz/assets/cubemap.py" if product.kind == "cube" else None,
+                "product": name,
+                "description": product.description,
+                "kind": product.kind,
+                "recipe_hash": rh,
+                "params": product.params,
+                "code_version": CODE_VERSION,
+                "inputs": {
+                    sid: {"sha256": input_sha[sid], "url": sources[sid]["url"]}
+                    for sid in product.inputs
+                },
+                "frame": product.frame,
+                "encoding": product.encoding,
+                "cube_convention": "OpenGL/Vulkan cube map; see GenADCS/backends/shared/viewer/assets/cubemap.py"
+                if product.kind == "cube"
+                else None,
                 "face_order": list(FACES) if product.kind == "cube" else None,
                 "attribution": [sources[sid]["attribution"] for sid in product.inputs],
                 "files": files, "build_seconds": round(time.perf_counter() - t0, 1),

@@ -18,6 +18,7 @@ import functools
 import inspect
 import threading
 import warnings
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from collections.abc import Mapping
 
@@ -41,10 +42,8 @@ class ConfigurationWarning(UserWarning):
 
 def _version() -> str:
     try:
-        from importlib.metadata import version
-
         return version("GenADCS")
-    except Exception:  # noqa: BLE001 - informational only
+    except PackageNotFoundError:
         return "unknown"
 
 
@@ -229,6 +228,8 @@ def inputs(result, backend: str | None = None) -> dict:
               "seed": int(configuration["seed"])}
     _restore_models(configuration, satellites, target, common)
     if not configuration["constellation"]:
+        if configuration.get("model_is_satellite", False):
+            common["model_satellite"] = satellites[0]
         return {"satellite": satellites[0], "dynamics": dynamics[0], "state": states[0], **common}
     return {
         "satellites": satellites[0] if len(satellites) == 1 else satellites,

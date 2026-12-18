@@ -6,8 +6,10 @@
 #include "../../helpers/math/time/conversions.hpp"
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -134,6 +136,7 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
   if (estimator) {
     fields.insert(estimator->record.begin(), estimator->record.end());
   }
+  skipped_.assign(sensors.size(), 0.0);
   std::map<std::string, int> offsets;
   int total = 0;
   int gnss_offset = 0;
@@ -225,13 +228,11 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
       "estimated_residual_dipole", "estimated_external_torque"};
   const SampleRows sensor_fields = sensors_.allocate(1);
   for (const auto &f : fields) {
-    if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" &&
-        f != "goal_attitude" && f != "goal_rate" &&
-        f != "feedforward_torque" && f != "feedforward_attitude" &&
-        f != "feedforward_rate" && f != "reference_torque" &&
-        f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
-        f != "thruster_enabled" &&
-        f != "expected_reading_missing" && !sensor_fields.count(f) &&
+    if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" && f != "goal_attitude" &&
+        f != "goal_rate" && f != "feedforward_torque" && f != "feedforward_attitude" &&
+        f != "feedforward_rate" && f != "reference_torque" && f != "commanded_wheel_torque" &&
+        f != "commanded_magnetic_dipole" && f != "thruster_enabled" &&
+        f != "expected_reading_missing" && f != "skipped_measurements" && !sensor_fields.count(f) &&
         !orbit_fields.count(f)) {
       est_fields_.insert(f);
     }
@@ -310,6 +311,9 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
           1, static_cast<Eigen::Index>(expected_missing_.size()),
           std::numeric_limits<double>::quiet_NaN());
     }
+    if (fields.count("skipped_measurements"))
+      scratch_["skipped_measurements"] = Eigen::MatrixXd::Constant(
+          1, static_cast<Eigen::Index>(skipped_.size()), std::numeric_limits<double>::quiet_NaN());
   }
   if (estimator)
     switch_estimator(estimator, true);
@@ -651,8 +655,12 @@ void SimulationSampler::sample(const Vector &state, double time,
   if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
     previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
   if (estimator_ && !blocked) {
+    const bool skipped_before = any_skipped();
     try {
       update_attitude(state, time);
+      if (auto it = scratch_.find("skipped_measurements"); it != scratch_.end())
+        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
+            skipped_.data(), static_cast<Eigen::Index>(skipped_.size()));
     } catch (const est::EstimatorFailure &failure) {
       if (!recover_)
         throw est::EstimatorFailure("C++ satellite " + std::to_string(satellite_index_) + " " +
@@ -668,6 +676,8 @@ void SimulationSampler::sample(const Vector &state, double time,
       if (previous_wheel_momenta_.size() > 0)
         previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
     }
+    if (!skipped_before)
+      report_first_skip(time);
   }
   // Keep advancing time and the sensor history even when a filter is
   // disabled or blocked. Its replacement predicts just one interval.
@@ -675,6 +685,24 @@ void SimulationSampler::sample(const Vector &state, double time,
   previous_time_ = time;
   if (!estimator_ || !estimator_valid())
     std::fill(expected_missing_.begin(), expected_missing_.end(), 0.0);
+}
+
+bool SimulationSampler::any_skipped() const {
+  return std::any_of(skipped_.begin(), skipped_.end(), [](double count) { return count > 0.0; });
+}
+
+// Say once per run that an update was skipped; the counts hold the rest.
+void SimulationSampler::report_first_skip(double time) const {
+  for (std::size_t i = 0; i < skipped_.size(); ++i) {
+    if (skipped_[i] > 0.0) {
+      std::ostringstream text;
+      text << "WARNING: measurement update of sensor " << i << " skipped at t = " << time
+           << " s (singular innovation covariance or non-finite prediction). "
+              "Record skipped_measurements to count all of them.\n";
+      std::cerr << text.str();
+      return;
+    }
+  }
 }
 
 const char *SimulationSampler::estimator_name() const {
@@ -727,6 +755,8 @@ void SimulationSampler::check_solution() {
 }
 
 void SimulationSampler::update_attitude(const Vector &state, double time) {
+  for (auto &device : devices_)
+    device.skipped = &skipped_[static_cast<std::size_t>(device.sensor_index)];
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const Eigen::Vector3d pos = orbit_reference(state).head<3>();
   const double jd = epoch_ + time / 86400.0;

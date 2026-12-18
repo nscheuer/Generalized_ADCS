@@ -1,4 +1,6 @@
 //! Rust implementations of the shared sensor measurement and estimation kernels.
+//! The body-to-sensor rotation applies orientation first, then misalignment.
+//! See docs/source/CONVENTIONS.md.
 
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
@@ -224,20 +226,19 @@ pub fn star_tracker_available(
     const LIMB_TOLERANCE_RAD: f64 = 1e-14;
     let angle = |v: Vec3| {
         let s = rotate_inertial_to_sensor(v, attitude, orientation, misalignment);
-        (s[2], s[0].hypot(s[1]).atan2(s[2]))
+        s[0].hypot(s[1]).atan2(s[2])
     };
     if let Some(v) = earth {
         let r = dot(v, v).sqrt();
         if !r.is_finite() || r <= EARTH_RADIUS_M {
             return false;
         }
-        if angle(v).1 <= (EARTH_RADIUS_M / r).asin() + earth_limb_margin + LIMB_TOLERANCE_RAD {
+        if angle(v) <= (EARTH_RADIUS_M / r).asin() + earth_limb_margin + LIMB_TOLERANCE_RAD {
             return false;
         }
     }
     if let Some(v) = sun {
-        let (z, a) = angle(v);
-        if z > 0.0 && a < fov_half_angle {
+        if v != [0.0; 3] && angle(v) < fov_half_angle {
             return false;
         }
     }

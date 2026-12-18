@@ -11,8 +11,14 @@ fn test_quaternion_pd_gain_validation() {
     let (kp, kd) = fb.to_matrices();
     assert_eq!(kp.len(), 3);
     assert_eq!(kd.len(), 3);
-    assert!(QuaternionPD::new(0.0, 1.0).is_err());
-    assert!(QuaternionPD::new(0.5, -0.1).is_err());
+    assert!(QuaternionPD::new(f64::NAN, 1.0).is_err());
+    assert!(QuaternionPD::new(0.5, f64::INFINITY).is_err());
+
+    let directed = [[1e-9, 9e-9, 0.0], [0.0, 1e-9, 0.0], [0.0, 0.0, 1e-9]];
+    let (_, kd) = QuaternionPD::new(0.0, directed).unwrap().to_matrices();
+    assert_eq!(kd, directed);
+    let check = crate::controllers::feedback::to_gain_matrix(directed.into(), "kd", false);
+    assert!(check.unwrap_err().contains("symmetric"));
 }
 
 #[test]
