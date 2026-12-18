@@ -30,16 +30,16 @@ impl MRP {
     }
     /// Create the rotation from a Quaternion object.
     #[staticmethod]
-    fn from_quaternion(py: Python<'_>, q: &PyAny) -> PyResult<Self> {
-        let q = pyvec(py, quatarg(py, q)?)?;
-        let p = quaternion_to_mrp(py, q.as_ref(py))?;
+    fn from_quaternion(py: Python<'_>, quaternion: &PyAny) -> PyResult<Self> {
+        let quaternion = pyvec(py, quatarg(py, quaternion)?)?;
+        let p = quaternion_to_mrp(py, quaternion.as_ref(py))?;
         Self::new(py, Some(p.as_ref(py)))
     }
     /// Create the rotation from the four components (w, x, y, z) of a scalar-first Hamilton
     /// quaternion.
     #[staticmethod]
-    fn from_quaternion_array(py: Python<'_>, q: &PyAny) -> PyResult<Self> {
-        let p = quaternion_to_mrp(py, q)?;
+    fn from_quaternion_array(py: Python<'_>, quaternion: &PyAny) -> PyResult<Self> {
+        let p = quaternion_to_mrp(py, quaternion)?;
         Self::new(py, Some(p.as_ref(py)))
     }
     /// Create the rotation by angle (rad) about axis, a nonzero 3-vector of any length.
@@ -50,15 +50,15 @@ impl MRP {
     }
     /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.
     #[staticmethod]
-    fn from_rotation_vector(py: Python<'_>, v: &PyAny) -> PyResult<Self> {
-        let q = rotation_vector_to_quaternion(py, v)?;
+    fn from_rotation_vector(py: Python<'_>, rotation_vector: &PyAny) -> PyResult<Self> {
+        let q = rotation_vector_to_quaternion(py, rotation_vector)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
     /// Create the rotation from a 3 x 3 direction cosine matrix. The matrix is not checked for
     /// orthonormality.
     #[staticmethod]
-    fn from_dcm(py: Python<'_>, m: &PyAny) -> PyResult<Self> {
-        let q = _dcm_to_quaternion(py, m)?;
+    fn from_dcm(py: Python<'_>, matrix: &PyAny) -> PyResult<Self> {
+        let q = _dcm_to_quaternion(py, matrix)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
     /// Return the shadow set -p / (p . p), which describes the same rotation. Raises ValueError for
@@ -104,17 +104,17 @@ impl MRP {
     }
     /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
     /// coordinates into body axes.
-    fn rotate(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        self.to_quaternion(py)?.rotate(py, v)
+    fn rotate(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+        self.to_quaternion(py)?.rotate(py, vector_i)
     }
     /// Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R v_inertial. Same
     /// as rotate.
-    fn inertial_to_body(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        self.rotate(py, v)
+    fn inertial_to_body(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+        self.rotate(py, vector_i)
     }
     /// Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse rotation.
-    fn body_to_inertial(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        self.to_quaternion(py)?.body_to_inertial(py, v)
+    fn body_to_inertial(&self, py: Python<'_>, vector_b: &PyAny) -> PyResult<PyObject> {
+        self.to_quaternion(py)?.body_to_inertial(py, vector_b)
     }
     /// Return a copy with the same components.
     fn normalized(&self) -> Self {
@@ -148,11 +148,11 @@ impl MRP {
     }
     /// Return this rotation times the inverse of reference, the rotation from reference to this
     /// one.
-    fn relative_to(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
+    fn relative_to(&self, py: Python<'_>, reference: &PyAny) -> PyResult<Self> {
         let a = self.to_quaternion(py)?;
         let b = Quaternion::new(
             py,
-            Some(pyvec(py, quatarg(py, other)?)?.as_ref(py)),
+            Some(pyvec(py, quatarg(py, reference)?)?.as_ref(py)),
             "Hamilton",
         )?;
         Self::from_quaternion(

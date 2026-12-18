@@ -56,9 +56,9 @@ fn relative_wheel_momentum_derivative(
 #[pyfunction]
 fn wheel_momentum_derivative(
     py: Python<'_>,
-    tau: &PyAny,
-    alpha: &PyAny,
-    axes: &PyAny,
+    wheel_torque: &PyAny,
+    angular_acceleration_b: &PyAny,
+    wheel_axes_b: &PyAny,
 ) -> PyResult<PyObject> {
     PyErr::warn(
         py,
@@ -66,12 +66,13 @@ fn wheel_momentum_derivative(
         "wheel_momentum_derivative assumes unit rotor inertia. Use relative_wheel_momentum_derivative with wheel_inertias.",
         1,
     )?;
-    let torque = vals(py, tau, "wheel_torque")?;
-    let alpha = fixed::<3>(py, alpha, "angular_acceleration")?;
-    let axes = wheel_axes(py, axes, torque.len())?;
+    let torque = vals(py, wheel_torque, "wheel_torque")?;
+    let angular_acceleration_b = fixed::<3>(py, angular_acceleration_b, "angular_acceleration")?;
+    let wheel_axes_b = wheel_axes(py, wheel_axes_b, torque.len())?;
     pyvec(
         py,
-        wheel_momentum_derivative_native(&torque, alpha, &axes).map_err(PyValueError::new_err)?,
+        wheel_momentum_derivative_native(&torque, angular_acceleration_b, &wheel_axes_b)
+            .map_err(PyValueError::new_err)?,
     )
 }
 
@@ -80,16 +81,16 @@ fn wheel_momentum_derivative(
 #[pyfunction]
 fn rigid_body_angular_acceleration(
     py: Python<'_>,
-    w: &PyAny,
-    t: &PyAny,
-    i: &PyAny,
+    angular_velocity_b: &PyAny,
+    torque_b: &PyAny,
+    inertia_b: &PyAny,
 ) -> PyResult<PyObject> {
-    let w = fixed::<3>(py, w, "angular_velocity")?;
-    let torque = fixed::<3>(py, t, "torque")?;
-    let inertia = mat3(py, i, "inertia")?;
+    let angular_velocity_b = fixed::<3>(py, angular_velocity_b, "angular_velocity")?;
+    let torque = fixed::<3>(py, torque_b, "torque")?;
+    let inertia = mat3(py, inertia_b, "inertia")?;
     pyvec(
         py,
-        rigid_body_angular_acceleration_native(w, torque, inertia)
+        rigid_body_angular_acceleration_native(angular_velocity_b, torque, inertia)
             .map_err(PyValueError::new_err)?,
     )
 }
@@ -100,20 +101,26 @@ fn rigid_body_angular_acceleration(
 #[pyfunction]
 fn wheel_coupled_angular_acceleration(
     py: Python<'_>,
-    w: &PyAny,
-    h: &PyAny,
-    axes: &PyAny,
-    t: &PyAny,
-    i: &PyAny,
+    angular_velocity_b: &PyAny,
+    wheel_momentum: &PyAny,
+    wheel_axes_b: &PyAny,
+    torque_b: &PyAny,
+    bus_inertia_b: &PyAny,
 ) -> PyResult<PyObject> {
-    let w = fixed::<3>(py, w, "angular_velocity")?;
-    let momentum = vals(py, h, "wheel_momentum")?;
-    let axes = wheel_axes(py, axes, momentum.len())?;
-    let torque = fixed::<3>(py, t, "torque")?;
-    let inertia = mat3(py, i, "bus_inertia")?;
+    let angular_velocity_b = fixed::<3>(py, angular_velocity_b, "angular_velocity")?;
+    let momentum = vals(py, wheel_momentum, "wheel_momentum")?;
+    let wheel_axes_b = wheel_axes(py, wheel_axes_b, momentum.len())?;
+    let torque = fixed::<3>(py, torque_b, "torque")?;
+    let inertia = mat3(py, bus_inertia_b, "bus_inertia")?;
     pyvec(
         py,
-        wheel_coupled_angular_acceleration_native(w, &momentum, &axes, torque, inertia)
-            .map_err(PyValueError::new_err)?,
+        wheel_coupled_angular_acceleration_native(
+            angular_velocity_b,
+            &momentum,
+            &wheel_axes_b,
+            torque,
+            inertia,
+        )
+        .map_err(PyValueError::new_err)?,
     )
 }

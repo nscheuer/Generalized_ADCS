@@ -52,21 +52,21 @@ impl Quaternion {
     }
     /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.
     #[staticmethod]
-    fn from_rotation_vector(py: Python<'_>, v: &PyAny) -> PyResult<Self> {
-        let q = rotation_vector_to_quaternion(py, v)?;
+    fn from_rotation_vector(py: Python<'_>, rotation_vector: &PyAny) -> PyResult<Self> {
+        let q = rotation_vector_to_quaternion(py, rotation_vector)?;
         Self::new(py, Some(q.as_ref(py)), "Hamilton")
     }
     /// Create the rotation from a 3 x 3 direction cosine matrix. Raises ValueError unless the
     /// matrix is a proper rotation (orthonormal with determinant +1).
     #[staticmethod]
-    fn from_dcm(py: Python<'_>, m: &PyAny) -> PyResult<Self> {
-        let a = mat3(py, m, "matrix")?;
+    fn from_dcm(py: Python<'_>, matrix: &PyAny) -> PyResult<Self> {
+        let a = mat3(py, matrix, "matrix")?;
         if !proper_dcm(a) {
             return Err(PyValueError::new_err(
                 "matrix must be a proper rotation matrix",
             ));
         }
-        let q = _dcm_to_quaternion(py, m)?;
+        let q = _dcm_to_quaternion(py, matrix)?;
         Self::new(py, Some(q.as_ref(py)), "Hamilton")
     }
     #[getter]
@@ -145,17 +145,17 @@ impl Quaternion {
     }
     /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
     /// coordinates into body axes.
-    fn rotate(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        pyvec(py, qrotate(self.q, fixed(py, v, "vector")?))
+    fn rotate(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+        pyvec(py, qrotate(self.q, fixed(py, vector_i, "vector")?))
     }
     /// Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R v_inertial. Same
     /// as rotate.
-    fn inertial_to_body(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        self.rotate(py, v)
+    fn inertial_to_body(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+        self.rotate(py, vector_i)
     }
     /// Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse rotation.
-    fn body_to_inertial(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        pyvec(py, qrotate(qconj(self.q), fixed(py, v, "vector")?))
+    fn body_to_inertial(&self, py: Python<'_>, vector_b: &PyAny) -> PyResult<PyObject> {
+        pyvec(py, qrotate(qconj(self.q), fixed(py, vector_b, "vector")?))
     }
     /// Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R v_gcrf.
     fn to_dcm(&self, py: Python<'_>) -> PyResult<PyObject> {

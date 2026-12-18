@@ -98,9 +98,9 @@ pub fn sentman_drag_coefficients(
 pub fn sentman_face_forces(
     py: Python<'_>,
     velocity_b: &PyAny,
-    density_kg_m3: f64,
+    density: f64,
     normals_b: &PyAny,
-    areas_m2: &PyAny,
+    areas: &PyAny,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
@@ -108,11 +108,15 @@ pub fn sentman_face_forces(
 ) -> PyResult<PyObject> {
     let velocity = vec3(py, velocity_b, "velocity_b")?;
     let normals = rows3(py, normals_b, "normals_b")?;
-    let areas = vals(py, areas_m2, "areas")?;
-    let p = parameters(gas_temperature, wall_temperature, accommodation, molecular_mass_amu);
-    let forces =
-        super::sentman::sentman_face_forces(velocity, density_kg_m3, &normals, &areas, &p)
-            .map_err(PyValueError::new_err)?;
+    let areas = vals(py, areas, "areas")?;
+    let p = parameters(
+        gas_temperature,
+        wall_temperature,
+        accommodation,
+        molecular_mass_amu,
+    );
+    let forces = super::sentman::sentman_face_forces(velocity, density, &normals, &areas, &p)
+        .map_err(PyValueError::new_err)?;
     let count = forces.len();
     let flat: Vec<f64> = forces.into_iter().flatten().collect();
     Ok(flat.to_pyarray(py).reshape([count, 3])?.into_py(py))
@@ -128,24 +132,28 @@ pub fn sentman_face_forces(
 #[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_force(
     py: Python<'_>,
-    relative_velocity_i: &PyAny,
+    velocity_relative_i: &PyAny,
     q_b_from_i: &PyAny,
-    density_kg_m3: f64,
+    density: f64,
     normals_b: &PyAny,
-    areas_m2: &PyAny,
+    areas: &PyAny,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
 ) -> PyResult<PyObject> {
-    let velocity = vec3(py, relative_velocity_i, "velocity")?;
+    let velocity = vec3(py, velocity_relative_i, "velocity")?;
     let q = quat(py, q_b_from_i)?;
     let normals = rows3(py, normals_b, "normals_b")?;
-    let areas = vals(py, areas_m2, "areas")?;
-    let p = parameters(gas_temperature, wall_temperature, accommodation, molecular_mass_amu);
-    let (force, _) =
-        super::sentman::sentman_drag(velocity, q, density_kg_m3, &normals, None, &areas, &p)
-            .map_err(PyValueError::new_err)?;
+    let areas = vals(py, areas, "areas")?;
+    let p = parameters(
+        gas_temperature,
+        wall_temperature,
+        accommodation,
+        molecular_mass_amu,
+    );
+    let (force, _) = super::sentman::sentman_drag(velocity, q, density, &normals, None, &areas, &p)
+        .map_err(PyValueError::new_err)?;
     Ok(out(py, force))
 }
 
@@ -156,32 +164,30 @@ pub fn sentman_drag_force(
 #[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_torque(
     py: Python<'_>,
-    relative_velocity_i: &PyAny,
+    velocity_relative_i: &PyAny,
     q_b_from_i: &PyAny,
-    density_kg_m3: f64,
+    density: f64,
     normals_b: &PyAny,
     arms_b: &PyAny,
-    areas_m2: &PyAny,
+    areas: &PyAny,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
 ) -> PyResult<PyObject> {
-    let velocity = vec3(py, relative_velocity_i, "velocity")?;
+    let velocity = vec3(py, velocity_relative_i, "velocity")?;
     let q = quat(py, q_b_from_i)?;
     let normals = rows3(py, normals_b, "normals_b")?;
     let arms = rows3(py, arms_b, "arms_b")?;
-    let areas = vals(py, areas_m2, "areas")?;
-    let p = parameters(gas_temperature, wall_temperature, accommodation, molecular_mass_amu);
-    let (_, torque) = super::sentman::sentman_drag(
-        velocity,
-        q,
-        density_kg_m3,
-        &normals,
-        Some(&arms),
-        &areas,
-        &p,
-    )
-    .map_err(PyValueError::new_err)?;
+    let areas = vals(py, areas, "areas")?;
+    let p = parameters(
+        gas_temperature,
+        wall_temperature,
+        accommodation,
+        molecular_mass_amu,
+    );
+    let (_, torque) =
+        super::sentman::sentman_drag(velocity, q, density, &normals, Some(&arms), &areas, &p)
+            .map_err(PyValueError::new_err)?;
     Ok(out(py, torque))
 }

@@ -13,7 +13,9 @@ impl MagneticFieldModel {
     }
 
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
-    fn field_inertial_tesla(&self, _position_inertial_m: &PyAny, _epoch_jd: f64) -> PyResult<()> {
+    fn field_inertial_tesla(&self, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<()> {
+        // The arguments carry the Python backend's names. This base class reads none.
+        let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
         ))
@@ -22,17 +24,19 @@ impl MagneticFieldModel {
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
     fn field_and_rate_inertial_tesla(
         &self,
-        _position_inertial_m: &PyAny,
-        _velocity_inertial_m_s: &PyAny,
-        _epoch_jd: f64,
+        position_inertial_m: &PyAny,
+        velocity_inertial_m_s: &PyAny,
+        epoch_jd: f64,
     ) -> PyResult<()> {
+        let _ = (position_inertial_m, velocity_inertial_m_s, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
         ))
     }
 
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
-    fn field(&self, _position_inertial_m: &PyAny, _epoch_jd: f64) -> PyResult<()> {
+    fn field(&self, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<()> {
+        let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
         ))

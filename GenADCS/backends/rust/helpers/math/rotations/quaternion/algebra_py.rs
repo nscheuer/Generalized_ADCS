@@ -10,13 +10,16 @@ fn _quaternion_norm(py: Python<'_>, q: &PyAny) -> PyResult<f64> {
 }
 /// Convert a JPL quaternion (x, y, z, w) to the scalar-first Hamilton quaternion (w, -x, -y, -z).
 #[pyfunction]
-fn _jpl_to_hamilton(py: Python<'_>, q: &PyAny) -> PyResult<PyObject> {
-    pyvec(py, jpl_to_hamilton_native(fixed(py, q, "quaternion")?))
+fn _jpl_to_hamilton(py: Python<'_>, q_jpl: &PyAny) -> PyResult<PyObject> {
+    pyvec(py, jpl_to_hamilton_native(fixed(py, q_jpl, "quaternion")?))
 }
 /// Convert a scalar-first Hamilton quaternion (w, x, y, z) to the JPL quaternion (-x, -y, -z, w).
 #[pyfunction]
-fn _hamilton_to_jpl(py: Python<'_>, q: &PyAny) -> PyResult<PyObject> {
-    pyvec(py, hamilton_to_jpl_native(fixed(py, q, "quaternion")?))
+fn _hamilton_to_jpl(py: Python<'_>, q_hamilton: &PyAny) -> PyResult<PyObject> {
+    pyvec(
+        py,
+        hamilton_to_jpl_native(fixed(py, q_hamilton, "quaternion")?),
+    )
 }
 /// Return the quaternion conjugate (w, -x, -y, -z).
 #[pyfunction]
@@ -31,21 +34,33 @@ fn _inverse(py: Python<'_>, q: &PyAny) -> PyResult<PyObject> {
 /// Return the Hamilton product of two scalar-first quaternions. As rotations, the right factor is
 /// applied first.
 #[pyfunction]
-fn _multiply(py: Python<'_>, a: &PyAny, b: &PyAny) -> PyResult<PyObject> {
-    pyvec(py, multiply_native(fixed(py, a, "left quaternion")?, fixed(py, b, "right quaternion")?))
+fn _multiply(py: Python<'_>, p: &PyAny, q: &PyAny) -> PyResult<PyObject> {
+    pyvec(
+        py,
+        multiply_native(
+            fixed(py, p, "left quaternion")?,
+            fixed(py, q, "right quaternion")?,
+        ),
+    )
 }
 /// Return target times the inverse of reference, normalized and with a non-negative scalar part.
 #[pyfunction]
-fn _relative_quaternion(py: Python<'_>, r: &PyAny, t: &PyAny) -> PyResult<PyObject> {
-    let result = relative_quaternion_native(fixed(py, r, "reference")?, fixed(py, t, "target")?)
-        .map_err(PyValueError::new_err)?;
+fn _relative_quaternion(py: Python<'_>, reference: &PyAny, target: &PyAny) -> PyResult<PyObject> {
+    let result = relative_quaternion_native(
+        fixed(py, reference, "reference")?,
+        fixed(py, target, "target")?,
+    )
+    .map_err(PyValueError::new_err)?;
     pyvec(py, result)
 }
 /// Rotate a 3-vector by a scalar-first Hamilton quaternion. An attitude quaternion maps GCRF
 /// coordinates into body axes.
 #[pyfunction]
-fn _rotate_vector(py: Python<'_>, q: &PyAny, v: &PyAny) -> PyResult<PyObject> {
-    pyvec(py, rotate_vector_native(fixed(py, q, "quaternion")?, fixed(py, v, "vector")?))
+fn _rotate_vector(py: Python<'_>, q: &PyAny, vector: &PyAny) -> PyResult<PyObject> {
+    pyvec(
+        py,
+        rotate_vector_native(fixed(py, q, "quaternion")?, fixed(py, vector, "vector")?),
+    )
 }
 /// Return the 3 x 3 direction cosine matrix R of a scalar-first Hamilton quaternion. For an
 /// attitude quaternion, v_body = R v_gcrf.

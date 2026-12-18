@@ -11,26 +11,26 @@ fn cross(py: Python<'_>, a: &PyAny, b: &PyAny) -> PyResult<PyObject> {
 
 /// Return the Euclidean norm of a vector.
 #[pyfunction]
-fn norm(py: Python<'_>, v: &PyAny) -> PyResult<f64> {
-    Ok(vector_norm(&vals(py, v, "vector")?))
+fn norm(py: Python<'_>, vector: &PyAny) -> PyResult<f64> {
+    Ok(vector_norm(&vals(py, vector, "vector")?))
 }
 
 /// Return the vector divided by its norm, or a zero vector when the norm is zero.
 #[pyfunction]
-fn normalize(py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-    pyvec(py, vector_normalize(&vals(py, v, "vector")?))
+fn normalize(py: Python<'_>, vector: &PyAny) -> PyResult<PyObject> {
+    pyvec(py, vector_normalize(&vals(py, vector, "vector")?))
 }
 
 /// Return the vector divided by its norm. Raises ValueError for a zero vector.
 #[pyfunction]
-fn unit(py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-    let value = vector_unit(&vals(py, v, "vector")?).map_err(PyValueError::new_err)?;
+fn unit(py: Python<'_>, vector: &PyAny) -> PyResult<PyObject> {
+    let value = vector_unit(&vals(py, vector, "vector")?).map_err(PyValueError::new_err)?;
     pyvec(py, value)
 }
 
 /// Return the 3 x 3 skew-symmetric matrix S of a 3-vector a, for which S b is the cross product a x
 /// b.
 #[pyfunction]
-fn skew(py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-    pyvec(py, vector_skew(fixed::<3>(py, v, "vector")?))
+fn skew(py: Python<'_>, vector: &PyAny) -> PyResult<PyObject> {
+    pyvec(py, vector_skew(fixed::<3>(py, vector, "vector")?))
 }

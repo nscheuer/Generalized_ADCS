@@ -178,15 +178,15 @@ impl State {
     }
     /// Create the native state from a Python-backend State.
     #[staticmethod]
-    fn from_python(py: Python<'_>, value: &PyAny) -> PyResult<Self> {
+    fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
         let attitude = Py::new(
             py,
-            crate::attitude_state_py::AttitudeState::from_python(py, value.getattr("attitude")?)?,
+            crate::attitude_state_py::AttitudeState::from_python(py, state.getattr("attitude")?)?,
         )?;
-        let orbit = Py::new(py, OrbitalState::from_python(py, value.getattr("orbit")?)?)?;
+        let orbit = Py::new(py, OrbitalState::from_python(py, state.getattr("orbit")?)?)?;
         let internal = Py::new(
             py,
-            InternalState::from_python(py, value.getattr("internal")?)?,
+            InternalState::from_python(py, state.getattr("internal")?)?,
         )?;
         Ok(Self {
             attitude,

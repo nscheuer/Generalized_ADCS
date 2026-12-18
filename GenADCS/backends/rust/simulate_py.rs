@@ -3,15 +3,15 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-/// Indices of the rows of `times` that end a whole step `k` with `k % every == 0`.
+/// Indices of the rows of `times_s` that end a whole step `k` with `k % every == 0`.
 #[pyfunction]
 pub fn recorded_rows(
     py: Python<'_>,
-    times: PyReadonlyArray1<'_, f64>,
+    times_s: PyReadonlyArray1<'_, f64>,
     dt: f64,
     every: usize,
 ) -> PyResult<PyObject> {
-    let rows = crate::simulate::recorded_rows(&times.as_array().to_vec(), dt, every)
+    let rows = crate::simulate::recorded_rows(&times_s.as_array().to_vec(), dt, every)
         .map_err(PyValueError::new_err)?;
     Ok(rows.into_pyarray(py).into_py(py))
 }

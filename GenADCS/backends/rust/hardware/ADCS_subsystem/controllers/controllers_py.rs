@@ -509,7 +509,8 @@ impl PyNoController {
     }
 
     /// Accept any sequence of onboard sensors: this controller requires no particular sensor.
-    fn validate_sensors(&self, _sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let _ = sensors;
         Ok(())
     }
 
@@ -1081,7 +1082,8 @@ impl PyAttitudeController {
     }
 
     /// Accept any sequence of onboard sensors: this controller requires no particular sensor.
-    fn validate_sensors(&self, _sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let _ = sensors;
         Ok(())
     }
 
