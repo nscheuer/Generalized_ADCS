@@ -15,10 +15,13 @@ use adcs_subsystem::state_machine::{
 };
 use obc_subsystem::runtime::{
     init_obc_work, merge_adcs_command, rate_norm, step_obc_with_matches, OBCRuntime,
+    PendingReadings,
 };
 
 use super::process_model::{ProcessModel, THRUSTER};
-use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
+use super::simulation_sampling::{
+    EstimateState, ModelSatellite, SimulationSampler, SENSOR_GYROSCOPE,
+};
 use super::Runtime;
 
 /// The OBC sees either an unsampled prior at startup or the last live estimate.
@@ -78,6 +81,7 @@ fn compute_obc_cond_inputs(
     estimate: &ObcEstimate,
     ideal_attitude: bool,
     rate: [f64; 3],
+    pending: &mut PendingReadings,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
 ) -> Result<(f64, f64, bool, f64, [f64; 3]), String> {
@@ -122,6 +126,7 @@ fn compute_obc_cond_inputs(
                 .min(1.0);
             ace_rad = 2.0 * dq.acos();
         }
+        pending.rate_error = pending.gyro && gw.iter().all(|x| x.is_finite());
         if obc_rt.has_rate_err_cond && gw[0].is_finite() {
             let dw0 = rate[0] - gw[0];
             let dw1 = rate[1] - gw[1];
@@ -592,8 +597,17 @@ impl ControlLoopContext {
             }
             _ => [f64::NAN; 3],
         };
+        let mut pending = PendingReadings::default();
         let mut est_valid = estimate.health == Health::Valid;
         let y = if let Some(policy) = sampler.onboard {
+            if t == 0.0 {
+                // A determination has no rate prior. Defer only an installed
+                // gyro, never an absent estimator, orbit or goal.
+                pending.gyro = !policy.ideal_rate
+                    && estimate.health == Health::Acquiring
+                    && sampler.specs.iter().any(|s| s.kind == SENSOR_GYROSCOPE);
+                pending.wheels = sampler.wheel_speeds.is_some() && y.len() > 13;
+            }
             est_valid &= estimate.quaternion.is_some();
             sampler.goal_state_into(y, &mut self.scratch_goal);
             if policy.ideal_attitude {
@@ -619,6 +633,7 @@ impl ControlLoopContext {
             &estimate,
             sampler.onboard.is_some_and(|p| p.ideal_attitude),
             rate,
+            &mut pending,
             runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
             runtime.radius,
         )?;
@@ -637,6 +652,7 @@ impl ControlLoopContext {
             sun_pos,
             est_valid,
             rate_norm(rate[0], rate[1], rate[2]),
+            pending,
             self.live.as_mut().map(|live| live.matched.as_mut_slice()),
         );
         if let Some(live) = &self.live {
