@@ -30,6 +30,7 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EstimatorLive,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -238,7 +239,7 @@ def _integrate_adaptive_chunk(
     est_rt=None,
     est_inherit: int = 0,
     est_work: np.ndarray | None = None,
-    live=None,
+    live: EstimatorLive | None = None,
     cov_start: int = 7,
     estimates: np.ndarray | None = None,
     estimator_flags: int = 0,
@@ -502,6 +503,7 @@ def _integrate_adaptive_chunk(
                         adcs_work,
                         kind,
                         live.q,
+                        live.w,
                         int(sm_scalars[1]),
                         int(sm_scalars[2]),
                         int(sm_scalars[3]),

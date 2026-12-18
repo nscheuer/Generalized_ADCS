@@ -48,9 +48,12 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEAbove,
     ACEBelow,
     ACEMonitor,
+    AngularRateMonitor,
     CovarianceAbove,
     Mode,
     OBCSubsystem,
+    RateAbove,
+    RateBelow,
     RateErrorAbove,
     RateErrorBelow,
     StateMachine,
@@ -225,3 +228,67 @@ def test_rate_guards_need_an_attitude_only_for_moving_free_roll(
         )
         modes = result.satellites["sat_000"].fields["obc_mode"]
         np.testing.assert_array_equal(modes[:, 0], [expected] * 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", SOLVERS)
+@pytest.mark.parametrize(
+    "guard", [RateAbove, RateBelow, RateErrorAbove, RateErrorBelow, AngularRateMonitor]
+)
+def test_obc_rate_guards_use_active_estimator(
+    backend: str,
+    path: str,
+    guard: type[RateAbove | RateBelow | RateErrorAbove | RateErrorBelow | AngularRateMonitor],
+) -> None:
+    # The selected mode overrides an inherited, faster prior. With no samples
+    # and no torques the spherical body's estimated rate stays at its prior.
+    threshold = 2 / 64
+    target = 3 / 64
+    z = np.array([0.0, 0.0, 1.0])
+    zero = np.zeros(3)
+    condition = guard(threshold)
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="start",
+            modes=[Mode(n, bindings={"adcs": "track"}) for n in ("start", "safe")],
+            transitions=[]
+            if isinstance(condition, AngularRateMonitor)
+            else [Transition("start", "safe", condition)],
+        ),
+        fdir=FDIR([condition], safe_mode="safe")
+        if isinstance(condition, AngularRateMonitor)
+        else None,
+    )
+    orbit = OrbitalState.from_cartesian(
+        position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
+    )
+    for prior in (1 / 128, target):
+        mode = ADCSMode(
+            "track",
+            goal=AngularRateGoal(z * target),
+            estimator=AttitudeMEKF(IDENTITY, z * prior, 1e-3 * np.eye(6), 1e-10),
+            sensors={"*": False},
+        )
+        adcs = ADCSSubsystem(
+            sensors=[Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), zero)],
+            estimator=AttitudeMEKF(IDENTITY, z * 0.1, 1e-3 * np.eye(6), 1e-10),
+            state_machine=ADCSStateMachine(initial="track", modes=[mode]),
+        )
+        value = abs(prior - target) if guard in (RateErrorAbove, RateErrorBelow) else prior
+        trips = value < threshold if guard in (RateBelow, RateErrorBelow) else value > threshold
+        # Both the true speed and true tracking error cross their respective
+        # thresholds between runs. Neither changes the available onboard rate.
+        for truth in (-1 / 64, target):
+            result = simulate(
+                Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+                Environment(),
+                DynamicsConfig(),
+                State(AttitudeState(IDENTITY, z * truth), orbit),
+                _solver(path),
+                backend=backend,
+                resultsformat=ResultsFormat(obc_mode=True, satellite_rate=True),
+            )
+            satellite = result.satellites["sat_000"]
+            assert satellite.obc_mode is not None and satellite.satellite_rate is not None
+            np.testing.assert_array_equal(satellite.obc_mode[:, 0], [int(trips)] * 3)
+            np.testing.assert_allclose(satellite.satellite_rate[:, 2], truth, atol=1e-14)

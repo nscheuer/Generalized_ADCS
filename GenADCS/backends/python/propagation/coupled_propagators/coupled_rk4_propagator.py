@@ -189,6 +189,7 @@ def _integrate_chunk(
                 adcs_work,
                 kind,
                 live.q,
+                live.w,
                 int(sm_scalars[1]),
                 int(sm_scalars[2]),
                 int(sm_scalars[3]),

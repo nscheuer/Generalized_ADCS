@@ -375,10 +375,12 @@ def compute_obc_cond_inputs(
     runtime,
     estimator_kind: int,
     estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
     estimate_p: np.ndarray,
     unavailable: bool = False,
+    failed: bool = False,
 ):
-    """Compute (ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid) for OBC."""
+    """Resolve OBC comparisons from the selected prior or last completed update."""
     ace_rad = np.nan
     rate_err = np.nan
     cold = estimate_p.size > 0 and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
@@ -387,6 +389,10 @@ def compute_obc_cond_inputs(
         and not cold
         and (not estimator_kind or (np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)))
     )
+    # Determinations have no rate prior during acquisition. A failed
+    # estimate must never switch the OBC back to the simulated body rate.
+    rate = estimate_w if estimator_kind and est_valid else y[4:7]
+    body_rate = np.nan if failed else _rate_norm(rate[0], rate[1], rate[2])
     # A moving direction needs a roll reference to express its rate in body axes.
     if (
         (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond)
@@ -416,10 +422,10 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and np.isfinite(w_g_ref[0]):
-            dw0 = y[4] - w_g_ref[0]
-            dw1 = y[5] - w_g_ref[1]
-            dw2 = y[6] - w_g_ref[2]
+        if obc_runtime.has_rate_err_cond and not failed and np.isfinite(w_g_ref[0]):
+            dw0 = rate[0] - w_g_ref[0]
+            dw1 = rate[1] - w_g_ref[1]
+            dw2 = rate[2] - w_g_ref[2]
             rate_err = _rate_norm(dw0, dw1, dw2)
     cov_trace = np.trace(estimate_p) if estimator_kind else np.nan
     in_eclipse = False
@@ -441,7 +447,7 @@ def compute_obc_cond_inputs(
             in_eclipse = in_u or in_p
     if not est_valid:
         cov_trace = np.nan
-    return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
+    return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, bool(est_valid), body_rate
 
 
 @register_jitable
@@ -475,6 +481,7 @@ def initial_obc_inputs(
         runtime,
         est_rt.kinds[idx],
         est_rt.quaternions[idx],
+        est_rt.rates[idx],
         est_rt.covariances[idx, : n * n].reshape((n, n)),
     )
 
@@ -520,7 +527,7 @@ def init_control_loop_state(
         apply_hw_mask(obc_runtime.state_rw_mask[init_obc_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_obc_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_obc_state], runtime.thruster_enabled)
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = (
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev, init_speed = (
             initial_obc_inputs(
                 obc_runtime,
                 adcs_sm_runtime,
@@ -535,8 +542,21 @@ def init_control_loop_state(
             )
         )
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
-            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
-            init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
+            y,
+            0.0,
+            initial_jd,
+            dt * obc_every,
+            obc_runtime,
+            obc_work,
+            init_ace,
+            init_cov,
+            init_ecl,
+            init_rerr,
+            init_sx,
+            init_sy,
+            init_sz,
+            init_ev,
+            init_speed,
         )
         if entered_0 >= 0:
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
@@ -599,6 +619,7 @@ def step_obc_and_sm(
     adcs_work: np.ndarray,
     estimator_kind: int,
     estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
     active_obc_mode: int,
     active_adcs_mode: int,
     active_adcs_goal: int,
@@ -625,7 +646,7 @@ def step_obc_and_sm(
     old_thrusters = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
-        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = (
+        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid, body_rate = (
             compute_obc_cond_inputs(
                 obc_runtime,
                 adcs_sm_runtime,
@@ -635,8 +656,10 @@ def step_obc_and_sm(
                 runtime,
                 estimator_kind,
                 estimate_q,
+                estimate_w,
                 np.empty((0, 0)),
                 est_work is not None and est_work[UNAVAILABLE] != 0.0,
+                est_work is not None and est_work[FAULT_AGE] > 0,
             )
         )
         if est_work is not None:
@@ -644,8 +667,21 @@ def step_obc_and_sm(
             if est_work[UNAVAILABLE]:
                 cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
-            y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
-            ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+            y,
+            elapsed_s,
+            cur_jd,
+            dt_obc,
+            obc_runtime,
+            obc_work,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+            body_rate,
         )
         if entered_s >= 0:
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])

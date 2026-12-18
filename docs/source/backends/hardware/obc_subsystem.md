@@ -166,6 +166,21 @@ epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
 seconds as tied. Two genuinely different deadlines can fall on the same tick
 and still be ordered by time.
 
+## Body rate for transitions and fault monitors
+
+`RateAbove`, `RateBelow` and `AngularRateMonitor` compare the magnitude of
+the onboard body rate. `RateErrorAbove` and `RateErrorBelow` subtract the
+goal rate before taking the magnitude. With an active rate filter, the OBC
+uses the prior of the selected ADCS mode at time zero, then the last
+completed estimate. The OBC runs before sensor sampling, so a gyro update
+can change the decision on the next OBC tick at the earliest. Older runs
+used the simulated body rate and may switch modes at different times.
+
+Modes without an estimator and QUEST, TRIAD or REQUEST before their first
+fix still use the simulated rate. Once a determination acquires a solution,
+it supplies its gyro-based rate. A failed filter leaves these rate
+comparisons unavailable. Use `EstimatorFailed()` for recovery.
+
 ## Attitude estimator health
 
 By default, `simulate()` stops on a detected numerical failure. To model

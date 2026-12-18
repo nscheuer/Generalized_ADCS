@@ -197,8 +197,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double rate_err = std::numeric_limits<double>::quiet_NaN(),
               double sun_x = std::numeric_limits<double>::quiet_NaN(),
               double sun_y = std::numeric_limits<double>::quiet_NaN(),
-              double sun_z = std::numeric_limits<double>::quiet_NaN(),
-              bool est_valid = true);
+              double sun_z = std::numeric_limits<double>::quiet_NaN(), bool est_valid = true,
+              std::optional<double> rate_magnitude = std::nullopt);
 
 std::tuple<int, int, int>
 step_obc(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,

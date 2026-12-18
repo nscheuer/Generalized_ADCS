@@ -214,6 +214,9 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     bool init_ev = sampler.estimator_valid();
     Eigen::Vector4d init_q =
         sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
+    Eigen::Vector3d init_rate = sampler.has_estimator() && init_ev
+                                    ? sampler.estimate().rate
+                                    : Eigen::Vector3d(y.segment<3>(4));
     double init_cov = sampler.has_estimator() && init_ev ? sampler.estimate().covariance.trace()
                                                          : std::numeric_limits<double>::quiet_NaN();
     if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty()) {
@@ -225,6 +228,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                 !dynamic_cast<const est::AttitudeTRIAD *>(prior) &&
                 !dynamic_cast<const est::AttitudeREQUEST *>(prior);
       init_q = prior ? prior->quaternion : Eigen::Vector4d(y.head<4>());
+      // QUEST, TRIAD and REQUEST have no rate prior before their first sample.
+      init_rate = prior && init_ev ? prior->rate : Eigen::Vector3d(y.segment<3>(4));
       init_cov =
           prior && init_ev ? prior->covariance.trace() : std::numeric_limits<double>::quiet_NaN();
     }
@@ -243,8 +248,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
         init_ace = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
-        init_rate_err = omni::hardware::obc::rate_norm(
-            y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
+        init_rate_err = omni::hardware::obc::rate_norm(init_rate[0] - gw[0], init_rate[1] - gw[1],
+                                                       init_rate[2] - gw[2]);
       }
     }
     bool init_ecl = false;
@@ -266,11 +271,10 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       }
     }
     obc_work[omni::hardware::obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
-    const auto [st, cm, cg, entered_state, fired_tc_idx] =
-        omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
-                                           obc_rt, obc_work, init_ace, init_cov,
-                                           init_ecl, init_rate_err, init_sx,
-                                           init_sy, init_sz, init_ev);
+    const auto [st, cm, cg, entered_state, fired_tc_idx] = omni::hardware::obc::step_obc_core(
+        y, 0.0, initial_jd, dt * obc_every, obc_rt, obc_work, init_ace, init_cov, init_ecl,
+        init_rate_err, init_sx, init_sy, init_sz, init_ev,
+        omni::hardware::obc::rate_norm(init_rate[0], init_rate[1], init_rate[2]));
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -420,6 +424,12 @@ bool ControlLoopContext::on_step_pre_record(
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
     if (obc_rt.session) obc_rt.pause_for_commands(elapsed_now, y, obc_work);
+    // Use the last completed update, before sampling sensors on this tick.
+    Eigen::Vector3d rate = y.segment<3>(4);
+    if (sampler.estimator_failed())
+      rate.setConstant(std::numeric_limits<double>::quiet_NaN());
+    else if (sampler.has_estimator() && sampler.estimator_valid())
+      rate = sampler.estimate().rate;
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
     double rate_err = std::numeric_limits<double>::quiet_NaN();
     if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
@@ -434,8 +444,8 @@ bool ControlLoopContext::on_step_pre_record(
         ace_rad = 2.0 * std::acos(dq);
       }
       if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
-        rate_err = omni::hardware::obc::rate_norm(
-            y[4] - gw[0], y[5] - gw[1], y[6] - gw[2]);
+        rate_err =
+            omni::hardware::obc::rate_norm(rate[0] - gw[0], rate[1] - gw[1], rate[2] - gw[2]);
       }
     }
     const double cov_trace = sampler.has_estimator() && sampler.estimator_valid()
@@ -461,11 +471,10 @@ bool ControlLoopContext::on_step_pre_record(
     }
     obc_work[omni::hardware::obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
     const bool est_valid = sampler.estimator_valid();
-    const auto [st, cm, cg, entered_state, fired_tc_idx] =
-        omni::hardware::obc::step_obc_core(
-            y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work,
-            ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
-            est_valid);
+    const auto [st, cm, cg, entered_state, fired_tc_idx] = omni::hardware::obc::step_obc_core(
+        y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work, ace_rad, cov_trace, in_eclipse,
+        rate_err, sun_x, sun_y, sun_z, est_valid,
+        omni::hardware::obc::rate_norm(rate[0], rate[1], rate[2]));
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
