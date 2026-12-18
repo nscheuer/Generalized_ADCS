@@ -127,7 +127,9 @@ impl State {
         julian_date: f64,
         ephemeris: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let value = if record.hasattr("dtype")? {
+        // NumPy structured scalars also have a dtype. Indexing one with 0
+        // would select its quaternion instead of the whole record.
+        let value = if record.is_instance(py.import("numpy")?.getattr("ndarray")?)? {
             record.get_item(0)?
         } else {
             record

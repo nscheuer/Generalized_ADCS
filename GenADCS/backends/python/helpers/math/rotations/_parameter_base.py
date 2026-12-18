@@ -27,7 +27,10 @@ class RotationParameter:
 
     @classmethod
     def from_quaternion_array(cls, quaternion: np.ndarray) -> "RotationParameter":
-        return cls(cls._from_hamilton(np.asarray(quaternion, dtype=np.float64)))
+        values = np.asarray(quaternion, dtype=np.float64)
+        if values.shape != (4,) or not np.all(np.isfinite(values)) or not np.any(values):
+            raise ValueError("quaternion must be a finite, nonzero 4-vector")
+        return cls(cls._from_hamilton(values))
 
     @classmethod
     def from_axis_angle(cls, axis: np.ndarray, angle: float) -> "RotationParameter":

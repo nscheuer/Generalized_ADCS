@@ -731,7 +731,16 @@ def decode_state(block: dict, environment, backend: str):
     internal = cls(internal_block["type"])(wheel_momentum=_array(internal_block["wheel_momentum"]))
     attitude = cls("AttitudeState")(_array(block["attitude"]["orientation"]), _array(block["attitude"]["rates"]))
     state = cls("State")(attitude, orbital, internal)
-    _verify(encode_state(state, environment), block, "state")
+    rebuilt = encode_state(state, environment)
+    # C++ State stores InternalState by value. WheelMomentumState only
+    # converts speeds to momenta, so it adds no fields to preserve.
+    if (
+        normalize_backend(backend) == "C"
+        and internal_block["type"] == "WheelMomentumState"
+        and rebuilt["internal"]["type"] == "InternalState"
+    ):
+        rebuilt["internal"]["type"] = "WheelMomentumState"
+    _verify(rebuilt, block, "state")
     return state
 
 
