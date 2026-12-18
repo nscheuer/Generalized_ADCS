@@ -23,6 +23,7 @@ never fires on the tick its source state was entered.
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -41,6 +42,7 @@ from GenADCS import (
     IGRF14,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -91,6 +93,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     SunAngleBelow,
     Telecommand,
     Transition,
+    Trigger,
     WheelSaturationMonitor,
 )
 
@@ -188,14 +191,34 @@ def _modes(adcs: str, names=("a", "b", "safe")) -> list[Mode]:
 
 
 def _obc_modes(
-    sat, state, kind, tf, env=_ENV_DE421, *, dt=_DT
+    sat: Satellite,
+    state: State,
+    kind: str,
+    tf: float,
+    env: Environment = _ENV_DE421,
+    *,
+    dt: float = _DT,
+    on_missing: Literal["raise", "inhibit"] = "raise",
 ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Recorded (times, OBC leaf index) per backend."""
+    # The timing fixtures use ideal telemetry unless they supply a real filter.
+    inputs = (
+        OnboardInputs(wheel_momentum="ideal", on_missing=on_missing)
+        if sat.adcs.estimator is not None
+        else OnboardInputs(
+            attitude="ideal",
+            angular_rate="ideal",
+            orbit="ideal",
+            wheel_momentum="ideal",
+            on_missing=on_missing,
+        )
+    )
     out = {}
     for backend in _BACKENDS:
         res = simulate(
             sat, env, DynamicsConfig(forces=[], torques=[]), state, _solver(kind, tf, dt),
             backend=backend, resultsformat=ResultsFormat(N=1, obc_mode=True),
+            onboard_inputs=inputs,
         )
         s = res.satellites["sat_000"]
         out[backend] = (
@@ -205,10 +228,20 @@ def _obc_modes(
     return out
 
 
-def _first_switch_times(sat, state, kind, tf, target, env=_ENV_DE421) -> dict[str, float | None]:
+def _first_switch_times(
+    sat: Satellite,
+    state: State,
+    kind: str,
+    tf: float,
+    target: int,
+    env: Environment = _ENV_DE421,
+    *,
+    on_missing: Literal["raise", "inhibit"] = "raise",
+) -> dict[str, float | None]:
     """First time the OBC leaf index equals ``target``, per backend (None = never)."""
     out = {}
-    for backend, (times, modes) in _obc_modes(sat, state, kind, tf, env).items():
+    results = _obc_modes(sat, state, kind, tf, env, on_missing=on_missing)
+    for backend, (times, modes) in results.items():
         hits = np.flatnonzero(modes == target)
         out[backend] = float(times[hits[0]]) if hits.size else None
     return out
@@ -277,6 +310,7 @@ def test_decimal_condition_deadline(kind: str, source: str, deadline: float, fir
         result = simulate(
             sat, _ENV_DE421, DynamicsConfig(forces=[], torques=[]), _state(q=_Q30),
             _solver(kind, 1.2, dt=0.3), backend=backend,
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
             resultsformat=ResultsFormat(N=1, adcs_mode=True, obc_mode=True),
         ).satellites["sat_000"]
         expected = np.arange(5) >= first_tick
@@ -308,6 +342,7 @@ def test_immediate_transition_inherits_initial_hardware_settings(
     result = simulate(
         sat, _ENV_NO_EPHEMERIS, DynamicsConfig(forces=[], torques=[]), _state(),
         _solver(kind, 2.0, dt=0.25), backend=backend,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
         resultsformat=ResultsFormat(N=1, obc_mode=True, adcs_mode=True, magnetometer_reading=True),
     ).satellites["sat_000"]
 
@@ -343,7 +378,14 @@ _MONITOR_CASES = {
 @pytest.mark.parametrize("case", sorted(_MONITOR_CASES))
 def test_fdir_monitor_switch_times(case: str, kind: str):
     monitor, adcs, init, expected = _MONITOR_CASES[case]
-    times = _first_switch_times(_fdir_sat(monitor, adcs), _state(**init), kind, 4.0, target=1)
+    times = _first_switch_times(
+        _fdir_sat(monitor, adcs),
+        _state(**init),
+        kind,
+        4.0,
+        target=1,
+        on_missing="inhibit" if case == "ace_t0_no_goal" else "raise",
+    )
     _assert_switch(times, expected)
 
 
@@ -361,7 +403,13 @@ def test_covariance_monitor_switch_times(case: str, kind: str):
     _assert_switch(_first_switch_times(sat, _state(), kind, 2.0, target=1), expected)
 
 
-def _assert_t0_threshold(condition, state, expected: bool, *, estimator=None):
+def _assert_t0_threshold(
+    condition: Trigger | FDIRMonitor,
+    state: State,
+    expected: bool,
+    *,
+    estimator: AttitudeMEKF | None = None,
+) -> None:
     # "point" tracks zero rate without a controller. Stop before integrating
     # these extreme initial states so only the OBC comparison is exercised.
     if isinstance(condition, FDIRMonitor):
@@ -372,7 +420,13 @@ def _assert_t0_threshold(condition, state, expected: bool, *, estimator=None):
             transitions=[Transition("a", "b", condition)],
         )
         sat = _sat(OBCSubsystem(state_machine=machine), estimator=estimator)
-    times = _first_switch_times(sat, state, "rk4", 0.0, target=1)
+    # A missing covariance cannot trigger either side of a threshold.
+    missing = estimator is None and isinstance(
+        condition, (CovarianceAbove, CovarianceBelow, CovarianceMonitor)
+    )
+    times = _first_switch_times(
+        sat, state, "rk4", 0.0, target=1, on_missing="inhibit" if missing else "raise"
+    )
     _assert_switch(times, 0.0 if expected else None)
 
 
@@ -628,6 +682,9 @@ def test_recorded_obc_keeps_condition_transitions(backend: str):
     res = simulate(
         _sat(obc), _ENV_DE421, DynamicsConfig(forces=[], torques=[]), _state(),
         _solver("split", 1.0), backend=backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
         resultsformat=ResultsFormat(N=1, obc_mode=True),
     )
     rebuilt = res.satellites["sat_000"].to_satellite().obc

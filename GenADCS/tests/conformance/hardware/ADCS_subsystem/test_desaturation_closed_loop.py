@@ -13,6 +13,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -99,6 +100,9 @@ def _hold(backend, allocator, rate, momentum, dump=False):
             commanded_wheel_torque=True,
             commanded_magnetic_dipole=dump,
             magnetometer_reading=dump,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
 

@@ -99,6 +99,12 @@ hardware masks. Such a result is marked as not rerunnable: `result.rerun()`
 raises with the reason, and a run of the rebuilt satellite stops before
 integration if a law is missing.
 
+A custom controller receives the selected attitude and rate. Configure
+an estimator or explicitly supply these ideal inputs. For a spacecraft
+with wheels the callback also receives wheel momentum, so it needs
+`wheel_momentum="ideal"` in `OnboardInputs`. This also applies to a
+callback that ignores some fields.
+
 Write commands into the zeroed `wheel_torque` (N·m) and `magnetic_dipole`
 (A·m²) arrays in configured actuator order and return `None`. A positive wheel
 command applies positive torque to the body along the wheel axis. GenADCS

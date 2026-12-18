@@ -309,7 +309,12 @@ def test_v1_before_the_calibration_flag_keeps_known_bias(fleet: bool, tmp_path: 
 
     path = run.save(tmp_path / "legacy.h5")
     with h5py.File(path, "r+") as file:
-        del file["configuration"].attrs["model_is_satellite"]
+        configuration = file["configuration"]
+        assert isinstance(configuration, h5py.Group)
+        configuration.attrs["version"] = 1
+        del configuration["onboard_inputs"]
+        del configuration.attrs["has_model_block"]
+        del configuration.attrs["model_is_satellite"]
     saved = SimulationResult.load(path)
     for member in saved.rerun().satellites.values():
         np.testing.assert_allclose(

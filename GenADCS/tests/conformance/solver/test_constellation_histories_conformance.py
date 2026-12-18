@@ -11,6 +11,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -30,6 +31,11 @@ from GenADCS.backends.python.hardware import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+
+# Only unfiltered rate controllers need an ideal body rate. All filtered
+# members keep their measured gyro input and the original estimation path.
+_FILTERED = OnboardInputs(wheel_momentum="ideal")
+_UNFILTERED = OnboardInputs(angular_rate="ideal", wheel_momentum="ideal")
 
 
 def _scenario(every: int, *, record: tuple[str, ...] = ()) -> tuple[Satellite, list[State]]:
@@ -81,6 +87,7 @@ def test_constellation_records_member_histories(backend):
         resultsformat=fmt,
         seed=17,
         backend=backend,
+        onboard_inputs=_FILTERED,
     )
     assert len(result.satellites) == 2
     for member in result.satellites.values():
@@ -135,6 +142,7 @@ def test_constellation_samples_each_member_on_its_own_grid(progress, backend):
         states,
         solver,
         backend=backend,
+        onboard_inputs=_FILTERED,
         resultsformat=fmt,
         seed=17,
     )
@@ -147,6 +155,7 @@ def test_constellation_samples_each_member_on_its_own_grid(progress, backend):
             states[i],
             solver,
             backend=backend,
+            onboard_inputs=_FILTERED,
             resultsformat=fmt,
             seed=seed,
         ).satellites["sat_000"]
@@ -164,7 +173,7 @@ def test_constellation_samples_each_member_on_its_own_grid(progress, backend):
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
-def test_constellation_mixes_members_of_different_layouts(backend):
+def test_constellation_mixes_members_of_different_layouts(backend: str) -> None:
     # One member runs a one-mode state machine with an estimator; the other
     # has neither, so their runtimes differ in type. Each must match its own
     # single-satellite run.
@@ -180,12 +189,28 @@ def test_constellation_mixes_members_of_different_layouts(backend):
     fmt = ResultsFormat(satellite_attitude=True, satellite_rate=True, gyroscope_reading=True)
     env, dyn = Environment(), DynamicsConfig()
     pair = simulate_constellation(
-        satellites, env, dyn, states, solver, backend=backend, resultsformat=fmt, seed=5
+        satellites,
+        env,
+        dyn,
+        states,
+        solver,
+        backend=backend,
+        resultsformat=fmt,
+        seed=5,
+        onboard_inputs=_FILTERED,
     )
     for i, satellite in enumerate(satellites):
         seed = (5 + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
         expected = simulate(
-            satellite, env, dyn, states[i], solver, backend=backend, resultsformat=fmt, seed=seed
+            satellite,
+            env,
+            dyn,
+            states[i],
+            solver,
+            backend=backend,
+            resultsformat=fmt,
+            seed=seed,
+            onboard_inputs=_FILTERED,
         ).satellites["sat_000"]
         actual = pair.satellites[f"sat_{i:03d}"]
         np.testing.assert_array_equal(actual.times_s, expected.times_s)
@@ -256,6 +281,7 @@ def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
         run = simulate_constellation(
             [first, second], env, dyn, states, solver, backend=backend, resultsformat=fmt,
             seed=np.uint64(seed), model_satellites=[None, model],
+            onboard_inputs=_FILTERED,
         )
         assert run.backend == backend and run.N == fmt.N
         assert list(run.satellites) == ["sat_000", "sat_001"]
@@ -264,6 +290,7 @@ def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
                 sat, env, dyn, states[i], solver, backend=backend, resultsformat=fmt,
                 seed=(seed + i * 0x9E3779B97F4A7C15) % 2**64,
                 model_satellite=None if i == 0 else model,
+                onboard_inputs=_FILTERED,
             ).satellites["sat_000"]
             actual = run.satellites[f"sat_{i:03d}"]
             np.testing.assert_array_equal(actual.times_s, np.arange(4) * 0.5)
@@ -312,6 +339,7 @@ def test_fleet_checks_shared_estimator_fields_before_any_member(
                 states,
                 _solver(kind),
                 backend=backend,
+                onboard_inputs=(_FILTERED, _UNFILTERED),
             )
         run_member.assert_not_called()
 
@@ -340,6 +368,7 @@ def test_later_mode_request_reaches_fleet_preflight(module: str, backend: str, k
                 states,
                 _solver(kind),
                 backend=backend,
+                onboard_inputs=(_UNFILTERED, _FILTERED),
             )
         run_member.assert_not_called()
 
@@ -368,7 +397,12 @@ def test_fleet_shares_estimator_requests_from_the_last_member(kind: str) -> None
     first, states = _scenario(2)
     second, _ = _scenario(2, record=("kalman_gain",))
     result = simulate_constellation(
-        [first, second], Environment(), DynamicsConfig(), states, _solver(kind)
+        [first, second],
+        Environment(),
+        DynamicsConfig(),
+        states,
+        _solver(kind),
+        onboard_inputs=_FILTERED,
     )
     # The first gyro update has a 1e-5 rate variance and 4e-6 measurement variance.
     expected = np.vstack((np.zeros((3, 3)), np.eye(3) * (5.0 / 7.0)))
@@ -378,7 +412,8 @@ def test_fleet_shares_estimator_requests_from_the_last_member(kind: str) -> None
 
 
 @pytest.mark.parametrize("kind", ["dop853", "split", "rk4"])
-def test_shared_core_estimate_allows_an_unfiltered_member(kind: str) -> None:
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_shared_core_estimate_allows_an_unfiltered_member(kind: str, backend: str) -> None:
     first, states = _scenario(2, record=("kalman_gain",))
     second, _ = _scenario(2)
     second.adcs.estimator = None
@@ -388,10 +423,22 @@ def test_shared_core_estimate_allows_an_unfiltered_member(kind: str) -> None:
         DynamicsConfig(),
         states,
         _solver(kind),
-        resultsformat=ResultsFormat(estimated_rate=True),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            estimated_rate=True, gyroscope_reading=True, commanded_wheel_torque=True
+        ),
+        onboard_inputs=(_FILTERED, _UNFILTERED),
     )
+    # Only the second member uses true rate. The first gets a scalar gyro
+    # gain P/(P+R) and a Z torque of -Kd*wz + (Jy-Jx)*wx*wy at zero momentum.
+    filtered = result.satellites["sat_000"].fields
+    prior = np.array([0.0, 0.0, 0.03])
+    x, y, z = prior + (5.0 / 7.0) * (filtered["gyroscope_reading"][0] - prior)
+    expected = -0.025 * z + (0.09 - 0.08) * x * y
+    assert filtered["commanded_wheel_torque"][0, 0] == pytest.approx(expected, abs=1e-12)
     # A requested core estimate allows missing diagnostic rows on an unfiltered member.
     fields = result.satellites["sat_001"].fields
+    assert fields["commanded_wheel_torque"][0, 0] == pytest.approx(-0.025 * 0.03, abs=1e-12)
     for name, width in (("estimated_rate", 3), ("kalman_gain", 18)):
         assert fields[name].shape == (7, width)
         assert np.isnan(fields[name]).all()
@@ -420,6 +467,7 @@ def test_shared_attitude_fields_preserve_orbit_only_member(kind: str, backend: s
         states,
         _solver(kind),
         backend=backend,
+        onboard_inputs=_FILTERED,
         resultsformat=ResultsFormat(estimated_rate=True, gnss_reading=True),
     )
     fields = result.satellites["sat_001"].fields
@@ -452,6 +500,7 @@ def test_python_fleet_callback_order_and_independent_memory(kind):
     result = simulate_constellation(
         sat, Environment(), DynamicsConfig(), states, _solver(kind),
         resultsformat=ResultsFormat(N=2, estimated_rate=True),
+        onboard_inputs=_FILTERED,
     )
     one_member = [0.0, 0.5, 1.0, 1.5]
     expected = np.repeat(one_member, 2) if kind == "rk4" else one_member * 2
@@ -462,7 +511,7 @@ def test_python_fleet_callback_order_and_independent_memory(kind):
 
 @pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
 @pytest.mark.parametrize("invalid", ["mode", "process", "orbit"])
-def test_python_fleet_checks_later_estimators_before_initial_tick(kind, invalid):
+def test_python_fleet_checks_later_estimators_before_initial_tick(kind: str, invalid: str) -> None:
     from GenADCS import OrbitGNSS
 
     first, states = _scenario(2)
@@ -481,7 +530,14 @@ def test_python_fleet_checks_later_estimators_before_initial_tick(kind, invalid)
         second.adcs.orbit_estimator = OrbitGNSS()
         error, message = ValueError, "GNSS"
     with pytest.raises(error, match=message):
-        simulate_constellation([first, second], Environment(), DynamicsConfig(), states, _solver(kind))
+        simulate_constellation(
+            [first, second],
+            Environment(),
+            DynamicsConfig(),
+            states,
+            _solver(kind),
+            onboard_inputs=_FILTERED,
+        )
     assert ticks == []
 
 
@@ -500,16 +556,30 @@ def test_python_fallback_preserves_fleet_validation_and_replay(kind):
         simulate_constellation(*args, model_satellites=[None])
     with pytest.raises(ValueError, match="dynamics configs"):
         simulate_constellation(sat, env, [dyn], states, solver)
-    result = simulate_constellation(*args, seed=15, resultsformat=ResultsFormat(gyroscope_reading=True))
+    result = simulate_constellation(
+        *args,
+        seed=15,
+        resultsformat=ResultsFormat(gyroscope_reading=True),
+        onboard_inputs=_FILTERED,
+    )
     replay = result.rerun()
     for key, sat_result in result.satellites.items():
         np.testing.assert_array_equal(sat_result.gyroscope_reading, replay.satellites[key].gyroscope_reading)
     if kind in ("split", "nested"):
+        from GenADCS import Solver
         from GenADCS.backends.python.dynamics import ConstantTorqueModel
 
+        assert isinstance(solver, Solver)
         solver.dynamics = DynamicsConfig(torques=[ConstantTorqueModel([0.0, 0.0, 1e-6])])
         with pytest.raises(ValueError, match="Solver.dynamics"):
-            simulate_constellation(sat, env, [solver.dynamics, dyn], states, solver)
+            simulate_constellation(
+                sat,
+                env,
+                [solver.dynamics, dyn],
+                states,
+                solver,
+                onboard_inputs=_FILTERED,
+            )
         solver.dynamics = dyn
     states[1].orbit.julian_date += 1.0
     with pytest.raises(ValueError, match="julian_date"):
@@ -531,6 +601,7 @@ def test_solver_dynamics_must_match_every_member(backend):
         simulate_constellation(
             satellite, Environment(), [dynamics, DynamicsConfig()], states, solver,
             backend=backend,
+            onboard_inputs=_FILTERED,
         )
 
 
@@ -561,6 +632,7 @@ def test_zero_duration_run_records_the_first_row(backend, commands):
             sat, Environment(), DynamicsConfig(), states[0],
             CoupledSolver(propagator(0.25), tf=0.0, progress=False),
             backend=backend, resultsformat=fmt,
+            onboard_inputs=_FILTERED,
         ).satellites["sat_000"]
         for propagator in (CoupledRK4Propagator, CoupledDOP853Propagator)
     )

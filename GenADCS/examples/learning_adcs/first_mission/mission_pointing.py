@@ -28,6 +28,7 @@ from GenADCS import (  # noqa: E402
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     Quaternion,
     ReactionWheel,
@@ -128,9 +129,21 @@ solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=480.0, progress=False)
 results = []
 for seed in range(8):
     rng = np.random.default_rng(seed)
-    results.append(simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]),
-                            random_initial_state(rng), solver, backend=lesson.backend, seed=seed,
-                            resultsformat=ResultsFormat(satellite_velocity=True, N=2, satellite_position=True)))
+    results.append(
+        simulate(
+            satellite,
+            environment,
+            DynamicsConfig(forces=[], torques=[]),
+            random_initial_state(rng),
+            solver,
+            backend=lesson.backend,
+            seed=seed,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
+            resultsformat=ResultsFormat(satellite_velocity=True, N=2, satellite_position=True),
+        )
+    )
 
 
 # ---------------------------------------------------------------- numbers

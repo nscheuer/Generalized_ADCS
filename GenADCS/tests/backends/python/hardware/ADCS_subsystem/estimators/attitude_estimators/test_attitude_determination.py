@@ -13,6 +13,7 @@ from typing import cast
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
@@ -174,6 +175,7 @@ def _run(satellite: Satellite, state: State, tf: float, seed: int, **fmt) -> dic
         CoupledSolver(CoupledRK4Propagator(1.0), tf=tf),
         seed=seed,
         resultsformat=ResultsFormat(N=10, **{**defaults, **fmt}),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
     return rows.fields
 
