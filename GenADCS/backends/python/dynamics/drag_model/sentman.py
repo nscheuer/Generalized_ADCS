@@ -356,6 +356,46 @@ def sentman_drag_force(
 
 
 @njit(cache=True, nogil=True)
+def sentman_drag_with_rot(
+    velocity_relative_i: np.ndarray,
+    rot: np.ndarray,
+    density: float,
+    normals_b: np.ndarray,
+    arms_b: np.ndarray,
+    areas: np.ndarray,
+    gas_temperature: float,
+    wall_temperature: float,
+    accommodation: float,
+    molecular_mass_amu: float,
+    compute_force: bool,
+    compute_torque: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return Sentman aerodynamic inertial force and body torque using a precomputed DCM."""
+    if compute_torque and len(arms_b) != len(areas):
+        raise ValueError("panel arrays must have matching row counts")
+    velocity_b = rot @ velocity_relative_i
+    forces = sentman_face_forces(
+        velocity_b,
+        density,
+        normals_b,
+        areas,
+        gas_temperature,
+        wall_temperature,
+        accommodation,
+        molecular_mass_amu,
+    )
+    force_b = np.zeros(3)
+    torque_b = np.zeros(3)
+    for k in range(forces.shape[0]):
+        if compute_force:
+            force_b += forces[k]
+        if compute_torque:
+            torque_b += np.cross(arms_b[k], forces[k])
+    force_i = rot.T @ force_b if compute_force else np.zeros(3)
+    return force_i, torque_b
+
+
+@njit(cache=True, nogil=True)
 def sentman_drag_torque(
     velocity_relative_i: np.ndarray,
     q_b_from_i: np.ndarray,
