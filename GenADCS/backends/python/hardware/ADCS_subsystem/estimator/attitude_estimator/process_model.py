@@ -2,9 +2,8 @@
 
 The plain and augmented attitude filters propagate their
 mean by default using nominal inertia, the commanded
-wheel torques and magnetorquer dipoles held over the step, the simulated
-(true) wheel momentum as the augmented filters use (there is no wheel-speed
-sensor model yet), and the disturbance torques the estimator is configured with.
+wheel torques and magnetorquer dipoles held over the step, the selected
+wheel momentum (measured speed times modeled rotor inertia or explicit ideal momentum), and the disturbance torques the estimator is configured with.
 Covariance uses the continuous error-state Jacobian, Van Loan discretization
 of the angular-acceleration PSD, and the zero-order-hold actuator-noise term
 (Markley and Crassidis 2014,

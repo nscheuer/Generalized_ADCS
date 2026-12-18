@@ -71,8 +71,9 @@ wrap the whole control law in `CustomController` on Python.
   does not export `FlickerNoise`, `GaussMarkovNoise`, `GaussianWhiteNoise`,
   `QuantizationNoise` or `UniformNoise`. For portable sensor configurations
   use the sensor's covariance or variance argument.
-- **Reaction wheels.** Keep `bias` and `noise` at zero on the simulated
-  satellite. Nonzero values raise `NotImplementedError` during setup.
+- **Reaction wheel motors.** The optional [speed encoder](hardware/actuators.md)
+  has its own bias and noise. Keep the motor's `bias` and `noise` at zero
+  on the simulated satellite. Nonzero values raise `NotImplementedError` during setup.
   To model command uncertainty in a dynamics-based attitude filter, set
   its `control_noise` or set wheel `noise` on a separate
   [model satellite](hardware/satellite.md). Explicit `control_noise` takes

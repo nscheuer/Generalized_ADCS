@@ -93,6 +93,7 @@ from .hardware import (
 )
 from .hardware import (
     ReactionWheel as ReactionWheel,
+    WheelSpeedSensor as WheelSpeedSensor,
     Thruster as Thruster,
 )
 from .hardware import (
@@ -427,6 +428,7 @@ __all__ = [
     "StateMachine",
     "UniformNoise",
     "WheelMomentumState",
+    "WheelSpeedSensor",
     "simulate",
     "simulate_constellation",
     "simulate_mc",

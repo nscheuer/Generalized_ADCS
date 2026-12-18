@@ -13,15 +13,21 @@ namespace hardware = omni::hardware;
 namespace {
 struct BoundReactionWheel {
   hardware::ReactionWheel native;
-  py::object position, orientation, misalignment;
+  py::object position, orientation, misalignment, speed_sensor;
   std::optional<std::string> name;
 
-  BoundReactionWheel(hardware::ReactionWheel value, py::object p, py::object o,
-                     py::object m, std::optional<std::string> n = std::nullopt)
-      : native(std::move(value)), position(std::move(p)),
-        orientation(std::move(o)), misalignment(std::move(m)),
-        name(std::move(n)) {}
+  BoundReactionWheel(hardware::ReactionWheel value, py::object p, py::object o, py::object m,
+                     py::object sensor, std::optional<std::string> n)
+      : native(std::move(value)), position(std::move(p)), orientation(std::move(o)),
+        misalignment(std::move(m)), speed_sensor(std::move(sensor)), name(std::move(n)) {}
 };
+
+py::object owned_speed_sensor(const py::object &sensor) {
+  if (sensor.is_none())
+    return py::none();
+  return py::module_::import("GenADCS.backends.shared.wheel_speed")
+      .attr("owned_speed_sensor")(sensor);
+}
 
 void require_positive(double value, const char *name) {
   if (!std::isfinite(value) || value <= 0.0) {
@@ -38,28 +44,29 @@ bool same(const py::object &left, const py::object &right) {
 
 void bind_reaction_wheel(py::module_ &module) {
   py::class_<BoundReactionWheel>(module, "ReactionWheel")
-      .def(py::init([](py::handle position, py::handle orientation,
-                       double rotational_inertia, double max_torque,
-                       double max_momentum, py::object misalignment,
-                       double noise, double bias, bool enabled,
-                       std::optional<std::string> name) {
+      .def(py::init([](py::handle position, py::handle orientation, double rotational_inertia,
+                       double max_torque, double max_momentum, py::object misalignment,
+                       double noise, double bias, bool enabled, std::optional<std::string> name,
+                       py::object speed_sensor) {
              if (misalignment.is_none()) {
                misalignment = py::make_tuple(0.0, 0.0, 0.0);
              }
-             auto native = hardware::ReactionWheel(
-                 {}, {}, rotational_inertia, max_torque, max_momentum, {},
-                 noise, bias, enabled);
+             auto native = hardware::ReactionWheel({}, {}, rotational_inertia, max_torque,
+                                                   max_momentum, {}, noise, bias, enabled);
              return BoundReactionWheel(
-                 std::move(native),
-                 py::reinterpret_borrow<py::object>(position),
+                 std::move(native), py::reinterpret_borrow<py::object>(position),
                  py::reinterpret_borrow<py::object>(orientation), misalignment,
-                 std::move(name));
+                 owned_speed_sensor(speed_sensor), std::move(name));
            }),
-           py::arg("position"), py::arg("orientation"),
-           py::arg("rotational_inertia"), py::arg("max_torque"),
-           py::arg("max_momentum"), py::arg("misalignment") = py::none(),
-           py::arg("noise") = 0.0, py::arg("bias") = 0.0,
-           py::arg("enabled") = true, py::arg("name") = std::nullopt)
+           py::arg("position"), py::arg("orientation"), py::arg("rotational_inertia"),
+           py::arg("max_torque"), py::arg("max_momentum"), py::arg("misalignment") = py::none(),
+           py::arg("noise") = 0.0, py::arg("bias") = 0.0, py::arg("enabled") = true,
+           py::arg("name") = std::nullopt, py::arg("speed_sensor") = py::none())
+      .def_property(
+          "speed_sensor", [](const BoundReactionWheel &self) { return self.speed_sensor; },
+          [](BoundReactionWheel &self, const py::object &value) {
+            self.speed_sensor = owned_speed_sensor(value);
+          })
       .def_readwrite("name", &BoundReactionWheel::name)
       .def_readwrite("position", &BoundReactionWheel::position)
       .def_readwrite("orientation", &BoundReactionWheel::orientation)
@@ -113,19 +120,17 @@ void bind_reaction_wheel(py::module_ &module) {
           [](BoundReactionWheel &self, bool value) {
             self.native.enabled = value;
           })
-      .def("__eq__",
-           [](const BoundReactionWheel &left, const BoundReactionWheel &right) {
-             return same(left.position, right.position) &&
-                    same(left.orientation, right.orientation) &&
-                    (left.native.rotational_inertia ==
-                     right.native.rotational_inertia) &&
-                    (left.native.max_torque == right.native.max_torque) &&
-                    (left.native.max_momentum == right.native.max_momentum) &&
-                    same(left.misalignment, right.misalignment) &&
-                    (left.native.noise == right.native.noise) &&
-                    (left.native.bias == right.native.bias) &&
-                    (left.native.enabled == right.native.enabled);
-           });
+      .def("__eq__", [](const BoundReactionWheel &left, const BoundReactionWheel &right) {
+        return same(left.position, right.position) && same(left.orientation, right.orientation) &&
+               (left.native.rotational_inertia == right.native.rotational_inertia) &&
+               (left.native.max_torque == right.native.max_torque) &&
+               (left.native.max_momentum == right.native.max_momentum) &&
+               same(left.misalignment, right.misalignment) &&
+               (left.native.noise == right.native.noise) &&
+               (left.native.bias == right.native.bias) &&
+               (left.native.enabled == right.native.enabled) &&
+               left.speed_sensor.equal(right.speed_sensor);
+      });
   module.def(
       "reaction_wheel_axis",
       [](py::handle orientation) {

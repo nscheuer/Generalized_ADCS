@@ -39,9 +39,8 @@ bias; the augmented filters estimate it for sensors built with
 By default (`propagation="dynamics"`) the plain and augmented filters propagate
 the mean with normalized RK4 of Euler's equations for the estimator model: the
 estimator inertia (`inertia`, default the satellite's), the wheel torques and
-magnetorquer dipoles commanded at the previous control update, the simulated
-(true) wheel momentum as the augmented filters use (there is no wheel-speed
-sensor model yet), and the disturbance torques listed in `disturbance_torques`
+magnetorquer dipoles commanded at the previous control update, the selected
+wheel momentum (measured speed times assumed rotor inertia or ideal momentum), and the disturbance torques listed in `disturbance_torques`
 (default none). The covariance uses the left-error Jacobian at the prior mean,
 Van Loan discretization of `acceleration_psd`, and a zero-order-hold term for
 the actuator command noise (`control_noise`, default each actuator's `noise`).

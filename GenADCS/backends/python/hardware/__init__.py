@@ -37,6 +37,7 @@ from .ADCS_subsystem import (
 )
 from .ADCS_subsystem import (
     ReactionWheel as ReactionWheel,
+    WheelSpeedSensor as WheelSpeedSensor,
     Thruster as Thruster,
 )
 from .OBC_subsystem import (

@@ -72,7 +72,7 @@ Treat `inputs` as read-only. The simulator supplies these fields on each tick.
 | `time_s`, `dt` | Elapsed simulation time and ADCS period, both in seconds |
 | `attitude`, `rate` | Scalar-first body-from-inertial quaternion and body rate in rad/s. The controller receives the estimate when an estimator is configured and the simulated state otherwise. |
 | `goal_attitude`, `goal_rate` | Active quaternion and rate targets. Unset targets contain NaNs. |
-| `wheel_momenta` | Stored momentum per wheel in N·m·s |
+| `wheel_momenta` | Selected onboard momentum per wheel in N·m·s |
 | `readings`, `sensor_offsets` | Packed sensor readings and their starting indices in configured sensor order. For a three-axis sensor at index `i`, use `j = inputs.sensor_offsets[i]` and `inputs.readings[j:j+3]`. |
 | `wheel_axes`, `mtq_axes` | One body-frame unit vector per actuator, stored by row |
 | `wheel_max_torque`, `mtq_max_dipole` | Effective limits in N·m and A·m², zero for disabled actuators |
@@ -102,6 +102,7 @@ integration if a law is missing.
 A custom controller receives the selected attitude and rate. Configure
 an estimator or explicitly supply these ideal inputs. For a spacecraft
 with wheels the callback also receives wheel momentum, so it needs
+`wheel_momentum="measured"` with [encoders](../actuators.md) or
 `wheel_momentum="ideal"` in `OnboardInputs`. This also applies to a
 callback that ignores some fields.
 

@@ -440,6 +440,13 @@ def compute_obc_cond_inputs(
         # OBC precedes sampling. Read the prior or previous solution without
         # altering either the state seen by sensors or the interactive log.
         onboard = y.copy()
+        if orbit.wheels.speed.size:
+            # The initial OBC tick precedes acquisition. A partial vector is
+            # insufficient for aggregate wheel conditions and fault monitors.
+            if np.all(np.isfinite(orbit.wheels.momentum)):
+                onboard[13:] = orbit.wheels.momentum
+            else:
+                onboard[13:] = np.nan
         est_valid = est_valid and estimator_kind > 0
         attitude_valid = orbit.sources.ideal_attitude or est_valid
         if orbit.sources.ideal_attitude:
@@ -835,7 +842,10 @@ def step_obc_and_sm(
                 navigation = orbit_rt.x
             elif orbit_rt.sources.selected:
                 navigation = np.full(6, np.nan)
-        end_thruster_interval(thruster_changes, old_thrusters, elapsed_s, y, runtime, navigation)
+        measured = orbit_rt.wheels.speed if orbit_rt is not None else None
+        end_thruster_interval(
+            thruster_changes, old_thrusters, elapsed_s, y, runtime, navigation, measured
+        )
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,
@@ -956,10 +966,16 @@ def step_ctrl(
         target = adcs_sm_runtime.goal_kinds[active_adcs_goal] if active_adcs_goal > 0 else GOAL_NONE
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
+        wheel_momentum = y[13:]
         inhibit = estimator_kind < 0
         evaluate_reference = True
         if orbit_rt is not None and selected:
             options = orbit_rt.sources
+            if orbit_rt.wheels.speed.size:
+                wheel_momentum = orbit_rt.wheels.momentum
+            uses_wheels = law in (CTRL_ATTITUDE, CTRL_CUSTOM) or (
+                law in (CTRL_LOVERA, CTRL_WISNIEWSKI) and ctrl_rt.params[ctrl_idx, 1] != 0.0
+            )
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
             # Keep validating a configured reference when it can be formed.
             # A sensor-only law must also run without navigation or attitude.
@@ -985,6 +1001,8 @@ def step_ctrl(
                 missing = "angular_rate"
             elif orbit_missing and _orbital_goal(target):
                 missing = "orbit"
+            elif uses_wheels and not np.all(np.isfinite(wheel_momentum)):
+                missing = "wheel_momentum"
             # A numerical failure has its own bounded recovery policy.
             if not independent and (est_work is None or not est_work[FAULT_AGE]):
                 inhibit = len(missing) > 0
@@ -1045,7 +1063,7 @@ def step_ctrl(
             ctrl_w,
             q_g,
             w_g,
-            y[13:],
+            wheel_momentum,
             reading_row,
             sensor_config,
             ctrl_rt,

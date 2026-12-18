@@ -966,6 +966,8 @@ void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::str
     assumed.mtq_axes = runtime.mtq_axes;
     assumed.mtq_max_dipole = runtime.mtq_max_dipole;
   }
+  if (!runtime.wheel_speed_sensors.empty())
+    ctx.wheel_inertias = assumed.wheel_inertias;
   ctx.ctrl_rt = hardware::controllers::prepare_controllers(
       {}, sensor_names, assumed.mtq_axes, assumed.mtq_max_dipole, &ctrl_table,
       &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
@@ -999,6 +1001,29 @@ void set_goal_runtime(double mu, omni::propagation::Runtime &runtime,
     }
   }
   ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
+}
+
+// Decode the shared wheel-speed configuration once, before releasing the GIL.
+void set_wheel_sensors(const py::handle &prepared, omni::propagation::Runtime &runtime) {
+  const auto source = py::getattr(prepared, "wheel_speed_config", py::none());
+  if (source.is_none()) {
+    const auto policy = py::getattr(prepared, "onboard_inputs", py::none());
+    if (!policy.is_none() &&
+        py::getattr(policy, "wheel_momentum", py::none()).equal(py::str("measured")) &&
+        runtime.wheel_inertias.size())
+      throw py::value_error("measured wheel momentum requires wheel speed sensors");
+    return;
+  }
+  const auto rows = source.cast<Eigen::MatrixXd>();
+  if (rows.cols() != 10 || rows.rows() != runtime.wheel_inertias.size())
+    throw py::value_error("expected one wheel speed sensor per reaction wheel");
+  for (Eigen::Index i = 0; i < rows.rows(); ++i) {
+    const auto config = rows.row(i);
+    if (config[0] != runtime.wheel_inertias[i])
+      throw py::value_error("wheel speed sensor does not match its rotor inertia");
+    runtime.wheel_speed_sensors.push_back({config[1] != 0.0, config[2], config[3], config[4],
+                                           config[5], config[6], config[7], config[8], config[9]});
+  }
 }
 
 // Build everything the control loop needs from the Python ADCS and OBC objects.
@@ -1117,6 +1142,7 @@ void bind_uncoupled(py::module_ &module) {
           omni::propagation::throw_if_sgp4_error(sgp4->init_error);
         }
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
+        set_wheel_sensors(runtime, native_runtime);
         native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
         for (py::handle sensor : adcs.attr("sensors"))
@@ -1159,6 +1185,7 @@ void bind_uncoupled(py::module_ &module) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
+        set_wheel_sensors(runtime, native_runtime);
         native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
         for (py::handle sensor : adcs.attr("sensors"))
@@ -1171,10 +1198,10 @@ void bind_uncoupled(py::module_ &module) {
                                               native_runtime, sensors,
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
-        const int sensor_every =
-            (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
-                ? 0
-                : adcs.attr("N").cast<int>();
+        const int sensor_every = (sensors.empty() && native_runtime.wheel_speed_sensors.empty() &&
+                                  estimator == nullptr && !ctrl_ctx.active)
+                                     ? 0
+                                     : adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
         py::gil_scoped_release release;
         return omni::propagation::simulate_coupled(initial, initial_julian_date,
@@ -1215,6 +1242,7 @@ void bind_uncoupled(py::module_ &module) {
           omni::propagation::ConstellationMember m;
           m.initial = std::move(initials[i]);
           m.runtime = omni::propagation::runtime_from_python(runtimes[i], ephemeris);
+          set_wheel_sensors(runtimes[i], m.runtime);
           m.runtime.disturbance_seed = seeds[i];
           py::object adcs = py::reinterpret_borrow<py::object>(adcss[i]);
           py::object obc = py::reinterpret_borrow<py::object>(obcs[i]);
@@ -1242,10 +1270,10 @@ void bind_uncoupled(py::module_ &module) {
                 models.emplace(est, *model);
           }
           m.ctrl_ctx = ctrl_ctxs[i].get();
-          m.sensor_every =
-              (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)
-                  ? 0
-                  : adcs.attr("N").cast<int>();
+          m.sensor_every = (m.sensors.empty() && m.runtime.wheel_speed_sensors.empty() &&
+                            m.estimator == nullptr && !m.ctrl_ctx->active)
+                               ? 0
+                               : adcs.attr("N").cast<int>();
           m.seed = seeds[i];
           std::tie(m.orbit_estimator, m.use_estimated_orbit) = orbit_option(adcs);
           members.push_back(std::move(m));

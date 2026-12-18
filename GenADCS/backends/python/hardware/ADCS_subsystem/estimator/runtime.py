@@ -255,8 +255,8 @@ def estimator_inputs(
 ) -> _ProcessInputs:
     """Gather the process-model inputs at a sensor tick and advance the model.
 
-    Reads the commands held since the previous control update, the simulated
-    (true) wheel momentum and the environment at the tick. Call once per
+    Reads the commands held since the previous control update, the selected
+    wheel momentum and the environment at the tick. Call once per
     estimator update, with the model of the row being updated.
     """
     if model[0][0] != 1:
@@ -364,6 +364,7 @@ def end_thruster_interval(
     y: np.ndarray,
     runtime: "RuntimeParameters",
     orbit_state: np.ndarray | None = None,
+    measured_speed: np.ndarray | None = None,
 ) -> None:
     """Capture a real change before sync clears disabled commands."""
     if not history.size or np.array_equal(old, runtime.thruster_enabled):
@@ -381,6 +382,10 @@ def end_thruster_interval(
     row[wheel_start:dipole_start] = runtime.requested_wheel
     row[dipole_start:state_start] = runtime.requested_dipole
     row[state_start:] = y[:row.size - state_start]
+    if measured_speed is not None and measured_speed.size:
+        # The next active filter converts the available speed using its own
+        # inertia. Never synthesize encoder readings at intermediate steps.
+        row[state_start + 13 :] = measured_speed
     if orbit_state is not None:
         # Record the navigation solution available at this change. Replaying
         # an interior boundary must not use a later GNSS fix.

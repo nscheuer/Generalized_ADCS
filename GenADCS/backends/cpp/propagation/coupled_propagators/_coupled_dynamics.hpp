@@ -1,8 +1,9 @@
 #pragma once
-#include "../../environment/atmosphere/SMAD/smad.hpp"
-#include "../../environment/native_models.hpp"
-#include "../../environment/atmosphere/space_weather/space_weather.hpp"
 #include "../../dynamics/drag_model/sentman.hpp"
+#include "../../environment/atmosphere/SMAD/smad.hpp"
+#include "../../environment/atmosphere/space_weather/space_weather.hpp"
+#include "../../environment/native_models.hpp"
+#include "../../hardware/ADCS_subsystem/sensors/wheel_speed.hpp"
 #include <Eigen/Dense>
 #include <cstdint>
 #include <filesystem>
@@ -97,6 +98,8 @@ struct Runtime {
   std::unique_ptr<omni::environment::CHAOS8> chaos;
   std::unique_ptr<omni::environment::WMM> wmm;
   std::optional<OnboardInputs> onboard_inputs;
+  // Empty for ideal/legacy wheel inputs. Otherwise one encoder per rotor.
+  std::vector<omni::hardware::sensors::WheelSpeedSensor> wheel_speed_sensors;
   Runtime() = default;
   void initialize_models();
 };

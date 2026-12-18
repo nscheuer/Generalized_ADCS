@@ -354,6 +354,27 @@ def _sensor_biases(times: np.ndarray, satellite: Any, seed: int, dt: float | Non
     return sensor_bias_history(list(adcs.sensors), dt * adcs.N, seed, steps // adcs.N)
 
 
+def _wheel_readings(times, vectors, satellite, seed, dt):
+    """Read the requested encoders in physical wheel order on ADCS ticks."""
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import sensor_ticks
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import recorded_speeds
+    from GenADCS.backends.shared.wheel_speed import speed_config
+
+    wheels = satellite.adcs.reaction_wheels
+    enabled = [i for i, w in enumerate(wheels) if getattr(w, "speed_sensor", None) is not None]
+    readings = np.full((len(times), len(wheels)), np.nan)
+    if not enabled:
+        return readings
+    if dt is None:
+        raise ValueError("wheel_speed_reading needs the plant step dt")
+    # Keep the original wheel indices, even when only some have encoders.
+    config = np.zeros((len(wheels), 10))
+    config[enabled] = speed_config([wheels[i] for i in enabled])
+    every = int(satellite.adcs.N)
+    ticks = sensor_ticks(times, float(dt), every)
+    return recorded_speeds(config, ticks, vectors, np.uint64(seed), float(dt) * every)
+
+
 def record_samples(
     times: Any,
     vectors: Any,
@@ -394,6 +415,9 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+    if "wheel_speed_reading" in requested:
+        fields["wheel_speed_reading"] = _wheel_readings(times, vectors, satellite, seed, dt)
+        requested.remove("wheel_speed_reading")
     if "sensor_biases" in requested:
         fields["sensor_biases"] = _sensor_biases(times, satellite, seed, dt)
         requested.remove("sensor_biases")

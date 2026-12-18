@@ -628,10 +628,13 @@ target_compile_features(controllers_native_core PUBLIC cxx_std_17)
 # commands, so build it without contraction to match the other backends.
 # The feedback error also needs separately rounded products. An FMA can
 # give an exact half-turn a small signed scalar and reverse the torque.
+# Wheel encoder rounding at half a count likewise depends on separate
+# products for drift, gain and noise.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     set_source_files_properties(
         hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
         hardware/ADCS_subsystem/controllers/controller.cpp
+        hardware/ADCS_subsystem/sensors/wheel_speed.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_include_directories(controllers_native_core PUBLIC
@@ -951,6 +954,7 @@ add_library(separate_propagation_native STATIC
     propagation/coupled_propagators/coupled_rk4_propagator.cpp
     propagation/coupled_propagators/coupled_dop853_propagator.cpp
     propagation/attitude_propagators/simulation_sampling.cpp
+    hardware/ADCS_subsystem/sensors/wheel_speed.cpp
     propagation/coupled_propagators/sensor_sampling.cpp
     hardware/ADCS_subsystem/sensors/gyroscope.cpp
     hardware/ADCS_subsystem/sensors/magnetometer.cpp

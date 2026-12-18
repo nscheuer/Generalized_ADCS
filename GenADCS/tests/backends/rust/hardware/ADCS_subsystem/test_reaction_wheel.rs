@@ -17,6 +17,7 @@ fn constructor_fields_defaults_and_noise_bias_validation() {
             0.0,
             true,
             None,
+            None,
         )
         .unwrap();
         assert!(wheel.orientation.as_ref(py).is(orientation));
@@ -92,9 +93,20 @@ fn rotor_inertia_and_limits_must_be_finite_and_positive() {
 fn wheel_vector_setters_preserve_both_copies_on_error() {
     Python::with_gil(|py| {
         let mut wheel = ReactionWheel::new(
-            py, (0, 0, 0).into_py(py), (0, 0, 2).into_py(py), 0.02, 0.1, 2.0,
-            None, 0.0, 0.0, true, None,
-        ).unwrap();
+            py,
+            (0, 0, 0).into_py(py),
+            (0, 0, 2).into_py(py),
+            0.02,
+            0.1,
+            2.0,
+            None,
+            0.0,
+            0.0,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
         let valid = PyList::new(py, [0.25, -0.75, 2.0]);
         wheel.set_position(py, valid.into_py(py)).unwrap();
         wheel.set_orientation(py, valid.into_py(py)).unwrap();

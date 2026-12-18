@@ -63,7 +63,7 @@ public:
       std::vector<const omni::hardware::estimator::AttitudeEstimator *> mode_estimators = {},
       const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator = nullptr,
       bool use_estimated_orbit = true, const EstimatorModels *models = nullptr,
-      const GNSSNoiseFactors *gnss_model = nullptr);
+      const GNSSNoiseFactors *gnss_model = nullptr, double sensor_period = 0.0);
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick, int mode = 0);
   void record(Eigen::Index row);
@@ -72,6 +72,8 @@ public:
   void remember_thruster_switch(const Vector &state, double time,
                                 const std::vector<bool> &next_enabled);
   const Eigen::VectorXd &readings() const { return readings_; }
+  /// Latest signed encoder readings (rad/s), unavailable before the first sample.
+  const Vector &wheel_speeds() const { return wheel_speeds_; }
   void set_estimator_recovery(bool enabled) { recover_ = enabled; }
   void set_satellite_index(std::size_t index) { satellite_index_ = index; }
   bool rate_available() const {
@@ -123,6 +125,11 @@ private:
   Runtime &runtime_;
   double epoch_;
   SensorSampler sensors_;
+  std::vector<omni::hardware::sensors::WheelSpeedSensor> wheel_sensors_;
+  std::uint64_t seed_;
+  double sensor_period_;
+  Vector wheel_speeds_, previous_speeds_;
+  void sample_wheels(const Vector &state, double time, std::uint64_t tick);
   const omni::hardware::estimator::AttitudeEstimator *estimator_;
   bool ekf_ = false;
   const omni::hardware::estimator::AttitudeSequentialUKF *ukf_ = nullptr;

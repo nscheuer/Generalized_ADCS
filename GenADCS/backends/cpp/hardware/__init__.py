@@ -27,6 +27,7 @@ from .ADCS_subsystem import (
     Passthrough,
     QuaternionPD,
     ReactionWheel,
+    WheelSpeedSensor,
     Thruster,
     Wisniewski,
 )
@@ -82,6 +83,7 @@ __all__ = [
     "ADCSSubsystem",
     "Magnetorquer",
     "ReactionWheel",
+    "WheelSpeedSensor",
     "Thruster",
     "Controller",
     "NoController",

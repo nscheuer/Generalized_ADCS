@@ -146,6 +146,7 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
     return SimpleNamespace(
         onboard_inputs=getattr(satellite, "_onboard_inputs", None),
         onboard_member=getattr(satellite, "_onboard_member", 0),
+        wheel_speed_config=getattr(satellite, "_wheel_speed_config", None),
         **disturbances,
         disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),

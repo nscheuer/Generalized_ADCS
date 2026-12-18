@@ -189,6 +189,12 @@ For example, the second gyroscope occupies columns ``3:6``.
      - The same two angles for the direction to Earth's centre.
    * - ``gnss_clean``, ``gnss_reading``
      - Six inertial components, position (m) followed by velocity (m/s).
+   * - ``wheel_speed_reading``
+     - Signed encoder speed relative to the wheel housing (rad/s), one
+       column per wheel in installation order. NaN between ADCS samples
+       and for missing or disabled encoders. Compare with the physical
+       momentum in ``satellite_wheel_momenta``. Encoder offsets are
+       included in the readings and excluded from ``sensor_biases``.
    * - ``sensor_biases``
      - True bias of every sensor at the last ADCS tick, in
        ``satellite.adcs.sensors`` order and in the units of each bias

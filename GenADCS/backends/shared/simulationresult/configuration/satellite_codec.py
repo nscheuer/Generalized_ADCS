@@ -51,6 +51,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.wheel_speed import WheelSpeedSensor
 
 from . import codecs, tree
 
@@ -140,6 +141,13 @@ for _name in ("Gyroscope", "Magnetometer", "Accelerometer", "CoarseSunSensor",
                          "extra": [("current_bias", "bias"), "enabled", "seed"]}
 
 
+# Wheel encoders store the current offset separately from the bias law.
+_OVERRIDES["WheelSpeedSensor"] = {
+    "rename": {"bias": _sensor_bias},
+    "extra": [("current_bias", "bias")],
+}
+
+
 def _own_catalogue(sensor):
     """The tracker's own catalogue; ``None`` when it uses the environment's (the attribute is then a stand-in)."""
     return None if getattr(sensor, "use_environment_catalogue", False) else sensor.star_catalogue
@@ -157,6 +165,9 @@ NotStoredError = codecs.NotStoredError
 
 @lru_cache(maxsize=None)
 def _package_of(cls) -> str | None:
+    if cls is WheelSpeedSensor:
+        # The same configuration class is exported by all three hardware packages.
+        return "python"
     module = getattr(cls, "__module__", "") or ""
     for package in _BACKENDS:
         if module.startswith(f"GenADCS.backends.{package}."):
@@ -452,6 +463,9 @@ def encode_object(obj, ctx: _Context) -> dict:
         # Readers predating direction-aware callbacks reject unknown fields.
         if name == "CustomController" and config.get("with_pointing") is False:
             del config["with_pointing"]
+        # Older readers can still load wheels without encoders.
+        if name == "ReactionWheel" and config.get("speed_sensor") is None:
+            config.pop("speed_sensor", None)
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True

@@ -3,9 +3,9 @@
 //
 // The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate their
 // mean by default using nominal inertia, the commanded wheel
-// torques and magnetorquer dipoles held over the step, the simulated (true)
-// wheel momentum, as the augmented filters use (there is no wheel-speed sensor
-// model yet), and the disturbance torques the estimator is configured with.
+// torques and magnetorquer dipoles held over the step, onboard wheel
+// momentum (ideal or measured speed times assumed rotor inertia), and
+// the disturbance torques the estimator is configured with.
 // Covariance uses the continuous left-error Jacobian, Van Loan discretization
 // of the angular-acceleration PSD and the held actuator-noise term
 // (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;

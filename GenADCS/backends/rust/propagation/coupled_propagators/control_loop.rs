@@ -2,7 +2,9 @@ use super::estimator_health::Health;
 use obc_subsystem::obc_subsystem::EstimatorFailure;
 use obc_subsystem::runtime::{ESTIMATOR_FAILED_SLOT, OBC_WORK_BASE, UNAVAILABLE_SLOT};
 
-use adcs_subsystem::controllers::controller::{CTRL_BCROSS, CTRL_BDOT, CTRL_MAGSPIN, CTRL_NONE};
+use adcs_subsystem::controllers::controller::{
+    CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
+};
 use adcs_subsystem::controllers::runtime::{
     init_controller_work, step_controller_with_goal_axis, sync_actuator_enable, ControllerRuntime,
 };
@@ -934,6 +936,14 @@ impl ControlLoopContext {
         Ok(())
     }
 
+    fn needs_wheel_momenta(&self, index: usize) -> bool {
+        match self.ctrl_rt.kinds.get(index).copied() {
+            Some(CTRL_ATTITUDE) => true,
+            Some(CTRL_LOVERA | CTRL_WISNIEWSKI) => self.ctrl_rt.params[index][1] != 0.0,
+            _ => false,
+        }
+    }
+
     pub fn step_control(
         &mut self,
         t: f64,
@@ -1014,6 +1024,7 @@ impl ControlLoopContext {
                 return Ok(());
             }
 
+            let wheel_momenta = sampler.controller_momenta(y);
             let mut selected_goal = self.has_adcs_sm && self.active_adcs_goal > 0;
             let (q_est, w_est) = if let Some(policy) = sampler.onboard {
                 let q = if policy.ideal_attitude {
@@ -1049,6 +1060,11 @@ impl ControlLoopContext {
                     Some("angular_rate")
                 } else if missing_orbit {
                     Some("orbit")
+                } else if sampler.wheel_speeds.is_some()
+                    && self.needs_wheel_momenta(ctrl_idx)
+                    && wheel_momenta.iter().any(|h| !h.is_finite())
+                {
+                    Some("wheel_momentum")
                 } else {
                     None
                 };
@@ -1124,7 +1140,6 @@ impl ControlLoopContext {
                 ([f64::NAN; 4], [f64::NAN; 3])
             };
 
-            let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
             let goal_axis = if self.ctrl_rt.kinds.get(ctrl_idx) == Some(&CTRL_MAGSPIN) {
                 self.adcs_sm_rt
                     .goal_objects

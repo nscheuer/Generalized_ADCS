@@ -42,6 +42,8 @@ struct ControlLoopContext {
   std::vector<bool> rw_enabled;
   std::vector<bool> mtq_enabled;
   std::vector<bool> thruster_enabled;
+  // Rotor inertias used to convert encoder readings for control and OBC checks.
+  Eigen::VectorXd wheel_inertias;
   Eigen::VectorXd base_wheel_max;
   Eigen::VectorXd base_mtq_max;
   Eigen::VectorXd plant_wheel_max;

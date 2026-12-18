@@ -139,6 +139,7 @@ class ResultsFormat:
     AOCS_torque: bool = False
     skipped_measurements: bool = False
     sensor_biases: bool = False
+    wheel_speed_reading: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:

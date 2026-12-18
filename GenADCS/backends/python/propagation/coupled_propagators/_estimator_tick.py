@@ -8,6 +8,8 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
+
 from GenADCS.backends.shared._runtime_spec import (
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
@@ -216,6 +218,24 @@ def estimator_tick(
     row = history_index(index, history_every, estimates.shape[0])
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     changes = est_rt.thruster_changes
+    if orbit_rt is not None and orbit_rt.wheels.speed.size:
+        # A filter can use its own rotor calibration, distinct from the
+        # controller's. Keep truth q and w only for error diagnostics.
+        process = est_rt.models[est_idx]
+        if process[0][0]:
+            y = y.copy()
+            y[13:] = process[4] * orbit_rt.wheels.speed
+            if changes.size and process[0][1] & THRUSTER:
+                start = (
+                    1 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
+                )
+                # Boundaries strictly inside the interval use the previous
+                # reading. A change at this tick can use the new sample.
+                for j in range(1, int(changes[0, 0]) + 1):
+                    if time_reached(changes[j, 0], index * dt):
+                        changes[j, start + 13 :] = y[13:]
+                    else:
+                        changes[j, start + 13 :] *= process[4]
     augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
     if (not augmented or est_work[TERMINAL]) and live.previous_wheel_momenta.size:
         # A later switch to an augmented filter predicts over just one tick.

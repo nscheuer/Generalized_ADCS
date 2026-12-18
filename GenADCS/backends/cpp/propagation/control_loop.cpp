@@ -12,6 +12,15 @@ namespace omni::propagation {
 
 namespace {
 
+bool needs_wheel_momentum(const omni::hardware::controllers::ControllerRuntime &controllers,
+                          std::size_t index) {
+  namespace ctrl = omni::hardware::controllers;
+  const auto kind = controllers.kinds.at(index);
+  const bool magnetic = kind == ctrl::CTRL_LOVERA || kind == ctrl::CTRL_WISNIEWSKI;
+  return kind == ctrl::CTRL_ATTITUDE ||
+         (magnetic && controllers.params(static_cast<Eigen::Index>(index), 1) != 0.0);
+}
+
 bool can_compare_goal(const omni::hardware::ADCSSMRuntime &machine, int goal, bool attitude_valid) {
   if (goal <= 0 || static_cast<std::size_t>(goal) >= machine.goal_objects.size())
     return false;
@@ -166,6 +175,17 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
       rate.setConstant(nan);
     selected.head<4>() = q;
     selected.segment<3>(4) = rate;
+    const auto &speeds = sampler.wheel_speeds();
+    if (speeds.size()) {
+      // This is the last completed sample, unavailable before the first ADCS
+      // tick. A partial wheel vector cannot establish an aggregate threshold.
+      const auto &inertias =
+          ctx.wheel_inertias.size() ? ctx.wheel_inertias : runtime.wheel_inertias;
+      if (speeds.allFinite())
+        selected.tail(speeds.size()) = inertias.cwiseProduct(speeds);
+      else
+        selected.tail(speeds.size()).setConstant(nan);
+    }
   }
   const Vector &state = policy ? selected : y;
   double ace = nan;
@@ -517,6 +537,8 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
       missing = "angular_rate";
     else if (needs_orbit(target) && sampler.missing_orbit())
       missing = "orbit";
+    else if (needs_wheel_momentum(ctrl_rt, ctrl_idx) && !sampler.wheel_speeds().allFinite())
+      missing = "wheel_momentum";
     if (missing && !policy->inhibit)
       policy->missing(time, "ADCS", mode_name(adcs_sm_rt.mode_names, active_adcs_mode),
                       std::string("controller needs ") + missing);
@@ -559,8 +581,14 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   }
   const auto [gq, gw] =
       omni::hardware::evaluate_goal(goal, adcs_sm_rt, goal_state, epoch, goal_runtime);
-  const Eigen::VectorXd h_wheels =
-      (y.size() > 13) ? Eigen::VectorXd(y.tail(y.size() - 13)) : Eigen::VectorXd::Zero(0);
+  const auto &speeds = sampler.wheel_speeds();
+  Eigen::VectorXd h_wheels;
+  if (speeds.size()) {
+    const auto &inertias = wheel_inertias.size() ? wheel_inertias : runtime.wheel_inertias;
+    h_wheels = inertias.cwiseProduct(speeds);
+  } else {
+    h_wheels = y.tail(y.size() - 13);
+  }
   std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
       omni::hardware::controllers::step_controller(
           ctrl_idx, dt_adcs, q_est, w_est, gq, gw, h_wheels, sampler.readings(), ctrl_sensor_config,

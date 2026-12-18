@@ -82,6 +82,8 @@ mod sensor_sampling;
 
 mod estimator_health;
 
+mod wheel_speed;
+
 mod simulation_sampling;
 mod control_loop;
 mod control_loop_py;
@@ -188,3 +190,7 @@ mod test_orbit_sampling;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
 mod test_body_disturbances;
+
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_wheel_speed.rs"]
+mod test_wheel_speed;
