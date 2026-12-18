@@ -114,6 +114,19 @@ def sqrt_factor_singular(s_z: np.ndarray) -> bool:
     return False
 
 
+@njit(cache=True, nogil=True, inline="always")
+def whiten_in_place(s_z: np.ndarray, rhs: np.ndarray) -> None:
+    """Solve S_z x = rhs in place after the lower factor passes sqrt_factor_singular."""
+    for i in range(s_z.shape[0]):
+        value = rhs[i]
+        # Keep the finite-input check of Numba's dense solver.
+        if not np.isfinite(value):
+            raise np.linalg.LinAlgError("Array must not contain infs or NaNs.")
+        for j in range(i):
+            value -= s_z[i, j] * rhs[j]
+        rhs[i] = value / s_z[i, i]
+
+
 @njit(cache=True, nogil=True)
 def magnetic_projection(
     expected: np.ndarray,
