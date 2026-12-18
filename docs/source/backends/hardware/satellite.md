@@ -48,7 +48,27 @@ result = simulate(
 )
 ```
 
-`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`. Each model applies to all attitude estimators on that spacecraft. Python constellation runs support a single subsystem estimator per spacecraft.
+`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`.
+For individual filters, pass one `estimator_models` mapping or iterable of pairs per
+spacecraft, in the same order as `states`. A member entry of `None` leaves its
+default intact. A pair `(filter, None)` gives that filter its physical hardware.
+
+```python
+# The first satellite keeps its design. Only the second filter uses the calibration.
+result = simulate_constellation(
+    [first, second], environment, dynamics, states, solver,
+    model_satellites=[design1, design2],
+    estimator_models=[None, [(second.adcs.estimator, calibration)]],
+)
+```
+
+Python constellation runs support one subsystem estimator per spacecraft.
+A mode-specific estimator raises `NotImplementedError` there. C++ and Rust
+also support filters attached to ADCS modes. For fleets with individual
+overrides, each native worker integrates a whole spacecraft. Without
+overrides the native coupled RK4 solver keeps its batched path.
+The controller and orbit filter retain their spacecraft's default model.
+The physical sensors always generate the readings.
 
 Without either argument, flight software uses the plant parameters, except that attitude filters assume zero sensor misalignment and zero sensor bias. The simulated readings still contain both errors, so an uncalibrated sensor shifts the estimate. There are three ways to choose what the filters know:
 

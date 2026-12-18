@@ -343,6 +343,11 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         # Do not consume a one-shot iterator of per-estimator overrides.
         overrides = arguments.get("estimator_models")
         empty = isinstance(overrides, (Mapping, list, tuple)) and not overrides
+        if constellation and isinstance(overrides, (list, tuple)):
+            empty = all(
+                item is None or (isinstance(item, (Mapping, list, tuple)) and not item)
+                for item in overrides
+            )
         if overrides is not None and not empty:
             return not_rerunnable(header, "per-estimator model satellites were not stored"), blocks
         run = encode_run(
