@@ -44,7 +44,12 @@ def at_parameters(state: np.ndarray, meta: np.ndarray, model: Any, inputs: Any) 
     inertia, inverse = model[1], model[2]
     if meta[1]:
         inertia = _build_inertia(state[meta[2] : meta[2] + 6])
-        inverse = np.ascontiguousarray(np.linalg.inv(inertia))
+        bus = inertia.copy()
+        wheel_axes = model[3]
+        wheel_inertias = model[4]
+        for i in range(wheel_axes.shape[0]):
+            bus -= wheel_inertias[i] * np.outer(wheel_axes[i], wheel_axes[i])
+        inverse = np.ascontiguousarray(np.linalg.inv(bus))
     # Estimating the dipole switches its torque on; the simulation sets the
     # same flag. The last environment block is held body torque. Add the
     # unknown torque only to a copy, never to the next sigma point's input.
@@ -122,7 +127,8 @@ def parameter_jacobian(
     ``process_model.parameter_rate_jacobian`` at the step start: inertia
     ``M (-E_k wdot - w x E_k w + k r_b x E_k r_b)`` (the last term only with
     gravity gradient), residual dipole ``-M [B_b]x``, external torque ``M``,
-    sensor biases zero, with ``M = J^-1`` once the inertia is estimated.
+    sensor biases zero, with ``M`` the inverse of the bus inertia
+    ``J - sum J_i a_i a_i^T``, rebuilt from the estimated ``J``.
     """
     local, interval = at_parameters(state, meta, model, inputs)
     wdot = np.zeros(3)
