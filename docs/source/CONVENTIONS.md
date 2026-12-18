@@ -51,6 +51,17 @@ direction therefore moves *backward* in body coordinates. Starting from
 identity, a positive quarter turn around body +z maps inertial +x to body
 −y. This is why the attitude predictor forms a rotation vector `-rate * dt`.
 
+When a quaternion is supplied in JPL convention, GenADCS converts
+`[x, y, z, w]` to Hamilton `[w, -x, -y, -z]`. For a unit Hamilton
+quaternion `[w, v]` with `w >= 0`, `quaternion_to_mrp` returns
+`v / (1 + w)`. Both `MRPPlot` and `MRPFeedbackLinearized` use the
+negative of that vector to describe the body relative to GCRF.
+See [rotation signs](backends/helpers/math/rotations.md).
+
+To express a body vector in sensor axes, apply the nominal mounting
+orientation first and the misalignment second. In matrix form,
+`v_sensor = R(misalignment) @ R(orientation) @ v_body`.
+
 | Frame | Definition in the [frame helpers](backends/helpers/math/frames.md) |
 |---|---|
 | Body | Spacecraft axes used for inertia, mounting and torque. |
@@ -63,6 +74,9 @@ identity, a positive quarter turn around body +z maps inertial +x to body
 Use SI units and radians unless an argument specifies otherwise. For new
 public quantities, include the unit in the name when it could be ambiguous,
 for example `rate_rad_s`, `torque_N_m` or `dipole_A_m2`.
+
+Existing wheel limits `max_torque` and `max_momentum` use N·m and N·m·s,
+respectively. The magnetorquer limit `max_dipole` uses A·m².
 
 The input Julian date is in Coordinated Universal Time (UTC). Solver times
 and `times_s` are elapsed seconds. The simulation queries the DE421 ephemeris

@@ -1,3 +1,6 @@
+// Grid times are elapsed seconds from the start of the run.
+// See docs/source/CONVENTIONS.md.
+
 // Allow roundoff in a step interval and its product with a tick index.
 pub(crate) const GRID_RTOL: f64 = 4.0 * f64::EPSILON;
 

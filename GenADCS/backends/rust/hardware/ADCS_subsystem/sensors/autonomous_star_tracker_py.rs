@@ -87,7 +87,7 @@ impl PyAutonomousStarTracker {
             } else {
                 arr::<3>(py, bias, "bias")?
             },
-            fov_half_angle.unwrap_or(std::f64::consts::PI),
+            fov_half_angle.unwrap_or(std::f64::consts::PI / 6.0),
         )
         .map_err(PyValueError::new_err)?
         .with_earth_limb_margin(earth_limb_margin)

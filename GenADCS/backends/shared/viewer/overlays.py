@@ -253,12 +253,35 @@ def default_overlays(channels: Dict[str, Any], scene: Dict[str, Any], ref: Optio
         if f"user_inertia_axis_{axis}" in channels:
             out.append(Arrow(f"user_inertia_axis_{axis}", label=f"Principal axis {axis + 1}",
                              color=color, scale="fixed_px", visible=False))
+    # The active goal's axis. The scene's own "boresight" is always body +Z.
+    if "boresight_body" in channels:
+        out.append(Arrow("boresight_body", label="Boresight", color="#ffdd66", scale="fixed_px"))
+    if "boresight_est" in channels:
+        out.append(
+            Arrow(
+                "boresight_est",
+                label="Estimated boresight",
+                color="#ff9ecb",
+                scale="fixed_px",
+                visible=False,
+            )
+        )
     for name in scene.get("boresights", {}):
-        label = "Boresight" if name == "boresight" else f"Boresight {name}"
-        out.append(Arrow(f"@boresight:{name}", label=label, color="#ffdd66",
-                         scale="fixed_px"))
-    vectors = [("tau_act_body", "control torque", "#ff8c1a"), ("tau_dist_body", "disturbance torque", "#ff4d4d"),
-               ("h_rw_body", "wheel momentum", "#33e0c8"), ("b_field", "magnetic field", "#d47cff")]
+        if name != "boresight":
+            out.append(
+                Arrow(
+                    f"@boresight:{name}",
+                    label=f"Boresight {name}",
+                    color="#ffdd66",
+                    scale="fixed_px",
+                )
+            )
+    vectors = [
+        ("tau_act_body", "control torque", "#ff8c1a"),
+        ("tau_dist_body", "disturbance torque", "#ff4d4d"),
+        ("h_rw_body", "wheel momentum", "#33e0c8"),
+        ("b_field", "magnetic field", "#d47cff"),
+    ]
     for ch, label, color in vectors:
         if ch in channels:
             if ch == "b_field":

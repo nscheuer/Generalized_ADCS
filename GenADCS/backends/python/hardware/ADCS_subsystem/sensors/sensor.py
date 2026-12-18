@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
+from GenADCS.backends.shared.validation import check_shape
 
 
 class StandaloneStream(IntEnum):
@@ -29,7 +30,7 @@ class StandaloneStream(IntEnum):
 def validate_fine_sensor_fov(fov_half_angles: np.ndarray) -> None:
     """Check the two angular limits of a fine Sun or Earth sensor in radians."""
     if not all(0.0 < float(angle) <= np.pi / 2 for angle in fov_half_angles):
-        raise ValueError("FOV half-angles must be positive and <= pi/2")
+        raise ValueError("fov_half_angles must be positive and <= pi/2")
 
 
 def advance_sensor_bias(
@@ -66,21 +67,19 @@ class Sensor:
         *,
         owner: str | None = None,
     ) -> None:
-        if (
-            position.shape != (3,)
-            or orientation.shape != (4,)
-            or misalignment.shape != (4,)
-        ):
-            raise ValueError("position must have 3 components and quaternions 4")
-        if noise.shape != (3, 3) or (not isinstance(bias, Bias) and bias.shape != (3,)):
-            raise ValueError("noise must be a 3x3 covariance and bias a 3-vector")
+        check_shape("position", position, (3,))
+        check_shape("orientation", orientation, (4,))
+        check_shape("misalignment", misalignment, (4,))
+        check_shape("noise", noise, (3, 3))
+        if not isinstance(bias, Bias):
+            check_shape("bias", bias, (3,))
         if np.isnan(saturation_value) or saturation_value <= 0.0:
             raise ValueError("saturation_value must be positive")
         orientation_norm = np.sqrt(np.dot(orientation, orientation))
         misalignment_norm = np.sqrt(np.dot(misalignment, misalignment))
-        for norm in (orientation_norm, misalignment_norm):
+        for name, norm in (("orientation", orientation_norm), ("misalignment", misalignment_norm)):
             if not np.isfinite(norm) or norm == 0.0:
-                raise ValueError("quaternion must have nonzero finite norm")
+                raise ValueError(f"{name} must be a quaternion with nonzero finite norm")
         if not np.isfinite(noise).all():
             raise ValueError("noise covariance must be finite")
         self.position = position

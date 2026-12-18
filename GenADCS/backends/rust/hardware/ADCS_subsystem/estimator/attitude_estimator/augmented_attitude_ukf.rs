@@ -1076,8 +1076,10 @@ fn step_impl(
             sensor_config,
             sensor_bias_map,
         ) else {
-            eprintln!(
-                "WARNING: augmented UKF sensor {i} update skipped (predicted measurement is not finite)"
+            sensor_config.report_skipped(
+                i,
+                format_args!("augmented UKF sensor {i}"),
+                "predicted measurement is not finite",
             );
             continue;
         };
@@ -1110,7 +1112,11 @@ fn step_impl(
             }
             (q, w, aug_state, p) = corr.next;
         } else {
-            eprintln!("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)");
+            sensor_config.report_skipped(
+                i,
+                "augmented UKF measurement",
+                "innovation covariance is singular",
+            );
         }
     }
 

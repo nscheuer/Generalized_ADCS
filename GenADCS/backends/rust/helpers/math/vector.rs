@@ -1,3 +1,6 @@
+// For vectors in the same frame, skew(a) times b is the cross product a x b.
+// See docs/source/CONVENTIONS.md.
+
 /// Compute the Euclidean (L2) norm of a vector.
 pub fn vector_norm(values: &[f64]) -> f64 {
     values.iter().map(|value| value * value).sum::<f64>().sqrt()

@@ -1,5 +1,6 @@
 #pragma once
 #include "base.hpp"
+#include <iostream>
 #include <map>
 #include <string>
 #include <vector>
@@ -20,7 +21,18 @@ struct Sensor {
   Eigen::Vector3d normal = Eigen::Vector3d::UnitZ();
   Eigen::Vector2d fov = Eigen::Vector2d::Zero();
   double sensitivity = 0.0, saturation = 0.0, noise_std = 0.0;
+  /// A simulation counts this sensor's skipped updates here. Null in a direct
+  /// filter call, which prints a warning instead.
+  double *skipped = nullptr;
 };
+/// Count or print a finite reading that a filter could not use.
+inline void report_skipped(const Sensor &sensor, const std::string &update,
+                           const std::string &reason) {
+  if (sensor.skipped)
+    ++*sensor.skipped;
+  else
+    std::cerr << "WARNING: " + update + " update skipped (" + reason + ")\n";
+}
 struct Correction {
   State state;
   Eigen::Vector3d innovation;
