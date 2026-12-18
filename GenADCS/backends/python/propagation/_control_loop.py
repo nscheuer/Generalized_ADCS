@@ -360,8 +360,9 @@ def _estimator_runtime(
             )
         model_runtimes.append(views[id(model)][0])
         sensor_models.append(views[id(model)][1])
-    from ..hardware.ADCS_subsystem.estimator.attitude_estimator.base import saturation_settings
     from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER
+
+    from ..hardware.ADCS_subsystem.estimator.attitude_estimator.base import saturation_settings
 
     for row, estimator in enumerate(est_table.objects):
         config = sensor_models[row]
