@@ -212,6 +212,13 @@ controllers can still run. A numerical estimator failure follows the separate
 fault policy below. The OBC uses the prior or the most recent completed
 update. A controller can use a measurement made later on that same tick.
 
+For example, B-cross can change the magnetic dipole while an attitude
+filter waits for its first GNSS fix. If those commands cannot be replayed,
+the filter starts from its prior at the fix and uses the current readings.
+With constant commands it predicts over the full wait. This [startup
+rule](estimator.md) applies only before the first attitude update. It
+cannot reset a running or failed filter.
+
 For a fleet, pass one selection or a list with one per member. The saved run
 configuration records the selection for replay. Physics, sensor generation
 and truth logs continue to use the simulated state.

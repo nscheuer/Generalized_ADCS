@@ -691,8 +691,18 @@ bool SimulationSampler::prediction_inhibited(double time) {
         (thrusters && mask != gap.thrusters))
       gap.history_lost = true;
   }
+  const bool determination = quest_ || triad_ || request_;
+  if (gap.history_lost && !determination && !attitude_started_ && !estimator_failed() &&
+      runtime_.onboard_inputs && runtime_.onboard_inputs->inhibit && !missing_orbit()) {
+    // First fix after changing commands. The filter still holds its prior.
+    // Apply this tick's measurements at dt=0 without replaying earlier inputs.
+    actuator_boundaries_.clear();
+    prediction_gap_.reset();
+    previous_time_ = time;
+    return false;
+  }
   // A fresh absolute determination can replace an unrecoverable prior.
-  return missing || (gap.history_lost && !(quest_ || triad_ || request_));
+  return missing || (gap.history_lost && !determination);
 }
 
 bool SimulationSampler::missing_attitude_orbit(double time) const {
@@ -775,6 +785,7 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
         if (uses_wheel_impulse())
           previous_wheel_momenta_ = prediction_gap_->wheel_momenta;
       }
+      attitude_started_ = true;
       update_attitude(state, time);
       if (request_ && prediction_gap_)
         prediction_gap_->start = time; // REQUEST consumed the interval even if still acquiring.

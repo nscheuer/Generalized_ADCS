@@ -1012,6 +1012,7 @@ pub struct SimulationSampler {
     pub(super) gyro_valid: bool,
     command_intervals: Vec<CommandInterval>,
     prediction_gap: Option<PredictionGap>,
+    attitude_started: bool, // Run-wide, including across mode switches.
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
     pub layout: RecordLayout,
@@ -1139,6 +1140,7 @@ impl SimulationSampler {
             batched_workspace: None,
             command_intervals: Vec::new(),
             prediction_gap: None,
+            attitude_started: false,
             is_ekf,
             layout,
             epoch_jd,
@@ -1321,7 +1323,8 @@ impl SimulationSampler {
         if self.health == Health::Blocked || self.estimate.is_none() {
             return false;
         }
-        let missing = self.missing_orbit() && self.filter_needs_orbit(magnetic_prediction);
+        let missing_orbit = self.missing_orbit();
+        let missing = missing_orbit && self.filter_needs_orbit(magnetic_prediction);
         let model = self.process.as_ref();
         let boundary = model.and_then(|model| {
             self.command_intervals
@@ -1361,14 +1364,27 @@ impl SimulationSampler {
                 || changed
                 || (model.flags & THRUSTER != 0 && gap.thrusters != *mask);
         }
+        let determination = self
+            .estimate
+            .as_ref()
+            .is_some_and(EstimateState::is_determination);
+        if gap.history_lost
+            && !determination
+            && !self.attitude_started
+            && !self.health.failed()
+            && self.onboard.is_some_and(|policy| !policy.strict)
+            && !missing_orbit
+        {
+            // First fix after changing commands. Correct the untouched prior at
+            // dt=0 rather than replaying earlier inputs with today's orbit.
+            self.command_intervals.clear();
+            self.prediction_gap = None;
+            self.previous_time = time;
+            return false;
+        }
         // A determination can acquire a fresh solution. REQUEST starts
         // each mode with empty memory.
-        missing
-            || (gap.history_lost
-                && !self
-                    .estimate
-                    .as_ref()
-                    .is_some_and(EstimateState::is_determination))
+        missing || (gap.history_lost && !determination)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1694,6 +1710,7 @@ impl SimulationSampler {
             }
         } else if self.health != Health::Blocked {
             let skipped_before = self.first_skipped().is_some();
+            self.attitude_started |= self.estimate.is_some();
             let update = self.update_attitude(y, time, r, requests, jd, field, sun, earth, visible);
             if let Some(est) = self.estimate.as_ref() {
                 self.health =

@@ -48,13 +48,22 @@ disabled, a prediction from 0 to 2.5 s includes 1 s of acceleration and
 Only the reading at 2.5 s corrects that prediction. Between sensor ticks
 the OBC sees the last sampled estimate.
 
-If prediction needs an orbit and `on_missing="inhibit"` delays the first
-attitude solution, the first usable fix advances the prior over the elapsed
-time. For example, after four missed 0.25 s intervals with constant commands,
-the filter predicts once over 1 s. The new fix supplies the orbit for that
-prediction. It cannot supply a missing orbit at an earlier maneuver boundary.
-If the filter cannot reconstruct the required inputs, the estimate stays
-unavailable until a reset with a usable prior or a fresh attitude determination.
+When `on_missing="inhibit"` delays the first attitude update until the
+first navigation fix, the filter can propagate across a constant command.
+For example, after four missed 0.25 s intervals it predicts once over 1 s
+using the new orbit. A cutoff exactly at the fix preserves the whole burn.
+
+A fix cannot provide the orbit at an earlier maneuver boundary. When
+changing commands prevent replay during the initial wait, the filter
+uses its prior mean and covariance at the fix and immediately corrects
+them with that sample's measurements. It skips the motion during the
+wait and never copies the simulated attitude or rate. Choose a prior
+and covariance that cover the state expected at acquisition, or supply
+an orbit prior for prediction from the start.
+
+Once an attitude estimator has run, losing input history instead leaves
+the estimate unavailable until a reset with a usable prior or fresh
+attitude determination. The first-fix rule cannot clear a numerical fault.
 
 When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
 

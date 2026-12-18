@@ -171,6 +171,7 @@ private:
     bool history_lost = false;
   };
   std::optional<PredictionGap> prediction_gap_;
+  bool attitude_started_ = false; // Run-wide, including across mode switches.
   bool uses_wheel_impulse() const;
   void predict_augmented_interval(
       double dt, const omni::hardware::estimator::ProcessInputs &inputs);

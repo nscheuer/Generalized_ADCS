@@ -48,6 +48,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     HOLD_COMMAND,
     ZERO_COMMAND,
     PREDICTION_GAP,
+    ATTITUDE_STARTED,
     held_gap_inputs,
     prediction_interval,
     select_actuator_changes,
@@ -288,8 +289,24 @@ def estimator_tick(
                 missing_boundary = True
         if missing_boundary:
             gap = -1
+        determination = kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+        if (
+            gap < 0
+            and not determination
+            and not est_work[ATTITUDE_STARTED]
+            and not est_work[FAULT_AGE]
+            and not orbit_rt.sources.strict
+            and not missing_orbit
+        ):
+            # First fix after changing commands. The filter still holds its prior.
+            # Apply this tick's measurements at dt=0 without replaying earlier inputs.
+            if changes.size:
+                changes[0, 0] = 0
+            gap = 0
+            est_work[PREDICTION_GAP] = 0
+            dt = 0.0
         # A fresh absolute solution can replace an unrecoverable prior.
-        if blocked or (gap < 0 and kind not in (EST_QUEST, EST_TRIAD, EST_REQUEST)):
+        if blocked or (gap < 0 and not determination):
             if orbit_rt.sources.strict:
                 raise ValueError(
                     "Attitude estimator needs orbit. satellite, ADCS mode, t=",
@@ -322,6 +339,7 @@ def estimator_tick(
             est_work[PREDICTION_GAP] = 0
     if not augmented and live.previous_wheel_momenta.size:
         live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+    est_work[ATTITUDE_STARTED] = 1
     skipped_before = np.any(live.skipped > 0.0)
     # Numba only supports catching Exception. Limit the boundary to the
     # built-in numerical kernels, after collecting references, preparing the

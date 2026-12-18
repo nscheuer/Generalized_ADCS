@@ -235,7 +235,7 @@ def test_first_fix_advances_from_the_prior_epoch(backend: str, path: str, delay:
 
 
 @pytest.mark.parametrize("cut_early", [False, True])
-def test_first_fix_cannot_replace_a_missing_maneuver_boundary(
+def test_first_fix_restarts_only_if_a_maneuver_boundary_was_lost(
     backend: str, path: str, cut_early: bool
 ) -> None:
     # The thruster produces a constant -Z torque. Gravity gradient requires
@@ -278,8 +278,109 @@ def test_first_fix_cannot_replace_a_missing_maneuver_boundary(
     rate = fields["estimated_rate"]
     expected = -0.1 * 0.01 * (0.5 if cut_early else 1.0) / INERTIA
     np.testing.assert_allclose(fields["satellite_rate"][4:, 2], expected, atol=1e-12, rtol=0)
-    if cut_early:
-        assert np.isnan(rate).all()
-    else:
-        assert np.isnan(rate[:4]).all()
-        np.testing.assert_allclose(rate[4:, 2], expected, atol=1e-12, rtol=0)
+    assert np.isnan(rate[:4]).all()
+    # An early cutoff leaves no orbit for the intermediate prediction.
+    # Start at the prior, with no truth injection or partial burn replay.
+    # A cutoff on the fix itself can still propagate the entire burn.
+    np.testing.assert_allclose(rate[4:, 2], 0.0 if cut_early else expected, atol=1e-12, rtol=0)
+
+
+def test_first_fix_starts_filter_after_bcross_damping(backend: str, path: str) -> None:
+    rate = np.array([0.002, -0.003, 0.004])
+    mode = ADCSMode(
+        "damp",
+        goal=g.QuaternionGoal(Q),
+        controller=g.BCross(0.001),
+        estimator=g.AttitudeMEKF(Q, rate, 1e-8 * np.eye(6), 1e-14),
+    )
+    adcs = g.ADCSSubsystem(
+        magnetorquers=[g.Magnetorquer(ORIGIN, axis, 1.0) for axis in AXES],
+        sensors=[
+            g.Gyroscope(ZERO, Q, Q, 1.0, 1e-16 * np.eye(3), ZERO),
+            g.Magnetometer(ZERO, Q, Q, 1.0, 1e-18 * np.eye(3), ZERO),
+            g.GNSS(1e-10 * np.eye(6), np.zeros(6)),
+        ],
+        state_machine=ADCSStateMachine("damp", [mode]),
+        orbit_estimator=g.OrbitGNSS(),
+    )
+    machine = StateMachine(
+        initial="wait",
+        modes=[
+            Mode("wait", bindings={"sensors": {"GNSS": False}}),
+            Mode("track", bindings={"sensors": {"GNSS": True}}),
+        ],
+        transitions=[Transition("wait", "track", After(1.0))],
+    )
+    fields = _run(
+        backend,
+        path,
+        adcs,
+        machine,
+        g.OnboardInputs(on_missing="inhibit"),
+        rate,
+        g.ResultsFormat(
+            estimated_attitude=True,
+            estimated_rate=True,
+            estimated_position=True,
+            commanded_magnetic_dipole=True,
+            satellite_rate=True,
+        ),
+        dt=0.25,
+    )
+    assert len(np.unique(fields["commanded_magnetic_dipole"][:4], axis=0)) > 1
+    assert np.linalg.norm(fields["satellite_rate"][4] - rate) > 1e-6
+    for name in ("estimated_position", "estimated_attitude", "estimated_rate"):
+        assert np.isnan(fields[name][:4]).all()
+        assert np.isfinite(fields[name][4:]).all()
+    # Correct with the gyro on the first valid fix, not one tick later.
+    np.testing.assert_allclose(
+        fields["estimated_rate"][4], fields["satellite_rate"][4], atol=1e-7, rtol=0
+    )
+
+
+def test_first_fix_cannot_restart_a_running_filter(backend: str, path: str) -> None:
+    # At t=0 the MEKF can step without an orbit. Enabling the magnetometer
+    # makes navigation necessary before a mid-gap thruster cutoff.
+    adcs = g.ADCSSubsystem(
+        sensors=[
+            g.Magnetometer(ZERO, Q, Q, 1.0, 1e-18 * np.eye(3), ZERO),
+            g.GNSS(1e-10 * np.eye(6), np.zeros(6)),
+        ],
+        orbit_estimator=g.OrbitGNSS(),
+        estimator=g.AttitudeMEKF(
+            Q, ZERO, 1e-7 * np.eye(6), 1e-10, disturbance_torques=("thruster",)
+        ),
+        thrusters=[
+            g.Thruster(position=(0.0, 0.1, 0.0), orientation=AXES[0], thrust=0.01, isp=220.0)
+        ],
+    )
+    machine = StateMachine(
+        initial="burn",
+        modes=[
+            Mode("burn", bindings={"sensors": {"*": False}, "actuators": {"Thruster": True}}),
+            Mode("observe", bindings={"sensors": {"Magnetometer": True}}),
+            Mode("wait", bindings={"actuators": {"Thruster": False}}),
+            Mode("track", bindings={"sensors": {"*": True}}),
+        ],
+        transitions=[
+            Transition("burn", "observe", After(0.25)),
+            Transition("observe", "wait", After(0.25)),
+            Transition("wait", "track", After(0.5)),
+        ],
+    )
+    with pytest.warns(ThrusterForceIgnoredWarning) if path == "split" else nullcontext():
+        fields = _run(
+            backend,
+            path,
+            adcs,
+            machine,
+            g.OnboardInputs(on_missing="inhibit"),
+            ZERO,
+            g.ResultsFormat(estimated_rate=True, estimated_position=True, satellite_rate=True),
+            dt=0.25,
+        )
+    assert np.isfinite(fields["estimated_rate"][0]).all()
+    assert np.isnan(fields["estimated_rate"][1:]).all()
+    assert np.isnan(fields["estimated_position"][:4]).all()
+    assert np.isfinite(fields["estimated_position"][4:]).all()
+    np.testing.assert_allclose(fields["satellite_rate"][4:, 2], -0.004, atol=1e-12, rtol=0)
