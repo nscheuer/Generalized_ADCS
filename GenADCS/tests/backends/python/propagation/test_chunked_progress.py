@@ -5,6 +5,7 @@ from importlib import import_module
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python import simulate
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.dynamics import ZonalForceModel
@@ -146,7 +147,16 @@ def test_split_prepares_one_stage_view_for_all_chunks(monkeypatch) -> None:
         progress=True,
         progress_chunk_steps=1,
     )
-    simulate(sat, env, dyn, state, solver, resultsformat=rf, seed=42)
+    simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        resultsformat=rf,
+        seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
+    )
     assert len(stages) == 1
 
 
@@ -185,6 +195,7 @@ def test_uncoupled_progress_matches_non_progress_exact(chunk_steps: int) -> None
         ),
         resultsformat=rf,
         seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     chunked = simulate(
         sat,
@@ -200,6 +211,7 @@ def test_uncoupled_progress_matches_non_progress_exact(chunk_steps: int) -> None
         ),
         resultsformat=rf,
         seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     _assert_results_equal(
         base,
@@ -287,6 +299,7 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
         CoupledSolver(CoupledRK4Propagator(dt), tf=tf, progress=False),
         resultsformat=rf,
         seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     chunked = simulate(
         sat,
@@ -301,6 +314,7 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
         ),
         resultsformat=rf,
         seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     _assert_results_equal(
         base,
@@ -362,6 +376,7 @@ def test_constellation_preserves_python_callback_order(role: str, progress: bool
             CoupledRK4Propagator(0.25), tf=1.5, progress=progress, progress_chunk_steps=3
         ),
         resultsformat=ResultsFormat(N=2, commanded_wheel_torque=True, estimated_rate=True),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     assert ticks == [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5]
     for i, member in enumerate(result.satellites.values()):
@@ -415,6 +430,7 @@ def test_compiled_custom_laws_share_random_draws_in_tick_order(role: str) -> Non
                     progress=progress, progress_chunk_steps=chunk,
                 ),
                 resultsformat=ResultsFormat(N=1, commanded_wheel_torque=True, estimated_rate=True),
+                onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
             )
             for member, ticks, indices in zip(
                 result.satellites.values(), ([0, 2, 4, 6], [0, 3, 6]),
@@ -487,6 +503,7 @@ def test_coupled_dop853_progress_matches_non_progress_exact(chunk_steps: int) ->
         CoupledSolver(CoupledDOP853Propagator(dt), tf=tf, progress=False),
         resultsformat=rf,
         seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     chunked = simulate(
         sat,
@@ -501,6 +518,7 @@ def test_coupled_dop853_progress_matches_non_progress_exact(chunk_steps: int) ->
         ),
         resultsformat=rf,
         seed=42,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     _assert_results_equal(
         base,
@@ -547,7 +565,16 @@ def test_dop853_progress_preserves_held_noise_and_command_times(monkeypatch) -> 
             CoupledDOP853Propagator(dt, max_step=0.07), tf=2.43,
             progress=progress, progress_chunk_steps=steps,
         )
-        return simulate(sat, env, dyn, state, solver, resultsformat=fields, seed=42)
+        return simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            resultsformat=fields,
+            seed=42,
+            onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
+        )
 
     base = run(False, 500)
     member = base.satellites["sat_000"]
@@ -709,7 +736,18 @@ def test_progress_chunks_keep_held_control_logs(solver_kind: str) -> None:
                 else CoupledDOP853Propagator(0.25)
             )
             solver = CoupledSolver(propagator, tf=4.0, **progress)
-        return simulate(sat, env, DynamicsConfig(), state, solver, resultsformat=rf, seed=0)
+        return simulate(
+            sat,
+            env,
+            DynamicsConfig(),
+            state,
+            solver,
+            resultsformat=rf,
+            seed=0,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
+        )
 
     base = run(progress=False)
     logs = base.satellites["sat_000"].fields

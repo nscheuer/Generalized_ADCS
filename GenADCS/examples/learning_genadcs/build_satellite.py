@@ -22,6 +22,7 @@ from GenADCS import (
     KeplerianOrbitalPropagator,
     Magnetorquer,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     RK4AttitudePropagator,
     ResultsFormat,
@@ -107,6 +108,7 @@ solver = Solver(
 
 result = simulate(
     satellite, environment, dynamics, initial, solver, backend=backend,
+    onboard_inputs=OnboardInputs(orbit="ideal"),
     resultsformat=ResultsFormat(N=4, satellite_rate=True, estimated_rate=True),
 )
 

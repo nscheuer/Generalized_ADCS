@@ -13,6 +13,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -83,6 +84,7 @@ def _first_command(
         _solver(path),
         backend=backend,
         resultsformat=ResultsFormat(estimated_attitude=True, commanded_wheel_torque=True),
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     )
     fields = result.satellites["sat_000"].fields
     np.testing.assert_allclose(fields["estimated_attitude"][0], IDENTITY, rtol=0, atol=1e-14)

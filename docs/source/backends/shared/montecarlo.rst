@@ -44,11 +44,22 @@ particular build has 0.050 kg m². The controller and estimator still use
 
 .. code-block:: python
 
+   from GenADCS import OnboardInputs
+
    # Same inertia draw in each comparison. Start both with the same seed.
    config = MCConfig(inertia=lambda rng: design.geometry.inertia * rng.uniform(0.95, 1.05))
    args = (design, environment, dynamics, state, solver, config)
-   uncertain = simulate_mc(*args, seed=42)
-   calibrated = simulate_mc(*args, seed=42, model_satellite="as_built")
+   # Both studies use their estimator for attitude and angular rate.
+   inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
+   uncertain = simulate_mc(*args, seed=42, onboard_inputs=inputs)
+   calibrated = simulate_mc(
+       *args, seed=42, model_satellite="as_built", onboard_inputs=inputs
+   )
+
+The hardware model changes what the flight computer knows about each
+draw. Even an as-built model does not provide an attitude, angular rate,
+orbit or wheel reading. Choose these independently with ``onboard_inputs``.
+For multiple spacecraft, the argument also accepts one selection per member.
 
 Choose the model to match the question.
 

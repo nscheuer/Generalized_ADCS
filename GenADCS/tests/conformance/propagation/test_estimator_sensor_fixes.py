@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     ADCSSubsystem,
@@ -183,6 +184,9 @@ def _wheel_estimator_run(
             estimated_rate=True,
             estimated_attitude=True,
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+        if start_at
+        else OnboardInputs(wheel_momentum="ideal"),
     )
     return dict(next(iter(result.satellites.values())).fields)
 
@@ -339,6 +343,7 @@ def test_augmented_filter_precession_during_a_wheel_ramp(
         run,
         backend=backend,
         resultsformat=ResultsFormat(estimated_rate=True, commanded_wheel_torque=True),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
     # Motor torque is capped throughout the first interval, with no momentum

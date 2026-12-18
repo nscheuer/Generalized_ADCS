@@ -151,49 +151,61 @@ void wheel_exchange_conserves_momentum() {
   CHECK(std::abs(h[0] - (0.002 - 1e-5 * 100.0)) < 5e-4);
 }
 
-// Phi by central differences of the propagated mean over left errors.
-Matrix6 central_difference_transition(const V4 &q, const V3 &w,
-                                      const ProcessModel &m,
-                                      const ProcessInputs &u, double dt) {
-  const double eps = 1e-6;
-  const auto [q1, w1] = propagate(q, w, m, u, dt);
+// Phi as the numerical derivative of the propagated mean over left errors:
+// central differences with steps h, h/2, h/4 (h = 1e-3), Richardson
+// extrapolated, good to about 1e-10 here.
+Matrix6 numerical_transition(const V4 &q, const V3 &w, const ProcessModel &m,
+                             const ProcessInputs &u, double dt) {
+  const auto propagated = propagate(q, w, m, u, dt);
+  const V4 q1 = propagated.first;
+  const V3 w1 = propagated.second;
+  auto error = [&](const Eigen::Matrix<double, 6, 1> &d) {
+    const double angle = d.head<3>().norm();
+    const V4 dq =
+        angle > 0 ? V4(std::cos(0.5 * angle), std::sin(0.5 * angle) * d[0] / angle,
+                       std::sin(0.5 * angle) * d[1] / angle, std::sin(0.5 * angle) * d[2] / angle)
+                  : V4(1, 0, 0, 0);
+    const auto [qp, wp] = propagate(multiply(dq, q), w + d.tail<3>(), m, u, dt);
+    V4 rel = multiply(qp, V4(q1[0], -q1[1], -q1[2], -q1[3]));
+    if (rel[0] < 0)
+      rel = -rel;
+    const double vn = rel.tail<3>().norm();
+    const double scale = vn > 0 ? 2.0 * std::atan2(vn, rel[0]) / vn : 2.0;
+    Eigen::Matrix<double, 6, 1> e;
+    for (int i = 0; i < 3; ++i) {
+      e[i] = scale * rel[i + 1];
+      e[i + 3] = wp[i] - w1[i];
+    }
+    return e;
+  };
   Matrix6 phi = Matrix6::Zero();
   for (int j = 0; j < 6; ++j) {
-    for (double sign : {1.0, -1.0}) {
+    auto central = [&](double h) {
       Eigen::Matrix<double, 6, 1> d = Eigen::Matrix<double, 6, 1>::Zero();
-      d[j] = sign * eps;
-      const double angle = d.head<3>().norm();
-      const V4 dq = angle > 0 ? V4(std::cos(0.5 * angle),
-                                   std::sin(0.5 * angle) * d[0] / angle,
-                                   std::sin(0.5 * angle) * d[1] / angle,
-                                   std::sin(0.5 * angle) * d[2] / angle)
-                              : V4(1, 0, 0, 0);
-      const auto [qp, wp] =
-          propagate(multiply(dq, q), w + d.tail<3>(), m, u, dt);
-      V4 rel = multiply(qp, V4(q1[0], -q1[1], -q1[2], -q1[3]));
-      if (rel[0] < 0) rel = -rel;
-      const double vn = rel.tail<3>().norm();
-      const double scale = vn > 0 ? 2.0 * std::atan2(vn, rel[0]) / vn : 2.0;
-      Eigen::Matrix<double, 6, 1> e;
-      for (int i = 0; i < 3; ++i) {
-        e[i] = scale * rel[i + 1];
-        e[i + 3] = wp[i] - w1[i];
-      }
-      phi.col(j) += sign * e / (2.0 * eps);
-    }
+      d[j] = h;
+      const Eigen::Matrix<double, 6, 1> plus = error(d);
+      d[j] = -h;
+      return ((plus - error(d)) / (2.0 * h)).eval();
+    };
+    const double h = 1e-3;
+    const auto d1 = central(h), d2 = central(h / 2), d3 = central(h / 4);
+    const auto r1 = ((4.0 * d2 - d1) / 3.0).eval();
+    const auto r2 = ((4.0 * d3 - d2) / 3.0).eval();
+    phi.col(j) = (16.0 * r2 - r1) / 15.0;
   }
   return phi;
 }
 
-void transition_matches_central_differences() {
+// The filters' transition is the RK4 step's own derivative (issue #882,
+// part 4), so it matches the Richardson difference to its error.
+void transition_matches_the_rk4_step() {
   const ProcessModel m = model(V3(0.12, 0.09, 0.05).asDiagonal());
   const ProcessInputs u = inputs(V3(1e-5, -2e-5, 3e-5));
   const V4 q = V4(0.9, 0.3, -0.2, 0.1).normalized();
   const V3 w(0.04, -0.03, 0.05);
-  const auto phi =
-      discrete_noise(q, w, Eigen::Matrix3d::Zero(), m, u, 0.02).first;
-  const Matrix6 expected = central_difference_transition(q, w, m, u, 0.02);
-  CHECK((phi - expected).cwiseAbs().maxCoeff() < 1e-6);
+  const Matrix6 phi = error_transition(q, w, m, u, 0.02).phi;
+  const Matrix6 expected = numerical_transition(q, w, m, u, 0.02);
+  CHECK((phi - expected).cwiseAbs().maxCoeff() < 1e-10);
 }
 
 void zero_rate_matches_constant_rate() {
@@ -387,14 +399,15 @@ void magnetorquer_columns_of_the_jacobian() {
   }
 }
 
-void attitude_torque_block_matches_central_differences() {
+void attitude_torque_block_matches_the_rk4_step() {
   // The rate-from-attitude block of Phi for magnetorquer, residual dipole
   // and gravity gradient. The commanded moment plus the residual dipole is
   // 1.5 A m^2 along the body field, so the step-start torque is only the
   // 1e-7 N m gravity gradient and the start-of-step Jacobian holds over the
   // step, while d(m x R B)/dtheta is still |m| |B| / J ~ 5e-4 s^-2. With
-  // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3, the
-  // linearization by < 1e-5.
+  // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3. The
+  // transition is the RK4 step's own derivative (issue #882, part 4); exp(F
+  // dt) differed from it by 8.9e-6, the linearization over the step.
   const TorqueCase c;
   const ProcessModel m = c.make(kResidualDipole | kGravityGradient);
   ProcessInputs u = c.in();
@@ -404,12 +417,11 @@ void attitude_torque_block_matches_central_differences() {
   u.commands = c.axes * (1.5 * field_b.normalized() - c.dipole);
   const V3 w(0.002, -0.0015, 0.0025);
   const double dt = 2.0;
-  const auto phi =
-      discrete_noise(c.q, w, Eigen::Matrix3d::Zero(), m, u, dt).first;
-  const Matrix6 expected = central_difference_transition(c.q, w, m, u, dt);
+  const Matrix6 phi = error_transition(c.q, w, m, u, dt).phi;
+  const Matrix6 expected = numerical_transition(c.q, w, m, u, dt);
   const double block = expected.block<3, 3>(3, 0).cwiseAbs().maxCoeff();
   CHECK(block > 8e-4);
-  CHECK((phi - expected).cwiseAbs().maxCoeff() < 2e-5);
+  CHECK((phi - expected).cwiseAbs().maxCoeff() < 1e-10);
 }
 } // namespace
 
@@ -419,13 +431,13 @@ int main() {
   axisymmetric_nutation();
   constant_torque_closed_form();
   wheel_exchange_conserves_momentum();
-  transition_matches_central_differences();
+  transition_matches_the_rk4_step();
   zero_rate_matches_constant_rate();
   gravity_gradient_requires_a_nonzero_sampled_position();
   every_filter_follows_constant_torque();
   options_validate();
   magnetic_and_gravity_torques_match_hand_computation();
   magnetorquer_columns_of_the_jacobian();
-  attitude_torque_block_matches_central_differences();
+  attitude_torque_block_matches_the_rk4_step();
   return 0;
 }

@@ -5,6 +5,7 @@ from importlib import import_module
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     IGRF14,
@@ -124,6 +125,7 @@ def test_augmented_filter_predicts_commanded_dipole_without_magnetometer(
         CoupledSolver(CoupledRK4Propagator(dt), tf=dt, progress=False),
         backend=backend,
         resultsformat=ResultsFormat(estimated_rate=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
     expected = dt * np.linalg.solve(inertia, np.cross(dipole, field))
     np.testing.assert_allclose(result.satellite_rate[-1], expected, rtol=0, atol=2e-12)
@@ -161,6 +163,7 @@ def test_dipole_state_leaves_the_sun_reference_alone_without_magnetometer(backen
         CoupledSolver(CoupledRK4Propagator(0.1), tf=5.0, progress=False),
         backend=backend,
         resultsformat=ResultsFormat(estimated_attitude=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
     estimate = np.asarray(result.estimated_attitude[-1])
     # The Sun direction is observed, the angle about it is not. The body starts

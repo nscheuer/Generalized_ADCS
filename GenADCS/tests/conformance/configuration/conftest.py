@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
 BACKEND_NAMES = {"python": "Python", "cpp": "C", "rust": "Rust"}
@@ -109,7 +110,7 @@ SEQUENTIAL = ("AttitudeSequentialUKF", "AttitudeSequentialSRUKF")
 LIMB_MARGIN = float(np.radians(5.0))
 
 
-def module_of(api, path):
+def module_of(api: SimpleNamespace, path: str) -> Any:
     return __import__(f"GenADCS.backends.{api.name}.{path}", fromlist=["_"])
 
 
@@ -200,7 +201,7 @@ def rich_satellite(api, estimator="AttitudeMEKF"):
     return hw.Satellite(geometry=geometry(api), adcs=adcs, obc=obc, state_machine=state_machine)
 
 
-def run_rich(api, sat, seed=7):
+def run_rich(api: SimpleNamespace, sat: Any, seed: int = 7) -> SimulationResult:
     env = environment(api)
     dynamics = api.config.DynamicsConfig(torques=[api.dynamics.StaticGravityGradientModel(sat.geometry)])
     solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=4.0, progress=False)
@@ -209,8 +210,17 @@ def run_rich(api, sat, seed=7):
         gyroscope_reading=True, magnetometer_reading=True, autonomous_star_tracker_reading=True,
         obc_mode=True, adcs_mode=True, adcs_goal=True, goal_attitude=True,
         commanded_wheel_torque=True, commanded_magnetic_dipole=True)
-    return api.simulate(sat, env, dynamics, cartesian_state(api), solver, backend=api.backend,
-                        resultsformat=fmt, seed=seed)
+    return api.simulate(
+        sat,
+        env,
+        dynamics,
+        cartesian_state(api),
+        solver,
+        backend=api.backend,
+        resultsformat=fmt,
+        seed=seed,
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
+    )
 
 
 def hardware_objects(api):
@@ -278,7 +288,7 @@ def dop853_run(api):
     return satellite(api, sensors=False), env, dynamics, cartesian_state(api), solver, results_format(api)
 
 
-def split_run(api):
+def split_run(api: SimpleNamespace) -> tuple[Any, Any, Any, Any, Any, Any]:
     env = api.env.Environment(magnetic_field=api.env.IGRF14())
     dynamics = api.config.DynamicsConfig()
     solver = api.solver.Solver(

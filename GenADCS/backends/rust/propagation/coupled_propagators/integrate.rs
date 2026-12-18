@@ -282,6 +282,7 @@ where
         project_wheel_momentum(&mut y, runtime.as_ref())?;
     }
     check_integration_state(&y, runtime.as_ref().radius, 0.)?;
+    runtime.as_ref().body_disturbances.refresh(0);
     observe(0.0, &y, true, Some(0), &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
@@ -305,7 +306,6 @@ where
         }
         let elapsed = i as f64 * dt;
         let h = if i == full { remainder } else { dt };
-        runtime.as_ref().body_disturbances.refresh(i as u64);
         rk4_into(&mut y, jd + elapsed / 86400., h, runtime.as_ref(), &mut workspace)?;
         let recorded = (i + 1) % record_every == 0 || i + 1 == total_steps;
         let t_now = if i + 1 == total_steps {
@@ -315,6 +315,9 @@ where
         };
         check_integration_state(&y, runtime.as_ref().radius, t_now)?;
         let step = (i < full).then_some(i + 1);
+        if let Some(completed) = step {
+            runtime.as_ref().body_disturbances.refresh(completed as u64);
+        }
         observe(t_now, &y, recorded, step, &mut runtime).map_err(IntegrationError::Native)?;
         if recorded {
             times.push(t_now);
@@ -512,6 +515,7 @@ where
         ));
     }
     check_integration_state(&y, runtime.as_ref().radius, 0.)?;
+    runtime.as_ref().body_disturbances.refresh(0);
     observe(0.0, &y, true, Some(0), &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
@@ -538,7 +542,6 @@ where
     };
     let mut hold_tick: u64 = 0;
     let mut next_hold = hold;
-    runtime.as_ref().body_disturbances.refresh(0);
     let (full, remainder) = split_duration(tf, dt);
     let mut h = dt.min(max_step);
     let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
@@ -617,7 +620,6 @@ where
             let hit_sample = sample_interval > 0.
                 && ((t + step) - next_sample).abs() <= GRID_RTOL * (t + step).abs();
             let hit_hold = hold > 0.
-                && next_hold < tf
                 && ((t + step) - next_hold).abs() <= GRID_RTOL * (t + step).abs();
             let start = t;
             t = if hit_sample {
@@ -679,8 +681,14 @@ where
             } else {
                 t
             };
+            // Interior rows keep the old draw. An endpoint sensor uses the next one.
+            if hit_hold {
+                hold_tick += 1;
+                next_hold = (hold_tick + 1) as f64 * hold;
+                runtime.as_ref().body_disturbances.refresh(hold_tick);
+            }
             let mutated = observe(time, &y, recorded, stop_step, &mut runtime)?;
-            if mutated && t < tf {
+            if (mutated || hit_hold) && t < tf {
                 derivative_into(&y, jd + t / 86400., runtime.as_ref(), &mut f)?;
             }
             if recorded {
@@ -694,12 +702,6 @@ where
             if hit_sample {
                 sample_idx += 1;
                 next_sample = (sample_idx * stop_every) as f64 * dt;
-            }
-            if hit_hold {
-                hold_tick += 1;
-                next_hold = (hold_tick + 1) as f64 * hold;
-                runtime.as_ref().body_disturbances.refresh(hold_tick);
-                derivative_into(&y, jd + t / 86400., runtime.as_ref(), &mut f)?;
             }
             if let Some(bar) = bar.as_mut() {
                 bar.advance_to(t);

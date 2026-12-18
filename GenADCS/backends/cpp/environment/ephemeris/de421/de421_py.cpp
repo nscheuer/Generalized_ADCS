@@ -98,6 +98,11 @@ void bind_ephemeris_de421_de421(py::module_ &module) {
            "Open the SPK kernel at filepath. None opens the bundled de421.bsp.")
       .def_property_readonly("available_bodies", &env::DE421::available_bodies)
       .def_property_readonly("filepath", &env::DE421::filepath)
+      .def_static("eclipse_state", &env::eclipse_state, py::arg("spacecraft_position_m"),
+                  py::arg("sun_position_m"), py::arg("occulting_body_radius_m"),
+                  py::arg("sun_radius_m"),
+                  "Return (visible solar fraction, in umbra, in penumbra) "
+                  "for body-centred positions and radii in metres.")
       .def(
           "position_eci",
           [](const env::DE421 &self, py::object target, py::object epoch,

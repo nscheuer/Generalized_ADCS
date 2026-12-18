@@ -27,6 +27,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -128,6 +129,7 @@ def _run(
         _state(),
         CoupledSolver(CoupledRK4Propagator(dt=dt), tf=duration, progress=False),
         backend=backend,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
         resultsformat=ResultsFormat(N=1),
     )
 
@@ -250,6 +252,7 @@ def test_constellation_warns_once_for_the_affected_satellite(backend: str, adapt
             [_state(), _state()],
             CoupledSolver(propagator, tf=10.0, progress=False),
             backend=backend,
+            onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
             resultsformat=ResultsFormat(N=1),
         )
     assert len(_step_warnings(record)) == 1

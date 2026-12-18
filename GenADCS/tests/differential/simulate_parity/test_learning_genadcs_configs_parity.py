@@ -32,6 +32,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     Satellite,
@@ -159,6 +160,7 @@ def _build_satellite() -> Case:
         fmt(N=4, satellite_rate=True, estimated_rate=True, estimated_attitude=True,
             commanded_magnetic_dipole=True),
         seed=0,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     )
 
 
@@ -232,8 +234,18 @@ def _state_machines(conflict: bool = True) -> Case:
             internal=WheelMomentumState(wheel_momentum=np.zeros(3)),
         ),
         make_solver("split", 0.5, 80.0),
-        fmt(N=2, obc_mode=True, adcs_mode=True, satellite_rate=True, satellite_attitude=True,
-            commanded_wheel_torque=True, commanded_magnetic_dipole=True),
+        fmt(
+            N=2,
+            obc_mode=True,
+            adcs_mode=True,
+            satellite_rate=True,
+            satellite_attitude=True,
+            commanded_wheel_torque=True,
+            commanded_magnetic_dipole=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
     )
 
 

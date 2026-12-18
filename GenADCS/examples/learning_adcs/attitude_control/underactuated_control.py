@@ -36,6 +36,7 @@ from GenADCS import (  # noqa: E402
     Environment,
     IGRF14,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     Quaternion,
     ReactionWheel,
@@ -150,6 +151,9 @@ result = simulate(
     initial,
     solver,
     backend=lesson.backend,
+    onboard_inputs=OnboardInputs(
+        attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+    ),
     resultsformat=ResultsFormat(
         satellite_position=True,
         satellite_velocity=True,
