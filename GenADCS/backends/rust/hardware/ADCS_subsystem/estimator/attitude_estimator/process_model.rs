@@ -5,7 +5,9 @@
 //! torques and magnetorquer dipoles held over the step, the simulated (true)
 //! wheel momentum as the augmented filters use (there is no wheel-speed
 //! sensor model yet), and the disturbance torques the estimator is configured with.
-//! Covariance uses the continuous left-error Jacobian, Van Loan discretization
+//! Covariance uses the continuous left-error Jacobian (analytic in every
+//! block, including the attitude derivative of the disturbance torques), Van
+//! Loan discretization
 //! of the angular-acceleration PSD and the held actuator-noise term
 //! (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
 //! Van Loan 1978, doi:10.1109/TAC.1978.1101743).
@@ -19,11 +21,10 @@
 
 use super::base::{Mat3, Mat6};
 use math_native::matrix_exponential::{van_loan_discretize, zero_order_hold_noise};
-use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
-    cross3, quaternion_derivative_native as quaternion_derivative, dot3, matmul3, rotvec_to_quat
-    as rotation_to_q, skew3 as skew,
+    cross3, dot3, matmul3, quaternion_derivative_native as quaternion_derivative, skew3 as skew,
 };
+use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
 use nalgebra::Matrix3;
 
 pub const ENVIRONMENT_SIZE: usize = 17;
@@ -34,7 +35,6 @@ pub const RESIDUAL_DIPOLE: u32 = 2;
 pub const DRAG: u32 = 4;
 pub const SRP: u32 = 8;
 pub const THRUSTER: u32 = 16;
-const JACOBIAN_STEP: f64 = 1e-6;
 /// Rotation [rad] per RK4 substep in [`propagate`].
 pub const MAX_SUBSTEP_ANGLE: f64 = 0.1;
 pub const MAX_SUBSTEPS: usize = 1000;
@@ -311,7 +311,13 @@ impl ProcessModel {
     }
 }
 
-fn interp(start: &[f64; ENVIRONMENT_SIZE], end: &[f64; ENVIRONMENT_SIZE], k: usize, s: f64) -> [f64; 3] {
+/// Environment entries `[k..k + 3]` at `t0 + s dt`, linear between the ends.
+pub(crate) fn interp(
+    start: &[f64; ENVIRONMENT_SIZE],
+    end: &[f64; ENVIRONMENT_SIZE],
+    k: usize,
+    s: f64,
+) -> [f64; 3] {
     std::array::from_fn(|i| (1.0 - s) * start[k + i] + s * end[k + i])
 }
 
@@ -408,6 +414,118 @@ pub fn body_torque(
         torque = add3(torque, [inputs.end[14], inputs.end[15], inputs.end[16]]);
     }
     Ok(torque)
+}
+
+/// `d body_torque / d dtheta` (3x3) in the left error `q_true = Exp(dtheta) q`,
+/// from `d(R(q) v)/d dtheta = -[R(q) v]x`: magnetic `-[m]x [B_b]x`; gravity
+/// gradient `k ([r_b]x J - [J r_b]x)(-[r_b]x)`; per drag panel with
+/// `n . v_b > 0`, `d f / d v_b = -c (v_b n^T + (n . v_b) I)`; per SRP panel with
+/// `n . s_b > 0`, `d f / d s_b = -P A ((a + d)(s_b n^T + cos I) + (4 s cos + 2 d / 3) n n^T)`;
+/// each panel torque `arm x f`. A panel exactly at zero incidence is off, as
+/// in [`body_torque`].
+pub fn body_torque_attitude_jacobian(
+    q: [f64; 4],
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    fraction: f64,
+) -> Result<Mat3, &'static str> {
+    let n_w = model.wheel_axes.len();
+    let rot = dcm(q);
+    let mut g = [[0.0; 3]; 3];
+    let subtract = |g: &mut Mat3, product: Mat3| {
+        for i in 0..3 {
+            for j in 0..3 {
+                g[i][j] -= product[i][j];
+            }
+        }
+    };
+    if !model.mtq_axes.is_empty() || model.flags & RESIDUAL_DIPOLE != 0 {
+        let field = interp(&inputs.start, &inputs.end, 6, fraction);
+        if field.iter().all(|x| x.is_finite()) {
+            let mut moment = [0.0; 3];
+            for (j, axis) in model.mtq_axes.iter().enumerate() {
+                moment = add3(moment, scale3(*axis, inputs.commands[n_w + j]));
+            }
+            if model.flags & RESIDUAL_DIPOLE != 0 {
+                moment = add3(moment, model.dipole);
+            }
+            subtract(&mut g, matmul3(skew(moment), skew(mul3v(rot, field))));
+        }
+    }
+    if model.flags & GRAVITY_GRADIENT != 0 {
+        let position = interp(&inputs.start, &inputs.end, 0, fraction);
+        let r = norm3(position);
+        if r == 0.0 {
+            return Err("gravity gradient is undefined at the body's centre");
+        }
+        let radial = mul3v(rot, scale3(position, 1.0 / r));
+        let scale = 3.0 * model.mu / r.powi(3);
+        let left = matmul3(skew(radial), model.inertia);
+        let right = skew(mul3v(model.inertia, radial));
+        let difference: Mat3 =
+            std::array::from_fn(|i| std::array::from_fn(|j| scale * (left[i][j] - right[i][j])));
+        subtract(&mut g, matmul3(difference, skew(radial)));
+    }
+    if model.flags & DRAG != 0 {
+        let density = inputs.end[12];
+        let v = mul3v(rot, interp(&inputs.start, &inputs.end, 3, fraction));
+        let speed = norm3(v);
+        if speed > 0.0 && density > 0.0 {
+            let rotated = skew(v);
+            for i in 0..model.areas.len() {
+                let normal = model.normals[i];
+                let along = dot3(normal, v);
+                if along / speed > 0.0 {
+                    let c = 0.5 * density * model.areas[i] * model.drag_coefficients[i];
+                    let d_force: Mat3 = std::array::from_fn(|r| {
+                        std::array::from_fn(|k| {
+                            -c * (v[r] * normal[k] + if r == k { along } else { 0.0 })
+                        })
+                    });
+                    subtract(
+                        &mut g,
+                        matmul3(matmul3(skew(model.arms[i]), d_force), rotated),
+                    );
+                }
+            }
+        }
+    }
+    if model.flags & SRP != 0 {
+        let position = interp(&inputs.start, &inputs.end, 0, fraction);
+        let sun = [inputs.end[9], inputs.end[10], inputs.end[11]];
+        let delta = sub3(sun, position);
+        let distance = norm3(delta);
+        if distance > 0.0 {
+            let direction = mul3v(rot, scale3(delta, 1.0 / distance));
+            let pressure = (SOLAR_FLUX / SPEED_OF_LIGHT)
+                * (ASTRONOMICAL_UNIT / distance).powi(2)
+                * inputs.end[13];
+            let rotated = skew(direction);
+            for i in 0..model.areas.len() {
+                let normal = model.normals[i];
+                let cosine = dot3(normal, direction);
+                if cosine > 0.0 {
+                    let [spec, diff, abs] = model.optical_coefficients[i];
+                    let along = 4.0 * spec * cosine + 2.0 * diff / 3.0;
+                    let d_force: Mat3 = std::array::from_fn(|r| {
+                        std::array::from_fn(|k| {
+                            -pressure
+                                * model.areas[i]
+                                * ((abs + diff)
+                                    * (direction[r] * normal[k]
+                                        + if r == k { cosine } else { 0.0 })
+                                    + along * normal[r] * normal[k])
+                        })
+                    });
+                    subtract(
+                        &mut g,
+                        matmul3(matmul3(skew(model.arms[i]), d_force), rotated),
+                    );
+                }
+            }
+        }
+    }
+    Ok(g)
 }
 
 /// `(wdot, hdot)`: `wdot = J_bus^-1 (tau - w x (J w + sum a_i h_i))`,
@@ -582,17 +700,13 @@ pub fn error_jacobians(
     }
     // With only body-fixed wheel torques, the attitude derivative is zero.
     if model.flags != 0 || !model.mtq_axes.is_empty() {
-        for j in 0..3 {
-            let mut d = [0.0; 3];
-            d[j] = JACOBIAN_STEP;
-            let plus = body_torque(normalize(mul(rotation_to_q(d), q)), model, inputs, 0.0)?;
-            let minus = body_torque(normalize(mul(rotation_to_q(d.map(|x| -x)), q)), model, inputs, 0.0)?;
-            let column = mul3v(
-                model.inverse_bus,
-                std::array::from_fn(|i| (plus[i] - minus[i]) / (2.0 * JACOBIAN_STEP)),
-            );
-            for i in 0..3 {
-                f[i + 3][j] = column[i];
+        let block = matmul3(
+            model.inverse_bus,
+            body_torque_attitude_jacobian(q, model, inputs, 0.0)?,
+        );
+        for i in 0..3 {
+            for j in 0..3 {
+                f[i + 3][j] = block[i][j];
             }
         }
     }
@@ -655,7 +769,7 @@ pub fn discrete_noise(
 }
 
 /// Body-from-inertial rotation of the scalar-first quaternion `q`.
-fn dcm(q: [f64; 4]) -> Mat3 {
+pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
     [
         [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
@@ -663,16 +777,16 @@ fn dcm(q: [f64; 4]) -> Mat3 {
         [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
     ]
 }
-fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
+pub(crate) fn scale3(a: [f64; 3], s: f64) -> [f64; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn norm3(a: [f64; 3]) -> f64 {
+pub(crate) fn norm3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
 }
 pub(super) fn inverse3(a: Mat3) -> Option<Mat3> {

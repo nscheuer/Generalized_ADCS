@@ -294,6 +294,45 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("residual"),
       py::arg("h"), py::arg("r_cov"));
 
+  m.def("omega_dot", &omega_dot, py::arg("q"), py::arg("w"), py::arg("aug_state"),
+        py::arg("aug_meta"), py::arg("nominal_inertia"), py::arg("applied_torque"),
+        py::arg("wheel_momentum"), py::arg("mag_field_i"));
+  m.def("omega_dot_jacobian", &omega_dot_jacobian, py::arg("q"), py::arg("w"), py::arg("aug_state"),
+        py::arg("aug_meta"), py::arg("nominal_inertia"), py::arg("applied_torque"),
+        py::arg("wheel_momentum"), py::arg("mag_field_i"));
+
+  // The simulation's process model at the step start with the augmented
+  // parameters `state`: (angular acceleration, its Jacobian
+  // [d/d dtheta, d/d w, d/d state], 3 x (6 + n)).
+  m.def(
+      "process_rate",
+      [](unsigned flags, const Eigen::Matrix3d &inertia, Eigen::MatrixXd wheel_axes,
+         Eigen::VectorXd wheel_inertias, Eigen::MatrixXd mtq_axes, Eigen::MatrixXd normals,
+         Eigen::MatrixXd arms, Eigen::VectorXd areas, Eigen::VectorXd drag_coefficients,
+         Eigen::MatrixXd optical_coefficients, const Eigen::Vector3d &dipole, double mu,
+         Eigen::VectorXd commands, Eigen::VectorXd momentum, const ProcessEnvironment &start,
+         const ProcessEnvironment &end, const std::array<Eigen::Index, 8> &meta,
+         const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &state) {
+        const Eigen::VectorXd noise = Eigen::VectorXd::Zero(wheel_axes.rows() + mtq_axes.rows());
+        const ProcessModel model(flags, inertia, std::move(wheel_axes), std::move(wheel_inertias),
+                                 std::move(mtq_axes), noise, std::move(normals), std::move(arms),
+                                 std::move(areas), std::move(drag_coefficients),
+                                 std::move(optical_coefficients), dipole, mu);
+        const ProcessInputs inputs{std::move(commands), std::move(momentum), start, end};
+        AugmentedProcess augmented(model, inputs, meta);
+        const Eigen::Vector3d rate = augmented.acceleration(q, w, state);
+        Eigen::MatrixXd jacobian(3, 6 + state.size());
+        jacobian.rightCols(state.size()) = augmented.parameter_jacobian(q, w, state);
+        jacobian.leftCols<6>() =
+            error_jacobians(q, w, augmented.model(), augmented.inputs()).first.bottomRows<3>();
+        return py::make_tuple(rate, jacobian);
+      },
+      py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"), py::arg("wheel_inertias"),
+      py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"), py::arg("areas"),
+      py::arg("drag_coefficients"), py::arg("optical_coefficients"), py::arg("dipole"),
+      py::arg("mu"), py::arg("commands"), py::arg("momentum"), py::arg("start"), py::arg("end"),
+      py::arg("meta"), py::arg("q"), py::arg("w"), py::arg("state"));
+
   m.def(
       "step_augmented",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,

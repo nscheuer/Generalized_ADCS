@@ -340,6 +340,9 @@ pub struct ControlLoopContext {
     mode_slot: Vec<usize>,
     /// The slot loaded in the sampler (None before the first switch).
     active_slot: Option<usize>,
+    /// A numerical failure belongs to the estimator object, even while
+    /// estimation is disabled. Modes sharing that object share its slot.
+    blocked_slot: Option<usize>,
     initialized: bool,
 }
 
@@ -472,6 +475,7 @@ impl ControlLoopContext {
             slot_saturation: vec![sampler.saturation],
             mode_slot,
             active_slot: None,
+            blocked_slot: None,
             initialized: false,
         }
     }
@@ -923,6 +927,9 @@ impl ControlLoopContext {
                     .unwrap_or(false);
             let first = self.active_slot.is_none();
             if first || self.active_slot != Some(slot) || reset {
+                if sampler.health == Health::Blocked && sampler.has_estimator() {
+                    self.blocked_slot = self.active_slot;
+                }
                 // The estimator brings its own model satellite.
                 sampler.set_estimator_model(self.slot_models.get(slot).cloned().flatten());
                 sampler.set_saturation(self.slot_saturation.get(slot).copied().unwrap_or_default());
@@ -931,6 +938,13 @@ impl ControlLoopContext {
                     self.slot_processes.get(slot).cloned().flatten(),
                     first || reset,
                 )?;
+                // Only a real replacement or reset may retry from a prior.
+                // Keep the fault visible until that update succeeds.
+                if sampler.has_estimator() && (reset || self.blocked_slot != Some(slot)) {
+                    self.blocked_slot = None;
+                } else if self.blocked_slot.is_some() {
+                    sampler.health = Health::Blocked;
+                }
                 self.active_slot = Some(slot);
             }
             self.prev_est_mode = mode;
