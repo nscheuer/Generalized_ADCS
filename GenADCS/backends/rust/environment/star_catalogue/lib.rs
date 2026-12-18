@@ -2,6 +2,10 @@
 //! Star catalogues and star visibility for star trackers.
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
+
 pub mod star_catalogue;
 pub mod star_catalogue_py;
 

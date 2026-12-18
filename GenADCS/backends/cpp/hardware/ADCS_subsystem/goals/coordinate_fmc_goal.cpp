@@ -1,5 +1,6 @@
 #include "coordinate_fmc_goal.hpp"
 
+#include "../../../helpers/earth_constants.hpp"
 #include "_orbit_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 #include "propagation/orbital_propagators/keplerian_orbit_propagator.hpp"
@@ -16,9 +17,9 @@ constexpr double kPi = 3.14159265358979323846;
 // Earth rotation rate relative to inertial space, as in the atmosphere model.
 constexpr double kEarthRotationRateRadPerS =
     omni::frames::kEarthRotationRateRadPerS;
-constexpr double kWgs84SemiMajorM = 6378137.0;
+constexpr double kWgs84SemiMajorM = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
 constexpr double kWgs84SemiMinorM =
-    kWgs84SemiMajorM * (1.0 - 1.0 / 298.257223563);
+    kWgs84SemiMajorM * (1.0 - 1.0 / omni::constants::WGS84_INVERSE_FLATTENING);
 // Limb margin: the spacecraft is at least 1 degree above the horizon as seen
 // from the aim point (sin(1 deg)).
 constexpr double kMinSinElevation = 0.01745240643728351;
@@ -206,8 +207,8 @@ GoalReference CoordinateFMCGoal::reference(
         "coordinate FMC goal is undefined at zero position");
   }
   // Work in the inertial frame that coincides with the Earth-fixed frame now.
-  const Eigen::Matrix3d gcrf_to_frame =
-      omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd).transpose();
+  const Eigen::Matrix3d frame_to_gcrf = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
+  const Eigen::Matrix3d gcrf_to_frame = frame_to_gcrf.transpose();
   const Vector3 position = gcrf_to_frame * position_gcrf;
   const Vector3 velocity = gcrf_to_frame * velocity_gcrf;
   const Vector3 ground = geodetic_to_ecef(lat_deg(), lon_deg(), 0.0);
@@ -231,7 +232,6 @@ GoalReference CoordinateFMCGoal::reference(
     std::tie(z_axis, z_dot) = detail::unit_rate(-position, -velocity);
   }
 
-  const Eigen::Matrix3d frame_to_gcrf = gcrf_to_frame.transpose();
   const Vector3 z_gcrf = frame_to_gcrf * z_axis;
   const Vector3 z_dot_gcrf = frame_to_gcrf * z_dot;
   if (!constrain_roll()) {

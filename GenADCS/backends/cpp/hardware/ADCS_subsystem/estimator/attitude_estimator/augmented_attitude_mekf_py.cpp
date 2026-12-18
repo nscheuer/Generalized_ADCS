@@ -262,27 +262,31 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
            py::arg("sensors") = std::vector<Sensor>{},
            py::arg("satellite_inertia") = std::nullopt);
 
-  m.def("predict_augmented",
-        [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state,
-           Eigen::MatrixXd p, Eigen::Matrix3d acceleration_psd,
-           Eigen::VectorXd aug_psd, std::array<Eigen::Index, 8> aug_meta,
-           Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
-           Eigen::Vector3d wheel_momentum, Eigen::Vector3d mag_field_i,
-           double dt) {
-          auto s = AugmentedAttitudeMEKF::predict_augmented(
-              q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta,
-              nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt);
-          return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
-        });
+  m.def(
+      "predict_augmented",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
+         Eigen::Matrix3d acceleration_psd, Eigen::VectorXd aug_psd,
+         std::array<Eigen::Index, 8> aug_meta, Eigen::Matrix3d nominal_inertia,
+         Eigen::Vector3d applied_torque, Eigen::Vector3d wheel_momentum,
+         Eigen::Vector3d mag_field_i, double dt) {
+        auto s = AugmentedAttitudeMEKF::predict_augmented(
+            q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
+            applied_torque, wheel_momentum, mag_field_i, dt);
+        return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("acceleration_psd"),
+      py::arg("aug_psd"), py::arg("aug_meta"), py::arg("nominal_inertia"),
+      py::arg("applied_torque"), py::arg("wheel_momentum"), py::arg("mag_field_i"), py::arg("dt"));
 
-  m.def("correct_augmented",
-        [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state,
-           Eigen::MatrixXd p, Eigen::VectorXd residual, Eigen::MatrixXd h,
-           Eigen::MatrixXd r_cov) {
-          auto s = AugmentedAttitudeMEKF::correct_augmented(
-              q, w, aug_state, p, residual, h, r_cov);
-          return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
-        });
+  m.def(
+      "correct_augmented",
+      [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
+         Eigen::VectorXd residual, Eigen::MatrixXd h, Eigen::MatrixXd r_cov) {
+        auto s = AugmentedAttitudeMEKF::correct_augmented(q, w, aug_state, p, residual, h, r_cov);
+        return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
+      },
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("residual"),
+      py::arg("h"), py::arg("r_cov"));
 
   m.def(
       "step_augmented",

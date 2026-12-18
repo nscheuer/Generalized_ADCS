@@ -8,7 +8,13 @@ from numba import njit
 
 from ...helpers.math.frames.conversions import gcrf_to_ecef_matrix_and_rate, gcrf_to_ecef_matrix
 from ...helpers.math.time.conversions import utc_jd_to_tt_jd
-from ._spherical_harmonics import eval_one, eval_one_with_rate, schmidt_table
+from ._spherical_harmonics import (
+    POLAR_SIN_SQUARED,
+    polar_field_and_rate,
+    eval_one,
+    eval_one_with_rate,
+    schmidt_table,
+)
 
 
 @lru_cache(maxsize=4)
@@ -114,6 +120,9 @@ def _field_kernel(
     radius = np.sqrt(np.dot(fixed, fixed))
     if radius <= 0.0:
         raise ValueError("position must have positive radius")
+    if fixed[0] ** 2 + fixed[1] ** 2 < POLAR_SIN_SQUARED * radius**2:
+        field, _ = polar_field_and_rate(fixed, np.zeros(3), radius, g, h, nmax)
+        return rotation.T @ field
     theta = np.arccos(max(-1.0, min(1.0, fixed[2] / radius)))
     phi = np.arctan2(fixed[1], fixed[0])
     pc = np.zeros(nmax + 2)
@@ -183,6 +192,11 @@ def field_and_rate_kernel(
     radius = np.sqrt(np.dot(fixed, fixed))
     if radius <= 0.0:
         raise ValueError("position must have positive radius")
+    if fixed[0] ** 2 + fixed[1] ** 2 < POLAR_SIN_SQUARED * radius**2:
+        field, rate = polar_field_and_rate(
+            fixed, fixed_velocity, radius, g, h, nmax, (g_dot, h_dot)
+        )
+        return rotation.T @ field, rotation_rate.T @ field + rotation.T @ rate
     theta = np.arccos(max(-1.0, min(1.0, fixed[2] / radius)))
     phi = np.arctan2(fixed[1], fixed[0])
     spherical, partials, coefficient_rate = eval_one_with_rate(

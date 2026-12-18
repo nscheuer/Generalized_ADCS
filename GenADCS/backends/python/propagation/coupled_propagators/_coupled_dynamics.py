@@ -14,13 +14,16 @@ from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.dynamics.drag_model.projected_area import (
     projected_area_drag_force,
     projected_area_drag_torque,
+    projected_area_drag_with_rot,
 )
 from GenADCS.backends.python.dynamics.drag_model.sentman import (
     sentman_drag_force,
     sentman_drag_torque,
+    sentman_drag_with_rot,
 )
 from GenADCS.backends.python.dynamics.gravity_gradient_model.static import (
     static_gravity_gradient_torque,
+    static_gravity_gradient_torque_with_rot,
 )
 from GenADCS.backends.python.dynamics.residual_dipole_model.static import (
     static_residual_dipole_torque,
@@ -28,6 +31,7 @@ from GenADCS.backends.python.dynamics.residual_dipole_model.static import (
 from GenADCS.backends.python.dynamics.srp_model.projected_area import (
     projected_area_srp_force,
     projected_area_srp_torque,
+    projected_area_srp_with_rot,
 )
 from GenADCS.backends.python.dynamics.third_body_model.lunisolar import (
     MOON_MU_M3_S2,
@@ -74,9 +78,21 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
-from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
+from GenADCS.backends.python.helpers.math.frames.frames import (
+    body_to_inertial,
+    quaternion_to_dcm,
+)
 from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_NONE,
+    ATMOSPHERE_NRLMSISE00,
+    ATMOSPHERE_SMAD,
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
 from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
@@ -95,9 +111,6 @@ if TYPE_CHECKING:
     )
 
 SECONDS_PER_DAY = 86400.0
-# Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
-ATMOSPHERE_NRLMSISE00 = 1
-ATMOSPHERE_SMAD = 2
 
 
 def _prepared_array(model: object, attribute: str) -> np.ndarray:
@@ -395,15 +408,15 @@ def _environment_conditions(
             if need_illumination:
                 illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
     if need_field:
-        if p.magnetic_kind == 1:
+        if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 3:
+        elif p.magnetic_kind == MAGNETIC_WMM:
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 2:
+        elif p.magnetic_kind == MAGNETIC_CHAOS8:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -429,9 +442,7 @@ def _force_acceleration(
 ) -> np.ndarray:
     """Sum all inertial forces, then divide by spacecraft mass."""
     density, relative_velocity, sun, moon, illumination, _ = conditions
-    acceleration = gravity_acceleration_inertial_m_s2(
-        position, epoch_jd, p.mu, p.radius, p.zonals
-    )
+    acceleration = gravity_acceleration_inertial_m_s2(position, epoch_jd, p.mu, p.radius, p.zonals)
     force = np.zeros(3)
     if p.drag_force and p.sentman_force:
         force += sentman_drag_force(
@@ -454,13 +465,9 @@ def _force_acceleration(
             position, sun, q, p.normals, p.areas, p.optical_coefficients, illumination
         )
     if p.third_body:
-        acceleration += lunisolar_acceleration(
-            position, sun, moon, SUN_MU_M3_S2, MOON_MU_M3_S2
-        )
+        acceleration += lunisolar_acceleration(position, sun, moon, SUN_MU_M3_S2, MOON_MU_M3_S2)
     if p.thruster_axes.shape[0] > 0:
-        force += thruster_inertial_force(
-            q, p.thruster_axes, p.thruster_thrust, p.thruster_enabled
-        )
+        force += thruster_inertial_force(q, p.thruster_axes, p.thruster_thrust, p.thruster_enabled)
     if p.body_fixed_force:
         force += body_to_inertial(p.disturbance_force_b, q)
     return acceleration + force / p.mass
@@ -662,6 +669,98 @@ def _wheel_derivative(
         )
 
 
+@njit(cache=True, nogil=True, inline="always")
+def _force_and_torque(
+    position: np.ndarray,
+    rot: np.ndarray,
+    epoch_jd: float,
+    p: _Runtime,
+    conditions: tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sum inertial acceleration and body torque in one pass using a precomputed DCM."""
+    density, relative_velocity, sun, moon, illumination, field = conditions
+    acceleration = gravity_acceleration_inertial_m_s2(position, epoch_jd, p.mu, p.radius, p.zonals)
+    force = np.zeros(3)
+    torque = np.zeros(3)
+    sentman_f = p.drag_force and p.sentman_force
+    sentman_t = p.drag_torque and p.sentman_torque
+    if sentman_f or sentman_t:
+        df, dt = sentman_drag_with_rot(
+            relative_velocity,
+            rot,
+            density,
+            p.normals,
+            p.arms,
+            p.areas,
+            p.sentman_parameters[0],
+            p.sentman_parameters[1],
+            p.sentman_parameters[2],
+            p.sentman_parameters[3],
+            sentman_f,
+            sentman_t,
+        )
+        force += df
+        torque += dt
+    proj_f = p.drag_force and not p.sentman_force
+    proj_t = p.drag_torque and not p.sentman_torque
+    if proj_f or proj_t:
+        df, dt = projected_area_drag_with_rot(
+            relative_velocity,
+            rot,
+            density,
+            p.normals,
+            p.arms,
+            p.areas,
+            p.drag_coefficients,
+            proj_f,
+            proj_t,
+        )
+        force += df
+        torque += dt
+    if p.srp_force or p.srp_torque:
+        sf, st = projected_area_srp_with_rot(
+            position,
+            sun,
+            rot,
+            p.normals,
+            p.arms,
+            p.areas,
+            p.optical_coefficients,
+            illumination,
+            p.srp_force,
+            p.srp_torque,
+        )
+        force += sf
+        torque += st
+    if p.third_body:
+        acceleration += lunisolar_acceleration(position, sun, moon, SUN_MU_M3_S2, MOON_MU_M3_S2)
+    if p.gravity_gradient:
+        torque += static_gravity_gradient_torque_with_rot(position, rot, p.inertia, p.mu)
+    if p.thruster_axes.shape[0] > 0:
+        force_body = np.zeros(3)
+        for i in range(p.thruster_axes.shape[0]):
+            if p.thruster_enabled[i]:
+                mag = p.thruster_thrust[i]
+                if mag > 0.0:
+                    f_i = mag * p.thruster_axes[i]
+                    force_body += f_i
+                    torque += np.cross(p.thruster_arms[i], f_i)
+        force += rot.T @ force_body
+    if p.body_fixed_force:
+        force += rot.T @ p.disturbance_force_b
+    applied_wheel = p.wheel_commands
+    applied_dipole = p.dipole_commands
+    if p.residual_dipole or applied_dipole.size > 0:
+        total_dipole = p.dipole.copy() if p.residual_dipole else np.zeros(3)
+        for mtq in range(applied_dipole.size):
+            total_dipole += p.mtq_axes[mtq] * applied_dipole[mtq]
+        torque += np.cross(total_dipole, rot @ field)
+    for wheel in range(applied_wheel.size):
+        torque += p.wheel_axes[wheel] * applied_wheel[wheel]
+    torque += p.disturbance_torque_b
+    return acceleration + force / p.mass, torque
+
+
 @njit(cache=True, nogil=True)
 def _derivative(
     y: np.ndarray, epoch_jd: float, plant: _Runtime, step_start: np.ndarray | None = None
@@ -672,16 +771,14 @@ def _derivative(
     position = y[7:10]
     velocity = y[10:13]
     conditions = _environment_conditions(position, velocity, epoch_jd, plant)
-    acceleration = _force_acceleration(position, q, epoch_jd, plant, conditions)
-    torque = _body_torque(position, q, plant, conditions)
+    rot = quaternion_to_dcm(q)
+    acceleration, torque = _force_and_torque(position, rot, epoch_jd, plant, conditions)
 
     # ADCS/Satellite uses total inertia in H and inertia excluding rotor spin
     # axes in the angular-acceleration solve.
     angular_momentum = plant.inertia @ omega
     if plant.wheel_axes.shape[0] == 0:
-        angular_acceleration = plant.inverse_inertia @ (
-            torque - np.cross(omega, angular_momentum)
-        )
+        angular_acceleration = plant.inverse_inertia @ (torque - np.cross(omega, angular_momentum))
     else:
         for wheel in range(plant.wheel_axes.shape[0]):
             angular_momentum += plant.wheel_axes[wheel] * y[13 + wheel]
@@ -860,9 +957,7 @@ def _check_model_counts(force_models: list[object], torque_models: list[object])
     ):
         for single_type in single_types:
             if sum(isinstance(m, single_type) for m in models) > 1:
-                raise ValueError(
-                    f"dynamics.{label} may contain at most one {single_type.__name__}"
-                )
+                raise ValueError(f"dynamics.{label} may contain at most one {single_type.__name__}")
 
 
 def _select_models(force_models: list[object], torque_models: list[object]) -> _SelectedModels:
@@ -1026,9 +1121,7 @@ def _compiled_environment(
         # needs the Sun. The C++ model does not expose the SPK arrays.
         ephemeris = DE421(ephemeris_path(ephemeris, models.third_body, mass))
     if (has_srp or models.third_body is not None) and type(ephemeris) is not DE421:
-        raise ValueError(
-            "compiled SRP and third-body forces require environment.ephemeris=DE421()"
-        )
+        raise ValueError("compiled SRP and third-body forces require environment.ephemeris=DE421()")
     if models.residual_dipole is not None and not isinstance(
         environment.magnetic_field, (IGRF14, CHAOS8, WMM)
     ):
@@ -1061,13 +1154,9 @@ def _check_model_geometry(
                     or not np.array_equal(_prepared_array(model, "arms_b"), arms)
                     or not np.array_equal(_prepared_array(model, "areas"), areas)
                 ):
-                    raise ValueError(
-                        f"{flag}_model geometry differs from satellite.geometry"
-                    )
+                    raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
                 continue
-            expected = (
-                coefficients[:, 0] if flag.startswith("drag") else coefficients[:, 1:4]
-            )
+            expected = coefficients[:, 0] if flag.startswith("drag") else coefficients[:, 1:4]
             actual = (
                 _prepared_array(model, "drag_coefficients")
                 if flag.startswith("drag")
@@ -1079,15 +1168,11 @@ def _check_model_geometry(
                 or not np.array_equal(_prepared_array(model, "areas"), areas)
                 or not np.array_equal(actual, expected)
             ):
-                raise ValueError(
-                    f"{flag}_model geometry differs from satellite.geometry"
-                )
+                raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
     if models.gravity_gradient is not None and not np.array_equal(
         _prepared_array(models.gravity_gradient, "inertia_b"), inertia
     ):
-        raise ValueError(
-            "gravity_gradient_model inertia differs from satellite.geometry"
-        )
+        raise ValueError("gravity_gradient_model inertia differs from satellite.geometry")
     if models.third_body is not None and isinstance(ephemeris, DE421):
         model = models.third_body
         if (
@@ -1104,7 +1189,7 @@ def _atmosphere_tables(
     atmosphere: object, uses_smad: bool, uses_nrl: bool
 ) -> tuple[int, np.ndarray, np.ndarray]:
     """Compiled atmosphere kind and the SMAD altitude and log-density tables."""
-    atmosphere_kind = 0
+    atmosphere_kind = ATMOSPHERE_NONE
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
     if uses_nrl:
@@ -1128,13 +1213,9 @@ def _ephemeris_tables(ephemeris: object) -> tuple[np.ndarray, np.ndarray, np.nda
         else np.empty((0, 5), dtype=np.int64)
     )
     ephemeris_times = (
-        _prepared_array(ephemeris, "_times")
-        if ephemeris is not None
-        else np.empty((0, 2))
+        _prepared_array(ephemeris, "_times") if ephemeris is not None else np.empty((0, 2))
     )
-    ephemeris_data = (
-        _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
-    )
+    ephemeris_data = _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
     return ephemeris_segments, ephemeris_times, ephemeris_data
 
 
@@ -1143,13 +1224,13 @@ def _magnetic_tables(
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
     """Compiled field kind with its epochs and Gauss coefficient tables."""
     magnetic_kind = (
-        1
+        MAGNETIC_IGRF14
         if isinstance(magnetic, IGRF14)
-        else 2
+        else MAGNETIC_CHAOS8
         if isinstance(magnetic, CHAOS8)
-        else 3
+        else MAGNETIC_WMM
         if isinstance(magnetic, WMM)
-        else 0
+        else MAGNETIC_NONE
     )
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
@@ -1348,13 +1429,11 @@ def check_integration_state(y: np.ndarray, radius: float) -> None:
     for k in range(y.size):
         if not np.isfinite(y[k]):
             raise ValueError(
-                "non-finite state: the integration diverged "
-                "(a state component is NaN or infinite)"
+                "non-finite state: the integration diverged (a state component is NaN or infinite)"
             )
     if y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius:
         raise ValueError(
-            "orbit is inside the central body: "
-            "the position magnitude is below the body radius"
+            "orbit is inside the central body: the position magnitude is below the body radius"
         )
 
 

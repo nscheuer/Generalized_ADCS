@@ -8,6 +8,7 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._runtime_spec import CTRL_PARAM_WIDTH
 from GenADCS.backends.shared.controller_records import snapshot_controller
 
 from .attitude_controller import AttitudeController
@@ -37,7 +38,6 @@ from .wisniewski import step as wisniewski_step
 from .wisniewski_pd import WisniewskiPD
 from .wisniewski_pd import step as wisniewski_pd_step
 
-_CTRL_PARAM_WIDTH = 8
 
 
 class ControllerTable:
@@ -45,7 +45,7 @@ class ControllerTable:
 
     def __init__(self) -> None:
         self.kinds: list[int] = [CTRL_NONE]
-        self.params: list[np.ndarray] = [np.zeros(_CTRL_PARAM_WIDTH, dtype=np.float64)]
+        self.params: list[np.ndarray] = [np.zeros(CTRL_PARAM_WIDTH, dtype=np.float64)]
         self.kp: list[np.ndarray] = [np.zeros((3, 3), dtype=np.float64)]
         self.kd: list[np.ndarray] = [np.zeros((3, 3), dtype=np.float64)]
         self.objects: list[Controller] = [NoController()]
@@ -581,4 +581,4 @@ def step_controller(
             dipole_commands,
         )
 
-    return nan_3, nan_q, nan_3, nan_3
+    raise ValueError("unknown controller code")

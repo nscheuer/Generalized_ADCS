@@ -682,7 +682,7 @@ def run_outputs(
     """Times and states, then only the sensor, estimate, mode and control rows in use."""
     result = (
         (times, states, clean, reading, estimates)
-        if np.any(est_rt.kinds != 0) or orbit_rt.kind
+        if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind
         else (times, states, clean, reading)
         if sensor_every
         else (times, states)

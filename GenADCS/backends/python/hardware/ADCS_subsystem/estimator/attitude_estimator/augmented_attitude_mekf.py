@@ -1,11 +1,19 @@
 """Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
-    conjugate,
     multiply,
     normalize_quaternion,
 )
@@ -13,7 +21,6 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
-    quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
@@ -29,9 +36,11 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     vector_measurement,
 )
+from .attitude_mekf import tracker_jacobian, tracker_residual
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
+from .direction_updates import attitude_jacobian, bias_jacobian
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
@@ -434,7 +443,15 @@ def _check_bias_map(sensor_bias_map: np.ndarray, codes: np.ndarray, n_bias: int)
         if offset == -1 and width == -1:
             continue
         code = codes[i]
-        expected = 3 if code in (0, 1) else 1 if code == 3 else 2 if code in (4, 5) else 0
+        expected = (
+            3
+            if code in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER)
+            else 1
+            if code == SENSOR_COARSE_SUN_SENSOR
+            else 2
+            if code in (SENSOR_FINE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR)
+            else 0
+        )
         if not expected or width != expected or offset < 0 or offset > n_bias - width:
             raise ValueError("sensor_bias_map entry outside the configured bias block")
         # Widen narrow integer maps before adding endpoints with JIT disabled.
@@ -567,8 +584,9 @@ def _correct_augmented_detail(
     n_total, m = 6 + aug_state.size, residual.size
     if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
         raise ValueError("inconsistent augmented correction dimensions")
-    innovation = h @ p @ h.T + r_cov
-    solved, ok = innovation_solve(innovation, h @ p)
+    hp = h @ p
+    innovation = hp @ h.T + r_cov
+    solved, ok = innovation_solve(innovation, hp)
     if not ok:
         raise ValueError("innovation covariance is singular")
     gain = solved.T
@@ -602,7 +620,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
         _starts,
     ) = config
     kind = code[i]
-    if kind == 1:
+    if kind == SENSOR_MAGNETOMETER:
         b = bias_override[:3] if use_override else bias[i, :3]
         return vector_measurement(
             references[0],
@@ -615,7 +633,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
             True,
             False,
         )
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         b = bias_override[0] if use_override else bias[i, 0]
         return np.array(
             [
@@ -634,7 +652,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
                 )
             ]
         )
-    direction = references[1] if kind == 4 else references[2]
+    direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
     if not fine_direction_available(direction, q, ori[i], mis[i], fov[i], True, True):
         return np.full(2, np.nan)
     b2 = bias_override[:2] if use_override else bias[i, :2]
@@ -745,9 +763,14 @@ def _step_augmented(
     # 1. Direction sensors (magnetometer, sun sensors, earth sensor)
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (1, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        width = 3 if kind == 1 else (1 if kind == 3 else 2)
+        width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -763,33 +786,25 @@ def _step_augmented(
             continue
 
         h = np.zeros((width, n_total))
-        eps = 1e-7
-        for j in range(3):
-            d = np.zeros(3)
-            d[j] = eps
-            qp = multiply(rotation_vector_to_quaternion(d), q)
-            qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                _direction_measurement(qp, i, sensor_config, references, b_est, use_override)
-                - _direction_measurement(qm, i, sensor_config, references, b_est, use_override)
-            ) / (2.0 * eps)
+        h[:, :3] = attitude_jacobian(q, i, sensor_config, references, expected, True)
 
         if use_override:
+            columns = bias_jacobian(i, sensor_config, expected)
             for j in range(width):
-                h[j, 6 + b_off + j] = 1.0
+                h[j, 6 + b_off + j] = columns[j]
 
         if not np.all(np.isfinite(h)):
             continue
 
         r_cov = chol[i, :width, :width] @ chol[i, :width, :width].T
-        if kind == 3:
+        if kind == SENSOR_COARSE_SUN_SENSOR:
             r_cov[0, 0] = scalars[i, 2] ** 2
         residual = observed - expected
-        if kind == 4 or kind == 5:
+        if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             residual = (residual + np.pi) % (2.0 * np.pi) - np.pi
         # A fitted bias makes the radial observation informative about the state.
         projection = None
-        if kind == 1 and not use_override:
+        if kind == SENSOR_MAGNETOMETER and not use_override:
             projection = magnetic_projection(
                 expected, observed, bias[i, :3], scalars[i, 0], chol[i, :3, :3]
             )
@@ -835,11 +850,11 @@ def _step_augmented(
         if not enabled[i]:
             continue
         kind = code[i]
-        if kind != 0 and kind != 2:
+        if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
             continue
-        width = 3 if kind == 0 else 4
+        width = SENSOR_WIDTHS[kind]
         value = readings[offsets[i] : offsets[i] + width]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -847,7 +862,7 @@ def _step_augmented(
         mount = quaternion_to_dcm(mounting_q)
         noise = chol[i, :3, :3] @ chol[i, :3, :3].T
         h = np.zeros((3, n_total))
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             h[:, 3:6] = mount
             b_off = sensor_bias_map[i, 0]
             if b_off >= 0:
@@ -857,9 +872,8 @@ def _step_augmented(
                 b_est = bias[i, :3]
             residual = value - (mount @ w + b_est)
         else:
-            h[:, :3] = mount
-            predicted = multiply(mounting_q, q)
-            residual = quaternion_to_rotation_vector(multiply(value, conjugate(predicted)))
+            residual = tracker_residual(q, value, mounting_q)
+            h[:, :3] = tracker_jacobian(residual, mounting_q)
 
         try:
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(

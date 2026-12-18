@@ -11,8 +11,9 @@ use super::orbit_goal_base::{frame_reference, pointing_reference, unit_rate};
 
 /// Earth rotation rate relative to inertial space, as in the atmosphere model.
 const EARTH_RATE: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
-const WGS84_SEMI_MAJOR_M: f64 = 6378137.0;
-const WGS84_SEMI_MINOR_M: f64 = WGS84_SEMI_MAJOR_M * (1.0 - 1.0 / 298.257223563);
+const WGS84_SEMI_MAJOR_M: f64 = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
+const WGS84_SEMI_MINOR_M: f64 =
+    WGS84_SEMI_MAJOR_M * (1.0 - 1.0 / crate::earth_constants::WGS84_INVERSE_FLATTENING);
 /// Limb margin: the spacecraft is at least 1 degree above the horizon as seen
 /// from the aim point (sin(1 deg)).
 const MIN_SIN_ELEVATION: f64 = 0.01745240643728351;
@@ -284,7 +285,8 @@ impl Goal for CoordinateFMCGoal {
             return Err("coordinate FMC goal is undefined at zero position".into());
         }
         // Work in the inertial frame that coincides with the Earth-fixed frame now.
-        let gcrf_to_frame = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0).transpose();
+        let frame_to_gcrf = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
+        let gcrf_to_frame = frame_to_gcrf.transpose();
         let p = gcrf_to_frame * position_gcrf;
         let v = gcrf_to_frame * velocity_gcrf;
         let position = [p[0], p[1], p[2]];
@@ -318,7 +320,6 @@ impl Goal for CoordinateFMCGoal {
             (z_axis, z_dot) = unit_rate(vec_scale(position, -1.0), vec_scale(velocity, -1.0))?;
         }
 
-        let frame_to_gcrf = gcrf_to_frame.transpose();
         let z_gcrf: [f64; 3] = (frame_to_gcrf * Vector3::from(z_axis)).into();
         let z_dot_gcrf: [f64; 3] = (frame_to_gcrf * Vector3::from(z_dot)).into();
         if !self.constrain_roll() {

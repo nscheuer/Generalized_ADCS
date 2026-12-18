@@ -82,7 +82,8 @@ fn test_bdot_damps_angular_rate_in_loop() {
             &mut ctrl_work,
             &mut wheel_cmd,
             &mut dipole_cmd,
-        );
+        )
+        .unwrap();
         let m = Vector3::new(dipole_cmd[0], dipole_cmd[1], dipole_cmd[2]);
         let w_v = Vector3::new(omega[0], omega[1], omega[2]);
         let torque = m.cross(&b_body_v);
@@ -103,4 +104,45 @@ fn test_bdot_damps_angular_rate_in_loop() {
     }
 
     assert!(norm3(omega) < initial_norm);
+}
+
+#[test]
+fn test_unknown_controller_code_is_an_error() {
+    let bdot: Arc<dyn Controller> = Arc::new(BDot::new(5e4).unwrap());
+    let mut table = ControllerTable::new();
+    let idx = table.register(Some(bdot));
+    let mut rt = prepare_controllers(
+        &[],
+        &["Magnetometer"],
+        vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        vec![1.0, 1.0, 1.0],
+        Some(&mut table),
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    rt.kinds[idx] = 99;
+    let mut sc = SensorConfig::default();
+    sc.code.push(1);
+    sc.orientation.push([1.0, 0.0, 0.0, 0.0]);
+    sc.enabled.push(true);
+    sc.offsets.push(0);
+    let result = step_controller(
+        idx,
+        0.25,
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [0.0; 4],
+        [0.0; 3],
+        &[],
+        &[0.0; 3],
+        &sc,
+        &rt,
+        &mut init_controller_work(),
+        &mut [],
+        &mut [0.0; 3],
+    );
+    assert_eq!(result.unwrap_err(), "unknown controller code 99");
 }
