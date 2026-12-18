@@ -28,6 +28,11 @@ fn out(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
 }
 
+/// Photodiode with its normal in sensor axes.
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Supply fov_half_angle in radians and
+/// noise_variance as the variance of one scalar reading.
 #[pyclass(name = "CoarseSunSensor")]
 pub struct PyCoarseSunSensor {
     inner: Native,
