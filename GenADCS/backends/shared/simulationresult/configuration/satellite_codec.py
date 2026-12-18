@@ -519,6 +519,10 @@ def decode_object(entry: dict, ctx: _Context):
         if name != "StateMachine":
             raise CodecError(f"unknown satellite state machine type {name!r}")
         return cls(decode_value(config["initial_mode"], ctx))
+    # Runs saved before the 0.2.2 sliding-mode law was restored as Wisniewski
+    # stored the PD law under that name, with its kp and kd gains.
+    if name == "Wisniewski" and {"kp", "kd"} & set(config):
+        name = "WisniewskiPD"
     cls = resolve(backend, name)
     if cls is None or resolve("Python", name) is None:
         raise CodecError(f"unknown hardware type {name!r} for the {backend} backend")

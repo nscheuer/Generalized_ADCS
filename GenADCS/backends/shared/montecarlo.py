@@ -15,6 +15,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.constellation import one_member_thread
 from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
+from GenADCS.backends.shared.estimator_overrides import override_arguments, prepare_overrides
 from GenADCS.backends.shared.montecarlo_model import (
     custom_inputs,
     ensemble_models,
@@ -542,6 +543,7 @@ class _MCContext:
     backend: str
     models: tuple[Any, ...]
     is_constellation: bool
+    estimator_overrides: tuple = ()
     onboard_inputs: FleetInputs = None
 
 
@@ -562,6 +564,7 @@ def _mc_context(
     backend: str,
     is_constellation: bool,
     models: tuple[Any, ...],
+    estimator_overrides: tuple = (),
     onboard_inputs: FleetInputs = None,
 ) -> _MCContext:
     if backend == "Python":
@@ -583,6 +586,7 @@ def _mc_context(
         backend,
         models,
         is_constellation,
+        estimator_overrides,
         onboard_inputs,
     )
 
@@ -599,7 +603,8 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
         c_solver if c_solver is not None else context.solver,
         backend=context.backend, resultsformat=context.resultsformat, seed=c_seed,
         onboard_inputs=context.onboard_inputs,
-        **model_arguments(context.models, c_sat, context.is_constellation),
+        **model_arguments(context.models, c_sat, c_dyn, context.is_constellation),
+        **override_arguments(context.estimator_overrides, c_sat, context.is_constellation),
     )
 
 
@@ -665,6 +670,7 @@ def simulate_mc(
     progress: bool = False,
     model_satellite: Any = None,
     model_satellites: Any = None,
+    estimator_models: Any = None,
     onboard_inputs: FleetInputs = None,
 ) -> MonteCarloResult:
     """Run ``n_runs`` randomized simulations in parallel across any backend.
@@ -678,6 +684,9 @@ def simulate_mc(
     choice ``"as_built"`` gives the controller and estimators each sampled
     spacecraft. For fleets, ``model_satellites`` accepts one choice to
     broadcast or one per member. State and estimator-prior draws still apply.
+    Use ``estimator_models`` as in ``simulate`` (one mapping or iterable of
+    pairs per spacecraft for a fleet). Name estimators from the design.
+    Each named model stays fixed. A pair with ``None`` uses the drawn plant.
     """
     if isinstance(n_runs, bool) or not isinstance(n_runs, int) or n_runs < 1:
         raise ValueError("n_runs must be a positive integer")
@@ -728,10 +737,18 @@ def simulate_mc(
         if model_satellite is not None:
             raise TypeError("use model_satellites for a constellation")
         models = ensemble_models(sat_list, dyn_list, cfg_list, model_satellites)
+        overrides = prepare_overrides(sat_list, dyn_list, cfg_list, estimator_models, backend)
     else:
         if model_satellites is not None:
             raise TypeError("use model_satellite for a single satellite")
         models = ensemble_models([satellite], [dynamics], [mc_config], model_satellite)
+        overrides = prepare_overrides(
+            [satellite],
+            [dynamics],
+            [mc_config],
+            None if estimator_models is None else [estimator_models],
+            backend,
+        )
 
     # Each timing field is shared across the constellation. The first config
     # that specifies a field supplies it, even if dt and tf come from different configs.
@@ -770,7 +787,7 @@ def simulate_mc(
                     if sub:
                         r_params[f"sat_{i:03d}"] = sub
                 run_solver = _apply_timing(timing_config, base_solver, rng, r_params)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 if sub:
                     r_params[f"sat_{i:03d}"] = sub
@@ -786,14 +803,21 @@ def simulate_mc(
                     environment=environment, recorded=rec,
                 )
                 run_solver = _apply_timing(timing_config, base_solver, rng, rec)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 cases.append((None, None, None, r_seed, rec, run_solver))
                 continue
             cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
     context = _mc_context(
-        environment, base_solver, resultsformat, backend, is_constellation, models, onboard_inputs
+        environment,
+        base_solver,
+        resultsformat,
+        backend,
+        is_constellation,
+        models,
+        overrides,
+        onboard_inputs,
     )
 
     runs: list[SimulationResult | None] = [None] * n_runs
@@ -835,7 +859,7 @@ def simulate_mc(
             if case[0] is not None:
                 try:
                     runs[r] = _exec_mc_case(case, context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(r, exc)
             if progress:
                 print(f"\rMonte Carlo ({backend}): {r + 1}/{n_runs}", end="", flush=True)
@@ -849,7 +873,7 @@ def simulate_mc(
             if cases[0][0] is not None:
                 try:
                     runs[0] = _exec_mc_case(cases[0], context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(0, exc)
             start_idx = 1
             if progress:
@@ -883,7 +907,7 @@ def simulate_mc(
                         runs[idx] = fut.result()
                     except KeyboardInterrupt:
                         raise
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                         _record_failure(idx, exc)
                     completed += 1
                     if progress:

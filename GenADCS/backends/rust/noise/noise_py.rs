@@ -23,43 +23,28 @@ fn covariance_values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<Vec<f64>>> {
 #[pyclass(name = "Noise")]
 pub struct Noise {
     inner: NativeNoise,
-    pub(crate) own_stream: OwnStream,
 }
 
-/// Seed and draw count of one noise object. Without a seed, objects of one
-/// class share a counter and the numbers depend on the order of all calls.
-#[derive(Default)]
-pub(crate) struct OwnStream(Option<(u64, u64)>);
+/// The error of `apply` on a parameter object that has no sampler, worded as in Python.
+pub(crate) fn no_standalone_sampling(name: &str) -> PyErr {
+    PyNotImplementedError::new_err(format!(
+        "{name}.apply() has no Gaussian covariance. Use Noise(covariance=...) for direct sampling."
+    ))
+}
 
-impl OwnStream {
-    pub(crate) fn seed(&self) -> Option<u64> {
-        self.0.map(|(seed, _)| seed)
+/// Read a seed in `[0, 2**64)`, rejecting booleans, floats and `None` as
+/// Python and C++ do.
+pub(crate) fn parse_seed(value: &PyAny) -> PyResult<u64> {
+    const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
+    if value.is_instance_of::<pyo3::types::PyBool>()
+        || !(value.is_instance_of::<pyo3::types::PyInt>()
+            || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
+    {
+        return Err(PyValueError::new_err(MESSAGE));
     }
-    pub(crate) fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
-        const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
-        let Some(value) = seed else {
-            self.0 = None;
-            return Ok(());
-        };
-        if value.is_instance_of::<pyo3::types::PyBool>()
-            || !(value.is_instance_of::<pyo3::types::PyInt>()
-                || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
-        {
-            return Err(PyValueError::new_err(MESSAGE));
-        }
-        let seed = value
-            .extract::<u64>()
-            .map_err(|_| PyValueError::new_err(MESSAGE))?;
-        self.0 = Some((seed, 0));
-        Ok(())
-    }
-    /// The next standard normals, the same as Python for the same seed.
-    pub(crate) fn next(&mut self, count: usize) -> Option<Vec<f64>> {
-        let (seed, tick) = self.0.as_mut()?;
-        let draw = philox_native::philox::standard_normals(*seed, *tick, 0x4000_0000, count);
-        *tick += 1;
-        Some(draw)
-    }
+    value
+        .extract::<u64>()
+        .map_err(|_| PyValueError::new_err(MESSAGE))
 }
 #[pymethods]
 impl Noise {
@@ -91,17 +76,17 @@ impl Noise {
             inner: NativeNoise::new(c)
                 .and_then(|n| n.with_mean_and_bounds(m, b))
                 .map_err(PyValueError::new_err)?,
-            own_stream: OwnStream::default(),
         })
     }
-    /// Give this object its own repeatable draws. Setting the seed restarts them.
+    /// The seed of this object's draws, zero by default. Setting it restarts them.
     #[getter]
-    fn seed(&self) -> Option<u64> {
-        self.own_stream.seed()
+    fn seed(&self) -> u64 {
+        self.inner.seed
     }
     #[setter]
-    fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
-        self.own_stream.set_seed(seed)
+    fn set_seed(&mut self, seed: &PyAny) -> PyResult<()> {
+        self.inner.set_seed(parse_seed(seed)?);
+        Ok(())
     }
     #[getter]
     fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -155,8 +140,6 @@ impl Noise {
         })?;
         let output = if let Some(rng) = rng {
             let draw: Vec<f64> = rng.call_method1("standard_normal", (v.len(),))?.extract()?;
-            self.inner.apply_with_draw(&v, &draw)
-        } else if let Some(draw) = self.own_stream.next(v.len()) {
             self.inner.apply_with_draw(&v, &draw)
         } else {
             self.inner.apply(&v, dt)

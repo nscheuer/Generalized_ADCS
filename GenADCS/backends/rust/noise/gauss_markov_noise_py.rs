@@ -1,3 +1,4 @@
+use super::noise_py::no_standalone_sampling;
 #[pyclass(name = "GaussMarkovNoise")]
 pub struct PyGaussMarkovNoise {
     inner: GaussMarkovNoise,
@@ -30,6 +31,13 @@ impl PyGaussMarkovNoise {
     #[setter]
     fn set_correlation_time(&mut self, value: f64) {
         self.inner.correlation_time = value;
+    }
+
+    /// Parameter object only: raises ``NotImplementedError`` like Python.
+    #[pyo3(signature=(value, dt, rng=None))]
+    fn apply(&self, value: &PyAny, dt: f64, rng: Option<&PyAny>) -> PyResult<PyObject> {
+        let _ = (value, dt, rng);
+        Err(no_standalone_sampling("GaussMarkovNoise"))
     }
 }
 use super::gauss_markov_noise::GaussMarkovNoise;

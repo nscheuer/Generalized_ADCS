@@ -2,24 +2,27 @@
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
 from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
+from GenADCS.backends.shared.simulationresult.resultsformat import single_results_format
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -185,9 +188,9 @@ def simulate(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
-    model_satellite: Satellite | None = None,
-    estimator_models: Mapping[object, Satellite | None]
-    | Iterable[tuple[object, Satellite | None]]
+    model_satellite: Satellite | SatelliteWithDipole | None = None,
+    estimator_models: Mapping[object, Satellite | SatelliteWithDipole | None]
+    | Iterable[tuple[object, Satellite | SatelliteWithDipole | None]]
     | None = None,
     *,
     onboard_inputs: SingleInputs = None,
@@ -299,17 +302,10 @@ def simulate(
         environment, dynamics, state, solver, satellite=satellite
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
-    if resultsformat is None:
-        resultsformat = ResultsFormat()
-    if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in satellite.adcs.estimator.record}
-        )
+    warn_if_mekf_step_unreliable(satellite, solver)
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
     orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in orbit_estimator.record}
-        )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
@@ -328,24 +324,8 @@ def simulate(
         or satellite.adcs.state_machine is not None
         else 0
     )
-    # RK4 samples sensors directly at completed steps, without storing those
-    # states. DOP853 must stop at sensor boundaries, even between result rows.
-    record_every = (
-        math.gcd(resultsformat.N, sensor_every)
-        if sensor_every
-        and not separate
-        and not isinstance(solver.propagator, CoupledRK4Propagator)
-        else resultsformat.N
-    )
-    # The OBC state machine ticks every obc.N steps, which DOP853 only reaches
-    # if they are stops too. The ADCS state machine ticks with the sensors.
-    if (
-        not separate
-        and not isinstance(solver.propagator, CoupledRK4Propagator)
-        and satellite.obc is not None
-        and satellite.obc.state_machine is not None
-    ):
-        record_every = math.gcd(record_every, satellite.obc.N)
+    # Propagators own their physical clocks. Output stride only selects rows.
+    record_every = requested_format.N
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, (satellite,))
     if separate:
         assert tf is not None

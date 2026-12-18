@@ -1,7 +1,6 @@
 """Python-facing orchestration for the compiled C++ propagators."""
 
 import math
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,14 +15,19 @@ from GenADCS.backends.shared.simulationresult import MonteCarloResult, Simulatio
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    ResultsFormat,
+    single_results_format,
+)
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 
@@ -364,6 +368,7 @@ def simulate(
         environment, dynamics, state, solver, satellite=satellite
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -386,12 +391,8 @@ def simulate(
     if isinstance(resultsformat.N, bool) or not isinstance(resultsformat.N, int) or resultsformat.N < 1:
         raise ValueError("ResultsFormat.N must be a positive integer")
     adcs = getattr(satellite, "adcs", None)
-    estimator = getattr(adcs, "estimator", None)
-    if estimator is not None and estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in estimator.record})
-    orbit_estimator = getattr(adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, "C")

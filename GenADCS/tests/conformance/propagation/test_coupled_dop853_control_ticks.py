@@ -45,7 +45,7 @@ def _orbit(earth):
     )
 
 
-def _bdot_run(backend, dt, n, tf):
+def _bdot_run(backend: str, dt: float, n: int, tf: float, stride: int | None = None):
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     magnetometer = Magnetometer(
         position=np.zeros(3), orientation=identity, misalignment=identity,
@@ -71,16 +71,22 @@ def _bdot_run(backend, dt, n, tf):
         Environment(planetary_body=earth, magnetic_field=IGRF14()),
         DynamicsConfig(forces=[], torques=[]),
         state,
-        CoupledSolver(CoupledDOP853Propagator(dt=dt), tf=tf, progress=False),
+        CoupledSolver(CoupledDOP853Propagator(dt=dt, max_step=np.inf), tf=tf, progress=False),
         backend=backend,
-        resultsformat=ResultsFormat(N=n, magnetometer_clean=True, commanded_magnetic_dipole=True),
+        resultsformat=ResultsFormat(
+            N=n if stride is None else stride,
+            magnetometer_clean=True,
+            commanded_magnetic_dipole=True,
+            satellite_position=True,
+            satellite_attitude=True,
+        ),
     ).satellites["sat_000"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_dop853_bdot_commands_on_every_tick_past_2_23_steps(backend):
     # A 10 us dt with a 1 s control tick (N = 100,000) reaches 4e7 steps in
-    # 400 ticks.
+    # 400 ticks. Allow the solver to grow to the control interval.
     dt, n, tf = 1e-5, 100_000, 400.0
     result = _bdot_run(backend, dt=dt, n=n, tf=tf)
     # Row k ends plant step k * n. Rounding n * dt to one second first
@@ -92,3 +98,21 @@ def test_dop853_bdot_commands_on_every_tick_past_2_23_steps(backend):
     dipole = np.asarray(result.commanded_magnetic_dipole, dtype=float)
     updated = np.any(np.diff(dipole, axis=0) != 0.0, axis=1)
     assert int(updated.sum()) == 400
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_reporting_between_ticks_does_not_change_control(backend: str) -> None:
+    # Include output-only rows and coincident controls, then a partial interval.
+    dense = _bdot_run(backend, dt=0.125, n=11, tf=41.125, stride=1)
+    sparse = _bdot_run(backend, dt=0.125, n=11, tf=41.125, stride=7)
+    np.testing.assert_array_equal(sparse.times_s, dense.times_s[::7])
+    for field in (
+        "satellite_position",
+        "satellite_attitude",
+        "commanded_magnetic_dipole",
+        "magnetometer_clean",
+    ):
+        np.testing.assert_array_equal(sparse.fields[field], dense.fields[field][::7])
+    commands = dense.commanded_magnetic_dipole
+    assert commands is not None
+    assert np.count_nonzero(np.any(np.diff(commands, axis=0) != 0.0, axis=1)) == 329 // 11

@@ -17,6 +17,7 @@ use adcs_subsystem::controllers::lovera::Lovera;
 use adcs_subsystem::controllers::magspin::MagSpin;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
 use adcs_subsystem::controllers::wisniewski::Wisniewski;
+use adcs_subsystem::controllers::wisniewski_pd::WisniewskiPD;
 use adcs_subsystem::goals::{
     shared_field_model, AlongTrackGoal, AngularRateGoal, AntiBFieldGoal, BFieldGoal,
     CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal, NadirGoal, NoGoal, PerpBFieldGoal,
@@ -274,9 +275,16 @@ fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             Ok(Some(Arc::new(law)))
         }
         "Wisniewski" => {
+            let lambda_s = GainInput::Matrix(obj.getattr("lambda_s")?.extract()?);
+            let lambda_q = GainInput::Matrix(obj.getattr("lambda_q")?.extract()?);
+            let mut law = Wisniewski::new(lambda_s, lambda_q).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
+        }
+        "WisniewskiPD" => {
             let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
             let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
-            let mut law = Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?;
+            let mut law = WisniewskiPD::new(kp, kd).map_err(PyValueError::new_err)?;
             law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
             Ok(Some(Arc::new(law)))
         }

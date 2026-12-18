@@ -54,6 +54,24 @@ fn gcrf_to_ecef_matrix(py: Python<'_>, jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64
 }
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,jd_tt,xp=0.0,yp=0.0))]
+fn gcrf_to_ecef_matrix_rate(
+    py: Python<'_>,
+    jd_ut1: f64,
+    jd_tt: f64,
+    xp: f64,
+    yp: f64,
+) -> PyResult<PyObject> {
+    finite_argument(jd_ut1, "jd_ut1")?;
+    finite_argument(jd_tt, "jd_tt")?;
+    finite_argument(xp, "xp")?;
+    finite_argument(yp, "yp")?;
+    Ok(pymat(
+        py,
+        &gcrf_to_ecef_matrix_rate_native(jd_ut1, jd_tt, xp, yp),
+    ))
+}
+#[pyfunction]
+#[pyo3(signature=(jd_ut1,jd_tt,xp=0.0,yp=0.0))]
 fn ecef_to_gcrf_matrix(py: Python<'_>, jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> PyResult<PyObject> {
     finite_argument(jd_ut1, "jd_ut1")?;
     finite_argument(jd_tt, "jd_tt")?;

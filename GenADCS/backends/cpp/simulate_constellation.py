@@ -77,13 +77,15 @@ def simulate_constellation(
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
     model_satellites=None,
+    estimator_models=None,
     *,
     onboard_inputs: FleetInputs = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites synchronously in C++.
 
     ``model_satellites`` is broadcast like ``satellites``; see the Python
-    backend's ``simulate_constellation``.
+    backend's ``simulate_constellation``. ``estimator_models`` takes one mapping
+    or iterable of pairs per spacecraft, in state order.
     """
     return simulate_native_constellation(
         satellites,
@@ -95,6 +97,7 @@ def simulate_constellation(
         resultsformat,
         seed,
         model_satellites,
+        estimator_models=estimator_models,
         onboard_inputs=onboard_inputs,
         expected="C",
         integrate_rk4=_integrate_rk4,

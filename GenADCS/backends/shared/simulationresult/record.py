@@ -1,10 +1,14 @@
 """Evaluate requested diagnostics only at recorded trajectory samples."""
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 from .field_specs import (
@@ -231,6 +235,59 @@ def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
     return ValueError(f"{name} requires an estimator")
+
+
+def _has_sensor_bias(hardware: Any) -> bool:
+    return any(
+        getattr(sensor, "estimate_bias", False) and sensor_bias_width(sensor) > 0
+        for sensor in hardware.adcs.sensors
+    )
+
+
+def check_fleet_biases(
+    resultsformat: Any, satellites: Sequence[Any], models: Sequence[Any]
+) -> None:
+    """Every member has an eligible filter. At least one must have bias states."""
+    if resultsformat.estimated_sensor_biases and not any(
+        _has_sensor_bias(sat if model is None else model)
+        for sat, model in zip(satellites, models, strict=True)
+    ):
+        raise _estimator_error("estimated_sensor_biases")
+
+
+# Split and adaptive fleets delegate each validated member to simulate().
+# Only that exact call can record a zero-width bias history.
+_fleet_member: ContextVar[tuple[Any, Any] | None] = ContextVar("fleet_member", default=None)
+
+
+@contextmanager
+def fleet_member_biases(satellite: Any, resultsformat: Any) -> Iterator[None]:
+    """Keep the fleet's width policy local to this member's delegated call."""
+    token = _fleet_member.set((satellite, resultsformat))
+    try:
+        yield
+    finally:
+        _fleet_member.reset(token)
+
+
+def check_single_biases(
+    resultsformat: Any, satellite: Any, entries: Sequence[tuple[Any, Any]]
+) -> None:
+    """Count only sensors used by an augmented filter, including mode overrides."""
+    if not getattr(resultsformat, "estimated_sensor_biases", False) and not any(
+        "estimated_sensor_biases" in (getattr(estimator, "record", ()) or ())
+        for estimator, _ in entries
+    ):
+        return
+    member = _fleet_member.get()
+    if member is not None and member[0] is satellite and member[1] is resultsformat:
+        return
+    if not any(
+        _records_augmented_block(estimator, "estimated_sensor_biases")
+        and _has_sensor_bias(satellite if model is None else model)
+        for estimator, model in entries
+    ):
+        raise _estimator_error("estimated_sensor_biases")
 
 
 def check_requested_fields(format: Any, satellite: Any, environment: Any, dynamics: Any) -> None:

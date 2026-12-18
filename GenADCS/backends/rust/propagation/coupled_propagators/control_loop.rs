@@ -1025,7 +1025,7 @@ impl ControlLoopContext {
             }
 
             let wheel_momenta = sampler.controller_momenta(y);
-            let mut selected_goal = self.has_adcs_sm && self.active_adcs_goal > 0;
+            let selected_goal = self.has_adcs_sm && self.active_adcs_goal > 0;
             let (q_est, w_est) = if let Some(policy) = sampler.onboard {
                 let q = if policy.ideal_attitude {
                     Some([y[0], y[1], y[2], y[3]])
@@ -1045,20 +1045,17 @@ impl ControlLoopContext {
                     .adcs_sm_rt
                     .goal_objects
                     .get(self.active_adcs_goal as usize);
-                let missing_attitude = selected_goal
+                let missing = if selected_goal
                     && q.is_none()
-                    && goal.is_some_and(|g| g.requires_attitude_feedback());
-                let missing_orbit = selected_goal
-                    && sampler.missing_orbit()
-                    && goal.is_some_and(|g| g.requires_orbit());
-                if !needs_estimate && (missing_attitude || missing_orbit) {
-                    selected_goal = false;
-                }
-                let missing = if missing_attitude {
+                    && goal.is_some_and(|g| g.requires_attitude_feedback())
+                {
                     Some("attitude")
                 } else if rate.is_none() {
                     Some("angular_rate")
-                } else if missing_orbit {
+                } else if selected_goal
+                    && sampler.missing_orbit()
+                    && goal.is_some_and(|g| g.requires_orbit())
+                {
                     Some("orbit")
                 } else if sampler.wheel_speeds.is_some()
                     && self.needs_wheel_momenta(ctrl_idx)
@@ -1089,7 +1086,8 @@ impl ControlLoopContext {
             };
             // Free roll depends on the feedback attitude even with an exact
             // orbit. The geometric goal is evaluated separately in record().
-            let (q_goal, w_goal) = if selected_goal {
+            let (q_goal, w_goal) = if selected_goal && (needs_estimate || sampler.onboard.is_none())
+            {
                 // Check only after the current GNSS sample, and only if the
                 // active controller consumes a goal that needs navigation.
                 // OBC bindings can add goal objects after the ADCS kind table

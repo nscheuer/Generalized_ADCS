@@ -260,6 +260,8 @@ def test_dop853_trial_limit_counts_rejections_across_chunks(monkeypatch, progres
         coupled_dop853_propagator as dop853,
     )
 
+    # The same public budget applies regardless of recording or progress.
+    assert dop853.MAX_DOP853_TRIALS == 2_147_483_647
     # Use the SciPy reference spin with both tolerances 100 times smaller.
     # The first trial has error ~6.42. One rejection and two accepted steps
     # require three trials, even with a progress update after each acceptance.
@@ -290,7 +292,7 @@ def test_dop853_trial_limit_counts_rejections_across_chunks(monkeypatch, progres
         times, _ = run()
         assert len(times) == 3
         assert times[-1] == 12.0
-    # The stop at 12 s uses the last trial. Recording it cannot reset the limit.
+    # Recording at 12 s cannot reset the remaining trial budget.
     with pytest.raises(ValueError, match="^DOP853 exceeded maximum trials$"):
         run(tf=24.0, record_every=1)
 

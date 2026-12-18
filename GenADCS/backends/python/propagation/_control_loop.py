@@ -28,6 +28,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller impo
     CTRL_MAGSPIN,
     CTRL_NONE,
     CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
@@ -46,6 +47,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_TRIAD,
     EST_REQUEST,
     EstimatorRuntime,
+    EstimatorTable,
     FAULT_AGE,
     HOLD_COMMAND,
     UNAVAILABLE,
@@ -146,7 +148,7 @@ def prepare_model(
     return model_runtime, model_config._replace(enabled=sensor_config.enabled)
 
 
-def model_bus_inertia(model_runtime) -> np.ndarray:
+def model_bus_inertia(model_runtime: RuntimeParameters) -> np.ndarray:
     """Inertia without the wheel rotors' spin-axis inertia."""
     return bus_inertia_excluding_rotors(
         model_runtime.inertia, model_runtime.wheel_axes, model_runtime.wheel_inertias
@@ -159,11 +161,26 @@ def prepare_control_loop(
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
     sensor_config: SensorConfig | None = None,
-    environment=None,
+    environment: Environment | None = None,
     model_satellite: Satellite | None = None,
-    estimator_models=None,
-    member=0,
-):
+    estimator_models: list[tuple[object, Satellite | None]] | None = None,
+    member: int = 0,
+) -> tuple[
+    ControllerRuntime,
+    ADCSSMRuntime,
+    OBCRuntime,
+    int,
+    int,
+    int,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    EstimatorRuntime,
+    int,
+    EstimatorTable,
+    RuntimeParameters,
+]:
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
     The last two entries are the estimator table's index of the subsystem
@@ -358,7 +375,7 @@ def _obc_sun_position_km(cur_jd, segments, times, data):
         return ephemeris_position(
             BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
         )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 - Numba allows only Exception (see below)
         # Numba only catches Exception and must leave the handler before
         # raising a new exception with the dynamic Julian date.
         pass
@@ -968,8 +985,7 @@ def step_ctrl(
         ctrl_w = estimate_w if estimator_kind else y[4:7]
         wheel_momentum = y[13:]
         inhibit = estimator_kind < 0
-        evaluate_reference = True
-        if orbit_rt is not None and selected:
+        if orbit_rt is not None and selected and not independent:
             options = orbit_rt.sources
             if orbit_rt.wheels.speed.size:
                 wheel_momentum = orbit_rt.wheels.momentum
@@ -977,23 +993,15 @@ def step_ctrl(
                 law in (CTRL_LOVERA, CTRL_WISNIEWSKI) and ctrl_rt.params[ctrl_idx, 1] != 0.0
             )
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
-            # Keep validating a configured reference when it can be formed.
-            # A sensor-only law must also run without navigation or attitude.
-            if independent:
-                evaluate_reference = (
-                    not needs_attitude or options.ideal_attitude or estimator_kind > 0
-                ) and not (orbit_missing and _orbital_goal(target))
             if options.ideal_attitude:
                 ctrl_q = y[:4]
-            elif estimator_kind <= 0 and (independent or not needs_attitude):
+            elif estimator_kind <= 0 and not needs_attitude:
                 ctrl_q = np.array([1.0, 0.0, 0.0, 0.0])
             if options.ideal_rate:
                 ctrl_w = y[4:7]
             rate_valid = estimator_kind > 0
             if loaded_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
                 rate_valid = est_work is not None and est_work[GYRO_VALID] != 0
-            if independent and not options.ideal_rate and not rate_valid:
-                ctrl_w = np.zeros(3)
             missing = ""
             if needs_attitude and not options.ideal_attitude and estimator_kind <= 0:
                 missing = "attitude"
@@ -1004,7 +1012,7 @@ def step_ctrl(
             elif uses_wheels and not np.all(np.isfinite(wheel_momentum)):
                 missing = "wheel_momentum"
             # A numerical failure has its own bounded recovery policy.
-            if not independent and (est_work is None or not est_work[FAULT_AGE]):
+            if est_work is None or not est_work[FAULT_AGE]:
                 inhibit = len(missing) > 0
                 if inhibit and options.strict:
                     raise ValueError(
@@ -1050,7 +1058,7 @@ def step_ctrl(
         )
         q_g, w_g, goal_axis, roll = controller_goal(
             law,
-            active_adcs_goal if evaluate_reference else 0,
+            0 if selected and independent else active_adcs_goal,
             adcs_sm_runtime,
             reference,
             cur_jd,
@@ -1089,7 +1097,7 @@ def record_control_row(
     rec_idx: int,
     y: np.ndarray,
     cur_jd: float,
-    runtime,
+    runtime: RuntimeParameters,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_every: int,
     adcs_sm_every: int,

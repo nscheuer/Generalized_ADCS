@@ -36,7 +36,7 @@ For those runs, both methods raise `NotStoredError`.
 - **Orbit estimation.** The physical GNSS receivers supply the readings and determine which samples are available. `OrbitEKF` weights those readings with the GNSS noise covariance on `model_satellite`. Without a separate model it uses the plant's configured noise. In a Monte Carlo run the original design supplies this covariance by default.
 - **Device order** must agree. Count, class and `name` must match for sensors, reaction wheels, magnetorquers and thrusters. Readings, commands and hardware masks address devices by position and name. A mismatch raises `ValueError`.
 - **Flight software** always comes from the plant. This includes the controller, estimators, state machine, update period and OBC. The model's versions are ignored. Goals keep their own boresights.
-- **Disturbance torques** are selected by each filter's `disturbance_torques` option. Prediction uses the model's panels and thruster geometry with the commanded firing schedule. A weak thruster can deliver less torque than the filter predicts. In Monte Carlo runs the predictor keeps the original static residual dipole unless you choose `model_satellite="as_built"`. The environment, active masks and simulated wheel momenta still come from the run.
+- **Disturbance torques** are selected by each filter's `disturbance_torques` option. Prediction uses the model's panels and thruster geometry with the commanded firing schedule. A weak thruster can deliver less torque than the filter predicts. For a {ref}`fixed magnetic moment <fixed-magnetic-moment>`, use `with_model_dipole(model, vector)` or explicitly copy the dynamics setting with `with_model_dipole(model, dynamics)`. Monte Carlo keeps the original design moment by default. The environment, active masks and simulated wheel momenta still come from the run.
 
 `model_satellite` sets the default for controllers, attitude estimators and the orbit filter. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant, with its true sensor misalignment and bias. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
 
@@ -55,7 +55,27 @@ result = simulate(
 )
 ```
 
-`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`. Each model applies to all attitude estimators on that spacecraft. Python constellation runs support a single subsystem estimator per spacecraft.
+`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`.
+For individual filters, pass one `estimator_models` mapping or iterable of pairs per
+spacecraft, in the same order as `states`. A member entry of `None` leaves its
+default intact. A pair `(filter, None)` gives that filter its physical hardware.
+
+```python
+# The first satellite keeps its design. Only the second filter uses the calibration.
+result = simulate_constellation(
+    [first, second], environment, dynamics, states, solver,
+    model_satellites=[design1, design2],
+    estimator_models=[None, [(second.adcs.estimator, calibration)]],
+)
+```
+
+Python constellation runs support one subsystem estimator per spacecraft.
+A mode-specific estimator raises `NotImplementedError` there. C++ and Rust
+also support filters attached to ADCS modes. For fleets with individual
+overrides, each native worker integrates a whole spacecraft. Without
+overrides the native coupled RK4 solver keeps its batched path.
+The controller and orbit filter retain their spacecraft's default model.
+The physical sensors always generate the readings.
 
 Without either argument, flight software uses the plant parameters, except that attitude filters assume zero sensor misalignment and zero sensor bias. The simulated readings still contain both errors, so an uncalibrated sensor shifts the estimate. There are three ways to choose what the filters know:
 

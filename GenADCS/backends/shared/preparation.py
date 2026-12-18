@@ -8,7 +8,7 @@ import numpy as np
 from .backend_names import normalize_backend
 from .sensor_records import nominal_sensors
 from .simulationresult.record import check_requested_fields
-from .validation import resolve_estimator_models, validate_simulation_config
+from .validation import predicts_fixed_dipole, resolve_estimator_models, validate_simulation_config
 
 
 class RunOptions(NamedTuple):
@@ -88,4 +88,15 @@ def prepare_run(
                 (estimator, model if any(known is estimator for known in named) else nominal)
                 for estimator, model in entries
             ]
+    for estimator, model in entries:
+        if predicts_fixed_dipole(estimator):
+            moment = getattr(model, "model_residual_dipole", None)
+            if moment is None:
+                raise ValueError(
+                    f"{type(estimator).__name__} predicts residual_dipole but has no fixed moment. "
+                    "Use with_model_dipole(model, vector) or with_model_dipole(model, dynamics) "
+                    "in model_satellite or estimator_models."
+                )
+            if np.shape(moment) != (3,) or not np.isfinite(moment).all():
+                raise ValueError("model residual dipole must be a finite 3-vector")
     return entries

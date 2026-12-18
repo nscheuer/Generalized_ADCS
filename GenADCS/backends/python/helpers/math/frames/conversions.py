@@ -144,6 +144,126 @@ def _gcrf_to_ecef(jd_ut1: float, jd_tt: float, xp: float, yp: float) -> np.ndarr
 
 
 @njit(cache=True, nogil=True)
+def _r1_rate(angle: float, rate: float) -> np.ndarray:
+    """Time derivative of ``_r1(angle)`` for ``d(angle)/dt = rate``."""
+    c, s = np.cos(angle) * rate, np.sin(angle) * rate
+    return np.array(((0.0, 0.0, 0.0), (0.0, -s, -c), (0.0, c, -s)))
+
+
+@njit(cache=True, nogil=True)
+def _r2_rate(angle: float, rate: float) -> np.ndarray:
+    """Time derivative of ``_r2(angle)`` for ``d(angle)/dt = rate``."""
+    c, s = np.cos(angle) * rate, np.sin(angle) * rate
+    return np.array(((-s, 0.0, c), (0.0, 0.0, 0.0), (-c, 0.0, -s)))
+
+
+@njit(cache=True, nogil=True)
+def _r3_rate(angle: float, rate: float) -> np.ndarray:
+    """Time derivative of ``_r3(angle)`` for ``d(angle)/dt = rate``."""
+    c, s = np.cos(angle) * rate, np.sin(angle) * rate
+    return np.array(((-s, -c, 0.0), (c, -s, 0.0), (0.0, 0.0, 0.0)))
+
+
+@njit(cache=True, nogil=True)
+def gcrf_to_ecef_matrix_and_rate(
+    jd_ut1: float, jd_tt: float, xp: float, yp: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """GCRF-to-ECEF matrix and its exact time derivative [1/s].
+
+    Differentiates every time-dependent factor of :func:`_gcrf_to_ecef`:
+    the IAU 1976 precession angles, the four-term nutation and the obliquity,
+    the equation of the equinoxes and GMST82. Both Julian dates advance at
+    one day per day; polar motion is constant.
+    """
+    century = 36525.0
+    t = (jd_tt - 2451545.0) / century
+    t_dot = 1.0 / (century * 86400.0)
+    arcsec = np.pi / (180.0 * 3600.0)
+    deg = np.pi / 180.0
+    zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t**3) * arcsec
+    zeta_dot = (2306.2181 + 2.0 * 0.30188 * t + 3.0 * 0.017998 * t * t) * arcsec * t_dot
+    z = (2306.2181 * t + 1.09468 * t * t + 0.018203 * t**3) * arcsec
+    z_dot = (2306.2181 + 2.0 * 1.09468 * t + 3.0 * 0.018203 * t * t) * arcsec * t_dot
+    theta = (2004.3109 * t - 0.42665 * t * t - 0.041833 * t**3) * arcsec
+    theta_dot = (2004.3109 - 2.0 * 0.42665 * t - 3.0 * 0.041833 * t * t) * arcsec * t_dot
+    p3z, p2, p3zeta = _r3(z), _r2(-theta), _r3(zeta)
+    precession = p3z @ p2 @ p3zeta
+    precession_dot = (
+        _r3_rate(z, z_dot) @ p2 @ p3zeta
+        + p3z @ _r2_rate(-theta, -theta_dot) @ p3zeta
+        + p3z @ p2 @ _r3_rate(zeta, zeta_dot)
+    )
+
+    omega = (125.04452 - 1934.136261 * t) * deg
+    omega_dot = -1934.136261 * deg * t_dot
+    mean_sun = (280.4665 + 36000.7698 * t) * deg
+    mean_sun_dot = 36000.7698 * deg * t_dot
+    mean_moon = (218.3165 + 481267.8813 * t) * deg
+    mean_moon_dot = 481267.8813 * deg * t_dot
+    dpsi = (
+        -17.20 * np.sin(omega)
+        - 1.32 * np.sin(2.0 * mean_sun)
+        - 0.23 * np.sin(2.0 * mean_moon)
+        + 0.21 * np.sin(2.0 * omega)
+    ) * arcsec
+    dpsi_dot = (
+        -17.20 * np.cos(omega) * omega_dot
+        - 2.64 * np.cos(2.0 * mean_sun) * mean_sun_dot
+        - 0.46 * np.cos(2.0 * mean_moon) * mean_moon_dot
+        + 0.42 * np.cos(2.0 * omega) * omega_dot
+    ) * arcsec
+    deps = (
+        9.20 * np.cos(omega)
+        + 0.57 * np.cos(2.0 * mean_sun)
+        + 0.10 * np.cos(2.0 * mean_moon)
+        - 0.09 * np.cos(2.0 * omega)
+    ) * arcsec
+    deps_dot = (
+        -9.20 * np.sin(omega) * omega_dot
+        - 1.14 * np.sin(2.0 * mean_sun) * mean_sun_dot
+        - 0.20 * np.sin(2.0 * mean_moon) * mean_moon_dot
+        + 0.18 * np.sin(2.0 * omega) * omega_dot
+    ) * arcsec
+    eps = (23.43929111 - 0.013004167 * t - 1.64e-7 * t * t + 5.04e-7 * t**3) * deg
+    eps_dot = (-0.013004167 - 2.0 * 1.64e-7 * t + 3.0 * 5.04e-7 * t * t) * deg * t_dot
+    n1, n3, n1m = _r1(eps + deps), _r3(dpsi), _r1(-eps)
+    nutation = n1 @ n3 @ n1m
+    nutation_dot = (
+        _r1_rate(eps + deps, eps_dot + deps_dot) @ n3 @ n1m
+        + n1 @ _r3_rate(dpsi, dpsi_dot) @ n1m
+        + n1 @ n3 @ _r1_rate(-eps, -eps_dot)
+    )
+    equation_equinoxes = dpsi * np.cos(eps)
+    equation_equinoxes_dot = dpsi_dot * np.cos(eps) - dpsi * np.sin(eps) * eps_dot
+    equinox = _r3(-equation_equinoxes)
+    equinox_dot = _r3_rate(-equation_equinoxes, -equation_equinoxes_dot)
+    teme = equinox @ nutation @ precession
+    teme_dot = (
+        equinox_dot @ nutation @ precession
+        + equinox @ nutation_dot @ precession
+        + equinox @ nutation @ precession_dot
+    )
+
+    t_ut1 = (jd_ut1 - 2451545.0) / century
+    gmst = _gmst82(jd_ut1)
+    gmst_dot = (
+        (
+            (876600.0 * 3600.0 + 8640184.812866)
+            + 2.0 * 0.093104 * t_ut1
+            - 3.0 * 6.2e-6 * t_ut1 * t_ut1
+        )
+        * (2.0 * np.pi / 86400.0)
+        * t_dot
+    )
+    polar = _r2(xp) @ _r1(yp)
+    spin = _r3(-gmst)
+    spin_dot = _r3_rate(-gmst, -gmst_dot)
+    matrix = polar @ spin @ teme
+    rate = polar @ (spin_dot @ teme + spin @ teme_dot)
+    return matrix, rate
+
+
+@njit(cache=True, nogil=True)
 def gcrf_to_lvlh_matrix(
     position_gcrf: np.ndarray, velocity_gcrf: np.ndarray
 ) -> np.ndarray:
@@ -277,6 +397,20 @@ def gcrf_to_ecef_matrix(
     jd_ut1: float, jd_tt: float, xp: float = 0.0, yp: float = 0.0
 ) -> np.ndarray:
     return _gcrf_to_ecef(float(jd_ut1), float(jd_tt), float(xp), float(yp))
+
+
+@njit(cache=True, nogil=True)
+def gcrf_to_ecef_matrix_rate(
+    jd_ut1: float, jd_tt: float, xp: float = 0.0, yp: float = 0.0
+) -> np.ndarray:
+    """Time derivative [1/s] of :func:`gcrf_to_ecef_matrix`.
+
+    Exact for this Earth-orientation model (precession, nutation, equation of
+    the equinoxes and GMST82), with both Julian dates advancing at one day
+    per day and constant polar motion. The derivative of
+    :func:`ecef_to_gcrf_matrix` is its transpose.
+    """
+    return gcrf_to_ecef_matrix_and_rate(float(jd_ut1), float(jd_tt), float(xp), float(yp))[1]
 
 
 @njit(cache=True, nogil=True)

@@ -1,6 +1,7 @@
-"""Constant-gain unit-field magnetorquer-only attitude tracking controller.
+"""Wisniewski sliding-mode magnetorquer-only attitude controller.
 
-GenADCS variant; see Wisniewski and Blanke (1999) for related work.
+The law of GenADCS 0.2.2, from R. Wisniewski, "Sliding Mode Attitude Control
+for Magnetic Actuated Satellite", IFAC Proceedings Volumes 31(21), 1998.
 """
 
 from __future__ import annotations
@@ -27,6 +28,13 @@ if TYPE_CHECKING:
         SensorConfig,
     )
 
+#: Raised for the arguments of the PD law that carried this name during 3.0 development.
+PD_ARGUMENTS_MESSAGE = (
+    "Wisniewski is the sliding-mode law of GenADCS 0.2.2 and takes lambda_s "
+    "(sliding-surface gain) and lambda_q (attitude gain), not kp and kd. "
+    "The constant-gain PD law with kp and kd is now WisniewskiPD."
+)
+
 
 @njit(cache=True, nogil=True)
 def step(
@@ -34,8 +42,9 @@ def step(
     omega: np.ndarray,
     q_goal: np.ndarray,
     w_goal: np.ndarray,
-    kp: np.ndarray,
-    kd: np.ndarray,
+    lambda_s: np.ndarray,
+    lambda_q: np.ndarray,
+    inertia: np.ndarray,
     readings: np.ndarray,
     sensor_config: SensorConfig,
     mtq_pinv: np.ndarray,
@@ -43,68 +52,88 @@ def step(
     dipole_commands: np.ndarray,
     gyro_torque: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Write the commanded dipole (A m²) and return the torque request (N m)."""
+    """Write the commanded dipole (A m²) and return the requested torque (N m)."""
     ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
     if not ok_mag:
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
-    b_norm = np.sqrt(np.dot(b_body, b_body))
-    if b_norm <= 1e-9:
+    b_sq = np.dot(b_body, b_body)
+    if b_sq <= 1e-18:
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
 
-    b_hat = b_body / b_norm
     e_q, w_e = magnetic_attitude_error(q, omega, q_goal, w_goal)
-    feedback = -(kp @ e_q) - (kd @ w_e)
+    # Sliding surface s = J w_e + Lambda_q e_q.
+    surface = inertia @ w_e + lambda_q @ e_q
+    # Vector part of the error quaternion rate, 0.5 (e_0 I + [e_q x]) w_e.
+    e_0 = np.sqrt(max(0.0, 1.0 - np.dot(e_q, e_q)))
+    e_q_dot = 0.5 * (e_0 * w_e + np.cross(e_q, w_e))
+    tau_des = inertia @ np.cross(omega, w_e) - lambda_q @ e_q_dot - lambda_s @ surface
     if gyro_torque is not None:
-        feedback = feedback + gyro_torque / b_norm
-    dipole_body = np.cross(b_hat, feedback)
+        tau_des = tau_des + gyro_torque
+    dipole_body = np.cross(b_body, tau_des) / b_sq
     allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
-    # The unit-field cross product takes A m². Report the full request in N m.
-    return b_norm * feedback
+    return tau_des
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, init=False)
 class Wisniewski(Controller):
-    """Constant-gain unit-field magnetorquer-only controller (GenADCS variant).
+    r"""Wisniewski (1998) sliding-mode magnetorquer-only attitude controller.
 
-    See Wisniewski and Blanke (1999) for related work.
+    The law of GenADCS 0.2.2. With the attitude error ``e_q`` and the rate
+    error ``w_e = w - w_goal``, the sliding surface is
+    ``s = J w_e + lambda_q @ e_q`` and the requested torque is
+    ``tau = J (w x w_e) - lambda_q @ de_q/dt - lambda_s @ s``, where
+    ``de_q/dt = 0.5 (e_0 w_e + e_q x w_e)`` and ``e_0 = sqrt(1 - |e_q|^2)``.
+    The dipole is ``m = (B x tau) / ||B||^2``; ``J`` is the controller inertia.
 
-    With ``u = -(kp @ e_q + kd @ w_e)`` in A m², the default dipole is
-    ``m = (B / ||B||) x u``. The torque request is ``||B|| u`` in N m.
+    Set gyro_compensation=True to add the gyroscopic torque
+    ``w x (J w + h_wheels)`` to ``tau`` before magnetic projection, as 0.2.2
+    always did. This option defaults to False.
 
-    Set gyro_compensation=True to add the gyroscopic torque from the
-    controller inertia and wheel momenta before magnetic projection.
-    This option defaults to False and does not feed forward target acceleration.
+    The constant-gain PD law with ``kp`` and ``kd`` is ``WisniewskiPD``.
 
     Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
     """
 
-    kp: float | ArrayLike
-    kd: float | ArrayLike
-    gyro_compensation: bool = False
+    lambda_s: float | ArrayLike
+    lambda_q: float | ArrayLike
+    gyro_compensation: bool
     kind: ClassVar[int] = CTRL_WISNIEWSKI
     kernel = staticmethod(step)
 
-    def __post_init__(self) -> None:
-        if type(self.gyro_compensation) is not bool:
+    def __init__(
+        self,
+        lambda_s: float | ArrayLike | None = None,
+        lambda_q: float | ArrayLike | None = None,
+        gyro_compensation: bool = False,
+        **unexpected: object,
+    ) -> None:
+        if "kp" in unexpected or "kd" in unexpected:
+            raise TypeError(PD_ARGUMENTS_MESSAGE)
+        if unexpected:
+            raise TypeError(f"Wisniewski got unexpected keyword arguments {sorted(unexpected)}")
+        if lambda_s is None or lambda_q is None:
+            raise TypeError("Wisniewski requires the gains lambda_s and lambda_q")
+        if type(gyro_compensation) is not bool:
             raise TypeError("gyro_compensation must be a bool")
+        self.lambda_s = lambda_s
+        self.lambda_q = lambda_q
+        self.gyro_compensation = gyro_compensation
         self.to_matrices()
 
     def to_matrices(self) -> tuple[np.ndarray, np.ndarray]:
-        """Validate and copy the gains currently requested for this run."""
+        """Validate and copy ``(lambda_s, lambda_q)`` as requested for this run."""
         return (
-            to_gain_matrix(self.kp, "kp"),
-            to_gain_matrix(self.kd, "kd"),
+            to_gain_matrix(self.lambda_s, "lambda_s"),
+            to_gain_matrix(self.lambda_q, "lambda_q"),
         )
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         if not any(type(s).__name__ == "Magnetometer" for s in sensors):
-            raise ValueError(
-                "Wisniewski controller requires a Magnetometer onboard the satellite"
-            )
+            raise ValueError("Wisniewski controller requires a Magnetometer onboard the satellite")
 
     def to_params(self) -> np.ndarray:
         return np.array([0.0, float(self.gyro_compensation)], dtype=np.float64)

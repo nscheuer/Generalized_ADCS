@@ -235,6 +235,37 @@ def _solver(kind):
     return g.Solver(coupled=solver) if kind == "nested" else solver
 
 
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+@pytest.mark.parametrize("override", [False, True])
+def test_single_estimator_records_follow_the_mode(backend: str, kind: str, override: bool) -> None:
+    satellite, states = _scenario(1, record=("estimated_rate",))
+    if override:
+        satellite.adcs.state_machine = ADCSStateMachine(
+            initial="track", modes=[ADCSMode("track", estimator=satellite.adcs.estimator)]
+        )
+        satellite.adcs.estimator = None
+
+    fmt = ResultsFormat(N=2, gyroscope_reading=True)
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(),
+        states[0],
+        _solver(kind),
+        backend=backend,
+        resultsformat=fmt,
+        onboard_inputs=_FILTERED,
+    ).satellites["sat_000"]
+    # At t=0 the gyro measures rate directly, with P=1e-5 I and R=4e-6 I.
+    prior = np.array([0.0, 0.0, 0.03])
+    expected = prior + (1e-5 / 1.4e-5) * (result.fields["gyroscope_reading"][0] - prior)
+    np.testing.assert_allclose(result.fields["estimated_rate"][0], expected, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(result.times_s, [0.0, 0.5, 1.0, 1.5])
+    assert "estimated_rate_covariance" not in result.fields
+    assert not fmt.estimated_rate
+
+
 @pytest.mark.parametrize("kind", ["rk4", "dop853", "nested", "split"])
 def test_fleet_matches_individual_runs_with_models_and_wrapped_seeds(kind):
     """Use the same two members on all backends, including a model override."""
