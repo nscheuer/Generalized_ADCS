@@ -635,12 +635,6 @@ def _integrate_adaptive_chunk(
     ) = _first_stops(
         t, dt_base, sample_interval, sensor_interval, sample_idx, p.disturbance_factors.shape[0]
     )
-    # Only the first real chunk starts without a draw. Later chunks inherit
-    # both the held values and f, including any updates at a tick. Rebuilding
-    # f here can round the Julian date differently from the preceding stage.
-    if hold_interval > 0.0 and t == 0.0 and max_accepted_steps > 0:
-        refresh_body_disturbances(p, seed, hold_tick)
-        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
 
     while t < tf and accepted < max_accepted_steps:
         if trials_left <= 0:
@@ -682,7 +676,6 @@ def _integrate_adaptive_chunk(
             )
             hit_hold = (
                 hold_interval > 0.0
-                and next_hold < tf
                 and abs((t + step) - next_hold) <= GRID_RTOL * abs(t + step)
             )
             start_time = t
@@ -748,7 +741,13 @@ def _integrate_adaptive_chunk(
                     )
                     check_integration_state(dense_work, p.radius)
                     sample_state = dense_work
-                elif hit_sample:
+                # Finish interior rows with the old draw, then switch before
+                # the endpoint sensor samples, including on the final tick.
+                if not interior and hit_hold:
+                    hold_tick += 1
+                    next_hold = (hold_tick + 1) * hold_interval
+                    refresh_body_disturbances(p, seed, hold_tick)
+                if not interior and hit_sample:
                     goal_y = y
                     sensor_index, on_ctrl, on_obc, on_adcs_sm, tick_time = _tick_schedule(
                         t,
@@ -903,7 +902,11 @@ def _integrate_adaptive_chunk(
                             last_ff_q[:] = ff_q
                             last_ff_w[:] = ff_w
                             last_ref_torque[:] = ref_t
-                    if (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)) and t < tf:
+                    if (
+                        not hit_hold
+                        and t < tf
+                        and (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled))
+                    ):
                         f = _derivative(y, jd_now, stages)
                     sample_idx += 1
                     next_sample = (sample_idx * sample_every) * dt_base
@@ -934,10 +937,7 @@ def _integrate_adaptive_chunk(
                     count += 1
                 if not interior:
                     break
-            if hit_hold:
-                hold_tick += 1
-                next_hold = (hold_tick + 1) * hold_interval
-                refresh_body_disturbances(p, seed, hold_tick)
+            if hit_hold and t < tf:
                 f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
             accepted += 1
         h = _next_step_size(h, step, error, max_step, min_step, cut_short, boundary_limited)
@@ -1287,6 +1287,8 @@ class CoupledDOP853Propagator:
             else est_inherit
         )
         switch_estimator(est_idx, mode, True, est_work, est_rt, live)
+        if p.disturbance_factors.shape[0]:
+            refresh_body_disturbances(p, seed, 0)
         if sensor_every:
             initial_tick(
                 y,

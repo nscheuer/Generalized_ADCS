@@ -81,7 +81,20 @@ pub(crate) fn set_reference(
         return Err("orbital radius must be positive".into());
     }
     let acceleration = scale(position, -runtime.mu / radius.powi(3));
-    let (radial, radial_dot) = unit_rate(position, velocity)?;
+    set_reference_with_rates(y, jd, mode, runtime, velocity, acceleration)
+}
+
+pub(crate) fn set_reference_with_rates(
+    y: &mut [f64],
+    jd: f64,
+    mode: i32,
+    runtime: &Runtime,
+    position_rate: [f64; 3],
+    acceleration: [f64; 3],
+) -> Result<(), String> {
+    let position = [y[7], y[8], y[9]];
+    let velocity = [y[10], y[11], y[12]];
+    let (radial, radial_dot) = unit_rate(position, position_rate)?;
     let radial_speed = dot(velocity, radial);
     let tangent_raw = sub(velocity, scale(radial, radial_speed));
     let tangent_dot_raw = sub(
@@ -112,7 +125,7 @@ pub(crate) fn set_reference(
                 .ok_or("Sun pointing requires an ephemeris")?;
             let sun = eph.position_km(0, tdb)?.map(|v| v * 1000.0);
             let sun_velocity = eph.velocity_km_s(0, tdb)?.map(|v| v * 1000.0);
-            let (z, z_dot) = unit_rate(sub(sun, position), sub(sun_velocity, velocity))?;
+            let (z, z_dot) = unit_rate(sub(sun, position), sub(sun_velocity, position_rate))?;
             let mut reference = tangent;
             let mut reference_dot = tangent_dot;
             let projected = sub(reference, scale(z, dot(reference, z)));
