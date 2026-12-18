@@ -693,7 +693,7 @@ bool SimulationSampler::prediction_inhibited(double time) {
   }
   const bool determination = quest_ || triad_ || request_;
   if (gap.history_lost && !determination && !attitude_started_ && !estimator_failed() &&
-      runtime_.onboard_inputs && runtime_.onboard_inputs->inhibit && !missing_orbit()) {
+      runtime_.onboard_inputs && !missing_orbit()) {
     // First fix after changing commands. The filter still holds its prior.
     // Apply this tick's measurements at dt=0 without replaying earlier inputs.
     actuator_boundaries_.clear();
@@ -767,7 +767,8 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
   // During recovery, keep the latest value for the replacement filter.
   bool blocked = health_ == Health::Blocked;
   if (estimator_ && !blocked && prediction_inhibited(time)) {
-    if (!runtime_.onboard_inputs->inhibit)
+    const bool waiting = orbit_estimator_ && missing_orbit() && !attitude_started_;
+    if (!runtime_.onboard_inputs->inhibit && !waiting)
       runtime_.onboard_inputs->missing(time, "ADCS", std::to_string(mode),
                                        "attitude estimator needs orbit");
     if (!estimator_failed())
@@ -805,6 +806,7 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
                                     " estimator failure at t=" + std::to_string(time) +
                                     " s (tick " + std::to_string(tick) + "): " + failure.what());
       health_ = Health::Blocked;
+      blocked_estimator_ = estimator_;
       // Discard any partially written estimate, keeping this tick's actual
       // sensor readings and the independent orbit solution.
       for (const auto &name : est_fields_)
@@ -1187,7 +1189,8 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
   estimator_ = new_estimator;
   gyro_valid_ = false;
   if (!estimator_) {
-    health_ = failed ? Health::Lost : Health::Valid;
+    if (!failed)
+      health_ = Health::Valid;
     process_.reset();
     ekf_ = false;
     ukf_ = nullptr;
@@ -1201,6 +1204,10 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     request_ = nullptr;
     return;
   }
+  // A disabled interval neither resets nor replaces a failed filter.
+  if (!reset && estimator_ == blocked_estimator_)
+    return;
+  blocked_estimator_ = nullptr;
   validate_estimator(estimator_);
   ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
   ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);

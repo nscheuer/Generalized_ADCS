@@ -154,12 +154,18 @@ struct CssRow {
     info: f64,
     gate: f64,
     used: bool,
+    bound: f64,
 }
 
-/// Ridge least-squares Sun direction over the used rows; see the Python
-/// ``_css_solve``. Returns the Sun vector, its unit direction and its
-/// angular sigma.
-fn css_solve(rows: &[CssRow]) -> Option<([f64; 3], [f64; 3], f64)> {
+struct SunFit {
+    sun: [f64; 3],
+    unit: [f64; 3],
+    sigma: f64,
+    noise: [[f64; 3]; 3],
+}
+
+/// Ridge least-squares Sun direction over the used rows.
+fn css_solve(rows: &[CssRow]) -> Option<SunFit> {
     let mut information = [[0.0; 3]; 3];
     let mut right = [0.0; 3];
     let mut gate: f64 = 0.0;
@@ -177,13 +183,23 @@ fn css_solve(rows: &[CssRow]) -> Option<([f64; 3], [f64; 3], f64)> {
     for (k, row) in regularized.iter_mut().enumerate() {
         row[k] += ridge;
     }
-    let inverse = inverse3(regularized)?;
-    let sun = mat3_vec(inverse, right);
+    if !ridge.is_finite() || ridge <= 0.0 {
+        return None;
+    }
+    let matrix = nalgebra::Matrix3::from_fn(|i, j| regularized[i][j]);
+    let factor = matrix.cholesky()?;
+    let sun: [f64; 3] = factor.solve(&nalgebra::Vector3::from(right)).into();
     let length = norm3(sun);
     if !length.is_finite() || length <= 0.0 {
         return None;
     }
-    let noise_covariance = mat3_mul(mat3_mul(inverse, information), inverse);
+    // Propagate each independent face through the same factorization.
+    let mut noise = nalgebra::Matrix3::zeros();
+    for row in rows.iter().filter(|r| r.used) {
+        let response = factor.solve(&(nalgebra::Vector3::from(row.axis) * row.info.sqrt()));
+        noise += response * response.transpose();
+    }
+    let noise_covariance = std::array::from_fn(|r| std::array::from_fn(|c| noise[(r, c)]));
     let unit = [sun[0] / length, sun[1] / length, sun[2] / length];
     let length_sigma = dot3(unit, mat3_vec(noise_covariance, unit)).max(0.0).sqrt();
     let shortfall = (1.0 - length - CSS_LIT_SIGMAS * length_sigma).max(0.0);
@@ -192,10 +208,68 @@ fn css_solve(rows: &[CssRow]) -> Option<([f64; 3], [f64; 3], f64)> {
         return None;
     }
     let unseen = gate * gate + shortfall * (2.0 - shortfall);
+    let unseen_axes = factor.solve(&(nalgebra::Matrix3::identity() * ridge));
     let covariance: [[f64; 3]; 3] = std::array::from_fn(|r| {
-        std::array::from_fn(|c| noise_covariance[r][c] + unseen * ridge * inverse[r][c])
+        std::array::from_fn(|c| noise_covariance[r][c] + unseen * unseen_axes[(r, c)])
     });
-    Some((sun, unit, angular_sigma(sun, covariance).max(SIGMA_FLOOR)))
+    Some(SunFit {
+        sun,
+        unit,
+        sigma: angular_sigma(sun, covariance).max(SIGMA_FLOOR),
+        noise: noise_covariance,
+    })
+}
+
+/// A rail bounds the direction without adding an equality weight. Use a
+/// missing sign only if unambiguous. Propagate the clean fit through it.
+fn css_check_bounds(
+    rows: &[CssRow],
+    sun: [f64; 3],
+    unit: [f64; 3],
+    sigma: f64,
+    noise: [[f64; 3]; 3],
+) -> Option<([f64; 3], f64)> {
+    let first = rows.iter().find(|row| row.used)?.axis;
+    let mut perpendicular = [0.0; 3];
+    let mut span = 0.0;
+    for row in rows.iter().filter(|row| row.used) {
+        let cross = cross3(first, row.axis);
+        let length = norm3(cross);
+        if length > span {
+            span = length;
+            perpendicular = cross.map(|x| x / length);
+        }
+    }
+    let allowed = |candidate| {
+        rows.iter()
+            .all(|row| row.bound <= 0.0 || dot3(row.axis, candidate) >= row.bound)
+    };
+    let planar = span >= PARALLEL_SINE
+        && rows
+            .iter()
+            .all(|row| !row.used || dot3(row.axis, perpendicular).abs() <= PARALLEL_SINE);
+    if planar {
+        let height = dot3(sun, perpendicular);
+        let in_plane = std::array::from_fn(|i| sun[i] - height * perpendicular[i]);
+        let missing2 = 1.0 - dot3(in_plane, in_plane);
+        if missing2 > CSS_LIT_SIGMAS * CSS_RIDGE {
+            let offset = perpendicular.map(|x| x * missing2.sqrt());
+            let plus = std::array::from_fn(|i| in_plane[i] + offset[i]);
+            let minus = std::array::from_fn(|i| in_plane[i] - offset[i]);
+            // For height h above the clean plane, dh = -p.dp/h.
+            let trace = trace3(noise) - dot3(perpendicular, mat3_vec(noise, perpendicular))
+                + dot3(in_plane, mat3_vec(noise, in_plane)) / missing2;
+            let angular = (0.5 * trace.max(0.0)).sqrt().max(SIGMA_FLOOR);
+            return match (allowed(plus), allowed(minus)) {
+                (true, false) => Some((plus, angular)),
+                (false, true) => Some((minus, angular)),
+                _ => None,
+            };
+        }
+    } else if span < PARALLEL_SINE && dot3(sun, sun) < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE {
+        return None;
+    }
+    allowed(unit).then_some((unit, sigma))
 }
 
 /// One body-frame Sun direction from all lit coarse Sun sensors; see the
@@ -208,6 +282,7 @@ fn coarse_sun_direction(
     weights: &[f64],
 ) -> Option<([f64; 3], f64)> {
     let mut rows: Vec<CssRow> = Vec::new();
+    let mut clipped = false;
     for i in 0..config.code.len() {
         if !config.enabled[i] || config.code[i] != SENSOR_COARSE_SUN_SENSOR {
             continue;
@@ -234,28 +309,42 @@ fn coarse_sun_direction(
         }
         let scale = sensitivity * panel_norm;
         let sigma = (noise / scale).max(SIGMA_FLOOR);
+        let ceiling = config.scalars[i][0];
+        let at_limit = ceiling > 0.0 && value >= ceiling;
+        clipped |= at_limit;
         rows.push(CssRow {
             axis: [panel[0] / panel_norm, panel[1] / panel_norm, panel[2] / panel_norm],
             cosine: (signal / scale).min(1.0),
             info: sensor_weight(weights, i) / (sigma * sigma),
             gate: CSS_LIT_SIGMAS * noise / scale,
-            used: true,
+            used: !at_limit,
+            bound: if at_limit {
+                (ceiling - config.bias[i][0] - CSS_LIT_SIGMAS * noise) / scale
+            } else {
+                0.0
+            },
         });
     }
     if rows.is_empty() {
         return None;
     }
-    let (sun, unit, sigma) = css_solve(&rows)?;
+    let initial = css_solve(&rows)?;
+    let sun = initial.sun;
     let mut dropped = false;
     for row in rows.iter_mut() {
-        if dot3(row.axis, sun) <= 0.0 {
+        if row.used && dot3(row.axis, sun) <= 0.0 {
             row.used = false;
             dropped = true;
         }
     }
-    if dropped {
-        let (_, unit, sigma) = css_solve(&rows)?;
-        return Some((unit, sigma));
+    let SunFit {
+        sun,
+        unit,
+        sigma,
+        noise,
+    } = if dropped { css_solve(&rows)? } else { initial };
+    if clipped {
+        return css_check_bounds(&rows, sun, unit, sigma, noise);
     }
     Some((unit, sigma))
 }

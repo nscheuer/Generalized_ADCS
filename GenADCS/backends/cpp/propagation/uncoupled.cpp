@@ -149,38 +149,48 @@ SeparateTrajectory integrate_uncoupled(
     ephemeris = runtime ? runtime->load_ephemeris()
                         : std::make_shared<const omni::environment::DE421>();
   }
-  auto apply_reference = [&](Eigen::VectorXd &state, double elapsed) {
-    Eigen::Vector3d sun_position = Eigen::Vector3d::Zero();
-    Eigen::Vector3d sun_velocity = Eigen::Vector3d::Zero();
-    if (ephemeris) {
-      const double tdb = omni::time::utc_jd_to_tdb_jd(
-          initial_julian_date + elapsed / 86400.0);
-      sun_position = 1000.0 * ephemeris->position(0, tdb);
-      sun_velocity = 1000.0 * ephemeris->velocity(0, tdb);
-    }
-    const auto attitude = reference.attitude(
-        state.segment<3>(7), state.segment<3>(10), mu, sun_position,
-        sun_velocity);
-    state.head<4>() = attitude.quaternion;
-    state.segment<3>(4) = attitude.angular_velocity;
-  };
-
   // The orbit advances with its independent Keplerian or SGP4 model; SGP4 is
   // evaluated at the absolute time, so steps do not accumulate error.
-  const double sgp4_offset =
-      sgp4 ? (initial_julian_date - sgp4->elements.epoch_jd) * 1440.0 : 0.0;
+  const double sgp4_offset = sgp4 ? (initial_julian_date - sgp4->elements.epoch_jd) * 1440.0 : 0.0;
   auto orbit_after = [&](const Eigen::VectorXd &from, double elapsed, double h,
                          Eigen::Vector3d &next_velocity) -> Eigen::Vector3d {
     if (!sgp4) {
-      return keplerian_position_velocity_step(
-          from.segment<3>(7), from.segment<3>(10), mu, h, next_velocity);
+      return keplerian_position_velocity_step(from.segment<3>(7), from.segment<3>(10), mu, h,
+                                              next_velocity);
     }
     Eigen::Vector3d next_position;
     const double t = sgp4_residual_s + elapsed + h;
     throw_if_sgp4_error(sgp4_gcrf_tsince(*sgp4, sgp4_offset + t / 60.0,
-                                         initial_julian_date + t / 86400.0,
-                                         next_position, next_velocity));
+                                         initial_julian_date + t / 86400.0, next_position,
+                                         next_velocity));
     return next_position;
+  };
+
+  auto apply_reference = [&](Eigen::VectorXd &state, double elapsed) {
+    Eigen::Vector3d sun_position = Eigen::Vector3d::Zero();
+    Eigen::Vector3d sun_velocity = Eigen::Vector3d::Zero();
+    if (ephemeris) {
+      const double tdb = omni::time::utc_jd_to_tdb_jd(initial_julian_date + elapsed / 86400.0);
+      sun_position = 1000.0 * ephemeris->position(0, tdb);
+      sun_velocity = 1000.0 * ephemeris->velocity(0, tdb);
+    }
+    ReferenceAttitude attitude;
+    if (sgp4) {
+      // SGP4 velocity defines the tangent but can differ from dr/dt.
+      // The offsets are independent of the simulation and recording intervals.
+      constexpr double h = 0.2;
+      Eigen::Vector3d v0, v1;
+      const auto r0 = orbit_after(state, elapsed, -h, v0);
+      const auto r1 = orbit_after(state, elapsed, h, v1);
+      attitude = reference.attitude_with_rates(state.segment<3>(7), state.segment<3>(10),
+                                               (r1 - r0) / (2.0 * h), (v1 - v0) / (2.0 * h),
+                                               sun_position, sun_velocity);
+    } else {
+      attitude = reference.attitude(state.segment<3>(7), state.segment<3>(10), mu, sun_position,
+                                    sun_velocity);
+    }
+    state.head<4>() = attitude.quaternion;
+    state.segment<3>(4) = attitude.angular_velocity;
   };
 
   Eigen::VectorXd state = initial;
@@ -215,6 +225,7 @@ SeparateTrajectory integrate_uncoupled(
   trajectory.first.push_back(0.0);
   trajectory.second.row(0) = state.transpose();
   if (sampler) {
+    sampler->set_ignore_thruster_force(ignore_thruster_force);
     sampler->allocate(static_cast<Eigen::Index>(sample_count));
     if (run_control) {
       ctrl_ctx->on_init(state, initial_julian_date, dt, sensor_every, *runtime,
@@ -650,6 +661,7 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
 
   for (std::size_t s = 0; s < n_sats; ++s) {
     auto &m = members[s];
+    refresh_body_disturbances(m.runtime, 0);
     if (m.ctrl_ctx && m.ctrl_ctx->active) {
       m.ctrl_ctx->on_init(states[s], epoch, dt, m.sensor_every, m.runtime, samplers[s]);
       m.ctrl_ctx->record_row(0, states[s], epoch, m.runtime);
@@ -683,9 +695,10 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
     const bool on_step = step < full_steps;
     const std::size_t completed = on_step ? step + 1 : 0;
 
-    refresh_body_disturbances(m.runtime, step);
     rk4_step(states[s], jd_step, h, m.runtime, workspaces[s]);
     check_integration_state(states[s], m.runtime.radius, next_time);
+    if (on_step)
+      refresh_body_disturbances(m.runtime, completed);
 
     long long tick = 0;
     bool is_sensor_grid = false;

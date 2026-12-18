@@ -147,13 +147,14 @@ def _integrate_chunk(
     for row in range(start, start + count):
         elapsed_s = row * dt
         step_dt = remainder if row == full_steps else dt
-        if p.disturbance_factors.shape[0]:
-            refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
         y = _rk4_step(y, epoch_jd, step_dt, stages)
         check_integration_state(y, p.radius)
         goal_y = y
         completed = row + 1
+        # The endpoint sensor and the next step share the new plant draw.
+        if completed <= full_steps and p.disturbance_factors.shape[0]:
+            refresh_body_disturbances(p, seed, completed)
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = (
             adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
@@ -597,6 +598,8 @@ class CoupledRK4Propagator:
         )
         # The estimator of the initial mode starts from its own prior.
         switch_estimator(est_idx, active_adcs_mode, True, est_work, est_rt, live)
+        if runtime.disturbance_factors.shape[0]:
+            refresh_body_disturbances(runtime, seed, 0)
         if sensor_every:
             sample_sensors(
                 y,

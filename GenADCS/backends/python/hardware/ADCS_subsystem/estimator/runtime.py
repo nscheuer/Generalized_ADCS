@@ -1025,7 +1025,7 @@ def build_estimator_table(
 HOLD_TICKS = 3  # -1 means stop on irrecoverable failure
 ACQUIRED = 4
 FAULT_AGE = 5  # zero when clear, one on the first failed ADCS update
-TERMINAL = 6  # do not retry a corrupt filter until a reset or replacement
+TERMINAL = 6  # failed estimator row, or 0 (reserved for EST_NONE) when clear
 UNAVAILABLE = 7
 GYRO_VALID = 8  # a fresh body-rate observation on the last determination tick
 PREDICTION_GAP = 9  # skipped sensor periods, -1 if the input history was lost
@@ -1112,7 +1112,6 @@ def switch_estimator(
         return est_rt.kinds[est_idx]
     est_work[GYRO_VALID] = 0
     est_work[ACQUIRED] = 0
-    est_work[TERMINAL] = 0
     kind = est_rt.kinds[est_idx]
     if kind == EST_NONE:
         if est_work[PREDICTION_GAP]:
@@ -1121,6 +1120,12 @@ def switch_estimator(
             est_work[PREDICTION_GAP] = 0
         est_work[0] = est_idx
         return kind
+    # The same estimator can be bound to several modes. A gap without
+    # estimation does not authorize a retry of a terminally failed row.
+    if est_work[TERMINAL] == est_idx and not reset:
+        est_work[0] = est_idx
+        return kind
+    est_work[TERMINAL] = 0
     keep = not reset and est_work[2] != 0 and est_work[FAULT_AGE] == 0
     if not keep:
         est_work[PREDICTION_GAP] = 0

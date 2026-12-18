@@ -20,6 +20,7 @@ from GenADCS.backends.shared._runtime_spec import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
     THRUSTER,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_NONE
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
 )
@@ -298,7 +299,6 @@ def estimator_tick(
             and not determination
             and not est_work[ATTITUDE_STARTED]
             and not est_work[FAULT_AGE]
-            and not orbit_rt.sources.strict
             and not missing_orbit
         ):
             # First fix after changing commands. The filter still holds its prior.
@@ -310,7 +310,11 @@ def estimator_tick(
             dt = 0.0
         # A fresh absolute solution can replace an unrecoverable prior.
         if blocked or (gap < 0 and not determination):
-            if orbit_rt.sources.strict:
+            # A configured receiver can still supply the first fix.
+            waiting = (
+                orbit_rt.kind != ORBIT_NONE and missing_orbit and not est_work[ATTITUDE_STARTED]
+            )
+            if orbit_rt.sources.strict and not waiting:
                 raise ValueError(
                     "Attitude estimator needs orbit. satellite, ADCS mode, t=",
                     orbit_rt.sources.member,
@@ -535,7 +539,7 @@ def estimator_tick(
         estimates[row, : estimates.shape[1] - orbit_width] = np.nan
         if live.previous_wheel_momenta.size:
             live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
-        est_work[TERMINAL] = 1
+        est_work[TERMINAL] = est_idx
         return _unavailable(est_work, changes)
     if status > 0:
         est_work[PREDICTION_GAP] = 0

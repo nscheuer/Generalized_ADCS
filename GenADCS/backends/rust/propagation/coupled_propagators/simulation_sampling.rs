@@ -987,6 +987,7 @@ pub(super) struct OnboardInputs {
 }
 
 pub struct SimulationSampler {
+    pub(super) ignore_thruster_force: bool,
     pub(super) onboard: Option<OnboardInputs>,
     pub(super) onboard_mode: i64,
     pub(super) wheel_speeds: Option<WheelSpeedSampler>,
@@ -1116,6 +1117,7 @@ impl SimulationSampler {
             .collect();
         Self {
             specs,
+            ignore_thruster_force: false,
             sensor_chol3,
             counts,
             estimator_config,
@@ -1372,7 +1374,7 @@ impl SimulationSampler {
             && !determination
             && !self.attitude_started
             && !self.health.failed()
-            && self.onboard.is_some_and(|policy| !policy.strict)
+            && self.onboard.is_some()
             && !missing_orbit
         {
             // First fix after changing commands. Correct the untouched prior at
@@ -1489,7 +1491,8 @@ impl SimulationSampler {
             [0.0; 3]
         };
         let specific = if self.counts[7] > 0 {
-            let d = super::derivative_vec(y, jd, r)?;
+            let mut d = vec![0.; y.len()];
+            super::derivative_with_force_policy(y, jd, r, &mut d, y, self.ignore_thruster_force)?;
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                 .map_err(|e| e.to_string())?;
             super::sub3(
@@ -1629,7 +1632,8 @@ impl SimulationSampler {
         self.update_orbit(time, jd)?;
         let inhibit = self.prediction_inhibited(time, r, requests, need_aug_mag);
         if inhibit {
-            if let Some(policy) = self.onboard.filter(|p| p.strict) {
+            let waiting = self.orbit.is_some() && self.missing_orbit() && !self.attitude_started;
+            if let Some(policy) = self.onboard.filter(|p| p.strict && !waiting) {
                 return Err(format!(
                     "satellite sat_{:03}, t={time} s, ADCS mode {}: attitude estimator needs orbit",
                     policy.member, self.onboard_mode

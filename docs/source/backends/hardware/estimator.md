@@ -483,6 +483,24 @@ References: S. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear E
 
 `AttitudeQUEST` and `AttitudeTRIAD` resolve attitude from a single frame of vector observations instead of propagating a filter state. They do not propagate between measurements and cost a fraction of one filter step, which makes them cheap enough for compute-constrained operation such as a safe mode. Attached to an `ADCSSubsystem` — or selected per mode with `ADCSMode(estimator=...)` — they run at every subsystem tick: each enabled magnetometer, fine Sun and fine Earth sensor gives one (body, reference) direction pair, the lit coarse Sun sensors are fused by weighted least squares into one Sun direction, and a mounted gyroscope sets the rate directly. A coarse Sun sensor counts as lit when its reading minus bias exceeds three noise standard deviations (any positive reading when it is noise-free). Every direction carries an angular standard deviation $\sigma_i$ from its sensor's noise model (at least $10^{-6}$ rad). Two directions closer than $\sin\theta = 10^{-3}$ in either frame count as parallel; without a non-parallel pair the attitude is held and the attitude block of the recorded covariance is NaN, so covariance conditions cannot fire on it.
 
+For QUEST, TRIAD and REQUEST, a diode reading its upper limit tells us the
+unclipped reading was at least that large. The array fit checks the limit
+in sensor units before bias correction. Only unsaturated faces supply
+equalities and weights. Each clipped face tests the fitted cosine against
+the limit less bias and three noise standard deviations, divided by the
+response at normal incidence.
+
+When the clean normals span a plane, their projection can leave two
+possible unit directions. A clipped face can distinguish the two signs of
+the component perpendicular to that plane. For a projection $p$ and signed height
+$h$, the unit sphere gives $h^2 = 1 - p^T p$. The fit propagates noise
+from the clean faces using $dh = -p^T dp/h$. This is a local uncertainty
+estimate conditional on the chosen sign. It withholds the Sun
+direction if both signs remain possible, all observations clip, the bounds
+contradict the fit, or a lone independent clean axis still leaves a circle
+of solutions. The minimum visible-component check still applies.
+
+
 `AttitudeQUEST` implements the QUEST algorithm (Shuster–Oh): the maximum-likelihood attitude minimizing the weighted Wahba loss $\sum_i w_i \lVert \mathbf{b}_i - A(\mathbf{q})\,\mathbf{r}_i \rVert^2$ with $w_i = 1/\sigma_i^2$, from the eigenvector of the largest eigenvalue of Davenport's 4×4 matrix (Jacobi eigenvalue algorithm). It records the Shuster–Oh covariance $P = \big[\sum_i \sigma_i^{-2} (I - \mathbf{b}_i \mathbf{b}_i^\top)\big]^{-1}$ of the body-frame rotation error, the error `AttitudeMEKF` uses. In a simulation, `weights` holds one weight per ADCS sensor (in sensor-list order) that multiplies that sensor's information $1/\sigma_i^2$. `AttitudeTRIAD` builds orthonormal frames from two direction pairs and maps one onto the other: exact for consistent pairs and cheaper, but it trusts the primary pair completely and the secondary only for the rotation about it. In the loop the most precise direction is the primary, and the Shuster–Oh TRIAD covariance is recorded.
 
 Both also serve offline as warm starts: `AttitudeQUEST.resolve(bodies, references)` and `AttitudeTRIAD.resolve(b1, b2, r1, r2)` return a scalar-first quaternion that initializes a recursive filter such as `AttitudeMEKF`.
@@ -779,6 +797,15 @@ These terms give the best *linear* update over all readings, under a Gaussian $u
 - **A wide prior stays stable.** $u$ lies within $b \pm k$, so the terms are computed with $S_u$ capped at $k^2/3$, the variance of the cosine for an attitude that is not known at all. With a prior near 1 rad the linearised $S_u$ exceeds that, a clipped reading would look uninformative, and the MEKF covariance would grow without limit.
 
 The cap is inactive for a prior below 0.57 rad.
+
+**Acquisition near saturation.** The first bound above applies only to
+interior observations. At the upper limit the MEKF can take a very large
+step if its prior places the Sun behind the panel. In a test with a 75°
+initial attitude error and a 0.45 rad prior standard deviation, a reading
+of 0.5 at the limit left 109.34° of error after one update. A reading of
+0.4999896 left 22.78°. These are first-update results for one geometry.
+For wide initial errors, check acquisition separately and consider a
+multi-vector initial fix before recursive tracking.
 
 The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
 
