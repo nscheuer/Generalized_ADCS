@@ -402,6 +402,7 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.wheel_axes = model_runtime.attr("wheel_axes").cast<Eigen::MatrixXd>();
   model.wheel_inertias =
       model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
+  model.wheel_max_momentum = model_runtime.attr("wheel_max_momentum").cast<Eigen::VectorXd>();
   std::vector<double> max_torque;
   for (py::handle rw : model_adcs.attr("reaction_wheels"))
     max_torque.push_back(rw.attr("max_torque").cast<double>());
@@ -410,6 +411,17 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.mtq_axes = model_runtime.attr("mtq_axes").cast<Eigen::MatrixXd>();
   model.mtq_max_dipole =
       model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
+  model.normals = model_runtime.attr("normals").cast<Eigen::MatrixXd>();
+  model.arms = model_runtime.attr("arms").cast<Eigen::MatrixXd>();
+  model.areas = model_runtime.attr("areas").cast<Eigen::VectorXd>();
+  model.drag_coefficients = model_runtime.attr("drag_coefficients").cast<Eigen::VectorXd>();
+  model.optical_coefficients = model_runtime.attr("optical_coefficients").cast<Eigen::MatrixXd>();
+  const auto dipole = py::getattr(model_runtime, "model_residual_dipole", py::none());
+  if (!dipole.is_none())
+    model.residual_dipole.emplace(dipole.cast<Eigen::Vector3d>());
+  model.thruster_axes = model_runtime.attr("thruster_axes").cast<Eigen::MatrixXd>();
+  model.thruster_arms = model_runtime.attr("thruster_arms").cast<Eigen::MatrixXd>();
+  model.thruster_thrust = model_runtime.attr("thruster_thrust").cast<Eigen::VectorXd>();
   return model;
 }
 
@@ -720,6 +732,7 @@ void check_model_devices(const omni::propagation::ModelSatellite *model,
   if (model && (model->wheel_axes.rows() != runtime.wheel_axes.rows() ||
                 model->wheel_inertias.size() != runtime.wheel_axes.rows() ||
                 model->wheel_max_torque.size() != runtime.wheel_axes.rows() ||
+                model->wheel_max_momentum.size() != runtime.wheel_axes.rows() ||
                 model->mtq_axes.rows() != runtime.mtq_axes.rows() ||
                 model->mtq_max_dipole.size() != runtime.mtq_axes.rows()))
     throw py::value_error("model satellite must list the same actuators as the satellite");
@@ -957,7 +970,7 @@ void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::str
       &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
       &assumed.inertia);
   hardware::controllers::validate_desaturation_targets(
-      ctx.ctrl_rt, runtime.wheel_max_momentum);
+      ctx.ctrl_rt, model ? model->wheel_max_momentum : runtime.wheel_max_momentum);
   // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
   ctx.ctrl_rt.bus_inertia = assumed.bus_inertia();
   ctx.ctrl_work = hardware::controllers::init_controller_work();
@@ -995,6 +1008,12 @@ omni::propagation::ControlLoopContext build_control_context(
     const omni::propagation::ModelSatellite *model = nullptr, std::size_t member = 0) {
   check_model_devices(model, runtime, sensors);
   omni::propagation::ControlLoopContext ctx;
+  if (model) {
+    for (const auto &sensor : model->sensors) {
+      if (const auto *receiver = std::get_if<hardware::sensors::GNSS>(&sensor))
+        ctx.gnss_model.push_back(receiver->noise_cholesky);
+    }
+  }
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
   const bool has_obc = !obc_obj.is_none() && !obc_obj.attr("state_machine").is_none();

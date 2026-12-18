@@ -50,7 +50,7 @@ The constructor checks that the target is finite and, for a sequence, one-dimens
 - a per-wheel target has one entry per reaction wheel, and
 - $|h^*_i| \le h_{\max,i}$ for every wheel, where $h_{\max,i}$ is the wheel's `max_momentum` (equality is allowed).
 
-Either failure raises `ValueError`.
+Either failure raises `ValueError`. When you supply a separate `model_satellite`, the controller checks its targets against that model's wheel capacities. The simulated wheels still saturate at their actual capacities. A target the controller considers valid can therefore be unreachable on the spacecraft.
 
 With all wheels inside their limits, the steady state is $\mathbf{h}_w = \mathbf{h}^*$: the nullspace term removes the part of $\mathbf{h}_w - \mathbf{h}^*$ in the null space of the wheel axis matrix $A = [\hat{\mathbf{a}}_1 \cdots \hat{\mathbf{a}}_{n_{\text{rw}}}]$, and magnetorquer dumping removes $A(\mathbf{h}_w - \mathbf{h}^*)$. To store a body-frame momentum $\mathbf{h}_b$ in the wheels, use the minimum-norm per-wheel target $\mathbf{h}^* = A^+ \mathbf{h}_b$.
 

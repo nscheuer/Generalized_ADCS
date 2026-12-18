@@ -15,12 +15,11 @@ using omni::hardware::sensors::Gyroscope;
   } while (false)
 
 namespace {
-const Gyroscope::Q identity{{1, 0, 0, 0}};
-Gyroscope make_sensor(
-    double limit = 100.0,
-    Gyroscope::M noise = {{{{1e-8, 0, 0}}, {{0, 1e-8, 0}}, {{0, 0, 1e-8}}}},
-    Gyroscope::V bias = {{0, 0, 0}}, Gyroscope::Q orientation = identity,
-    Gyroscope::Q misalignment = identity) {
+const Gyroscope::QuatArray identity{{1, 0, 0, 0}};
+Gyroscope make_sensor(double limit = 100.0,
+                      Gyroscope::M noise = {{{{1e-8, 0, 0}}, {{0, 1e-8, 0}}, {{0, 0, 1e-8}}}},
+                      Gyroscope::V bias = {{0, 0, 0}}, Gyroscope::QuatArray orientation = identity,
+                      Gyroscope::QuatArray misalignment = identity) {
   return {{{0, 0, 0}}, orientation, misalignment, limit, noise, bias};
 }
 

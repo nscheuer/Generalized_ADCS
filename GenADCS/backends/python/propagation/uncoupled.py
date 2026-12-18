@@ -823,7 +823,7 @@ def simulate_uncoupled(
     orbit_rt = prepare_orbit_runtime(
         getattr(satellite.adcs, "orbit_estimator", None),
         getattr(satellite.adcs, "use_estimated_orbit", True),
-        satellite.adcs.sensors,
+        (model_satellite if model_satellite is not None else satellite).adcs.sensors,
     )
     wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
     bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia

@@ -20,7 +20,7 @@ private:
   std::vector<omni::hardware::Sensor> sensors;
   double epoch;
   std::uint64_t seed;
-  std::array<int, 8> counts{};
+  std::array<int, omni::hardware::layout::sensor_names.size()> counts{};
   std::vector<int> offsets;
   bool need_sun;
   bool need_moon = false;

@@ -162,5 +162,6 @@ def autodoc_skip_reexports(app, what, name, obj, skip, options):
 def setup(app):
     # Discover backend modules before Sphinx scans the source tree.
     generator = Path(__file__).resolve().parents[1] / "generate_python_api.py"
-    runpy.run_path(str(generator))["main"]()
+    stage_sources = runpy.run_path(str(generator))["stage_sources"]
+    app.srcdir = stage_sources(Path(app.doctreedir))
     app.connect("autodoc-skip-member", autodoc_skip_reexports)
