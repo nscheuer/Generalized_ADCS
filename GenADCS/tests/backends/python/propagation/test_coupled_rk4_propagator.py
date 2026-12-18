@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -245,7 +247,10 @@ def test_rk4_stage_tables_follow_dynamics_even_with_sensor_models() -> None:
     ):
         stage = rk._stage_runtime(runtime._replace(**{flag: True}))
         for name in tables:
-            assert getattr(stage, name) is getattr(runtime, name), flag
+            if flag == "residual_dipole" and name != "magnetic_g":
+                assert not hasattr(stage, name)
+            else:
+                assert getattr(stage, name) is getattr(runtime, name), flag
         density, _, s, m, illumination, b = dynamics._environment_conditions(
             pos, vel, jd, stage
         )
@@ -267,6 +272,25 @@ def test_rk4_stage_tables_follow_dynamics_even_with_sensor_models() -> None:
             dynamics._environment_conditions(pos, vel, jd, invalid)
         with pytest.raises(ValueError, match="missing required environment tables"):
             rk._rk4_step(y, jd, 0.1, invalid)
+
+    # A magnetic stage must refuse missing tables. Combined models keep
+    # both sets of inputs and must give the same derivative as the full run.
+    stages: Any = rk
+    dynamics_module: Any = dynamics
+    magnetic_only = stages._stage_runtime(runtime._replace(residual_dipole=True))
+    for flag in ("drag_force", "srp_force", "third_body"):
+        with pytest.raises(ValueError, match="missing required environment tables"):
+            dynamics_module._environment_conditions(
+                pos, vel, jd, magnetic_only._replace(**{flag: True})
+            )
+        combined = runtime._replace(residual_dipole=True, **{flag: True})
+        stage = stages._stage_runtime(combined)
+        assert stage.magnetic_g is runtime.magnetic_g
+        assert stage.ephemeris_data is runtime.ephemeris_data
+        assert stage.atmosphere_log_density is runtime.atmosphere_log_density
+        np.testing.assert_array_equal(
+            stages._derivative(y, jd, stage), stages._derivative(y, jd, combined)
+        )
 
     # Even a zero command can change on a later tick.
     with pytest.raises(ValueError, match="missing required environment tables"):

@@ -50,3 +50,11 @@ fn class_constructors_rotation_and_validation() {
         assert!(Rodrigues::new(py, Some(bad.as_ref(py))).is_err());
     });
 }
+#[test]
+fn relative_rotation_is_target_after_inverse_reference() {
+    // Quarter turns about i (reference) and j (target): j * inverse(i) = [1, -1, 1, 1] / 2.
+    let relative = rodrigues_relative_native([0., 1., 0.], [1., 0., 0.]).unwrap();
+    for (value, expected) in relative.iter().zip([-1., 1., 1.]) {
+        assert!((value - expected).abs() < 1e-12);
+    }
+}

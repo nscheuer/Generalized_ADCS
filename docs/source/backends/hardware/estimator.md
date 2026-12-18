@@ -42,6 +42,8 @@ the wheel rotors' spin-axis terms must also be positive definite.
 
 For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **next** interval. For example, a thruster enabled at 1 s and disabled at 2 s contributes one second of torque to a prediction from 0 to 4 s. The filter predicts up to each change with the previous torque. Only the 4 s reading updates the estimate. The OBC sees the last sampled estimate between ticks.
 
+When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
+
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
 With `"gravity_gradient"` enabled, each evaluated position must have a
@@ -190,8 +192,12 @@ and state agreement between both implementations during acquisition.
 
 ### Limiting the rotation spread
 
-The attitude part of a sigma point uses a rotation vector. To stay in the
-local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
+The attitude part of a sigma point uses a rotation vector. Its angle $\theta$
+is measured in radians. The vector part of the error quaternion has norm
+$\sin(\theta/2)$ on the principal branch. Keeping that norm at or below 0.95
+leaves a margin before the half-turn where the rotation vector changes branch.
+
+To stay in the local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
 the largest norm of the first three entries of a factor column. When
 $\alpha\sqrt{n+\kappa}\,m>c$, use
 
@@ -211,7 +217,7 @@ original weights would shrink the prior before any observation.
 
 The six-state batched UKF in Rust no longer has a 256-component limit. During a simulation each sampler reuses its own storage, which grows with the largest stack it has seen. Memory for the dense innovation covariance and its factor grows quadratically with the number of components, and factoring it takes cubic time. For many simultaneous sensors, consider the sequential UKF. The stacked normalized innovation squared (NIS) uses all accepted components, while the diagnostic vectors show only the first three. If a fine sensor updates afterwards, the diagnostics describe the last update.
 
-The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator is given each sensor's true mounting and its true bias at the start of the run as a known calibration.
+The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator knows each sensor's nominal `orientation` but not its errors: it assumes zero misalignment and zero bias, while the simulated readings keep both. An augmented filter starts its bias estimates at `initial_sensor_bias` (default zero). To give the filters the true misalignment and the true bias at the start of the run, as a perfect calibration would, pass `model_satellite=satellite`.
 
 All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
 
@@ -432,6 +438,31 @@ Without a solution, REQUEST holds the attitude and records a NaN attitude covari
 Estimators selected per state machine mode switch on the sensor tick on which the mode changes, in all three backends: the state machines step first, then the new estimator is loaded, updated with that tick's readings, and handed to the controller. It starts from its own prior, and the live estimate is carried into it through the named blocks below (see *Handing an estimate between estimators*): blocks both estimators have carry their means and covariance, with cross terms; blocks only the new one has (a sensor bias, say) start at its prior; the rest are dropped; the 7×7 EKF covariance converts at the mean. A block whose covariance is not finite, as the attitude block on a QUEST or TRIAD tick without a solution, keeps the new estimator's prior covariance; its mean still carries. QUEST and TRIAD have no rate covariance, so the rate block also keeps the new estimator's prior when leaving them (the rate itself carries). Entering QUEST or TRIAD carries the attitude and rate only: they write their own attitude covariance each tick. `ADCSMode(..., reset_estimator=True)` takes the new estimator's prior instead, also when the mode keeps the same estimator. A mode without an estimator (when the subsystem has none) records NaN estimates and holds the attitude and rate; the next estimator starts from them with its own prior covariance. Plain and augmented estimators, and the EKF, can share one state machine; augmented estimators in one run must share one augmented layout (the same estimated blocks and sensor biases). The recorded `estimated_covariance` is as wide as the largest covariance of the run: a smaller one fills its first $n^2$ entries (row-major) and leaves NaN after them, and the augmented fields are NaN while a plain filter runs.
 
 References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control* 4(1):70–77, 1981; G. Wahba, "A Least Squares Estimate of Satellite Attitude," *SIAM Review* 7(3):409, 1965; H. D. Black, "A Passive System for Determining the Attitude of a Satellite," *AIAA Journal* 2(7):1350–1351, 1964. I. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential Attitude Determination," *Journal of Guidance, Control, and Dynamics* 19(5):1034–1038, 1996.
+
+## Estimated inertia and recording
+
+When estimating inertia, the augmented UKF and SRUKF put a floor of
+$10^{-5}\,\mathrm{kg\,m^2}$ on the three diagonal moments of each propagated
+sigma point, the predicted mean and the corrected state. The augmented MEKF
+uses the same floor after gyro and tracker corrections. This numerical
+safeguard keeps diagonal moments away from zero in the rate equations.
+It leaves products of inertia unchanged, so it cannot guarantee a positive
+definite tensor. The floor applies only to the estimate. It leaves the
+simulated satellite's inertia unchanged.
+
+For a plain `AttitudeMEKF`, request the full error covariance with
+`record=("estimated_covariance",)` on the estimator or
+`ResultsFormat(estimated_covariance=True)` on the simulation. The subsystem
+estimator's constructor selection and the result flags are combined.
+Each recorded row holds 36 entries in row-major order, including the
+attitude–rate cross terms. The separately selectable
+`estimated_attitude_covariance` and `estimated_rate_covariance` each hold
+nine entries. In a run with several estimators the mode-switching rules
+above determine the full width and padding.
+
+The standalone C++ `AttitudeMEKF::sample` call takes its selection from
+its explicit `fields` argument alone. Use `simulate()` for the common
+recording interface across Python, C++ and Rust.
 
 ## API Reference
 

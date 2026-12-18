@@ -6,9 +6,10 @@ use math_native::qnorm as norm4;
 pub type Mat6 = [[f64; 6]; 6];
 pub type Mat3 = [[f64; 3]; 3];
 
-pub const DIAGNOSTIC_FIELDS: [&str; 12] = [
+pub const DIAGNOSTIC_FIELDS: &[&str] = &[
     "estimated_attitude",
     "estimated_rate",
+    "estimated_covariance",
     "estimated_attitude_covariance",
     "estimated_rate_covariance",
     "measurement_innovation",
