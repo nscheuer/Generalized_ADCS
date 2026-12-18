@@ -454,7 +454,9 @@ class _ConditionCompiler:
             self.sun_boresights.append(b)
             deg = trig.max_deg if isinstance(trig, SunAngleBelow) else trig.min_deg
             self.sun_cos.append(math.cos(math.radians(deg)))
-            kind = _COND_SUN_ANGLE_BELOW if isinstance(trig, SunAngleBelow) else _COND_SUN_ANGLE_ABOVE
+            kind = (
+                _COND_SUN_ANGLE_BELOW if isinstance(trig, SunAngleBelow) else _COND_SUN_ANGLE_ABOVE
+            )
             self._emit(kind, index=s_idx)
         elif isinstance(trig, AltitudeBelow):
             self._emit(_COND_ALT_BELOW, float(trig.alt_m))
@@ -900,9 +902,7 @@ def prepare_obc(
     bindings = _state_bindings(sm, tree, adcs_mode_to_id, goal_table, devices)
     command_codes: dict[str, int] = {}
     conditions = _ConditionCompiler([])
-    transitions = _collect_transitions(
-        obc, tree, command_codes, goal_table, devices, conditions
-    )
+    transitions = _collect_transitions(obc, tree, command_codes, goal_table, devices, conditions)
     timeline = _command_timeline(obc, command_codes, goal_table)
     # The index of a timer is the work slot of its clock. Mode.duration timers
     # go last, so a Completion on the same mode wins a tie against that mode's
@@ -1107,6 +1107,8 @@ def _eval_cond_rpn(
     r_sat = y[7:10]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
     alt_m = r_norm - _R_EARTH_M
+    sat_ecef_ready = False
+    sat_ecef = np.zeros(3)
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         param = obc.cond_op_param[op_i]
@@ -1165,7 +1167,9 @@ def _eval_cond_rpn(
             sp += 1
         elif kind == _COND_IN_FOV or kind == _COND_GS_ELEV_ABOVE:
             idx = int(obc.cond_op_fov_idx[op_i])
-            sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+            if not sat_ecef_ready:
+                sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+                sat_ecef_ready = True
             visible = _visible(
                 sat_ecef, obc.cond_fov_ecef[idx], obc.cond_fov_limit_rad[idx], kind == _COND_IN_FOV
             )
@@ -1179,18 +1183,12 @@ def _eval_cond_rpn(
                 sz = sun_z - r_sat[2]
                 s_norm = np.sqrt(sx * sx + sy * sy + sz * sz)
                 if s_norm > 0.0:
-                    u_sun_eci = np.array(
-                        [sx / s_norm, sy / s_norm, sz / s_norm], dtype=np.float64
-                    )
+                    u_sun_eci = np.array([sx / s_norm, sy / s_norm, sz / s_norm], dtype=np.float64)
                     dcm_b_from_i = quaternion_to_dcm(y[0:4])
                     u_sun_body = dcm_b_from_i @ u_sun_eci
                     s_idx = obc.cond_op_fov_idx[op_i]
                     b = obc.cond_sun_boresights[s_idx]
-                    cos_ang = (
-                        b[0] * u_sun_body[0]
-                        + b[1] * u_sun_body[1]
-                        + b[2] * u_sun_body[2]
-                    )
+                    cos_ang = b[0] * u_sun_body[0] + b[1] * u_sun_body[1] + b[2] * u_sun_body[2]
                     if kind == _COND_SUN_ANGLE_BELOW:
                         ok = cos_ang > obc.cond_sun_cos[s_idx]
                     else:
@@ -1374,21 +1372,33 @@ def _step_obc_core(
             elif mkind == _FDIR_COV:
                 tripped = cov_trace > limit
             if tripped:
-                    work[3] = 1.0
-                    fdir_target = obc.fdir_monitor_targets[i]
-                    f_start = obc.fdir_trans_start[state]
-                    f_end = obc.fdir_trans_end[state]
-                    for k in range(f_start, f_end):
-                        mon_filter = obc.fdir_trans_monitor[k]
-                        if mon_filter < 0 or mon_filter == i:
-                            fdir_target = obc.fdir_trans_target[k]
-                            break
-                    st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
-                    _eval_entry_conditions(
-                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                        in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
-                    )
-                    return st, cm, cg, st, -1
+                work[3] = 1.0
+                fdir_target = obc.fdir_monitor_targets[i]
+                f_start = obc.fdir_trans_start[state]
+                f_end = obc.fdir_trans_end[state]
+                for k in range(f_start, f_end):
+                    mon_filter = obc.fdir_trans_monitor[k]
+                    if mon_filter < 0 or mon_filter == i:
+                        fdir_target = obc.fdir_trans_target[k]
+                        break
+                st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
+                _eval_entry_conditions(
+                    st,
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
+                )
+                return st, cm, cg, st, -1
 
     # 2. Telecommand & auto-completion wake-up check.
     tc_idx = int(work[1])
@@ -1489,14 +1499,24 @@ def _step_obc_core(
                 fov_target = obc.fov_target[k]
                 if fov_target != state:
                     work[3] = 0.0
-                state, cm, cg = _enter_state(
-                    fov_target, elapsed_s, obc, work, obc.fov_goal[k]
-                )
+                state, cm, cg = _enter_state(fov_target, elapsed_s, obc, work, obc.fov_goal[k])
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                 _eval_entry_conditions(
-                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    state,
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
                 )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
@@ -1530,14 +1550,30 @@ def _step_obc_core(
                     work[3] = 0.0
                 state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
                 _restart_fired_timers(
-                    obc.cond_trans_op_start[k], obc.cond_trans_op_end[k],
-                    state, elapsed_s, obc, work,
+                    obc.cond_trans_op_start[k],
+                    obc.cond_trans_op_end[k],
+                    state,
+                    elapsed_s,
+                    obc,
+                    work,
                 )
                 entered_state = state
                 cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                 _eval_entry_conditions(
-                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    state,
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
                 )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
@@ -1554,7 +1590,5 @@ def step_obc(
     work: np.ndarray,
 ) -> tuple[int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
-    state, cmd_mode, cmd_goal, _, _ = _step_obc_core(
-        y, elapsed_s, epoch_jd, dt_obc, obc, work
-    )
+    state, cmd_mode, cmd_goal, _, _ = _step_obc_core(y, elapsed_s, epoch_jd, dt_obc, obc, work)
     return state, cmd_mode, cmd_goal
