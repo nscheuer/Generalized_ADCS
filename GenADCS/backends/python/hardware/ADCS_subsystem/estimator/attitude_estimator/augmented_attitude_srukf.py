@@ -125,7 +125,7 @@ def _predict_sqrt_augmented(
     if dynamics is None:
         noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
     else:
-        _, noise = augmented_process.process_noise(
+        noise = augmented_process.process_noise(
             q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
         )
 

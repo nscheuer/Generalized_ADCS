@@ -10,17 +10,14 @@ from typing import Any
 import numpy as np
 from numba import njit
 
-from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
-from GenADCS.backends.python.helpers.math.matrix_exponential import matrix_exponential
-from GenADCS.backends.python.helpers.math.vector import skew
-
 from .process_model import (
-    GRAVITY_GRADIENT,
     RESIDUAL_DIPOLE,
     THRUSTER,
+    acceleration_noise,
     discrete_noise,
-    error_jacobians,
-    interpolate,
+    error_transition,
+    held_command_noise,
+    parameter_rate_jacobian,
     propagate,
     rates,
 )
@@ -92,15 +89,19 @@ def process_noise(
     model: Any,
     inputs: Any,
     dt: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Discretize acceleration and held command noise once, at the prior mean."""
+) -> np.ndarray:
+    """Discretize acceleration and held command noise once, at the prior mean.
+
+    The sigma-point filters' noise: ``process_model.discrete_noise`` of the
+    six-state error, then a random walk per parameter.
+    """
     local, interval = at_parameters(state, meta, model, inputs)
-    phi, qd = discrete_noise(q, w, psd, local, interval, dt)
+    qd = discrete_noise(q, w, psd, local, interval, dt)
     noise = np.zeros((6 + state.size, 6 + state.size))
     noise[:6, :6] = qd
     for j in range(state.size):
         noise[6 + j, 6 + j] = aug_psd[j] * dt
-    return phi, noise
+    return noise
 
 
 @njit(cache=True, nogil=True)
@@ -113,57 +114,21 @@ def acceleration(
 
 
 @njit(cache=True, nogil=True)
-def _inertia_basis(k: int) -> np.ndarray:
-    """``d J / d j6[k]`` for ``j6 = [Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]``."""
-    basis = np.zeros(6)
-    basis[k] = 1.0
-    return _build_inertia(basis)
-
-
-@njit(cache=True, nogil=True)
 def parameter_jacobian(
     q: np.ndarray, w: np.ndarray, state: np.ndarray, meta: np.ndarray, model: Any, inputs: Any
 ) -> np.ndarray:
     r"""``d wdot / d state`` (3 x ``state.size``) of :func:`acceleration`.
 
-    With ``wdot = M (tau - w x (J w + sum a_i h_i))``, ``M = J^-1`` once the
-    inertia is estimated (otherwise the bus inverse), and ``E_k = dJ/dp_k``:
-
-    * inertia: ``M (-E_k wdot - w x E_k w + k r_b x E_k r_b)``, the last
-      term only with gravity gradient (``k = 3 mu / r^3``);
-    * residual dipole: ``-M [B_b]x``, when the field is defined;
-    * external torque: ``M``;
-    * sensor biases: zero.
+    ``process_model.parameter_rate_jacobian`` at the step start: inertia
+    ``M (-E_k wdot - w x E_k w + k r_b x E_k r_b)`` (the last term only with
+    gravity gradient), residual dipole ``-M [B_b]x``, external torque ``M``,
+    sensor biases zero, with ``M = J^-1`` once the inertia is estimated.
     """
     local, interval = at_parameters(state, meta, model, inputs)
-    inverse = local[2]
-    start, end = interval[2], interval[3]
-    columns = np.zeros((3, state.size))
+    wdot = np.zeros(3)
     if meta[1]:
         wdot = rates(q, w, interval[1], local, interval, 0.0)[0]
-        gravity = local[0][1] & GRAVITY_GRADIENT
-        radial = np.zeros(3)
-        scale = 0.0
-        if gravity:
-            position = interpolate(start[0:3], end[0:3], 0.0)
-            radius = np.sqrt(np.dot(position, position))
-            if radius == 0.0:
-                raise ValueError("gravity gradient is undefined at the body's centre")
-            radial = inertial_to_body(position / radius, q)
-            scale = 3.0 * local[13][0] / radius**3
-        for k in range(6):
-            basis = _inertia_basis(k)
-            term = -(basis @ wdot) - np.cross(w, basis @ w)
-            if gravity:
-                term += scale * np.cross(radial, basis @ radial)
-            columns[:, meta[2] + k] = inverse @ term
-    if meta[3]:
-        field = interpolate(start[6:9], end[6:9], 0.0)
-        if np.all(np.isfinite(field)):
-            columns[:, meta[4] : meta[4] + 3] = -(inverse @ skew(inertial_to_body(field, q)))
-    if meta[5]:
-        columns[:, meta[6] : meta[6] + 3] = inverse
-    return columns
+    return parameter_rate_jacobian(q, w, wdot, local, interval, 0.0, meta, state.size)
 
 
 @njit(cache=True, nogil=True)
@@ -179,19 +144,28 @@ def predict_mekf(
     inputs: Any,
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Linearize the same dynamics used for the mean, including parameter errors."""
-    q_next, w_next = propagate_point(q, w, state, meta, model, inputs, dt)
-    phi6, noise = process_noise(q, w, state, meta, psd, aug_psd, model, inputs, dt)
+    """Linearize the same dynamics used for the mean, including parameter errors.
+
+    The transition is the exact derivative of the RK4 step of
+    :func:`propagate_point` (``process_model.error_transition``), with the
+    parameter columns ``d x+ / d p`` from the same chain (zero for sensor
+    biases) and identity for the parameters. The noise is the Van Loan
+    acceleration noise, the held command noise through the exact command
+    columns, and a random walk per parameter.
+    """
+    local, interval = at_parameters(state, meta, model, inputs)
+    q_next, w_next, phi6, gamma, columns = error_transition(
+        q, w, local, interval, dt, meta, state.size
+    )
     n = 6 + state.size
     phi = np.eye(n)
     phi[:6, :6] = phi6
-    # Only the physical parameters drive angular acceleration.
-    first = 6 + meta[0]
-    if first < n:
-        local, interval = at_parameters(state, meta, model, inputs)
-        f = np.zeros((n, n))
-        f[:6, :6] = error_jacobians(q, w, local, interval)[0]
-        f[3:6, 6:] = parameter_jacobian(q, w, state, meta, model, inputs)
-        phi[:6, first:] = matrix_exponential(f * dt)[:6, first:]
+    phi[:6, 6:] = columns
+    noise = np.zeros((n, n))
+    noise[:6, :6] = acceleration_noise(q, w, psd, local, interval, dt) + held_command_noise(
+        gamma, local
+    )
+    for j in range(state.size):
+        noise[6 + j, 6 + j] = aug_psd[j] * dt
     predicted = phi @ p @ phi.T + noise
     return q_next, w_next, state.copy(), 0.5 * (predicted + predicted.T)

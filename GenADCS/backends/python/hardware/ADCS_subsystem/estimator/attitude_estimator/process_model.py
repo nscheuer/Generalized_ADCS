@@ -5,12 +5,16 @@ mean by default using nominal inertia, the commanded
 wheel torques and magnetorquer dipoles held over the step, the simulated
 (true) wheel momentum as the augmented filters use (there is no wheel-speed
 sensor model yet), and the disturbance torques the estimator is configured with.
-Covariance uses the continuous error-state Jacobian (analytic in every
-block, including the attitude derivative of the disturbance torques), Van
-Loan discretization
-of the angular-acceleration PSD, and the zero-order-hold actuator-noise term
-(Markley and Crassidis 2014,
-doi:10.1007/978-1-4939-0802-8; Van Loan 1978, doi:10.1109/TAC.1978.1101743).
+The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance with
+the exact derivative of the RK4 step the mean takes (:func:`propagate_sensitivity`):
+the transition, the held-command columns and the augmented-parameter columns.
+The angular-acceleration noise is the Van Loan discretization of the continuous
+error-state Jacobian at the prior mean (analytic in every block, including the
+attitude derivative of the disturbance torques), and the held actuator noise
+enters through the exact command columns. The UKFs propagate sigma points and use
+the Van Loan noise with the zero-order-hold actuator term (:func:`discrete_noise`)
+(Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8; Van Loan 1978,
+doi:10.1109/TAC.1978.1101743).
 
 Everything here is a Numba kernel on plain arrays. ``model`` is the tuple
 built by :func:`process_model`; ``inputs`` is ``(commands, wheel_momentum,
@@ -44,7 +48,11 @@ from GenADCS.backends.python.dynamics.srp_model.projected_area import (
     SOLAR_PRESSURE_AT_1_AU_PA,
     projected_area_srp_torque,
 )
-from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.derivatives import (
+    quaternion_derivative,
+    quaternion_normalization_jacobian,
+    quaternion_rate_matrix,
+)
 from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
 from GenADCS.backends.python.helpers.math.matrix_exponential import (
     van_loan_discretize,
@@ -439,6 +447,268 @@ def propagate(
 
 
 @njit(cache=True, nogil=True)
+def quaternion_error_basis(q: np.ndarray) -> np.ndarray:
+    r"""``G(q)`` (4x3) with ``Exp(dtheta) q = q + G(q) dtheta`` to first order.
+
+    ``G = 0.5 [-q_v^T; q_0 I - [q_v]x]``. For a unit ``q``,
+    ``4 G^T G = I`` and ``dtheta = 4 G(q)^T dq`` for a change ``dq``
+    tangent to the unit sphere.
+    """
+    g = np.empty((4, 3))
+    g[0] = -0.5 * q[1:4]
+    g[1:4] = 0.5 * (q[0] * np.eye(3) - skew(q[1:4]))
+    return g
+
+
+@njit(cache=True, nogil=True)
+def quaternion_derivative_jacobian(w: np.ndarray) -> np.ndarray:
+    """``d quaternion_derivative(q, w) / dq`` (4x4), linear in ``w``."""
+    a = np.zeros((4, 4))
+    a[0, 1:4] = 0.5 * w
+    a[1:4, 0] = -0.5 * w
+    a[1:4, 1:4] = -0.5 * skew(w)
+    return a
+
+
+@njit(cache=True, nogil=True)
+def inertia_basis(k: int) -> np.ndarray:
+    """``d J / d j6[k]`` for ``j6 = [Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]``."""
+    pairs = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
+    basis = np.zeros((3, 3))
+    i, j = pairs[k]
+    basis[i, j] = 1.0
+    basis[j, i] = 1.0
+    return basis
+
+
+@njit(cache=True, nogil=True)
+def parameter_rate_jacobian(
+    q: np.ndarray,
+    w: np.ndarray,
+    wdot: np.ndarray,
+    model: Any,
+    inputs: Any,
+    fraction: float,
+    meta: np.ndarray,
+    count: int,
+) -> np.ndarray:
+    r"""``d wdot / d p`` (3 x ``count``) at ``t0 + fraction dt``.
+
+    ``model`` and ``inputs`` already hold the parameters (see
+    ``augmented_process.at_parameters``) and ``wdot`` is the acceleration
+    there. With ``wdot = M (tau - w x (J w + sum a_i h_i))``, ``M = J^-1``
+    once the inertia is estimated, and ``E_k = dJ/dp_k``:
+
+    * inertia: ``M (-E_k wdot - w x E_k w + k r_b x E_k r_b)``, the last
+      term only with gravity gradient (``k = 3 mu / r^3``);
+    * residual dipole: ``-M [B_b]x``, when the field is defined;
+    * external torque: ``M``;
+    * sensor biases: zero.
+    """
+    inverse = model[2]
+    start, end = inputs[2], inputs[3]
+    columns = np.zeros((3, count))
+    if meta[1]:
+        gravity = model[0][1] & GRAVITY_GRADIENT
+        radial = np.zeros(3)
+        scale = 0.0
+        if gravity:
+            position = interpolate(start[0:3], end[0:3], fraction)
+            radius = np.sqrt(np.dot(position, position))
+            if radius == 0.0:
+                raise ValueError("gravity gradient is undefined at the body's centre")
+            radial = inertial_to_body(position / radius, q)
+            scale = 3.0 * model[13][0] / radius**3
+        for k in range(6):
+            basis = inertia_basis(k)
+            term = -(basis @ wdot) - np.cross(w, basis @ w)
+            if gravity:
+                term += scale * np.cross(radial, basis @ radial)
+            columns[:, meta[2] + k] = inverse @ term
+    if meta[3]:
+        field = interpolate(start[6:9], end[6:9], fraction)
+        if np.all(np.isfinite(field)):
+            columns[:, meta[4] : meta[4] + 3] = -(inverse @ skew(inertial_to_body(field, q)))
+    if meta[5]:
+        columns[:, meta[6] : meta[6] + 3] = inverse
+    return columns
+
+
+@njit(cache=True, nogil=True)
+def _stage_jacobians(
+    q: np.ndarray,
+    w: np.ndarray,
+    h: np.ndarray,
+    wdot: np.ndarray,
+    model: Any,
+    inputs: Any,
+    fraction: float,
+    meta: np.ndarray,
+    n_seed: int,
+    count: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""``(A, B)`` of the rates ``[qdot, wdot, hdot]`` at one RK4 stage.
+
+    ``A`` is ``d rates / d [q, w, h]`` in the raw components; the attitude
+    columns hold ``J_bus^-1 d(tau)/d(dtheta) 4 G(q)^T``, exact along the
+    unit sphere, which is where every stage quaternion moves. ``B`` holds
+    the explicit derivatives with respect to the columns
+    ``[n_seed directions, commands, parameters]``: zero, ``d rates / du``
+    (wheel ``J_bus^-1 a_i`` and ``hdot_i = -u_i - ...``, magnetorquer
+    ``J_bus^-1 (a_j x B_b)`` with the field of this stage) and
+    :func:`parameter_rate_jacobian`. The wheel momentum rows follow from
+    ``hdot_i = -u_i - J_r,i a_i . wdot``.
+    """
+    inertia = model[1]
+    inverse = model[2]
+    axes = model[3]
+    rotor = model[4]
+    mtq = model[5]
+    n_w = axes.shape[0]
+    n_m = mtq.shape[0]
+    nz = 7 + n_w
+    a = np.zeros((nz, nz))
+    b = np.zeros((nz, n_seed + n_w + n_m + count))
+    a[0:4, 0:4] = quaternion_derivative_jacobian(w)
+    a[0:4, 4:7] = quaternion_rate_matrix(q)
+    momentum = inertia @ w
+    for i in range(n_w):
+        momentum += axes[i] * h[i]
+    a[4:7, 4:7] = inverse @ (skew(momentum) - skew(w) @ inertia)
+    for i in range(n_w):
+        a[4:7, 7 + i] = -(inverse @ np.cross(w, axes[i]))
+        b[4:7, n_seed + i] = inverse @ axes[i]
+    # With only body-fixed wheel torques, the attitude derivative is zero.
+    if model[0][1] != 0 or n_m > 0:
+        a[4:7, 0:4] = (
+            inverse
+            @ body_torque_attitude_jacobian(q, model, inputs, fraction)
+            @ (4.0 * quaternion_error_basis(q).T)
+        )
+    if n_m > 0:
+        field = interpolate(inputs[2][6:9], inputs[3][6:9], fraction)
+        if np.all(np.isfinite(field)):
+            field_b = inertial_to_body(field, q)
+            for j in range(n_m):
+                b[4:7, n_seed + n_w + j] = inverse @ np.cross(mtq[j], field_b)
+    if count > 0:
+        b[4:7, n_seed + n_w + n_m :] = parameter_rate_jacobian(
+            q, w, wdot, model, inputs, fraction, meta, count
+        )
+    for i in range(n_w):
+        a[7 + i] = -rotor[i] * (axes[i] @ a[4:7])
+        b[7 + i] = -rotor[i] * (axes[i] @ b[4:7])
+        b[7 + i, n_seed + i] -= 1.0
+    return a, b
+
+
+@njit(cache=True, nogil=True)
+def _rk4_span_sensitivity(
+    q: np.ndarray,
+    w: np.ndarray,
+    h: np.ndarray,
+    t: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+    f0: float,
+    f1: float,
+    meta: np.ndarray,
+    n_seed: int,
+    count: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """:func:`_rk4_span` and the forward sensitivity ``t`` of ``[q, w, h]``.
+
+    Every stage state is differentiated as it is computed: ``d_i = A_i t_i +
+    B_i`` for the rates, ``t + c dt d_i`` for the next stage, and the
+    normalisation Jacobian on the quaternion rows wherever the quaternion
+    is renormalised.
+    """
+    fm = 0.5 * (f0 + f1)
+    k1_q = quaternion_derivative(q, w)
+    k1_w, k1_h = rates(q, w, h, model, inputs, f0)
+    a, b = _stage_jacobians(q, w, h, k1_w, model, inputs, f0, meta, n_seed, count)
+    d1 = a @ t + b
+    v2 = q + 0.5 * dt * k1_q
+    q2 = normalize_quaternion(v2)
+    w2 = w + 0.5 * dt * k1_w
+    h2 = h + 0.5 * dt * k1_h
+    t2 = t + 0.5 * dt * d1
+    t2[:4] = quaternion_normalization_jacobian(v2) @ t2[:4]
+    k2_q = quaternion_derivative(q2, w2)
+    k2_w, k2_h = rates(q2, w2, h2, model, inputs, fm)
+    a, b = _stage_jacobians(q2, w2, h2, k2_w, model, inputs, fm, meta, n_seed, count)
+    d2 = a @ t2 + b
+    v3 = q + 0.5 * dt * k2_q
+    q3 = normalize_quaternion(v3)
+    w3 = w + 0.5 * dt * k2_w
+    h3 = h + 0.5 * dt * k2_h
+    t3 = t + 0.5 * dt * d2
+    t3[:4] = quaternion_normalization_jacobian(v3) @ t3[:4]
+    k3_q = quaternion_derivative(q3, w3)
+    k3_w, k3_h = rates(q3, w3, h3, model, inputs, fm)
+    a, b = _stage_jacobians(q3, w3, h3, k3_w, model, inputs, fm, meta, n_seed, count)
+    d3 = a @ t3 + b
+    v4 = q + dt * k3_q
+    q4 = normalize_quaternion(v4)
+    w4 = w + dt * k3_w
+    h4 = h + dt * k3_h
+    t4 = t + dt * d3
+    t4[:4] = quaternion_normalization_jacobian(v4) @ t4[:4]
+    k4_q = quaternion_derivative(q4, w4)
+    k4_w, k4_h = rates(q4, w4, h4, model, inputs, f1)
+    a, b = _stage_jacobians(q4, w4, h4, k4_w, model, inputs, f1, meta, n_seed, count)
+    d4 = a @ t4 + b
+    v_next = q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q)
+    q_next = normalize_quaternion(v_next)
+    w_next = w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w)
+    h_next = h + (dt / 6.0) * (k1_h + 2.0 * k2_h + 2.0 * k3_h + k4_h)
+    t_next = t + (dt / 6.0) * (d1 + 2.0 * d2 + 2.0 * d3 + d4)
+    t_next[:4] = quaternion_normalization_jacobian(v_next) @ t_next[:4]
+    return q_next, w_next, h_next, t_next
+
+
+@njit(cache=True, nogil=True)
+def propagate_sensitivity(
+    q: np.ndarray,
+    w: np.ndarray,
+    seed: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+    steps: int,
+    meta: np.ndarray,
+    count: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r""":func:`propagate` and the exact derivative of its result.
+
+    Returns ``(q+, w+, S)`` with ``S = d[q+, w+] / d[s, u, p]`` (7 x c): the
+    columns are the ``seed`` directions of the raw ``[q, w]`` (7 x s), then
+    the held commands (wheels, then magnetorquers), then the ``count``
+    augmented parameters of ``meta`` (``augmented_process`` layout;
+    ``count = 0`` for none). The derivative follows every RK4 stage of every
+    substep (the count chosen from ``w`` unless ``steps`` is positive), with
+    the stage fractions of the interpolated inputs, the renormalisation of
+    each stage quaternion and the internal wheel momentum ``h``, which is
+    not a filter state but feeds ``wdot``. The mean is bit-for-bit
+    :func:`propagate`.
+    """
+    n = steps if steps > 0 else substeps(w, dt)
+    n_w = model[3].shape[0]
+    n_u = n_w + model[5].shape[0]
+    n_seed = seed.shape[1]
+    t = np.zeros((7 + n_w, n_seed + n_u + count))
+    t[:7, :n_seed] = seed
+    h = inputs[1].copy()
+    q_next, w_next = q.copy(), w.copy()
+    for k in range(n):
+        q_next, w_next, h, t = _rk4_span_sensitivity(
+            q_next, w_next, h, t, model, inputs, dt / n, k / n, (k + 1) / n, meta, n_seed, count
+        )
+    return q_next, w_next, np.ascontiguousarray(t[:7])
+
+
+@njit(cache=True, nogil=True)
 def error_jacobians(
     q: np.ndarray, w: np.ndarray, model: Any, inputs: Any
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -482,6 +752,26 @@ def error_jacobians(
 
 
 @njit(cache=True, nogil=True)
+def acceleration_noise(
+    q: np.ndarray,
+    w: np.ndarray,
+    acceleration_psd: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+) -> np.ndarray:
+    """Van Loan ``Qd`` (6x6) of ``Qc = blkdiag(0, acceleration_psd)`` over ``dt``.
+
+    The kernel ``exp(F s)`` uses the continuous left-error Jacobian at the
+    prior mean (:func:`error_jacobians`).
+    """
+    f, _ = error_jacobians(q, w, model, inputs)
+    qc = np.zeros((6, 6))
+    qc[3:, 3:] = acceleration_psd
+    return van_loan_discretize(f, qc, dt)[1]
+
+
+@njit(cache=True, nogil=True)
 def discrete_noise(
     q: np.ndarray,
     w: np.ndarray,
@@ -489,18 +779,72 @@ def discrete_noise(
     model: Any,
     inputs: Any,
     dt: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(Phi, Qd)`` for the 6-state left error over ``dt``.
+) -> np.ndarray:
+    """``Qd`` (6x6) of the sigma-point filters, which propagate the mean only.
 
-    ``Qc = blkdiag(0, acceleration_psd)`` is discretized with Van Loan, then the
-    held actuator-noise term ``Gamma Q_u Gamma^T`` is added when actuator
-    variances are supplied.
+    :func:`acceleration_noise` plus, when actuator variances are supplied, the
+    held actuator-noise term ``Gamma Q_u Gamma^T`` with
+    ``Gamma = int_0^dt exp(F s) B ds``.
     """
     f, b = error_jacobians(q, w, model, inputs)
     qc = np.zeros((6, 6))
     qc[3:, 3:] = acceleration_psd
-    phi, qd = van_loan_discretize(f, qc, dt)
+    qd = van_loan_discretize(f, qc, dt)[1]
     variance = model[6]
     if variance.size > 0:
         qd = qd + zero_order_hold_noise(f, b, np.diag(variance), dt)
-    return phi, qd
+    return qd
+
+
+@njit(cache=True, nogil=True)
+def held_command_noise(gamma: np.ndarray, model: Any) -> np.ndarray:
+    """``Gamma diag(control variance) Gamma^T``: command noise held over the step.
+
+    ``gamma`` holds the derivative of the propagated state with respect to
+    each command (one column per wheel, then per magnetorquer).
+    """
+    variance = model[6]
+    noise = np.zeros((gamma.shape[0], gamma.shape[0]))
+    for k in range(variance.size):
+        noise += variance[k] * np.outer(gamma[:, k], gamma[:, k])
+    return 0.5 * (noise + noise.T)
+
+
+@njit(cache=True, nogil=True)
+def error_transition(
+    q: np.ndarray,
+    w: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+    meta: np.ndarray,
+    count: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    r"""``(q+, w+, Phi, Gamma, P)`` of :func:`propagate` in the left error.
+
+    The error is ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``. A change
+    ``dtheta`` moves the raw quaternion by ``G(q) dtheta``
+    (:func:`quaternion_error_basis`); at the end, ``dtheta+ = 4 G(q+)^T dq+``.
+    ``Phi`` (6x6) is the exact derivative of the RK4 step with the substep
+    count chosen from ``w``, ``Gamma`` (6 x commands) that with respect to
+    the held commands, and ``P`` (6 x ``count``) that with respect to the
+    augmented parameters of ``meta`` (zero for sensor biases). The mean is
+    bit-for-bit :func:`propagate`.
+    """
+    seed = np.zeros((7, 6))
+    seed[:4, :3] = quaternion_error_basis(q)
+    seed[4:, 3:] = np.eye(3)
+    q_next, w_next, sensitivity = propagate_sensitivity(
+        q, w, seed, model, inputs, dt, 0, meta, count
+    )
+    full = np.empty((6, sensitivity.shape[1]))
+    full[:3] = 4.0 * quaternion_error_basis(q_next).T @ sensitivity[:4]
+    full[3:] = sensitivity[4:]
+    n_u = model[3].shape[0] + model[5].shape[0]
+    return (
+        q_next,
+        w_next,
+        np.ascontiguousarray(full[:, :6]),
+        np.ascontiguousarray(full[:, 6 : 6 + n_u]),
+        np.ascontiguousarray(full[:, 6 + n_u :]),
+    )

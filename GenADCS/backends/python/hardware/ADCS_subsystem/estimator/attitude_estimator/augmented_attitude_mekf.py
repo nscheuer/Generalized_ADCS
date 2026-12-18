@@ -3,7 +3,11 @@
 import numpy as np
 from numba import njit
 
-from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.derivatives import (
+    quaternion_derivative,
+    quaternion_normalization_jacobian,
+    quaternion_rate_matrix,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
     normalize_quaternion,
@@ -32,6 +36,7 @@ from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
 from .direction_updates import attitude_jacobian, bias_jacobian
+from .process_model import quaternion_derivative_jacobian, quaternion_error_basis
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
@@ -459,6 +464,120 @@ def _rk4_propagate_state(
 
 
 @njit(cache=True, nogil=True)
+def _standalone_stage(
+    q: np.ndarray,
+    w: np.ndarray,
+    tq: np.ndarray,
+    tw: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Rates of one stage and their derivative along the sensitivity ``[tq; tw]``."""
+    k_q = quaternion_derivative(q, w)
+    k_w = omega_dot(
+        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
+    jacobian = omega_dot_jacobian(
+        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
+    d_q = quaternion_derivative_jacobian(w) @ tq + quaternion_rate_matrix(q) @ tw
+    # The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
+    d_w = jacobian[:, 0:3] @ (4.0 * quaternion_error_basis(q).T @ tq) + jacobian[:, 3:6] @ tw
+    d_w[:, 6:] += jacobian[:, 6:]
+    return k_q, k_w, d_q, d_w
+
+
+@njit(cache=True, nogil=True)
+def rk4_transition_state(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""``(q+, w+, Phi)``: the one-step RK4 of the standalone prediction and its derivative.
+
+    ``Phi`` (6 x (6 + n)) is ``d[dtheta+, w+] / d[dtheta, w, aug_state]`` in
+    the left error, chained through the four stages with the
+    renormalisation of each stage quaternion: ``dq = G(q) dtheta`` at the
+    start, ``dtheta+ = 4 G(q+)^T dq+`` at the end. The mean is bit-for-bit
+    ``_rk4_propagate_state``.
+    """
+    n = 6 + aug_state.size
+    tq = np.zeros((4, n))
+    tq[:, :3] = quaternion_error_basis(q)
+    tw = np.zeros((3, n))
+    tw[:, 3:6] = np.eye(3)
+    k1_q, k1_w, d1_q, d1_w = _standalone_stage(
+        q, w, tq, tw, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
+        mag_field_i,
+    )
+    v2 = q + 0.5 * dt * k1_q
+    q2 = normalize_quaternion(v2)
+    w2 = w + 0.5 * dt * k1_w
+    k2_q, k2_w, d2_q, d2_w = _standalone_stage(
+        q2,
+        w2,
+        quaternion_normalization_jacobian(v2) @ (tq + 0.5 * dt * d1_q),
+        tw + 0.5 * dt * d1_w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v3 = q + 0.5 * dt * k2_q
+    q3 = normalize_quaternion(v3)
+    w3 = w + 0.5 * dt * k2_w
+    k3_q, k3_w, d3_q, d3_w = _standalone_stage(
+        q3,
+        w3,
+        quaternion_normalization_jacobian(v3) @ (tq + 0.5 * dt * d2_q),
+        tw + 0.5 * dt * d2_w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v4 = q + dt * k3_q
+    q4 = normalize_quaternion(v4)
+    w4 = w + dt * k3_w
+    k4_q, k4_w, d4_q, d4_w = _standalone_stage(
+        q4,
+        w4,
+        quaternion_normalization_jacobian(v4) @ (tq + dt * d3_q),
+        tw + dt * d3_w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v_next = q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q)
+    q_next = normalize_quaternion(v_next)
+    w_next = w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w)
+    sq = quaternion_normalization_jacobian(v_next) @ (
+        tq + (dt / 6.0) * (d1_q + 2.0 * d2_q + 2.0 * d3_q + d4_q)
+    )
+    phi = np.empty((6, n))
+    phi[:3] = 4.0 * quaternion_error_basis(q_next).T @ sq
+    phi[3:] = tw + (dt / 6.0) * (d1_w + 2.0 * d2_w + 2.0 * d3_w + d4_w)
+    return q_next, w_next, phi
+
+
+@njit(cache=True, nogil=True)
 def _check_augmented_layout(aug_state, p, aug_psd, aug_meta):
     """Check the layout returned by build_augmented_config before indexing it."""
     n = aug_state.size
@@ -545,20 +664,11 @@ def predict_augmented(
         phi[:3, :3] = quaternion_to_dcm(increment)
         phi[:3, 3:6] = -so3_left_jacobian(rotation) * dt
     else:
-        q_next, w_next = _rk4_propagate_state(
+        q_next, w_next, rows = rk4_transition_state(
             q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt
         )
-        f_mat = np.zeros((n_total, n_total))
-        f_mat[:3, :3] = -skew(w)
-        f_mat[:3, 3:6] = -np.eye(3)
-        f_mat[3:6, :] = omega_dot_jacobian(
-            q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
-        )
-
-        f_dt = f_mat * dt
-        f_dt2 = f_dt @ f_dt
-        f_dt3 = f_dt2 @ f_dt
-        phi = np.eye(n_total) + f_dt + 0.5 * f_dt2 + (1.0 / 6.0) * f_dt3
+        phi = np.eye(n_total)
+        phi[:6] = rows
 
     noise = np.zeros((n_total, n_total))
     noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
