@@ -17,7 +17,6 @@ using omni::math::skew;
 
 const std::vector<std::string> kDisturbanceNames = {
     "gravity_gradient", "residual_dipole", "drag", "srp", "thruster"};
-constexpr double kJacobianStep = 1e-6;
 constexpr double kSolarPressure = 1361.0 / 299792458.0;
 constexpr double kAstronomicalUnit = 149597870700.0;
 
@@ -64,31 +63,18 @@ Eigen::Matrix3d rotation(const V4 &q) {
       .toRotationMatrix();
 }
 V4 normalized(const V4 &q) { return q / q.norm(); }
-V4 multiply(const V4 &a, const V4 &b) {
-  return {a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-          a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-          a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-          a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]};
-}
-V4 rotation_vector_to_quaternion(const V3 &v) {
-  const double angle = v.norm();
-  if (angle < 1e-12) {
-    return normalized(V4(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()));
-  }
-  const double s = std::sin(0.5 * angle) / angle;
-  return {std::cos(0.5 * angle), v.x() * s, v.y() * s, v.z() * s};
-}
 V4 quaternion_derivative(const V4 &q, const V3 &w) {
   return {0.5 * (q[1] * w[0] + q[2] * w[1] + q[3] * w[2]),
           -0.5 * (q[0] * w[0] + w[1] * q[3] - w[2] * q[2]),
           -0.5 * (q[0] * w[1] + w[2] * q[1] - w[0] * q[3]),
           -0.5 * (q[0] * w[2] + w[0] * q[2] - w[1] * q[1])};
 }
+} // namespace
+
 V3 interpolate(const ProcessEnvironment &start, const ProcessEnvironment &end, int k,
                double s) {
   return (1.0 - s) * start.segment<3>(k) + s * end.segment<3>(k);
 }
-} // namespace
 
 PropagationOptions
 PropagationOptions::make(const std::string &propagation,
@@ -287,6 +273,80 @@ V3 body_torque(const V4 &q, const ProcessModel &model,
   return torque;
 }
 
+Eigen::Matrix3d body_torque_attitude_jacobian(const V4 &q, const ProcessModel &model,
+                                              const ProcessInputs &inputs, double fraction) {
+  using M3 = Eigen::Matrix3d;
+  const Eigen::Index n_w = model.wheel_axes.rows();
+  const M3 rot = rotation(q);
+  M3 g = M3::Zero();
+  if (model.mtq_axes.rows() > 0 || (model.flags & kResidualDipole)) {
+    const V3 field = interpolate(inputs.start, inputs.end, 6, fraction);
+    if (field.allFinite()) {
+      V3 moment = V3::Zero();
+      for (Eigen::Index j = 0; j < model.mtq_axes.rows(); ++j) {
+        moment += model.mtq_axes.row(j).transpose() * inputs.commands[n_w + j];
+      }
+      if (model.flags & kResidualDipole) {
+        moment += model.dipole;
+      }
+      g -= skew(moment) * skew(V3(rot * field));
+    }
+  }
+  if (model.flags & kGravityGradient) {
+    const V3 position = interpolate(inputs.start, inputs.end, 0, fraction);
+    const double r = position.norm();
+    if (r == 0.0) {
+      throw std::invalid_argument("gravity gradient is undefined at the body's centre");
+    }
+    const V3 radial = rot * (position / r);
+    const double scale = 3.0 * model.mu / (r * r * r);
+    g -= scale * (skew(radial) * model.inertia - skew(V3(model.inertia * radial))) * skew(radial);
+  }
+  if (model.flags & kDrag) {
+    const double density = inputs.end[12];
+    const V3 v = rot * interpolate(inputs.start, inputs.end, 3, fraction);
+    const double speed = v.norm();
+    if (speed > 0.0 && density > 0.0) {
+      const M3 rotated = skew(v);
+      for (Eigen::Index i = 0; i < model.areas.size(); ++i) {
+        const V3 normal = model.normals.row(i).transpose();
+        const double along = normal.dot(v);
+        if (along / speed > 0.0) {
+          const double c = 0.5 * density * model.areas[i] * model.drag_coefficients[i];
+          const M3 d_force = -c * (v * normal.transpose() + along * M3::Identity());
+          g -= skew(V3(model.arms.row(i).transpose())) * d_force * rotated;
+        }
+      }
+    }
+  }
+  if (model.flags & kSrp) {
+    const V3 position = interpolate(inputs.start, inputs.end, 0, fraction);
+    const V3 delta = V3(inputs.end.segment<3>(9)) - position;
+    const double distance = delta.norm();
+    if (distance > 0.0) {
+      const V3 direction = rot * (delta / distance);
+      const double ratio = kAstronomicalUnit / distance;
+      const double pressure = kSolarPressure * ratio * ratio * inputs.end[13];
+      const M3 rotated = skew(direction);
+      for (Eigen::Index i = 0; i < model.areas.size(); ++i) {
+        const V3 normal = model.normals.row(i).transpose();
+        const double cosine = normal.dot(direction);
+        if (cosine > 0.0) {
+          const double spec = model.optical_coefficients(i, 0),
+                       diff = model.optical_coefficients(i, 1),
+                       absorbed = model.optical_coefficients(i, 2);
+          const M3 d_force =
+              -pressure * model.areas[i] *
+              ((absorbed + diff) * (direction * normal.transpose() + cosine * M3::Identity()) +
+               (4.0 * spec * cosine + 2.0 * diff / 3.0) * normal * normal.transpose());
+          g -= skew(V3(model.arms.row(i).transpose())) * d_force * rotated;
+        }
+      }
+    }
+  }
+  return g;
+}
+
 std::pair<V3, Eigen::VectorXd> rates(const V4 &q, const V3 &w,
                                      const Eigen::VectorXd &h,
                                      const ProcessModel &model,
@@ -378,18 +438,8 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
       model.inverse_bus * (skew(momentum) - skew(w) * model.inertia);
   // With only body-fixed wheel torques, the attitude derivative is zero.
   if (model.flags != 0 || n_m > 0) {
-    for (int j = 0; j < 3; ++j) {
-      V3 d = V3::Zero();
-      d[j] = kJacobianStep;
-      const V3 plus = body_torque(
-          normalized(multiply(rotation_vector_to_quaternion(d), q)), model,
-          inputs, 0.0);
-      const V3 minus = body_torque(
-          normalized(multiply(rotation_vector_to_quaternion(-d), q)), model,
-          inputs, 0.0);
-      f.block<3, 1>(3, j) =
-          model.inverse_bus * ((plus - minus) / (2.0 * kJacobianStep));
-    }
+    f.bottomLeftCorner<3, 3>() =
+        model.inverse_bus * body_torque_attitude_jacobian(q, model, inputs, 0.0);
   }
   Eigen::MatrixXd b = Eigen::MatrixXd::Zero(6, n_w + n_m);
   for (Eigen::Index i = 0; i < n_w; ++i) {

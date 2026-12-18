@@ -26,6 +26,7 @@ import pytest
 
 from GenADCS import OnboardInputs
 from GenADCS import (
+    Accelerometer,
     ADCSSubsystem,
     AttitudeSolver,
     AttitudeState,
@@ -708,11 +709,25 @@ def test_split_initial_mode_enables_thruster_before_first_record(backend: str, e
 def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend: str) -> None:
     """With ``ignore_thruster_force=True`` the thrust turns the body and leaves the orbit alone."""
     dt = 0.5
-    satellite = Satellite(_geometry(False), ADCSSubsystem(thrusters=[_thruster()], N=1))
+    sensor = Accelerometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-30 * np.eye(3), np.zeros(3))
+    satellite = Satellite(
+        _geometry(False), ADCSSubsystem(thrusters=[_thruster()], sensors=[sensor], N=1)
+    )
     state = State(AttitudeState((0.9, 0.1, -0.3, 0.2), (0.02, -0.03, 0.01)), _orbit())
-    names = ("thruster_force", "thruster_torque", "AOCS_force", "AOCS_torque", "total_force", "total_torque",
-             "gravity_force", "environmental_force", "gravity_gradient_torque", "satellite_position",
-             "satellite_velocity")
+    names = (
+        "thruster_force",
+        "thruster_torque",
+        "AOCS_force",
+        "AOCS_torque",
+        "total_force",
+        "total_torque",
+        "gravity_force",
+        "environmental_force",
+        "gravity_gradient_torque",
+        "satellite_position",
+        "satellite_velocity",
+        "accelerometer_clean",
+    )
     with pytest.warns(UserWarning):
         result = simulate(satellite, Environment(planetary_body=Earth()),
                           DynamicsConfig(torques=[StaticGravityGradientModel(satellite.geometry)]), state,
@@ -721,6 +736,9 @@ def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend:
     out = _fields(result)
     position, direction, thrust, bias = THRUSTER
     force_b = (thrust + bias) * direction
+    acceleration = result.satellites["sat_000"].accelerometer_clean
+    assert acceleration is not None
+    np.testing.assert_allclose(acceleration, 0.0, rtol=0, atol=1e-13)
     np.testing.assert_array_equal(out["thruster_force"], 0.0)
     np.testing.assert_array_equal(out["AOCS_force"], 0.0)
     r = out["satellite_position"]

@@ -53,7 +53,7 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
-from .innovation import report_skipped_update
+from .innovation import report_skipped_update, whiten_in_place
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -476,7 +476,8 @@ def _step_augmented_srukf(
                 )
             if flags & 64:
                 # The accepted lower factor already passed the scaled pivot test.
-                whitened = np.linalg.solve(s_z, residual)
+                whitened = residual.copy()
+                whiten_in_place(s_z, whitened)
                 diagnostics[12] = np.dot(whitened, whitened)
             innovation = s_z @ s_z.T if flags & 32 else s_z
             _record_measurement_diagnostics(

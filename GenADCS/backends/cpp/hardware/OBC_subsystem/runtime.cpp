@@ -267,8 +267,9 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
     }
   }
   refresh_next_timed(target, obc, work);
-  // ACE debounce timers restart when the top-level mode changes.
-  if (obc.state_root[prev] != obc.state_root[tgt]) {
+  // A latched fault suspends monitoring, so no ACE window can span it.
+  // Keep uninterrupted windows across normal submode switches.
+  if (work[3] != 0.0 || obc.state_root[prev] != obc.state_root[tgt]) {
     for (std::size_t i = after_base + n_after; i < work.size(); ++i) {
       work[i] = -1.0;
     }
@@ -1323,7 +1324,8 @@ std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, double epoch_jd,
               double /*dt_obc*/, const OBCRuntime &obc, std::vector<double> &work, double ace_rad,
               double cov_trace, bool in_eclipse, double rate_err, double sun_x, double sun_y,
-              double sun_z, bool est_valid, std::optional<double> rate_magnitude) {
+              double sun_z, bool est_valid, std::optional<double> rate_magnitude,
+              const std::function<void(int, int)> &on_telecommand) {
   work[UNAVAILABLE_SLOT] = 0.0;
   // Standalone callers supply a state. Propagators pass the selected onboard speed.
   const double body_rate = rate_magnitude ? *rate_magnitude : rate_norm(y[4], y[5], y[6]);
@@ -1439,6 +1441,10 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
           state = st;
           entered_state = state;
           fired_tc_idx = k;
+          // The summary returns only the last match. Apply each command's
+          // switches before an unrelated later command can hide the change.
+          if (on_telecommand)
+            on_telecommand(state, k);
           matched = true;
           merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
           break;
@@ -1508,14 +1514,16 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
     }
   }
 
-  // 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
+  // 3. Like other conditions, direct visibility cannot fire or report
+  // missing inputs on entry. Step 4 still seeds HoldFor timers below.
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
-  if (fov_start < fov_end && !y.segment<3>(7).allFinite()) {
+  const bool check_fov = entered_state < 0 && fov_start < fov_end;
+  if (check_fov && !y.segment<3>(7).allFinite()) {
     if (work[UNAVAILABLE_SLOT] == 0.0)
       work[UNAVAILABLE_SLOT] = static_cast<double>(obc.cond_trans_target.size() +
                                                    static_cast<std::size_t>(fov_start) + 1);
-  } else if (fov_start < fov_end) {
+  } else if (check_fov) {
     const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
     const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(7);
     for (int k = fov_start; k < fov_end; ++k) {
