@@ -6,10 +6,11 @@ import numpy as np
 import pytest
 
 import GenADCS as g
-from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, Lovera, WisniewskiPD
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.base import (
     AttitudeEstimator,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     Mode,
     OBCSubsystem,
@@ -404,3 +405,56 @@ def test_custom_controller_gets_the_selected_momentum(path: str) -> None:
     )
     fields = result.satellites["sat_000"].fields
     assert fields["commanded_wheel_torque"][0, 0] == pytest.approx((-100 + 10) * 2e-5)
+
+
+@BACKENDS
+@SOLVERS
+@pytest.mark.parametrize("controller", [Lovera, WisniewskiPD])
+@pytest.mark.parametrize("compensate", [False, True])
+def test_magnetic_pointing_needs_encoder_only_for_compensation(
+    backend: str, path: str, controller: type, compensate: bool
+) -> None:
+    """A disabled encoder cannot invalidate an independent pointing reference."""
+    sensor = g.WheelSpeedSensor(enabled=False)
+    mode = ADCSMode(
+        "track",
+        goal=g.QuaternionGoal(Q),
+        controller=controller(1e-5, 1e-5, gyro_compensation=compensate),
+    )
+    zero = np.zeros(3)
+    sat = g.Satellite(
+        g.SatelliteGeometry(4.0, 0.1 * np.eye(3)),
+        adcs=g.ADCSSubsystem(
+            reaction_wheels=spacecraft(sensor).adcs.reaction_wheels,
+            magnetorquers=[g.Magnetorquer((0.0, 0.0, 0.0), tuple(a), 1.0) for a in np.eye(3)],
+            sensors=[Magnetometer(zero, Q, Q, 1.0, 1e-16 * np.eye(3), zero)],
+            state_machine=ADCSStateMachine("track", [mode]),
+        ),
+    )
+
+    def simulate(options: g.OnboardInputs) -> g.SimulationResult:
+        return g.simulate(
+            sat,
+            g.Environment(magnetic_field=g.IGRF14()),
+            g.DynamicsConfig(forces=[], torques=[]),
+            initial(rate=0.01),
+            solver(path, DT),
+            backend=backend,
+            onboard_inputs=options,
+            resultsformat=g.ResultsFormat(commanded_magnetic_dipole=True, wheel_speed_reading=True),
+        )
+
+    if compensate:
+        with pytest.raises(ValueError, match="wheel_momentum"):
+            simulate(MEASURED)
+        options = g.OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="measured", on_missing="inhibit"
+        )
+    else:
+        options = MEASURED
+    fields = simulate(options).satellites["sat_000"].fields
+    assert np.isnan(fields["wheel_speed_reading"][0]).all()
+    if compensate:
+        np.testing.assert_array_equal(fields["commanded_magnetic_dipole"], 0.0)
+    else:
+        assert np.linalg.norm(fields["commanded_magnetic_dipole"][0]) > 0.0

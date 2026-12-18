@@ -989,7 +989,7 @@ def step_ctrl(
             if orbit_rt.wheels.speed.size:
                 wheel_momentum = orbit_rt.wheels.momentum
             uses_wheels = law in (CTRL_ATTITUDE, CTRL_CUSTOM) or (
-                law in (CTRL_LOVERA, CTRL_WISNIEWSKI) and ctrl_rt.params[ctrl_idx, 1] != 0.0
+                law in (CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD) and ctrl_rt.params[ctrl_idx, 1] != 0.0
             )
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
             if options.ideal_attitude:
