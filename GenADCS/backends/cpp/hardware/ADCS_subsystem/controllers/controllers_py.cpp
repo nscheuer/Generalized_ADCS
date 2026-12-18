@@ -177,10 +177,12 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::Controller, std::shared_ptr<ctrl::Controller>>(module,
                                                                   "Controller")
       .def_property_readonly("kind", &ctrl::Controller::kind)
-      .def("validate_sensors",
-           [](const ctrl::Controller &self, const py::handle &sensors) {
-             self.validate_sensors(extract_sensor_types(sensors));
-           })
+      .def(
+          "validate_sensors",
+          [](const ctrl::Controller &self, const py::handle &sensors) {
+            self.validate_sensors(extract_sensor_types(sensors));
+          },
+          py::arg("sensors"))
       .def("to_params", &ctrl::Controller::to_params);
 
   py::class_<ctrl::NoController, ctrl::Controller,

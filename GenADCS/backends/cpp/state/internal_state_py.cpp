@@ -11,16 +11,14 @@ void bind_internal_state(py::module_ &m) {
            }),
            py::arg("wheel_momentum") = py::list())
       .def_property(
-          "wheel_momentum",
-          [](const InternalState &s) { return to_array(s.wheel_momentum); },
-          [](InternalState &s, py::object v) {
-            s = InternalState(variable(v, "wheel_momentum"));
-          })
-      .def_static("from_python",
-                  [](py::object s) {
-                    return InternalState(
-                        variable(s.attr("wheel_momentum"), "wheel_momentum"));
-                  })
+          "wheel_momentum", [](const InternalState &s) { return to_array(s.wheel_momentum); },
+          [](InternalState &s, py::object v) { s = InternalState(variable(v, "wheel_momentum")); })
+      .def_static(
+          "from_python",
+          [](py::object s) {
+            return InternalState(variable(s.attr("wheel_momentum"), "wheel_momentum"));
+          },
+          py::arg("state"))
       .def("to_python", [](const InternalState &s) { return to_python(s); });
 
   py::class_<WheelMomentumState, InternalState>(m, "WheelMomentumState")
@@ -64,11 +62,12 @@ void bind_internal_state(py::module_ &m) {
            py::arg("subsystem") = py::none(), py::kw_only(),
            py::arg("wheel_momentum") = py::none(),
            py::arg("wheel_speed") = py::none())
-      .def_static("from_python",
-                  [](py::object s) {
-                    return WheelMomentumState(
-                        variable(s.attr("wheel_momentum"), "wheel_momentum"));
-                  })
+      .def_static(
+          "from_python",
+          [](py::object s) {
+            return WheelMomentumState(variable(s.attr("wheel_momentum"), "wheel_momentum"));
+          },
+          py::arg("state"))
       .def("to_python", [](const WheelMomentumState &s) {
         return python_states().attr("WheelMomentumState")(
             py::arg("wheel_momentum") = to_array(s.wheel_momentum));

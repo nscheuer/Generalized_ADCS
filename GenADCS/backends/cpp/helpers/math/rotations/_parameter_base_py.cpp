@@ -33,7 +33,8 @@ void bind_rotations__parameter_base(py::module_ &module) {
       .def("as_vector", &rotations::RotationParameter::as_vector)
       .def("to_quaternion", &rotations::RotationParameter::to_quaternion)
       .def("to_dcm", &rotations::RotationParameter::to_dcm)
-      .def("rotate", &rotations::RotationParameter::rotate)
-      .def("inertial_to_body", &rotations::RotationParameter::inertial_to_body)
-      .def("body_to_inertial", &rotations::RotationParameter::body_to_inertial);
+      .def("rotate", &rotations::RotationParameter::rotate, py::arg("vector_i"))
+      .def("inertial_to_body", &rotations::RotationParameter::inertial_to_body, py::arg("vector_i"))
+      .def("body_to_inertial", &rotations::RotationParameter::body_to_inertial,
+           py::arg("vector_b"));
 }
