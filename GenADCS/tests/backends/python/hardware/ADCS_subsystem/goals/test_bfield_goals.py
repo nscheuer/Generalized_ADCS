@@ -240,7 +240,9 @@ def test_field_model_analytic_rate(runtime: _Runtime, igrf: IGRF14) -> None:
     state = _state([6.9e6, 1.2e6, -0.4e6], [-1.1e3, 6.8e3, 3.1e3])
     r, v = state[7:10], state[10:13]
     b, b_dot = igrf.field_and_rate_inertial_tesla(r, v, JD)
-    np.testing.assert_array_equal(b, igrf.field_inertial_tesla(r, JD))
+    # Same field to rounding: the rate kernel sums the series in its own order,
+    # which can change the last bit (seen on x86).
+    np.testing.assert_allclose(b, igrf.field_inertial_tesla(r, JD), rtol=1e-14, atol=0)
     for mode, cls in ((ALONG, goals.BFieldGoal), (AGAINST, goals.AntiBFieldGoal), (PERP, goals.PerpBFieldGoal)):
         for constrain_roll in (False, True):
             q, w = cls(constrain_roll=constrain_roll).reference(state, JD, runtime)
