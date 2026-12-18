@@ -185,3 +185,8 @@ def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFo
     if estimator is None or not estimator.record:
         return resultsformat
     return replace(resultsformat, **{name: True for name in estimator.record})
+
+
+def single_results_format(resultsformat: ResultsFormat | None, satellite: Any) -> ResultsFormat:
+    """Include the same mode, subsystem and orbit requests as a one-member fleet."""
+    return with_orbit_record(fleet_results_format(resultsformat, (satellite,)), satellite)

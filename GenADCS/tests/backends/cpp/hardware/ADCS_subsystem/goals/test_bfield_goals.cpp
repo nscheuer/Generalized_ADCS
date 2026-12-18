@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -290,6 +291,10 @@ public:
                             double jd) const override {
     return b0 + g * position + k * ((jd - jd0) * 86400.0);
   }
+  std::pair<Vec3, Vec3> field_and_rate_inertial_tesla(const Vec3 &position, const Vec3 &velocity,
+                                                      double jd) const override {
+    return {field_inertial_tesla(position, jd), g * velocity + k};
+  }
 };
 
 void test_field_model_rate() {
@@ -299,15 +304,8 @@ void test_field_model_rate() {
   const Vec3 r = state.segment<3>(7);
   const Vec3 v = state.segment<3>(10);
   const Vec3 b_expected = model->b0 + model->g * r;
-  // Central difference over +-1 s: exact for a linear field, except that the
-  // time step is the rounded Julian-date difference (about 2e-5 relative).
-  const double dt_s = ((kJd + 1.0 / 86400.0) - (kJd - 1.0 / 86400.0)) * 86400.0;
-  const Vec3 b_dot_expected = model->g * v + model->k * (dt_s / 2.0);
-  CHECK(std::abs(dt_s / 2.0 - 1.0) < 1e-4);
-
-  const auto [b, b_dot] = goals::field_and_rate(*model, r, v, kJd, kMu);
-  CHECK(close(b, b_expected, 1e-20));
-  CHECK(close(b_dot, b_dot_expected, 1e-19));
+  // The goals take the model's analytic rate along the velocity.
+  const Vec3 b_dot_expected = model->g * v + model->k;
 
   goals::GoalRuntime rt;
   rt.mu = kMu;

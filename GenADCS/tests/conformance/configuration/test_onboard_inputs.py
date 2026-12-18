@@ -198,12 +198,7 @@ def test_sensor_only_controller_needs_no_state_estimator(backend: str, law: str)
     sat.adcs = g.ADCSSubsystem(
         magnetorquers=[g.Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 0.1) for axis in np.eye(3)],
         reaction_wheels=sat.adcs.reaction_wheels,
-        # The requested sensor-only law can run while its unused nadir
-        # reference lacks both attitude and navigation.
-        state_machine=ADCSStateMachine(
-            initial="detumble",
-            modes=[ADCSMode("detumble", goal=g.NadirGoal(), controller=getattr(g, law)(gain=1.0))],
-        ),
+        controller=getattr(g, law)(gain=1.0),
         sensors=devices,
     )
     result = g.simulate(

@@ -516,14 +516,9 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
                            kind == omni::hardware::controllers::CTRL_BDOT ||
                            kind == omni::hardware::controllers::CTRL_BCROSS;
   const auto &policy = runtime.onboard_inputs;
-  const int target = goal_kind(adcs_sm_rt, active_adcs_goal);
+  const int goal = policy && independent ? 0 : active_adcs_goal;
+  const int target = goal_kind(adcs_sm_rt, goal);
   const bool attitude = sampler.has_estimator() && sampler.estimator_valid();
-  const bool needs_attitude =
-      target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE;
-  const bool skip_reference = policy && independent &&
-                              ((needs_attitude && !policy->ideal_attitude && !attitude) ||
-                               (needs_orbit(target) && sampler.missing_orbit()));
-  const int goal = skip_reference ? 0 : active_adcs_goal;
   const bool rate =
       sampler.has_estimator() && sampler.rate_available() && sampler.estimate().rate.allFinite();
   // A numerical failure still follows the configured estimator recovery
@@ -531,7 +526,8 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   bool suppress = !sampler.estimator_valid();
   if (policy && !independent && !failed) {
     const char *missing = nullptr;
-    if (needs_attitude && !policy->ideal_attitude && !attitude)
+    if (target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE &&
+        !policy->ideal_attitude && !attitude)
       missing = "attitude";
     else if (!policy->ideal_rate && !rate)
       missing = "angular_rate";

@@ -43,6 +43,7 @@ from GenADCS.backends.python.hardware import (
     Passthrough,
     QuaternionPD,
     Wisniewski,
+    WisniewskiPD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
     LPAllocator,
@@ -100,7 +101,15 @@ MAGNETIC = {
         lambda: QuaternionGoal(tuple(GOAL_Q)),
     ),
     "wisniewski": (
-        lambda: Wisniewski(kp=np.diag((0.2, 0.3, 0.4)), kd=np.diag((4.0, 5.0, 6.0))),
+        lambda: Wisniewski(
+            lambda_s=np.diag((0.010, 0.012, 0.015)),
+            lambda_q=np.diag((2e-3, 3e-3, 4e-3)),
+            gyro_compensation=True,
+        ),
+        lambda: QuaternionGoal(tuple(GOAL_Q)),
+    ),
+    "wisniewski_pd": (
+        lambda: WisniewskiPD(kp=np.diag((0.2, 0.3, 0.4)), kd=np.diag((4.0, 5.0, 6.0))),
         lambda: QuaternionGoal(tuple(GOAL_Q)),
     ),
     "magspin": (

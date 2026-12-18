@@ -298,7 +298,9 @@ def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
     }
     assert set(inspect.signature(api.simulate).parameters) == saved | {"model_satellite", "estimator_models"}
     assert set(inspect.signature(api.simulate_constellation).parameters) == (
-        saved - {"satellite", "state"} | {"satellites", "states", "model_satellites"})
+        saved - {"satellite", "state"}
+        | {"satellites", "states", "model_satellites", "estimator_models"}
+    )
     sat, env = satellite(api), environment(api)
     block = run.encode_run(env, api.config.DynamicsConfig(), cartesian_state(api),
                            api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=1.0),

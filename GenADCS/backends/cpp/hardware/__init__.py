@@ -30,6 +30,7 @@ from .ADCS_subsystem import (
     WheelSpeedSensor,
     Thruster,
     Wisniewski,
+    WisniewskiPD,
 )
 from .OBC_subsystem import (
     ACEAbove,
@@ -92,6 +93,7 @@ __all__ = [
     "Lovera",
     "MagSpin",
     "Wisniewski",
+    "WisniewskiPD",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

@@ -58,11 +58,15 @@ PYBIND11_MODULE(_noise, m) {
           "apply",
           [](Noise &self, const Eigen::VectorXd &value, double dt,
              py::object rng) {
+            // Raise NotImplementedError, as Python and Rust do.
+            if (!self.cholesky_factor) {
+              PyErr_SetString(PyExc_NotImplementedError,
+                              "Noise.apply() has no Gaussian covariance. Use "
+                              "Noise(covariance=...) for direct sampling.");
+              throw py::error_already_set();
+            }
             if (rng.is_none()) {
               return self.apply(value, dt);
-            }
-            if (!self.cholesky_factor) {
-              throw std::logic_error("configure a covariance");
             }
             if (value.size() != self.cholesky_factor->rows()) {
               throw std::invalid_argument(

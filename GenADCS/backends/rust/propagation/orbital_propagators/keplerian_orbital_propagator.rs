@@ -1,17 +1,24 @@
 fn stumpff(z: f64) -> (f64, f64) {
-    if z > 1e-8 {
-        let root = z.sqrt();
-        ((1.0 - root.cos()) / z, (root - root.sin()) / root.powi(3))
-    } else if z < -1e-8 {
-        let root = (-z).sqrt();
+    // Avoid cancellation in both numerators. At |z| <= 0.01 the next
+    // Taylor terms are smaller than 3e-19, below double precision here.
+    if z.abs() <= 0.01 {
+        let c = 0.5 - z * (1.0 / 24.0 - z * (1.0 / 720.0 - z * (1.0 / 40320.0 - z / 3628800.0)));
+        let s = 1.0 / 6.0
+            - z * (1.0 / 120.0 - z * (1.0 / 5040.0 - z * (1.0 / 362880.0 - z / 39916800.0)));
+        return (c, s);
+    }
+    let root = z.abs().sqrt();
+    if z > 0.0 {
+        let half_sine = (0.5 * root).sin();
         (
-            (root.cosh() - 1.0) / -z,
-            (root.sinh() - root) / root.powi(3),
+            2.0 * half_sine.powi(2) / z,
+            (root - root.sin()) / root.powi(3),
         )
     } else {
+        let half_sinh = (0.5 * root).sinh();
         (
-            0.5 - z / 24.0 + z * z / 720.0,
-            1.0 / 6.0 - z / 120.0 + z * z / 5040.0,
+            2.0 * half_sinh.powi(2) / -z,
+            (root.sinh() - root) / root.powi(3),
         )
     }
 }
@@ -61,13 +68,17 @@ pub fn keplerian_step_native(
     }
     let z = alpha * chi * chi;
     let (c, s) = stumpff(z);
-    let f = 1.0 - chi * chi * c / radius;
+    // Apply the increments before rounding the result. Forming f and
+    // g_dot near one loses a small part of the radial correction every step.
+    let f_minus_one = -chi * chi * c / radius;
     let g = dt - chi.powi(3) * s / root_mu;
-    let next_position = std::array::from_fn(|i| f * position[i] + g * velocity[i]);
+    let next_position =
+        std::array::from_fn(|i| position[i] + (f_minus_one * position[i] + g * velocity[i]));
     let next_radius = dot(next_position, next_position).sqrt();
     let fdot = root_mu / (next_radius * radius) * (z * s - 1.0) * chi;
-    let gdot = 1.0 - chi * chi * c / next_radius;
-    let next_velocity = std::array::from_fn(|i| fdot * position[i] + gdot * velocity[i]);
+    let g_dot_minus_one = -chi * chi * c / next_radius;
+    let next_velocity =
+        std::array::from_fn(|i| velocity[i] + (fdot * position[i] + g_dot_minus_one * velocity[i]));
     Ok((next_position, next_velocity))
 }
 

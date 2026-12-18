@@ -1,126 +1,24 @@
-use frames_native::ecef_to_gcrf_matrix_native;
-use math_native::dcm_to_quaternion_native;
-use nalgebra::{Matrix3, Vector3};
+use frames_native::gcrf_to_ecef_matrix_and_rate_native;
+use nalgebra::Vector3;
 
 use super::goal::{
-    dcm_from_rows, validate_reference_state, validate_vector, vec_add, vec_cross, vec_dot,
-    vec_norm, vec_scale, vec_sub, Goal, GoalReference,
+    validate_reference_state, validate_vector, vec_dot, vec_norm, vec_scale, vec_sub, Goal,
+    GoalReference,
 };
-use super::orbit_goal_base::{boresight_rotation, pointing_reference};
+use super::orbit_goal_base::{frame_reference, pointing_reference, unit_rate};
 
-#[inline]
-pub(crate) fn ecef_target_to_gcrf(epoch_jd: f64, target_ecef: [f64; 3]) -> [f64; 3] {
-    let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-    let v = rot * Vector3::new(target_ecef[0], target_ecef[1], target_ecef[2]);
-    [v[0], v[1], v[2]]
-}
-
-#[inline]
-pub(crate) fn finish_dcm(
-    z_axis: [f64; 3],
-    x_raw: [f64; 3],
-    x_norm: f64,
-) -> Matrix3<f64> {
-    let x_axis = vec_scale(x_raw, 1.0 / x_norm);
-    let y_raw = vec_cross(z_axis, x_axis);
-    let y_axis = vec_scale(y_raw, 1.0 / vec_norm(y_raw));
-    let x_axis = vec_cross(y_axis, z_axis);
-    dcm_from_rows(x_axis, y_axis, z_axis)
-}
-
-pub(crate) fn central_difference_reference<F>(
-    position: [f64; 3],
-    velocity: [f64; 3],
-    epoch_jd: f64,
-    mu: f64,
-    zero_pos_msg: &str,
-    dcm_fn: F,
-) -> Result<GoalReference, String>
-where
-    F: Fn([f64; 3], [f64; 3], f64) -> Result<Matrix3<f64>, String>,
-{
-    let dcm = dcm_fn(position, velocity, epoch_jd)?;
-    let quaternion = dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())?;
-
-    let radius = vec_norm(position);
-    if radius == 0.0 {
-        return Err(zero_pos_msg.into());
-    }
-    let acceleration = vec_scale(position, -mu / radius.powi(3));
-    let step = 1.0;
-    let half_step_sq = 0.5 * step * step;
-    let plus_position = vec_add(
-        vec_add(position, vec_scale(velocity, step)),
-        vec_scale(acceleration, half_step_sq),
-    );
-    let minus_position = vec_add(
-        vec_sub(position, vec_scale(velocity, step)),
-        vec_scale(acceleration, half_step_sq),
-    );
-    let plus_velocity = vec_add(velocity, vec_scale(acceleration, step));
-    let minus_velocity = vec_sub(velocity, vec_scale(acceleration, step));
-    let day_step = step / 86400.0;
-
-    let dcm_plus = dcm_fn(plus_position, plus_velocity, epoch_jd + day_step)?;
-    let dcm_minus = dcm_fn(minus_position, minus_velocity, epoch_jd - day_step)?;
-    let dcm_dot = (dcm_plus - dcm_minus) / (2.0 * step);
-    let omega_skew_body = -dcm_dot * dcm.transpose();
-    let body_rate = [
-        0.5 * (omega_skew_body[(2, 1)] - omega_skew_body[(1, 2)]),
-        0.5 * (omega_skew_body[(0, 2)] - omega_skew_body[(2, 0)]),
-        0.5 * (omega_skew_body[(1, 0)] - omega_skew_body[(0, 1)]),
-    ];
-    Ok((Some(quaternion), Some(body_rate)))
-}
-
-/// Inertial unit vector from the spacecraft to the target.
-fn coordinate_line_of_sight(
-    position: [f64; 3],
-    epoch_jd: f64,
-    target_ecef: [f64; 3],
-) -> Result<[f64; 3], String> {
-    let target = ecef_target_to_gcrf(epoch_jd, target_ecef);
-    let relative = vec_sub(target, position);
-    let distance = vec_norm(relative);
-    if distance == 0.0 {
-        return Err("spacecraft position coincides with coordinate target".into());
-    }
-    Ok(vec_scale(relative, 1.0 / distance))
-}
-
-fn coordinate_dcm(
-    position: [f64; 3],
-    velocity: [f64; 3],
-    epoch_jd: f64,
-    target_ecef: [f64; 3],
-) -> Result<Matrix3<f64>, String> {
-    let z_axis = coordinate_line_of_sight(position, epoch_jd, target_ecef)?;
-
-    let mut x_raw = vec_sub(velocity, vec_scale(z_axis, vec_dot(velocity, z_axis)));
-    let mut x_norm = vec_norm(x_raw);
-    if x_norm < 1e-12 {
-        let position_norm = vec_norm(position);
-        if position_norm == 0.0 {
-            return Err("coordinate goal roll reference is degenerate".into());
-        }
-        let radial = vec_scale(position, 1.0 / position_norm);
-        x_raw = vec_sub(radial, vec_scale(z_axis, vec_dot(radial, z_axis)));
-        x_norm = vec_norm(x_raw);
-    }
-    if x_norm < 1e-12 {
-        return Err("coordinate goal roll reference is degenerate".into());
-    }
-    Ok(finish_dcm(z_axis, x_raw, x_norm))
-}
-
-/// Free roll: shortest arc to the line of sight, with the line-of-sight rate
-/// from the same +/-1 s two-body central difference as the constrained frame.
-fn free_roll_reference(
+/// Exact reference: the line of sight differentiates the target through the
+/// complete Earth-orientation matrix (GMST, precession, nutation) and the
+/// spacecraft along its two-body orbit. With `constrain_roll` body +X follows
+/// the velocity projected normal to the line of sight (the radial direction
+/// when they are parallel), and the rate is the exact rate of that frame.
+fn coordinate_reference(
     state: &[f64],
     epoch_jd: f64,
     mu: f64,
     target_ecef: [f64; 3],
     boresight: [f64; 3],
+    constrain_roll: bool,
 ) -> Result<GoalReference, String> {
     let position = [state[7], state[8], state[9]];
     let velocity = [state[10], state[11], state[12]];
@@ -128,19 +26,33 @@ fn free_roll_reference(
     if radius == 0.0 {
         return Err("coordinate goal is undefined at zero position".into());
     }
-    let acceleration = vec_scale(position, -mu / radius.powi(3));
-    let step = 1.0;
-    let day_step = step / 86400.0;
-    let bend = vec_scale(acceleration, 0.5 * step * step);
-    let plus_position = vec_add(vec_add(position, vec_scale(velocity, step)), bend);
-    let minus_position = vec_add(vec_sub(position, vec_scale(velocity, step)), bend);
-    let z = coordinate_line_of_sight(position, epoch_jd, target_ecef)?;
-    let z_plus = coordinate_line_of_sight(plus_position, epoch_jd + day_step, target_ecef)?;
-    let z_minus = coordinate_line_of_sight(minus_position, epoch_jd - day_step, target_ecef)?;
-    let z_dot = vec_scale(vec_sub(z_plus, z_minus), 1.0 / (2.0 * step));
-    // Free roll uses no roll axis.
-    let unused = [0.0; 3];
-    pointing_reference(state, z, z_dot, unused, unused, boresight, false)
+    let (rotation, rotation_rate) =
+        gcrf_to_ecef_matrix_and_rate_native(epoch_jd, epoch_jd, 0.0, 0.0);
+    let target_vector = Vector3::new(target_ecef[0], target_ecef[1], target_ecef[2]);
+    let target = rotation.transpose() * target_vector;
+    let target_rate = rotation_rate.transpose() * target_vector;
+    let relative = vec_sub([target[0], target[1], target[2]], position);
+    if vec_norm(relative) == 0.0 {
+        return Err("spacecraft position coincides with coordinate target".into());
+    }
+    let (z_axis, z_dot) = unit_rate(
+        relative,
+        vec_sub([target_rate[0], target_rate[1], target_rate[2]], velocity),
+    )?;
+    if !constrain_roll {
+        // Free roll uses no roll axis.
+        let unused = [0.0; 3];
+        return pointing_reference(state, z_axis, z_dot, unused, unused, boresight, false);
+    }
+    let mut x_raw = velocity;
+    let mut x_dot_raw = vec_scale(position, -mu / radius.powi(3));
+    if vec_norm(vec_sub(x_raw, vec_scale(z_axis, vec_dot(x_raw, z_axis)))) < 1e-12 {
+        (x_raw, x_dot_raw) = unit_rate(position, velocity)?;
+        if vec_norm(vec_sub(x_raw, vec_scale(z_axis, vec_dot(x_raw, z_axis)))) < 1e-12 {
+            return Err("coordinate goal roll reference is degenerate".into());
+        }
+    }
+    frame_reference(z_axis, z_dot, x_raw, x_dot_raw, boresight)
 }
 
 /// Track a fixed WGS84 latitude/longitude/altitude coordinate.
@@ -247,36 +159,13 @@ impl Goal for CoordinateGoal {
         if !epoch_jd.is_finite() {
             return Err("epoch_jd must be finite".into());
         }
-        if !self.constrain_roll {
-            return free_roll_reference(
-                state,
-                epoch_jd,
-                mu,
-                self.target_ecef_m,
-                self.boresight,
-            );
-        }
-        let position = [state[7], state[8], state[9]];
-        let velocity = [state[10], state[11], state[12]];
-        let reference = central_difference_reference(
-            position,
-            velocity,
+        coordinate_reference(
+            state,
             epoch_jd,
             mu,
-            "coordinate goal is undefined at zero position",
-            |pos, vel, jd| coordinate_dcm(pos, vel, jd, self.target_ecef_m),
-        )?;
-        if self.boresight == [0.0, 0.0, 1.0] {
-            return Ok(reference);
-        }
-        let [x, y, z] = boresight_rotation(self.boresight);
-        let rot = dcm_from_rows(x, y, z);
-        let dcm = coordinate_dcm(position, velocity, epoch_jd, self.target_ecef_m)?;
-        let quaternion = dcm_to_quaternion_native(rot * dcm).map_err(|e| e.to_string())?;
-        let rate = reference.1.map(|w| {
-            let r = rot * Vector3::new(w[0], w[1], w[2]);
-            [r[0], r[1], r[2]]
-        });
-        Ok((Some(quaternion), rate))
+            self.target_ecef_m,
+            self.boresight,
+            self.constrain_roll,
+        )
     }
 }

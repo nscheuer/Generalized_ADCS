@@ -36,6 +36,11 @@ inline Runtime runtime_from_python(
     const pybind11::object &p,
     std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
+  r.report_first_skip = [](std::size_t sensor, double time) {
+    pybind11::gil_scoped_acquire acquire;
+    pybind11::module_::import("GenADCS.backends.shared.skipped_updates")
+        .attr("warn_first_skip")(sensor, time);
+  };
   const auto inputs = pybind11::getattr(p, "onboard_inputs", pybind11::none());
   if (!inputs.is_none()) {
     r.onboard_inputs = OnboardInputs{

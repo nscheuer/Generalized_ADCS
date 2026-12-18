@@ -118,6 +118,7 @@ from .hardware.ADCS_subsystem.controllers import (
     Lovera as Lovera,
     MagSpin as MagSpin,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
     AttitudeController as AttitudeController,
     Feedforward as Feedforward,
     Passthrough as Passthrough,
@@ -249,6 +250,7 @@ from GenADCS.backends.shared.montecarlo import (
     MonteCarloConfig as MonteCarloConfig,
     simulate_mc as simulate_mc,
 )
+from GenADCS.backends.shared.montecarlo_model import with_model_dipole
 from GenADCS.backends.shared.onboard_inputs import OnboardInputs
 from GenADCS.backends.shared.session import SimulationSession as SimulationSession
 
@@ -326,6 +328,7 @@ __all__ = [
     "Lovera",
     "MagSpin",
     "Wisniewski",
+    "WisniewskiPD",
     "AttitudeController",
     "Feedforward",
     "Passthrough",
@@ -432,4 +435,5 @@ __all__ = [
     "simulate",
     "simulate_constellation",
     "simulate_mc",
+    "with_model_dipole",
 ]
