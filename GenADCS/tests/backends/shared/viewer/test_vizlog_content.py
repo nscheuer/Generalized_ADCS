@@ -3,6 +3,8 @@
 import re
 from datetime import datetime, timezone
 from importlib import import_module
+from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -73,7 +75,7 @@ DIPOLE_COMMAND = np.array([(0.1, 0.0), (0.0, 0.2), (0.1, -0.1), (-0.2, 0.05)])
 FIELD = 1.0e-5 * np.array([(0.0, 0.0, 3.0), (1.0, -2.0, 2.0), (2.0, 1.0, -1.0), (-1.0, 3.0, 0.5)])
 
 
-def _fields(**changes):
+def _fields(**changes: Any) -> dict[str, Any]:
     fields = {
         "satellite_attitude": ATTITUDE, "goal_attitude": GOAL,
         "satellite_wheel_momenta": MOMENTA, "commanded_wheel_torque": WHEEL_COMMAND,
@@ -162,7 +164,7 @@ def test_export_prefers_recorded_sunlit_fraction(tmp_path):
 
 
 def test_export_keeps_shadow_fallback_per_satellite(tmp_path):
-    config = from_satellite(_satellite(), "Python")
+    config = cast(dict[str, Any], from_satellite(_satellite(), "Python"))
     fractions = np.array([[1.0], [0.0], [0.5], [0.125]])
     sat = SatelliteResult(TIMES, _fields(eclipse_state=fractions), config)
     other = SatelliteResult(TIMES, _fields(), config)
@@ -208,6 +210,43 @@ def test_actuator_torque_matches_the_simulation_torque_sum(log):
         expected = WHEEL_COMMAND[row] @ wheel_axes + static_residual_dipole_torque(
             DIPOLE_COMMAND[row] @ coil_axes, FIELD[row], ATTITUDE[row])
         np.testing.assert_allclose(torque[row], expected, rtol=1e-12, atol=1e-18)
+
+
+def test_export_prefers_delivered_torque_over_commands(tmp_path: Path) -> None:
+    config = cast(dict[str, Any], from_satellite(_satellite(), "Python"))
+    sat = SatelliteResult(TIMES, _fields(), config)
+    delivered = np.array([(12e-6, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, -1e-5), (0.0, 5e-6, 0.0)])
+    sat.fields["AOCS_torque"] = delivered
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
+    log = VizLog.open(results_to_vizlog(sim, tmp_path / "log"), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_000", "tau_act_body"), delivered)
+    assert "AOCS_torque" in (log.channels["tau_act_body"].provenance or "")
+
+    path = results_to_vizlog(sim, tmp_path / "omit", include_actuator_torque=False)
+    omitted = VizLog.open(path, mmap=False)
+    assert "tau_act_body" not in omitted
+    assert "tau_act_body" not in {overlay.get("source") for overlay in omitted.scene["overlays"]}
+    assert "h_rw_body" in omitted
+
+
+def test_export_tracks_torque_source_per_satellite(tmp_path: Path) -> None:
+    thruster = hardware.Thruster((0.1, 0.0, 0.0), (0.0, 0.0, 1.0), 0.5, 220.0)
+    config = cast(dict[str, Any], from_satellite(_satellite(thrusters=[thruster]), "Python"))
+    sat = SatelliteResult(
+        TIMES, _fields(commanded_wheel_torque=None, commanded_magnetic_dipole=None), config
+    )
+    delivered = np.tile((0.0, -0.05, 0.0), (len(TIMES), 1))
+    sat.fields["AOCS_torque"] = delivered
+    other = SatelliteResult(
+        TIMES, _fields(), cast(dict[str, Any], from_satellite(_satellite(), "Python"))
+    )
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": other, "sat_001": sat})
+    log = VizLog.open(results_to_vizlog(sim, tmp_path / "log"), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_001", "tau_act_body"), delivered)
+    np.testing.assert_allclose(log.read("sat_000", "tau_act_body")[0], (1e-3, 1e-3 - 3e-6, 0.0))
+    assert "actuator_torque_by_run" in (log.channels["tau_act_body"].provenance or "")
+    assert "AOCS_torque" in log.manifest["actuator_torque_by_run"]["sat_001"]
+    assert "recorded commands" in log.manifest["actuator_torque_by_run"]["sat_000"]
 
 
 def test_boresight_follows_the_active_goal(log):
@@ -257,7 +296,29 @@ def test_channels_that_cannot_be_rebuilt_are_left_out(tmp_path):
     np.testing.assert_array_equal(shared.read("sat_000", "boresight_body"), np.tile((0.0, 1.0, 0.0), (4, 1)))
 
     no_goal = _vizlog(tmp_path / "e", goal_attitude=None)
-    assert "pointing_err" not in no_goal and "boresight_body" not in no_goal
+    assert "pointing_err" not in no_goal
+    # The goals and adcs_goal still give the axis without a recorded goal attitude.
+    assert "boresight_body" in no_goal
+
+
+def test_the_boresight_arrow_follows_the_goal(log: VizLog, tmp_path: Path) -> None:
+    def arrows(vizlog: VizLog) -> dict[str, str]:
+        overlays = vizlog.scene["overlays"]
+        return {o["label"]: o["source"] for o in overlays if o["type"] == "arrow"}
+
+    assert arrows(log)["Boresight"] == "boresight_body"
+    # No arrow when the active goal's axis is unknown, not one along body +Z.
+    assert "Boresight" not in arrows(_vizlog(tmp_path / "unknown", adcs_goal=None))
+
+
+def test_the_estimated_boresight_uses_the_estimated_attitude(tmp_path: Path) -> None:
+    # Body from inertial: a quarter turn that takes inertial +Z to body +Y.
+    estimate = np.tile((np.sqrt(0.5), -np.sqrt(0.5), 0.0, 0.0), (4, 1))
+    goals = (NadirGoal(boresight=(0.0, 1.0, 0.0)), SunGoal(boresight=(0.0, 1.0, 0.0)))
+    log = _vizlog(tmp_path / "estimate", _satellite(goals=goals), estimated_attitude=estimate)
+    boresight = log.read("sat_000", "boresight_est")[:2]  # only these rows have a goal
+    np.testing.assert_allclose(boresight, np.tile((0.0, 0.0, 1.0), (2, 1)), atol=1e-7)
+    assert "boresight_est" in {o.get("source") for o in log.scene["overlays"]}
 
 
 # ---- render_video(keep_frames=True) never replaces an existing directory ----------------------
@@ -279,3 +340,20 @@ def test_render_video_keeps_an_existing_frames_directory(tmp_path, monkeypatch):
         render_module.render_video(tmp_path / "missing_log", job, tmp_path / "orbit.mp4", keep_frames=True)
     assert notes.read_text() == "not a frame"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["orbit_frames"]
+
+
+@pytest.mark.parametrize("flags, include", [([], True), (["--torques", "none"], False)])
+def test_convert_respects_torque_option(tmp_path: Path, flags: list[str], include: bool) -> None:
+    cli = import_module("GenADCS.backends.shared.viewer.__main__")
+    config = cast(dict[str, Any], from_satellite(_satellite(), "Python"))
+    sat = SatelliteResult(TIMES, _fields(), config)
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat})
+    source = sim.save(tmp_path / "orbit.h5")
+    path = tmp_path / "orbit.vizlog"
+    assert cli.main(["convert", str(source), str(path), *flags]) == 0
+    log = VizLog.open(path, mmap=False)
+    assert log.manifest["ephemeris"]["name"] == "DE421"
+    assert ("tau_act_body" in log.channels) is include
+    sources = {overlay.get("source") for overlay in log.scene["overlays"]}
+    assert ("tau_act_body" in sources) is include
+    assert "h_rw_body" in sources

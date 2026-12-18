@@ -1,3 +1,6 @@
+// For a Hamilton quaternion [w, v], Rodrigues parameters v / w have a pole at a half turn.
+// See docs/source/CONVENTIONS.md.
+
 pub fn rodrigues_norm_native(parameters: [f64; 3]) -> f64 {
     dot(&parameters, &parameters).sqrt()
 }
@@ -28,9 +31,9 @@ pub fn rodrigues_relative_native(
     parameters: [f64; 3],
     reference: [f64; 3],
 ) -> Result<[f64; 3], &'static str> {
-    let q = quaternion_relative_native(
-        rodrigues_to_quaternion_native(parameters),
+    let q = relative_quaternion_native(
         rodrigues_to_quaternion_native(reference),
+        rodrigues_to_quaternion_native(parameters),
     )?;
     quaternion_to_rodrigues_native(q)
 }

@@ -1,3 +1,7 @@
+"""A JPL input [x, y, z, w] becomes the Hamilton quaternion [w, -x, -y, -z].
+See docs/source/CONVENTIONS.md.
+"""
+
 from __future__ import annotations
 
 import numpy as np

@@ -9,10 +9,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel im
     max_torque_limits,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
+    EST_NONE,
+    EstimatorLive,
+    EstimatorRuntime,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
+    ORBIT_NONE,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
@@ -28,6 +33,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensors,
     sample_sensors,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import ADCSSMRuntime
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation._control_loop import (
@@ -59,6 +65,7 @@ from ._coupled_dynamics import (
     prepare_runtime as _prepare,
     project_wheel_momentum as _project_wheel_momentum,
     refresh_body_disturbances,
+    rk4_with_wheel_events,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     allocate_estimates,
@@ -69,18 +76,7 @@ from ._state_layout import pack_state, unpack_state
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
-    k1 = _derivative(y, epoch_jd, p)
-    trial = y + 0.5 * dt * k1
-    k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    trial = y + 0.5 * dt * k2
-    k3 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    trial = y + dt * k3
-    k4 = _derivative(trial, epoch_jd + dt / SECONDS_PER_DAY, p)
-    result = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-    result[0:4] /= np.sqrt(np.dot(result[0:4], result[0:4]))
-    if p.wheel_commands.size:
-        _project_wheel_momentum(result, p)
-    return result
+    return rk4_with_wheel_events(y, epoch_jd, dt, p, _derivative)
 
 
 @njit(cache=True, nogil=True)
@@ -100,15 +96,15 @@ def _integrate_chunk(
     clean: np.ndarray,
     reading: np.ndarray,
     seed: int,
-    est_rt,
+    est_rt: EstimatorRuntime,
     est_inherit: int,
     est_work: np.ndarray,
-    live,
+    live: EstimatorLive,
     cov_start: int,
     estimates: np.ndarray,
     estimator_flags: int,
     ctrl_rt,
-    adcs_sm_runtime,
+    adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime,
     obc_work: np.ndarray,
     adcs_work: np.ndarray,
@@ -136,6 +132,15 @@ def _integrate_chunk(
     stages,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
+    # Modes may install a filter after the first tick. Keep their switch and
+    # health bookkeeping, even when the initial mode uses truth.
+    run_estimation = (
+        orbit_rt.kind != ORBIT_NONE
+        or obc_every > 0
+        or adcs_sm_runtime.enabled
+        or est_rt.thruster_changes.size > 0
+        or np.any(est_rt.kinds)
+    )
     for row in range(start, start + count):
         elapsed_s = row * dt
         step_dt = remainder if row == full_steps else dt
@@ -212,48 +217,50 @@ def _integrate_chunk(
                 tick,
                 sensor_errors,
             )
-            orbit = orbit_tick(
-                orbit_rt,
-                y,
-                jd_now,
-                dt * sensor_every,
-                reading[index],
-                sensor_config,
-                estimates[index],
-            )
-            goal_y = goal_state(y, orbit)
-            mode = int(sm_scalars[2])
-            est_idx = (
-                adcs_sm_runtime.mode_default_estimator[mode]
-                if adcs_sm_runtime.enabled
-                else est_inherit
-            )
-            reset_est = (
-                bool(adcs_sm_runtime.mode_reset_estimator[mode])
-                if adcs_sm_runtime.enabled
-                else False
-            )
-            kind = estimator_tick(
-                est_idx,
-                mode,
-                reset_est,
-                est_work,
-                est_rt,
-                live,
-                y,
-                jd_now,
-                dt * sensor_every,
-                p,
-                sensor_config,
-                reading[index],
-                estimator_flags,
-                estimates,
-                tick,
-                cov_start,
-                orbit[0:3],
-                orbit_record_width(orbit_rt),
-                history_every,
-            )
+            kind = EST_NONE
+            if run_estimation:
+                orbit = orbit_tick(
+                    orbit_rt,
+                    y,
+                    jd_now,
+                    dt * sensor_every,
+                    reading[index],
+                    sensor_config,
+                    estimates[index],
+                )
+                goal_y = goal_state(y, orbit)
+                mode = int(sm_scalars[2])
+                est_idx = (
+                    adcs_sm_runtime.mode_default_estimator[mode]
+                    if adcs_sm_runtime.enabled
+                    else est_inherit
+                )
+                reset_est = (
+                    bool(adcs_sm_runtime.mode_reset_estimator[mode])
+                    if adcs_sm_runtime.enabled
+                    else False
+                )
+                kind = estimator_tick(
+                    est_idx,
+                    mode,
+                    reset_est,
+                    est_work,
+                    est_rt,
+                    live,
+                    y,
+                    jd_now,
+                    dt * sensor_every,
+                    p,
+                    sensor_config,
+                    reading[index],
+                    estimator_flags,
+                    estimates,
+                    tick,
+                    cov_start,
+                    orbit[0:3],
+                    orbit_record_width(orbit_rt),
+                    history_every,
+                )
             if ctrl_rt.enabled:
                 (
                     sm_scalars[0],
@@ -494,7 +501,7 @@ class CoupledRK4Propagator:
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
-            satellite.adcs.sensors,
+            (model_satellite if model_satellite is not None else satellite).adcs.sensors,
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows,
@@ -506,9 +513,6 @@ class CoupledRK4Propagator:
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work(getattr(satellite, "obc", None))
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
-        )
         (
             obc_work,
             adcs_work,
@@ -533,9 +537,8 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            init_kind,
-            init_q,
-            init_p,
+            est_rt,
+            est_inherit,
         )
         sm_scalars = np.array(
             [

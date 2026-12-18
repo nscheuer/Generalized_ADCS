@@ -143,3 +143,31 @@ fn failed_rk4_step_keeps_the_state() {
     assert_eq!(y, before);
     assert!(rk4_into(&mut y[..13], JD, 0.5, &runtime, &mut workspace).is_err());
 }
+
+#[test]
+fn rk4_event_reuses_storage_and_keeps_failed_substeps_private() {
+    let mut runtime = wheel_runtime();
+    runtime.gravity_gradient = false;
+    runtime.wheel_commands[1] = 0.0;
+    let mut y = initial();
+    y[4..7].fill(0.0);
+    y[13] = 0.48; // The first wheel reaches its 0.5 N m s stop at 0.195 s.
+    y[14] = 0.0;
+    let before = y.clone();
+    let mut workspace = Rk4Workspace::new(y.len());
+    let failure = crate::rk4_with_orbit(&mut y, JD, 0.5, &runtime, &mut workspace, |_, offset| {
+        // Only the midpoint of the substep after saturation lies in this interval.
+        if offset > 0.3 && offset < 0.4 {
+            return Err("orbit unavailable".into());
+        }
+        Ok(None)
+    });
+    assert_eq!(failure.unwrap_err(), "orbit unavailable");
+    assert_eq!(y, before);
+    assert_eq!(
+        allocations(|| rk4_into(&mut y, JD, 0.5, &runtime, &mut workspace).unwrap()),
+        0
+    );
+    assert_eq!(y[13], 0.5);
+    assert!((y[6] + 0.005).abs() < 1e-14);
+}

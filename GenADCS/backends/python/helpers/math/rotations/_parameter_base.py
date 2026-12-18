@@ -1,3 +1,7 @@
+"""Rodrigues and modified Rodrigues parameters are dimensionless.
+See docs/source/CONVENTIONS.md.
+"""
+
 from typing import cast
 
 import numpy as np

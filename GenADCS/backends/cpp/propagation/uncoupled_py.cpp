@@ -402,6 +402,7 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.wheel_axes = model_runtime.attr("wheel_axes").cast<Eigen::MatrixXd>();
   model.wheel_inertias =
       model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
+  model.wheel_max_momentum = model_runtime.attr("wheel_max_momentum").cast<Eigen::VectorXd>();
   std::vector<double> max_torque;
   for (py::handle rw : model_adcs.attr("reaction_wheels"))
     max_torque.push_back(rw.attr("max_torque").cast<double>());
@@ -410,6 +411,17 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.mtq_axes = model_runtime.attr("mtq_axes").cast<Eigen::MatrixXd>();
   model.mtq_max_dipole =
       model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
+  model.normals = model_runtime.attr("normals").cast<Eigen::MatrixXd>();
+  model.arms = model_runtime.attr("arms").cast<Eigen::MatrixXd>();
+  model.areas = model_runtime.attr("areas").cast<Eigen::VectorXd>();
+  model.drag_coefficients = model_runtime.attr("drag_coefficients").cast<Eigen::VectorXd>();
+  model.optical_coefficients = model_runtime.attr("optical_coefficients").cast<Eigen::MatrixXd>();
+  const auto dipole = py::getattr(model_runtime, "model_residual_dipole", py::none());
+  if (!dipole.is_none())
+    model.residual_dipole.emplace(dipole.cast<Eigen::Vector3d>());
+  model.thruster_axes = model_runtime.attr("thruster_axes").cast<Eigen::MatrixXd>();
+  model.thruster_arms = model_runtime.attr("thruster_arms").cast<Eigen::MatrixXd>();
+  model.thruster_thrust = model_runtime.attr("thruster_thrust").cast<Eigen::VectorXd>();
   return model;
 }
 
@@ -720,6 +732,7 @@ void check_model_devices(const omni::propagation::ModelSatellite *model,
   if (model && (model->wheel_axes.rows() != runtime.wheel_axes.rows() ||
                 model->wheel_inertias.size() != runtime.wheel_axes.rows() ||
                 model->wheel_max_torque.size() != runtime.wheel_axes.rows() ||
+                model->wheel_max_momentum.size() != runtime.wheel_axes.rows() ||
                 model->mtq_axes.rows() != runtime.mtq_axes.rows() ||
                 model->mtq_max_dipole.size() != runtime.mtq_axes.rows()))
     throw py::value_error("model satellite must list the same actuators as the satellite");
@@ -957,7 +970,7 @@ void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::str
       &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
       &assumed.inertia);
   hardware::controllers::validate_desaturation_targets(
-      ctx.ctrl_rt, runtime.wheel_max_momentum);
+      ctx.ctrl_rt, model ? model->wheel_max_momentum : runtime.wheel_max_momentum);
   // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
   ctx.ctrl_rt.bus_inertia = assumed.bus_inertia();
   ctx.ctrl_work = hardware::controllers::init_controller_work();
@@ -995,6 +1008,12 @@ omni::propagation::ControlLoopContext build_control_context(
     const omni::propagation::ModelSatellite *model = nullptr, std::size_t member = 0) {
   check_model_devices(model, runtime, sensors);
   omni::propagation::ControlLoopContext ctx;
+  if (model) {
+    for (const auto &sensor : model->sensors) {
+      if (const auto *receiver = std::get_if<hardware::sensors::GNSS>(&sensor))
+        ctx.gnss_model.push_back(receiver->noise_cholesky);
+    }
+  }
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
   const bool has_obc = !obc_obj.is_none() && !obc_obj.attr("state_machine").is_none();
@@ -1054,9 +1073,27 @@ orbit_option(const py::object &adcs) {
   return {value.cast<const hardware::estimator::orbit::OrbitEstimator *>(), use};
 }
 
+/// Write progress text to Python's sys.stderr. The caller may have released the GIL.
+/// A failed write must not stop the run; Ctrl-C during the write is raised at the next check.
+void write_to_python_stderr(const std::string &text) {
+  py::gil_scoped_acquire acquire;
+  try {
+    const py::object stream = py::module_::import("sys").attr("stderr");
+    if (!stream.is_none()) {
+      stream.attr("write")(text);
+      stream.attr("flush")();
+    }
+  } catch (py::error_already_set &error) {
+    if (error.matches(PyExc_KeyboardInterrupt)) {
+      PyErr_SetInterrupt();
+    }
+  }
+}
+
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
+  omni::propagation::set_progress_writer(&write_to_python_stderr);
   const auto check_interrupted = omni::propagation::python_signal_check();
   module.def("set_interrupted", &omni::propagation::set_interrupted,
              py::arg("value"),
@@ -1223,38 +1260,40 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list(), py::arg("model_runtimes") = py::list(),
       py::arg("model_adcss") = py::list(), py::arg("threads") = 1);
-  module.def("integrate_separate_reference",
-             [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
-                double dt, double tf, int record_every,
-                const std::string &mode, bool progress,
-                std::size_t chunk_steps) {
-               if (chunk_steps == 0) throw py::value_error("progress_chunk_steps must be positive");
-               std::size_t completed = 0;
-               const auto started = std::chrono::steady_clock::now();
-               omni::propagation::SeparateProgress update;
-               if (progress) update = [&](std::size_t count) {
-                 completed += count;
-                 if (completed % chunk_steps == 0 || omni::propagation::time_reached(completed * dt, tf)) {
-                   const double seconds = std::chrono::duration<double>(
-                       std::chrono::steady_clock::now() - started).count();
-                   std::cerr << "\rRunning C++ (native): " << completed
-                             << "/" << omni::propagation::step_count(tf, dt)
-                             << " steps (" << completed / std::max(seconds, 1e-9)
-                             << " step/s)" << std::flush;
-                 }
-               };
-               py::gil_scoped_release release;
-               auto result = omni::propagation::integrate_separate_reference(
-                   initial, mu, initial_julian_date, dt, tf, record_every, mode, update,
-                   check_interrupted);
-               if (progress) std::cerr << '\n';
-               return result;
-             },
-             py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
-             py::arg("dt"), py::arg("tf"), py::arg("record_every"),
-             py::arg("mode"), py::arg("progress") = false,
-             py::arg("progress_chunk_steps") = 500,
-             "Propagate orbit with a prescribed attitude for tf seconds from UTC Julian date.");
+  module.def(
+      "integrate_separate_reference",
+      [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
+                          double dt, double tf, int record_every, const std::string &mode,
+                          bool progress, std::size_t chunk_steps) {
+        if (chunk_steps == 0)
+          throw py::value_error("progress_chunk_steps must be positive");
+        std::size_t completed = 0;
+        const auto started = std::chrono::steady_clock::now();
+        omni::propagation::SeparateProgress update;
+        if (progress)
+          update = [&](std::size_t count) {
+            completed += count;
+            if (completed % chunk_steps == 0 ||
+                omni::propagation::time_reached(completed * dt, tf)) {
+              const double seconds =
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+              omni::propagation::write_progress_line("Running C++ (native)", completed,
+                                                     omni::propagation::step_count(tf, dt),
+                                                     seconds);
+            }
+          };
+        py::gil_scoped_release release;
+        auto result = omni::propagation::integrate_separate_reference(
+            initial, mu, initial_julian_date, dt, tf, record_every, mode, update,
+            check_interrupted);
+        if (progress)
+          omni::propagation::write_progress("\n");
+        return result;
+      },
+      py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"), py::arg("dt"),
+      py::arg("tf"), py::arg("record_every"), py::arg("mode"), py::arg("progress") = false,
+      py::arg("progress_chunk_steps") = 500,
+      "Propagate orbit with a prescribed attitude for tf seconds from UTC Julian date.");
   module.def("integrate_separate_rk4",
              [check_interrupted](const Eigen::VectorXd &initial, double mu,
                 double initial_julian_date, double dt, double tf,

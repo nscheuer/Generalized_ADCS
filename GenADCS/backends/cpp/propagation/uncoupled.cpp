@@ -16,10 +16,34 @@
 #include <chrono>
 #include <iostream>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace omni::propagation {
+namespace {
+// Set once, when the Python module is imported.
+ProgressWriter progress_writer = nullptr;
+} // namespace
+
+void set_progress_writer(ProgressWriter writer) { progress_writer = writer; }
+
+void write_progress(const std::string &text) {
+  if (progress_writer) {
+    progress_writer(text);
+  } else {
+    std::cerr << text << std::flush;
+  }
+}
+
+void write_progress_line(const std::string &label, std::size_t completed, std::size_t total,
+                         double seconds) {
+  std::ostringstream line;
+  line << '\r' << label << ": " << completed << '/' << total << " steps ("
+       << completed / std::max(seconds, 1e-9) << " step/s)";
+  write_progress(line.str());
+}
+
 void require_sgp4_orbit(const Runtime &runtime, bool ignore_thruster_force) {
   const char *dropped = nullptr;
   const char *hint = "";
@@ -214,10 +238,14 @@ SeparateTrajectory integrate_uncoupled(
       Eigen::Vector3d mid_velocity;
       const Eigen::Vector3d mid_position =
           orbit_after(state, step_start, 0.5 * step_dt, mid_velocity);
-      state = rk4_attitude_step_on_orbit(state,
-          initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-          step_dt, *runtime, mid_position, mid_velocity, next_position,
-          next_velocity);
+      const auto sample = [&](double offset) {
+        Eigen::Vector3d velocity;
+        const auto position = orbit_after(state, step_start, offset, velocity);
+        return orbit_sample(position, velocity);
+      };
+      state = rk4_attitude_step_on_orbit(state, initial_julian_date + step_start / 86400.0, step_dt,
+                                         *runtime, mid_position, mid_velocity, next_position,
+                                         next_velocity, sample);
     }
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
@@ -332,10 +360,15 @@ SeparateTrajectory integrate_separate_rk4(
     const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
         mid_velocity);
+    const auto sample = [&](double offset) {
+      Eigen::Vector3d velocity;
+      const auto position = keplerian_position_velocity_step(
+          state.segment<3>(7), state.segment<3>(10), mu, offset, velocity);
+      return orbit_sample(position, velocity);
+    };
     state = rk4_attitude_step_on_orbit(
-        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-        step_dt, runtime, mid_position, mid_velocity, next_position,
-        next_velocity);
+        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0, step_dt, runtime,
+        mid_position, mid_velocity, next_position, next_velocity, sample);
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
     check_integration_state(state, runtime.radius,
@@ -401,26 +434,25 @@ SeparateSimulation simulate_uncoupled(
       runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-      orbit_estimator, use_estimated_orbit,
-      ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr);
+      orbit_estimator, use_estimated_orbit, ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr,
+      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr);
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
-  if (progress) update = [&](std::size_t count) {
-    completed += count;
-    if (completed % chunk_steps == 0 || time_reached(completed * dt, tf)) {
-      const double seconds = std::chrono::duration<double>(
-          std::chrono::steady_clock::now() - started).count();
-      std::cerr << "\rRunning C++ (native): " << completed
-                << "/" << step_count(tf, dt)
-                << " steps (" << completed / std::max(seconds, 1e-9)
-                << " step/s)" << std::flush;
-    }
-  };
-  auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
-      record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx, ignore_thruster_force, sgp4, check_signal, sgp4_residual_s);
-  if (progress) std::cerr << '\n';
+  if (progress)
+    update = [&](std::size_t count) {
+      completed += count;
+      if (completed % chunk_steps == 0 || time_reached(completed * dt, tf)) {
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        write_progress_line("Running C++ (native)", completed, step_count(tf, dt), seconds);
+      }
+    };
+  auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf, record_every, attitude_mode,
+                                        update, &runtime, &sampler, sensor_every, ctrl_ctx,
+                                        ignore_thruster_force, sgp4, check_signal, sgp4_residual_s);
+  if (progress)
+    write_progress("\n");
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {
       sampler.output[k] = std::move(v);
@@ -467,8 +499,8 @@ SeparateSimulation simulate_coupled(
       runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-      orbit_estimator, use_estimated_orbit,
-      ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr);
+      orbit_estimator, use_estimated_orbit, ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr,
+      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr);
   sampler.allocate(alloc_rows);
   Eigen::Index row = 0;
   long long last_tick = -1;
@@ -526,26 +558,23 @@ SeparateSimulation simulate_coupled(
   std::size_t completed = 0, reported = 0;
   const auto started = std::chrono::steady_clock::now();
   Progress update;
-  if (progress) update = [&](std::size_t count) {
-    completed += count;
-    if (completed - reported >= chunk_steps || time_reached(completed * dt, tf)) {
-      const double seconds = std::chrono::duration<double>(
-          std::chrono::steady_clock::now() - started).count();
-      std::cerr << "\rRunning C++ (native)"
-                << ": " << completed << "/"
-                << step_count(tf, dt)
-                << " steps (" << completed / std::max(seconds, 1e-9)
-                << " step/s)" << std::flush;
-      reported = completed;
-    }
-  };
-  auto trajectory = adaptive
-      ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol,
-                        max_step, min_step, update, record_every, observe,
-                        check_signal, stop_every)
-      : integrate_rk4(initial, epoch, dt, tf, runtime, update, record_every,
-                      observe, check_signal);
-  if (progress) std::cerr << '\n';
+  if (progress)
+    update = [&](std::size_t count) {
+      completed += count;
+      if (completed - reported >= chunk_steps || time_reached(completed * dt, tf)) {
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        write_progress_line("Running C++ (native)", completed, step_count(tf, dt), seconds);
+        reported = completed;
+      }
+    };
+  auto trajectory =
+      adaptive ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol, max_step, min_step,
+                                  update, record_every, observe, check_signal, stop_every)
+               : integrate_rk4(initial, epoch, dt, tf, runtime, update, record_every, observe,
+                               check_signal);
+  if (progress)
+    write_progress("\n");
   Eigen::MatrixXd states(trajectory.states.size(), initial.size());
   for (Eigen::Index i = 0; i < states.rows(); ++i)
     states.row(i) = trajectory.states[i].transpose();
@@ -597,12 +626,13 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
       m.ctrl_ctx->allocate(alloc_rows, m.runtime.wheel_commands.size(),
                            m.runtime.dipole_commands.size(), fields);
     }
-    samplers.emplace_back(
-        m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
-        m.ctrl_ctx ? m.ctrl_ctx->mode_estimators()
-                   : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-        m.orbit_estimator, m.use_estimated_orbit,
-        m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr);
+    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
+                          m.ctrl_ctx
+                              ? m.ctrl_ctx->mode_estimators()
+                              : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
+                          m.orbit_estimator, m.use_estimated_orbit,
+                          m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr,
+                          m.ctrl_ctx ? &m.ctrl_ctx->gnss_model : nullptr);
     samplers.back().set_satellite_index(s);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
@@ -697,14 +727,15 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
       return;
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    std::cerr << "\rRunning C++ constellation (" << n_sats << " sats): " << completed << "/"
-              << total_steps << " steps (" << completed / std::max(seconds, 1e-9) << " step/s)"
-              << std::flush;
+    write_progress_line("Running C++ constellation (" + std::to_string(n_sats) + " sats)",
+                        completed, total_steps, seconds);
     reported = completed;
   });
   const auto row = static_cast<Eigen::Index>(times.size());
-  if (progress) std::cerr << '\n';
-  if (!times.empty()) times.back() = tf;
+  if (progress)
+    write_progress("\n");
+  if (!times.empty())
+    times.back() = tf;
 
   std::vector<SeparateSimulation> out;
   out.reserve(n_sats);

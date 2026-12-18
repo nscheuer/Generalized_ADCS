@@ -14,6 +14,8 @@ Astron. Astrophys. 105, 359-361, 1982. WGS 84 ellipsoid: NIMA TR8350.2, 3rd ed.
 
 LVLH axes are +x radial, +y along-track, +z orbit-normal. Body attitude uses
 the scalar-first Hamilton quaternion q_body_from_gcrf.
+
+See docs/source/CONVENTIONS.md.
 """
 
 from typing import TypedDict, cast

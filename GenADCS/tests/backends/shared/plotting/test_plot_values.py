@@ -1,6 +1,7 @@
 """Plotted line data of the shared plots against hand-computed values."""
 
 import warnings
+from typing import Any
 
 import matplotlib
 
@@ -9,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from GenADCS.backends.shared.plotting import close_all as close_all_module
 from GenADCS.backends.shared.plotting.plot import (
@@ -28,6 +30,8 @@ from GenADCS.backends.shared.plotting.plot import (
     KalmanGainPlot,
     MagnetometerPlot,
     MeasurementInnovationCovariancePlot,
+    MeasurementInnovationPlot,
+    MeasurementResidualPlot,
     StarTrackerPlot,
     plot,
 )
@@ -46,15 +50,17 @@ def _close_figures():
     close_all_module._control_figure = None
 
 
-def _result(**fields):
+def _result(**fields: Any) -> SimulationResult:
     rows = {name: np.asarray(value, dtype=float) for name, value in fields.items()}
     satellite = SatelliteResult(TIMES, rows, {})
     return SimulationResult(2461000.5, 1, "Python", {"sat_000": satellite})
 
 
-def _lines(panel, **fields):
+def _lines(
+    panel: Any, mode: str = "single", /, **fields: Any
+) -> tuple[list[NDArray[np.float64]], Any]:
     """Draw one panel and return its lines' y data, in drawing order."""
-    fig, ax = plot(_result(**fields), panel)
+    _, ax = plot(_result(**fields), panel, mode=mode)
     assert not ax.texts, [text.get_text() for text in ax.texts]
     return [np.asarray(line.get_ydata(), dtype=float) for line in ax.lines], ax
 
@@ -165,6 +171,96 @@ def test_covariance_eigenvalues_option_draws_principal_standard_deviations(panel
     np.testing.assert_allclose(trace[0][[0, 1, 3]], np.sqrt(4.25), rtol=1e-12)
 
 
+@pytest.mark.parametrize(
+    "panel_type, field",
+    [
+        (MeasurementInnovationPlot, "measurement_innovation"),
+        (MeasurementResidualPlot, "measurement_residual"),
+    ],
+)
+def test_measurement_norm_keeps_one_and_two_coordinate_updates(
+    panel_type: type[MeasurementInnovationPlot] | type[MeasurementResidualPlot], field: str
+) -> None:
+    rows = [[-2, np.nan, np.nan], [3, 4, np.nan], [np.nan] * 3, [3, np.nan, 4]]
+    lines, ax = _lines(panel_type(option="trace"), **{field: rows})
+    np.testing.assert_allclose(lines[0], [2, 5, np.nan, np.nan])
+    assert "[rad]" not in ax.get_ylabel()  # Gyro updates use rad/s, for example.
+
+
+@pytest.mark.parametrize("mode", ["single", "spaghetti", "1sigma", "10-90"])
+def test_isolated_measurements_are_visible_without_bridging_missing_ticks(mode: str) -> None:
+    rows = [[3, 4, np.nan], [np.nan] * 3, [5, 12, np.nan], [np.nan] * 3]
+    _, ax = _lines(MeasurementInnovationPlot(option="trace"), mode, measurement_innovation=rows)
+    fig = ax.figure
+    (line,) = ax.lines
+    np.testing.assert_allclose(line.get_ydata(), [5, np.nan, 13, np.nan])
+    fig.canvas.draw()
+    visible = np.asarray(fig.canvas.buffer_rgba()).copy()
+    line.set_visible(False)
+    fig.canvas.draw()
+    assert np.any(visible != np.asarray(fig.canvas.buffer_rgba()))
+
+
+def test_only_isolated_measurements_get_default_markers():
+    rows = [[3, 4, np.nan], [0, 1, np.nan], [np.nan] * 3, [5, 12, np.nan]]
+    kwargs: dict[str, Any] = {}
+    panel = MeasurementResidualPlot(option="trace", plot_kwargs=kwargs)
+    _, ax = _lines(panel, measurement_residual=rows)
+    np.testing.assert_array_equal(ax.lines[0].get_markevery(), [3])
+    assert kwargs == {}
+    for override in ({"marker": "None"}, {"marker": "x", "markevery": 2}):
+        custom = MeasurementResidualPlot(option="trace", plot_kwargs=override)
+        _, ax = _lines(custom, measurement_residual=rows)
+        assert ax.lines[0].get_marker() == override["marker"]
+        assert ax.lines[0].get_markevery() == override.get("markevery")
+
+
+def test_padded_innovation_covariance_keeps_active_standard_deviations():
+    rows = np.full((len(TIMES), 3, 3), np.nan)
+    rows[0, 0, 0] = 4
+    rows[1, :2, :2] = [[5, 4], [4, 5]]  # Eigenvalues 9 and 1.
+    rows[3, 0, :2] = [4, 1]  # Broken two-coordinate block, not scalar padding.
+    fields = {"measurement_innovation_covariance": rows.reshape(len(TIMES), -1)}
+    trace, ax = _lines(MeasurementInnovationCovariancePlot(option="trace"), **fields)
+    np.testing.assert_allclose(trace[0], [2, np.sqrt(10), np.nan, np.nan])
+    assert "[rad]" not in ax.get_ylabel()
+    lines, ax = _lines(MeasurementInnovationCovariancePlot(option="eigenvalues"), **fields)
+    assert _labels(ax) == ["largest", "smallest"]
+    np.testing.assert_allclose(lines[0], [2, 3, np.nan, np.nan])
+    np.testing.assert_allclose(lines[1], [np.nan, 1, np.nan, np.nan])
+    assert np.isnan(lines[2]).all()
+
+
+def test_padded_gain_keeps_active_singular_values():
+    rows = np.full((len(TIMES), 6, 3), np.nan)
+    rows[0, :, 0] = [0, 0, 0, 0, -2, 0]
+    rows[1, :, :2] = 0
+    rows[1, 0, 0], rows[1, 5, 1] = 3, -4  # Orthogonal columns.
+    rows[3, 0, 0] = 7  # Incomplete column.
+    fields = {"kalman_gain": rows.reshape(len(TIMES), -1)}
+    trace, _ = _lines(KalmanGainPlot(option="trace"), **fields)
+    np.testing.assert_allclose(trace[0], [2, 5, np.nan, np.nan])
+    lines, ax = _lines(KalmanGainPlot(option="eigenvalues"), **fields)
+    assert _labels(ax) == ["largest singular value", "smallest singular value"]
+    np.testing.assert_allclose(lines[0], [2, 4, np.nan, np.nan])
+    np.testing.assert_allclose(lines[1], [np.nan, 3, np.nan, np.nan])
+    assert np.isnan(lines[2]).all()
+
+
+def test_mixed_measurement_widths_use_rank_labels_unless_overridden():
+    rows = np.full((len(TIMES), 3, 3), np.nan)
+    rows[0, :2, :2] = np.eye(2)
+    rows[1] = np.eye(3)
+    fields = {"measurement_innovation_covariance": rows.reshape(len(TIMES), -1)}
+    panel = MeasurementInnovationCovariancePlot(option="eigenvalues")
+    _, ax = _lines(panel, **fields)
+    assert _labels(ax) == ["largest", "second largest", "third largest"]
+    labels = ["first", "second", "third"]
+    custom = MeasurementInnovationCovariancePlot(option="eigenvalues", labels=labels)
+    _, ax = _lines(custom, **fields)
+    assert _labels(ax) == labels
+
+
 def test_kalman_gain_eigenvalues_option_draws_singular_values():
     # Columns are orthogonal with norms 3, 2 and 1, so those are the singular values.
     gain = np.zeros((6, 3))
@@ -187,7 +283,7 @@ def _columns(width, offset=0.0):
     return offset + 10.0 * np.arange(width)[None, :] + TIMES[:, None]
 
 
-def _labels(ax):
+def _labels(ax: Any) -> list[str]:
     return [text.get_text() for text in ax.get_legend().get_texts()]
 
 

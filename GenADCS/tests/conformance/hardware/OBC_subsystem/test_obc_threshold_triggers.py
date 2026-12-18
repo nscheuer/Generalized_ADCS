@@ -47,6 +47,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
     QuaternionPD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+from GenADCS.backends.python.helpers.math.frames import ecef_to_gcrf_matrix
 
 BACKENDS = ("Python", "C", "Rust")
 EPOCH = 2_461_000.5
@@ -54,7 +55,14 @@ EARTH_RADIUS = 6_378_137.0
 MAX_MOMENTUM = 0.01
 
 
-def _run(backend: str, trigger: Trigger, dt: float, tf: float) -> tuple[np.ndarray, ...]:
+def _run(
+    backend: str,
+    trigger: Trigger,
+    dt: float,
+    tf: float,
+    *,
+    position: np.ndarray | tuple[float, float, float] = (6_878_137.0, 0.0, 0.0),
+) -> tuple[np.ndarray, ...]:
     """Return mode, position and wheel momentum during a slew on an eccentric orbit."""
     adcs = ADCSSubsystem(
         reaction_wheels=[
@@ -83,7 +91,7 @@ def _run(backend: str, trigger: Trigger, dt: float, tf: float) -> tuple[np.ndarr
     )
     state = State(
         AttitudeState(orientation=(1.0, 0.0, 0.0, 0.0), rates=(0.0, 0.0, 0.0)),
-        OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 5500.0, 5500.0), EPOCH),
+        OrbitalState.from_cartesian(position, (0.0, 5500.0, 5500.0), EPOCH),
         WheelMomentumState(wheel_momentum=np.zeros(3)),
     )
     result = simulate(
@@ -127,6 +135,32 @@ def test_wheel_saturation_trigger_and_its_negation(backend: str, trigger_type: t
     expected = fraction > 0.05 if trigger_type is WheelSaturationAbove else fraction < 0.05
     assert len(_edges(expected)) == 2, "the slew must cross the threshold up and down"
     np.testing.assert_array_equal(mode, expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("latitude", [-45.0, 45.0])
+@pytest.mark.parametrize("elevation", [9.95, 10.05])
+def test_ground_station_uses_geodetic_up(backend: str, latitude: float, elevation: float) -> None:
+    # At ±45° the radius tilts about 0.19° toward the equator from the WGS84
+    # normal. A northward sight line exposes opposite errors in the two hemispheres.
+    longitude, height_km, threshold = -73.0, 3.0, 10.0
+    lat, lon, el = map(math.radians, (latitude, longitude, elevation))
+    up = np.array([math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)])
+    north = np.array(
+        [-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat)]
+    )
+    flattening = 1.0 / 298.257223563
+    e2 = flattening * (2.0 - flattening)
+    radius = EARTH_RADIUS / math.sqrt(1.0 - e2 * math.sin(lat) ** 2)
+    site = (radius + 1000.0 * height_km) * up
+    site[2] -= radius * e2 * math.sin(lat)
+    satellite = site + 1_800_000.0 * (math.cos(el) * north + math.sin(el) * up)
+    position = ecef_to_gcrf_matrix(EPOCH, EPOCH) @ satellite
+    trigger = GroundStationElevationAbove(
+        latitude, longitude, alt_km=height_km, min_el_deg=threshold
+    )
+    mode, _, _ = _run(backend, trigger, dt=1.0, tf=0.0, position=position)
+    assert mode[0] == (elevation >= threshold)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

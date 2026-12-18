@@ -240,14 +240,10 @@ fn predict_sqrt_augmented(
         validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
-    let pts = sigma_points_from_factor_augmented(
-        q, w, aug_state, s_mat, n_total, alpha, beta, kappa,
-    )?;
+    let mut pts =
+        sigma_points_from_factor_augmented(q, w, aug_state, s_mat, n_total, alpha, beta, kappa)?;
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
-        &pts.q_pts,
-        &pts.w_pts,
-        &pts.aug_pts,
-        &pts.w_m,
+        &mut pts,
         aug_meta,
         nominal_inertia,
         applied_torque,

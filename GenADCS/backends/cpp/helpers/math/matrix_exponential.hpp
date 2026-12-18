@@ -1,3 +1,6 @@
+// Van Loan discretization uses continuous noise intensity and dt in seconds.
+// See docs/source/CONVENTIONS.md.
+
 #pragma once
 #include <Eigen/Dense>
 #include <utility>

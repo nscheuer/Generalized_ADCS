@@ -1,5 +1,7 @@
 """A sensor clock needs valid row indices even when there are no estimates."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -41,6 +43,10 @@ def test_estimate_history_allocates_only_when_an_estimator_can_run():
 
 @pytest.mark.parametrize("solver_kind", ["rk4", "dop853", "split", "constellation"])
 def test_gyro_without_estimator_keeps_its_sample_clock(solver_kind: str) -> None:
+    _check_gyro_clock(solver_kind)
+
+
+def _check_gyro_clock(solver_kind: str) -> None:
     q = np.array([1.0, 0.0, 0.0, 0.0])
     gyro = g.Gyroscope(np.zeros(3), q, q, 1.0, 1e-8 * np.eye(3), np.zeros(3))
     sat = g.Satellite(
@@ -145,3 +151,62 @@ def test_sparse_simulation_bounds_sensor_and_estimate_histories(monkeypatch, kin
         values = rows.fields[field]
         assert np.isfinite(values[::2]).all()
         assert np.isnan(values[1::2]).all()
+
+
+def test_rk4_gyro_skips_inactive_estimators_after_initialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the actual chunk body so spies work even with a cached dispatcher."""
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk4,
+    )
+
+    module: Any = rk4
+    dispatcher = module._integrate_chunk
+    chunk = getattr(dispatcher, "py_func", dispatcher)
+    seen: list[bool] = []
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("An estimator was called inside an estimator-free RK4 chunk")
+
+    def inspect_chunk(*args: Any, **kwargs: Any) -> Any:
+        seen.append(True)
+        # Initialization can still call either helper at t=0.
+        with monkeypatch.context() as hooks:
+            hooks.setattr(rk4, "orbit_tick", unexpected)
+            hooks.setattr(rk4, "estimator_tick", unexpected)
+            return chunk(*args, **kwargs)
+
+    monkeypatch.setattr(rk4, "_integrate_chunk", inspect_chunk)
+    _check_gyro_clock("rk4")
+    assert seen
+
+
+def test_rk4_orbit_only_keeps_gnss_updates_on_sparse_grid() -> None:
+    """The absence of an attitude estimator must not suppress orbit updates."""
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    nav: Any = g.GNSS(np.diag([100.0] * 3 + [0.01] * 3), np.zeros(6))
+    sat = g.Satellite(
+        g.SatelliteGeometry(4.0, np.eye(3)),
+        adcs=g.ADCSSubsystem(N=2, sensors=[nav], orbit_estimator=g.OrbitGNSS()),
+    )
+    state = g.State(
+        g.AttitudeState(q, np.zeros(3)),
+        g.OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2460000.5),
+    )
+    api: Any = g
+    member = api.simulate(
+        sat,
+        g.Environment(),
+        g.DynamicsConfig(),
+        state,
+        g.CoupledSolver(g.CoupledRK4Propagator(dt=0.25), tf=3.0, progress=False),
+        resultsformat=g.ResultsFormat(N=3, gnss_reading=True, estimated_position=True),
+        seed=11,
+    ).satellites["sat_000"]
+    np.testing.assert_array_equal(member.times_s, 0.75 * np.arange(5))
+    fix = member.fields["estimated_position"]
+    assert np.isfinite(fix[::2]).all()
+    assert np.isnan(fix[1::2]).all()
+    np.testing.assert_array_equal(fix[::2], member.fields["gnss_reading"][::2, :3])
+    assert fix[-1, 1] > fix[0, 1] + 20000.0

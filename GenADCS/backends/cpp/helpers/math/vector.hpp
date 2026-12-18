@@ -1,3 +1,6 @@
+// For vectors in the same frame, skew(a) times b is the cross product a x b.
+// See docs/source/CONVENTIONS.md.
+
 #ifndef ADCS_OMNI_HELPERS_VECTOR_HPP
 #define ADCS_OMNI_HELPERS_VECTOR_HPP
 

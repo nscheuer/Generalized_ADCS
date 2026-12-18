@@ -22,6 +22,8 @@ CASES = {
 # 120 s at 0.5 s gives 240 samples, so its bias is known to about 6.5e-6 rad/s.
 TRUE_GYRO_BIAS = np.array([4.0e-3, -3.0e-3, 2.5e-3])
 TRUE_RESIDUAL_DIPOLE = np.array([0.4, -0.3, 0.2])
+# The gravity gradient adds less than 1e-7 N m to this.
+TRUE_EXTERNAL_TORQUE = np.array([4.0e-6, -3.0e-6, 2.0e-6])
 # Names simulate() accepts for the backend each example is asked to run on.
 BACKEND_NAMES = {"python": ("python",), "cpp": ("c", "cpp", "c++"), "rust": ("rust",)}
 
@@ -63,3 +65,5 @@ def test_augmented_example_runs_on_requested_backend(
         np.testing.assert_allclose(estimate[:3], TRUE_GYRO_BIAS, atol=5e-5)
     if quantity == "residual_dipole":
         np.testing.assert_allclose(estimate, TRUE_RESIDUAL_DIPOLE, atol=1e-2)
+    if quantity == "external_torque":
+        np.testing.assert_allclose(estimate, TRUE_EXTERNAL_TORQUE, atol=5e-7)

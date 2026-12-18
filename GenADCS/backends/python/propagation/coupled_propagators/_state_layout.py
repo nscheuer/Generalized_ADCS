@@ -3,6 +3,15 @@
 import numpy as np
 from numpy.typing import NDArray
 
+from GenADCS.backends.shared._runtime_spec import (
+    QUATERNION,
+    RATES,
+    POSITION,
+    VELOCITY,
+    WHEEL_MOMENTUM,
+    BASE_SIZE as _BASE_SIZE,
+)
+
 from GenADCS.backends.python.state import (
     AttitudeState,
     OrbitalState,
@@ -10,12 +19,7 @@ from GenADCS.backends.python.state import (
     WheelMomentumState,
 )
 
-QUATERNION = slice(0, 4)
-RATES = slice(4, 7)
-POSITION = slice(7, 10)
-VELOCITY = slice(10, 13)
-WHEEL_MOMENTUM = slice(13, None)
-BASE_SIZE = 13
+BASE_SIZE = _BASE_SIZE
 
 
 def pack_state(state: State, wheel_count: int) -> NDArray[np.float64]:

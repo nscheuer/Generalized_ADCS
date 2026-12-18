@@ -1,3 +1,6 @@
+// Attitude matrices map GCRF columns to body axes. The transpose maps back.
+// See docs/source/CONVENTIONS.md.
+
 pub fn dcm_identity_native() -> M { M::identity() }
 
 pub fn dcm_is_proper_native(matrix: M) -> bool { proper_dcm(matrix) }

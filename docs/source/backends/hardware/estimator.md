@@ -42,6 +42,8 @@ the wheel rotors' spin-axis terms must also be positive definite.
 
 For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **next** interval. For example, a thruster enabled at 1 s and disabled at 2 s contributes one second of torque to a prediction from 0 to 4 s. The filter predicts up to each change with the previous torque. Only the 4 s reading updates the estimate. The OBC sees the last sampled estimate between ticks.
 
+When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
+
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
 With `"gravity_gradient"` enabled, each evaluated position must have a
@@ -190,8 +192,12 @@ and state agreement between both implementations during acquisition.
 
 ### Limiting the rotation spread
 
-The attitude part of a sigma point uses a rotation vector. To stay in the
-local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
+The attitude part of a sigma point uses a rotation vector. Its angle $\theta$
+is measured in radians. The vector part of the error quaternion has norm
+$\sin(\theta/2)$ on the principal branch. Keeping that norm at or below 0.95
+leaves a margin before the half-turn where the rotation vector changes branch.
+
+To stay in the local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
 the largest norm of the first three entries of a factor column. When
 $\alpha\sqrt{n+\kappa}\,m>c$, use
 
@@ -205,17 +211,13 @@ covariance. Together they reproduce $P$, including correlations with
 the other states. Shortening only individual rotations while keeping the
 original weights would shrink the prior before any observation.
 
-The limit is in radians. The vector part of the error quaternion has norm
-$\sin(\theta/2)$ on the principal branch. Keeping that norm at or below 0.95
-leaves a margin before the half-turn where the rotation vector changes branch.
-
-- The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
+- The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The cost grows with the number of sensors. The result depends on the sensor order. The effect is small once the attitude is known: with a fine Sun sensor and an attitude uncertainty of 0.02 rad, changing the order moved the estimate by about 0.4 standard deviations. At 0.2 rad it was about 4, and more than 30 in the worst of 60 trials. List the magnetometer before the fine Sun sensor, which kept the covariance consistent in these tests. With a large initial uncertainty, start from TRIAD or QUEST instead of relying on the order.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one update. The innovation covariance has $m$ rows and $m$ columns for $m$ accepted measurement components. When it is singular, sensor order can affect which blocks are kept. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
 - The **square-root** UKF is sequential, but propagates and updates the Cholesky factor directly (QR decompositions and rank-1 updates), which keeps the covariance positive definite in poorly conditioned cases.
 
 The six-state batched UKF in Rust no longer has a 256-component limit. During a simulation each sampler reuses its own storage, which grows with the largest stack it has seen. Memory for the dense innovation covariance and its factor grows quadratically with the number of components, and factoring it takes cubic time. For many simultaneous sensors, consider the sequential UKF. The stacked normalized innovation squared (NIS) uses all accepted components, while the diagnostic vectors show only the first three. If a fine sensor updates afterwards, the diagnostics describe the last update.
 
-The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator is given each sensor's true mounting and its true bias at the start of the run as a known calibration.
+The filters' measurement models (sensor mounting, misalignment, known bias and noise $\mathbf{R}$), their nominal inertia (unless `inertia=` is given), the actuators' default `control_noise` and the actuator axes they use for commands and wheel momenta come from the estimator's own {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise. Without a model an estimator knows each sensor's nominal `orientation` but not its errors: it assumes zero misalignment and zero bias, while the simulated readings keep both. An augmented filter starts its bias estimates at `initial_sensor_bias` (default zero). To give the filters the true misalignment and the true bias at the start of the run, as a perfect calibration would, pass `model_satellite=satellite`.
 
 All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
 

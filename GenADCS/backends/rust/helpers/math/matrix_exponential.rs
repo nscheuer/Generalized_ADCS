@@ -1,4 +1,6 @@
 //! Matrix exponential and Van Loan discretization on row-major `n x n` slices.
+//! Van Loan discretization uses continuous noise intensity and dt in seconds.
+//! See docs/source/CONVENTIONS.md.
 //!
 //! The exponential is the scaling-and-squaring Pade(13) method of Higham
 //! (2005), "The Scaling and Squaring Method for the Matrix Exponential

@@ -203,9 +203,8 @@ void bind_sensors_accelerometer(py::module_ &module) {
             }
             native_sensors::Accelerometer sensor(
                 state[0].cast<native_sensors::Accelerometer::V>(),
-                state[1].cast<native_sensors::Accelerometer::Q>(),
-                state[2].cast<native_sensors::Accelerometer::Q>(),
-                state[3].cast<double>(),
+                state[1].cast<native_sensors::Accelerometer::QuatArray>(),
+                state[2].cast<native_sensors::Accelerometer::QuatArray>(), state[3].cast<double>(),
                 state[4].cast<native_sensors::Accelerometer::M>(),
                 state[5].cast<native_sensors::Accelerometer::V>());
             sensor.enabled = state[6].cast<bool>();
