@@ -17,7 +17,9 @@ from .constellation import (
 from .montecarlo import _mute_progress, _noise_seed
 from .simulationresult import SimulationResult
 from .simulationresult.record import (
+    check_fleet_biases,
     drop_unrequested_fields,
+    fleet_member_biases,
     record_samples,
     with_actuator_logs,
 )
@@ -92,6 +94,7 @@ def simulate_native_constellation(
         if synchronous:
             warn_if_mekf_step_unreliable(sat, solver)
 
+    check_fleet_biases(resultsformat, sat_list, model_list)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]
     members = Members(sat_list, dyn_list, state_list, assumed, seeds)
 
@@ -106,7 +109,11 @@ def simulate_native_constellation(
 
     def run(i: int):
         sat, model_sat = sat_list[i], model_list[i]
-        with fleet_weather_checked(environment, state_list[i]):
+        member_format = with_orbit_record(resultsformat, sat)
+        with (
+            fleet_weather_checked(environment, state_list[i]),
+            fleet_member_biases(sat, member_format),
+        ):
             return simulate(
                 sat,
                 environment,
@@ -114,7 +121,7 @@ def simulate_native_constellation(
                 state_list[i],
                 quiet,
                 backend=backend,
-                resultsformat=with_orbit_record(resultsformat, sat),
+                resultsformat=member_format,
                 seed=seeds[i],
                 **({} if model_sat is None else {"model_satellite": model_sat}),
             )

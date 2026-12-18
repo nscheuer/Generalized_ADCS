@@ -3,9 +3,17 @@ from types import SimpleNamespace
 
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
-from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    ResultsFormat,
+    single_results_format,
+)
+from GenADCS.backends.shared.simulationresult import (
+    MonteCarloResult,
+    SatelliteResult,
+    SimulationResult,
+)
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     with_actuator_logs,
 )
@@ -95,9 +103,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     warn_if_j_gravity_unused(environment, dynamics, solver)
     warn_if_mekf_step_unreliable(satellite, solver)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
-    logged_format = resultsformat
-    if resultsformat is not None:
-        logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
+    logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
     result = _rust_simulate(
         satellite,
         environment,
@@ -109,4 +117,4 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
         seed=seed,
         **model_kwargs,
     )
-    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat, logged_format)
+    return drop_unrequested_fields(result, resultsformat, logged_format)

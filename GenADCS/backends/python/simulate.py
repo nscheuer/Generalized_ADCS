@@ -2,7 +2,6 @@
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -13,10 +12,12 @@ from GenADCS.backends.shared.simulationresult.configuration import records_confi
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
+from GenADCS.backends.shared.simulationresult.resultsformat import single_results_format
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
@@ -291,17 +292,9 @@ def simulate(
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     warn_if_mekf_step_unreliable(satellite, solver)
-    if resultsformat is None:
-        resultsformat = ResultsFormat()
-    if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in satellite.adcs.estimator.record}
-        )
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
     orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in orbit_estimator.record}
-        )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's

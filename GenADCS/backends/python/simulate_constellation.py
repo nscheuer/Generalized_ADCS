@@ -17,7 +17,9 @@ from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
+    check_fleet_biases,
     drop_unrequested_fields,
+    fleet_member_biases,
     record_samples,
     with_actuator_logs,
 )
@@ -331,6 +333,7 @@ def simulate_constellation(
                 "simulations; give each satellite one subsystem estimator"
             )
 
+    check_fleet_biases(resultsformat, sat_list, model_list)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     if synchronous:
@@ -406,14 +409,15 @@ def simulate_constellation(
         for i, (sat, dyn, st, model) in enumerate(
             zip(sat_list, dyn_list, state_list, model_list, strict=True)
         ):
-            with fleet_weather_checked(environment, st):
+            member_format = with_orbit_record(requested_format, sat)
+            with fleet_weather_checked(environment, st), fleet_member_biases(sat, member_format):
                 single = simulate(
                     sat,
                     environment,
                     dyn,
                     st,
                     configured_solver,
-                    resultsformat=with_orbit_record(requested_format, sat),
+                    resultsformat=member_format,
                     seed=seeds[i],
                     model_satellite=model,
                 )

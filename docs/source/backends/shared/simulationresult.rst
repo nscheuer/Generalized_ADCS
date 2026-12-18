@@ -226,8 +226,11 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        append the enabled states. For a mode with an n × n covariance,
        reshape the first n² entries. Extra columns are padded with ``NaN``.
    * - ``estimated_sensor_biases``
-     - Estimated bias components of selected sensors in sensor-list order,
-       in the units of each reading.
+     - Estimated bias components in sensor-list order and in the units of
+       each reading. At least one augmented filter must have a sensor
+       with an estimated bias in its own hardware model. In a constellation,
+       every member needs an augmented filter. A member without estimated
+       biases then records zero columns.
    * - ``estimated_inertia``
      - Six body inertia entries ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]`` (kg m²).
    * - ``estimated_residual_dipole``, ``estimated_external_torque``
