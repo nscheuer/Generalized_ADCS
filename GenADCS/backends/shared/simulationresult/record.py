@@ -33,7 +33,20 @@ AOCS_FORCE_FIELDS = ("thruster_force",)
 ENVIRONMENT_TORQUE_FIELDS = ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
                              "magnetic_torque", "disturbance_torque", "body_fixed_torque")
 AOCS_TORQUE_FIELDS = ("thruster_torque", "magnetorquer_torque", "reaction_wheel_torque")
-ACTUATOR_LOG_FIELDS = ("commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled")
+_ACTUATOR_DEVICES = {
+    "commanded_wheel_torque": "reaction_wheels",
+    "commanded_magnetic_dipole": "magnetorquers",
+    "thruster_enabled": "thrusters",
+}
+ACTUATOR_LOG_FIELDS = tuple(_ACTUATOR_DEVICES)
+
+
+def _checked_actuator_log(name: str, samples: Any, rows: int, width: int) -> np.ndarray:
+    """A device keeps its column even when it is disabled."""
+    log = np.asarray(samples, dtype=np.float64)
+    if log.shape != (rows, width):
+        raise ValueError(f"{name} must have one row per sample and {width} columns")
+    return log
 
 
 def _has_state_machine(satellite: Any) -> bool:
@@ -357,15 +370,30 @@ def record_samples(
                 raise _estimator_error(name)
         requested -= estimates
     for name in MODE_AND_CONTROL_FIELDS:
-        if name in requested:
-            if sensor_samples is None or name not in sensor_samples:
-                if name == "thruster_enabled" and not _has_state_machine(satellite):
-                    fields[name] = static_thruster_enabled(satellite, len(times))
-                    requested.remove(name)
-                    continue
-                raise ValueError(f"{name} was requested but not recorded by the backend")
-            fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-            requested.remove(name)
+        if name not in requested:
+            continue
+        if sensor_samples is not None and name in sensor_samples:
+            if name in _ACTUATOR_DEVICES:
+                devices = getattr(satellite.adcs, _ACTUATOR_DEVICES[name], ()) or ()
+                fields[name] = _checked_actuator_log(
+                    name, sensor_samples[name], len(times), len(devices)
+                )
+            else:
+                fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+        elif name == "thruster_enabled" and not _has_state_machine(satellite):
+            fields[name] = static_thruster_enabled(satellite, len(times))
+        elif FIELD_SPECS[name].source == "control" and not _commands_can_change(satellite):
+            # Native runs skip the control loop when there is no command source.
+            # No reference exists, but every installed wheel and dipole is idle.
+            if name == "commanded_wheel_torque":
+                fields[name] = np.zeros((len(times), len(satellite.adcs.reaction_wheels)))
+            elif name == "commanded_magnetic_dipole":
+                fields[name] = np.zeros((len(times), len(satellite.adcs.magnetorquers)))
+            else:
+                fields[name] = np.full((len(times), FIELD_SPECS[name].fixed_width()), np.nan)
+        else:
+            raise ValueError(f"{name} was requested but not recorded by the backend")
+        requested.remove(name)
     for name, columns in _STATE_COLUMNS.items():
         if name in requested:
             fields[name] = vectors[:, columns].copy()
@@ -427,10 +455,7 @@ def record_samples(
         def actuator_log(name: str, width: int) -> np.ndarray:
             """Rows of a recorded actuator log, or zeros when it cannot change."""
             if sensor_samples is not None and name in sensor_samples:
-                log = np.asarray(sensor_samples[name], dtype=np.float64)
-                if log.shape != (rows, width):
-                    raise ValueError(f"{name} must have one row per sample and {width} columns")
-                return log
+                return _checked_actuator_log(name, sensor_samples[name], rows, width)
             if name == "thruster_enabled":
                 if _has_state_machine(satellite):
                     raise ValueError("thruster_enabled was not recorded by the backend")

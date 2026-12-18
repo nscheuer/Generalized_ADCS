@@ -274,6 +274,11 @@ Modes and commands
        magnetorquer (A m²) along the mounted axes. Commands are held
        between ADCS ticks. Saturation can limit the actual effect.
 
+When neither a controller nor an ADCS or OBC state machine is configured,
+requested goal, feedforward and reference fields contain ``NaN``. Wheel and
+magnetic commands are zero, with one column per installed device. Thrusters
+retain their configured enable flags.
+
 API reference
 -------------
 
