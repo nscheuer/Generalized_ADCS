@@ -226,8 +226,10 @@ tick a missing reading, for example from a disabled sensor, follows
 `on_missing` as usual. This startup rule does not postpone checks for a
 missing attitude, navigation solution, covariance or reference rate.
 
-With `on_missing="raise"`, a required input that is unavailable stops the run.
-For a mission that deliberately waits for acquisition, choose
+An attitude estimator can wait for a configured receiver's first fix
+under either policy. This exception applies to the estimator itself.
+With `on_missing="raise"`, a controller or OBC condition that needs the
+missing orbit still stops the run. To inhibit those actions instead, choose
 `on_missing="inhibit"`. Unknown comparisons cannot select a mode, and a
 dependent controller requests zero until it has the inputs it needs.
 Independent telecommands, valid alternative transitions and sensor-only
