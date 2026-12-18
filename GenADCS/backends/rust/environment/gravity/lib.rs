@@ -2,6 +2,10 @@
 use numpy::ToPyArray;
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
+
 include!("j_gravity_model.rs");
 include!("j_gravity_model_py.rs");
 include!("j2.rs");

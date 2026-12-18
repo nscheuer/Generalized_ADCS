@@ -41,12 +41,11 @@ void Runtime::initialize_models() {
     ephemeris = load_ephemeris();
   }
   if (residual_dipole || requested_dipole().size() > 0) {
-    if (magnetic_kind == 1) {
+    if (magnetic_kind == hardware::MAGNETIC_IGRF14) {
       igrf = std::make_unique<omni::environment::IGRF14>();
-    } else if (magnetic_kind == 2) {
-      chaos =
-          std::make_unique<omni::environment::CHAOS8>(magnetic_include_static);
-    } else if (magnetic_kind == 3) {
+    } else if (magnetic_kind == hardware::MAGNETIC_CHAOS8) {
+      chaos = std::make_unique<omni::environment::CHAOS8>(magnetic_include_static);
+    } else if (magnetic_kind == hardware::MAGNETIC_WMM) {
       wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("unsupported magnetic model");
@@ -59,8 +58,7 @@ void project(Vector &y, const Runtime &r) {
   V clipped = V::Zero();
   for (Eigen::Index i = 0; i < r.wheel_max_momentum.size(); ++i) {
     const double momentum = y[13 + i];
-    y[13 + i] = std::clamp(y[13 + i], -r.wheel_max_momentum[i],
-                           r.wheel_max_momentum[i]);
+    y[13 + i] = std::clamp(y[13 + i], -r.wheel_max_momentum[i], r.wheel_max_momentum[i]);
     clipped += r.wheel_axes.row(i).transpose() * (momentum - y[13 + i]);
   }
   y.segment<3>(4) += r.inverse_inertia * clipped;
@@ -74,15 +72,15 @@ void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
     // Shift and clip only the noise. The nominal loads are already in the sums.
     const M *profile = r.disturbance_profiles.empty() ? nullptr : &r.disturbance_profiles.at(k);
     if (r.disturbance_is_force[k]) {
-      const V draw = omni::dynamics::body_fixed_force_body(
-          V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
-          r.disturbance_streams[k], profile);
+      const V draw = omni::dynamics::body_fixed_force_body(V::Zero(), r.disturbance_factors[k],
+                                                           r.disturbance_seed, tick,
+                                                           r.disturbance_streams[k], profile);
       force += draw;
       torque += r.disturbance_arms[k].cross(draw);
     } else {
-      torque += omni::dynamics::constant_torque(
-          V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
-          r.disturbance_streams[k], profile);
+      torque +=
+          omni::dynamics::constant_torque(V::Zero(), r.disturbance_factors[k], r.disturbance_seed,
+                                          tick, r.disturbance_streams[k], profile);
     }
   }
   r.disturbance_torque_b = torque;
@@ -97,19 +95,18 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
                 const Vector *step_start) {
   QuatVector q = y.segment<4>(0);
   q.normalize();
-  const V omega = y.segment<3>(4), pos = y.segment<3>(7),
-          vel = y.segment<3>(10);
+  const V omega = y.segment<3>(4), pos = y.segment<3>(7), vel = y.segment<3>(10);
   double density = 0, illumination = 0;
   V relative = vel, sun = V::Zero(), moon = V::Zero(), field = V::Zero();
   if (r.drag_force || r.drag_torque) {
-    if (r.atmosphere_kind == 2 && r.smad) {
+    if (r.atmosphere_kind == hardware::ATMOSPHERE_SMAD && r.smad) {
       density = r.smad->density(pos, jd);
-    } else if (r.atmosphere_kind == 1) {
+    } else if (r.atmosphere_kind == hardware::ATMOSPHERE_NRLMSISE00) {
       std::array<double, 7> history;
       history.fill(-1.);
       const auto indices = r.space_weather.at(jd);
-      density = omni::environment::nrlmsise_density(
-          pos, jd, indices.f107, indices.f107a, indices.ap, true, history);
+      density = omni::environment::nrlmsise_density(pos, jd, indices.f107, indices.f107a,
+                                                    indices.ap, true, history);
     } else {
       throw std::invalid_argument("drag requires NRLMSISE00 or SMADAtmosphere");
     }
@@ -131,62 +128,57 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
             : r.chaos ? r.chaos->field_inertial_tesla(pos, jd)
                       : r.wmm->field_inertial_tesla(pos, jd);
   }
-  V accel = omni::environment::gravity_acceleration_inertial_m_s2(
-        pos, jd, r.mu, r.radius, r.zonals),
+  const auto rot = omni::dynamics::rotation(q);
+  const auto rot_t = rot.transpose();
+  V accel =
+        omni::environment::gravity_acceleration_inertial_m_s2(pos, jd, r.mu, r.radius, r.zonals),
     force = V::Zero(), torque = V::Zero();
-  if (r.drag_force && r.sentman_force) {
-    force += omni::dynamics::sentman_drag(relative, q, density, r.normals,
-                                          r.areas, r.arms, r.sentman, false);
-  } else if (r.drag_force) {
-    force += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
-                                  r.drag_coefficients, r.arms, false);
+  const bool sentman_f = r.drag_force && r.sentman_force;
+  const bool sentman_t = r.drag_torque && r.sentman_torque;
+  if (sentman_f || sentman_t) {
+    const auto [df, dt] = omni::dynamics::sentman_drag_with_rot(
+        relative, rot, density, r.normals, r.areas, r.arms, r.sentman, sentman_f, sentman_t);
+    force += df;
+    torque += dt;
   }
-  if (r.drag_torque && r.sentman_torque) {
-    torque += omni::dynamics::sentman_drag(relative, q, density, r.normals,
-                                           r.areas, r.arms, r.sentman, true);
-  } else if (r.drag_torque) {
-    torque += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
-                                   r.drag_coefficients, r.arms, true);
+  const bool proj_f = r.drag_force && !r.sentman_force;
+  const bool proj_t = r.drag_torque && !r.sentman_torque;
+  if (proj_f || proj_t) {
+    const auto [df, dt] = omni::dynamics::drag_with_rot(
+        relative, rot, density, r.normals, r.areas, r.drag_coefficients, r.arms, proj_f, proj_t);
+    force += df;
+    torque += dt;
   }
-  if (r.srp_force) {
-    force += omni::dynamics::srp(pos, sun, q, r.normals, r.areas,
-                                 r.optical_coefficients, r.arms, illumination,
-                                 false);
-  }
-  if (r.srp_torque) {
-    torque +=
-        omni::dynamics::srp(pos, sun, q, r.normals, r.areas,
-                            r.optical_coefficients, r.arms, illumination, true);
+  if (r.srp_force || r.srp_torque) {
+    const auto [sf, st] =
+        omni::dynamics::srp_with_rot(pos, sun, rot, r.normals, r.areas, r.optical_coefficients,
+                                     r.arms, illumination, r.srp_force, r.srp_torque);
+    force += sf;
+    torque += st;
   }
   if (r.third_body) {
     // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
     // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
-    accel += omni::dynamics::lunisolar(pos, sun, moon, 1.32712440018e20,
-                                       4.902800076e12);
+    accel += omni::dynamics::lunisolar(pos, sun, moon, 1.32712440018e20, 4.902800076e12);
   }
   if (r.gravity_gradient) {
-    torque += omni::dynamics::gravity_gradient(pos, q, r.inertia, r.mu);
+    torque += omni::dynamics::gravity_gradient_with_rot(pos, rot, r.inertia, r.mu);
   }
-  if (r.residual_dipole) {
-    torque += omni::dynamics::residual_dipole(r.dipole, field, q);
-  }
-  const auto &applied_wheel =
-      r.applied_wheel.size() ? r.applied_wheel : r.requested_wheel();
-  const auto &applied_dipole =
-      r.applied_dipole.size() ? r.applied_dipole : r.requested_dipole();
-  if (applied_dipole.size() > 0) {
-    V mtq_dipole_body = V::Zero();
+  const auto &applied_wheel = r.applied_wheel.size() ? r.applied_wheel : r.requested_wheel();
+  const auto &applied_dipole = r.applied_dipole.size() ? r.applied_dipole : r.requested_dipole();
+  if (r.residual_dipole || applied_dipole.size() > 0) {
+    V total_dipole = r.residual_dipole ? r.dipole : V::Zero();
     for (Eigen::Index i = 0; i < applied_dipole.size(); ++i) {
-      mtq_dipole_body += r.mtq_axes.row(i).transpose() * applied_dipole[i];
+      total_dipole += r.mtq_axes.row(i).transpose() * applied_dipole[i];
     }
-    torque += omni::dynamics::residual_dipole(mtq_dipole_body, field, q);
+    torque += total_dipole.cross(rot * field);
   }
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
     torque += r.wheel_axes.row(i).transpose() * applied_wheel[i];
   }
   torque += r.disturbance_torque_b;
   if (r.body_fixed_force) {
-    force += omni::dynamics::rotation(q).transpose() * r.disturbance_force_b;
+    force += rot_t * r.disturbance_force_b;
   }
   if (r.thruster_thrust.size() > 0) {
     V force_body = V::Zero();
@@ -205,19 +197,15 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
       torque += arm_i.cross(f_i);
     }
     if (!force_body.isZero(0.0)) {
-      const V qv = q.tail<3>();
-      force += force_body +
-               2.0 * (-q[0] * qv.cross(force_body) +
-                      qv.cross(qv.cross(force_body)));
+      force += rot_t * force_body;
     }
   }
   V h = r.inertia * omega;
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
     h += r.wheel_axes.row(i).transpose() * y[13 + i];
   }
-  V omegadot =
-      (applied_wheel.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
-      (torque - omega.cross(h));
+  V omegadot = (applied_wheel.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
+               (torque - omega.cross(h));
   dy.setZero(y.size());
   dy[0] = 0.5 * q.tail<3>().dot(omega);
   dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
@@ -239,8 +227,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
   }
   if (!any_at_limit) {
     for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-      dy[13 + i] = -applied_wheel[i] -
-                   r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+      dy[13 + i] = -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
     }
     return;
   }
@@ -257,8 +244,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
         continue;
       }
       const double rate =
-          -applied_wheel[i] -
-          r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+          -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
       const double limit = r.wheel_max_momentum[i];
       if ((start[13 + i] >= limit && y[13 + i] >= limit && rate > 0.0) ||
           (start[13 + i] <= -limit && y[13 + i] <= -limit && rate < 0.0)) {
@@ -282,8 +268,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
   dy.segment<3>(4) = omegadot;
   for (Eigen::Index i = 0; i < n_wheels; ++i) {
     dy[13 + i] = dy[13 + i] != 0.0
-                     ? (-applied_wheel[i] -
-                        r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
+                     ? (-applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
                      : 0.0;
   }
 }

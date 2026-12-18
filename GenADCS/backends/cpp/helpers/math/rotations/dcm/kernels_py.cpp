@@ -24,14 +24,14 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_dcm_kernels(py::module_ &module) {
-  module.def("axis_angle_to_dcm", &rotations::axis_angle_to_dcm);
-  module.def(
-      "rotate_vector",
-      py::overload_cast<const rotations::Matrix3 &, const rotations::Vector3 &>(
-          &rotations::rotate_vector));
-  module.def("inverse_dcm", &rotations::inverse_dcm);
-  module.def("compose_dcm", &rotations::compose_dcm);
-  module.def("relative_dcm", &rotations::relative_dcm);
-  module.def("dcm_orthogonality_error", &rotations::dcm_orthogonality_error);
-  module.def("normalize_dcm", &rotations::normalize_dcm);
+  module.def("axis_angle_to_dcm", &rotations::axis_angle_to_dcm, py::arg("axis"), py::arg("angle"));
+  module.def("rotate_vector",
+             py::overload_cast<const rotations::Matrix3 &, const rotations::Vector3 &>(
+                 &rotations::rotate_vector),
+             py::arg("dcm_b_from_i"), py::arg("vector_i"));
+  module.def("inverse_dcm", &rotations::inverse_dcm, py::arg("dcm_b_from_i"));
+  module.def("compose_dcm", &rotations::compose_dcm, py::arg("left"), py::arg("right"));
+  module.def("relative_dcm", &rotations::relative_dcm, py::arg("target"), py::arg("reference"));
+  module.def("dcm_orthogonality_error", &rotations::dcm_orthogonality_error, py::arg("matrix"));
+  module.def("normalize_dcm", &rotations::normalize_dcm, py::arg("matrix"));
 }

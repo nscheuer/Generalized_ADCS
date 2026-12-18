@@ -873,7 +873,7 @@ class CoupledRK4Propagator:
                 )
         base_out = (
             (elapsed, output, clean, reading, estimates)
-            if np.any(est_rt.kinds != 0) or orbit_rt.kind
+            if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind
             else (elapsed, output, clean, reading)
             if sensor_every
             else (elapsed, output)

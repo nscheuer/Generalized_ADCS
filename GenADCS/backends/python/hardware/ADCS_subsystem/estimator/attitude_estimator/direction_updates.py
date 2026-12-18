@@ -1,6 +1,13 @@
 """Shared magnetic and optical attitude corrections for EKF and MEKF."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 from numpy.typing import NDArray
 from ...sensors.kernels import (
@@ -10,10 +17,13 @@ from ...sensors.kernels import (
     fine_direction_available,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    fine_sun_direction_jacobian,
     mounting_dcm,
+    quaternion_error_jacobian,
     rotate_inertial_to_sensor,
     sun_in_body,
 )
+from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
     normalize_quaternion,
@@ -43,7 +53,7 @@ def measurement(q, i, config, references):
         starts,
     ) = config
     kind = code[i]
-    if kind == 1:
+    if kind == SENSOR_MAGNETOMETER:
         return vector_measurement(
             references[0],
             q,
@@ -55,7 +65,7 @@ def measurement(q, i, config, references):
             True,
             False,
         )
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         return np.array(
             [
                 scalar_sun_measurement(
@@ -73,7 +83,7 @@ def measurement(q, i, config, references):
                 )
             ]
         )
-    direction = references[1] if kind == 4 else references[2]
+    direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
     if not fine_direction_available(direction, q, ori[i], mis[i], fov[i], True, True):
         return np.full(2, np.nan)
     return fine_direction_measurement(
@@ -124,11 +134,91 @@ def coarse_sun_censoring(mean, variance, reading, i, config):
 
 
 @njit(cache=True, nogil=True)
-def latent_measurement(q, i, config, references):
+def latent_measurement(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
+) -> np.ndarray:
     """``measurement`` with the coarse Sun sensor left unclipped."""
     if config[0][i] == 3:
         return np.array([coarse_sun_latent(q, i, config, references)])
     return measurement(q, i, config, references)
+
+
+@njit(cache=True, nogil=True)
+def attitude_jacobian(
+    q: np.ndarray,
+    i: int,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    expected: np.ndarray,
+    clipped: bool,
+) -> np.ndarray:
+    """Jacobian of the prediction of direction sensor ``i`` in the left attitude error.
+
+    The derivative of ``latent_measurement`` (``clipped`` false) or
+    ``measurement`` (``clipped`` true) at ``Exp(e) * q`` with respect to
+    ``e`` at zero, one row per reading. ``expected`` is that prediction at
+    ``q``: a row that a saturation or clip holds constant is zero.
+
+    The reference turns into the sensor frame as ``M R(q) v``, which moves by
+    ``-M [R(q) v x] e``. The magnetometer reads it directly; the coarse Sun
+    sensor reads ``sensitivity * normal . M R(q) v / |v|`` (the cosine law,
+    held at zero behind the sensor when clipped); the fine sensors read the
+    two ``atan2`` angles, chained through ``fine_sun_direction_jacobian``.
+    """
+    kind = config[0][i]
+    if kind == SENSOR_MAGNETOMETER:
+        reference = references[0]
+    elif kind == SENSOR_FINE_EARTH_SENSOR:
+        reference = references[2]
+    else:
+        reference = references[1]
+    mount = mounting_dcm(config[1][i], config[2][i])
+    body = sun_in_body(reference, q)
+    rotated = -mount @ skew(body)
+    if kind == SENSOR_MAGNETOMETER:
+        for row in range(3):
+            if not abs(expected[row]) < config[7][i, 0]:
+                rotated[row, :] = 0.0
+        return rotated
+    if kind == SENSOR_COARSE_SUN_SENSOR:
+        h = np.zeros((1, 3))
+        norm = np.sqrt(np.dot(reference, reference))
+        if norm <= 0.0:
+            return h
+        normal = config[5][i]
+        if clipped:
+            lit = np.dot(normal, mount @ body) > 0.0
+            if not (lit and 0.0 < expected[0] < config[7][i, 0]):
+                return h
+        h[0] = config[7][i, 1] * (normal @ rotated) / norm
+        return h
+    return fine_sun_direction_jacobian(mount @ body) @ rotated
+
+
+@njit(cache=True, nogil=True)
+def bias_jacobian(i: int, config: tuple[np.ndarray, ...], expected: np.ndarray) -> np.ndarray:
+    """Derivative of the clipped prediction of direction sensor ``i`` in its bias.
+
+    The diagonal: reading ``k`` depends only on bias ``k``. ``expected`` is
+    the clipped prediction (``measurement``, with the bias estimate). The bias
+    adds before the clamp, so the derivative is one inside the limits and
+    zero where the clamp holds the reading: a magnetometer axis with
+    ``|expected| >= saturation``, a coarse Sun reading at zero or at
+    saturation. Behind the coarse Sun sensor the cosine is cut to zero, but
+    the bias still adds: the reading is the bias, clamped. The fine sensors
+    add their bias to the angles without a clamp.
+    """
+    kind = config[0][i]
+    saturation = config[7][i, 0]
+    if kind == SENSOR_MAGNETOMETER:
+        h = np.ones(3)
+        for row in range(3):
+            if not abs(expected[row]) < saturation:
+                h[row] = 0.0
+        return h
+    if kind == SENSOR_COARSE_SUN_SENSOR:
+        return np.array([1.0 if 0.0 < expected[0] < saturation else 0.0])
+    return np.ones(2)
 
 
 @njit(cache=True, nogil=True)
@@ -164,11 +254,11 @@ def non_detection_valid(i, config, references, sun_lit):
     has no such condition: it is silent only when the Earth is out of view.
     """
     kind = config[0][i]
-    if (kind != 4 and kind != 5) or not config[8][i]:
+    if (kind != SENSOR_FINE_SUN_SENSOR and kind != SENSOR_FINE_EARTH_SENSOR) or not config[8][i]:
         return False
-    if kind == 4 and not sun_lit:
+    if kind == SENSOR_FINE_SUN_SENSOR and not sun_lit:
         return False
-    direction = references[1] if kind == 4 else references[2]
+    direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
     if not np.all(np.isfinite(direction)) or not np.dot(direction, direction) > 0.0:
         return False
     for axis in range(2):
@@ -223,8 +313,8 @@ def ungated_measurement(q, i, config, references):
     target. They gate on the reading instead.
     """
     kind = config[0][i]
-    if kind == 4 or kind == 5:
-        direction = references[1] if kind == 4 else references[2]
+    if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
+        direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
         return fine_direction_measurement(
             direction,
             q,
@@ -286,9 +376,14 @@ def update(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     for i in range(config[0].size):
         kind = config[0][i]
-        if not config[8][i] or kind not in (1, 3, 4, 5):
+        if not config[8][i] or kind not in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        width = 3 if kind == 1 else (1 if kind == 3 else 2)
+        width = SENSOR_WIDTHS[kind]
         observed = readings[config[9][i] : config[9][i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -300,26 +395,16 @@ def update(
         if not np.all(np.isfinite(expected)):
             continue
         h = np.zeros((width, p.shape[0]))
-        eps = 1e-7
-        for j in range(4 if full else 3):
-            if full:
-                qp, qm = q.copy(), q.copy()
-                qp[j] += eps
-                qm[j] -= eps
-                qp, qm = normalize_quaternion(qp), normalize_quaternion(qm)
-            else:
-                d = np.zeros(3)
-                d[j] = eps
-                qp = multiply(rotation_vector_to_quaternion(d), q)
-                qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                latent_measurement(qp, i, config, references)
-                - latent_measurement(qm, i, config, references)
-            ) / (2 * eps)
+        attitude = attitude_jacobian(q, i, config, references, expected, False)
+        if full:
+            # Raw quaternion components, through the normalisation.
+            h[:, :4] = attitude @ quaternion_error_jacobian(q)
+        else:
+            h[:, :3] = attitude
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T
-        if kind == 3:
+        if kind == SENSOR_COARSE_SUN_SENSOR:
             # A clipped reading is not a point on the cosine law: use the
             # moments of the clipped reading. Far from the limits this
             # returns (expected, 1, noise variance) and changes nothing.
@@ -328,11 +413,11 @@ def update(
             )
             h *= slope
         residual = observed - expected
-        if kind == 4 or kind == 5:
+        if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi
         innovation = h @ p @ h.T + r
         projection = None
-        if kind == 1:
+        if kind == SENSOR_MAGNETOMETER:
             projection = magnetic_projection(
                 expected, observed, config[3][i, :3], config[7][i, 0], config[4][i, :3, :3]
             )
@@ -390,7 +475,7 @@ def update(
         # Avoid amplifying cancellation in A P A.T when R is smaller than
         # sqrt(eps) times the projected variance scale (half the digits lost).
         cols = 4 if full else 3
-        if kind == 3 and r[0, 0] < (
+        if kind == SENSOR_COARSE_SUN_SENSOR and r[0, 0] < (
             np.sqrt(np.finfo(np.float64).eps) * np.sum(h * h) * np.max(np.diag(p)[:cols])
         ):
             al = a @ _direction_factor(p)

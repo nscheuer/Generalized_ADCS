@@ -3,6 +3,7 @@
 #include "../../environment/atmosphere/SMAD/smad.hpp"
 #include "../../environment/atmosphere/space_weather/space_weather.hpp"
 #include "../../environment/native_models.hpp"
+#include "../../hardware/ADCS_subsystem/runtime_codes.hpp"
 #include "../../hardware/ADCS_subsystem/sensors/wheel_speed.hpp"
 #include <Eigen/Dense>
 #include <cstdint>
@@ -70,12 +71,12 @@ struct Runtime {
   omni::dynamics::SentmanParameters sentman;
   Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
   // Drag atmosphere: 1 NRLMSISE-00 (default), 2 tabulated SMAD (`smad`).
-  int atmosphere_kind = 1;
+  int atmosphere_kind = hardware::ATMOSPHERE_NRLMSISE00;
   std::shared_ptr<const omni::environment::SMADAtmosphere> smad;
   bool drag_force = false, drag_torque = false, srp_force = false,
        srp_torque = false, gravity_gradient = false, residual_dipole = false,
        third_body = false, magnetic_include_static = false;
-  int magnetic_kind = 0;
+  int magnetic_kind = hardware::MAGNETIC_NONE;
   // NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
   omni::environment::SpaceWeatherIndices space_weather;
   // Constant torques and body-fixed forces: noise-free sums, one noise row

@@ -93,7 +93,15 @@ def simulate(
     Python backend's ``simulate``.
     """
     # Keep the optional PyO3 extension out of package initialization.
-    from ._simulate import simulate as _rust_simulate
+    try:
+        from ._simulate import simulate as _rust_simulate
+    except ModuleNotFoundError as exc:
+        if exc.name != "GenADCS.backends.rust._simulate":
+            raise
+        hint = (
+            "From the GenADCS source root, run 'just -f build.rust.just build' in this environment."
+        )
+        raise ModuleNotFoundError(f"{exc}. {hint}", name=exc.name, path=exc.path) from exc
 
     backend, seed = run_options(backend, seed, "Rust")
     entry_models = prepare_run(

@@ -14,6 +14,8 @@
 
 `field_inertial_tesla(position_inertial_m, epoch_jd)`, also available as `field(...)`, takes an inertial (GCRF) position in metres and a UTC Julian date. It returns the field vector in tesla in the same inertial axes. The position is rotated to the Earth-fixed frame with the library's GCRF to ECEF conversion, the Gauss coefficients are evaluated at the geocentric radius, colatitude and longitude, and the result is rotated back. Only the internal (core and crust) field is modelled; there is no external or ring-current field. The evaluation raises `ValueError` for a position at the origin. UT1 is taken equal to UTC.
 
+`field_and_rate_inertial_tesla(position_inertial_m, velocity_inertial_m_s, epoch_jd)` returns the GCRF field in tesla and its derivative along the trajectory in tesla per second. The rate includes spacecraft motion, Earth rotation and the time variation of the model coefficients. Near either Earth-fixed pole the models evaluate the same harmonics in Cartesian coordinates. A crossing of the rotation axis has a finite field rate even though longitude is undefined there.
+
 The field depends on the epoch. Give `State.orbit.julian_date` a date inside the valid range of the model you choose.
 
 ## Selecting a model
@@ -31,7 +33,7 @@ The compiled propagators evaluate `IGRF14`, `WMM` and `CHAOS8`, and no other cla
 
 ```{eval-rst}
 .. autoclass:: GenADCS.backends.python.environment.magnetic_field_model.magnetic_field_model.MagneticFieldModel
-   :members: field_inertial_tesla, field
+   :members: field_inertial_tesla, field, field_and_rate_inertial_tesla
 
 .. autoclass:: GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14.IGRF14
    :show-inheritance:

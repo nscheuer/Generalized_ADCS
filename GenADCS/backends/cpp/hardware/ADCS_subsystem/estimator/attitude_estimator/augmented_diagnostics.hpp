@@ -71,10 +71,10 @@ inline Eigen::VectorXd
 augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
                   const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                   const Eigen::VectorXd &aug_state, Eigen::Index bias_offset) {
-  if (sensor.code == 0 || sensor.code == 2) {
+  if (sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
     const Q mount =
         (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-    if (sensor.code == 2) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Q predicted = (mount * quat(q)).normalized();
       return logmap(quat(observed).normalized() * predicted.conjugate());
     }
@@ -93,7 +93,9 @@ augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
   Eigen::VectorXd post(observed.size());
   for (Eigen::Index j = 0; j < observed.size(); ++j) {
     const double value = observed[j] - expected[j];
-    post[j] = sensor.code == 4 || sensor.code == 5 ? wrap_angle(value) : value;
+    post[j] = sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR
+                  ? wrap_angle(value)
+                  : value;
   }
   return post;
 }

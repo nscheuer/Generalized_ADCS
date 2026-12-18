@@ -68,9 +68,6 @@ mod test_augmented_attitude_mekf;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_base.rs"]
 mod test_base;
 #[cfg(test)]
-#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_process_model.rs"]
-mod test_process_model;
-#[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_censored_measurement.rs"]
 mod test_censored_measurement;
 #[cfg(test)]
@@ -85,6 +82,12 @@ mod test_fine_sensor_no_reading;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_handoff.rs"]
 mod test_handoff;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_measurement_jacobians.rs"]
+mod test_measurement_jacobians;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_process_model.rs"]
+mod test_process_model;
 
 pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;

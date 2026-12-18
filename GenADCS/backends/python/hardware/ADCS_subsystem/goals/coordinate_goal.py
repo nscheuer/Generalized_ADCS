@@ -14,6 +14,10 @@ from GenADCS.backends.python.helpers.math.frames.conversions import (
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
+from GenADCS.backends.shared.earth_constants import (
+    EARTH_EQUATORIAL_RADIUS_M,
+    WGS84_INVERSE_FLATTENING,
+)
 from GenADCS.backends.shared.renamed import accept_alt
 
 from ._orbital_kernels import frame_reference, pointing_reference, unit_rate
@@ -22,8 +26,8 @@ from .goal import Goal, validate_reference_state, validate_vector
 # Forward-motion compensation (CoordinateFMCGoal).
 # Earth rotation rate relative to inertial space [rad/s], as in the atmosphere model.
 _EARTH_RATE = EARTH_ROTATION_RATE_RAD_S
-_WGS84_A = 6378137.0  # WGS84 semi-major axis [m]
-_WGS84_B = 6378137.0 * (1.0 - 1.0 / 298.257223563)  # WGS84 semi-minor axis [m]
+_WGS84_A = EARTH_EQUATORIAL_RADIUS_M  # WGS84 semi-major axis [m]
+_WGS84_B = EARTH_EQUATORIAL_RADIUS_M * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING)  # semi-minor [m]
 _FMC_MIN_SIN_ELEVATION = math.sin(math.radians(1.0))  # limb margin: 1 deg
 _FMC_NEWTON_ITERATIONS = 20
 _FMC_NEWTON_TOLERANCE_S = 1e-9
@@ -312,7 +316,8 @@ def _coordinate_fmc_rate(
     if np.linalg.norm(position_gcrf) == 0.0:
         raise ValueError("coordinate FMC goal is undefined at zero position")
     # Work in the inertial frame that coincides with the Earth-fixed frame now.
-    gcrf_to_frame = np.ascontiguousarray(ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T)
+    frame_to_gcrf = np.ascontiguousarray(ecef_to_gcrf_matrix(epoch_jd, epoch_jd))
+    gcrf_to_frame = np.ascontiguousarray(frame_to_gcrf.T)
     position = gcrf_to_frame @ np.ascontiguousarray(position_gcrf)
     velocity = gcrf_to_frame @ np.ascontiguousarray(velocity_gcrf)
 
@@ -333,7 +338,6 @@ def _coordinate_fmc_rate(
     if not in_pass:
         z_axis, z_dot = unit_rate(-position, -velocity)
 
-    frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
     z_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_axis)
     z_dot_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_dot)
     if not constrain_roll:
@@ -402,7 +406,7 @@ class CoordinateGoal(Goal):
             raise ValueError("latitude must be between -90 and 90 degrees")
         if not -180.0 <= lon <= 180.0:
             raise ValueError("longitude must be between -180 and 180 degrees")
-        if alt_km < -6378.137:
+        if alt_km < -EARTH_EQUATORIAL_RADIUS_M / 1000.0:
             raise ValueError("altitude is below the WGS84 ellipsoid center")
         self.lat_deg = lat
         self.lon_deg = lon
@@ -417,8 +421,8 @@ class CoordinateGoal(Goal):
     def geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
         lat = math.radians(lat_deg)
         lon = math.radians(lon_deg)
-        semi_major = 6378137.0
-        flattening = 1.0 / 298.257223563
+        semi_major = EARTH_EQUATORIAL_RADIUS_M
+        flattening = 1.0 / WGS84_INVERSE_FLATTENING
         eccentricity_sq = flattening * (2.0 - flattening)
         altitude_m = alt_km * 1000.0
         prime_vertical = semi_major / math.sqrt(
