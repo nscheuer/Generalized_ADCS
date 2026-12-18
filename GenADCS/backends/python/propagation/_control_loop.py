@@ -679,7 +679,7 @@ def init_control_loop_state(
             sensor_config,
             orbit_rt,
         )
-        active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
+        active_obc_mode, cmd_m_0, cmd_g_0, _, _ = _step_obc_core(
             y,
             0.0,
             initial_jd,
@@ -697,18 +697,9 @@ def init_control_loop_state(
             init_speed,
             init_onboard,
             pending,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, init_obc_state, 0.0, orbit_rt)
-        if entered_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.state_thruster_mask[entered_0], runtime.thruster_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
         pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
             pending_cmd_mode, pending_cmd_goal, cmd_m_0, cmd_g_0
         )
@@ -821,7 +812,7 @@ def step_obc_and_sm(
             if est_work[UNAVAILABLE]:
                 cov_trace = np.nan
         previous_obc_mode = active_obc_mode
-        active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
+        active_obc_mode, cmd_m, cmd_g, entered_s, _ = _step_obc_core(
             y,
             elapsed_s,
             cur_jd,
@@ -839,20 +830,10 @@ def step_obc_and_sm(
             body_rate,
             onboard,
             pending,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, previous_obc_mode, elapsed_s, orbit_rt)
-        if entered_s >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_s], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_s], mtq_enabled)
-            apply_hw_mask(obc_runtime.state_thruster_mask[entered_s], runtime.thruster_enabled)
-            hw_dirty = True
-        if fired_tc >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
-            hw_dirty = True
+        hw_dirty = entered_s >= 0
         pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
             pending_cmd_mode, pending_cmd_goal, cmd_m, cmd_g
         )

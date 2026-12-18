@@ -523,7 +523,7 @@ def estimator_tick(
         estimates[row, : estimates.shape[1] - orbit_width] = np.nan
         if live.previous_wheel_momenta.size:
             live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
-        est_work[TERMINAL] = 1
+        est_work[TERMINAL] = est_idx
         return _unavailable(est_work, changes)
     if status > 0:
         est_work[PREDICTION_GAP] = 0

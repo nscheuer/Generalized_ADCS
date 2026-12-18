@@ -1232,8 +1232,9 @@ fn enter_state(
         }
     }
     refresh_next_timed(target, obc, work);
-    // ACE debounce timers restart when the top-level mode changes.
-    if obc.state_root[prev] != obc.state_root[target] {
+    // A latched fault suspends monitoring, so no ACE window can span it.
+    // Keep uninterrupted windows across normal submode switches.
+    if work[3] != 0.0 || obc.state_root[prev] != obc.state_root[target] {
         for slot in work.iter_mut().skip(after_base + obc.n_after_timers) {
             *slot = -1.0;
         }
@@ -1612,7 +1613,6 @@ pub fn step_obc_core(
         sun_pos,
         est_valid,
         rate_norm(y[4], y[5], y[6]),
-        PendingReadings::default(),
         None,
     )
 }
@@ -1621,6 +1621,45 @@ pub fn step_obc_core(
 /// one tick. A fault can return before the command cursor advances at all.
 #[allow(clippy::too_many_arguments)]
 pub fn step_obc_with_matches(
+    y: &[f64],
+    elapsed_s: f64,
+    epoch_jd: f64,
+    dt_obc: f64,
+    obc: &OBCRuntime,
+    work: &mut [f64],
+    ace_rad: f64,
+    cov_trace: f64,
+    in_eclipse: bool,
+    rate_err: f64,
+    sun_pos: [f64; 3],
+    est_valid: bool,
+    body_rate: f64,
+    matches: Option<&mut [bool]>,
+) -> (usize, i64, i64, i64, i64) {
+    step_obc_with_entries(
+        y,
+        elapsed_s,
+        epoch_jd,
+        dt_obc,
+        obc,
+        work,
+        ace_rad,
+        cov_trace,
+        in_eclipse,
+        rate_err,
+        sun_pos,
+        est_valid,
+        body_rate,
+        PendingReadings::default(),
+        matches,
+        |_, _| {},
+    )
+}
+
+/// Report each actual entry and its optional telecommand transition in
+/// execution order. A poll can accept several commands, including self-loops.
+#[allow(clippy::too_many_arguments)]
+pub fn step_obc_with_entries(
     y: &[f64],
     elapsed_s: f64,
     epoch_jd: f64,
@@ -1636,6 +1675,7 @@ pub fn step_obc_with_matches(
     body_rate: f64,
     pending: PendingReadings,
     mut matches: Option<&mut [bool]>,
+    mut on_entry: impl FnMut(usize, Option<usize>),
 ) -> (usize, i64, i64, i64, i64) {
     work[UNAVAILABLE_SLOT] = 0.0;
     let mut state = work[0] as usize;
@@ -1723,6 +1763,7 @@ pub fn step_obc_with_matches(
                     }
                 }
                 let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
+                on_entry(st, None);
                 eval_entry_conditions(
                     st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
                     rate_err, sun_pos, est_valid, body_rate,
@@ -1752,6 +1793,7 @@ pub fn step_obc_with_matches(
                     let tr_goal = obc.tc_trans_goal[k];
                     let override_goal = if tl_goal >= 0 { tl_goal } else { tr_goal };
                     let (st, cm, cg) = enter_state(target, elapsed_s, obc, work, override_goal);
+                    on_entry(st, Some(k));
                     state = st;
                     entered_state = st as i64;
                     fired_tc_idx = k as i64;
@@ -1803,6 +1845,7 @@ pub fn step_obc_with_matches(
                     work[3] = 0.0;
                 }
                 let (st, cm, cg) = enter_state(tgt, elapsed_s, obc, work, -1);
+                on_entry(st, None);
                 state = st;
                 // The transition that fired starts again even when its target
                 // lies inside its own source set.
@@ -1816,14 +1859,16 @@ pub fn step_obc_with_matches(
         }
     }
 
-    // Check each OBC tick. As the spacecraft climbs the horizon moves too.
+    // A newly entered mode cannot take an automatic exit until the next poll.
+    // Still evaluate the general conditions below to start HoldFor at entry.
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && !y[7..10].iter().all(|v| v.is_finite()) {
+    let check_fov = entered_state < 0 && fov_start < fov_end;
+    if check_fov && !y[7..10].iter().all(|v| v.is_finite()) {
         if work[UNAVAILABLE_SLOT] == 0.0 {
             work[UNAVAILABLE_SLOT] = (obc.cond_trans_target.len() + fov_start + 1) as f64;
         }
-    } else if fov_start < fov_end {
+    } else if check_fov {
         let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
         let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
         for k in fov_start..fov_end {
@@ -1840,6 +1885,7 @@ pub fn step_obc_with_matches(
                     work[3] = 0.0;
                 }
                 let (st, cm, cg) = enter_state(fov_target, elapsed_s, obc, work, obc.fov_goal[k]);
+                on_entry(st, None);
                 state = st;
                 entered_state = st as i64;
                 (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
@@ -1888,6 +1934,7 @@ pub fn step_obc_with_matches(
                     }
                     let (st, cm, cg) =
                         enter_state(cond_target, elapsed_s, obc, work, obc.cond_trans_goal[k]);
+                    on_entry(st, None);
                     state = st;
                     restart_fired_timers(
                         obc.cond_trans_op_start[k],

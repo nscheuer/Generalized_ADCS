@@ -152,6 +152,7 @@ pub(super) fn simulate_uncoupled(
         &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
+    sampler.ignore_thruster_force = ignore_thruster_force;
     let sensor_interval = dt * sensor_every as f64;
     let obc_every: usize = active_obc(obc)?
         .and_then(|o| o.getattr("N").ok())

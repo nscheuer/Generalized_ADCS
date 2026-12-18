@@ -662,6 +662,7 @@ def _force_and_torque(
     epoch_jd: float,
     p: _Runtime,
     conditions: tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray],
+    ignore_thruster_force: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Sum inertial acceleration and body torque in one pass using a precomputed DCM."""
     density, relative_velocity, sun, moon, illumination, field = conditions
@@ -731,7 +732,8 @@ def _force_and_torque(
                     f_i = mag * p.thruster_axes[i]
                     force_body += f_i
                     torque += np.cross(p.thruster_arms[i], f_i)
-        force += rot.T @ force_body
+        if not ignore_thruster_force:
+            force += rot.T @ force_body
     if p.body_fixed_force:
         force += rot.T @ p.disturbance_force_b
     applied_wheel = p.wheel_commands
@@ -749,7 +751,11 @@ def _force_and_torque(
 
 @njit(cache=True, nogil=True)
 def _derivative(
-    y: np.ndarray, epoch_jd: float, plant: _Runtime, step_start: np.ndarray | None = None
+    y: np.ndarray,
+    epoch_jd: float,
+    plant: _Runtime,
+    step_start: np.ndarray | None = None,
+    ignore_thruster_force: bool = False,
 ) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
@@ -758,7 +764,9 @@ def _derivative(
     velocity = y[10:13]
     conditions = _environment_conditions(position, velocity, epoch_jd, plant)
     rot = quaternion_to_dcm(q)
-    acceleration, torque = _force_and_torque(position, rot, epoch_jd, plant, conditions)
+    acceleration, torque = _force_and_torque(
+        position, rot, epoch_jd, plant, conditions, ignore_thruster_force
+    )
 
     # ADCS/Satellite uses total inertia in H and inertia excluding rotor spin
     # axes in the angular-acceleration solve.
