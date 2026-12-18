@@ -15,6 +15,14 @@ from GenADCS.backends.shared.simulationresult.satellite_configuration import (
 )
 
 MODES = ("single", "spaghetti", "1sigma", "10-90")
+_DIAGNOSTICS = {
+    "measurement_innovation",
+    "measurement_residual",
+    "measurement_innovation_covariance",
+    "kalman_gain",
+    "normalized_innovation_squared",
+    "normalized_estimation_error_squared",
+}
 
 
 def _runs(sim):
@@ -44,6 +52,18 @@ class Subplot:
             raise ValueError(f"{self.field} was not recorded for {self.satellite}")
         return satellite.times_s, np.asarray(values, dtype=float)
 
+    def _line_style(self, values):
+        style = dict(self.plot_kwargs)
+        if self.field in _DIAGNOSTICS and "marker" not in style and "markevery" not in style:
+            # A sample with no finite neighbour has no line segment to draw.
+            valid = np.isfinite(values)
+            isolated = valid.copy()
+            isolated[1:] &= ~valid[:-1]
+            isolated[:-1] &= ~valid[1:]
+            if isolated.any():
+                style.update(marker=".", markevery=np.flatnonzero(isolated))
+        return style
+
     def draw(self, ax, runs, mode):
         series = [self._series(run) for run in runs]
         width = series[0][1].shape[1]
@@ -57,10 +77,12 @@ class Subplot:
         colors = self.colors or [None] * width
         if mode == "single":
             series = series[:1]
+        if getattr(self, "_auto_rank_labels", False):
+            labels = _measurement_rank_labels(series, self.field)
         if mode in ("single", "spaghetti"):
             for index, (times, values) in enumerate(series):
                 for component in range(width):
-                    style = dict(self.plot_kwargs)
+                    style = self._line_style(values[:, component])
                     if mode == "spaghetti":
                         style.setdefault("alpha", max(0.15, 1 / len(series) ** 0.5))
                     if colors[component] is not None:
@@ -80,7 +102,7 @@ class Subplot:
                 center = np.median(samples, axis=0)
                 low, high = np.percentile(samples, [10, 90], axis=0)
             for component in range(width):
-                style = dict(self.plot_kwargs)
+                style = self._line_style(center[:, component])
                 if colors[component] is not None:
                     style.setdefault("color", colors[component])
                 line, = ax.plot(times, center[:, component], label=labels[component], **style)
@@ -322,11 +344,66 @@ class EstimatedRatePlot(Subplot):
         super().__init__("estimated_rate", **kwargs)
 
 
+def _measurement_rank_labels(series, field):
+    """Order by rank when a panel mixes two- and three-axis observations."""
+    widths = set()
+    for _, values in series:
+        widths.update(np.unique(np.isfinite(values).sum(axis=1)))
+    if 3 in widths:
+        ranks = (
+            ("largest", "second largest", "third largest")
+            if 2 in widths
+            else ("largest", "middle", "smallest")
+        )
+    elif 2 in widths:
+        ranks = ("largest", "smallest")
+    else:
+        ranks = ("largest",)
+    suffix = " singular value" if field == "kalman_gain" else ""
+    return [rank + suffix for rank in ranks] + ["_nolegend_"] * (3 - len(ranks))
+
+
+def _measurement_summary(matrices, option, *, covariance=False):
+    """Reduce only the active measurement coordinates at each tick.
+
+    A scalar or two-angle update pads unused columns (and covariance rows)
+    with NaN. Leave missing ticks and malformed blocks as gaps in the plot.
+    """
+    out = np.full((len(matrices), 1 if option == "trace" else 3), np.nan)
+    for width in (1, 2, 3):
+        rows = width if covariance else matrices.shape[1]
+        block = matrices[:, :rows, :width]
+        valid = np.all(np.isfinite(block), axis=(1, 2))
+        if width < 3:
+            valid &= np.all(np.isnan(matrices[:, :, width:]), axis=(1, 2))
+            if covariance:
+                valid &= np.all(np.isnan(matrices[:, width:, :width]), axis=(1, 2))
+        if not np.any(valid):
+            continue
+        active = block[valid]
+        if option == "trace":
+            if covariance:
+                out[valid, 0] = np.sqrt(np.maximum(np.trace(active, axis1=1, axis2=2), 0.0))
+            else:
+                out[valid, 0] = np.linalg.norm(active, axis=(1, 2))
+        elif covariance:
+            symmetric = 0.5 * (active + np.swapaxes(active, 1, 2))
+            out[valid, :width] = np.sqrt(np.maximum(np.linalg.eigvalsh(symmetric)[:, ::-1], 0.0))
+        else:
+            out[valid, :width] = np.linalg.svd(active, compute_uv=False)
+    return out
+
+
 class _EstimatedCovariancePlot(Subplot):
     def __init__(self, field, *, option="individual", **kwargs):
         if option not in ("individual", "trace", "eigenvalues"):
             raise ValueError("option must be 'individual', 'trace', or 'eigenvalues'")
         self.option = option
+        self._auto_rank_labels = (
+            field == "measurement_innovation_covariance"
+            and option == "eigenvalues"
+            and "labels" not in kwargs
+        )
         if "labels" not in kwargs:
             kwargs["labels"] = (("trace",) if option == "trace" else
                                 ("largest", "middle", "smallest") if option == "eigenvalues" else
@@ -336,6 +413,8 @@ class _EstimatedCovariancePlot(Subplot):
     def _series(self, run):
         times, values = super()._series(run)
         matrices = values.reshape((-1, 3, 3))
+        if self.field == "measurement_innovation_covariance" and self.option != "individual":
+            return times, _measurement_summary(matrices, self.option, covariance=True)
         if self.option == "trace":
             return times, np.sqrt(np.maximum(np.trace(matrices, axis1=1, axis2=2), 0.0))[:, None]
         if self.option == "eigenvalues":
@@ -573,21 +652,21 @@ class MeasurementInnovationPlot(Subplot):
             raise ValueError("option must be 'individual' or 'trace'")
         self.option = option
         kwargs.setdefault("title", "Measurement Innovation")
-        kwargs.setdefault("ylabel", "Innovation [rad]")
+        kwargs.setdefault("ylabel", "Innovation")
         kwargs.setdefault("labels", ("magnitude",) if option == "trace" else ("x", "y", "z"))
         super().__init__("measurement_innovation", **kwargs)
 
     def _series(self, run):
         times, values = super()._series(run)
         if self.option == "trace":
-            return times, np.linalg.norm(values, axis=1)[:, None]
+            return times, _measurement_summary(values[:, None, :], self.option)
         return times, values
 
 
 class MeasurementInnovationCovariancePlot(_EstimatedCovariancePlot):
     def __init__(self, *, option="individual", **kwargs):
         kwargs.setdefault("title", "Measurement Innovation Covariance")
-        kwargs.setdefault("ylabel", "Innovation standard deviation [rad]")
+        kwargs.setdefault("ylabel", "Innovation standard deviation")
         super().__init__("measurement_innovation_covariance", option=option, **kwargs)
 
 
@@ -620,13 +699,15 @@ class MeasurementResidualPlot(Subplot):
             raise ValueError("option must be 'individual' or 'trace'")
         self.option = option
         kwargs.setdefault("title", "Measurement Residual")
-        kwargs.setdefault("ylabel", "Residual [rad]")
+        kwargs.setdefault("ylabel", "Residual")
         kwargs.setdefault("labels", ("magnitude",) if option == "trace" else ("x", "y", "z"))
         super().__init__("measurement_residual", **kwargs)
 
     def _series(self, run):
         times, values = super()._series(run)
-        return (times, np.linalg.norm(values, axis=1, keepdims=True)) if self.option == "trace" else (times, values)
+        if self.option == "trace":
+            return times, _measurement_summary(values[:, None, :], self.option)
+        return times, values
 
 
 class KalmanGainPlot(Subplot):
@@ -634,6 +715,7 @@ class KalmanGainPlot(Subplot):
         if option not in ("individual", "trace", "eigenvalues"):
             raise ValueError("option must be 'individual', 'trace', or 'eigenvalues'")
         self.option = option
+        self._auto_rank_labels = option == "eigenvalues" and "labels" not in kwargs
         kwargs.setdefault("title", "Kalman Gain")
         kwargs.setdefault("ylabel", "Gain")
         kwargs.setdefault("labels", tuple(f"K{i}" for i in range(18)) if option == "individual" else
@@ -642,15 +724,8 @@ class KalmanGainPlot(Subplot):
 
     def _series(self, run):
         times, values = super()._series(run)
-        matrices = values.reshape((-1, 6, 3))
-        if self.option == "trace":
-            return times, np.linalg.norm(matrices, axis=(1, 2))[:, None]
-        if self.option == "eigenvalues":
-            # Rows that were not recorded are NaN; svd raises on them.
-            out = np.full((matrices.shape[0], 3), np.nan)
-            valid = np.all(np.isfinite(matrices), axis=(1, 2))
-            out[valid] = np.linalg.svd(matrices[valid], compute_uv=False)
-            return times, out
+        if self.option != "individual":
+            return times, _measurement_summary(values.reshape((-1, 6, 3)), self.option)
         return times, values
 
 
