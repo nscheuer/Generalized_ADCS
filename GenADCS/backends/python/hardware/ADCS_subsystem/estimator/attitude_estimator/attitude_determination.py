@@ -314,10 +314,10 @@ def _css_solve(
     gates: NDArray[np.float64],
     use: NDArray[np.bool_],
     count: int,
-) -> tuple[bool, NDArray[np.float64], NDArray[np.float64], float]:
+) -> tuple[bool, NDArray[np.float64], NDArray[np.float64], float, NDArray[np.float64]]:
     """Ridge least-squares Sun direction over the rows marked in ``use``.
 
-    Returns ``(found, sun, unit direction, angular sigma)``; see
+    Returns ``(found, sun, unit direction, angular sigma, clean noise covariance)``; see
     :func:`coarse_sun_direction`.
     """
     information = np.zeros((3, 3))
@@ -330,7 +330,7 @@ def _css_solve(
             gate = max(gate, gates[k])
     ridge = CSS_RIDGE * np.trace(information)
     if not np.isfinite(ridge) or ridge <= 0.0:
-        return False, np.zeros(3), np.zeros(3), 0.0
+        return False, np.zeros(3), np.zeros(3), 0.0, np.zeros((3, 3))
     # Solve for the direction and the noise response to each independent
     # face together. Forming M N M loses precision for a tilted rank-one N.
     system: np.ndarray[tuple[int, int], np.dtype[np.float64]] = information + ridge * np.eye(3)
@@ -344,7 +344,7 @@ def _css_solve(
     sun = solved[:, 0].copy()
     length = np.sqrt(np.dot(sun, sun))
     if not np.isfinite(length) or length <= 0.0:
-        return False, np.zeros(3), np.zeros(3), 0.0
+        return False, np.zeros(3), np.zeros(3), 0.0, np.zeros((3, 3))
     response = np.ascontiguousarray(solved[:, 4:])
     noise_covariance = response @ response.T
     unit = sun / length
@@ -353,18 +353,83 @@ def _css_solve(
     shortfall = max(0.0, 1.0 - length - CSS_LIT_SIGMAS * length_sigma)
     if 1.0 - shortfall < CSS_MIN_SEEN:
         # Most of the Sun vector is unseen: no usable direction.
-        return False, np.zeros(3), np.zeros(3), 0.0
+        return False, np.zeros(3), np.zeros(3), 0.0, np.zeros((3, 3))
     unseen = gate * gate + shortfall * (2.0 - shortfall)
     covariance = noise_covariance + unseen * solved[:, 1:4]
     sigma = max(_angular_sigma(sun, covariance), SIGMA_FLOOR)
-    return True, sun, unit, sigma
+    return True, sun, unit, sigma, noise_covariance
 
 
 @njit(cache=True, nogil=True)
-def coarse_sun_direction(readings, config, weights):
+def _css_check_bounds(
+    axes: NDArray[np.float64],
+    use: NDArray[np.bool_],
+    bounds: NDArray[np.float64],
+    sun: NDArray[np.float64],
+    unit: NDArray[np.float64],
+    sigma: float,
+    noise: NDArray[np.float64],
+) -> tuple[bool, NDArray[np.float64], float]:
+    """Use the unit sphere to recover a missing sign only if the rails resolve it.
+
+    The clipped faces carry no equality weight. Propagate clean face
+    noise through the selected branch of the unit sphere.
+    """
+    first = -1
+    perpendicular = np.zeros(3)
+    span = 0.0
+    for i in range(use.size):
+        if use[i]:
+            if first < 0:
+                first = i
+            else:
+                cross = np.cross(axes[first], axes[i])
+                length = np.linalg.norm(cross)
+                if length > span:
+                    span = length
+                    perpendicular = cross / length
+    # With a full span the clean fit already selects the direction. A
+    # single independent axis leaves a circle, except at normal incidence.
+    planar = span >= PARALLEL_SINE
+    for i in range(use.size):
+        if use[i] and abs(np.dot(axes[i], perpendicular)) > PARALLEL_SINE:
+            planar = False
+    if planar:
+        in_plane = sun - np.dot(sun, perpendicular) * perpendicular
+        missing2 = 1.0 - np.dot(in_plane, in_plane)
+        if missing2 > CSS_LIT_SIGMAS * CSS_RIDGE:
+            offset = np.sqrt(missing2) * perpendicular
+            plus = in_plane + offset
+            minus = in_plane - offset
+            allow_plus = True
+            allow_minus = True
+            for i in range(use.size):
+                if bounds[i] > 0.0:
+                    allow_plus &= np.dot(axes[i], plus) >= bounds[i]
+                    allow_minus &= np.dot(axes[i], minus) >= bounds[i]
+            if allow_plus == allow_minus:
+                return False, np.zeros(3), 0.0
+            # For h = +/-sqrt(1 - p.p), dh = -p.dp/h. The in-plane
+            # perturbation and its completion are perpendicular.
+            trace = np.trace(noise) - perpendicular @ noise @ perpendicular
+            trace += (in_plane @ noise @ in_plane) / missing2
+            angular = np.sqrt(0.5 * max(0.0, trace))
+            return True, plus if allow_plus else minus, max(SIGMA_FLOOR, angular)
+    elif span < PARALLEL_SINE and np.dot(sun, sun) < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE:
+        return False, np.zeros(3), 0.0
+    for i in range(use.size):
+        if bounds[i] > 0.0 and np.dot(axes[i], unit) < bounds[i]:
+            return False, np.zeros(3), 0.0
+    return True, unit, sigma
+
+
+@njit(cache=True, nogil=True)
+def coarse_sun_direction(
+    readings: NDArray[np.float64], config: SensorConfig, weights: NDArray[np.float64]
+) -> tuple[bool, NDArray[np.float64], float]:
     """One body-frame Sun direction from all lit coarse Sun sensors.
 
-    Each lit sensor ``i`` (finite reading whose value minus bias exceeds
+    Each unsaturated lit sensor ``i`` (finite reading whose value minus bias exceeds
     ``CSS_LIT_SIGMAS`` noise standard deviations, or is positive when the
     noise is zero) gives one row of the cosine model ``a_i . s = c_i`` with
     ``a_i`` its unit normal in the body frame, ``c_i = (y_i - bias_i) /
@@ -383,6 +448,10 @@ def coarse_sun_direction(readings, config, weights):
     A sensor whose normal points away from that solution cannot be lit (its
     reading is noise above the gate), so such sensors are dropped and the
     least squares solved once more.
+
+    Upper-rail readings give lower bounds after allowing three noise
+    standard deviations. They can resolve the sign of a missing component.
+    Withhold a contradictory or ambiguous fit.
 
     Returns ``(found, unit direction, angular sigma)``.
     """
@@ -405,6 +474,8 @@ def coarse_sun_direction(readings, config, weights):
     cosines = np.zeros(n)
     infos = np.zeros(n)
     gates = np.zeros(n)
+    bounds = np.zeros(n)
+    clipped = False
     count = 0
     for i in range(n):
         if not enabled[i] or code[i] != SENSOR_COARSE_SUN_SENSOR:
@@ -425,25 +496,33 @@ def coarse_sun_direction(readings, config, weights):
         scale = sensitivity * panel_norm
         sigma = max(noise / scale, SIGMA_FLOOR)
         axes[count] = panel / panel_norm
+        ceiling = scalars[i, 0]
+        if ceiling > 0.0 and value >= ceiling:
+            bounds[count] = (ceiling - bias[i, 0] - CSS_LIT_SIGMAS * noise) / scale
+            clipped = True
         cosines[count] = min(signal / scale, 1.0)
         infos[count] = _sensor_weight(weights, i) / (sigma * sigma)
         gates[count] = CSS_LIT_SIGMAS * noise / scale
         count += 1
     if count == 0:
         return False, np.zeros(3), 0.0
-    use = np.ones(count, dtype=np.bool_)
-    found, sun, unit, sigma = _css_solve(axes, cosines, infos, gates, use, count)
+    use = bounds[:count] <= 0.0
+    found, sun, unit, sigma, noise_covariance = _css_solve(axes, cosines, infos, gates, use, count)
     if not found:
         return False, np.zeros(3), 0.0
     dropped = False
     for k in range(count):
-        if np.dot(axes[k], sun) <= 0.0:
+        if use[k] and np.dot(axes[k], sun) <= 0.0:
             use[k] = False
             dropped = True
     if dropped:
-        found, sun, unit, sigma = _css_solve(axes, cosines, infos, gates, use, count)
+        found, sun, unit, sigma, noise_covariance = _css_solve(
+            axes, cosines, infos, gates, use, count
+        )
         if not found:
             return False, np.zeros(3), 0.0
+    if clipped:
+        return _css_check_bounds(axes, use, bounds, sun, unit, sigma, noise_covariance)
     return True, unit, sigma
 
 
