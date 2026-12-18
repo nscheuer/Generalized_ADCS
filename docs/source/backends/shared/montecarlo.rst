@@ -82,7 +82,10 @@ unsupported wheel and magnetorquer bias and misalignment fields still raise.
 When a filter predicts disturbance torques, it uses the model's panels and
 thruster geometry, along with the commanded thruster schedule. A sampled
 static residual magnetic dipole changes the plant. Its prediction uses
-the original dynamics setting unless the trial uses ``"as_built"``.
+the original dynamics setting by default. To override that assumption
+for every trial, pass ``model_satellite=with_model_dipole(design, vector)``
+with a body-frame moment in A m². The ``"as_built"`` option instead
+supplies each draw's realized moment.
 The environment and the filter's choice of prediction terms stay shared.
 
 An ``MCConfig.custom`` sampler receives an independent copy of each trial's

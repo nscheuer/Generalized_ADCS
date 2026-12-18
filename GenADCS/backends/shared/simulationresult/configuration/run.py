@@ -96,6 +96,7 @@ def encode_run(
     block = _header(backend, object_backend(environment, backend), constellation, seed)
     block["one_satellite"] = bool(one_satellite)
     block["model_is_satellite"] = bool(model_is_satellite)
+    block["explicit_dipoles"] = True
     block["environment"] = codecs.encode_environment(environment)
     block["dynamics"] = [codecs.encode_dynamics(d, environment) for d in _as_list(dynamics)]
     block["states"] = [codecs.encode_state(s, environment) for s in _as_list(states)]
@@ -192,6 +193,32 @@ def _restore_models(configuration, satellites, target, common) -> None:
         common[name] = decode(models)
 
 
+def _restore_legacy_dipoles(satellites, dynamics, count, fleet, common):
+    """Old fixed predictors inherited the recorded dynamics, even with a separate model."""
+    from ...montecarlo_model import _hardware, _predicts_dipole, with_model_dipole
+
+    key = "model_satellites" if fleet else "model_satellite"
+    models = common.get(key)
+    models = list(models) if isinstance(models, list) else [models] * count
+    restored = False
+    for i in range(count):
+        sat = satellites[0 if len(satellites) == 1 else i]
+        model = models[i]
+        if hasattr(model, "model_residual_dipole") or not _predicts_dipole(sat):
+            continue
+        if model is None:
+            model = _hardware(sat, calibrated=False)
+        models[i] = with_model_dipole(model, dynamics[0 if len(dynamics) == 1 else i])
+        restored = True
+    if restored:
+        warnings.warn(
+            "Replaying legacy residual_dipole prediction with the saved dynamics moment.",
+            ConfigurationWarning,
+            stacklevel=3,
+        )
+        common[key] = models if fleet else models[0]
+
+
 def inputs(result, backend: str | None = None) -> dict:
     """Rebuild the keyword arguments of the call that made ``result``."""
     configuration = check(result.configuration)
@@ -227,9 +254,13 @@ def inputs(result, backend: str | None = None) -> dict:
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
     _restore_models(configuration, satellites, target, common)
+    if not configuration["constellation"] and configuration.get("model_is_satellite", False):
+        common["model_satellite"] = satellites[0]
+    if not configuration.get("explicit_dipoles", False):
+        _restore_legacy_dipoles(
+            satellites, dynamics, len(states), configuration["constellation"], common
+        )
     if not configuration["constellation"]:
-        if configuration.get("model_is_satellite", False):
-            common["model_satellite"] = satellites[0]
         return {"satellite": satellites[0], "dynamics": dynamics[0], "state": states[0], **common}
     return {
         "satellites": satellites[0] if len(satellites) == 1 else satellites,

@@ -557,6 +557,15 @@ def run_estimators(adcs: Any) -> list[Any]:
     return found
 
 
+def predicts_fixed_dipole(estimator: Any) -> bool:
+    """An estimated dipole replaces the fixed term, even if both were selected."""
+    return (
+        getattr(estimator, "propagation", None) == "dynamics"
+        and "residual_dipole" in getattr(estimator, "disturbance_torques", ())
+        and not getattr(estimator, "estimate_residual_dipole", False)
+    )
+
+
 def resolve_estimator_models(
     satellite: Any,
     model_satellite: Any = None,
