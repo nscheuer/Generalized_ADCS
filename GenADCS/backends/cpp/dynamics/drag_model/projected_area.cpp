@@ -9,14 +9,19 @@ std::pair<V, V> drag_with_rot(const V &velocity, const M &rot, double density,
   V force_b = V::Zero();
   V torque_b = V::Zero();
   if (speed > 0 && density > 0) {
-    for (int i = 0; i < areas.size(); ++i) {
-      const double incidence = normals.row(i).dot(v) / speed;
-      if (incidence > 0) {
-        const V f = -0.5 * density * speed * areas[i] * cd[i] * incidence * v;
-        if (compute_force) {
-          force_b += f;
+    if (compute_force) {
+      for (int i = 0; i < areas.size(); ++i) {
+        const double incidence = normals.row(i).dot(v) / speed;
+        if (incidence > 0) {
+          force_b += -0.5 * density * speed * areas[i] * cd[i] * incidence * v;
         }
-        if (compute_torque) {
+      }
+    }
+    if (compute_torque) {
+      for (int i = 0; i < areas.size(); ++i) {
+        const double incidence = normals.row(i).dot(v) / speed;
+        if (incidence > 0) {
+          const V f = -0.5 * density * speed * areas[i] * cd[i] * incidence * v;
           torque_b += V(arms.row(i).transpose()).cross(f);
         }
       }
