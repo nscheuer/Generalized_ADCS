@@ -40,7 +40,21 @@ is double-precision machine epsilon. The stored `inertia` and the
 dynamics use that same symmetric tensor. The bus inertia after subtracting
 the wheel rotors' spin-axis terms must also be positive definite.
 
-For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **next** interval. For example, a thruster enabled at 1 s and disabled at 2 s contributes one second of torque to a prediction from 0 to 4 s. The filter predicts up to each change with the previous torque. Only the 4 s reading updates the estimate. The OBC sees the last sampled estimate between ticks.
+An actuator change at a sensor tick affects the **next** interval.
+The filter applies the previous wheel torque, rod dipole and any modeled
+thruster torque up to the change. If a wheel runs for 1 s and is then
+disabled, a prediction from 0 to 2.5 s includes 1 s of acceleration and
+1.5 s of coasting. Disabling it at 2.5 s preserves all 2.5 s of torque.
+Only the reading at 2.5 s corrects that prediction. Between sensor ticks
+the OBC sees the last sampled estimate.
+
+If prediction needs an orbit and `on_missing="inhibit"` delays the first
+attitude solution, the first usable fix advances the prior over the elapsed
+time. For example, after four missed 0.25 s intervals with constant commands,
+the filter predicts once over 1 s. The new fix supplies the orbit for that
+prediction. It cannot supply a missing orbit at an earlier maneuver boundary.
+If the filter cannot reconstruct the required inputs, the estimate stays
+unavailable until a reset with a usable prior or a fresh attitude determination.
 
 When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
 

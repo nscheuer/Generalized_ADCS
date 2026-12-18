@@ -1,0 +1,285 @@
+"""Commands describe the interval just finished. Corrections occur at its right endpoint."""
+
+from contextlib import nullcontext
+
+import numpy as np
+import pytest
+
+import GenADCS as g
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.OBC_subsystem import (
+    After,
+    Mode,
+    OBCSubsystem,
+    StateMachine,
+    Transition,
+)
+from GenADCS.backends.shared.split_solver import ThrusterForceIgnoredWarning
+
+Q = np.array([1.0, 0.0, 0.0, 0.0])
+ZERO = np.zeros(3)
+X = np.array([1.0, 0.0, 0.0])
+ORIGIN = (0.0, 0.0, 0.0)
+AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+INERTIA = 0.125
+pytestmark = [
+    pytest.mark.parametrize("backend", ["Python", "C", "Rust"]),
+    pytest.mark.parametrize("path", ["rk4", "dop853", "split"]),
+]
+
+
+def _check_x_rotation(q: np.ndarray, angle: np.ndarray) -> None:
+    # The tested angles are small enough for a unique positive scalar part.
+    signed = q * np.sign(q[:, :1])
+    np.testing.assert_allclose(signed[:, 0], np.cos(angle / 2), atol=5e-9, rtol=0)
+    np.testing.assert_allclose(signed[:, 1:], np.sin(angle[:, None] / 2) * X, atol=5e-9, rtol=0)
+
+
+def _run(
+    backend: str,
+    path: str,
+    adcs: g.ADCSSubsystem,
+    machine: StateMachine,
+    inputs: g.OnboardInputs,
+    rate: np.ndarray,
+    results: g.ResultsFormat,
+    dt: float = 0.5,
+) -> dict[str, np.ndarray]:
+    sat = g.Satellite(
+        g.SatelliteGeometry(5.0, INERTIA * np.eye(3)),
+        adcs,
+        obc=OBCSubsystem(N=1, state_machine=machine),
+    )
+    state = g.State(
+        g.AttitudeState(Q, rate),
+        g.OrbitalState.from_cartesian((7e6, 0.0, 0.0), (0.0, 7200.0, 2100.0), 2461000.5),
+        g.InternalState(wheel_momentum=np.zeros(len(adcs.reaction_wheels))),
+    )
+    if path == "split":
+        solver = g.Solver(
+            orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(dt)),
+            attitude=g.AttitudeSolver(g.RK4AttitudePropagator(dt)),
+            tf=5 * dt,
+            progress=False,
+            ignore_thruster_force=bool(adcs.thrusters),
+        )
+    else:
+        prop = g.CoupledRK4Propagator(dt) if path == "rk4" else g.CoupledDOP853Propagator(dt)
+        solver = g.CoupledSolver(prop, tf=5 * dt, progress=False)
+    return (
+        g.simulate(
+            sat,
+            g.Environment(magnetic_field=g.IGRF14()),
+            g.DynamicsConfig(forces=[], torques=[]),
+            state,
+            solver,
+            backend=backend,
+            seed=2501,
+            onboard_inputs=inputs,
+            resultsformat=results,
+        )
+        .satellites["sat_000"]
+        .fields
+    )
+
+
+@pytest.mark.parametrize("cut", [1.0, 2.5, 3.0])
+@pytest.mark.parametrize("model", ["command", "encoder", "impulse"])
+def test_wheel_prediction_uses_command_before_disable(
+    backend: str, path: str, cut: float, model: str
+) -> None:
+    # Saturate the request at the motor torque limit, far below the momentum limit.
+    rotor, torque = 2.0**-14, 2e-4
+    # The physical-parameter filter infers the delivered torque from the
+    # change in wheel momentum. It must not add the requested torque again.
+    estimator = (
+        g.AugmentedAttitudeMEKF(Q, ZERO, 1e-8 * np.eye(9), 1e-10, estimate_external_torque=True)
+        if model == "impulse"
+        else g.AttitudeMEKF(Q, ZERO, 1e-8 * np.eye(6), 1e-10)
+    )
+    sensor = g.WheelSpeedSensor() if model == "encoder" else None
+    mode = ADCSMode(
+        "spin",
+        goal=g.AngularRateGoal(0.1 * X),
+        controller=g.AttitudeController(feedback=g.QuaternionPD(kp=0.001, kd=0.01)),
+        estimator=estimator,
+    )
+    adcs = g.ADCSSubsystem(
+        N=5,
+        reaction_wheels=[
+            g.ReactionWheel(ORIGIN, AXES[0], rotor, torque, 0.01, speed_sensor=sensor)
+        ],
+        sensors=[g.Gyroscope(ZERO, Q, Q, 1.0, 1e-12 * np.eye(3), ZERO)],
+        state_machine=ADCSStateMachine("spin", [mode]),
+    )
+    machine = StateMachine(
+        initial="run",
+        modes=[
+            Mode("run", bindings={"sensors": {"*": False}}),
+            Mode("off", bindings={"actuators": {"ReactionWheel": False}, "sensors": {"*": False}}),
+        ],
+        transitions=[Transition("run", "off", After(cut))],
+    )
+    fields = _run(
+        backend,
+        path,
+        adcs,
+        machine,
+        g.OnboardInputs(
+            wheel_momentum="measured" if model == "encoder" else "ideal", orbit="ideal"
+        ),
+        ZERO,
+        g.ResultsFormat(satellite_rate=True, estimated_rate=True, estimated_attitude=True),
+    )
+    active = min(cut, 2.5)
+    rate = torque * active / (INERTIA - rotor)
+    # Accelerate until cutoff, then coast for the rest of the prediction.
+    angle = rate * (2.5 - active / 2)
+    for field in ("satellite_rate", "estimated_rate"):
+        np.testing.assert_allclose(fields[field][-1], rate * X, atol=1e-12, rtol=0)
+    _check_x_rotation(fields["estimated_attitude"][-1:], np.array([-angle]))
+
+
+@pytest.mark.parametrize("cut", [1.0, 2.5])
+def test_rod_prediction_uses_held_dipole(backend: str, path: str, cut: float) -> None:
+    rate = np.array([0.002, -0.003, 0.004])
+    mode = ADCSMode(
+        "damp",
+        goal=g.QuaternionGoal(Q),
+        controller=g.BCross(0.001),
+        estimator=g.AttitudeMEKF(Q, rate, np.eye(6) * 1e-14, 0.0),
+    )
+    adcs = g.ADCSSubsystem(
+        N=5,
+        magnetorquers=[g.Magnetorquer(ORIGIN, axis, 1.0) for axis in AXES],
+        sensors=[
+            g.Gyroscope(ZERO, Q, Q, 1.0, 1e-16 * np.eye(3), ZERO),
+            g.Magnetometer(ZERO, Q, Q, 1.0, 1e-18 * np.eye(3), ZERO),
+        ],
+        state_machine=ADCSStateMachine("damp", [mode]),
+    )
+    machine = StateMachine(
+        initial="run",
+        modes=[
+            Mode("run"),
+            Mode("off", bindings={"actuators": {"*": False}, "sensors": {"*": False}}),
+        ],
+        transitions=[Transition("run", "off", After(cut))],
+    )
+    fields = _run(
+        backend,
+        path,
+        adcs,
+        machine,
+        g.OnboardInputs(orbit="ideal"),
+        rate,
+        g.ResultsFormat(
+            estimated_rate=True,
+            satellite_attitude=True,
+            magnetic_field=True,
+            commanded_magnetic_dipole=True,
+            gyroscope_reading=True,
+        ),
+    )
+    assert np.isnan(fields["gyroscope_reading"][-1]).all()
+    # Spherical body. Integrate m x B / J using the held command on both
+    # ends of every active segment, even where the endpoint command is zero.
+    count = int(cut / 0.5)
+    # Rotate the inertial magnetic field into the body by q (0, B) q*.
+    q = fields["satellite_attitude"]
+    inertial = fields["magnetic_field"]
+    twice_cross = 2 * np.cross(q[:, 1:], inertial)
+    field = inertial + q[:, :1] * twice_cross + np.cross(q[:, 1:], twice_cross)
+    mean_field = 0.5 * (field[:count] + field[1 : count + 1])
+    dipole = fields["commanded_magnetic_dipole"][0]
+    change = (0.5 / INERTIA) * np.cross(dipole, mean_field).sum(axis=0)
+    assert np.linalg.norm(change) > 1e-5
+    estimate = fields["estimated_rate"]
+    np.testing.assert_allclose(estimate[-1] - estimate[0], change, rtol=0, atol=2e-8)
+
+
+@pytest.mark.parametrize("delay", [0.25, 1.0])
+def test_first_fix_advances_from_the_prior_epoch(backend: str, path: str, delay: float) -> None:
+    # Gravity gradient requires navigation but exerts zero torque on a sphere.
+    # Start the plant at a different rate so truth feedback cannot pass.
+    adcs = g.ADCSSubsystem(
+        sensors=[g.GNSS(1e-10 * np.eye(6), np.zeros(6))],
+        orbit_estimator=g.OrbitGNSS(),
+        estimator=g.AttitudeMEKF(
+            Q, 0.1 * X, 1e-4 * np.eye(6), 1e-10, disturbance_torques=("gravity_gradient",)
+        ),
+    )
+    machine = StateMachine(
+        initial="wait",
+        modes=[
+            Mode("wait", bindings={"sensors": {"*": False}}),
+            Mode("track", bindings={"sensors": {"*": True}}),
+        ],
+        transitions=[Transition("wait", "track", After(delay))],
+    )
+    fields = _run(
+        backend,
+        path,
+        adcs,
+        machine,
+        g.OnboardInputs(on_missing="inhibit"),
+        -0.02 * X,
+        g.ResultsFormat(estimated_attitude=True, estimated_rate=True),
+        dt=0.25,
+    )
+    first = round(delay / 0.25)
+    attitude = fields["estimated_attitude"]
+    assert np.isnan(attitude[:first]).all()
+    times = 0.25 * np.arange(first, 6)
+    _check_x_rotation(attitude[first:], -0.1 * times)
+
+
+@pytest.mark.parametrize("cut_early", [False, True])
+def test_first_fix_cannot_replace_a_missing_maneuver_boundary(
+    backend: str, path: str, cut_early: bool
+) -> None:
+    # The thruster produces a constant -Z torque. Gravity gradient requires
+    # an orbit at each prediction boundary, even though this body is spherical.
+    adcs = g.ADCSSubsystem(
+        sensors=[g.GNSS(1e-10 * np.eye(6), np.zeros(6))],
+        orbit_estimator=g.OrbitGNSS(),
+        estimator=g.AttitudeMEKF(
+            Q, ZERO, 1e-7 * np.eye(6), 1e-10, disturbance_torques=("gravity_gradient", "thruster")
+        ),
+        thrusters=[
+            g.Thruster(position=(0.0, 0.1, 0.0), orientation=AXES[0], thrust=0.01, isp=220.0)
+        ],
+    )
+    machine = StateMachine(
+        initial="burn",
+        modes=[
+            Mode("burn", bindings={"sensors": {"*": False}, "actuators": {"Thruster": True}}),
+            Mode(
+                "wait", bindings={"sensors": {"*": False}, "actuators": {"Thruster": not cut_early}}
+            ),
+            Mode("track", bindings={"sensors": {"*": True}, "actuators": {"Thruster": False}}),
+        ],
+        transitions=[
+            Transition("burn", "wait", After(0.5)),
+            Transition("wait", "track", After(0.5)),
+        ],
+    )
+    with pytest.warns(ThrusterForceIgnoredWarning) if path == "split" else nullcontext():
+        fields = _run(
+            backend,
+            path,
+            adcs,
+            machine,
+            g.OnboardInputs(on_missing="inhibit"),
+            ZERO,
+            g.ResultsFormat(estimated_rate=True, satellite_rate=True),
+            dt=0.25,
+        )
+    rate = fields["estimated_rate"]
+    expected = -0.1 * 0.01 * (0.5 if cut_early else 1.0) / INERTIA
+    np.testing.assert_allclose(fields["satellite_rate"][4:, 2], expected, atol=1e-12, rtol=0)
+    if cut_early:
+        assert np.isnan(rate).all()
+    else:
+        assert np.isnan(rate[:4]).all()
+        np.testing.assert_allclose(rate[4:, 2], expected, atol=1e-12, rtol=0)

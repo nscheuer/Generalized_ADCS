@@ -900,11 +900,28 @@ fn held_commands((wheels, dipoles): (&[f64], &[f64])) -> Vec<f64> {
 }
 
 /// End state and inputs held up to a mask change since the previous sample.
-struct ThrusterInterval {
+struct CommandInterval {
     time: f64,
     state: Vec<f64>,
     enabled: Vec<bool>,
     commands: Vec<f64>,
+    cutoff: bool,
+}
+
+impl CommandInterval {
+    fn applies_to(&self, model: &ProcessModel) -> bool {
+        self.cutoff || model.flags & THRUSTER != 0
+    }
+}
+
+/// A paused estimate has its own epoch. Retain one set of held inputs,
+/// however long navigation is unavailable.
+struct PredictionGap {
+    start: f64,
+    commands: Vec<f64>,
+    thrusters: Vec<bool>,
+    wheel_momenta: Vec<f64>,
+    history_lost: bool,
 }
 
 /// Advance the process model to this tick: commands held since the last
@@ -917,7 +934,7 @@ fn process_inputs(
     magnetic: Option<&magnetic_native::NativeMagneticField>,
     y: &[f64],
     jd: f64,
-    interval: Option<ThrusterInterval>,
+    interval: Option<CommandInterval>,
     requests: (&[f64], &[f64]),
     navigation: Option<&OrbitSampler>,
     wheel_speed: Option<&[f64]>,
@@ -981,7 +998,8 @@ pub struct SimulationSampler {
     pub(super) estimator_failure: EstimatorFailure,
     pub(super) health: Health,
     pub(super) gyro_valid: bool,
-    thruster_intervals: Vec<ThrusterInterval>,
+    command_intervals: Vec<CommandInterval>,
+    prediction_gap: Option<PredictionGap>,
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
     pub layout: RecordLayout,
@@ -1104,7 +1122,8 @@ impl SimulationSampler {
             estimate,
             process,
             batched_workspace: None,
-            thruster_intervals: Vec::new(),
+            command_intervals: Vec::new(),
+            prediction_gap: None,
             is_ekf,
             layout,
             epoch_jd,
@@ -1254,29 +1273,87 @@ impl SimulationSampler {
         r.magnetic.as_ref().or(self.sampling_magnetic.as_ref())
     }
 
-    pub(super) fn end_thruster_interval(
+    pub(super) fn end_command_interval(
         &mut self,
         time: f64,
         y: &[f64],
         r: &Runtime,
-        next_enabled: &[bool],
+        cutoff: bool,
         requests: Option<(&[f64], &[f64])>,
     ) {
-        // Store the active commands. The filter selected at the next tick
-        // supplies the thrust and lever arms, even if plant torques coincide.
-        if r.thruster_enabled == next_enabled {
-            return;
-        }
-        // Save the orbit available now. An interior boundary must not use a
-        // future fix when the selected filter replays this interval.
+        // The selected filter replays these commands with its own model.
+        // A future navigation fix cannot supply this boundary's orbit.
         let mut state = Vec::new();
         self.goal_state_into(y, &mut state);
-        self.thruster_intervals.push(ThrusterInterval {
+        self.command_intervals.push(CommandInterval {
+            cutoff,
             time,
             state,
             enabled: r.thruster_enabled.clone(),
             commands: held_commands(requests.unwrap_or((&r.wheel_commands, &r.dipole_commands))),
         });
+    }
+
+    /// Keep the prior at its last prediction epoch during an inhibited tick.
+    /// A later GNSS fix cannot recover the orbit at an earlier command change.
+    fn prediction_inhibited(
+        &mut self,
+        time: f64,
+        r: &Runtime,
+        requests: (&[f64], &[f64]),
+        magnetic_prediction: bool,
+    ) -> bool {
+        if self.health == Health::Blocked || self.estimate.is_none() {
+            return false;
+        }
+        let missing = self.missing_orbit() && self.filter_needs_orbit(magnetic_prediction);
+        let model = self.process.as_ref();
+        let boundary = model.and_then(|model| {
+            self.command_intervals
+                .iter()
+                .find(|span| span.applies_to(model))
+        });
+        let interior = boundary.is_some_and(|span| !super::time_reached(span.time, time));
+        let missing_boundary = interior
+            && self.onboard.is_some_and(|p| !p.ideal_orbit)
+            && model.is_some_and(|m| m.flags & !THRUSTER != 0 || !m.mtq_axes.is_empty())
+            && boundary.is_some_and(|span| !span.state[POSITION].is_finite());
+        if !missing && !missing_boundary && self.prediction_gap.is_none() {
+            return false;
+        }
+        if time <= self.previous_time {
+            return missing;
+        }
+        // Use commands held up to this tick, including a coincident cutoff.
+        let gap = self.prediction_gap.get_or_insert_with(|| PredictionGap {
+            start: self.previous_time,
+            commands: boundary
+                .map_or_else(|| held_commands(requests), |span| span.commands.clone()),
+            thrusters: boundary
+                .map_or(&r.thruster_enabled, |span| &span.enabled)
+                .clone(),
+            wheel_momenta: self.previous_wheel_momenta.clone(),
+            history_lost: false,
+        });
+        if let Some(model) = model {
+            let changed = match boundary {
+                Some(span) => span.commands != gap.commands,
+                None => requests.0.iter().chain(requests.1).ne(&gap.commands),
+            };
+            let mask = boundary.map_or(&r.thruster_enabled, |span| &span.enabled);
+            gap.history_lost |= missing_boundary
+                || (missing && interior)
+                || changed
+                || (model.flags & THRUSTER != 0 && gap.thrusters != *mask);
+        }
+        // A determination can acquire a fresh solution. REQUEST starts
+        // each mode with empty memory.
+        missing
+            || (gap.history_lost
+                && !self
+                    .estimate
+                    .as_ref()
+                    .is_some_and(EstimateState::is_determination))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1507,23 +1584,7 @@ impl SimulationSampler {
         }
 
         self.update_orbit(time, jd)?;
-        // A fix on this tick cannot supply an earlier thruster boundary
-        // with the navigation needed to replay an environmental prediction.
-        let missing_boundary = self.onboard.is_some_and(|p| !p.ideal_orbit)
-            && !self.thruster_intervals.is_empty()
-            && self.estimate.is_some()
-            && self.process.as_ref().is_some_and(|model| {
-                model.flags & THRUSTER != 0
-                    && (model.flags & !THRUSTER != 0 || !model.mtq_axes.is_empty())
-            })
-            && self
-                .thruster_intervals
-                .iter()
-                .any(|interval| interval.time < time && !interval.state[POSITION].is_finite());
-        // A blocked estimator retains its latched fault during navigation loss.
-        let inhibit = self.health != Health::Blocked
-            && (missing_boundary
-                || (self.missing_orbit() && self.filter_needs_orbit(need_aug_mag)));
+        let inhibit = self.prediction_inhibited(time, r, requests, need_aug_mag);
         if inhibit {
             if let Some(policy) = self.onboard.filter(|p| p.strict) {
                 return Err(format!(
@@ -1623,7 +1684,15 @@ impl SimulationSampler {
                 }
             }
         }
-        self.thruster_intervals.clear();
+        self.command_intervals.clear();
+        if self.health == Health::Valid || self.health == Health::Blocked {
+            self.prediction_gap = None;
+        } else if !inhibit && matches!(self.estimate, Some(EstimateState::Request(_))) {
+            // REQUEST advanced its memory even if it is still acquiring.
+            if let Some(gap) = &mut self.prediction_gap {
+                gap.start = time;
+            }
+        }
         if inhibit || self.health == Health::Blocked {
             self.previous_time = time;
             self.scratch_estimate.fill(f64::NAN);
@@ -1665,8 +1734,14 @@ impl SimulationSampler {
         debug_assert!(augmented.is_none() || self.layout.aug_meta.is_some());
         // A mode without an estimator still advances the clock, so the next
         // estimator predicts over one sensor interval, as in Python.
-        let mut start = self.previous_time;
+        let mut start = self
+            .prediction_gap
+            .as_ref()
+            .map_or(self.previous_time, |gap| gap.start);
         self.previous_time = time;
+        if let Some(gap) = &self.prediction_gap {
+            self.previous_wheel_momenta.clone_from(&gap.wheel_momenta);
+        }
         // Keep wheel samples across mode switches. A physical parameter
         // filter consumes the impulse span by span in predict_interval.
         let uses_impulse = self.process.is_some()
@@ -1704,10 +1779,13 @@ impl SimulationSampler {
                 let magnetic = r.magnetic.as_ref().or(self.sampling_magnetic.as_ref());
                 let hardware = self.estimator_model.as_ref();
                 let mut last = None;
-                if model.flags & THRUSTER != 0 {
-                    for mut interval in self.thruster_intervals.drain(..) {
+                if !self.command_intervals.is_empty() {
+                    for mut interval in self.command_intervals.drain(..) {
+                        if !interval.applies_to(model) {
+                            continue;
+                        }
                         let end = interval.time;
-                        if end == time {
+                        if super::time_reached(end, time) {
                             // A coincident change ends the normal measurement step.
                             last = Some(interval);
                             break;
@@ -2173,7 +2251,7 @@ impl SimulationSampler {
         self.process = process;
         self.gyro_valid = false;
         let Some(mut next_est) = next else {
-            if self.health.failed() {
+            if self.prediction_gap.take().is_some() || self.health.failed() {
                 self.held_quaternion_and_rate = None;
             } else if let Some(ref prev) = self.estimate {
                 let c = prev.to_carry();
@@ -2185,6 +2263,9 @@ impl SimulationSampler {
             return Ok(());
         };
         self.validate_estimator(&next_est)?;
+        if reset || self.health.failed() {
+            self.prediction_gap = None;
+        }
         // Acquiring determinations still carry their held mean. Only an
         // actual loss or a corrupted state invalidates the handoff.
         if !reset && !self.health.failed() {

@@ -574,13 +574,25 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
 }
 } // namespace
 
-void SimulationSampler::remember_thruster_switch(
-    const Vector &state, double time, const std::vector<bool> &next_enabled) {
+void SimulationSampler::remember_actuator_switch(const Vector &state, double time,
+                                                 const std::vector<bool> &wheels,
+                                                 const std::vector<bool> &rods,
+                                                 const std::vector<bool> &thrusters) {
+  // Re-enabling a motor does not restore its old command. A mask only
+  // changes the held input when it cuts a nonzero request.
+  const auto cuts = [](const Vector &commands, const std::vector<bool> &enabled) {
+    for (std::size_t i = 0; i < enabled.size(); ++i)
+      if (!enabled[i] && commands[static_cast<Eigen::Index>(i)] != 0.0)
+        return true;
+    return false;
+  };
+  const bool command_cut =
+      cuts(runtime_.requested_wheel(), wheels) || cuts(runtime_.requested_dipole(), rods);
   // The filter selected at the next tick supplies the thrust and lever
   // arms. Different masks can give equal plant torques but differ on board.
-  if (tracks_thrusters_ && runtime_.thruster_enabled != next_enabled)
-    thruster_boundaries_.push_back(
-        {time, goal_state(state), held_commands(runtime_), runtime_.thruster_enabled});
+  if (command_cut || (tracks_thrusters_ && runtime_.thruster_enabled != thrusters))
+    actuator_boundaries_.push_back(
+        {time, goal_state(state), held_commands(runtime_), runtime_.thruster_enabled, command_cut});
 }
 
 bool SimulationSampler::uses_wheel_impulse() const {
@@ -653,15 +665,46 @@ void SimulationSampler::allocate(Eigen::Index rows) {
       output[name] = Eigen::MatrixXd::Constant(
           rows, width, std::numeric_limits<double>::quiet_NaN());
 }
+bool SimulationSampler::prediction_inhibited(double time) {
+  const bool missing = missing_attitude_orbit(time);
+  if ((!missing && !prediction_gap_) || time <= previous_time_)
+    return missing;
+
+  // Compare the commands held up to this tick, even for a coincident cutoff.
+  const bool thrusters = process_ && (process_->flags & est::kThruster);
+  const auto first = std::find_if(actuator_boundaries_.begin(), actuator_boundaries_.end(),
+                                  [thrusters](const auto &b) { return b.applies(thrusters); });
+  const bool changed = first != actuator_boundaries_.end();
+  const auto &mask = changed ? first->enabled : runtime_.thruster_enabled;
+  if (!prediction_gap_)
+    prediction_gap_ =
+        PredictionGap{previous_time_, changed ? first->commands : held_commands(runtime_), mask,
+                      previous_wheel_momenta_};
+  auto &gap = *prediction_gap_;
+  if (process_) {
+    const auto n = runtime_.requested_wheel().size();
+    const bool different = changed ? first->commands != gap.commands
+                                   : (gap.commands.head(n) != runtime_.requested_wheel() ||
+                                      gap.commands.tail(runtime_.requested_dipole().size()) !=
+                                          runtime_.requested_dipole());
+    if ((missing && changed && first->time < time) || different ||
+        (thrusters && mask != gap.thrusters))
+      gap.history_lost = true;
+  }
+  // A fresh absolute determination can replace an unrecoverable prior.
+  return missing || (gap.history_lost && !(quest_ || triad_ || request_));
+}
+
 bool SimulationSampler::missing_attitude_orbit(double time) const {
   if (!runtime_.onboard_inputs || runtime_.onboard_inputs->ideal_orbit)
     return false;
   const bool uses_environment =
       process_ && ((process_->flags & ~est::kThruster) != 0 || runtime_.mtq_axes.rows() > 0);
-  // A fix acquired now cannot supply the environment for earlier thrust intervals.
-  if (uses_environment && (process_->flags & est::kThruster))
-    for (const auto &boundary : thruster_boundaries_)
-      if (boundary.time < time && !boundary.state.segment<6>(7).allFinite())
+  // A fix acquired now cannot supply the environment for earlier actuator intervals.
+  if (uses_environment)
+    for (const auto &boundary : actuator_boundaries_)
+      if (boundary.applies(process_->flags & est::kThruster) && boundary.time < time &&
+          !boundary.state.segment<6>(7).allFinite())
         return true;
   if (!missing_orbit())
     return false;
@@ -713,7 +756,7 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
   // Only a running impulse-based prediction needs the previous sample.
   // During recovery, keep the latest value for the replacement filter.
   bool blocked = health_ == Health::Blocked;
-  if (estimator_ && !blocked && missing_attitude_orbit(time)) {
+  if (estimator_ && !blocked && prediction_inhibited(time)) {
     if (!runtime_.onboard_inputs->inhibit)
       runtime_.onboard_inputs->missing(time, "ADCS", std::to_string(mode),
                                        "attitude estimator needs orbit");
@@ -727,7 +770,14 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
   if (estimator_ && !blocked) {
     const bool skipped_before = any_skipped();
     try {
+      if (prediction_gap_) {
+        previous_time_ = prediction_gap_->start;
+        if (uses_wheel_impulse())
+          previous_wheel_momenta_ = prediction_gap_->wheel_momenta;
+      }
       update_attitude(state, time);
+      if (request_ && prediction_gap_)
+        prediction_gap_->start = time; // REQUEST consumed the interval even if still acquiring.
       if (auto it = scratch_.find("skipped_measurements"); it != scratch_.end())
         it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
             skipped_.data(), static_cast<Eigen::Index>(skipped_.size()));
@@ -749,9 +799,10 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
     if (!skipped_before)
       report_first_skip(time);
   }
-  // Keep advancing time and the sensor history even when a filter is
-  // disabled or blocked. Its replacement predicts just one interval.
-  thruster_boundaries_.clear();
+  // Sensor time advances independently of the last usable attitude estimate.
+  if (health_ == Health::Valid || health_ == Health::Blocked)
+    prediction_gap_.reset();
+  actuator_boundaries_.clear();
   previous_time_ = time;
   if (!estimator_ || !estimator_valid())
     std::fill(expected_missing_.begin(), expected_missing_.end(), 0.0);
@@ -904,17 +955,17 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
     };
     // Predict only at changes inside this interval. The regular update below
     // handles the final segment and the only measurement at this tick.
-    if (use_thrusters) {
-      for (auto &boundary : thruster_boundaries_) {
-        auto part =
-            advance(boundary.state, boundary.time, std::move(boundary.commands), boundary.enabled);
-        if (boundary.time == time) {
-          inputs.emplace(std::move(part));
-          break;
-        }
-        predict_interval(boundary.time - previous_time_, part);
-        previous_time_ = boundary.time;
+    for (auto &boundary : actuator_boundaries_) {
+      if (!boundary.applies(use_thrusters))
+        continue;
+      auto part =
+          advance(boundary.state, boundary.time, std::move(boundary.commands), boundary.enabled);
+      if (boundary.time == time) {
+        inputs.emplace(std::move(part));
+        break;
       }
+      predict_interval(boundary.time - previous_time_, part);
+      previous_time_ = boundary.time;
     }
     if (!inputs)
       inputs.emplace(advance(state, time, held_commands(runtime_), runtime_.thruster_enabled));
@@ -1111,6 +1162,10 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       source_augmented ? aug_estimate_.aug_state : Eigen::VectorXd(),
       estimate_.covariance};
   const bool failed = estimator_failed();
+  if (!new_estimator && prediction_gap_)
+    loaded_ = false; // No valid held mean to carry through a disabled mode.
+  if (first_load || reset || failed || !new_estimator)
+    prediction_gap_.reset();
   estimator_ = new_estimator;
   gyro_valid_ = false;
   if (!estimator_) {
