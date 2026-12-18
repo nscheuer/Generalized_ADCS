@@ -15,14 +15,16 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-GYROSCOPE = 0
-MAGNETOMETER = 1
-STAR_TRACKER = 2
-COARSE_SUN_SENSOR = 3
-FINE_SUN_SENSOR = 4
-FINE_EARTH_SENSOR = 5
-GNSS = 6
-ACCELEROMETER = 7
+from GenADCS.backends.shared import _runtime_spec as layout
+
+GYROSCOPE = layout.SENSOR_GYROSCOPE
+MAGNETOMETER = layout.SENSOR_MAGNETOMETER
+STAR_TRACKER = layout.SENSOR_AUTONOMOUS_STAR_TRACKER
+COARSE_SUN_SENSOR = layout.SENSOR_COARSE_SUN_SENSOR
+FINE_SUN_SENSOR = layout.SENSOR_FINE_SUN_SENSOR
+FINE_EARTH_SENSOR = layout.SENSOR_FINE_EARTH_SENSOR
+GNSS = layout.SENSOR_GNSS
+ACCELEROMETER = layout.SENSOR_ACCELEROMETER
 
 Values = tuple[float, ...]
 Vec3 = tuple[float, float, float]
@@ -142,14 +144,14 @@ class SensorSpec(NamedTuple):
 # Names select exports when building the registry. Only the class object can
 # select a schema at runtime, including when a subclass reuses a built-in name.
 SPECS = {
-    GYROSCOPE: SensorSpec("Gyroscope", VectorSensor, 3),
-    MAGNETOMETER: SensorSpec("Magnetometer", VectorSensor, 3),
-    STAR_TRACKER: SensorSpec("AutonomousStarTracker", StarTracker, 3),
-    COARSE_SUN_SENSOR: SensorSpec("CoarseSunSensor", CoarseSun, 1),
-    FINE_SUN_SENSOR: SensorSpec("FineSunSensor", FineDirection, 2),
-    FINE_EARTH_SENSOR: SensorSpec("FineEarthSensor", FineDirection, 2),
-    GNSS: SensorSpec("GNSS", Receiver, 6),
-    ACCELEROMETER: SensorSpec("Accelerometer", VectorSensor, 3),
+    GYROSCOPE: SensorSpec(layout.SENSOR_CLASSES[GYROSCOPE], VectorSensor, 3),
+    MAGNETOMETER: SensorSpec(layout.SENSOR_CLASSES[MAGNETOMETER], VectorSensor, 3),
+    STAR_TRACKER: SensorSpec(layout.SENSOR_CLASSES[STAR_TRACKER], StarTracker, 3),
+    COARSE_SUN_SENSOR: SensorSpec(layout.SENSOR_CLASSES[COARSE_SUN_SENSOR], CoarseSun, 1),
+    FINE_SUN_SENSOR: SensorSpec(layout.SENSOR_CLASSES[FINE_SUN_SENSOR], FineDirection, 2),
+    FINE_EARTH_SENSOR: SensorSpec(layout.SENSOR_CLASSES[FINE_EARTH_SENSOR], FineDirection, 2),
+    GNSS: SensorSpec(layout.SENSOR_CLASSES[GNSS], Receiver, 6),
+    ACCELEROMETER: SensorSpec(layout.SENSOR_CLASSES[ACCELEROMETER], VectorSensor, 3),
 }
 
 _MODULES = (

@@ -14,18 +14,7 @@ use adcs_subsystem::estimator::orbit_estimator::base::{
     orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
 };
 
-pub const SENSOR_NAMES: [&str; 8] = [
-    "gyroscope",
-    "magnetometer",
-    "autonomous_star_tracker",
-    "coarse_sun_sensor",
-    "fine_sun_sensor",
-    "fine_earth_sensor",
-    "gnss",
-    "accelerometer",
-];
-
-pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
+include!("sensor_layout.rs");
 
 /// Star-field gates of one autonomous star tracker: a Moon exclusion cone
 /// and at least `min_stars` catalogue stars within `star_fov_half_angle`
@@ -285,10 +274,11 @@ pub struct ModelSatellite {
     pub specs: Vec<SensorSpec>,
     /// Total inertia, rotors included (kg m^2).
     pub inertia: [[f64; 3]; 3],
-    /// Wheel spin axes, rotor inertias and torque limits.
+    /// Wheel spin axes, rotor inertias, torque and momentum limits.
     pub wheel_axes: Vec<[f64; 3]>,
     pub wheel_inertias: Vec<f64>,
     pub wheel_max_torque: Vec<f64>,
+    pub wheel_max_momentum: Vec<f64>,
     /// Magnetorquer axes and dipole limits.
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
@@ -847,8 +837,8 @@ pub(super) fn estimator_environment(
     jd: f64,
     flags: u32,
 ) -> Result<[f64; ENVIRONMENT_SIZE], String> {
-    let pos = super::vec3(&y[7..]);
-    let vel = super::vec3(&y[10..]);
+    let pos = super::vec3(&y[POSITION..]);
+    let vel = super::vec3(&y[VELOCITY..]);
     let mut env = [0.0; ENVIRONMENT_SIZE];
     env[0..3].copy_from_slice(&pos);
     env[3..6].copy_from_slice(&vel);
@@ -1130,7 +1120,7 @@ impl SimulationSampler {
     pub fn goal_state_into(&self, y: &[f64], out: &mut Vec<f64>) {
         y.clone_into(out);
         if let Some(orbit) = self.orbit.as_ref() {
-            let (r, v) = orbit.reference(super::vec3(&y[7..]), super::vec3(&y[10..]));
+            let (r, v) = orbit.reference(super::vec3(&y[POSITION..]), super::vec3(&y[VELOCITY..]));
             out[7..10].copy_from_slice(&r);
             out[10..13].copy_from_slice(&v);
         }
@@ -1248,10 +1238,15 @@ impl SimulationSampler {
             Some(_) => {}
         }
         let jd = self.epoch_jd + time / 86400.0;
-        let q = [y[0], y[1], y[2], y[3]];
-        let w = super::vec3(&y[4..]);
-        let pos = super::vec3(&y[7..]);
-        let vel = super::vec3(&y[10..]);
+        let q = [
+            y[QUATERNION],
+            y[QUATERNION + 1],
+            y[QUATERNION + 2],
+            y[QUATERNION + 3],
+        ];
+        let w = super::vec3(&y[RATES..]);
+        let pos = super::vec3(&y[POSITION..]);
+        let vel = super::vec3(&y[VELOCITY..]);
         let earth = pos.map(|x| -x);
         let mut sun = [0.0; 3];
         let mut sun_dir = [0.0; 3];
@@ -1892,6 +1887,7 @@ impl SimulationSampler {
         if model.wheel_axes.len() != r.wheel_commands.len()
             || model.wheel_inertias.len() != r.wheel_commands.len()
             || model.wheel_max_torque.len() != r.wheel_commands.len()
+            || model.wheel_max_momentum.len() != r.wheel_commands.len()
             || model.mtq_axes.len() != r.dipole_commands.len()
             || model.mtq_max_dipole.len() != r.dipole_commands.len()
         {

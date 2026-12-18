@@ -84,6 +84,13 @@ in Barycentric Dynamical Time (TDB). The lower-level frame helpers distinguish
 Earth rotation time (UT1) from Terrestrial Time (TT). Use the
 [time conversions](backends/helpers/math/time.md) for those arguments.
 
+For ground targets, `CoordinateGoal`, `CoordinateFMCGoal`, `InFOV` and
+`GroundStationElevationAbove` take latitude and longitude in degrees and
+height above the WGS84 ellipsoid in **kilometres**. The third argument in
+`CoordinateGoal(47.3769, 8.5417, 0.4)` places the target 400 m above the
+ellipsoid. The orbital altitude triggers `AltitudeBelow` and `AltitudeAbove`
+take `alt_m` in **metres** above the spherical reference surface.
+
 ## Glossary
 
 | Term | Meaning |

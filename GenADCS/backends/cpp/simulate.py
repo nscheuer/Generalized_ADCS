@@ -347,7 +347,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         model_satellite,
         estimator_models,
     )
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState

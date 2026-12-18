@@ -1,7 +1,6 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
-from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -71,6 +70,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     and ``estimator_models`` gives single estimators their own model; see the
     Python backend's ``simulate``.
     """
+    # Keep the optional PyO3 extension out of package initialization.
+    from ._simulate import simulate as _rust_simulate
+
     backend, seed = run_options(backend, seed, "Rust")
     entry_models = prepare_run(
         satellite,
@@ -86,7 +88,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     logged_format = resultsformat

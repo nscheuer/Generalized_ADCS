@@ -10,8 +10,8 @@ fn nrlmsise00_density_geodetic(
     f107a: f64,
     ap: f64,
     effective_density: bool,
-) -> f64 {
-    density_geodetic(
+) -> PyResult<f64> {
+    checked_nrlmsise_density(density_geodetic(
         day_of_year_utc,
         seconds_utc,
         altitude_km,
@@ -21,7 +21,8 @@ fn nrlmsise00_density_geodetic(
         f107a,
         ap,
         effective_density,
-    )
+    ))
+    .map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -214,7 +215,7 @@ impl NRLMSISE00 {
         ap: f64,
         effective_density: bool,
     ) -> PyResult<f64> {
-        Ok(nrlmsise00_density_geodetic(
+        nrlmsise00_density_geodetic(
             day_of_year_utc,
             seconds_utc,
             altitude_km,
@@ -224,7 +225,7 @@ impl NRLMSISE00 {
             f107a,
             ap,
             effective_density,
-        ))
+        )
     }
 
     #[staticmethod]

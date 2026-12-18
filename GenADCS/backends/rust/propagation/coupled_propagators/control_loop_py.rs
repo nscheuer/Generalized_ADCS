@@ -1171,11 +1171,12 @@ pub(super) fn build_control_loop_context(
         Some(bus_inertia),
     )
     .map_err(PyValueError::new_err)?;
-    adcs_subsystem::controllers::runtime::validate_desaturation_targets(
-        &ctrl_rt,
-        &runtime.wheel_max_momentum,
-    )
-    .map_err(PyValueError::new_err)?;
+    let capacity = match assumed.as_ref() {
+        Some(model) => &model.wheel_max_momentum,
+        None => &runtime.wheel_max_momentum,
+    };
+    adcs_subsystem::controllers::runtime::validate_desaturation_targets(&ctrl_rt, capacity)
+        .map_err(PyValueError::new_err)?;
 
     // The runtime state of every mode estimator, one slot per object (slot 0
     // is the subsystem estimator), and the recorded columns sized for all.
