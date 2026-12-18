@@ -538,8 +538,20 @@ def records_configuration(constellation: bool = False):
                 bound.apply_defaults()
             except TypeError:
                 return function(*args, **kwargs)  # the call itself reports its arguments
-            # Recording and simulation must see the same one-shot member list.
             models = bound.arguments.get("model_satellites")
+            overrides = bound.arguments.get("estimator_models")
+            if models is not None or overrides is not None:
+                # Preserve the entry point's validation order before consuming
+                # one-shot inputs. Only the Python wrapper can change backends.
+                from ...preparation import run_options
+
+                default = signature.parameters["backend"].default
+                run_options(
+                    bound.arguments["backend"],
+                    bound.arguments["seed"],
+                    expected=default if default in ("C", "Rust") else None,
+                )
+            # Recording and simulation must see the same one-shot member list.
             if (
                 models is not None
                 and not hasattr(models, "adcs")
@@ -547,7 +559,6 @@ def records_configuration(constellation: bool = False):
             ):
                 bound.arguments["model_satellites"] = list(models)
                 args, kwargs = bound.args, bound.kwargs
-            overrides = bound.arguments.get("estimator_models")
             if overrides is not None:
                 from . import estimator_models
 
