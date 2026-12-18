@@ -6,10 +6,11 @@ import numpy as np
 import pytest
 
 import GenADCS as g
-from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, Lovera
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.base import (
     AttitudeEstimator,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     Mode,
     OBCSubsystem,
@@ -404,3 +405,39 @@ def test_custom_controller_gets_the_selected_momentum(path: str) -> None:
     )
     fields = result.satellites["sat_000"].fields
     assert fields["commanded_wheel_torque"][0, 0] == pytest.approx((-100 + 10) * 2e-5)
+
+
+@BACKENDS
+@SOLVERS
+def test_magnetic_pointing_without_compensation_ignores_missing_wheel_speed(
+    backend: str, path: str
+) -> None:
+    """A disabled encoder cannot invalidate an independent pointing reference."""
+    sensor = g.WheelSpeedSensor(enabled=False)
+    mode = ADCSMode("track", goal=g.QuaternionGoal(Q), controller=Lovera(1e-5, 1e-5))
+    zero = np.zeros(3)
+    sat = g.Satellite(
+        g.SatelliteGeometry(4.0, 0.1 * np.eye(3)),
+        adcs=g.ADCSSubsystem(
+            reaction_wheels=spacecraft(sensor).adcs.reaction_wheels,
+            magnetorquers=[g.Magnetorquer((0.0, 0.0, 0.0), tuple(a), 1.0) for a in np.eye(3)],
+            sensors=[Magnetometer(zero, Q, Q, 1.0, 1e-16 * np.eye(3), zero)],
+            state_machine=ADCSStateMachine("track", [mode]),
+        ),
+    )
+    fields = (
+        g.simulate(
+            sat,
+            g.Environment(magnetic_field=g.IGRF14()),
+            g.DynamicsConfig(forces=[], torques=[]),
+            initial(rate=0.01),
+            solver(path, DT),
+            backend=backend,
+            onboard_inputs=MEASURED,
+            resultsformat=g.ResultsFormat(commanded_magnetic_dipole=True, wheel_speed_reading=True),
+        )
+        .satellites["sat_000"]
+        .fields
+    )
+    assert np.isnan(fields["wheel_speed_reading"][0]).all()
+    assert np.linalg.norm(fields["commanded_magnetic_dipole"][0]) > 0.0

@@ -1132,7 +1132,9 @@ impl ControlLoopContext {
                 evaluate_goal(
                     self.active_adcs_goal as usize,
                     &self.adcs_sm_rt,
-                    state,
+                    // The goal uses only attitude, rate and orbit. A missing
+                    // encoder belongs to the separate wheel-input check above.
+                    &state[..13],
                     jd,
                     self.mu,
                 )?
