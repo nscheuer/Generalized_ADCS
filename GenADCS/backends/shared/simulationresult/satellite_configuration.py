@@ -63,6 +63,11 @@ def to_satellite(config, backend=None, partial=False):
                                             environment_catalogue=True)
 
 
+#: What reading the mode tables of an incomplete or older saved configuration can raise.
+#: Plotting and the viewer then do without mode names.
+UNREADABLE_CONFIGURATION = (ValueError, TypeError, LookupError, AttributeError)
+
+
 def saved_part(config, key):
     """Return the saved ``"adcs_state_machine"`` or ``"obc"`` as Python-backend objects.
 

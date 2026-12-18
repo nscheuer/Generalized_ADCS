@@ -9,7 +9,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel im
     max_torque_limits,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    inherited_estimator_init,
     live_trace,
     new_estimator_work,
     switch_estimator,
@@ -22,7 +21,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     prepare_orbit_runtime,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -60,6 +58,7 @@ from ._coupled_dynamics import (
     prepare_runtime as _prepare,
     project_wheel_momentum as _project_wheel_momentum,
     refresh_body_disturbances,
+    rk4_with_wheel_events,
 )
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     allocate_estimates,
@@ -70,18 +69,7 @@ from ._state_layout import pack_state, unpack_state
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
-    k1 = _derivative(y, epoch_jd, p)
-    trial = y + 0.5 * dt * k1
-    k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    trial = y + 0.5 * dt * k2
-    k3 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
-    trial = y + dt * k3
-    k4 = _derivative(trial, epoch_jd + dt / SECONDS_PER_DAY, p)
-    result = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-    result[0:4] /= np.sqrt(np.dot(result[0:4], result[0:4]))
-    if p.wheel_commands.size:
-        _project_wheel_momentum(result, p)
-    return result
+    return rk4_with_wheel_events(y, epoch_jd, dt, p, _derivative)
 
 
 @njit(cache=True, nogil=True)
@@ -495,18 +483,18 @@ class CoupledRK4Propagator:
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
-            satellite.adcs.sensors,
+            (model_satellite if model_satellite is not None else satellite).adcs.sensors,
         )
         cov_start, estimates = allocate_estimates(
-            sensor_rows, est_table, sensor_config,
-            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+            sensor_rows,
+            est_table,
+            sensor_config,
+            estimator_flags,
+            orbit_record_width(orbit_rt),
         )
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work(getattr(satellite, "obc", None))
-        init_kind, init_q, init_n, init_p = inherited_estimator_init(
-            est_rt, live, est_inherit
-        )
         (
             obc_work,
             adcs_work,
@@ -531,9 +519,8 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            init_kind,
-            init_q,
-            init_p,
+            est_rt,
+            est_inherit,
         )
         sm_scalars = np.array(
             [

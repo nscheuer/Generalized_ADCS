@@ -21,9 +21,9 @@ def test_quaternion_pd_binding_types_and_shapes(
     assert np.allclose(np.asarray(fb.kd), np.diag((1.0, 1.2, 1.4)))
 
     with pytest.raises((ValueError, RuntimeError)):
-        subsystem_backend.QuaternionPD(0.0, 1.0)
+        subsystem_backend.QuaternionPD(np.nan, 1.0)
     with pytest.raises((ValueError, RuntimeError)):
-        subsystem_backend.QuaternionPD(0.5, -0.1)
+        subsystem_backend.QuaternionPD(0.5, np.inf)
 
     q = np.array([np.cos(np.pi / 6.0), np.sin(np.pi / 6.0), 0.0, 0.0], dtype=np.float64)
     w = np.array([0.1, -0.2, 0.3], dtype=np.float64)

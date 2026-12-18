@@ -62,6 +62,7 @@ fn make_all_sensors_config() -> SensorConfig {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, 1.0],
         ],
+        ..SensorConfig::default()
     }
 }
 
@@ -122,6 +123,7 @@ fn star_tracker_config(sigma: f64) -> SensorConfig {
         enabled: vec![true],
         offsets: vec![0],
         reference: vec![[0.0; 3]],
+        ..SensorConfig::default()
     }
 }
 
@@ -274,6 +276,7 @@ fn srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
             [0.282216260515, 0.188144173677, 0.940720868384],
             [0.960030721475, -0.240007680369, 0.144004608221],
         ],
+        ..SensorConfig::default()
     };
     let q0 = [
         0.986159102054,
@@ -469,6 +472,7 @@ fn srukf_step_diagnostics_populates_96_element_layout_and_nees() {
         enabled: vec![true; 2],
         offsets: vec![0, 3],
         reference: vec![[0.0; 3], [0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let mut srukf = AttitudeSequentialSRUKF::new(make_base(), 0.5, 2.0, 0.0).unwrap();
     let mut ukf = AttitudeSequentialUKF::new(make_base(), 0.5, 2.0, 0.0).unwrap();

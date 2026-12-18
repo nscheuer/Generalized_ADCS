@@ -1,7 +1,7 @@
 extends "res://src/overlays/overlay.gd"
 ## A vector from the spacecraft's centre of mass: a channel (BODY or GCRS) or a
 ## derived vector (@sun, @nadir, @velocity, @boresight:<name>). Lengths:
-## physical, fixed_px or log (see ADCS/viz/overlays.py).
+## physical, fixed_px or log (see GenADCS/backends/shared/viewer/overlays.py).
 
 enum Src { CHANNEL, SUN, NADIR, VELOCITY, BORESIGHT }
 enum Scale { LOG, FIXED_PX, PHYSICAL }

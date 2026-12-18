@@ -110,6 +110,7 @@ What you can do with Generalized ADCS
       DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure,
       gravity gradient, residual dipole and lunisolar perturbations.
 
+      :doc:`Environment API <backends/environment/index>` ·
       :doc:`Dynamics API <backends/dynamics/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/ephemeris/srp_torque.py>`__ ·
       :doc:`Lesson <learning_adcs/disturbance_torques>`
@@ -150,7 +151,8 @@ What you can do with Generalized ADCS
       estimator diagnostics and modes, or replay a run in the 3-D Godot
       viewer and render it to video.
 
-      :doc:`Helpers API <backends/helpers/index>` ·
+      :doc:`Plotting API <backends/shared/plotting>` ·
+      :doc:`Viewer API <backends/shared/viewer>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>`__ ·
       :doc:`Plotting <learning_genadcs/plotting_results>` ·
       :doc:`Viewer <learning_genadcs/viewer>`

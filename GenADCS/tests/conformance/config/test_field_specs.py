@@ -54,12 +54,23 @@ def test_held_control_masks_preserve_the_two_native_layouts():
 
 
 def test_estimator_mask_follows_the_compiled_update():
-    for index, name in enumerate((
-        "estimated_attitude", "estimated_rate", "estimated_attitude_covariance",
-        "estimated_rate_covariance", "measurement_innovation", "measurement_innovation_covariance",
-        "normalized_innovation_squared", "normalized_estimation_error_squared",
-        "measurement_residual", "kalman_gain", "estimated_covariance", "expected_reading_missing",
-    )):
+    for index, name in enumerate(
+        (
+            "estimated_attitude",
+            "estimated_rate",
+            "estimated_attitude_covariance",
+            "estimated_rate_covariance",
+            "measurement_innovation",
+            "measurement_innovation_covariance",
+            "normalized_innovation_squared",
+            "normalized_estimation_error_squared",
+            "measurement_residual",
+            "kalman_gain",
+            "estimated_covariance",
+            "expected_reading_missing",
+            "skipped_measurements",
+        )
+    ):
         fmt = g.ResultsFormat(**{name: True})
         assert requested_diagnostics(fmt) == {name}
         assert python_log_flags(fmt) == (1 << index, 0)
@@ -88,15 +99,25 @@ def test_unfiltered_satellite_records_only_selected_nan_columns(backend, fleet):
         g.OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2460000.5),
     )
     solver = g.CoupledSolver(g.CoupledRK4Propagator(dt=0.25), tf=0.25, progress=False)
-    fmt = g.ResultsFormat(estimated_rate=True, estimated_covariance=True,
-                          expected_reading_missing=True, kalman_gain=True)
+    fmt = g.ResultsFormat(
+        estimated_rate=True,
+        estimated_covariance=True,
+        expected_reading_missing=True,
+        skipped_measurements=True,
+        kalman_gain=True,
+    )
     run = g.simulate_constellation if fleet else g.simulate
     result = run(sat, g.Environment(), g.DynamicsConfig(), [state, state] if fleet else state,
                  solver, backend=backend, resultsformat=fmt)
     for member in result.satellites.values():
         assert member.estimated_attitude is None
-        for name, width in (("estimated_rate", 3), ("estimated_covariance", 36),
-                            ("expected_reading_missing", 1), ("kalman_gain", 18)):
+        for name, width in (
+            ("estimated_rate", 3),
+            ("estimated_covariance", 36),
+            ("expected_reading_missing", 1),
+            ("skipped_measurements", 1),
+            ("kalman_gain", 18),
+        ):
             assert member.fields[name].shape == (2, width)
             assert np.isnan(member.fields[name]).all()
 

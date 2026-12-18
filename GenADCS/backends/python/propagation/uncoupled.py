@@ -36,7 +36,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     sync_actuator_enable,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
-    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
@@ -59,7 +58,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from ._control_loop import (
     apply_plant_limits,
-    compute_obc_cond_inputs,
+    initial_obc_inputs,
     controller_goal,
     prepare_control_loop,
     step_obc_and_sm,
@@ -67,7 +66,7 @@ from ._control_loop import (
     step_ctrl,
 )
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
-    _rk4_attitude_step_on_orbit,
+    attitude_derivative,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
@@ -78,6 +77,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
+    rk4_with_wheel_events,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -160,26 +160,19 @@ def _init_uncoupled_step0(
         apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_state], runtime.thruster_enabled)
-        # The t=0 conditions see the goal the ADCS tracks once it takes the
-        # OBC's initial command (a dry run of the ADCS state machine); the ADCS
-        # itself steps after the OBC, as on every tick.
-        init_goal = active_adcs_goal
-        if adcs_sm_every > 0:
-            _, init_goal = step_adcs_sm(
-                0.0, adcs_sm_runtime, adcs_work.copy(), pending_cmd_mode, pending_cmd_goal
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = (
+            initial_obc_inputs(
+                obc_runtime,
+                adcs_sm_runtime,
+                adcs_work,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                y,
+                initial_jd,
+                runtime,
+                est_rt,
+                est_inherit,
             )
-        # Until the first ADCS selection, the OBC sees the subsystem prior.
-        n = est_rt.p_dims[est_inherit]
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
-            obc_runtime,
-            adcs_sm_runtime,
-            init_goal,
-            y,
-            initial_jd,
-            runtime,
-            est_rt.kinds[est_inherit],
-            est_rt.quaternions[est_inherit],
-            est_rt.covariances[est_inherit, : n * n].reshape((n, n)),
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
@@ -370,7 +363,7 @@ def _simulate_uncoupled_loop(
     full_steps: int,
     remainder: float,
     runtime: RuntimeParameters,
-    stages,
+    stages: RuntimeParameters,
     output: np.ndarray,
     start: int,
     count: int,
@@ -437,25 +430,20 @@ def _simulate_uncoupled_loop(
         refresh_body_disturbances(runtime, seed, row)
         # The orbit advances using its independent Keplerian or SGP4 model.
         # Each attitude RK4 stage sees that orbit at its own stage time.
-        position, velocity = _orbit_after(
-            y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
-        )
         if reference_mode < 0:
-            mid_position, mid_velocity = _orbit_after(
-                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, 0.5 * step_dt
-            )
-            y = _rk4_attitude_step_on_orbit(
+            y = rk4_with_wheel_events(
                 y,
                 epoch_jd,
                 step_dt,
                 stages,
-                mid_position,
-                mid_velocity,
-                position,
-                velocity,
+                attitude_derivative,
+                _orbit_after,
+                (runtime.mu, sgp4_record, initial_jd, orbit_elapsed),
             )
-        y[7:10] = position
-        y[10:13] = velocity
+        else:
+            y[7:10], y[10:13] = _orbit_after(
+                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
+            )
         check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
             set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
@@ -835,7 +823,7 @@ def simulate_uncoupled(
     orbit_rt = prepare_orbit_runtime(
         getattr(satellite.adcs, "orbit_estimator", None),
         getattr(satellite.adcs, "use_estimated_orbit", True),
-        satellite.adcs.sensors,
+        (model_satellite if model_satellite is not None else satellite).adcs.sensors,
     )
     wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
     bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia
@@ -868,8 +856,11 @@ def simulate_uncoupled(
     live = est_table.allocate_live(runtime.wheel_commands.size)
     est_work = new_estimator_work(getattr(satellite, "obc", None))
     cov_start, estimates = allocate_estimates(
-        sensor_rows, est_table, sensor_config,
-        bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
+        sensor_rows,
+        est_table,
+        sensor_config,
+        estimator_flags,
+        orbit_record_width(orbit_rt),
     )
     has_estimates = estimates.shape[1] > 0
     ctrl_work = init_controller_work(ctrl_rt)

@@ -19,6 +19,34 @@ use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
 use super::Runtime;
 
+/// The OBC sees either an unsampled prior at startup or the last live estimate.
+struct ObcEstimate {
+    quaternion: Option<[f64; 4]>,
+    covariance_trace: f64,
+    health: Health,
+}
+
+impl ObcEstimate {
+    fn prior(estimator: Option<&EstimateState>) -> Self {
+        let health = Health::Valid.switched(estimator.is_some_and(EstimateState::is_determination));
+        Self {
+            quaternion: estimator.map(EstimateState::quaternion),
+            covariance_trace: estimator
+                .filter(|_| health == Health::Valid)
+                .map_or(f64::NAN, EstimateState::covariance_trace),
+            health,
+        }
+    }
+
+    fn live(sampler: &SimulationSampler) -> Self {
+        Self {
+            quaternion: sampler.estimate.as_ref().map(EstimateState::quaternion),
+            covariance_trace: sampler.covariance_trace(),
+            health: sampler.health,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_obc_cond_inputs(
     obc_rt: &OBCRuntime,
@@ -28,28 +56,31 @@ fn compute_obc_cond_inputs(
     mu: f64,
     y: &[f64],
     jd: f64,
-    sampler: &SimulationSampler,
+    estimate: &ObcEstimate,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
 ) -> Result<(f64, f64, bool, f64, [f64; 3], bool), String> {
-    let est_valid = sampler.health == Health::Valid;
+    let est_valid = estimate.health == Health::Valid;
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;
-    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && has_adcs_sm && goal_idx > 0 {
-        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu)?;
+    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond)
+        && has_adcs_sm
+        && goal_idx > 0
+        && (est_valid
+            || adcs_sm_rt
+                .goal_objects
+                .get(goal_idx as usize)
+                .is_some_and(|goal| !goal.rate_requires_attitude()))
+    {
+        // Resolve free roll from the same prior or live estimate used for ACE.
+        let mut goal_state = [0.0; 13];
+        goal_state.copy_from_slice(&y[..13]);
+        if let Some(q) = estimate.quaternion.filter(|_| est_valid) {
+            goal_state[..4].copy_from_slice(&q);
+        }
+        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, &goal_state, jd, mu)?;
         if obc_rt.has_ace_cond && gq[0].is_finite() && est_valid {
-            let mut cq = [y[0], y[1], y[2], y[3]];
-            if sampler.has_estimator() {
-                let est = sampler.estimate_slice();
-                if est.len() >= 4
-                    && est[0].is_finite()
-                    && est[1].is_finite()
-                    && est[2].is_finite()
-                    && est[3].is_finite()
-                {
-                    cq = [est[0], est[1], est[2], est[3]];
-                }
-            }
+            let cq = &goal_state[..4];
             let dq = (cq[0] * gq[0] + cq[1] * gq[1] + cq[2] * gq[2] + cq[3] * gq[3])
                 .abs()
                 .min(1.0);
@@ -62,7 +93,7 @@ fn compute_obc_cond_inputs(
             rate_err = rate_norm(dw0, dw1, dw2);
         }
     }
-    let cov_trace = sampler.covariance_trace();
+    let cov_trace = estimate.covariance_trace;
     let mut in_eclipse = false;
     let mut sun_pos = [f64::NAN; 3];
     if obc_rt.has_eclipse_cond || obc_rt.has_sun_cond {
@@ -339,6 +370,7 @@ impl ControlLoopContext {
             reference: sampler.estimator_config.reference.clone(),
             enabled: assumed.enabled,
             offsets: assumed.offsets,
+            ..AdcsSensorConfig::default()
         };
         Self {
             has_obc,
@@ -382,7 +414,10 @@ impl ControlLoopContext {
             plant_mtq_max: Vec::new(),
             scratch_sm: [-1, -1, -1],
             scratch_ctrl: [f64::NAN; 20],
-            scratch_goal: if sampler.orbit.is_some() {
+            scratch_goal: if sampler.orbit.is_some()
+                || sampler.has_estimator()
+                || !mode_estimators.is_empty()
+            {
                 Vec::with_capacity(13 + n_wheels)
             } else {
                 Vec::new()
@@ -502,7 +537,7 @@ impl ControlLoopContext {
         y: &[f64],
         dt: f64,
         goal: i64,
-        sampler: &SimulationSampler,
+        estimate: ObcEstimate,
         runtime: &Runtime,
     ) -> Result<(usize, i64, i64, i64, i64), String> {
         let jd = self.epoch_jd + t / 86400.0;
@@ -510,19 +545,20 @@ impl ControlLoopContext {
         if let Some(live) = &mut self.live {
             live.pause_if_due(t, y, &self.obc_work, &mut self.obc_rt)?;
         }
-        let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
-            &self.obc_rt,
-            self.has_adcs_sm,
-            &self.adcs_sm_rt,
-            goal,
-            self.mu,
-            y,
-            jd,
-            sampler,
-            runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
-            runtime.radius,
-        )?;
-        self.obc_work[ESTIMATOR_FAILED_SLOT] = f64::from(sampler.health.failed());
+        let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) =
+            compute_obc_cond_inputs(
+                &self.obc_rt,
+                self.has_adcs_sm,
+                &self.adcs_sm_rt,
+                goal,
+                self.mu,
+                y,
+                jd,
+                &estimate,
+                runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
+                runtime.radius,
+            )?;
+        self.obc_work[ESTIMATOR_FAILED_SLOT] = f64::from(estimate.health.failed());
         let step = step_obc_with_matches(
             y, t, jd, dt, &self.obc_rt, &mut self.obc_work, ace_rad, cov_trace,
             in_eclipse, rate_err, sun_pos, est_valid,
@@ -585,24 +621,20 @@ impl ControlLoopContext {
             if self.has_obc {
                 // t=0 runs the same order as every later tick: the OBC (and
                 // its masks), then the ADCS state machine (and its masks), then
-                // the sensors and the controller. The t=0 conditions see the
-                // goal the ADCS tracks once it takes the OBC's initial command:
-                // a dry run of the ADCS state machine on a copy of its work.
-                let init_goal = if self.has_adcs_sm {
-                    let mut probe = self.adcs_sm_work;
-                    step_adcs_sm(
-                        0.0,
-                        &self.adcs_sm_rt,
-                        &mut probe,
-                        self.pending_cmd_mode,
-                        self.pending_cmd_goal,
-                    )
-                    .1 as i64
-                } else {
-                    self.active_adcs_goal
-                };
+                // the sensors and the controller. Preview the goal and estimator
+                // together, without loading a filter the OBC may replace.
+                let mut probe = self.adcs_sm_work;
+                let (mode, goal) = step_adcs_sm(
+                    0.0,
+                    &self.adcs_sm_rt,
+                    &mut probe,
+                    self.pending_cmd_mode,
+                    self.pending_cmd_goal,
+                );
+                let slot = self.mode_slot.get(mode).copied().unwrap_or(0);
+                let prior = ObcEstimate::prior(self.estimator_slots[slot].as_ref());
                 let (st, cm, cg, entered_state, fired_tc_idx) =
-                    self.step_obc(0.0, y, self.dt_obc, init_goal, sampler, runtime)?;
+                    self.step_obc(0.0, y, self.dt_obc, goal as i64, prior, runtime)?;
                 self.active_obc_mode = st as i64;
                 if entered_state >= 0 {
                     apply_obc_state_masks(
@@ -658,8 +690,14 @@ impl ControlLoopContext {
                     self.dt_obc
                 };
                 self.last_obc_time = t;
-                let (st, cm, cg, entered_state, fired_tc_idx) =
-                    self.step_obc(t, y, dt_step, self.active_adcs_goal, sampler, runtime)?;
+                let (st, cm, cg, entered_state, fired_tc_idx) = self.step_obc(
+                    t,
+                    y,
+                    dt_step,
+                    self.active_adcs_goal,
+                    ObcEstimate::live(sampler),
+                    runtime,
+                )?;
                 self.active_obc_mode = st as i64;
                 if entered_state >= 0 {
                     apply_obc_state_masks(
@@ -785,24 +823,6 @@ impl ControlLoopContext {
 
         self.scratch_ctrl.fill(f64::NAN);
 
-        // The controller's goal sees the orbit estimate when one replaces the
-        // true orbit; the logged goal stays on the true orbit, as in Python
-        // and C++.
-        let (q_log, w_log) = self.log_goal(y, jd)?;
-        let (q_goal, w_goal) =
-            if sampler.uses_estimated_orbit() && self.has_adcs_sm && self.active_adcs_goal > 0 {
-                sampler.goal_state_into(y, &mut self.scratch_goal);
-                evaluate_goal(
-                    self.active_adcs_goal as usize,
-                    &self.adcs_sm_rt,
-                    &self.scratch_goal,
-                    jd,
-                    self.mu,
-                )?
-            } else {
-                (q_log, w_log)
-            };
-
         if self.has_ctrl {
             let ctrl_idx = if self.adcs_sm_rt.enabled && self.active_adcs_mode >= 0 {
                 self.adcs_sm_rt
@@ -863,6 +883,29 @@ impl ControlLoopContext {
                 y,
                 sampler.has_estimator().then_some(sampler.estimate_slice()),
             );
+            // Free roll depends on the feedback attitude even with an exact
+            // orbit. The geometric goal is evaluated separately in record().
+            let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
+                let use_attitude = sampler.has_estimator() && sampler.health == Health::Valid;
+                let state = if use_attitude || sampler.uses_estimated_orbit() {
+                    sampler.goal_state_into(y, &mut self.scratch_goal);
+                    if use_attitude {
+                        self.scratch_goal[..4].copy_from_slice(&q_est);
+                    }
+                    self.scratch_goal.as_slice()
+                } else {
+                    y
+                };
+                evaluate_goal(
+                    self.active_adcs_goal as usize,
+                    &self.adcs_sm_rt,
+                    state,
+                    jd,
+                    self.mu,
+                )?
+            } else {
+                ([f64::NAN; 4], [f64::NAN; 3])
+            };
 
             let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
             let goal_axis = if self.ctrl_rt.kinds.get(ctrl_idx) == Some(&CTRL_MAGSPIN) {
@@ -910,7 +953,7 @@ impl ControlLoopContext {
 
     /// Goal of the active ADCS goal at the state `y`, written to the goal
     /// log fields. NaN without a state machine or with no goal.
-    fn log_goal(&mut self, y: &[f64], jd: f64) -> Result<([f64; 4], [f64; 3]), String> {
+    fn log_goal(&mut self, y: &[f64], jd: f64) -> Result<(), String> {
         let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
             evaluate_goal(
                 self.active_adcs_goal as usize,
@@ -928,7 +971,7 @@ impl ControlLoopContext {
         if (self.ctrl_log_flags & 2) != 0 {
             self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
         }
-        Ok((q_goal, w_goal))
+        Ok(())
     }
 
     /// Append one recorded row at time `t` and state `y`. Rows between ADCS

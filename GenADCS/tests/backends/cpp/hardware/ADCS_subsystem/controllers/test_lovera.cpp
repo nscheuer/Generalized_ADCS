@@ -32,7 +32,7 @@ int main() {
 
   bool threw_kp = false;
   try {
-    Lovera bad(-1.0, 1.0, 1.0);
+    Lovera bad(std::numeric_limits<double>::infinity(), 1.0, 1.0);
   } catch (const std::invalid_argument &) {
     threw_kp = true;
   }

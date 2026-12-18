@@ -23,16 +23,14 @@ V finish(V value, const V &bias, const M &noise_cholesky, double saturation,
   return value;
 }
 } // namespace
-V rate_measurement(const V &angular_velocity_body, const Q &orientation,
-                   const Q &misalignment, const V &bias,
-                   const M &noise_cholesky, double saturation, bool with_bias,
-                   bool with_noise, const V *noise_draw) {
-  return finish(
-      rotate_body_to_sensor(angular_velocity_body, orientation, misalignment),
-      bias, noise_cholesky, saturation, with_bias, with_noise, noise_draw);
+V rate_measurement(const V &angular_velocity_body, const QuatArray &orientation,
+                   const QuatArray &misalignment, const V &bias, const M &noise_cholesky,
+                   double saturation, bool with_bias, bool with_noise, const V *noise_draw) {
+  return finish(rotate_body_to_sensor(angular_velocity_body, orientation, misalignment), bias,
+                noise_cholesky, saturation, with_bias, with_noise, noise_draw);
 }
-V vector_measurement(const V &vector_inertial, const Q &attitude,
-                     const Q &orientation, const Q &misalignment, const V &bias,
+V vector_measurement(const V &vector_inertial, const QuatArray &attitude,
+                     const QuatArray &orientation, const QuatArray &misalignment, const V &bias,
                      const M &noise_cholesky, double saturation, bool with_bias,
                      bool with_noise, const V *noise_draw) {
   return finish(rotate_inertial_to_sensor(vector_inertial, attitude,
@@ -40,9 +38,9 @@ V vector_measurement(const V &vector_inertial, const Q &attitude,
                 bias, noise_cholesky, saturation, with_bias, with_noise,
                 noise_draw);
 }
-M magnetometer_information(const V &field, const Q &attitude,
-                           const Q &orientation, const Q &misalignment,
-                           const M &noise, const M &field_covariance) {
+M magnetometer_information(const V &field, const QuatArray &attitude, const QuatArray &orientation,
+                           const QuatArray &misalignment, const M &noise,
+                           const M &field_covariance) {
   const M mounting = quaternion_matrix(multiply(misalignment, orientation));
   const M body = quaternion_matrix(normalize(attitude));
   const M rotation = multiply(mounting, body);
@@ -53,38 +51,30 @@ M magnetometer_information(const V &field, const Q &attitude,
       transpose(mounting),
       multiply(transpose(cross), multiply(inverse, multiply(cross, mounting))));
 }
-V accelerometer_measurement(const V &acceleration, const V &gravity,
-                            const Q &attitude, const Q &orientation,
-                            const Q &misalignment, const V &bias,
-                            const M &noise_cholesky, double saturation,
-                            bool with_bias, bool with_noise,
-                            const V *noise_draw) {
-  Eigen::Vector3d force =
-      Eigen::Map<const Eigen::Vector3d>(acceleration.data()) -
-      Eigen::Map<const Eigen::Vector3d>(gravity.data());
+V accelerometer_measurement(const V &acceleration, const V &gravity, const QuatArray &attitude,
+                            const QuatArray &orientation, const QuatArray &misalignment,
+                            const V &bias, const M &noise_cholesky, double saturation,
+                            bool with_bias, bool with_noise, const V *noise_draw) {
+  Eigen::Vector3d force = Eigen::Map<const Eigen::Vector3d>(acceleration.data()) -
+                          Eigen::Map<const Eigen::Vector3d>(gravity.data());
   const V specific_force{{force[0], force[1], force[2]}};
   return finish(rotate_inertial_to_sensor(specific_force, attitude, orientation,
                                           misalignment),
                 bias, noise_cholesky, saturation, with_bias, with_noise,
                 noise_draw);
 }
-double scalar_sun_measurement(const V &sun, const Q &attitude,
-                              const Q &orientation, const Q &misalignment,
-                              const V &normal, double sensitivity, double bias,
-                              double noise_std, double saturation,
-                              bool with_bias, bool with_noise, double draw) {
-  return scalar_sun_measurement(sun, attitude, orientation, misalignment,
-                                normal, sensitivity, bias, noise_std,
-                                saturation, with_bias, with_noise, draw, 0.0);
+double scalar_sun_measurement(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                              const QuatArray &misalignment, const V &normal, double sensitivity,
+                              double bias, double noise_std, double saturation, bool with_bias,
+                              bool with_noise, double draw) {
+  return scalar_sun_measurement(sun, attitude, orientation, misalignment, normal, sensitivity, bias,
+                                noise_std, saturation, with_bias, with_noise, draw, 0.0);
 }
-double scalar_sun_measurement(const V &sun, const Q &attitude,
-                              const Q &orientation, const Q &misalignment,
-                              const V &normal, double sensitivity, double bias,
-                              double noise_std, double saturation,
-                              bool with_bias, bool with_noise, double draw,
-                              double earthshine) {
-  const double sun_norm =
-      std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+double scalar_sun_measurement(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                              const QuatArray &misalignment, const V &normal, double sensitivity,
+                              double bias, double noise_std, double saturation, bool with_bias,
+                              bool with_noise, double draw, double earthshine) {
+  const double sun_norm = std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
   double projection = 0.0;
   if (sun_norm > 0.0) {
     const V sensor_sun =
@@ -106,9 +96,9 @@ double scalar_sun_measurement(const V &sun, const Q &attitude,
   }
   return std::min(std::max(value, 0.0), saturation);
 }
-bool coarse_sun_available(const V &sun, const Q &attitude, const Q &orientation,
-                          const Q &misalignment, const V &normal, double fov,
-                          bool enabled, bool visible) {
+bool coarse_sun_available(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                          const QuatArray &misalignment, const V &normal, double fov, bool enabled,
+                          bool visible) {
   if (!enabled || !visible) {
     return false;
   }
@@ -136,8 +126,8 @@ V unit_sun(const V &sun, bool &ok) {
   const double inv = 1.0 / norm;
   return {{sun[0] * inv, sun[1] * inv, sun[2] * inv}};
 }
-V coarse_jacobian(const V &sun, const Q &attitude, const Q &orientation,
-                  const Q &misalignment, const V &normal, double sensitivity,
+V coarse_jacobian(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                  const QuatArray &misalignment, const V &normal, double sensitivity,
                   const V &delta, int kind) {
   bool ok = false;
   const V sun_unit = unit_sun(sun, ok);
@@ -157,17 +147,16 @@ V coarse_jacobian(const V &sun, const Q &attitude, const Q &orientation,
   return {{sensitivity * row[0], sensitivity * row[1], sensitivity * row[2]}};
 }
 } // namespace
-V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
-                               const Q &orientation, const Q &misalignment,
-                               const V &normal, double sensitivity,
-                               const Q &delta, int) {
+V coarse_sun_attitude_jacobian(const V &sun, const QuatArray &attitude,
+                               const QuatArray &orientation, const QuatArray &misalignment,
+                               const V &normal, double sensitivity, const QuatArray &delta, int) {
   bool ok = false;
   const V sun_unit = unit_sun(sun, ok);
   if (!ok) {
     return {};
   }
   const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
-  const Q q = normalize(delta);
+  const QuatArray q = normalize(delta);
   const V rotated = multiply(quaternion_matrix(q), body);
   const M right = scale(
       -2.0,
@@ -182,8 +171,8 @@ V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
   const V row = multiply(transpose(right), normal_body);
   return {{sensitivity * row[0], sensitivity * row[1], sensitivity * row[2]}};
 }
-V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
-                               const Q &orientation, const Q &misalignment,
+V coarse_sun_attitude_jacobian(const V &sun, const QuatArray &attitude,
+                               const QuatArray &orientation, const QuatArray &misalignment,
                                const V &normal, double sensitivity,
                                const V &delta, int kind) {
   return coarse_jacobian(sun, attitude, orientation, misalignment, normal,
@@ -205,16 +194,14 @@ namespace {
 V nadir_of(const V &position) {
   return {{-position[0], -position[1], -position[2]}};
 }
-double nadir_cosine(const V &position, const Q &attitude, const Q &orientation,
-                    const Q &misalignment, const V &normal,
-                    double sensitivity) {
-  return scalar_sun_measurement(nadir_of(position), attitude, orientation,
-                                misalignment, normal, sensitivity, 0.0, 0.0,
-                                std::numeric_limits<double>::infinity(), false,
-                                false, 0.0);
+double nadir_cosine(const V &position, const QuatArray &attitude, const QuatArray &orientation,
+                    const QuatArray &misalignment, const V &normal, double sensitivity) {
+  return scalar_sun_measurement(nadir_of(position), attitude, orientation, misalignment, normal,
+                                sensitivity, 0.0, 0.0, std::numeric_limits<double>::infinity(),
+                                false, false, 0.0);
 }
-Q earthshine_delta(const Q &delta, int) { return delta; }
-Q earthshine_delta(const V &delta, int kind) {
+QuatArray earthshine_delta(const QuatArray &delta, int) { return delta; }
+QuatArray earthshine_delta(const V &delta, int kind) {
   if (kind != 1) {
     return rotation_vector_quaternion(delta);
   }
@@ -224,18 +211,16 @@ Q earthshine_delta(const V &delta, int kind) {
            2.0 * delta[2] / den}};
 }
 template <typename Delta>
-V earthshine_jacobian(const V &sun_from_earth, const V &position,
-                      const Q &attitude, const Q &orientation,
-                      const Q &misalignment, const V &normal,
-                      double sensitivity, double albedo, double earth_radius,
-                      const Delta &delta, int kind) {
-  const double factor =
-      earthshine_scale(sun_from_earth, position, albedo, earth_radius);
+V earthshine_jacobian(const V &sun_from_earth, const V &position, const QuatArray &attitude,
+                      const QuatArray &orientation, const QuatArray &misalignment, const V &normal,
+                      double sensitivity, double albedo, double earth_radius, const Delta &delta,
+                      int kind) {
+  const double factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius);
   if (factor == 0.0) {
     return {};
   }
   // Test visibility at the same left perturbation used by the Jacobian.
-  const Q perturbed = multiply(earthshine_delta(delta, kind), attitude);
+  const QuatArray perturbed = multiply(earthshine_delta(delta, kind), attitude);
   if (nadir_cosine(position, perturbed, orientation, misalignment, normal,
                    sensitivity) <= 0.0) {
     return {};
@@ -246,10 +231,9 @@ V earthshine_jacobian(const V &sun_from_earth, const V &position,
   return {{factor * row[0], factor * row[1], factor * row[2]}};
 }
 } // namespace
-double earthshine_measurement(const V &sun_from_earth, const V &position,
-                              const Q &attitude, const Q &orientation,
-                              const Q &misalignment, const V &normal,
-                              double sensitivity, double albedo,
+double earthshine_measurement(const V &sun_from_earth, const V &position, const QuatArray &attitude,
+                              const QuatArray &orientation, const QuatArray &misalignment,
+                              const V &normal, double sensitivity, double albedo,
                               double earth_radius) {
   const double factor =
       earthshine_scale(sun_from_earth, position, albedo, earth_radius);
@@ -260,26 +244,23 @@ double earthshine_measurement(const V &sun_from_earth, const V &position,
                                normal, sensitivity);
 }
 V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
-                               const Q &attitude, const Q &orientation,
-                               const Q &misalignment, const V &normal,
-                               double sensitivity, double albedo,
-                               double earth_radius, const Q &delta, int kind) {
-  return earthshine_jacobian(sun_from_earth, position, attitude, orientation,
-                             misalignment, normal, sensitivity, albedo,
-                             earth_radius, delta, kind);
+                               const QuatArray &attitude, const QuatArray &orientation,
+                               const QuatArray &misalignment, const V &normal, double sensitivity,
+                               double albedo, double earth_radius, const QuatArray &delta,
+                               int kind) {
+  return earthshine_jacobian(sun_from_earth, position, attitude, orientation, misalignment, normal,
+                             sensitivity, albedo, earth_radius, delta, kind);
 }
 V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
-                               const Q &attitude, const Q &orientation,
-                               const Q &misalignment, const V &normal,
-                               double sensitivity, double albedo,
-                               double earth_radius, const V &delta, int kind) {
-  return earthshine_jacobian(sun_from_earth, position, attitude, orientation,
-                             misalignment, normal, sensitivity, albedo,
-                             earth_radius, delta, kind);
+                               const QuatArray &attitude, const QuatArray &orientation,
+                               const QuatArray &misalignment, const V &normal, double sensitivity,
+                               double albedo, double earth_radius, const V &delta, int kind) {
+  return earthshine_jacobian(sun_from_earth, position, attitude, orientation, misalignment, normal,
+                             sensitivity, albedo, earth_radius, delta, kind);
 }
-M coarse_sun_information(const V &sun, const Q &attitude, const Q &orientation,
-                         const Q &misalignment, const V &normal,
-                         double sensitivity, double variance) {
+M coarse_sun_information(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                         const QuatArray &misalignment, const V &normal, double sensitivity,
+                         double variance) {
   bool ok = false;
   const V sun_unit = unit_sun(sun, ok);
   if (!ok) {
@@ -298,13 +279,12 @@ M coarse_sun_information(const V &sun, const Q &attitude, const Q &orientation,
       information;
   return result;
 }
-std::array<double, 2> fine_direction_measurement(
-    const V &sun, const Q &attitude, const Q &orientation,
-    const Q &misalignment, const std::array<double, 2> &bias,
-    const std::array<std::array<double, 2>, 2> &noise_cholesky, bool with_bias,
-    bool with_noise, const std::array<double, 2> *draw) {
-  const V s =
-      rotate_inertial_to_sensor(sun, attitude, orientation, misalignment);
+std::array<double, 2>
+fine_direction_measurement(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                           const QuatArray &misalignment, const std::array<double, 2> &bias,
+                           const std::array<std::array<double, 2>, 2> &noise_cholesky,
+                           bool with_bias, bool with_noise, const std::array<double, 2> *draw) {
+  const V s = rotate_inertial_to_sensor(sun, attitude, orientation, misalignment);
   std::array<double, 2> out{{std::atan2(s[0], s[2]), std::atan2(s[1], s[2])}};
   Eigen::Map<Eigen::Vector2d> y(out.data());
   if (with_bias) {
@@ -317,10 +297,9 @@ std::array<double, 2> fine_direction_measurement(
   }
   return out;
 }
-bool fine_direction_available(const V &sun, const Q &attitude,
-                              const Q &orientation, const Q &misalignment,
-                              const std::array<double, 2> &fov, bool enabled,
-                              bool visible) {
+bool fine_direction_available(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                              const QuatArray &misalignment, const std::array<double, 2> &fov,
+                              bool enabled, bool visible) {
   if (!enabled || !visible) {
     return false;
   }
@@ -329,10 +308,9 @@ bool fine_direction_available(const V &sun, const Q &attitude,
       {{{{0, 0}}, {{0, 0}}}}, false, false, nullptr);
   return std::abs(angles[0]) <= fov[0] && std::abs(angles[1]) <= fov[1];
 }
-std::array<double, 2> fine_direction_angle_sigma(const V &direction,
-                                                 const Q &attitude,
-                                                 const Q &orientation,
-                                                 const Q &misalignment,
+std::array<double, 2> fine_direction_angle_sigma(const V &direction, const QuatArray &attitude,
+                                                 const QuatArray &orientation,
+                                                 const QuatArray &misalignment,
                                                  const M &attitude_covariance) {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   V s = rotate_inertial_to_sensor(direction, attitude, orientation,
@@ -364,8 +342,8 @@ std::array<double, 2> fine_direction_angle_sigma(const V &direction,
   }
   return sigma;
 }
-bool fine_direction_expected(const V &direction, const Q &attitude,
-                             const Q &orientation, const Q &misalignment,
+bool fine_direction_expected(const V &direction, const QuatArray &attitude,
+                             const QuatArray &orientation, const QuatArray &misalignment,
                              const std::array<double, 2> &fov,
                              const M &attitude_covariance, double margin_sigma,
                              bool enabled, bool visible) {
@@ -382,11 +360,11 @@ bool fine_direction_expected(const V &direction, const Q &attitude,
 }
 namespace {
 using J = std::array<std::array<double, 3>, 2>;
-J fine_jacobian(const V &sun, const Q &attitude, const Q &orientation,
-                const Q &misalignment, const V &delta, int kind) {
+J fine_jacobian(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                const QuatArray &misalignment, const V &delta, int kind) {
   const V body = multiply(quaternion_matrix(normalize(attitude)), sun);
   const M mount = quaternion_matrix(multiply(misalignment, orientation));
-  Q dq{};
+  QuatArray dq{};
   M direction{};
   if (kind == 1) {
     double r = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2],
@@ -418,11 +396,10 @@ J fine_jacobian(const V &sun, const Q &attitude, const Q &orientation,
 }
 } // namespace
 std::array<std::array<double, 3>, 2>
-fine_sun_attitude_jacobian(const V &sun, const Q &attitude,
-                           const Q &orientation, const Q &misalignment,
-                           const Q &delta, int) {
+fine_sun_attitude_jacobian(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                           const QuatArray &misalignment, const QuatArray &delta, int) {
   const V body = multiply(quaternion_matrix(normalize(attitude)), sun);
-  const Q q = normalize(delta);
+  const QuatArray q = normalize(delta);
   const M mount = quaternion_matrix(multiply(misalignment, orientation));
   const V rotated = multiply(quaternion_matrix(q), body), v{{q[1], q[2], q[3]}};
   const M right =
@@ -446,15 +423,13 @@ fine_sun_attitude_jacobian(const V &sun, const Q &attitude,
   return out;
 }
 std::array<std::array<double, 3>, 2>
-fine_sun_attitude_jacobian(const V &sun, const Q &attitude,
-                           const Q &orientation, const Q &misalignment,
-                           const V &delta, int kind) {
+fine_sun_attitude_jacobian(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
+                           const QuatArray &misalignment, const V &delta, int kind) {
   return fine_jacobian(sun, attitude, orientation, misalignment, delta, kind);
 }
-M fine_sun_fisher_information(
-    const std::array<double, 2> &angles,
-    const std::array<std::array<double, 2>, 2> &covariance,
-    const Q &orientation, const Q &misalignment) {
+M fine_sun_fisher_information(const std::array<double, 2> &angles,
+                              const std::array<std::array<double, 2>, 2> &covariance,
+                              const QuatArray &orientation, const QuatArray &misalignment) {
   double u = std::tan(angles[0]), v = std::tan(angles[1]);
   Eigen::Matrix<double, 2, 3> k;
   k << -u * v / (1 + u * u), 1., -v / (1 + u * u), -1., u * v / (1 + v * v),

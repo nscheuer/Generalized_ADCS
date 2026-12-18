@@ -6,8 +6,10 @@
 #include "../../helpers/math/time/conversions.hpp"
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -120,13 +122,13 @@ void SimulationSampler::load_devices(const est::AttitudeEstimator *candidate) {
     next[i].enabled = devices_[i].enabled;
   devices_ = std::move(next);
 }
-SimulationSampler::SimulationSampler(
-    Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
-    const est::AttitudeEstimator *estimator, double epoch, std::uint64_t seed,
-    std::set<std::string> fields,
-    std::vector<const est::AttitudeEstimator *> mode_estimators,
-    const est::orbit::OrbitEstimator *orbit_estimator,
-    bool use_estimated_orbit, const EstimatorModels *models)
+SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
+                                     const est::AttitudeEstimator *estimator, double epoch,
+                                     std::uint64_t seed, std::set<std::string> fields,
+                                     std::vector<const est::AttitudeEstimator *> mode_estimators,
+                                     const est::orbit::OrbitEstimator *orbit_estimator,
+                                     bool use_estimated_orbit, const EstimatorModels *models,
+                                     const GNSSNoiseFactors *gnss_model)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
       estimator_(nullptr), scratch_(sensors_.allocate(1)),
       sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
@@ -134,6 +136,7 @@ SimulationSampler::SimulationSampler(
   if (estimator) {
     fields.insert(estimator->record.begin(), estimator->record.end());
   }
+  skipped_.assign(sensors.size(), 0.0);
   std::map<std::string, int> offsets;
   int total = 0;
   int gnss_offset = 0;
@@ -143,10 +146,14 @@ SimulationSampler::SimulationSampler(
             std::get_if<omni::hardware::sensors::GNSS>(&sensor)) {
       GNSSDevice gnss{static_cast<int>(sensor_idx), gnss_offset,
                       device->enabled, est::orbit::Matrix6::Zero()};
+      // The plant supplies readings and enable flags. The orbit filter
+      // uses the onboard noise model even without an attitude estimator.
+      const auto &factor = gnss_model && !gnss_model->empty() ? gnss_model->at(gnss_devices_.size())
+                                                              : device->noise_cholesky;
       est::orbit::Matrix6 chol;
       for (int i = 0; i < 6; ++i)
         for (int j = 0; j < 6; ++j)
-          chol(i, j) = device->noise_cholesky[i][j];
+          chol(i, j) = factor[i][j];
       gnss.noise = chol * chol.transpose();
       gnss_devices_.push_back(gnss);
       gnss_offset += 6;
@@ -221,13 +228,11 @@ SimulationSampler::SimulationSampler(
       "estimated_residual_dipole", "estimated_external_torque"};
   const SampleRows sensor_fields = sensors_.allocate(1);
   for (const auto &f : fields) {
-    if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" &&
-        f != "goal_attitude" && f != "goal_rate" &&
-        f != "feedforward_torque" && f != "feedforward_attitude" &&
-        f != "feedforward_rate" && f != "reference_torque" &&
-        f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
-        f != "thruster_enabled" &&
-        f != "expected_reading_missing" && !sensor_fields.count(f) &&
+    if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" && f != "goal_attitude" &&
+        f != "goal_rate" && f != "feedforward_torque" && f != "feedforward_attitude" &&
+        f != "feedforward_rate" && f != "reference_torque" && f != "commanded_wheel_torque" &&
+        f != "commanded_magnetic_dipole" && f != "thruster_enabled" &&
+        f != "expected_reading_missing" && f != "skipped_measurements" && !sensor_fields.count(f) &&
         !orbit_fields.count(f)) {
       est_fields_.insert(f);
     }
@@ -306,6 +311,9 @@ SimulationSampler::SimulationSampler(
           1, static_cast<Eigen::Index>(expected_missing_.size()),
           std::numeric_limits<double>::quiet_NaN());
     }
+    if (fields.count("skipped_measurements"))
+      scratch_["skipped_measurements"] = Eigen::MatrixXd::Constant(
+          1, static_cast<Eigen::Index>(skipped_.size()), std::numeric_limits<double>::quiet_NaN());
   }
   if (estimator)
     switch_estimator(estimator, true);
@@ -368,9 +376,12 @@ void SimulationSampler::load_process_model(
       std::move(rotors),
       hardware ? hardware->mtq_axes : runtime_.mtq_axes,
       options.control_noise.value_or(Eigen::VectorXd::Zero(n_actuators)),
-      runtime_.normals, runtime_.arms, runtime_.areas,
-      runtime_.drag_coefficients, runtime_.optical_coefficients,
-      runtime_.dipole, runtime_.mu);
+      hardware ? hardware->normals : runtime_.normals, hardware ? hardware->arms : runtime_.arms,
+      hardware ? hardware->areas : runtime_.areas,
+      hardware ? hardware->drag_coefficients : runtime_.drag_coefficients,
+      hardware ? hardware->optical_coefficients : runtime_.optical_coefficients,
+      hardware && hardware->residual_dipole ? *hardware->residual_dipole : runtime_.dipole,
+      runtime_.mu);
 }
 void SimulationSampler::ensure_magnetic_model() {
   if (runtime_.magnetic_kind == 0 || runtime_.igrf || runtime_.chaos ||
@@ -473,8 +484,8 @@ void SimulationSampler::count_missing_expected_readings(
 }
 
 namespace {
-Eigen::Vector3d thruster_torque(const Runtime &runtime,
-                                const std::vector<bool> &enabled) {
+template <typename Hardware>
+Eigen::Vector3d thruster_torque(const Hardware &runtime, const std::vector<bool> &enabled) {
   Eigen::Vector3d torque = Eigen::Vector3d::Zero();
   for (Eigen::Index i = 0; i < runtime.thruster_thrust.size(); ++i) {
     const auto index = static_cast<std::size_t>(i);
@@ -542,12 +553,11 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
 
 void SimulationSampler::remember_thruster_switch(
     const Vector &state, double time, const std::vector<bool> &next_enabled) {
-  if (!tracks_thrusters_)
-    return;
-  const Eigen::Vector3d prior =
-      thruster_torque(runtime_, runtime_.thruster_enabled);
-  if (prior != thruster_torque(runtime_, next_enabled))
-    thruster_boundaries_.push_back({time, state, held_commands(runtime_), prior});
+  // The filter selected at the next tick supplies the thrust and lever
+  // arms. Different masks can give equal plant torques but differ on board.
+  if (tracks_thrusters_ && runtime_.thruster_enabled != next_enabled)
+    thruster_boundaries_.push_back(
+        {time, state, held_commands(runtime_), runtime_.thruster_enabled});
 }
 
 bool SimulationSampler::uses_wheel_impulse() const {
@@ -645,8 +655,12 @@ void SimulationSampler::sample(const Vector &state, double time,
   if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
     previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
   if (estimator_ && !blocked) {
+    const bool skipped_before = any_skipped();
     try {
       update_attitude(state, time);
+      if (auto it = scratch_.find("skipped_measurements"); it != scratch_.end())
+        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
+            skipped_.data(), static_cast<Eigen::Index>(skipped_.size()));
     } catch (const est::EstimatorFailure &failure) {
       if (!recover_)
         throw est::EstimatorFailure("C++ satellite " + std::to_string(satellite_index_) + " " +
@@ -662,6 +676,8 @@ void SimulationSampler::sample(const Vector &state, double time,
       if (previous_wheel_momenta_.size() > 0)
         previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
     }
+    if (!skipped_before)
+      report_first_skip(time);
   }
   // Keep advancing time and the sensor history even when a filter is
   // disabled or blocked. Its replacement predicts just one interval.
@@ -669,6 +685,24 @@ void SimulationSampler::sample(const Vector &state, double time,
   previous_time_ = time;
   if (!estimator_ || !estimator_valid())
     std::fill(expected_missing_.begin(), expected_missing_.end(), 0.0);
+}
+
+bool SimulationSampler::any_skipped() const {
+  return std::any_of(skipped_.begin(), skipped_.end(), [](double count) { return count > 0.0; });
+}
+
+// Say once per run that an update was skipped; the counts hold the rest.
+void SimulationSampler::report_first_skip(double time) const {
+  for (std::size_t i = 0; i < skipped_.size(); ++i) {
+    if (skipped_[i] > 0.0) {
+      std::ostringstream text;
+      text << "WARNING: measurement update of sensor " << i << " skipped at t = " << time
+           << " s (singular innovation covariance or non-finite prediction). "
+              "Record skipped_measurements to count all of them.\n";
+      std::cerr << text.str();
+      return;
+    }
+  }
 }
 
 const char *SimulationSampler::estimator_name() const {
@@ -721,6 +755,8 @@ void SimulationSampler::check_solution() {
 }
 
 void SimulationSampler::update_attitude(const Vector &state, double time) {
+  for (auto &device : devices_)
+    device.skipped = &skipped_[static_cast<std::size_t>(device.sensor_index)];
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const Eigen::Vector3d pos = orbit_reference(state).head<3>();
   const double jd = epoch_ + time / 86400.0;
@@ -758,15 +794,18 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
   std::optional<est::ProcessInputs> inputs;
   if (process_) {
     const bool use_thrusters = (process_->flags & est::kThruster) != 0;
+    const ModelSatellite *hardware = model_of(estimator_);
     const auto advance = [&](const Vector &y, double end_time, Vector commands,
-                             const Eigen::Vector3d &torque) {
+                             const std::vector<bool> &enabled) {
       const auto n_w = runtime_.requested_wheel().size();
       Vector momentum = Vector::Zero(n_w);
       for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
         momentum[i] = y[13 + i];
       auto env = estimator_environment(runtime_, y, epoch_ + end_time / 86400.0,
                                        process_->flags);
-      env.segment<3>(14) = torque;
+      if (use_thrusters)
+        env.segment<3>(14) =
+            hardware ? thruster_torque(*hardware, enabled) : thruster_torque(runtime_, enabled);
       if (!uses_wheel_impulse() || n_w == 0)
         return process_->advance(env, std::move(commands), std::move(momentum));
 
@@ -788,8 +827,8 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
     // handles the final segment and the only measurement at this tick.
     if (use_thrusters) {
       for (auto &boundary : thruster_boundaries_) {
-        auto part = advance(boundary.state, boundary.time,
-                            std::move(boundary.commands), boundary.torque);
+        auto part =
+            advance(boundary.state, boundary.time, std::move(boundary.commands), boundary.enabled);
         if (boundary.time == time) {
           inputs.emplace(std::move(part));
           break;
@@ -798,12 +837,8 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
         previous_time_ = boundary.time;
       }
     }
-    if (!inputs) {
-      Eigen::Vector3d torque = Eigen::Vector3d::Zero();
-      if (use_thrusters)
-        torque = thruster_torque(runtime_, runtime_.thruster_enabled);
-      inputs.emplace(advance(state, time, held_commands(runtime_), torque));
-    }
+    if (!inputs)
+      inputs.emplace(advance(state, time, held_commands(runtime_), runtime_.thruster_enabled));
   }
   const est::ProcessModel *model = process_ ? &*process_ : nullptr;
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;

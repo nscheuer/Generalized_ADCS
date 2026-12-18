@@ -29,7 +29,7 @@ V body_fixed_force_body(const V &force, const M &noise_factor,
 /// @param tick Plant step whose draw is used.
 /// @param stream Philox stream of this model.
 /// @param profile Optional rows of means, lower bounds and upper bounds on noise.
-std::pair<V, V> body_fixed_force(const Q &q, const V &force, const V &arm,
+std::pair<V, V> body_fixed_force(const QuatVector &q, const V &force, const V &arm,
                                  const M &noise_factor, std::uint64_t seed,
                                  std::uint64_t tick,
                                  std::uint32_t stream = disturbance_stream,

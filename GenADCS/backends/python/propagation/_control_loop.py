@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from numba import njit
+from numba.extending import register_jitable
 
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
@@ -38,6 +39,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_QUEST,
     EST_TRIAD,
     EST_REQUEST,
+    EstimatorRuntime,
     FAULT_AGE,
     HOLD_COMMAND,
     UNAVAILABLE,
@@ -52,6 +54,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     GOAL_QUATERNION,
+    GOAL_VECTOR,
     GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
@@ -104,7 +107,17 @@ def prepare_model(
     if model_satellite is None or model_satellite is satellite:
         return runtime, sensor_config
     hardware = prepare_runtime(model_satellite, environment, _NO_DYNAMICS, is_model=True)
+    dipole = getattr(model_satellite, "model_residual_dipole", None)
     model_runtime = runtime._replace(
+        normals=hardware.normals,
+        arms=hardware.arms,
+        areas=hardware.areas,
+        drag_coefficients=hardware.drag_coefficients,
+        optical_coefficients=hardware.optical_coefficients,
+        dipole=runtime.dipole if dipole is None else dipole,
+        thruster_axes=hardware.thruster_axes,
+        thruster_arms=hardware.thruster_arms,
+        thruster_thrust=hardware.thruster_thrust,
         inertia=hardware.inertia,
         inverse_inertia=hardware.inverse_inertia,
         wheel_axes=hardware.wheel_axes,
@@ -337,9 +350,25 @@ def _obc_sun_position_km(cur_jd, segments, times, data):
 
 
 @njit(cache=True, nogil=True)
+def _pointing_state(
+    state: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    machine: ADCSSMRuntime,
+    goal: int,
+) -> np.ndarray:
+    """Resolve the free roll from the same attitude the feedback law sees."""
+    if estimator_kind > 0 and pointing_roll(goal, machine.goal_kinds, machine.goal_params) == 0:
+        # Retain the caller's orbit and leave both the plant and the log reference intact.
+        state = state.copy()
+        state[:4] = estimate_q
+    return state
+
+
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
-    obc_runtime,
-    adcs_sm_runtime,
+    obc_runtime: OBCRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
     goal_idx: int,
     y: np.ndarray,
     cur_jd: float,
@@ -347,20 +376,36 @@ def compute_obc_cond_inputs(
     estimator_kind: int,
     estimate_q: np.ndarray,
     estimate_p: np.ndarray,
+    unavailable: bool = False,
 ):
     """Compute (ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid) for OBC."""
     ace_rad = np.nan
     rate_err = np.nan
-    if (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond) and goal_idx > 0:
+    cold = estimate_p.size > 0 and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+    est_valid = (
+        not unavailable
+        and not cold
+        and (not estimator_kind or (np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)))
+    )
+    # A moving direction needs a roll reference to express its rate in body axes.
+    if (
+        (obc_runtime.has_ace_cond or obc_runtime.has_rate_err_cond)
+        and 0 < goal_idx < adcs_sm_runtime.goal_kinds.size
+        and (
+            est_valid
+            or pointing_roll(goal_idx, adcs_sm_runtime.goal_kinds, adcs_sm_runtime.goal_params) != 0
+            or adcs_sm_runtime.goal_kinds[goal_idx] == GOAL_VECTOR
+        )
+    ):
         q_g_ace, w_g_ref = evaluate_goal(
             goal_idx,
             adcs_sm_runtime.goal_kinds,
             adcs_sm_runtime.goal_params,
-            y,
+            _pointing_state(y, estimator_kind, estimate_q, adcs_sm_runtime, goal_idx),
             cur_jd,
             runtime,
         )
-        if obc_runtime.has_ace_cond and not np.isnan(q_g_ace[0]):
+        if obc_runtime.has_ace_cond and est_valid and not np.isnan(q_g_ace[0]):
             cq = estimate_q if estimator_kind else y[0:4]
             dot_q = abs(
                 cq[0] * q_g_ace[0]
@@ -394,22 +439,51 @@ def compute_obc_cond_inputs(
         if obc_runtime.has_eclipse_cond:
             _, in_u, in_p = eclipse_state(y[7:10], sun_pos, runtime.radius, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
-    est_valid = not estimator_kind or (
-        np.all(np.isfinite(estimate_q)) and np.any(estimate_q != 0.0)
-    )
-    if estimate_p.size and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
-        # At initialization a determination has a placeholder, not a fix.
-        est_valid = False
-        ace_rad = np.nan
+    if not est_valid:
         cov_trace = np.nan
     return ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid
+
+
+@register_jitable
+def initial_obc_inputs(
+    obc_runtime: OBCRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    adcs_work: np.ndarray,
+    cmd_mode: int,
+    cmd_goal: int,
+    y: np.ndarray,
+    initial_jd: float,
+    runtime: RuntimeParameters,
+    est_rt: EstimatorRuntime,
+    est_inherit: int,
+):
+    """Preview the goal and estimator together before the first OBC decision.
+
+    The initial OBC binding and any ADCS timeline commands due at zero select
+    the prior. Preview on a copy so the actual OBC transition can still change
+    the mode before the first sample. Never hand off the preview's prior.
+    """
+    mode, goal = step_adcs_sm(0.0, adcs_sm_runtime, adcs_work.copy(), cmd_mode, cmd_goal)
+    idx = adcs_sm_runtime.mode_default_estimator[mode] if adcs_sm_runtime.enabled else est_inherit
+    n = est_rt.p_dims[idx]
+    return compute_obc_cond_inputs(
+        obc_runtime,
+        adcs_sm_runtime,
+        goal,
+        y,
+        initial_jd,
+        runtime,
+        est_rt.kinds[idx],
+        est_rt.quaternions[idx],
+        est_rt.covariances[idx, : n * n].reshape((n, n)),
+    )
 
 
 def init_control_loop_state(
     y: np.ndarray,
     initial_jd: float,
     dt: float,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     ctrl_rt: ControllerRuntime,
     adcs_sm_runtime: ADCSSMRuntime,
@@ -420,9 +494,8 @@ def init_control_loop_state(
     mtq_enabled: np.ndarray,
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
-    estimator_kind: int = 0,
-    estimate_q: np.ndarray | None = None,
-    estimate_p: np.ndarray | None = None,
+    est_rt: EstimatorRuntime,
+    est_inherit: int,
 ):
     """Initialize OBC, ADCS SM, and controller work arrays and apply t=0 masks.
 
@@ -430,8 +503,6 @@ def init_control_loop_state(
     initial-state masks, then the masks of a state or telecommand entered at
     t=0), then the ADCS state machine takes the OBC's command and applies its
     mode masks. The t=0 sensor sample and controller call come after this.
-    OBC conditions see the initial estimate and the goal the ADCS tracks once
-    it takes the OBC's initial command (a dry run of the ADCS state machine).
     """
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
@@ -449,21 +520,19 @@ def init_control_loop_state(
         apply_hw_mask(obc_runtime.state_rw_mask[init_obc_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_obc_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_obc_state], runtime.thruster_enabled)
-        init_goal = active_adcs_goal
-        if adcs_sm_every > 0:
-            _, init_goal = step_adcs_sm(
-                0.0, adcs_sm_runtime, adcs_work.copy(), pending_cmd_mode, pending_cmd_goal
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = (
+            initial_obc_inputs(
+                obc_runtime,
+                adcs_sm_runtime,
+                adcs_work,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                y,
+                initial_jd,
+                runtime,
+                est_rt,
+                est_inherit,
             )
-        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
-            obc_runtime,
-            adcs_sm_runtime,
-            init_goal,
-            y,
-            initial_jd,
-            runtime,
-            estimator_kind,
-            y[0:4] if estimate_q is None else estimate_q,
-            np.empty((0, 0)) if estimate_p is None else estimate_p,
         )
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
@@ -522,7 +591,7 @@ def step_obc_and_sm(
     dt_obc: float,
     on_obc: bool,
     on_adcs_sm: bool,
-    runtime,
+    runtime: RuntimeParameters,
     sensor_config: SensorConfig,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime: OBCRuntime,
@@ -553,25 +622,26 @@ def step_obc_and_sm(
     """
     if cov_trace < 0.0:
         cov_trace = np.nan
-    old_torque = snapshot_thrusters(thruster_changes, runtime)
+    old_thrusters = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
-        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
-            obc_runtime,
-            adcs_sm_runtime,
-            active_adcs_goal,
-            y,
-            cur_jd,
-            runtime,
-            estimator_kind,
-            estimate_q,
-            np.empty((0, 0)),
+        ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = (
+            compute_obc_cond_inputs(
+                obc_runtime,
+                adcs_sm_runtime,
+                active_adcs_goal,
+                y,
+                cur_jd,
+                runtime,
+                estimator_kind,
+                estimate_q,
+                np.empty((0, 0)),
+                est_work is not None and est_work[UNAVAILABLE] != 0.0,
+            )
         )
         if est_work is not None:
             obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
             if est_work[UNAVAILABLE]:
-                est_valid = False
-                ace_rad = np.nan
                 cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
             y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
@@ -610,7 +680,7 @@ def step_obc_and_sm(
             hw_dirty = True
 
     if hw_dirty:
-        end_thruster_interval(thruster_changes, old_torque, elapsed_s, y, runtime)
+        end_thruster_interval(thruster_changes, old_thrusters, elapsed_s, y, runtime)
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,
@@ -699,7 +769,7 @@ def step_ctrl(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
-    goal_y=None,
+    goal_y: np.ndarray | None = None,
 ):
     """Step the controller with the post-update estimate and the current mode.
 
@@ -740,9 +810,15 @@ def step_ctrl(
                 np.full(3, np.nan),
                 np.full(3, np.nan),
             )
+        reference = _pointing_state(
+            y if goal_y is None else goal_y,
+            estimator_kind,
+            estimate_q,
+            adcs_sm_runtime,
+            active_adcs_goal,
+        )
         q_g, w_g, goal_axis, roll = controller_goal(
-            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime,
-            y if goal_y is None else goal_y, cur_jd, runtime,
+            ctrl_rt.kinds[ctrl_idx], active_adcs_goal, adcs_sm_runtime, reference, cur_jd, runtime
         )
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
