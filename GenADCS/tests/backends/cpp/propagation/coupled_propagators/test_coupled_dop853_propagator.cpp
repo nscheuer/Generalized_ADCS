@@ -12,6 +12,7 @@
 
 namespace {
 using namespace omni::propagation;
+static_assert(kMaxDop853Trials == 2147483647);
 
 // Stop k must be k * record_every * dt, never a running sum of step sizes, and
 // the last stop exactly tf. With record_every = 1 the stop is exactly k * dt;

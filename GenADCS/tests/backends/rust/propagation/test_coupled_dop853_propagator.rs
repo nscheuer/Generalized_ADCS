@@ -2,6 +2,8 @@ use crate::{
     derivative_vec, dop853_vec, integrate_dop853_native, integrate_dop853_observed, Runtime,
 };
 
+const _: () = assert!(crate::MAX_DOP853_TRIALS == 2_147_483_647);
+
 fn torque_free_runtime() -> Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     Runtime {

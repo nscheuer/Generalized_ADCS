@@ -167,7 +167,14 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
           hold > 0 && next_hold < tf &&
           std::abs((t + step) - next_hold) <= grid_rtol * std::abs(t + step);
       const double start = t;
-      t = hit_sample ? next_sample : (hit_hold ? next_hold : t + step);
+      t = hit_sample ? next_sample : (hit_hold ? next_hold : start + step);
+      // Anchor only full ticks to the base clock. Preserve off-grid events.
+      if (!hit_sample && !hit_hold && !event_limited && step == dt) {
+        const double tick = std::round(start / dt);
+        const double end = (tick + 1.0) * dt;
+        if (start == tick * dt && end > start)
+          t = end;
+      }
       if (time_reached(t, tf))
         t = tf;
       check_integration_state(workspace.next, p.radius, t);

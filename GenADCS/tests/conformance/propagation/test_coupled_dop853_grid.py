@@ -12,6 +12,7 @@ ends steps within round-off of a stop; those steps must still land on it.
 """
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -233,3 +234,14 @@ def test_dense_output_preserves_circular_orbit_and_spin(
     assert q is not None
     np.testing.assert_allclose(np.linalg.norm(q, axis=1), 1.0, rtol=0, atol=5e-16)
     np.testing.assert_allclose(q[:, 0], np.cos(0.5 * RATE * full.times_s), atol=2e-9, rtol=0)
+
+
+def test_decimal_steps_without_a_recording_schedule(propagation_backend: SimpleNamespace) -> None:
+    # integrate() without record_every exposes accepted endpoints directly.
+    # At 0.1 s, a running sum used to produce a 7 ps extra final step and
+    # interpolate most of the regular output even at one row per step.
+    env, state = _environment_and_state()
+    dt = 0.1
+    solver = propagation_backend.propagation.CoupledDOP853Propagator(dt)
+    times, _ = solver.integrate(state, Satellite(_geometry()), env, DynamicsConfig(), tf=200.0)
+    np.testing.assert_array_equal(times, np.arange(2001) * dt)

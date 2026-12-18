@@ -480,7 +480,14 @@ def _integrate_adaptive_chunk(
             elif hit_hold:
                 t = tf if time_reached(next_hold, tf) else next_hold
             else:
-                t = t + step
+                t = start_time + step
+                # Repeatedly adding a decimal dt drifts off the base clock.
+                # Anchor only full ticks, independent of the output schedule.
+                if step == dt_base and not event_limited:
+                    tick = round(start_time / dt_base)
+                    end = (tick + 1) * dt_base
+                    if start_time == tick * dt_base and end > start_time:
+                        t = end
             if time_reached(t, tf):
                 t = tf
             y = candidate

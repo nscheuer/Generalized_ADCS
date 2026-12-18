@@ -73,8 +73,12 @@ output = ResultsFormat(N=10, satellite_position=True)
 Set `max_step` above `dt` to allow longer steps. Pass `np.inf` for
 unrestricted adaptive growth. This is especially useful when a very short
 base clock defines the timing of a much slower controller. A 10 µs clock
-and a one-second controller period otherwise allow at most 10 µs per step.
-The tolerance test and physical events still limit each step.
+with a one-second controller period allows at most 10 µs per step by default.
+If the physics allows one-second steps, use
+`CoupledDOP853Propagator(dt=1e-5, max_step=1.0)` and check convergence
+with `max_step=0.5`. The tolerance test and physical events still limit each
+step. For example, noise refreshed every 10 µs still forces a stop every
+10 µs. Increasing the recording interval alone never relaxes these limits.
 
 ### How recording works
 

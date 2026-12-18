@@ -624,8 +624,17 @@ where
                 next_sample
             } else if hit_hold {
                 next_hold
+            } else if !event_limited && step == dt {
+                // Anchor only full ticks to the base clock. Preserve off-grid events.
+                let tick = (start / dt).round();
+                let end = (tick + 1.0) * dt;
+                if start == tick * dt && end > start {
+                    end
+                } else {
+                    start + step
+                }
             } else {
-                t + step
+                start + step
             };
             if time_reached(t, tf) {
                 t = tf;
