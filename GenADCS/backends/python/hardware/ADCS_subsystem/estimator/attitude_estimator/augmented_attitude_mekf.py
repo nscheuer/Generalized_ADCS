@@ -31,6 +31,7 @@ from ...sensors.kernels import (
 )
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
+from .augmented_process import propagate_covariance
 from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
@@ -536,8 +537,7 @@ def predict_augmented(
     for j in range(n_aug):
         noise[6 + j, 6 + j] = aug_psd[j] * dt
 
-    p_next = phi @ p @ phi.T + noise
-    return q_next, w_next, aug_state.copy(), 0.5 * (p_next + p_next.T)
+    return q_next, w_next, aug_state.copy(), propagate_covariance(phi, p, noise)
 
 
 @njit(cache=True, nogil=True)
