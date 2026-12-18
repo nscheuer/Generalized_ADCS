@@ -189,6 +189,15 @@ For example, the second gyroscope occupies columns ``3:6``.
      - The same two angles for the direction to Earth's centre.
    * - ``gnss_clean``, ``gnss_reading``
      - Six inertial components, position (m) followed by velocity (m/s).
+   * - ``sensor_biases``
+     - True bias of every sensor at the last ADCS tick, in
+       ``satellite.adcs.sensors`` order and in the units of each bias
+       argument. It follows ``LinearDrift`` and ``RandomWalkBias`` and
+       leaves out scale-factor errors. A star tracker applies no bias, so
+       its columns are zero. The columns are the number of bias
+       components: 3 for a gyroscope, magnetometer, star tracker or
+       accelerometer, 1 for a coarse Sun sensor, 2 for a fine Sun or Earth
+       sensor and 6 for GNSS.
 
 Estimates and filter diagnostics
 --------------------------------
