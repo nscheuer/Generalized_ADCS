@@ -24,6 +24,10 @@ impl QuaternionGoal {
 }
 
 impl Goal for QuaternionGoal {
+    fn requires_orbit(&self) -> bool {
+        false
+    }
+
     fn reference(&self, state: &[f64], _epoch_jd: f64, _mu: f64) -> Result<GoalReference, String> {
         validate_reference_state(state)?;
         Ok((Some(self.quaternion), Some(self.rate)))

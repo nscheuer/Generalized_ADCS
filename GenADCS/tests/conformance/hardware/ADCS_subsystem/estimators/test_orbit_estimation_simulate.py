@@ -48,6 +48,9 @@ from GenADCS.backends.python.hardware import (
     AttitudeController,
     L2Allocator,
     MRPFeedbackLinearized,
+    Mode,
+    OBCStateMachine,
+    OBCSubsystem,
     Passthrough,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
@@ -353,7 +356,7 @@ def _navigation_run(backend: str, path: str, case: str):
     coast = ADCSMode("coast", goal=NadirGoal(), sensors={"*": False})
     point = ADCSMode(
         "point",
-        goal=QuaternionGoal(IDENTITY) if case == "fixed" else NadirGoal(),
+        goal=QuaternionGoal(IDENTITY) if case in ("fixed", "bound_missing") else NadirGoal(),
         controller=controller,
         sensors={"*": case in ("acquire", "later_loss")},
     )
@@ -384,7 +387,18 @@ def _navigation_run(backend: str, path: str, case: str):
         OrbitalState.from_cartesian(tuple(R0), tuple(V0), JD0),
         WheelMomentumState(wheel_momentum=np.zeros(3)),
     )
-    sat = Satellite(SatelliteGeometry(10.0, 0.1 * np.eye(3)), adcs)
+    obc = None
+    if case in ("bound_fixed", "bound_missing"):
+        # A goal supplied by the OBC overrides the mode default in either direction.
+        target = QuaternionGoal(IDENTITY) if case == "bound_fixed" else NadirGoal()
+        obc = OBCSubsystem(
+            state_machine=OBCStateMachine(
+                initial="track",
+                modes=[Mode("track", bindings={"adcs": ("point", target)})],
+                transitions=[],
+            )
+        )
+    sat = Satellite(SatelliteGeometry(10.0, 0.1 * np.eye(3)), adcs, obc=obc)
     solver: Solver | CoupledSolver
     if path == "split":
         solver = Solver(
@@ -419,7 +433,7 @@ def _navigation_run(backend: str, path: str, case: str):
 
 @pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
 @pytest.mark.parametrize("path", ["rk4", "dop853", "split", "fleet"])
-@pytest.mark.parametrize("case", ["missing", "late_missing"])
+@pytest.mark.parametrize("case", ["missing", "late_missing", "bound_missing"])
 def test_orbit_goal_never_substitutes_truth(backend: str, path: str, case: str) -> None:
     with pytest.raises(ValueError, match="Controller goal requires an orbit estimate") as error:
         _navigation_run(backend, path, case)
@@ -429,7 +443,9 @@ def test_orbit_goal_never_substitutes_truth(backend: str, path: str, case: str) 
 
 @pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
 @pytest.mark.parametrize("path", ["rk4", "dop853", "split", "fleet"])
-@pytest.mark.parametrize("case", ["prior", "ideal", "passive", "fixed", "acquire", "later_loss"])
+@pytest.mark.parametrize(
+    "case", ["prior", "ideal", "passive", "fixed", "bound_fixed", "acquire", "later_loss"]
+)
 def test_orbit_required_only_for_active_pointing(backend: str, path: str, case: str) -> None:
     for sat in _navigation_run(backend, path, case).satellites.values():
         fields = sat.fields
@@ -441,7 +457,7 @@ def test_orbit_required_only_for_active_pointing(backend: str, path: str, case: 
             continue
         row = int(case in ("acquire", "later_loss"))
         q = fields["feedforward_attitude"][row]
-        if case == "fixed":
+        if case in ("fixed", "bound_fixed"):
             assert np.isnan(position).all()
             np.testing.assert_allclose(q, IDENTITY, atol=1e-12)
             continue

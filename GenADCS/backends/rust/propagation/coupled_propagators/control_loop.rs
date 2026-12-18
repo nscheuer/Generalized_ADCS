@@ -8,8 +8,7 @@ use adcs_subsystem::controllers::runtime::{
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
-    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_ANGULAR_RATE,
-    GOAL_NONE, GOAL_QUATERNION, GOAL_TWO_VECTOR, GOAL_VECTOR,
+    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{
     init_obc_work, merge_adcs_command, rate_norm, step_obc_with_matches, OBCRuntime,
@@ -911,16 +910,15 @@ impl ControlLoopContext {
             let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
                 // Check only after the current GNSS sample, and only if the
                 // active controller consumes a goal that needs navigation.
-                let goal = self.adcs_sm_rt.goal_kinds[self.active_adcs_goal as usize];
+                // OBC bindings can add goal objects after the ADCS kind table
+                // has been compiled. Ask the object that evaluate_goal uses.
+                let goal = self
+                    .adcs_sm_rt
+                    .goal_objects
+                    .get(self.active_adcs_goal as usize)
+                    .ok_or_else(|| format!("Unknown ADCS goal {}", self.active_adcs_goal))?;
                 if needs_estimate
-                    && !matches!(
-                        goal,
-                        GOAL_NONE
-                            | GOAL_QUATERNION
-                            | GOAL_ANGULAR_RATE
-                            | GOAL_VECTOR
-                            | GOAL_TWO_VECTOR
-                    )
+                    && goal.requires_orbit()
                     && sampler
                         .orbit
                         .as_ref()
