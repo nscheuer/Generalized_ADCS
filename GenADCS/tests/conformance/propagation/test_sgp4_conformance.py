@@ -8,6 +8,7 @@ see ``tests/conformance/propagation/sgp4_reference.py``).  The package's frame m
 
 import math
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -360,6 +361,79 @@ def test_tle_conversion_and_first_fit_use_earth_gm(propagation_backend) -> None:
     lines, _, _ = propagation_backend.propagation.fit_tle(orbit, fit_iterations=1)
     assert orbit.to_tle()[1][52:63] == "15.00000000"
     assert lines[1][52:63] == "15.00000000"
+
+
+# GCRF unit position and velocity rotated offline with Skyfield 1.55:
+# TEME.rotation_at(load.timescale(builtin=True).utc(year, 1, 1)) @ vector.
+# The circular cases avoid solving Kepler's equation. Reading the printed
+# geometry directly keeps the SGP4 mean-element correction out of the test.
+@pytest.mark.parametrize(
+    "jd, epoch, radius, direction, expected_r, expected_v",
+    [
+        (
+            2441317.5,
+            "72001.00000000",
+            7.0e6,
+            [0.0, 0.8, 0.6],
+            [0.999976772074, -0.006260934014, -0.002693699783],
+            [0.006624929119, 0.799965039541, 0.600010038104],
+        ),
+        (
+            2451544.5,
+            "00001.00000000",
+            26.5e6,
+            [0.0, -0.6, 0.8],
+            [0.999999999633, -0.000000316623, -0.000027078571],
+            [0.000021473344, -0.599977634096, 0.800016773651],
+        ),
+        (
+            2461041.5,
+            "26001.00000000",
+            7.0e6,
+            [0.0, 0.8, 0.6],
+            [0.999979878769, 0.005814371840, 0.002536757336],
+            [-0.006173494949, 0.799958647348, 0.600023374955],
+        ),
+    ],
+)
+def test_to_tle_rotates_position_and_velocity_to_teme(
+    state_backend: Any,
+    jd: float,
+    epoch: str,
+    radius: float,
+    direction: list[float],
+    expected_r: list[float],
+    expected_v: list[float],
+) -> None:
+    speed = math.sqrt(3.986004415e14 / radius)
+    orbit = state_backend.OrbitalState.from_cartesian(
+        [radius, 0.0, 0.0], speed * np.array(direction), jd
+    )
+    line1, line2 = orbit.to_tle()
+    assert line1[18:32] == epoch
+    assert line2[26:33] == "0000000"
+    inc = math.radians(float(line2[8:16]))
+    node = math.radians(float(line2[17:25]))
+    u = math.radians(float(line2[34:42]) + float(line2[43:51]))
+    ascending = np.array([math.cos(node), math.sin(node), 0.0])
+    normal = np.array(
+        [math.sin(node) * math.sin(inc), -math.cos(node) * math.sin(inc), math.cos(inc)]
+    )
+    transverse = np.cross(normal, ascending)
+    r = math.cos(u) * ascending + math.sin(u) * transverse
+    v = math.cos(u) * transverse - math.sin(u) * ascending
+    # Frame-model difference plus half a printed unit in i, node and u.
+    tolerance = 0.17 * ARCSEC + 3 * math.radians(0.00005)
+    assert np.linalg.norm(r - expected_r) < tolerance
+    assert np.linalg.norm(v - expected_v) < tolerance
+
+
+def test_to_tle_rejects_epoch_before_utc_table(state_backend: Any) -> None:
+    orbit = state_backend.OrbitalState.from_cartesian(
+        [7.0e6, 0, 0], [0, 7500, 0], 2441317.5 - 1 / 86400
+    )
+    with pytest.raises(ValueError, match="1972-01-01"):
+        orbit.to_tle()
 
 
 def test_to_tle_rejects_escape_speed(state_backend) -> None:

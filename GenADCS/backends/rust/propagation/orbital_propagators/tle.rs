@@ -387,7 +387,7 @@ fn classical_from_equinoctial(q: [f64; 6]) -> [f64; 6] {
     [a, e, inc, py_mod(raan, TWO_PI), py_mod(argp, TWO_PI), py_mod(lon - lon_peri, TWO_PI)]
 }
 
-/// Osculating state formatted as an approximate TLE with B* = 0 (0.2.2 `to_TLE`).
+/// Rotate the GCRF state to TEME and format its osculating elements with B* = 0.
 pub fn osculating_tle(
     position: [f64; 3],
     velocity: [f64; 3],
@@ -396,7 +396,14 @@ pub fn osculating_tle(
     classification: char,
 ) -> Result<(String, String), String> {
     let mu = TLE_EARTH_MU;
-    let c = classical_from_rv(position, velocity, mu)?;
+    // Invert the SGP4 import rotation for both quasi-inertial vectors.
+    let jd_tt = math_native::utc_jd_to_tt_jd_native(julian_date).map_err(str::to_owned)?;
+    let to_teme = frames_native::gcrf_to_teme_matrix_native(jd_tt);
+    let c = classical_from_rv(
+        frames_native::transform_vector_native(position, to_teme),
+        frames_native::transform_vector_native(velocity, to_teme),
+        mu,
+    )?;
     let mean_motion = (mu / (c[0] * c[0] * c[0])).sqrt() * 86400.0 / TWO_PI;
     format_tle(
         julian_date,

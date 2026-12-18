@@ -1,5 +1,8 @@
 #include "tle.hpp"
 
+#include "../../helpers/math/frames/conversions.hpp"
+#include "../../helpers/math/time/conversions.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -341,7 +344,10 @@ std::pair<std::string, std::string>
 osculating_tle(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
                double julian_date, int satellite_number, char classification,
                double mu) {
-  const auto c = classical_from_rv(position, velocity, mu);
+  // Invert the SGP4 import rotation for both quasi-inertial vectors.
+  const double jd_tt = omni::time::utc_jd_to_tt_jd(julian_date);
+  const auto to_teme = omni::frames::gcrf_to_teme_matrix(jd_tt);
+  const auto c = classical_from_rv(to_teme * position, to_teme * velocity, mu);
   const double mean_motion = std::sqrt(mu / (c[0] * c[0] * c[0])) * 86400.0 / kTwoPi;
   return format_tle(julian_date, c[2], c[3], c[1], c[4],
                     mean_anomaly_from_true(c[1], c[5]), mean_motion, 0.0,
