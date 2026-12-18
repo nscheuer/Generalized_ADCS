@@ -1,0 +1,39 @@
+name: Check changed source lines
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: style-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # For pull_request, HEAD is the test merge. Its first parent is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            .github/scripts/style-requirements.txt
+            pyproject.toml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Install checkers and Python dependencies
+        run: python -m pip install -r .github/scripts/style-requirements.txt -e .
+      - name: Check changed lines against the target branch
+        env:
+          PYO3_PYTHON: python
+        # Compare the checked-out merge against its own first parent, even
+        # when the target branch has advanced since the event was created.
+        run: python .github/scripts/check_changes.py HEAD^1

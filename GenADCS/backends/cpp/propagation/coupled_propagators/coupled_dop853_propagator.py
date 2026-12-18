@@ -1,4 +1,4 @@
-"""Adaptive coupled Dormand-Prince 8(5,3) propagation in Numba."""
+"""Adaptive coupled Dormand-Prince 8(5,3) propagation in C++."""
 
 import numpy as np
 from numba import njit
@@ -62,15 +62,18 @@ def _integrate_adaptive_chunk(y, f, t, h, initial_jd, tf, p, rtol, atol,
 class CoupledDOP853Propagator:
     """Adaptive DOP853 for the same coupled dynamics as RK4.
 
-    ``dt`` is the initial proposed step in seconds. ``max_step`` caps later
-    accepted steps. Error is controlled with componentwise absolute tolerance
-    and a common relative tolerance.
+    ``dt`` sets the initial proposed step and the base clock in seconds.
+    ``max_step`` defaults to ``dt``. Set a larger value to allow adaptive
+    growth or pass ``np.inf`` to remove the cap. Recording uses dense output
+    between accepted steps. Control updates and held disturbances still
+    impose step boundaries. Check convergence with smaller caps and tighter
+    tolerances at the same physical times.
     """
 
-    def __init__(self, dt, rtol=1e-9, atol=1e-12, max_step=np.inf, min_step=1e-6):
+    def __init__(self, dt, rtol=1e-9, atol=1e-12, max_step=None, min_step=1e-6):
         self.dt = float(dt)
         self.rtol = float(rtol)
-        self.max_step = float(max_step)
+        self.max_step = self.dt if max_step is None else float(max_step)
         self.min_step = float(min_step)
         absolute = np.asarray(atol, dtype=np.float64)
         self._scalar_atol = absolute.ndim == 0
@@ -92,13 +95,15 @@ class CoupledDOP853Propagator:
 
     def integrate(self, state, satellite, environment, dynamics, tf, progress=False,
                   progress_chunk_steps=500, record_every=0, seed=0):
+        """Integrate dynamics only. Use simulate() for sensor and controller updates."""
         from ._coupled import integrate_dop853
         runtime = _prepare(satellite, environment, dynamics)
         runtime.disturbance_seed = int(seed)
         y = pack_state(state, runtime.wheel_commands.size)
         atol = np.array([self.atol[0]]) if self._scalar_atol else self.atol
         return integrate_dop853(y, state.orbit.julian_date, self.dt, float(tf),
-                                runtime, self.rtol, atol, self.max_step, self.min_step, progress, record_every)
+                                runtime, self.rtol, atol, self.max_step, self.min_step,
+                                progress, record_every, progress_chunk_steps=progress_chunk_steps)
 
     def step(self, state, satellite, environment, dynamics):
         """Advance by dt seconds using as many adaptive substeps as needed."""

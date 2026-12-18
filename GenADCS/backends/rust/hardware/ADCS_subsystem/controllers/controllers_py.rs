@@ -19,6 +19,7 @@ use super::bdot::BDot as NativeBDot;
 use super::controller::{
     Controller as NativeControllerTrait, NoController as NativeNoController, CTRL_ATTITUDE,
     CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
 };
 use super::desaturation::{
     hogan_schaub_u0 as native_hogan_schaub_u0, Desaturation as NativeDesaturationTrait,
@@ -27,9 +28,9 @@ use super::desaturation::{
 };
 use super::feedback::{
     mrp_feedback_linearized_step as native_mrp_feedback_linearized_step,
-    quaternion_pd_step as native_quaternion_pd_step, to_gain_matrix,
-    Feedback as NativeFeedbackTrait, GainInput, MRPFeedbackLinearized as NativeMRPFeedbackLinearized,
-    Mat3, QuaternionPD as NativeQuaternionPD, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
+    quaternion_pd_step as native_quaternion_pd_step, Feedback as NativeFeedbackTrait, GainInput,
+    MRPFeedbackLinearized as NativeMRPFeedbackLinearized, Mat3, QuaternionPD as NativeQuaternionPD,
+    FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
 };
 use super::feedforward::{
     passthrough_step as native_passthrough_step, Feedforward as NativeFeedforwardTrait,
@@ -38,6 +39,8 @@ use super::feedforward::{
 use super::lovera::Lovera as NativeLovera;
 use super::magspin::MagSpin as NativeMagSpin;
 use super::wisniewski::Wisniewski as NativeWisniewski;
+use super::wisniewski_pd::WisniewskiPD as NativeWisniewskiPD;
+use pyo3::types::PyDict;
 
 fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<GainInput> {
     let arr = py
@@ -50,7 +53,7 @@ fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<Gai
     }
     if ndim == 1 {
         let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
-        let sl = ro.as_slice()?;
+        let sl = ro.as_array();
         if sl.len() == 3 {
             return Ok(GainInput::Vector([sl[0], sl[1], sl[2]]));
         }
@@ -169,17 +172,9 @@ impl PyMRPFeedbackLinearized {
     fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let kp_mat = to_gain_matrix(kp_in, "kp", true).map_err(PyValueError::new_err)?;
-        let kd_mat = to_gain_matrix(kd_in, "kd", false).map_err(PyValueError::new_err)?;
-        Ok((
-            Self {
-                inner: NativeMRPFeedbackLinearized {
-                    kp: kp_mat,
-                    kd: kd_mat,
-                },
-            },
-            PyFeedback,
-        ))
+        let inner =
+            NativeMRPFeedbackLinearized::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFeedback))
     }
 
     #[getter]
@@ -217,17 +212,8 @@ impl PyQuaternionPD {
     fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let kp_mat = to_gain_matrix(kp_in, "kp", true).map_err(PyValueError::new_err)?;
-        let kd_mat = to_gain_matrix(kd_in, "kd", false).map_err(PyValueError::new_err)?;
-        Ok((
-            Self {
-                inner: NativeQuaternionPD {
-                    kp: kp_mat,
-                    kd: kd_mat,
-                },
-            },
-            PyFeedback,
-        ))
+        let inner = NativeQuaternionPD::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFeedback))
     }
 
     #[getter]
@@ -553,12 +539,24 @@ pub struct PyLovera {
 #[pymethods]
 impl PyLovera {
     #[new]
-    #[pyo3(signature = (kp, kd, epsilon=1.0))]
-    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny, epsilon: f64) -> PyResult<(Self, PyController)> {
+    #[pyo3(signature = (kp, kd, epsilon=1.0, gyro_compensation=false))]
+    fn new(
+        py: Python<'_>,
+        kp: &PyAny,
+        kd: &PyAny,
+        epsilon: f64,
+        gyro_compensation: bool,
+    ) -> PyResult<(Self, PyController)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
-        let inner = NativeLovera::new(kp_in, kd_in, epsilon).map_err(PyValueError::new_err)?;
+        let mut inner = NativeLovera::new(kp_in, kd_in, epsilon).map_err(PyValueError::new_err)?;
+        inner.gyro_compensation = gyro_compensation;
         Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn gyro_compensation(&self) -> bool {
+        self.inner.gyro_compensation
     }
 
     #[getter]
@@ -603,16 +601,109 @@ pub struct PyWisniewski {
 #[pymethods]
 impl PyWisniewski {
     #[new]
-    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyController)> {
-        let kp_in = extract_gain_input(py, kp, "kp")?;
-        let kd_in = extract_gain_input(py, kd, "kd")?;
-        let inner = NativeWisniewski::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+    #[pyo3(signature = (lambda_s=None, lambda_q=None, gyro_compensation=false, **unexpected))]
+    fn new(
+        py: Python<'_>,
+        lambda_s: Option<&PyAny>,
+        lambda_q: Option<&PyAny>,
+        gyro_compensation: bool,
+        unexpected: Option<&PyDict>,
+    ) -> PyResult<(Self, PyController)> {
+        if let Some(extra) = unexpected {
+            if extra.contains("kp")? || extra.contains("kd")? {
+                return Err(PyTypeError::new_err(
+                    "Wisniewski is the sliding-mode law of GenADCS 0.2.2 and takes lambda_s \
+                     (sliding-surface gain) and lambda_q (attitude gain), not kp and kd. \
+                     The constant-gain PD law with kp and kd is now WisniewskiPD.",
+                ));
+            }
+            if !extra.is_empty() {
+                return Err(PyTypeError::new_err(format!(
+                    "Wisniewski got unexpected keyword arguments {:?}",
+                    extra
+                        .keys()
+                        .iter()
+                        .map(|k| k.to_string())
+                        .collect::<Vec<_>>()
+                )));
+            }
+        }
+        let (Some(lambda_s), Some(lambda_q)) = (lambda_s, lambda_q) else {
+            return Err(PyTypeError::new_err(
+                "Wisniewski requires the gains lambda_s and lambda_q",
+            ));
+        };
+        let s_in = extract_gain_input(py, lambda_s, "lambda_s")?;
+        let q_in = extract_gain_input(py, lambda_q, "lambda_q")?;
+        let mut inner = NativeWisniewski::new(s_in, q_in).map_err(PyValueError::new_err)?;
+        inner.gyro_compensation = gyro_compensation;
         Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn gyro_compensation(&self) -> bool {
+        self.inner.gyro_compensation
     }
 
     #[getter]
     fn kind(&self) -> i32 {
         CTRL_WISNIEWSKI
+    }
+
+    #[getter]
+    fn lambda_s<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.lambda_s)
+    }
+
+    #[getter]
+    fn lambda_q<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.lambda_q)
+    }
+
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let names = extract_sensor_names(sensors)?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.inner
+            .validate_sensors(&refs)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        self.inner.to_params().to_pyarray(py)
+    }
+}
+
+#[pyclass(name = "WisniewskiPD", extends = PyController)]
+#[derive(Clone)]
+pub struct PyWisniewskiPD {
+    inner: NativeWisniewskiPD,
+}
+
+#[pymethods]
+impl PyWisniewskiPD {
+    #[new]
+    #[pyo3(signature = (kp, kd, gyro_compensation=false))]
+    fn new(
+        py: Python<'_>,
+        kp: &PyAny,
+        kd: &PyAny,
+        gyro_compensation: bool,
+    ) -> PyResult<(Self, PyController)> {
+        let kp_in = extract_gain_input(py, kp, "kp")?;
+        let kd_in = extract_gain_input(py, kd, "kd")?;
+        let mut inner = NativeWisniewskiPD::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        inner.gyro_compensation = gyro_compensation;
+        Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn gyro_compensation(&self) -> bool {
+        self.inner.gyro_compensation
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        CTRL_WISNIEWSKI_PD
     }
 
     #[getter]
@@ -975,6 +1066,10 @@ fn quaternion_pd_step<'py>(
     }
     let kp_m = extract_mat3(py, kp)?;
     let kd_m = extract_mat3(py, kd)?;
+    // The array kernel assumes validated attitudes. Direct binding calls can
+    // otherwise turn a zero error quaternion into a valid-looking command.
+    math_native::qnormalize_checked(super::controller::feedback_quaternion(qd_v, q_v))
+        .map_err(PyValueError::new_err)?;
     let out = native_quaternion_pd_step(
         q_v,
         w_v,
@@ -1159,6 +1254,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyBCross>()?;
     module.add_class::<PyLovera>()?;
     module.add_class::<PyWisniewski>()?;
+    module.add_class::<PyWisniewskiPD>()?;
     module.add_class::<PyMagSpin>()?;
     module.add_class::<PyAttitudeController>()?;
     module.add_function(wrap_pyfunction!(passthrough_step, module)?)?;

@@ -39,7 +39,7 @@ pub fn native_density_with(
         rot[2][0] * position[0] + rot[2][1] * position[1] + rot[2][2] * position[2],
     ];
     let geo = native_geodetic(fixed);
-    Ok(evaluate_geodetic(
+    checked_nrlmsise_density(evaluate_geodetic(
         doy, seconds, geo[2], geo[0], geo[1], f107, f107a, ap, history, effective,
     ))
 }
@@ -104,8 +104,9 @@ fn native_geodetic(p: [f64; 3]) -> [f64; 3] {
             lat = (p[2] + e2 * n * s).atan2(rho);
         }
         let s = lat.sin();
-        let n = a / (1. - e2 * s * s).sqrt();
-        (lat, rho / lat.cos() - n)
+        // Project onto the ellipsoid normal to avoid division by cos(lat) near either pole.
+        let height = rho * lat.cos() + p[2] * s - a * (1. - e2 * s * s).sqrt();
+        (lat, height)
     };
     [lat.to_degrees(), lon.to_degrees(), alt / 1000.]
 }

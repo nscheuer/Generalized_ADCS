@@ -18,6 +18,7 @@ public:
 
   const Vector3 &inertial_first() const { return inertial_first_; }
   const Vector3 &inertial_second() const { return inertial_second_; }
+  Vector3 pointing_axis() const override { return body_first_; }
   const Vector3 &body_first() const { return body_first_; }
   const Vector3 &body_second() const { return body_second_; }
 

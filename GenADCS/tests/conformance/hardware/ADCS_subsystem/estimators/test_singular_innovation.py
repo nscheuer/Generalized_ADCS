@@ -81,7 +81,7 @@ ALL_FILTERS = (
     AugmentedAttitudeSRUKF,
 )
 MAGNETIC_FILTERS = (AttitudeMEKF, AttitudeEKF, AugmentedAttitudeMEKF)
-SINGULAR_WARNING = "update skipped (innovation covariance is singular)"
+SKIP_WARNING = "measurement update of sensor 0 skipped at t = 0 s"
 
 
 def _estimator(cls: Any, p_att: float, p_rate: float) -> Any:
@@ -129,8 +129,10 @@ def _simulate(
             estimated_sensor_biases=estimate_bias,
             estimated_covariance=estimate_bias,
             normalized_innovation_squared=diagnostics,
+            skipped_measurements=True,
         ),
         seed=7,
+        model_satellite=satellite,  # the filters know each fixed bias
     )
     return next(iter(result.satellites.values())).fields
 
@@ -153,7 +155,7 @@ def _magnetometer(variance: float) -> Magnetometer:
 
 @pytest.mark.parametrize("cls", ALL_FILTERS, ids=[c.__name__ for c in ALL_FILTERS])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
-def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, capfd: Any) -> None:
+def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, recwarn: Any) -> None:
     # Variance 1e-22 on the reading and on the prior rate: S = 2e-22 I is
     # perfectly conditioned. The gyro sees only the rate (identity mount), so
     # every filter gives w = P_w / (P_w + R) * z exactly (the UKF is exact for
@@ -163,41 +165,41 @@ def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, capfd: An
     fields = _run(cls, backend, [_gyro(variance)], IDENTITY, truth_w, 1e-4, variance)
     z0 = fields["gyroscope_reading"][0]
     np.testing.assert_allclose(fields["estimated_rate"][0], 0.5 * z0, rtol=1e-6, atol=0)
-    assert "singular" not in capfd.readouterr().err
+    assert not [w for w in recwarn if "skipped" in str(w.message)]
 
 
 @pytest.mark.parametrize("cls", ALL_FILTERS, ids=[c.__name__ for c in ALL_FILTERS])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
 def test_singular_innovation_is_skipped_with_one_warning(
-    backend: str, cls: Any, capfd: Any
+    backend: str, cls: Any, recwarn: Any
 ) -> None:
     # Zero rate covariance, so S is the gyro noise, whose scaled Cholesky
     # pivot is 2e-14. Every backend skips the update (the rate estimate stays
-    # at its input, zero) and says so with the same words.
+    # at its input, zero), counts all three and warns once.
     truth_w = np.array([0.01, -0.02, 0.03])
     fields = _run(cls, backend, [_singular_gyro()], IDENTITY, truth_w, 1e-4, 0.0, tf=2.0)
     np.testing.assert_array_equal(fields["estimated_rate"], 0.0)
-    captured = capfd.readouterr()
-    assert SINGULAR_WARNING in captured.out + captured.err
+    np.testing.assert_array_equal(fields["skipped_measurements"], [[1.0], [2.0], [3.0]])
+    messages = [str(w.message) for w in recwarn if "skipped" in str(w.message)]
+    assert len(messages) == 1, messages
+    assert messages[0].startswith(SKIP_WARNING), messages
 
 
 @pytest.mark.parametrize("cls", [AttitudeSequentialSRUKF, AugmentedAttitudeSRUKF])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
 def test_srukf_fallback_preserves_relative_singularity_rule(
-    backend: str, cls: Any, capfd: Any,
+    backend: str,
+    cls: Any,
 ) -> None:
     # Both measurements have a Cholesky diagonal below 1e-15, forcing
     # refactorization. Test the unmodified covariance before any repair.
     w = np.array([1e-12, -2e-12, 3e-12])
-    capfd.readouterr()
-    _run(cls, backend, [_singular_gyro(1e-20)], IDENTITY, w, 1e-4, 0.0, tf=0.0)
-    captured = capfd.readouterr()
-    assert (captured.out + captured.err).count(SINGULAR_WARNING) == 1
+    fields = _run(cls, backend, [_singular_gyro(1e-20)], IDENTITY, w, 1e-4, 0.0, tf=0.0)
+    np.testing.assert_array_equal(fields["skipped_measurements"], [[1.0]])
 
     # A smaller but well-conditioned innovation must still give gain 1/2.
     fields = _run(cls, backend, [_gyro(1e-32)], IDENTITY, w, 1e-4, 1e-32, tf=0.0)
-    captured = capfd.readouterr()
-    assert SINGULAR_WARNING not in captured.out + captured.err
+    np.testing.assert_array_equal(fields["skipped_measurements"], [[0.0]])
     np.testing.assert_allclose(
         fields["estimated_rate"][0], 0.5 * fields["gyroscope_reading"][0], rtol=1e-6, atol=0,
     )
@@ -394,7 +396,7 @@ def test_precise_magnetometer_keeps_field_error_and_removes_the_rest(
 
 
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
-def test_batched_ukf_drops_only_the_singular_sensor(backend: str, capfd: Any) -> None:
+def test_batched_ukf_drops_only_the_singular_sensor(backend: str) -> None:
     # Sensor 0: a magnetometer with ordinary noise. Sensor 1: a gyro whose
     # block is singular (correlated noise, zero rate covariance). The batched
     # update keeps the magnetometer, so it equals a run without the gyro.
@@ -408,5 +410,6 @@ def test_batched_ukf_drops_only_the_singular_sensor(backend: str, capfd: Any) ->
     assert _left_error(both["estimated_attitude"][0], IDENTITY) @ np.ones(3) != 0.0
     for q_both, q_alone in zip(both["estimated_attitude"], alone["estimated_attitude"]):
         assert np.linalg.norm(_left_error(q_both, q_alone)) < 1e-12
-    captured = capfd.readouterr()
-    assert "batched UKF sensor 1 " + SINGULAR_WARNING in captured.out + captured.err
+    np.testing.assert_array_equal(
+        both["skipped_measurements"], [[0.0, 1.0], [0.0, 2.0], [0.0, 3.0], [0.0, 4.0]]
+    )

@@ -38,16 +38,35 @@ PYBIND11_MODULE(_noise, m) {
       .def_readonly("cholesky_factor", &Noise::cholesky_factor)
       .def_readonly("mean", &Noise::mean)
       .def_readonly("bounds", &Noise::bounds)
-      .def_readwrite("seed", &Noise::seed)
+      .def_property(
+          "seed", [](const Noise &self) { return self.seed; },
+          [](Noise &self, const py::object &seed) {
+            constexpr auto message = "seed must be an integer in [0, 2**64)";
+            if (py::isinstance<py::bool_>(seed) ||
+                (!py::isinstance<py::int_>(seed) &&
+                 !py::isinstance(seed, py::module_::import("numpy").attr("integer")))) {
+              throw py::value_error(message);
+            }
+            try {
+              self.set_seed(seed.cast<std::uint64_t>());
+            } catch (const py::cast_error &) {
+              throw py::value_error(message);
+            }
+          },
+          "Setting the seed restarts the standalone noise sequence.")
       .def(
           "apply",
           [](Noise &self, const Eigen::VectorXd &value, double dt,
              py::object rng) {
+            // Raise NotImplementedError, as Python and Rust do.
+            if (!self.cholesky_factor) {
+              PyErr_SetString(PyExc_NotImplementedError,
+                              "Noise.apply() has no Gaussian covariance. Use "
+                              "Noise(covariance=...) for direct sampling.");
+              throw py::error_already_set();
+            }
             if (rng.is_none()) {
               return self.apply(value, dt);
-            }
-            if (!self.cholesky_factor) {
-              throw std::logic_error("configure a covariance");
             }
             if (value.size() != self.cholesky_factor->rows()) {
               throw std::invalid_argument(

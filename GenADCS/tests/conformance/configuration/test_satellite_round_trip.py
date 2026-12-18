@@ -13,6 +13,8 @@ import base64
 import copy
 import json
 import pickle
+from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -67,6 +69,46 @@ def _class_names(entry):
     if isinstance(entry, list):
         return [name for value in entry for name in _class_names(value)]
     return []
+
+
+def test_nested_conditions_decode_once_per_object(api, monkeypatch) -> None:
+    hw = api.hardware
+    condition = hw.RateBelow(10.0)
+    # Alternating operators keep the tree nested even on backends that
+    # flatten a chain of conjunctions.
+    depth = 8
+    for level in range(depth):
+        combine = hw.Or if level % 2 else hw.And
+        condition = combine((hw.RateBelow(10.0), condition))
+    entry = satellite_codec.encode_value(condition, satellite_codec._Context(api.backend))
+    decode = satellite_codec.decode_object
+    visits = []
+
+    def counted(item, ctx):
+        visits.append(item["name"])
+        return decode(item, ctx)
+
+    monkeypatch.setattr(satellite_codec, "decode_object", counted)
+    restored = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+    assert len(visits) == 2 * depth + 1
+    assert visits == _class_names(entry)
+    assert differences(condition, restored, "condition") == []
+
+
+def test_constructor_cannot_modify_saved_array(monkeypatch) -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+
+    goal = QuaternionGoal(IDENTITY, rate=np.array([1.0, -0.0, 3.0]))
+    entry = satellite_codec.encode_value(goal, satellite_codec._Context("Python"))
+    init = QuaternionGoal.__init__
+
+    def changing_init(self, quaternion, rate=None):
+        rate.fill(0.0)
+        init(self, quaternion, rate)
+
+    monkeypatch.setattr(QuaternionGoal, "__init__", changing_init)
+    restored = satellite_codec.decode_value(entry, satellite_codec._Context("Python"))
+    assert restored.rate.tobytes() == goal.rate.tobytes()
 
 
 def test_rebuilt_satellite_equals_the_original_field_by_field(api, tmp_path) -> None:
@@ -136,7 +178,8 @@ def test_every_sensor_kind_keeps_its_fields(api, tmp_path) -> None:
     sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(sensors=sensors))
     rebuilt = stored(sat, tmp_path).adcs.sensors
     assert [type(x).__name__ for x in rebuilt] == [type(x).__name__ for x in sensors]
-    assert differences(sensors, rebuilt, "sensors") == []
+    assert isinstance(rebuilt, tuple)
+    assert differences(tuple(sensors), rebuilt, "sensors") == []
     assert rebuilt[0].saturation_value == np.inf and rebuilt[1].enabled is False
     assert rebuilt[3].estimate_bias and rebuilt[3].bias == 0.03
 
@@ -294,6 +337,26 @@ def test_goals_keep_boresight_and_roll_constraint(api, tmp_path) -> None:
         assert rebuilt.constrain_roll
 
 
+@pytest.mark.parametrize("name", ["CoordinateGoal", "CoordinateFMCGoal"])
+def test_coordinate_goals_keep_the_roll_constraint(api, name, tmp_path) -> None:
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    hw = api.hardware
+    for constrain_roll in (False, True):
+        goal = getattr(goals, name)(10.0, 20.0, 0.3, constrain_roll=constrain_roll)
+        machine = hw.ADCSStateMachine(initial="point", modes=[hw.ADCSMode("point", goal=goal)])
+        sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(state_machine=machine))
+        rebuilt = stored(sat, tmp_path).adcs.state_machine.modes[0].goal
+        assert type(rebuilt) is type(goal)
+        assert rebuilt.constrain_roll is constrain_roll
+        # A file written before the option existed was run with roll fixed.
+        entry = satellite_codec.encode_value(goal, satellite_codec._Context(api.backend))
+        assert entry["config"].pop("constrain_roll") is constrain_roll
+        for target in ("python", "cpp", "rust"):
+            backend = load_backend(target).backend
+            ctx = satellite_codec._Context(backend, keep_backends=backend == api.backend)
+            assert satellite_codec.decode_value(entry, ctx).constrain_roll is True
+
+
 @pytest.mark.parametrize("value", [
     np.float32(-np.inf), np.array([np.nan, -np.inf, np.inf, -0.0]), np.array(np.inf),
 ])
@@ -321,7 +384,10 @@ def test_whole_satellite_rebuilds_and_runs_on_every_backend(api, tmp_path) -> No
 
 
 def test_options_added_after_a_file_was_written_take_their_defaults(api) -> None:
-    """A block without the star tracker's limb margin or the fine-sensor options rebuilds with them off."""
+    """A block without the star tracker's limb margin or the fine-sensor options rebuilds with them off.
+
+    Underweighting is on by default now, but such a block was written while it was off.
+    """
     block = copy.deepcopy(satellite_codec.encode_satellite(rich_satellite(api, "AttitudeSequentialUKF")))
     assert block["sensors"][2]["config"].pop("earth_limb_margin") == LIMB_MARGIN
     assert block["estimator"]["config"].pop("fine_sensor_underweighting") is True
@@ -331,6 +397,30 @@ def test_options_added_after_a_file_was_written_take_their_defaults(api) -> None
     assert rebuilt.adcs.estimator.fine_sensor_underweighting is False
     assert rebuilt.adcs.estimator.fine_sensor_no_reading_update is False
     assert "AttitudeSequentialUKF" in SEQUENTIAL
+
+
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_altitude_saved_as_alt_loads_as_alt_km(api, name) -> None:
+    """``alt_km`` was called ``alt`` in earlier files."""
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    original = getattr(goals if name.startswith("Coordinate") else api.hardware, name)(42.36, -71.09, alt_km=3.571)
+    context = satellite_codec._Context(api.backend)
+    entry = satellite_codec.encode_value(original, context)
+    older = {**entry, "config": {("alt" if key == "alt_km" else key): value for key, value in entry["config"].items()}}
+    assert "alt" in older["config"]
+    rebuilt = satellite_codec.decode_value(older, context)
+    assert rebuilt.alt_km == 3.571
+    assert tree.canonical(satellite_codec.encode_value(rebuilt, context)) == tree.canonical(entry)
+
+
+@pytest.mark.parametrize("name", ("CoordinateGoal", "CoordinateFMCGoal", "InFOV", "GroundStationElevationAbove"))
+def test_alt_still_works_with_a_warning(api, name) -> None:
+    goals = module_of(api, "hardware.ADCS_subsystem.goals")
+    cls = getattr(goals if name.startswith("Coordinate") else api.hardware, name)
+    with pytest.warns(DeprecationWarning, match="alt is now called alt_km"):
+        assert cls(42.36, -71.09, alt=3.571).alt_km == 3.571
+    with pytest.raises(TypeError):
+        cls(42.36, -71.09, alt_km=1.0, alt=3.571)
 
 
 class _Payload:
@@ -438,3 +528,96 @@ def test_a_changed_bundled_catalogue_is_saved_as_arrays(tmp_path) -> None:
         restored = satellite_codec.decode_satellite(block).adcs.sensors[0].star_catalogue
         np.testing.assert_array_equal(restored.directions, stars.directions)
         assert restored.source == stars.source
+
+
+@pytest.mark.parametrize("physical", [False, True])
+def test_augmented_legacy_prediction_settings(api, physical):
+    module = module_of(api, "hardware.ADCS_subsystem.estimator.attitude_estimator")
+    estimator = module.AugmentedAttitudeMEKF(
+        IDENTITY, ZERO, np.eye(9), 0., estimate_external_torque=physical,
+        propagation="dynamics", control_noise=np.array([0.002]),
+        disturbance_torques=("gravity_gradient",),
+    )
+    entry = satellite_codec.encode_value(estimator, satellite_codec._Context(api.backend))
+    rebuilt = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+    assert rebuilt.propagation == "dynamics"
+    assert tuple(rebuilt.disturbance_torques) == ("gravity_gradient",)
+    np.testing.assert_array_equal(rebuilt.control_noise, [0.002])
+    for key in ("propagation", "control_noise", "disturbance_torques"):
+        del entry["config"][key]
+    if physical:
+        with pytest.warns(UserWarning, match="predates augmented"):
+            legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+        assert legacy.propagation == "dynamics"
+    else:
+        legacy = satellite_codec.decode_value(entry, satellite_codec._Context(api.backend))
+        assert legacy.propagation == "constant_rate"
+
+
+def test_estimator_failure_policy_survives_hdf5(api: SimpleNamespace, tmp_path: Path) -> None:
+    hw = api.hardware
+    machine = hw.OBCStateMachine(
+        initial="normal",
+        modes=[hw.Mode("normal"), hw.Mode("safe")],
+        transitions=[hw.Transition("normal", "safe", hw.EstimatorFailed())],
+    )
+    obc = hw.OBCSubsystem(state_machine=machine, estimator_failure="hold", estimator_hold_ticks=2)
+    satellite = hw.Satellite(geometry=rich_satellite(api).geometry, obc=obc)
+    restored = stored(satellite, tmp_path).obc
+    assert restored.estimator_failure == "hold"
+    assert restored.estimator_hold_ticks == 2
+    condition = restored.state_machine.transitions[0].trigger
+    assert isinstance(condition, hw.EstimatorFailed)
+
+
+def test_read_only_restore_requires_an_exact_match() -> None:
+    class ReadOnly:
+        @property
+        def axis(self):
+            return np.array([1.0, 0.0, 0.0])
+
+    device = ReadOnly()
+    satellite_codec._set(device, "axis", np.array([1.0, 0.0, 0.0]))
+    with pytest.raises(CodecError, match="ReadOnly.axis"):
+        satellite_codec._set(device, "axis", np.array([0.0, 1.0, 0.0]))
+
+
+def test_satellite_geometry_codec_covers_public_fields() -> None:
+    from dataclasses import fields
+
+    from GenADCS.backends.python.hardware import SatelliteGeometry, SatellitePanel
+
+    assert {f.name for f in fields(SatellitePanel)} == set(satellite_codec._PANEL_FIELDS)
+    assert {f.name for f in fields(SatelliteGeometry)} == {"mass", "inertia", "panels", "center_of_mass"}
+
+
+def test_tracker_replay_distinguishes_legacy_cap_from_explicit_wide_sun_cone(
+    api: SimpleNamespace,
+) -> None:
+    block = satellite_codec.encode_satellite(rich_satellite(api))
+    entry = next(device for device in block["sensors"] if device["name"] == "AutonomousStarTracker")
+    config = entry["config"]
+    config.pop("sun_exclusion_half_angle", None)
+
+    def restored_angle() -> float:
+        restored = satellite_codec.decode_satellite(block)
+        tracker = next(
+            s for s in restored.adcs.sensors if type(s).__name__ == "AutonomousStarTracker"
+        )
+        return tracker.fov_half_angle
+
+    config["fov_half_angle"] = np.pi
+    assert restored_angle() == pytest.approx(np.pi / 2)
+    assert config.pop("fov_half_angle") == np.pi
+    assert restored_angle() == pytest.approx(np.pi / 2)
+    config["fov_half_angle"] = {"numpy": "float64", "value": np.pi}
+    assert restored_angle() == pytest.approx(np.pi / 2)
+    config.pop("fov_half_angle")
+    config["sun_exclusion_half_angle"] = float(np.deg2rad(120.0))
+    assert restored_angle() == pytest.approx(np.deg2rad(120.0))
+    saved = satellite_codec.encode_satellite(satellite_codec.decode_satellite(block))
+    wide = next(device for device in saved["sensors"] if device["name"] == "AutonomousStarTracker")
+    assert wide["config"]["sun_exclusion_half_angle"] == pytest.approx(np.deg2rad(120.0))
+    config["fov_half_angle"] = np.pi
+    with pytest.raises(CodecError, match="conflicting"):
+        restored_angle()

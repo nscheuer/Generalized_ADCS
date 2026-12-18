@@ -27,10 +27,4 @@ Eigen::VectorXd unit(const Eigen::VectorXd &vector) {
   return vector / magnitude;
 }
 
-Eigen::Matrix3d skew(const Eigen::Vector3d &vector) {
-  Eigen::Matrix3d result;
-  result << 0.0, -vector[2], vector[1], vector[2], 0.0, -vector[0], -vector[1],
-      vector[0], 0.0;
-  return result;
-}
 } // namespace omni::math

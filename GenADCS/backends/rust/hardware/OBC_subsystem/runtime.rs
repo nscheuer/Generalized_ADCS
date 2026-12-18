@@ -7,46 +7,48 @@ use nalgebra::Vector3;
 
 use super::fdir::FdirMonitorSpec;
 use super::obc_subsystem::OBCSubsystem;
-use super::state_machine::{ADCSBinding, HardwareMaskSpec, Mode, Trigger};
+use super::state_machine::{
+    ADCSBinding, HardwareMaskSpec, Mode, ModeBindings, StateMachine, Transition, Trigger,
+};
 
 #[path = "../../helpers/math/time/time_grid.rs"]
 mod time_grid;
 use self::time_grid::time_reached;
 
-pub const FDIR_ANGULAR_RATE: i64 = 1;
-pub const FDIR_WHEEL_SAT: i64 = 2;
-pub const FDIR_ACE: i64 = 3;
-pub const FDIR_COV: i64 = 4;
-pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
-pub const R_EARTH_M: f64 = 6378137.0;
-pub const OBC_WORK_BASE: usize = 6;
+include!("condition_codes.rs");
 
-pub const COND_AND: i64 = 1;
-pub const COND_OR: i64 = 2;
-pub const COND_NOT: i64 = 3;
-pub const COND_RATE_BELOW: i64 = 4;
-pub const COND_RATE_ABOVE: i64 = 5;
-pub const COND_ACE_BELOW: i64 = 6;
-pub const COND_ACE_ABOVE: i64 = 7;
-pub const COND_WHEEL_ABOVE: i64 = 8;
-pub const COND_WHEEL_BELOW: i64 = 9;
-pub const COND_COV_ABOVE: i64 = 10;
-pub const COND_COV_BELOW: i64 = 11;
-pub const COND_IN_ECLIPSE: i64 = 12;
-pub const COND_AFTER: i64 = 13;
-pub const COND_IN_FOV: i64 = 14;
-pub const COND_HOLD_FOR: i64 = 15;
-pub const COND_MISSION_TIME_AFTER: i64 = 16;
-pub const COND_GS_ELEV_ABOVE: i64 = 17;
-pub const COND_SUN_ANGLE_BELOW: i64 = 18;
-pub const COND_SUN_ANGLE_ABOVE: i64 = 19;
-pub const COND_ALT_BELOW: i64 = 20;
-pub const COND_ALT_ABOVE: i64 = 21;
-pub const COND_WHEEL_SAT_BELOW: i64 = 22;
-pub const COND_WHEEL_SAT_ABOVE: i64 = 23;
-pub const COND_RATE_ERR_BELOW: i64 = 24;
-pub const COND_RATE_ERR_ABOVE: i64 = 25;
-pub const COND_EST_VALID: i64 = 26;
+pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
+// Signed, one-based index of the first unresolved decision on this tick.
+// Monitors are negative. Conditions then direct InFOV transitions are positive.
+pub const UNAVAILABLE_SLOT: usize = 4;
+pub const ESTIMATOR_FAILED_SLOT: usize = 5;
+pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
+
+const CONDITION_STACK_SIZE: usize = 32;
+
+// Count live operands in evaluation order. A flat And or Or reduces each
+// pair immediately, whereas right-nested expressions retain earlier values.
+fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
+    let mut depth = 0_usize;
+    for &kind in ops {
+        if !(CONDITION_CODE_MIN..=CONDITION_CODE_MAX).contains(&kind) {
+            return Err("unknown OBC condition opcode".into());
+        }
+        match kind {
+            COND_AND | COND_OR => depth -= 1,
+            COND_NOT | COND_HOLD_FOR => {}
+            _ => {
+                depth += 1;
+                if depth > CONDITION_STACK_SIZE {
+                    return Err(format!(
+                        "OBC condition exceeds the limit of {CONDITION_STACK_SIZE} simultaneous operands"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Default)]
 pub struct GoalTable {
@@ -80,6 +82,12 @@ impl GoalTable {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PlaceEcef {
+    pub position_m: Vector3<f64>,
+    pub up: Vector3<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct OBCRuntime {
     pub enabled: bool,
@@ -92,8 +100,8 @@ pub struct OBCRuntime {
     pub tc_trans_goal: Vec<i64>,
     pub fov_trans_start: Vec<usize>,
     pub fov_trans_end: Vec<usize>,
-    pub fov_ecef: Vec<[f64; 3]>,
-    pub fov_cos_limit: Vec<f64>,
+    pub fov_ecef: Vec<PlaceEcef>,
+    pub fov_limit_rad: Vec<f64>,
     pub fov_negate: Vec<bool>,
     pub fov_target: Vec<usize>,
     pub fov_goal: Vec<i64>,
@@ -150,8 +158,8 @@ pub struct OBCRuntime {
     pub cond_op_kind: Vec<i64>,
     pub cond_op_param: Vec<f64>,
     pub cond_op_fov_idx: Vec<i64>,
-    pub cond_fov_ecef: Vec<[f64; 3]>,
-    pub cond_fov_cos: Vec<f64>,
+    pub cond_fov_ecef: Vec<PlaceEcef>,
+    pub cond_fov_limit_rad: Vec<f64>,
     pub cond_fov_negate: Vec<bool>,
     pub cond_sun_boresights: Vec<[f64; 3]>,
     pub cond_sun_cos: Vec<f64>,
@@ -182,7 +190,7 @@ fn disabled_runtime() -> OBCRuntime {
         fov_trans_start: Vec::new(),
         fov_trans_end: Vec::new(),
         fov_ecef: Vec::new(),
-        fov_cos_limit: Vec::new(),
+        fov_limit_rad: Vec::new(),
         fov_negate: Vec::new(),
         fov_target: Vec::new(),
         fov_goal: Vec::new(),
@@ -227,7 +235,7 @@ fn disabled_runtime() -> OBCRuntime {
         cond_op_param: Vec::new(),
         cond_op_fov_idx: Vec::new(),
         cond_fov_ecef: Vec::new(),
-        cond_fov_cos: Vec::new(),
+        cond_fov_limit_rad: Vec::new(),
         cond_fov_negate: Vec::new(),
         cond_sun_boresights: Vec::new(),
         cond_sun_cos: Vec::new(),
@@ -354,6 +362,689 @@ pub fn prepare_obc(
     )
 }
 
+type SharedGoal = Arc<dyn Goal + Send + Sync>;
+
+/// Leaf modes of a state machine; the index of a leaf is its OBC state.
+struct ModeTree<'a> {
+    by_name: BTreeMap<String, &'a Mode>,
+    names: Vec<String>,
+    modes: Vec<&'a Mode>,
+    parents: Vec<Option<&'a Mode>>,
+    roots: Vec<usize>,
+    ids: BTreeMap<String, usize>,
+}
+
+impl<'a> ModeTree<'a> {
+    fn new(top_modes: &'a [Mode]) -> Self {
+        let mut tree = Self {
+            by_name: top_modes.iter().map(|m| (m.name.clone(), m)).collect(),
+            names: Vec::new(),
+            modes: Vec::new(),
+            parents: Vec::new(),
+            roots: Vec::new(),
+            ids: BTreeMap::new(),
+        };
+        for (root, mode) in top_modes.iter().enumerate() {
+            if mode.submodes.is_empty() {
+                tree.add_leaf(mode.name.clone(), mode, None, root);
+            }
+            for submode in &mode.submodes {
+                let name = format!("{}.{}", mode.name, submode.name);
+                tree.add_leaf(name, submode, Some(mode), root);
+            }
+        }
+        tree
+    }
+
+    fn add_leaf(&mut self, name: String, leaf: &'a Mode, parent: Option<&'a Mode>, root: usize) {
+        self.ids.insert(name.clone(), self.names.len());
+        self.names.push(name);
+        self.modes.push(leaf);
+        self.parents.push(parent);
+        self.roots.push(root);
+    }
+
+    fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    fn target(&self, name: &str) -> Result<usize, String> {
+        resolve_target(name, &self.by_name, &self.ids)
+    }
+
+    fn sources(&self, pattern: &str) -> Result<Vec<usize>, String> {
+        resolve_sources(pattern, &self.by_name, &self.names, &self.ids)
+    }
+
+    /// The binding of a leaf, or that of its parent if it has none.
+    fn binding<T>(&self, idx: usize, key: impl Fn(&'a ModeBindings) -> Option<&'a T>) -> Option<&'a T> {
+        key(&self.modes[idx].bindings)
+            .or_else(|| self.parents[idx].and_then(|parent| key(&parent.bindings)))
+    }
+}
+
+#[derive(Clone)]
+struct ActuatorMasks {
+    rw: Vec<i8>,
+    mtq: Vec<i8>,
+    thruster: Vec<i8>,
+}
+
+/// Names of the devices that modes and telecommands switch on and off.
+struct Devices<'a> {
+    sensors: &'a [&'a str],
+    rws: &'a [&'a str],
+    mtqs: &'a [&'a str],
+    thrusters: &'a [&'a str],
+}
+
+impl Devices<'_> {
+    fn sensor_mask(&self, spec: Option<&HardwareMaskSpec>) -> Result<Vec<i8>, String> {
+        compile_mask(spec, self.sensors, &["*", "all", "sensors"], &[], &[])
+    }
+
+    fn actuator_masks(&self, spec: Option<&HardwareMaskSpec>) -> Result<ActuatorMasks, String> {
+        Ok(ActuatorMasks {
+            rw: compile_mask(
+                spec,
+                self.rws,
+                &["*", "all", "actuators", "reaction_wheels", "ReactionWheel"],
+                &[self.mtqs, self.thrusters],
+                &["magnetorquers", "Magnetorquer", "thrusters", "Thruster"],
+            )?,
+            mtq: compile_mask(
+                spec,
+                self.mtqs,
+                &["*", "all", "actuators", "magnetorquers", "Magnetorquer"],
+                &[self.rws, self.thrusters],
+                &["reaction_wheels", "ReactionWheel", "thrusters", "Thruster"],
+            )?,
+            thruster: compile_mask(
+                spec,
+                self.thrusters,
+                &["*", "all", "actuators", "thrusters", "Thruster"],
+                &[self.rws, self.mtqs],
+                &["reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"],
+            )?,
+        })
+    }
+}
+
+/// Numbers the command names in the order in which they are first used.
+#[derive(Default)]
+struct CommandCodes(BTreeMap<String, i64>);
+
+impl CommandCodes {
+    fn code(&mut self, command: &str) -> i64 {
+        let next = self.0.len() as i64;
+        *self.0.entry(command.to_string()).or_insert(next)
+    }
+}
+
+fn register_goal(goals: &mut GoalTable, goal: &SharedGoal) -> i64 {
+    goals.register_named(Some(goal.clone()), "Goal") as i64
+}
+
+struct Timer {
+    duration: f64,
+    target: i64,
+    priority: i32,
+    sources: Vec<usize>,
+}
+
+/// One timer for each mode that has a duration and an auto_target.
+fn duration_timers(sm: &StateMachine, tree: &ModeTree) -> Result<Vec<Timer>, String> {
+    let mut timers = Vec::new();
+    let mut add = |duration, target: &str, sources| -> Result<(), String> {
+        timers.push(Timer {
+            duration,
+            target: tree.target(target)? as i64,
+            priority: 0,
+            sources,
+        });
+        Ok(())
+    };
+    for mode in sm.modes.iter().filter(|m| !m.submodes.is_empty()) {
+        if let (Some(duration), Some(target)) = (mode.duration, &mode.auto_target) {
+            add(duration, target, tree.sources(&format!("{}.*", mode.name))?)?;
+        }
+    }
+    for (idx, (leaf, parent)) in tree.modes.iter().zip(&tree.parents).enumerate() {
+        if let (Some(duration), Some(target)) = (leaf.duration, &leaf.auto_target) {
+            // A plain name means a sibling submode before a top-level mode.
+            let sibling = parent
+                .filter(|_| !target.contains('.'))
+                .map(|p| format!("{}.{target}", p.name))
+                .filter(|name| tree.ids.contains_key(name));
+            add(duration, sibling.as_ref().unwrap_or(target), vec![idx])?;
+        }
+    }
+    Ok(timers)
+}
+
+/// Sets the ADCS mode, goal and device masks that each state applies.
+fn set_state_bindings(
+    tree: &ModeTree,
+    adcs_mode_to_id: &BTreeMap<String, usize>,
+    devices: &Devices,
+    goals: &mut GoalTable,
+    rt: &mut OBCRuntime,
+) -> Result<(), String> {
+    let adcs_mode = |name: &String| {
+        adcs_mode_to_id
+            .get(name)
+            .map(|&id| id as i64)
+            .ok_or_else(|| format!("OBC binding references unknown ADCS mode {name:?}"))
+    };
+    let n_states = tree.len();
+    let unset = |names: &[&str]| vec![vec![-1_i8; names.len()]; n_states];
+    rt.state_root = tree.roots.clone();
+    rt.state_adcs_mode = vec![-1; n_states];
+    rt.state_adcs_goal = vec![-1; n_states];
+    rt.state_sensor_mask = unset(devices.sensors);
+    rt.state_rw_mask = unset(devices.rws);
+    rt.state_mtq_mask = unset(devices.mtqs);
+    rt.state_thruster_mask = unset(devices.thrusters);
+
+    for idx in 0..n_states {
+        match tree.binding(idx, |b| b.adcs.as_ref()) {
+            None => {}
+            Some(ADCSBinding::ModeName(name)) => rt.state_adcs_mode[idx] = adcs_mode(name)?,
+            Some(ADCSBinding::GoalOnly(goal)) => {
+                rt.state_adcs_goal[idx] = register_goal(goals, goal);
+            }
+            Some(ADCSBinding::ModeAndGoal(name, goal)) => {
+                rt.state_adcs_mode[idx] = adcs_mode(name)?;
+                rt.state_adcs_goal[idx] = register_goal(goals, goal);
+            }
+        }
+        let sensors = tree.binding(idx, |b| b.sensors.as_ref());
+        if sensors.is_some() {
+            rt.state_sensor_mask[idx] = devices.sensor_mask(sensors)?;
+        }
+        let actuators = tree.binding(idx, |b| b.actuators.as_ref());
+        if actuators.is_some() {
+            let masks = devices.actuator_masks(actuators)?;
+            rt.state_rw_mask[idx] = masks.rw;
+            rt.state_mtq_mask[idx] = masks.mtq;
+            rt.state_thruster_mask[idx] = masks.thruster;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the postfix condition program. Each operation has a kind, a numeric
+/// argument and an optional table index. Composite conditions emit their
+/// children first. A clock belongs to the transition that created it, even
+/// when several source modes share it.
+#[derive(Default)]
+struct ConditionCompiler {
+    after_timers: Vec<Timer>,
+    hold_sources: Vec<Vec<usize>>,
+}
+
+impl ConditionCompiler {
+    /// Returns the half-open range of operations of one transition.
+    fn compile(
+        &mut self,
+        trigger: &Trigger,
+        sources: &[usize],
+        rt: &mut OBCRuntime,
+    ) -> Result<(usize, usize), String> {
+        let start = rt.cond_op_kind.len();
+        self.visit(trigger, sources, rt)?;
+        let end = rt.cond_op_kind.len();
+        check_condition_stack(&rt.cond_op_kind[start..end])?;
+        Ok((start, end))
+    }
+
+    fn visit_all(
+        &mut self,
+        triggers: &[Trigger],
+        operation: i64,
+        sources: &[usize],
+        rt: &mut OBCRuntime,
+    ) -> Result<(), String> {
+        self.visit(&triggers[0], sources, rt)?;
+        for trigger in &triggers[1..] {
+            self.visit(trigger, sources, rt)?;
+            emit(rt, operation, 0.0, -1);
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &mut self,
+        trigger: &Trigger,
+        sources: &[usize],
+        rt: &mut OBCRuntime,
+    ) -> Result<(), String> {
+        match trigger {
+            Trigger::And(t) => self.visit_all(&t.triggers, COND_AND, sources, rt)?,
+            Trigger::Or(t) => self.visit_all(&t.triggers, COND_OR, sources, rt)?,
+            Trigger::Not(t) => {
+                self.visit(&t.trigger, sources, rt)?;
+                emit(rt, COND_NOT, 0.0, -1);
+            }
+            Trigger::After(t) => {
+                emit(rt, COND_AFTER, t.duration, self.after_timers.len() as i64);
+                self.after_timers.push(Timer {
+                    duration: t.duration,
+                    target: -1,
+                    priority: 0,
+                    sources: sources.to_vec(),
+                });
+            }
+            Trigger::HoldFor(t) => {
+                self.visit(&t.trigger, sources, rt)?;
+                emit(rt, COND_HOLD_FOR, t.duration, self.hold_sources.len() as i64);
+                self.hold_sources.push(sources.to_vec());
+            }
+            Trigger::InFOV(t) => {
+                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
+                let limit = t.max_off_nadir_deg.to_radians();
+                emit_place(rt, COND_IN_FOV, &place, limit, t.negate);
+            }
+            Trigger::GroundStationElevationAbove(t) => {
+                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
+                let limit = t.min_el_deg.to_radians();
+                emit_place(rt, COND_GS_ELEV_ABOVE, &place, limit, t.negate);
+            }
+            Trigger::SunAngleBelow(t) => {
+                emit_sun(rt, COND_SUN_ANGLE_BELOW, t.boresight, t.max_deg);
+            }
+            Trigger::SunAngleAbove(t) => {
+                emit_sun(rt, COND_SUN_ANGLE_ABOVE, t.boresight, t.min_deg);
+            }
+            Trigger::InEclipse(t) => {
+                rt.has_eclipse_cond = true;
+                emit_flag(rt, COND_IN_ECLIPSE, t.negate);
+            }
+            Trigger::EstimatorValid(t) => emit_flag(rt, COND_EST_VALID, t.negate),
+            Trigger::EstimatorFailed(t) => emit_flag(rt, COND_EST_FAILED, t.negate),
+            Trigger::MissionTimeAfter(t) => emit(rt, COND_MISSION_TIME_AFTER, t.time_s, -1),
+            other => {
+                let (kind, threshold) = threshold_condition(other)?;
+                rt.has_ace_cond |= matches!(kind, COND_ACE_BELOW | COND_ACE_ABOVE);
+                rt.has_rate_err_cond |= matches!(kind, COND_RATE_ERR_BELOW | COND_RATE_ERR_ABOVE);
+                emit(rt, kind, threshold, -1);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The operation and threshold of a condition that compares one number.
+fn threshold_condition(trigger: &Trigger) -> Result<(i64, f64), String> {
+    let (kind, t) = match trigger {
+        Trigger::RateBelow(t) => (COND_RATE_BELOW, t),
+        Trigger::RateAbove(t) => (COND_RATE_ABOVE, t),
+        Trigger::ACEBelow(t) => (COND_ACE_BELOW, t),
+        Trigger::ACEAbove(t) => (COND_ACE_ABOVE, t),
+        Trigger::WheelAbove(t) => (COND_WHEEL_ABOVE, t),
+        Trigger::WheelBelow(t) => (COND_WHEEL_BELOW, t),
+        Trigger::CovarianceAbove(t) => (COND_COV_ABOVE, t),
+        Trigger::CovarianceBelow(t) => (COND_COV_BELOW, t),
+        Trigger::AltitudeBelow(t) => (COND_ALT_BELOW, t),
+        Trigger::AltitudeAbove(t) => (COND_ALT_ABOVE, t),
+        Trigger::WheelSaturationBelow(t) => (COND_WHEEL_SAT_BELOW, t),
+        Trigger::WheelSaturationAbove(t) => (COND_WHEEL_SAT_ABOVE, t),
+        Trigger::RateErrorBelow(t) => (COND_RATE_ERR_BELOW, t),
+        Trigger::RateErrorAbove(t) => (COND_RATE_ERR_ABOVE, t),
+        _ => return Err("unsupported condition trigger".into()),
+    };
+    Ok((kind, t.threshold))
+}
+
+fn emit(rt: &mut OBCRuntime, kind: i64, parameter: f64, index: i64) {
+    rt.cond_op_kind.push(kind);
+    rt.cond_op_param.push(parameter);
+    rt.cond_op_fov_idx.push(index);
+}
+
+fn emit_flag(rt: &mut OBCRuntime, kind: i64, negate: bool) {
+    emit(rt, kind, 0.0, -1);
+    if negate {
+        emit(rt, COND_NOT, 0.0, -1);
+    }
+}
+
+impl From<&CoordinateGoal> for PlaceEcef {
+    fn from(place: &CoordinateGoal) -> Self {
+        // The local vertical depends on geodetic latitude, independent of height.
+        let (sin_lat, cos_lat) = place.lat_deg.to_radians().sin_cos();
+        let (sin_lon, cos_lon) = place.lon_deg.to_radians().sin_cos();
+        Self {
+            position_m: place.target_ecef_m.into(),
+            up: Vector3::new(cos_lat * cos_lon, cos_lat * sin_lon, sin_lat),
+        }
+    }
+}
+
+/// InFOV and GroundStationElevationAbove share one table of places.
+fn emit_place(rt: &mut OBCRuntime, kind: i64, place: &CoordinateGoal, limit: f64, negate: bool) {
+    emit(rt, kind, 0.0, rt.cond_fov_ecef.len() as i64);
+    rt.cond_fov_ecef.push(place.into());
+    rt.cond_fov_limit_rad.push(limit);
+    rt.cond_fov_negate.push(negate);
+}
+
+fn emit_sun(rt: &mut OBCRuntime, kind: i64, boresight: [f64; 3], angle_deg: f64) {
+    let [x, y, z] = boresight;
+    let norm = (x * x + y * y + z * z).sqrt();
+    rt.has_sun_cond = true;
+    emit(rt, kind, 0.0, rt.cond_sun_boresights.len() as i64);
+    rt.cond_sun_boresights.push(boresight.map(|v| v / norm));
+    rt.cond_sun_cos.push(angle_deg.to_radians().cos());
+}
+
+#[derive(Clone)]
+struct TelecommandRow {
+    code: i64,
+    target: usize,
+    goal: i64,
+    sensor_mask: Vec<i8>,
+    actuators: ActuatorMasks,
+}
+
+#[derive(Clone)]
+struct FovRow {
+    ecef: PlaceEcef,
+    limit_rad: f64,
+    negate: bool,
+    target: usize,
+    goal: i64,
+}
+
+#[derive(Clone)]
+struct FdirRow {
+    monitor: i64,
+    target: usize,
+}
+
+#[derive(Clone)]
+struct ConditionRow {
+    operations: (usize, usize),
+    target: usize,
+}
+
+/// Priority and row of each transition, per source state.
+struct PerState<Row>(Vec<Vec<(i32, Row)>>);
+
+impl<Row: Clone> PerState<Row> {
+    fn new(n_states: usize) -> Self {
+        Self(vec![Vec::new(); n_states])
+    }
+
+    fn add(&mut self, sources: &[usize], priority: i32, row: Row) {
+        for &source in sources {
+            self.0[source].push((priority, row.clone()));
+        }
+    }
+
+    /// Appends the rows of each state, from high to low priority, and returns
+    /// the start and end row of each state. Equal priorities keep the order of
+    /// the state machine.
+    fn flatten(self, mut append: impl FnMut(Row)) -> (Vec<usize>, Vec<usize>) {
+        let (mut start, mut end) = (Vec::new(), Vec::new());
+        let mut cursor = 0;
+        for mut rows in self.0 {
+            rows.sort_by(|a, b| b.0.cmp(&a.0));
+            start.push(cursor);
+            cursor += rows.len();
+            end.push(cursor);
+            rows.into_iter().for_each(|(_, row)| append(row));
+        }
+        (start, end)
+    }
+}
+
+/// Transitions per OBC state, one table for each kind of trigger.
+struct Transitions {
+    telecommand: PerState<TelecommandRow>,
+    fov: PerState<FovRow>,
+    fdir: PerState<FdirRow>,
+    condition: PerState<ConditionRow>,
+}
+
+fn completion_timers(tr: &Transition, tree: &ModeTree) -> Result<Vec<Timer>, String> {
+    let target = tree.target(&tr.target)? as i64;
+    let sources = tree.sources(&tr.source)?;
+    let timer = |duration, sources| Timer {
+        duration,
+        target,
+        priority: tr.priority,
+        sources,
+    };
+    let parent = tree.by_name.get(&tr.source).filter(|m| !m.submodes.is_empty());
+    if let Some(duration) = parent.and_then(|m| m.duration) {
+        // The parent's own duration, counted from the entry of the parent.
+        return Ok(vec![timer(duration, sources)]);
+    }
+    // One clock per source leaf, each with that leaf's duration.
+    sources
+        .into_iter()
+        .map(|src| match tree.modes[src].duration {
+            Some(duration) => Ok(timer(duration, vec![src])),
+            None => Err(completion_error(&tr.source, &tr.target, &tree.names[src])),
+        })
+        .collect()
+}
+
+fn monitor_index(obc: &OBCSubsystem, name: Option<&String>) -> Result<i64, String> {
+    let Some(name) = name else {
+        return Ok(-1);
+    };
+    obc.fdir
+        .as_ref()
+        .and_then(|fdir| fdir.monitors.iter().position(|m| m.name() == name))
+        .map(|idx| idx as i64)
+        .ok_or_else(|| format!("FDIRTriggered references unknown monitor {name:?}"))
+}
+
+/// Sorts the transitions by trigger kind and source state. Timed transitions go
+/// to `conditions.after_timers`: they share one list of clocks with the `After`
+/// triggers inside conditions.
+#[allow(clippy::too_many_arguments)]
+fn collect_transitions(
+    obc: &OBCSubsystem,
+    sm: &StateMachine,
+    tree: &ModeTree,
+    devices: &Devices,
+    commands: &mut CommandCodes,
+    goals: &mut GoalTable,
+    conditions: &mut ConditionCompiler,
+    rt: &mut OBCRuntime,
+) -> Result<Transitions, String> {
+    let mut table = Transitions {
+        telecommand: PerState::new(tree.len()),
+        fov: PerState::new(tree.len()),
+        fdir: PerState::new(tree.len()),
+        condition: PerState::new(tree.len()),
+    };
+    for tr in &sm.transitions {
+        let sources = tree.sources(&tr.source)?;
+        let target = tree.target(&tr.target)?;
+        match &tr.trigger {
+            Trigger::Telecommand(t) => {
+                let row = TelecommandRow {
+                    code: commands.code(&t.command),
+                    target,
+                    goal: t.goal.as_ref().map_or(-1, |goal| register_goal(goals, goal)),
+                    sensor_mask: devices.sensor_mask(t.sensors.as_ref())?,
+                    actuators: devices.actuator_masks(t.actuators.as_ref())?,
+                };
+                table.telecommand.add(&sources, tr.priority, row);
+            }
+            Trigger::InFOV(t) => {
+                let place = CoordinateGoal::new(t.lat, t.lon, Some(t.alt_km))?;
+                let ecef = PlaceEcef::from(&place);
+                let goal = match &t.goal {
+                    Some(goal) => register_goal(goals, goal),
+                    None if t.negate => -1,
+                    None => goals.register_named(Some(Arc::new(place)), "CoordinateGoal") as i64,
+                };
+                let row = FovRow {
+                    ecef,
+                    limit_rad: t.max_off_nadir_deg.to_radians(),
+                    negate: t.negate,
+                    target,
+                    goal,
+                };
+                table.fov.add(&sources, tr.priority, row);
+            }
+            Trigger::Completion(_) => {
+                conditions.after_timers.extend(completion_timers(tr, tree)?);
+            }
+            Trigger::After(t) => conditions.after_timers.push(Timer {
+                duration: t.duration,
+                target: target as i64,
+                priority: tr.priority,
+                sources,
+            }),
+            Trigger::FDIRTriggered(t) => {
+                let monitor = monitor_index(obc, t.monitor.as_ref())?;
+                table.fdir.add(&sources, tr.priority, FdirRow { monitor, target });
+            }
+            condition => {
+                let operations = conditions.compile(condition, &sources, rt)?;
+                let row = ConditionRow { operations, target };
+                table.condition.add(&sources, tr.priority, row);
+            }
+        }
+    }
+    Ok(table)
+}
+
+fn set_transitions(table: Transitions, rt: &mut OBCRuntime) {
+    (rt.tc_trans_start, rt.tc_trans_end) = table.telecommand.flatten(|row| {
+        rt.tc_trans_code.push(row.code);
+        rt.tc_trans_target.push(row.target);
+        rt.tc_trans_goal.push(row.goal);
+        rt.tc_trans_sensor_mask.push(row.sensor_mask);
+        rt.tc_trans_rw_mask.push(row.actuators.rw);
+        rt.tc_trans_mtq_mask.push(row.actuators.mtq);
+        rt.tc_trans_thruster_mask.push(row.actuators.thruster);
+    });
+    (rt.fov_trans_start, rt.fov_trans_end) = table.fov.flatten(|row| {
+        rt.fov_ecef.push(row.ecef);
+        rt.fov_limit_rad.push(row.limit_rad);
+        rt.fov_negate.push(row.negate);
+        rt.fov_target.push(row.target);
+        rt.fov_goal.push(row.goal);
+    });
+    (rt.fdir_trans_start, rt.fdir_trans_end) = table.fdir.flatten(|row| {
+        rt.fdir_trans_monitor.push(row.monitor);
+        rt.fdir_trans_target.push(row.target);
+    });
+    (rt.cond_trans_start, rt.cond_trans_end) = table.condition.flatten(|row| {
+        rt.cond_trans_op_start.push(row.operations.0);
+        rt.cond_trans_op_end.push(row.operations.1);
+        rt.cond_trans_target.push(row.target);
+        rt.cond_trans_goal.push(-1);
+    });
+}
+
+/// Merges the timelines of the OBC and its state machine, sorted by time.
+fn set_command_timeline(
+    obc: &OBCSubsystem,
+    sm: &StateMachine,
+    commands: &mut CommandCodes,
+    goals: &mut GoalTable,
+    rt: &mut OBCRuntime,
+) {
+    let mut entries: Vec<_> = sm.timeline.iter().chain(&obc.timeline).collect();
+    entries.sort_by(|a, b| time_grid::compare_times(a.0, b.0));
+    rt.tc_times = entries.iter().map(|entry| entry.0).collect();
+    rt.tc_codes = entries.iter().map(|entry| commands.code(&entry.1)).collect();
+    rt.tc_goals = entries
+        .iter()
+        .map(|entry| entry.2.as_ref().map_or(-1, |goal| register_goal(goals, goal)))
+        .collect();
+    rt.tc_times.push(f64::INFINITY);
+    rt.tc_codes.push(-1);
+    rt.tc_goals.push(-1);
+}
+
+/// Marks states whose full name, own name or top-level mode is in `names`.
+fn states_named(names: &[String], tree: &ModeTree) -> Vec<bool> {
+    (0..tree.len())
+        .map(|idx| {
+            let leaf = tree.modes[idx];
+            let root = tree.parents[idx].unwrap_or(leaf);
+            names
+                .iter()
+                .any(|name| [&tree.names[idx], &leaf.name, &root.name].contains(&name))
+        })
+        .collect()
+}
+
+/// Fills the monitor table; ACE clocks start at work slot `ace_timer_base`.
+fn set_fdir(
+    obc: &OBCSubsystem,
+    tree: &ModeTree,
+    ace_timer_base: usize,
+    rt: &mut OBCRuntime,
+) -> Result<(), String> {
+    let Some(fdir) = obc.fdir.as_ref().filter(|f| !f.monitor_specs.is_empty()) else {
+        return Ok(());
+    };
+    rt.fdir_enabled = true;
+    rt.fdir_safe_state = tree.target(&fdir.safe_mode)?;
+    let mut next_ace_slot = ace_timer_base as i64;
+    for spec in &fdir.monitor_specs {
+        let mut duration = 0.0;
+        let mut ace_slot = -1;
+        let mut scope = vec![true; tree.len()];
+        let (kind, threshold, target) = match spec {
+            FdirMonitorSpec::AngularRate(m) => (FDIR_ANGULAR_RATE, m.max_rate, &m.target_mode),
+            FdirMonitorSpec::WheelSaturation(m) => (FDIR_WHEEL_SAT, m.max_fraction, &m.target_mode),
+            FdirMonitorSpec::Covariance(m) => (FDIR_COV, m.max_trace, &m.target_mode),
+            FdirMonitorSpec::ACE(m) => {
+                rt.has_ace_cond = true;
+                duration = m.duration;
+                if duration > 0.0 {
+                    ace_slot = next_ace_slot;
+                    next_ace_slot += 1;
+                }
+                if let Some(modes) = &m.modes {
+                    scope = states_named(modes, tree);
+                }
+                (FDIR_ACE, m.max_ace, &m.target_mode)
+            }
+        };
+        rt.fdir_monitor_kinds.push(kind);
+        rt.fdir_monitor_thresholds.push(threshold);
+        rt.fdir_monitor_targets.push(match target {
+            Some(name) => tree.target(name)?,
+            None => rt.fdir_safe_state,
+        });
+        rt.fdir_monitor_durations.push(duration);
+        rt.fdir_monitor_ace_slot.push(ace_slot);
+        rt.fdir_monitor_scope.push(scope);
+    }
+    Ok(())
+}
+
+/// Row `i` marks the states in `sources[i]`.
+fn source_mask<'a>(sources: impl Iterator<Item = &'a Vec<usize>>, n_states: usize) -> Vec<bool> {
+    sources
+        .flat_map(|row| (0..n_states).map(move |state| row.contains(&state)))
+        .collect()
+}
+
+fn set_timers(timers: &[Timer], hold_sources: &[Vec<usize>], rt: &mut OBCRuntime) {
+    rt.n_after_timers = timers.len();
+    rt.after_src_mask = source_mask(timers.iter().map(|t| &t.sources), rt.n_states);
+    rt.after_duration = timers.iter().map(|t| t.duration).collect();
+    rt.after_target = timers.iter().map(|t| t.target).collect();
+    rt.after_priority = timers.iter().map(|t| t.priority).collect();
+    rt.n_hold_timers = hold_sources.len();
+    rt.hold_src_mask = source_mask(hold_sources.iter(), rt.n_states);
+}
+
+/// The Python and C++ versions have the same steps under the same names. Goals
+/// and command codes are numbered in the order of these steps.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_obc_with_rw_limits(
     obc: Option<&OBCSubsystem>,
@@ -368,919 +1059,60 @@ pub fn prepare_obc_with_rw_limits(
     let Some(obc) = obc else {
         return Ok(disabled_runtime());
     };
-    let Some(ref sm) = obc.state_machine else {
+    let Some(sm) = &obc.state_machine else {
         return Ok(disabled_runtime());
     };
 
-    let mut local_gt = GoalTable::new();
-    let gt = goal_table.unwrap_or(&mut local_gt);
-
-    let mut modes_by_name = BTreeMap::new();
-    for m in &sm.modes {
-        modes_by_name.insert(m.name.clone(), m);
-    }
-
-    let mut leaf_names = Vec::new();
-    let mut leaf_modes: Vec<&Mode> = Vec::new();
-    let mut leaf_parents: Vec<Option<&Mode>> = Vec::new();
-    let mut leaf_roots: Vec<usize> = Vec::new();
-    for (root_idx, m) in sm.modes.iter().enumerate() {
-        if !m.submodes.is_empty() {
-            for sub in &m.submodes {
-                leaf_names.push(format!("{}.{}", m.name, sub.name));
-                leaf_modes.push(sub);
-                leaf_parents.push(Some(m));
-                leaf_roots.push(root_idx);
-            }
-        } else {
-            leaf_names.push(m.name.clone());
-            leaf_modes.push(m);
-            leaf_parents.push(None);
-            leaf_roots.push(root_idx);
-        }
-    }
-
-    let mut leaf_ids = BTreeMap::new();
-    for (idx, name) in leaf_names.iter().enumerate() {
-        leaf_ids.insert(name.clone(), idx);
-    }
-    let n_states = leaf_names.len();
-    let initial_state = resolve_target(&sm.initial, &modes_by_name, &leaf_ids)?;
-
-    let mut cmd_to_code: BTreeMap<String, i64> = BTreeMap::new();
-    let mut get_cmd_code = |cmd: &str| -> i64 {
-        if let Some(&c) = cmd_to_code.get(cmd) {
-            c
-        } else {
-            let c = cmd_to_code.len() as i64;
-            cmd_to_code.insert(cmd.to_string(), c);
-            c
-        }
+    let mut local_goals = GoalTable::new();
+    let goals = goal_table.unwrap_or(&mut local_goals);
+    let devices = Devices {
+        sensors: sensor_names,
+        rws: rw_names,
+        mtqs: mtq_names,
+        thrusters: thruster_names,
     };
+    let tree = ModeTree::new(&sm.modes);
 
-    // Timed transitions; the index is the work slot of the clock. Mode.duration
-    // timers go last, so a Completion on the same mode wins a tie against that
-    // mode's auto_target.
-    struct AfterTimer {
-        duration: f64,
-        target: i64,
-        priority: i32,
-        sources: Vec<usize>,
-    }
-    let mut mode_auto_timers: Vec<AfterTimer> = Vec::new();
-    for m in &sm.modes {
-        if let (false, Some(dur), Some(auto_t)) =
-            (m.submodes.is_empty(), m.duration, m.auto_target.as_ref())
-        {
-            let prefix = format!("{}.", m.name);
-            mode_auto_timers.push(AfterTimer {
-                duration: dur,
-                target: resolve_target(auto_t, &modes_by_name, &leaf_ids)? as i64,
-                priority: 0,
-                sources: leaf_names
-                    .iter()
-                    .filter(|n| n.starts_with(&prefix))
-                    .map(|n| leaf_ids[n])
-                    .collect(),
-            });
-        }
-    }
-    let mut state_adcs_mode = vec![-1_i64; n_states];
-    let mut state_adcs_goal = vec![-1_i64; n_states];
-    let mut state_sensor_mask = vec![vec![-1_i8; sensor_names.len()]; n_states];
-    let mut state_rw_mask = vec![vec![-1_i8; rw_names.len()]; n_states];
-    let mut state_mtq_mask = vec![vec![-1_i8; mtq_names.len()]; n_states];
-    let mut state_thruster_mask = vec![vec![-1_i8; thruster_names.len()]; n_states];
+    let mut rt = disabled_runtime();
+    rt.enabled = true;
+    rt.rw_max_momentum = rw_max_momentum.to_vec();
+    rt.initial_state = tree.target(&sm.initial)?;
+    rt.n_states = tree.len();
+    rt.mode_names = tree.names.clone();
 
-    for idx in 0..n_states {
-        let leaf = leaf_modes[idx];
-        let parent = leaf_parents[idx];
+    let mode_timers = duration_timers(sm, &tree)?;
+    set_state_bindings(&tree, adcs_mode_to_id, &devices, goals, &mut rt)?;
+    let mut commands = CommandCodes::default();
+    let mut conditions = ConditionCompiler::default();
+    let transitions = collect_transitions(
+        obc,
+        sm,
+        &tree,
+        &devices,
+        &mut commands,
+        goals,
+        &mut conditions,
+        &mut rt,
+    )?;
+    set_transitions(transitions, &mut rt);
+    set_command_timeline(obc, sm, &mut commands, goals, &mut rt);
 
-        if let (Some(dur), Some(auto_t)) = (leaf.duration, leaf.auto_target.as_ref()) {
-            let mut target_name = auto_t.clone();
-            if let Some(p) = parent {
-                if !target_name.contains('.') {
-                    let scoped = format!("{}.{}", p.name, target_name);
-                    if leaf_ids.contains_key(&scoped) {
-                        target_name = scoped;
-                    }
-                }
-            }
-            mode_auto_timers.push(AfterTimer {
-                duration: dur,
-                target: resolve_target(&target_name, &modes_by_name, &leaf_ids)? as i64,
-                priority: 0,
-                sources: vec![idx],
-            });
-        }
-
-        let binding = leaf
-            .bindings
-            .adcs
-            .as_ref()
-            .or_else(|| parent.and_then(|p| p.bindings.adcs.as_ref()));
-        if let Some(b) = binding {
-            match b {
-                ADCSBinding::ModeName(m_name) => {
-                    let Some(&id) = adcs_mode_to_id.get(m_name) else {
-                        return Err(format!(
-                            "OBC binding references unknown ADCS mode {m_name:?}"
-                        ));
-                    };
-                    state_adcs_mode[idx] = id as i64;
-                }
-                ADCSBinding::GoalOnly(g) => {
-                    state_adcs_goal[idx] = gt.register_named(Some(g.clone()), "Goal") as i64;
-                }
-                ADCSBinding::ModeAndGoal(m_name, g) => {
-                    let Some(&id) = adcs_mode_to_id.get(m_name) else {
-                        return Err(format!(
-                            "OBC binding references unknown ADCS mode {m_name:?}"
-                        ));
-                    };
-                    state_adcs_mode[idx] = id as i64;
-                    state_adcs_goal[idx] = gt.register_named(Some(g.clone()), "Goal") as i64;
-                }
-            }
-        }
-
-        let sensor_binding = leaf
-            .bindings
-            .sensors
-            .as_ref()
-            .or_else(|| parent.and_then(|p| p.bindings.sensors.as_ref()));
-        if sensor_binding.is_some() {
-            state_sensor_mask[idx] = compile_mask(
-                sensor_binding,
-                sensor_names,
-                &["*", "all", "sensors"],
-                &[],
-                &[],
-            )?;
-        }
-
-        let actuator_binding = leaf
-            .bindings
-            .actuators
-            .as_ref()
-            .or_else(|| parent.and_then(|p| p.bindings.actuators.as_ref()));
-        if actuator_binding.is_some() {
-            state_rw_mask[idx] = compile_mask(
-                actuator_binding,
-                rw_names,
-                &["*", "all", "actuators", "reaction_wheels", "ReactionWheel"],
-                &[mtq_names, thruster_names],
-                &["magnetorquers", "Magnetorquer", "thrusters", "Thruster"],
-            )?;
-            state_mtq_mask[idx] = compile_mask(
-                actuator_binding,
-                mtq_names,
-                &["*", "all", "actuators", "magnetorquers", "Magnetorquer"],
-                &[rw_names, thruster_names],
-                &["reaction_wheels", "ReactionWheel", "thrusters", "Thruster"],
-            )?;
-            state_thruster_mask[idx] = compile_mask(
-                actuator_binding,
-                thruster_names,
-                &["*", "all", "actuators", "thrusters", "Thruster"],
-                &[rw_names, mtq_names],
-                &["reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"],
-            )?;
-        }
-    }
-
-    let mut monitor_to_id = BTreeMap::new();
-    if let Some(ref fdir) = obc.fdir {
-        for (idx, mon) in fdir.monitors.iter().enumerate() {
-            monitor_to_id.insert(mon.name().to_string(), idx);
-        }
-    }
-
-    struct TcRec {
-        priority: i32,
-        code: i64,
-        target: usize,
-        goal: i64,
-        s_mask: Vec<i8>,
-        rw_mask: Vec<i8>,
-        mtq_mask: Vec<i8>,
-        thruster_mask: Vec<i8>,
-    }
-    struct FovRec {
-        priority: i32,
-        ecef: [f64; 3],
-        cos_limit: f64,
-        negate: bool,
-        target: usize,
-        goal: i64,
-    }
-    struct FdirRec {
-        priority: i32,
-        mon_idx: i64,
-        target: usize,
-    }
-    struct CondRec {
-        priority: i32,
-        op_start: usize,
-        op_end: usize,
-        target: usize,
-        goal: i64,
-    }
-    let mut per_state_cond: Vec<Vec<CondRec>> = (0..n_states).map(|_| Vec::new()).collect();
-    #[derive(Default)]
-    struct CondCompileCtx {
-        op_kind: Vec<i64>,
-        op_param: Vec<f64>,
-        op_fov_idx: Vec<i64>,
-        fov_ecef: Vec<[f64; 3]>,
-        fov_cos: Vec<f64>,
-        fov_negate: Vec<bool>,
-        sun_boresights: Vec<[f64; 3]>,
-        sun_cos: Vec<f64>,
-        n_hold_timers: usize,
-        after_timers: Vec<AfterTimer>,
-        // Source leaves of the transition being compiled.
-        cur_sources: Vec<usize>,
-        has_ace_cond: bool,
-        has_eclipse_cond: bool,
-        has_sun_cond: bool,
-        has_rate_err_cond: bool,
-    }
-    let mut cctx = CondCompileCtx::default();
-    let mut hold_sources: Vec<Vec<usize>> = Vec::new();
-
-    fn compile_cond(trig: &Trigger, c: &mut CondCompileCtx) -> Result<(), String> {
-        match trig {
-            Trigger::And(a) => {
-                compile_cond(&a.triggers[0], c)?;
-                for sub in &a.triggers[1..] {
-                    compile_cond(sub, c)?;
-                    c.op_kind.push(COND_AND);
-                    c.op_param.push(0.0);
-                    c.op_fov_idx.push(-1);
-                }
-                Ok(())
-            }
-            Trigger::Or(o) => {
-                compile_cond(&o.triggers[0], c)?;
-                for sub in &o.triggers[1..] {
-                    compile_cond(sub, c)?;
-                    c.op_kind.push(COND_OR);
-                    c.op_param.push(0.0);
-                    c.op_fov_idx.push(-1);
-                }
-                Ok(())
-            }
-            Trigger::Not(n) => {
-                compile_cond(&n.trigger, c)?;
-                c.op_kind.push(COND_NOT);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::RateBelow(t) => {
-                c.op_kind.push(COND_RATE_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::RateAbove(t) => {
-                c.op_kind.push(COND_RATE_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::ACEBelow(t) => {
-                c.has_ace_cond = true;
-                c.op_kind.push(COND_ACE_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::ACEAbove(t) => {
-                c.has_ace_cond = true;
-                c.op_kind.push(COND_ACE_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::WheelAbove(t) => {
-                c.op_kind.push(COND_WHEEL_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::WheelBelow(t) => {
-                c.op_kind.push(COND_WHEEL_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::CovarianceAbove(t) => {
-                c.op_kind.push(COND_COV_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::CovarianceBelow(t) => {
-                c.op_kind.push(COND_COV_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::InEclipse(e) => {
-                c.has_eclipse_cond = true;
-                c.op_kind.push(COND_IN_ECLIPSE);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(-1);
-                if e.negate {
-                    c.op_kind.push(COND_NOT);
-                    c.op_param.push(0.0);
-                    c.op_fov_idx.push(-1);
-                }
-                Ok(())
-            }
-            Trigger::After(a) => {
-                c.op_kind.push(COND_AFTER);
-                c.op_param.push(a.duration);
-                c.op_fov_idx.push(c.after_timers.len() as i64);
-                c.after_timers.push(AfterTimer {
-                    duration: a.duration,
-                    target: -1,
-                    priority: 0,
-                    sources: c.cur_sources.clone(),
-                });
-                Ok(())
-            }
-            Trigger::HoldFor(hf) => {
-                compile_cond(&hf.trigger, c)?;
-                let hidx = c.n_hold_timers as i64;
-                c.n_hold_timers += 1;
-                c.op_kind.push(COND_HOLD_FOR);
-                c.op_param.push(hf.duration);
-                c.op_fov_idx.push(hidx);
-                Ok(())
-            }
-            Trigger::MissionTimeAfter(mt) => {
-                c.op_kind.push(COND_MISSION_TIME_AFTER);
-                c.op_param.push(mt.time_s);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::InFOV(fv) => {
-                let coord = CoordinateGoal::new(fv.lat, fv.lon, Some(fv.alt))?;
-                let fidx = c.fov_ecef.len() as i64;
-                c.fov_ecef.push(coord.target_ecef_m);
-                c.fov_cos.push(fv.max_off_nadir_deg.to_radians().cos());
-                c.fov_negate.push(fv.negate);
-                c.op_kind.push(COND_IN_FOV);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(fidx);
-                Ok(())
-            }
-            Trigger::GroundStationElevationAbove(gs) => {
-                let coord = CoordinateGoal::new(gs.lat, gs.lon, Some(gs.alt))?;
-                let gs_idx = c.fov_ecef.len() as i64;
-                c.fov_ecef.push(coord.target_ecef_m);
-                c.fov_cos.push(gs.min_el_deg.to_radians().sin());
-                c.fov_negate.push(gs.negate);
-                c.op_kind.push(COND_GS_ELEV_ABOVE);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(gs_idx);
-                Ok(())
-            }
-            Trigger::SunAngleBelow(sb) => {
-                c.has_sun_cond = true;
-                let b = sb.boresight;
-                let n = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
-                let sidx = c.sun_boresights.len() as i64;
-                c.sun_boresights.push([b[0] / n, b[1] / n, b[2] / n]);
-                c.sun_cos.push(sb.max_deg.to_radians().cos());
-                c.op_kind.push(COND_SUN_ANGLE_BELOW);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(sidx);
-                Ok(())
-            }
-            Trigger::SunAngleAbove(sa) => {
-                c.has_sun_cond = true;
-                let b = sa.boresight;
-                let n = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
-                let sidx = c.sun_boresights.len() as i64;
-                c.sun_boresights.push([b[0] / n, b[1] / n, b[2] / n]);
-                c.sun_cos.push(sa.min_deg.to_radians().cos());
-                c.op_kind.push(COND_SUN_ANGLE_ABOVE);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(sidx);
-                Ok(())
-            }
-            Trigger::AltitudeBelow(t) => {
-                c.op_kind.push(COND_ALT_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::AltitudeAbove(t) => {
-                c.op_kind.push(COND_ALT_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::WheelSaturationBelow(t) => {
-                c.op_kind.push(COND_WHEEL_SAT_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::WheelSaturationAbove(t) => {
-                c.op_kind.push(COND_WHEEL_SAT_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::RateErrorBelow(t) => {
-                c.has_rate_err_cond = true;
-                c.op_kind.push(COND_RATE_ERR_BELOW);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::RateErrorAbove(t) => {
-                c.has_rate_err_cond = true;
-                c.op_kind.push(COND_RATE_ERR_ABOVE);
-                c.op_param.push(t.threshold);
-                c.op_fov_idx.push(-1);
-                Ok(())
-            }
-            Trigger::EstimatorValid(ev) => {
-                c.op_kind.push(COND_EST_VALID);
-                c.op_param.push(0.0);
-                c.op_fov_idx.push(-1);
-                if ev.negate {
-                    c.op_kind.push(COND_NOT);
-                    c.op_param.push(0.0);
-                    c.op_fov_idx.push(-1);
-                }
-                Ok(())
-            }
-            _ => Err("unsupported condition trigger".into()),
-        }
-    }
-
-    let mut per_state_tc: Vec<Vec<TcRec>> = (0..n_states).map(|_| Vec::new()).collect();
-    let mut per_state_fov: Vec<Vec<FovRec>> = (0..n_states).map(|_| Vec::new()).collect();
-    let mut per_state_fdir: Vec<Vec<FdirRec>> = (0..n_states).map(|_| Vec::new()).collect();
-
-    for tr in &sm.transitions {
-        let sources = resolve_sources(&tr.source, &modes_by_name, &leaf_names, &leaf_ids)?;
-        let target_id = resolve_target(&tr.target, &modes_by_name, &leaf_ids)?;
-        match &tr.trigger {
-            Trigger::Telecommand(tc) => {
-                let code = get_cmd_code(&tc.command);
-                let g_idx = if let Some(ref g) = tc.goal {
-                    gt.register_named(Some(g.clone()), "Goal") as i64
-                } else {
-                    -1
-                };
-                let s_m = compile_mask(
-                    tc.sensors.as_ref(),
-                    sensor_names,
-                    &["*", "all", "sensors"],
-                    &[],
-                    &[],
-                )?;
-                let rw_m = compile_mask(
-                    tc.actuators.as_ref(),
-                    rw_names,
-                    &["*", "all", "actuators", "reaction_wheels", "ReactionWheel"],
-                    &[mtq_names, thruster_names],
-                    &["magnetorquers", "Magnetorquer", "thrusters", "Thruster"],
-                )?;
-                let mtq_m = compile_mask(
-                    tc.actuators.as_ref(),
-                    mtq_names,
-                    &["*", "all", "actuators", "magnetorquers", "Magnetorquer"],
-                    &[rw_names, thruster_names],
-                    &["reaction_wheels", "ReactionWheel", "thrusters", "Thruster"],
-                )?;
-                let thr_m = compile_mask(
-                    tc.actuators.as_ref(),
-                    thruster_names,
-                    &["*", "all", "actuators", "thrusters", "Thruster"],
-                    &[rw_names, mtq_names],
-                    &["reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"],
-                )?;
-                for src in sources {
-                    per_state_tc[src].push(TcRec {
-                        priority: tr.priority,
-                        code,
-                        target: target_id,
-                        goal: g_idx,
-                        s_mask: s_m.clone(),
-                        rw_mask: rw_m.clone(),
-                        mtq_mask: mtq_m.clone(),
-                        thruster_mask: thr_m.clone(),
-                    });
-                }
-            }
-            Trigger::InFOV(fov) => {
-                let coord = CoordinateGoal::new(fov.lat, fov.lon, Some(fov.alt))?;
-                let cos_limit = fov.max_off_nadir_deg.to_radians().cos();
-                let g_idx = if let Some(ref g) = fov.goal {
-                    gt.register_named(Some(g.clone()), "Goal") as i64
-                } else if !fov.negate {
-                    gt.register_named(Some(Arc::new(coord.clone())), "CoordinateGoal") as i64
-                } else {
-                    -1
-                };
-                for src in sources {
-                    per_state_fov[src].push(FovRec {
-                        priority: tr.priority,
-                        ecef: coord.target_ecef_m,
-                        cos_limit,
-                        negate: fov.negate,
-                        target: target_id,
-                        goal: g_idx,
-                    });
-                }
-            }
-            Trigger::Completion(_) => {
-                let parent_duration = modes_by_name
-                    .get(&tr.source)
-                    .filter(|m| !m.submodes.is_empty())
-                    .and_then(|m| m.duration);
-                if let Some(dur) = parent_duration {
-                    // The parent's own duration, counted from the entry of the parent.
-                    cctx.after_timers.push(AfterTimer {
-                        duration: dur,
-                        target: target_id as i64,
-                        priority: tr.priority,
-                        sources,
-                    });
-                } else {
-                    // One clock per source leaf, each with that leaf's duration.
-                    for src in sources {
-                        let Some(dur) = leaf_modes[src].duration else {
-                            return Err(completion_error(
-                                &tr.source,
-                                &tr.target,
-                                &leaf_names[src],
-                            ));
-                        };
-                        cctx.after_timers.push(AfterTimer {
-                            duration: dur,
-                            target: target_id as i64,
-                            priority: tr.priority,
-                            sources: vec![src],
-                        });
-                    }
-                }
-            }
-            Trigger::After(after) => {
-                cctx.after_timers.push(AfterTimer {
-                    duration: after.duration,
-                    target: target_id as i64,
-                    priority: tr.priority,
-                    sources,
-                });
-            }
-            Trigger::FDIRTriggered(fdir_tr) => {
-                let mon_idx = match &fdir_tr.monitor {
-                    None => -1,
-                    Some(name) => match monitor_to_id.get(name) {
-                        Some(&id) => id as i64,
-                        None => {
-                            return Err(format!(
-                                "FDIRTriggered references unknown monitor {name:?}"
-                            ))
-                        }
-                    },
-                };
-                for src in sources {
-                    per_state_fdir[src].push(FdirRec {
-                        priority: tr.priority,
-                        mon_idx,
-                        target: target_id,
-                    });
-                }
-            }
-            other => {
-                let op_start = cctx.op_kind.len();
-                let hold_start = cctx.n_hold_timers;
-                cctx.cur_sources = sources.clone();
-                compile_cond(other, &mut cctx)?;
-                let op_end = cctx.op_kind.len();
-                for _ in hold_start..cctx.n_hold_timers {
-                    hold_sources.push(sources.clone());
-                }
-                for src in sources {
-                    per_state_cond[src].push(CondRec {
-                        priority: tr.priority,
-                        op_start,
-                        op_end,
-                        target: target_id,
-                        goal: -1,
-                    });
-                }
-            }
-        }
-    }
-
-    let mut tc_trans_start = vec![0; n_states];
-    let mut tc_trans_end = vec![0; n_states];
-    let mut tc_trans_code = Vec::new();
-    let mut tc_trans_target = Vec::new();
-    let mut tc_trans_goal = Vec::new();
-    let mut tc_trans_sensor_mask = Vec::new();
-    let mut tc_trans_rw_mask = Vec::new();
-    let mut tc_trans_mtq_mask = Vec::new();
-    let mut tc_trans_thruster_mask = Vec::new();
-    let mut cursor = 0;
-    for s in 0..n_states {
-        tc_trans_start[s] = cursor;
-        per_state_tc[s].sort_by(|a, b| b.priority.cmp(&a.priority));
-        for e in &per_state_tc[s] {
-            tc_trans_code.push(e.code);
-            tc_trans_target.push(e.target);
-            tc_trans_goal.push(e.goal);
-            tc_trans_sensor_mask.push(e.s_mask.clone());
-            tc_trans_rw_mask.push(e.rw_mask.clone());
-            tc_trans_mtq_mask.push(e.mtq_mask.clone());
-            tc_trans_thruster_mask.push(e.thruster_mask.clone());
-            cursor += 1;
-        }
-        tc_trans_end[s] = cursor;
-    }
-
-    let mut fov_trans_start = vec![0; n_states];
-    let mut fov_trans_end = vec![0; n_states];
-    let mut fov_ecef = Vec::new();
-    let mut fov_cos_limit = Vec::new();
-    let mut fov_negate = Vec::new();
-    let mut fov_target = Vec::new();
-    let mut fov_goal = Vec::new();
-    cursor = 0;
-    for s in 0..n_states {
-        fov_trans_start[s] = cursor;
-        per_state_fov[s].sort_by(|a, b| b.priority.cmp(&a.priority));
-        for e in &per_state_fov[s] {
-            fov_ecef.push(e.ecef);
-            fov_cos_limit.push(e.cos_limit);
-            fov_negate.push(e.negate);
-            fov_target.push(e.target);
-            fov_goal.push(e.goal);
-            cursor += 1;
-        }
-        fov_trans_end[s] = cursor;
-    }
-
-    let mut fdir_trans_start = vec![0; n_states];
-    let mut fdir_trans_end = vec![0; n_states];
-    let mut fdir_trans_monitor = Vec::new();
-    let mut fdir_trans_target = Vec::new();
-    cursor = 0;
-    for s in 0..n_states {
-        fdir_trans_start[s] = cursor;
-        per_state_fdir[s].sort_by(|a, b| b.priority.cmp(&a.priority));
-        for e in &per_state_fdir[s] {
-            fdir_trans_monitor.push(e.mon_idx);
-            fdir_trans_target.push(e.target);
-            cursor += 1;
-        }
-        fdir_trans_end[s] = cursor;
-    }
-
-    let mut cond_trans_start = vec![0; n_states];
-    let mut cond_trans_end = vec![0; n_states];
-    let mut cond_trans_op_start = Vec::new();
-    let mut cond_trans_op_end = Vec::new();
-    let mut cond_trans_target = Vec::new();
-    let mut cond_trans_goal = Vec::new();
-    cursor = 0;
-    for s in 0..n_states {
-        cond_trans_start[s] = cursor;
-        per_state_cond[s].sort_by(|a, b| b.priority.cmp(&a.priority));
-        for e in &per_state_cond[s] {
-            cond_trans_op_start.push(e.op_start);
-            cond_trans_op_end.push(e.op_end);
-            cond_trans_target.push(e.target);
-            cond_trans_goal.push(e.goal);
-            cursor += 1;
-        }
-        cond_trans_end[s] = cursor;
-    }
-
-    let mut combined = sm.timeline.clone();
-    combined.extend(obc.timeline.iter().cloned());
-    combined.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut tc_times = Vec::with_capacity(combined.len() + 1);
-    let mut tc_codes = Vec::with_capacity(combined.len() + 1);
-    let mut tc_goals = Vec::with_capacity(combined.len() + 1);
-    for (t, cmd, g) in combined {
-        tc_times.push(t);
-        tc_codes.push(get_cmd_code(&cmd));
-        let g_idx = if let Some(goal_arc) = g {
-            gt.register_named(Some(goal_arc), "Goal") as i64
-        } else {
-            -1
-        };
-        tc_goals.push(g_idx);
-    }
-    tc_times.push(f64::INFINITY);
-    tc_codes.push(-1);
-    tc_goals.push(-1);
-
-    let (
-        fdir_enabled,
-        fdir_safe_state,
-        fdir_monitor_kinds,
-        fdir_monitor_thresholds,
-        fdir_monitor_targets,
-        fdir_monitor_durations,
-        fdir_monitor_ace_slot,
-        fdir_monitor_scope,
-    ) = if let Some(ref fdir) = obc.fdir {
-        if !fdir.monitor_specs.is_empty() {
-            let safe_s = resolve_target(&fdir.safe_mode, &modes_by_name, &leaf_ids)?;
-            let n_mon = fdir.monitor_specs.len();
-            let mut kinds = Vec::with_capacity(n_mon);
-            let mut thresholds = Vec::with_capacity(n_mon);
-            let mut targets = Vec::with_capacity(n_mon);
-            let mut durations = vec![0.0f64; n_mon];
-            let mut ace_slot = vec![-1i64; n_mon];
-            let mut scope = vec![vec![true; leaf_names.len()]; n_mon];
-            let ace_timer_base = OBC_WORK_BASE
-                + cctx.n_hold_timers
-                + cctx.after_timers.len()
-                + mode_auto_timers.len();
-            let mut n_ace_timers = 0usize;
-            for (i, spec) in fdir.monitor_specs.iter().enumerate() {
-                let (kind, thresh, tm) = match spec {
-                    FdirMonitorSpec::AngularRate(m) => {
-                        (FDIR_ANGULAR_RATE, m.max_rate, m.target_mode.as_ref())
-                    }
-                    FdirMonitorSpec::WheelSaturation(m) => {
-                        (FDIR_WHEEL_SAT, m.max_fraction, m.target_mode.as_ref())
-                    }
-                    FdirMonitorSpec::ACE(m) => {
-                        cctx.has_ace_cond = true;
-                        durations[i] = m.duration;
-                        if m.duration > 0.0 {
-                            ace_slot[i] = (ace_timer_base + n_ace_timers) as i64;
-                            n_ace_timers += 1;
-                        }
-                        if let Some(ref allowed) = m.modes {
-                            for idx in 0..leaf_names.len() {
-                                let in_scope = allowed.iter().any(|a| {
-                                    let a: &str = a.as_str();
-                                    a == leaf_names[idx].as_str()
-                                        || a == leaf_modes[idx].name.as_str()
-                                        || a == sm.modes[leaf_roots[idx]].name.as_str()
-                                });
-                                scope[i][idx] = in_scope;
-                            }
-                        }
-                        (FDIR_ACE, m.max_ace, m.target_mode.as_ref())
-                    }
-                    FdirMonitorSpec::Covariance(m) => {
-                        (FDIR_COV, m.max_trace, m.target_mode.as_ref())
-                    }
-                };
-                kinds.push(kind);
-                thresholds.push(thresh);
-                let tgt = match tm {
-                    Some(m) => resolve_target(m, &modes_by_name, &leaf_ids)?,
-                    None => safe_s,
-                };
-                targets.push(tgt);
-            }
-            (
-                true,
-                safe_s,
-                kinds,
-                thresholds,
-                targets,
-                durations,
-                ace_slot,
-                scope,
-            )
-        } else {
-            (
-                false,
-                0,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )
-        }
-    } else {
-        (
-            false,
-            0,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )
-    };
-
-    let mut hold_src_mask = vec![false; hold_sources.len() * n_states];
-    for (h, srcs) in hold_sources.iter().enumerate() {
-        for &src in srcs {
-            hold_src_mask[h * n_states + src] = true;
-        }
-    }
-
-    let mut after_timers = std::mem::take(&mut cctx.after_timers);
-    after_timers.extend(mode_auto_timers);
-    let mut after_src_mask = vec![false; after_timers.len() * n_states];
-    for (a, timer) in after_timers.iter().enumerate() {
-        for &src in &timer.sources {
-            after_src_mask[a * n_states + src] = true;
-        }
-    }
-
-    Ok(OBCRuntime {
-        enabled: true,
-        initial_state,
-        n_states,
-        tc_trans_start,
-        tc_trans_end,
-        tc_trans_code,
-        tc_trans_target,
-        tc_trans_goal,
-        fov_trans_start,
-        fov_trans_end,
-        fov_ecef,
-        fov_cos_limit,
-        fov_negate,
-        fov_target,
-        fov_goal,
-        n_after_timers: after_timers.len(),
-        after_src_mask,
-        after_duration: after_timers.iter().map(|t| t.duration).collect(),
-        after_target: after_timers.iter().map(|t| t.target).collect(),
-        after_priority: after_timers.iter().map(|t| t.priority).collect(),
-        state_adcs_mode,
-        state_adcs_goal,
-        state_sensor_mask,
-        state_rw_mask,
-        state_mtq_mask,
-        state_thruster_mask,
-        state_root: leaf_roots,
-        tc_trans_sensor_mask,
-        tc_trans_rw_mask,
-        tc_trans_mtq_mask,
-        tc_trans_thruster_mask,
-        tc_times,
-        tc_codes,
-        tc_goals,
-        fdir_enabled,
-        fdir_safe_state,
-        fdir_monitor_kinds,
-        fdir_monitor_thresholds,
-        fdir_monitor_targets,
-        fdir_monitor_durations,
-        fdir_monitor_ace_slot,
-        fdir_monitor_scope,
-        fdir_trans_start,
-        fdir_trans_end,
-        fdir_trans_monitor,
-        fdir_trans_target,
-        cond_trans_start,
-        cond_trans_end,
-        cond_trans_op_start,
-        cond_trans_op_end,
-        cond_trans_target,
-        cond_trans_goal,
-        cond_op_kind: cctx.op_kind,
-        cond_op_param: cctx.op_param,
-        cond_op_fov_idx: cctx.op_fov_idx,
-        cond_fov_ecef: cctx.fov_ecef,
-        cond_fov_cos: cctx.fov_cos,
-        cond_fov_negate: cctx.fov_negate,
-        cond_sun_boresights: cctx.sun_boresights,
-        cond_sun_cos: cctx.sun_cos,
-        rw_max_momentum: rw_max_momentum.to_vec(),
-        n_hold_timers: cctx.n_hold_timers,
-        hold_src_mask,
-        has_ace_cond: cctx.has_ace_cond,
-        has_eclipse_cond: cctx.has_eclipse_cond,
-        has_sun_cond: cctx.has_sun_cond,
-        has_rate_err_cond: cctx.has_rate_err_cond,
-        mode_names: leaf_names,
-    })
+    // The index of a timer is the work slot of its clock. Mode.duration timers
+    // go last, so a Completion on the same mode wins a tie against that mode's
+    // auto_target.
+    let mut timers = conditions.after_timers;
+    timers.extend(mode_timers);
+    set_timers(&timers, &conditions.hold_sources, &mut rt);
+    let ace_timer_base = OBC_WORK_BASE + rt.n_hold_timers + rt.n_after_timers;
+    set_fdir(obc, &tree, ace_timer_base, &mut rt)?;
+    Ok(rt)
 }
 
 /// Mutable scalar state: `[state, tc_idx, next_timed_t, fdir_latched,
-/// next_fov_t, enter_t, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
+/// unavailable, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
 /// time of timed transition `i` (-1 while its source set is not occupied);
 /// `next_timed_t` is the earliest deadline among the ones that can fire in the
-/// current state.
+/// current state. `unavailable` is zero when no decision lacks an input.
 pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     let n_ace = runtime.fdir_monitor_ace_slot.iter().filter(|&&s| s >= 0).count();
     let after_base = OBC_WORK_BASE + runtime.n_hold_timers;
@@ -1289,8 +1121,8 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     work[1] = 0.0;
     work[2] = f64::INFINITY;
     work[3] = 0.0;
-    work[4] = 0.0;
-    work[5] = 0.0;
+    work[UNAVAILABLE_SLOT] = 0.0;
+    work[ESTIMATOR_FAILED_SLOT] = 0.0;
     for i in 0..runtime.n_after_timers {
         if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
             work[after_base + i] = 0.0;
@@ -1371,8 +1203,6 @@ fn enter_state(
 ) -> (usize, i64, i64) {
     let prev = work[0] as usize;
     work[0] = target as f64;
-    work[4] = elapsed_s;
-    work[5] = elapsed_s;
     // Entering a state restarts the HoldFor timers of its transitions. A timer
     // whose transition is active in both the old and the new state (a
     // parent-level HoldFor across a submode switch) keeps running.
@@ -1415,6 +1245,47 @@ fn enter_state(
     (target, adcs_m, adcs_g)
 }
 
+/// Avoid overflow and underflow from squaring the components before comparison.
+#[inline]
+pub fn rate_norm(x: f64, y: f64, z: f64) -> f64 {
+    x.hypot(y).hypot(z)
+}
+
+/// Test the station elevation mask or the local horizon plus off-nadir cone.
+fn visible(sat: Vector3<f64>, place: &PlaceEcef, limit: f64, kind: i64) -> bool {
+    let rel = sat - place.position_m;
+    let distance = rel.norm();
+    let radius = sat.norm();
+    let tol = 32.0 * f64::EPSILON;
+    if distance <= tol * radius || radius == 0.0 {
+        return false;
+    }
+    // atan2 retains angular resolution near zenith and in very narrow cones.
+    let vertical = rel.dot(&place.up);
+    if kind == COND_GS_ELEV_ABOVE {
+        return vertical.atan2(rel.cross(&place.up).norm()) + tol >= limit;
+    }
+    vertical >= -tol * distance && rel.cross(&sat).norm().atan2(rel.dot(&sat)) <= limit + tol
+}
+
+// False < unknown < true. A decisive operand resolves an AND (min) or OR (max).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Decision {
+    False,
+    Unknown,
+    True,
+}
+
+fn condition(holds: bool, available: bool) -> Decision {
+    if !available {
+        Decision::Unknown
+    } else if holds {
+        Decision::True
+    } else {
+        Decision::False
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_cond_rpn(
     op_start: usize,
@@ -1430,10 +1301,10 @@ fn eval_cond_rpn(
     rate_err: f64,
     sun_pos: [f64; 3],
     est_valid: bool,
-) -> bool {
-    let mut stack = [false; 32];
+    body_rate: f64,
+) -> Decision {
+    let mut stack = [Decision::False; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
-    let rate_norm = (y[4] * y[4] + y[5] * y[5] + y[6] * y[6]).sqrt();
     let mut wheel_norm = 0.0;
     if y.len() > 13 {
         let mut h_sq = 0.0;
@@ -1443,7 +1314,8 @@ fn eval_cond_rpn(
         wheel_norm = h_sq.sqrt();
     }
     let mut max_sat = 0.0;
-    let mut has_sat = y.len() > 13 && !obc.rw_max_momentum.is_empty();
+    let mut has_sat =
+        y.len() > 13 && obc.rw_max_momentum.len() == y.len() - 13 && !wheel_norm.is_nan();
     if has_sat {
         let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
         for j in 0..n_check {
@@ -1467,134 +1339,102 @@ fn eval_cond_rpn(
         match kind {
             COND_AND => {
                 sp -= 1;
-                let b = stack[sp];
-                stack[sp - 1] = stack[sp - 1] && b;
+                stack[sp - 1] = stack[sp - 1].min(stack[sp]);
             }
             COND_OR => {
                 sp -= 1;
-                let b = stack[sp];
-                stack[sp - 1] = stack[sp - 1] || b;
+                stack[sp - 1] = stack[sp - 1].max(stack[sp]);
             }
             COND_NOT => {
-                stack[sp - 1] = !stack[sp - 1];
+                stack[sp - 1] = match stack[sp - 1] {
+                    Decision::False => Decision::True,
+                    Decision::Unknown => Decision::Unknown,
+                    Decision::True => Decision::False,
+                };
             }
             COND_RATE_BELOW => {
-                stack[sp] = rate_norm < param;
+                stack[sp] = condition(body_rate < param, body_rate >= 0.0);
                 sp += 1;
             }
             COND_RATE_ABOVE => {
-                stack[sp] = rate_norm > param;
+                stack[sp] = condition(body_rate > param, body_rate >= 0.0);
                 sp += 1;
             }
             COND_ACE_BELOW => {
-                stack[sp] = ace_rad.is_finite() && ace_rad < param;
+                stack[sp] = condition(ace_rad < param, ace_rad.is_finite());
                 sp += 1;
             }
             COND_ACE_ABOVE => {
-                stack[sp] = ace_rad.is_finite() && ace_rad > param;
+                stack[sp] = condition(ace_rad > param, ace_rad.is_finite());
                 sp += 1;
             }
             COND_WHEEL_ABOVE => {
-                stack[sp] = y.len() > 13 && wheel_norm > param;
+                stack[sp] = condition(wheel_norm > param, y.len() > 13 && !wheel_norm.is_nan());
                 sp += 1;
             }
             COND_WHEEL_BELOW => {
-                stack[sp] = y.len() > 13 && wheel_norm < param;
+                stack[sp] = condition(wheel_norm < param, y.len() > 13 && !wheel_norm.is_nan());
                 sp += 1;
             }
+            // NaN means unavailable. A positive overflow exceeds every finite threshold.
             COND_COV_ABOVE => {
-                stack[sp] = cov_trace.is_finite() && cov_trace > param;
+                stack[sp] = condition(cov_trace > param, cov_trace >= 0.0);
                 sp += 1;
             }
             COND_COV_BELOW => {
-                stack[sp] = cov_trace.is_finite() && cov_trace < param;
+                stack[sp] = condition(cov_trace < param, cov_trace >= 0.0);
                 sp += 1;
             }
             COND_IN_ECLIPSE => {
-                stack[sp] = in_eclipse;
+                stack[sp] = condition(in_eclipse, r_norm.is_finite());
                 sp += 1;
             }
             COND_AFTER => {
                 // The clock of this transition, started when its source set was entered.
                 let start_t =
                     work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[idx] as usize];
-                stack[sp] = start_t >= 0.0 && time_reached(elapsed_s, start_t + param);
+                stack[sp] = condition(
+                    start_t >= 0.0 && time_reached(elapsed_s, start_t + param),
+                    true,
+                );
                 sp += 1;
             }
             COND_HOLD_FOR => {
                 let slot = OBC_WORK_BASE + obc.cond_op_fov_idx[idx] as usize;
-                if stack[sp - 1] {
+                if stack[sp - 1] == Decision::True {
                     if work[slot] < 0.0 {
                         work[slot] = elapsed_s;
                     }
-                    stack[sp - 1] = time_reached(elapsed_s, work[slot] + param);
+                    stack[sp - 1] = condition(time_reached(elapsed_s, work[slot] + param), true);
                 } else {
                     work[slot] = -1.0;
-                    stack[sp - 1] = false;
                 }
             }
             COND_MISSION_TIME_AFTER => {
-                stack[sp] = time_reached(elapsed_s, param);
+                stack[sp] = condition(time_reached(elapsed_s, param), true);
                 sp += 1;
             }
-            COND_IN_FOV => {
-                let fidx = obc.cond_op_fov_idx[idx] as usize;
-                let t_ecef = obc.cond_fov_ecef[fidx];
+            COND_IN_FOV | COND_GS_ELEV_ABOVE => {
+                let site = obc.cond_op_fov_idx[idx] as usize;
                 let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-                let t_eci = rot * Vector3::new(t_ecef[0], t_ecef[1], t_ecef[2]);
-                let dx = t_eci[0] - y[7];
-                let dy = t_eci[1] - y[8];
-                let dz = t_eci[2] - y[9];
-                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                let rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2];
-                let r_horizon = (r_norm * r_norm - rt_sq).max(0.0).sqrt();
-                let in_cone = if dist <= r_horizon {
-                    let cos_off = -(dx * y[7] + dy * y[8] + dz * y[9]) / (dist * r_norm);
-                    cos_off >= obc.cond_fov_cos[fidx]
-                } else {
-                    false
-                };
-                stack[sp] = if obc.cond_fov_negate[fidx] {
-                    !in_cone
-                } else {
-                    in_cone
-                };
-                sp += 1;
-            }
-            COND_GS_ELEV_ABOVE => {
-                let gs_idx = obc.cond_op_fov_idx[idx] as usize;
-                let gs_ecef = obc.cond_fov_ecef[gs_idx];
-                let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-                let gs_eci = rot * Vector3::new(gs_ecef[0], gs_ecef[1], gs_ecef[2]);
-                let rx = y[7] - gs_eci[0];
-                let ry = y[8] - gs_eci[1];
-                let rz = y[9] - gs_eci[2];
-                let dist = (rx * rx + ry * ry + rz * rz).sqrt();
-                let gs_norm =
-                    (gs_eci[0] * gs_eci[0] + gs_eci[1] * gs_eci[1] + gs_eci[2] * gs_eci[2])
-                        .sqrt();
-                let in_el = if dist > 0.0 && gs_norm > 0.0 {
-                    let sin_el =
-                        (rx * gs_eci[0] + ry * gs_eci[1] + rz * gs_eci[2]) / (dist * gs_norm);
-                    sin_el >= obc.cond_fov_cos[gs_idx]
-                } else {
-                    false
-                };
-                stack[sp] = if obc.cond_fov_negate[gs_idx] {
-                    !in_el
-                } else {
-                    in_el
-                };
+                let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
+                let seen = visible(
+                    sat_ecef,
+                    &obc.cond_fov_ecef[site],
+                    obc.cond_fov_limit_rad[site],
+                    obc.cond_op_kind[idx],
+                );
+                stack[sp] = condition(seen != obc.cond_fov_negate[site], r_norm.is_finite());
                 sp += 1;
             }
             COND_SUN_ANGLE_BELOW | COND_SUN_ANGLE_ABOVE => {
-                let mut ok = false;
+                let mut result = Decision::Unknown;
                 if sun_pos[0].is_finite() && sun_pos[1].is_finite() && sun_pos[2].is_finite() {
                     let sx = sun_pos[0] - y[7];
                     let sy = sun_pos[1] - y[8];
                     let sz = sun_pos[2] - y[9];
                     let s_norm = (sx * sx + sy * sy + sz * sz).sqrt();
-                    if s_norm > 0.0 {
+                    if s_norm > 0.0 && s_norm.is_finite() {
                         let ux = sx / s_norm;
                         let uy = sy / s_norm;
                         let uz = sz / s_norm;
@@ -1611,51 +1451,56 @@ fn eval_cond_rpn(
                         let sidx = obc.cond_op_fov_idx[idx] as usize;
                         let bore = obc.cond_sun_boresights[sidx];
                         let cos_ang = bore[0] * bx + bore[1] * by + bore[2] * bz;
-                        ok = if kind == COND_SUN_ANGLE_BELOW {
+                        let matches = if kind == COND_SUN_ANGLE_BELOW {
                             cos_ang > obc.cond_sun_cos[sidx]
                         } else {
                             cos_ang < obc.cond_sun_cos[sidx]
                         };
+                        result = condition(matches, cos_ang.is_finite());
                     }
                 }
-                stack[sp] = ok;
+                stack[sp] = result;
                 sp += 1;
             }
             COND_ALT_BELOW => {
-                stack[sp] = alt_m < param;
+                stack[sp] = condition(alt_m < param, alt_m.is_finite());
                 sp += 1;
             }
             COND_ALT_ABOVE => {
-                stack[sp] = alt_m > param;
+                stack[sp] = condition(alt_m > param, alt_m.is_finite());
                 sp += 1;
             }
             COND_WHEEL_SAT_BELOW => {
-                stack[sp] = has_sat && max_sat < param;
+                stack[sp] = condition(max_sat < param, has_sat);
                 sp += 1;
             }
             COND_WHEEL_SAT_ABOVE => {
-                stack[sp] = has_sat && max_sat > param;
+                stack[sp] = condition(max_sat > param, has_sat);
                 sp += 1;
             }
             COND_RATE_ERR_BELOW => {
-                stack[sp] = rate_err.is_finite() && rate_err < param;
+                stack[sp] = condition(rate_err < param, rate_err >= 0.0);
                 sp += 1;
             }
             COND_RATE_ERR_ABOVE => {
-                stack[sp] = rate_err.is_finite() && rate_err > param;
+                stack[sp] = condition(rate_err > param, rate_err >= 0.0);
+                sp += 1;
+            }
+            COND_EST_FAILED => {
+                stack[sp] = condition(work[ESTIMATOR_FAILED_SLOT] != 0.0, true);
                 sp += 1;
             }
             COND_EST_VALID => {
-                stack[sp] = est_valid;
+                stack[sp] = condition(est_valid, true);
                 sp += 1;
             }
             _ => {
-                stack[sp] = false;
+                stack[sp] = Decision::Unknown;
                 sp += 1;
             }
         }
     }
-    sp > 0 && stack[0]
+    stack[0]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1678,6 +1523,7 @@ fn eval_entry_conditions(
     rate_err: f64,
     sun_pos: [f64; 3],
     est_valid: bool,
+    body_rate: f64,
 ) {
     for k in obc.cond_trans_start[state]..obc.cond_trans_end[state] {
         let _ = eval_cond_rpn(
@@ -1694,6 +1540,7 @@ fn eval_entry_conditions(
             rate_err,
             sun_pos,
             est_valid,
+            body_rate,
         );
     }
 }
@@ -1724,6 +1571,44 @@ pub fn step_obc_core(
     sun_pos: [f64; 3],
     est_valid: bool,
 ) -> (usize, i64, i64, i64, i64) {
+    step_obc_with_matches(
+        y,
+        elapsed_s,
+        epoch_jd,
+        dt_obc,
+        obc,
+        work,
+        ace_rad,
+        cov_trace,
+        in_eclipse,
+        rate_err,
+        sun_pos,
+        est_valid,
+        rate_norm(y[4], y[5], y[6]),
+        None,
+    )
+}
+
+/// Record which arrivals fired a transition, including multiple commands in
+/// one tick. A fault can return before the command cursor advances at all.
+#[allow(clippy::too_many_arguments)]
+pub fn step_obc_with_matches(
+    y: &[f64],
+    elapsed_s: f64,
+    epoch_jd: f64,
+    _dt_obc: f64,
+    obc: &OBCRuntime,
+    work: &mut [f64],
+    ace_rad: f64,
+    cov_trace: f64,
+    in_eclipse: bool,
+    rate_err: f64,
+    sun_pos: [f64; 3],
+    est_valid: bool,
+    body_rate: f64,
+    mut matches: Option<&mut [bool]>,
+) -> (usize, i64, i64, i64, i64) {
+    work[UNAVAILABLE_SLOT] = 0.0;
     let mut state = work[0] as usize;
     let mut cmd_mode = -1_i64;
     let mut cmd_goal = -1_i64;
@@ -1734,18 +1619,22 @@ pub fn step_obc_core(
         for i in 0..obc.fdir_monitor_kinds.len() {
             let mkind = obc.fdir_monitor_kinds[i];
             let limit = obc.fdir_monitor_thresholds[i];
+            let mut missing = false;
             let tripped = match mkind {
                 FDIR_ANGULAR_RATE => {
-                    let (wx, wy, wz) = (y[4], y[5], y[6]);
-                    wx * wx + wy * wy + wz * wz > limit * limit
+                    missing = body_rate.is_nan();
+                    body_rate > limit
                 }
                 FDIR_WHEEL_SAT => {
                     let mut hit = false;
+                    missing = y.len() <= 13 || obc.rw_max_momentum.len() != y.len() - 13;
                     if y.len() > 13 && !obc.rw_max_momentum.is_empty() {
                         let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
                         for j in 0..n_check {
                             let h_max = obc.rw_max_momentum[j];
-                            if h_max > 0.0 && (y[13 + j].abs() / h_max) > limit {
+                            if h_max <= 0.0 || y[13 + j].is_nan() {
+                                missing = true;
+                            } else if (y[13 + j].abs() / h_max) > limit {
                                 hit = true;
                                 break;
                             }
@@ -1761,7 +1650,8 @@ pub fn step_obc_core(
                         }
                         false
                     } else {
-                        let above = ace_rad.is_finite() && ace_rad > limit;
+                        missing = !ace_rad.is_finite();
+                        let above = !missing && ace_rad > limit;
                         if ace_slot >= 0 {
                             // Debounce: the error must stay above the limit for
                             // the monitor duration before commanding the target.
@@ -1782,28 +1672,34 @@ pub fn step_obc_core(
                         }
                     }
                 }
-                FDIR_COV => cov_trace.is_finite() && cov_trace > limit,
+                FDIR_COV => {
+                    missing = cov_trace.is_nan() || cov_trace < 0.0;
+                    cov_trace > limit
+                }
                 _ => false,
             };
+            if missing && !tripped && work[UNAVAILABLE_SLOT] == 0.0 {
+                work[UNAVAILABLE_SLOT] = -((i + 1) as f64);
+            }
             if tripped {
-                    work[3] = 1.0;
-                    let mut fdir_target = obc.fdir_monitor_targets[i];
-                    let f_start = obc.fdir_trans_start[state];
-                    let f_end = obc.fdir_trans_end[state];
-                    for k in f_start..f_end {
-                        let mon_filter = obc.fdir_trans_monitor[k];
-                        if mon_filter < 0 || mon_filter == i as i64 {
-                            fdir_target = obc.fdir_trans_target[k];
-                            break;
-                        }
+                work[3] = 1.0;
+                let mut fdir_target = obc.fdir_monitor_targets[i];
+                let f_start = obc.fdir_trans_start[state];
+                let f_end = obc.fdir_trans_end[state];
+                for k in f_start..f_end {
+                    let mon_filter = obc.fdir_trans_monitor[k];
+                    if mon_filter < 0 || mon_filter == i as i64 {
+                        fdir_target = obc.fdir_trans_target[k];
+                        break;
                     }
-                    let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
-                    eval_entry_conditions(
-                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
-                        rate_err, sun_pos, est_valid,
-                    );
-                    return (st, cm, cg, st as i64, -1);
                 }
+                let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
+                eval_entry_conditions(
+                    st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                    rate_err, sun_pos, est_valid, body_rate,
+                );
+                return (st, cm, cg, st as i64, -1);
+            }
         }
     }
 
@@ -1830,6 +1726,9 @@ pub fn step_obc_core(
                     state = st;
                     entered_state = st as i64;
                     fired_tc_idx = k as i64;
+                    if let Some(flags) = matches.as_deref_mut() {
+                        flags[tc_idx - 1] = true;
+                    }
                     (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                     break;
                 }
@@ -1888,39 +1787,23 @@ pub fn step_obc_core(
         }
     }
 
+    // Check each OBC tick. As the spacecraft climbs the horizon moves too.
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && time_reached(elapsed_s, work[4]) {
-        let r_sat = [y[7], y[8], y[9]];
-        let v_sat = [y[10], y[11], y[12]];
-        let r_norm = (r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2]).sqrt();
-        let v_norm = (v_sat[0] * v_sat[0] + v_sat[1] * v_sat[1] + v_sat[2] * v_sat[2]).sqrt();
+    if fov_start < fov_end && !y[7..10].iter().all(|v| v.is_finite()) {
+        if work[UNAVAILABLE_SLOT] == 0.0 {
+            work[UNAVAILABLE_SLOT] = (obc.cond_trans_target.len() + fov_start + 1) as f64;
+        }
+    } else if fov_start < fov_end {
         let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
-        let mut min_skip = f64::INFINITY;
-
+        let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
         for k in fov_start..fov_end {
-            let t_ecef = obc.fov_ecef[k];
-            let t_eci = rot * Vector3::new(t_ecef[0], t_ecef[1], t_ecef[2]);
-            let dx = t_eci[0] - r_sat[0];
-            let dy = t_eci[1] - r_sat[1];
-            let dz = t_eci[2] - r_sat[2];
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2];
-            let r_horizon = (r_norm * r_norm - rt_sq).max(0.0).sqrt();
-
-            let in_cone = if dist > r_horizon {
-                let v_max = v_norm + OMEGA_EARTH * rt_sq.sqrt();
-                let dt_skip = (dist - r_horizon) / v_max.max(1.0);
-                if 0.9 * dt_skip < min_skip {
-                    min_skip = 0.9 * dt_skip;
-                }
-                false
-            } else {
-                let cos_off_nadir = -(dx * r_sat[0] + dy * r_sat[1] + dz * r_sat[2]) / (dist * r_norm);
-                min_skip = 0.0;
-                cos_off_nadir >= obc.fov_cos_limit[k]
-            };
-
+            let in_cone = visible(
+                sat_ecef,
+                &obc.fov_ecef[k],
+                obc.fov_limit_rad[k],
+                COND_IN_FOV,
+            );
             let triggered = if obc.fov_negate[k] { !in_cone } else { in_cone };
             if triggered {
                 let fov_target = obc.fov_target[k];
@@ -1933,16 +1816,10 @@ pub fn step_obc_core(
                 (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                 eval_entry_conditions(
                     state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
-                    rate_err, sun_pos, est_valid,
+                    rate_err, sun_pos, est_valid, body_rate,
                 );
                 return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
             }
-        }
-
-        if min_skip > dt_obc && min_skip.is_finite() {
-            work[4] = elapsed_s + min_skip;
-        } else {
-            work[4] = elapsed_s + dt_obc;
         }
     }
 
@@ -1955,7 +1832,7 @@ pub fn step_obc_core(
         let c_end = obc.cond_trans_end[state];
         if c_start < c_end {
             for k in c_start..c_end {
-                if eval_cond_rpn(
+                let decision = eval_cond_rpn(
                     obc.cond_trans_op_start[k],
                     obc.cond_trans_op_end[k],
                     y,
@@ -1969,36 +1846,37 @@ pub fn step_obc_core(
                     rate_err,
                     sun_pos,
                     est_valid,
-                ) {
-                    if entered_state < 0 {
-                        let cond_target = obc.cond_trans_target[k];
-                        if cond_target != state {
-                            work[3] = 0.0;
-                        }
-                        let (st, cm, cg) = enter_state(
-                            cond_target,
-                            elapsed_s,
-                            obc,
-                            work,
-                            obc.cond_trans_goal[k],
-                        );
-                        state = st;
-                        restart_fired_timers(
-                            obc.cond_trans_op_start[k],
-                            obc.cond_trans_op_end[k],
-                            state,
-                            elapsed_s,
-                            obc,
-                            work,
-                        );
-                        entered_state = st as i64;
-                        (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
-                        eval_entry_conditions(
-                            state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
-                            in_eclipse, rate_err, sun_pos, est_valid,
-                        );
-                        return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
+                    body_rate,
+                );
+                if decision == Decision::Unknown
+                    && entered_state < 0
+                    && work[UNAVAILABLE_SLOT] == 0.0
+                {
+                    work[UNAVAILABLE_SLOT] = (k + 1) as f64;
+                }
+                if decision == Decision::True && entered_state < 0 {
+                    let cond_target = obc.cond_trans_target[k];
+                    if cond_target != state {
+                        work[3] = 0.0;
                     }
+                    let (st, cm, cg) =
+                        enter_state(cond_target, elapsed_s, obc, work, obc.cond_trans_goal[k]);
+                    state = st;
+                    restart_fired_timers(
+                        obc.cond_trans_op_start[k],
+                        obc.cond_trans_op_end[k],
+                        state,
+                        elapsed_s,
+                        obc,
+                        work,
+                    );
+                    entered_state = st as i64;
+                    (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
+                    eval_entry_conditions(
+                        state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                        rate_err, sun_pos, est_valid, body_rate,
+                    );
+                    return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
                 }
             }
         }

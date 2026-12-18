@@ -1,3 +1,5 @@
+"""C++ solver wrappers and native solver configuration."""  # noqa: N999 (GenADCS)
+
 try:
     from ._solver import CoupledSolver, Solver
 except ModuleNotFoundError as exc:

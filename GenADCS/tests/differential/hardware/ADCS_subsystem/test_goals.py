@@ -188,7 +188,7 @@ def test_coordinate_goals_differential(
     epoch_jd = 2460000.5
     py_mod = goal_backends["python"]
 
-    q_coord_py, w_coord_py = py_mod.CoordinateGoal(47.3769, 8.5417, 0.4).reference(
+    q_coord_py, w_coord_py = py_mod.CoordinateGoal(47.3769, 8.5417, 0.4, constrain_roll=True).reference(
         orbital_state, epoch_jd, goal_runtime
     )
     # Target 3 deg of latitude from the sub-satellite point: inside the pass.
@@ -201,7 +201,7 @@ def test_coordinate_goals_differential(
         (47.3769, 8.5417, 0.4, 3),
     )
     fmc_py = [
-        py_mod.CoordinateFMCGoal(*args).reference(orbital_state, epoch_jd, goal_runtime)
+        py_mod.CoordinateFMCGoal(*args, constrain_roll=True).reference(orbital_state, epoch_jd, goal_runtime)
         for args in fmc_args
     ]
     q_nadir, _ = py_mod.NadirGoal(constrain_roll=True).reference(
@@ -215,14 +215,14 @@ def test_coordinate_goals_differential(
 
     for name in ("cpp", "rust"):
         mod = goal_backends[name]
-        q_coord, w_coord = mod.CoordinateGoal(47.3769, 8.5417, 0.4).reference(
+        q_coord, w_coord = mod.CoordinateGoal(47.3769, 8.5417, 0.4, constrain_roll=True).reference(
             orbital_state, epoch_jd, goal_runtime
         )
         _assert_quat_close(q_coord, q_coord_py, atol=1e-10)
         assert np.allclose(w_coord, w_coord_py, atol=1e-10)
 
         for args, (q_fmc_py, w_fmc_py) in zip(fmc_args, fmc_py):
-            q_fmc, w_fmc = mod.CoordinateFMCGoal(*args).reference(
+            q_fmc, w_fmc = mod.CoordinateFMCGoal(*args, constrain_roll=True).reference(
                 orbital_state, epoch_jd, goal_runtime
             )
             _assert_quat_close(q_fmc, q_fmc_py, atol=1e-10)

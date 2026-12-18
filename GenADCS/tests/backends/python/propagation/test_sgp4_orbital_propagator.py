@@ -16,6 +16,8 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.propagation import SGP4OrbitalPropagator, fit_tle
 from GenADCS.backends.python.propagation.orbital_propagators._sgp4_kernel import (
     INIT_ERROR,
+    NO_UNKOZAI,
+    error_message,
     sgp4_gcrf,
     sgp4_teme,
 )
@@ -138,6 +140,19 @@ def test_fit_equatorial_circular_orbit_is_regular() -> None:
     orbit = OrbitalState.from_cartesian([radius, 0, 0], [0, math.sqrt(mu / radius), 0], 2461000.5)
     _, residual, _ = fit_tle(orbit)
     assert residual <= 20.0
+
+
+def test_nonpositive_mean_motion_returns_reference_error_two() -> None:
+    record, _ = tle_record(LEO[0], LEO[1])
+    record[NO_UNKOZAI] = 0.0
+    code, _, _ = sgp4_teme(record, 0.0)
+    assert code == 2
+    assert error_message(code) == "SGP4 error 2: mean motion is not positive"
+
+
+@pytest.mark.parametrize("code", [-1, 0, 5, 7])
+def test_unassigned_error_codes_have_a_reason(code: int) -> None:
+    assert error_message(code) == f"SGP4 error {code}: unknown"
 
 
 def test_error_codes() -> None:

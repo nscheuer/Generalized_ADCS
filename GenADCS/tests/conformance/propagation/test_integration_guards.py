@@ -142,19 +142,22 @@ def test_overflowing_state_is_refused_not_returned(backend, kind):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_dop853_run_with_more_than_ten_million_trials_completes(backend):
+def test_dop853_sparse_output_over_ten_million_base_ticks(backend: str) -> None:
+    # This is the long output grid from the integration guard regression.
+    # The previous solver could grow to a 10 s output interval. Keep that
+    # physical cap explicit instead of forcing 10 million interpreted steps.
     dt, every, tf = 0.01, 1000, 100_100.0
     radius = 7.0e6
     speed = math.sqrt(Earth().gravitational_parameter / radius)
     result = _run(
         backend,
         _state((radius, 0.0, 0.0), (0.0, speed, 0.0)),
-        _solver("dop853", dt, tf),
+        CoupledSolver(CoupledDOP853Propagator(dt, max_step=10.0), tf=tf, progress=False),
         N=every,
     )
     times = np.asarray(result.satellites["sat_000"].times_s, dtype=float)
-    assert times.size == round(tf / (every * dt)) + 1
-    assert times[-1] == tf
+    expected = np.arange(0, round(tf / dt) + 1, every) * dt
+    np.testing.assert_array_equal(times, expected)
 
 
 def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend):

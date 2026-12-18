@@ -27,6 +27,12 @@ def test_unbuilt_backend_hint(
     name = f"{package}.{source.replace('/', '.')[:-3]}"
     original_import = builtins.__import__
 
+    def import_extension() -> None:
+        namespace = runpy.run_path(str(path), run_name=name)
+        if backend == "rust":
+            # Rust keeps the native import lazy until the simulation starts.
+            namespace["simulate"](None, None, None, None, None)
+
     def block(
         mod: str,
         globals: Any = None,
@@ -45,15 +51,13 @@ def test_unbuilt_backend_hint(
 
     failure: ImportError = ModuleNotFoundError("missing extension", name=target)
     monkeypatch.setattr(builtins, "__import__", block)
-    with pytest.raises(
-        ModuleNotFoundError, match=rf"just -f build\.{backend}\.just build"
-    ) as exc:
-        runpy.run_path(str(path), run_name=name)
+    with pytest.raises(ModuleNotFoundError, match=rf"just -f build\.{backend}\.just build") as exc:
+        import_extension()
     assert exc.value.name == target
     for failure in (
         ModuleNotFoundError("missing dependency", name="other"),
         ImportError("bad ABI"),
     ):
         with pytest.raises(ImportError) as caught:
-            runpy.run_path(str(path), run_name=name)
+            import_extension()
         assert caught.value is failure

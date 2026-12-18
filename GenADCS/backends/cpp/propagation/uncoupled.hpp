@@ -5,17 +5,28 @@
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
 #include "orbital_propagators/sgp4_orbit_propagator.hpp"
-#include <tuple>
 #include <Eigen/Dense>
+#include <functional>
+#include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
-#include <functional>
 
 namespace omni::propagation {
 /// Trajectory pair of elapsed times (s) and state matrix (rows x state_dim).
 using SeparateTrajectory = std::pair<std::vector<double>, Eigen::MatrixXd>;
 /// Progress callback invoked with completed step count.
 using SeparateProgress = std::function<void(std::size_t)>;
+
+/// Function that writes progress text.
+using ProgressWriter = void (*)(const std::string &);
+/// Set where progress text goes. The Python module sends it to sys.stderr.
+void set_progress_writer(ProgressWriter writer);
+/// Write progress text, to the process's stderr unless a writer is set.
+void write_progress(const std::string &text);
+/// Write a progress line over the previous one.
+void write_progress_line(const std::string &label, std::size_t completed, std::size_t total,
+                         double seconds);
 
 /// Throw std::invalid_argument if the runtime holds zonal gravity terms, a drag,
 /// SRP or third-body force, or a thruster with non-zero thrust. The split
@@ -102,12 +113,13 @@ struct ConstellationMember {
       nullptr;
   bool use_estimated_orbit = true;
 };
-/// Run a coupled RK4 constellation simulation, stepping all satellites together at each step.
-std::vector<SeparateSimulation> simulate_constellation_coupled(
-    std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
-    int record_every, std::set<std::string> fields,
-    bool progress = false, std::size_t chunk_steps = 500,
-    const SignalCheck &check_signal = {});
+/// Run a coupled RK4 constellation. Members are independent and run on up to
+/// @p threads threads; the results do not depend on that number.
+std::vector<SeparateSimulation>
+simulate_constellation_coupled(std::vector<ConstellationMember> &members, double epoch, double dt,
+                               double tf, int record_every, std::set<std::string> fields,
+                               bool progress = false, std::size_t chunk_steps = 500,
+                               const SignalCheck &check_signal = {}, std::size_t threads = 1);
 /// Indices of the rows that end a whole step k = round(t / dt) with k a multiple of every.
 std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
                                         int every);

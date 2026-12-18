@@ -1,8 +1,16 @@
 //! Six-state multiplicative EKF prediction and measurement corrections.
 
+use std::cell::Cell;
+use std::fmt::Display;
+
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+    so3_left_jacobian,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
@@ -22,6 +30,19 @@ pub struct SensorConfig {
     pub enabled: Vec<bool>,
     pub offsets: Vec<usize>,
     pub reference: Vec<[f64; 3]>,
+    /// Skipped updates of each sensor: counted by a simulation, or by the
+    /// Python binding of a direct filter call, which then warns.
+    pub skipped: Vec<Cell<f64>>,
+}
+
+impl SensorConfig {
+    /// Count a finite reading that a filter could not use. The update and the
+    /// reason only document the call site: every backend reports the same text.
+    pub(crate) fn report_skipped(&self, sensor: usize, _update: impl Display, _reason: &str) {
+        if let Some(count) = self.skipped.get(sensor) {
+            count.set(count.get() + 1.0);
+        }
+    }
 }
 
 impl AttitudeMEKF {
@@ -37,9 +58,10 @@ pub fn predict(
     acceleration_psd: Mat3,
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
+    // A fixed GCRF vector moves opposite the body rate in body coordinates.
     let rotation = w.map(|x| -x * dt);
     let increment = rotation_to_q(rotation);
     let q_next = normalize(mul(increment, q));
@@ -69,7 +91,7 @@ pub fn predict(
     Ok((q_next, w, sym6(result)))
 }
 
-/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+/// Propagate with the rigid-body process model.
 ///
 /// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
 /// come from Van Loan on the left-error Jacobian at the prior mean, plus the
@@ -83,11 +105,11 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
-    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
+    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt)?;
     let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
     Ok((q_next, w_next, sym6(result)))
 }
@@ -244,7 +266,7 @@ pub fn step_process(
                     p = corr.covariance;
                 }
                 Ok(None) => {}
-                Err(msg) => eprintln!("WARNING: MEKF direction update skipped ({msg})"),
+                Err(msg) => config.report_skipped(i, "MEKF direction", msg),
             }
             continue;
         }
@@ -281,98 +303,12 @@ pub fn step_process(
                 w = wn;
                 p = pn;
             }
-            Err(msg) => eprintln!("WARNING: MEKF measurement update skipped ({msg})"),
+            Err(msg) => config.report_skipped(i, "MEKF measurement", msg),
         }
     }
     Ok((q, w, p))
 }
 
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1. - angle * angle / 8., v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0. {
-        q = q.map(|x| -x)
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2. * q[1], 2. * q[2], 2. * q[3]];
-    }
-    let k = 2. * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1. - 2. * (y * y + z * z),
-            2. * (x * y - w * z),
-            2. * (x * z + w * y),
-        ],
-        [
-            2. * (x * y + w * z),
-            1. - 2. * (x * x + z * z),
-            2. * (y * z - w * x),
-        ],
-        [
-            2. * (x * z - w * y),
-            2. * (y * z + w * x),
-            1. - 2. * (x * x + y * y),
-        ],
-    ]
-}
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
-}
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0., -v[2], v[1]], [v[2], 0., -v[0]], [-v[1], v[0], 0.]]
-}
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| (0..3).map(|j| a[i][j] * v[j]).sum())
-}
-fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
-    let theta = dot3(v, v).sqrt();
-    let k = skew(v);
-    let k2 = matmul3(k, k);
-    let (a, b) = if theta < 1e-5 {
-        (0.5 - theta * theta / 24., 1. / 6. - theta * theta / 120.)
-    } else {
-        (
-            (1. - theta.cos()) / theta.powi(2),
-            (theta - theta.sin()) / theta.powi(3),
-        )
-    };
-    std::array::from_fn(|i| {
-        std::array::from_fn(|j| (if i == j { 1. } else { 0. }) + a * k[i][j] + b * k2[i][j])
-    })
-}
 fn identity6() -> Mat6 {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. }))
 }
@@ -387,9 +323,6 @@ fn add6(a: Mat6, b: Mat6) -> Mat6 {
 }
 fn sym6(a: Mat6) -> Mat6 {
     std::array::from_fn(|i| std::array::from_fn(|j| 0.5 * (a[i][j] + a[j][i])))
-}
-fn matmul3(a: Mat3, b: Mat3) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 fn matmul6x3x6(a: Mat6, b: [[f64; 6]; 3]) -> [[f64; 3]; 6] {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..6).map(|k| a[i][k] * b[j][k]).sum()))
@@ -474,7 +407,7 @@ pub fn step_diagnostics_process(
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
                 Err(msg) => {
-                    eprintln!("WARNING: MEKF direction update skipped ({msg})");
+                    config.report_skipped(i, "MEKF direction", msg);
                     continue;
                 }
             };
@@ -501,7 +434,6 @@ pub fn step_diagnostics_process(
                 }
                 out[55] = nis;
             } else {
-                eprintln!("WARNING: MEKF direction innovation covariance is singular; NIS set to NaN");
                 out[55] = f64::NAN;
             }
             for a in 0..6 {
@@ -538,13 +470,13 @@ pub fn step_diagnostics_process(
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
         let Some(inv) = inverse_submatrix(s, 3) else {
-            eprintln!("WARNING: MEKF measurement update skipped (innovation covariance is singular)");
+            config.report_skipped(i, "MEKF measurement", "innovation covariance is singular");
             continue;
         };
         let gain = matmul6x3(pht, inv);
         let delta = mul6x3v(gain, residual);
         let Ok((qn, wn, pn)) = correct(q, w, p, residual, h, r) else {
-            eprintln!("WARNING: MEKF measurement correction failed; skipping measurement update");
+            config.report_skipped(i, "MEKF measurement", "correction failed");
             continue;
         };
         out[43..46].copy_from_slice(&residual);
@@ -592,34 +524,7 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        // Cholesky solve for e^T P^-1 e, without forming an inverse.
-        let mut l = [[0.; 6]; 6];
-        let mut z = [0.; 6];
-        let mut pd_ok = true;
-        for a in 0..6 {
-            for b in 0..=a {
-                let v = p[a][b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
-                if a == b {
-                    if v <= 0. || !v.is_finite() {
-                        pd_ok = false;
-                        break;
-                    }
-                    l[a][b] = v.sqrt();
-                } else {
-                    l[a][b] = v / l[b][b];
-                }
-            }
-            if !pd_ok {
-                break;
-            }
-            z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
-        }
-        if pd_ok {
-            out[56] = z.iter().map(|x| x * x).sum();
-        } else {
-            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is not positive definite)");
-            out[56] = f64::NAN;
-        }
+        out[56] = super::innovation::attitude_nees(&p, &error);
     }
     state.quaternion = q;
     state.rate = w;

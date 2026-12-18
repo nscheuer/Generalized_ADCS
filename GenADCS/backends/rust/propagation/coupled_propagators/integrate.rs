@@ -114,7 +114,7 @@ impl NativeProgress {
                 1.
             };
             let filled = (fraction.clamp(0., 1.) * self.width as f64).round() as usize;
-            eprint!(
+            write_progress(&format!(
                 "\x1b[2K\r{}: [{}{}] {:>3.0}% ({}/{}) [{:.0} step/s]",
                 self.label,
                 "=".repeat(filled),
@@ -123,11 +123,11 @@ impl NativeProgress {
                 self.steps,
                 total,
                 rate
-            );
+            ));
         } else if let Some(total) = self.simulation_total {
             let fraction = (self.simulation_elapsed / total).clamp(0., 1.);
             let filled = (fraction * self.width as f64).round() as usize;
-            eprint!(
+            write_progress(&format!(
                 "\x1b[2K\r{}: [{}{}] {:>3.0}% ({:.1}/{:.1} sim s, {} steps) [{:.0} step/s]",
                 self.label,
                 "=".repeat(filled),
@@ -137,10 +137,10 @@ impl NativeProgress {
                 total,
                 self.steps,
                 rate
-            );
+            ));
         }
         if done {
-            eprintln!();
+            write_progress("\n");
         }
     }
 }
@@ -298,6 +298,7 @@ where
     } else {
         None
     };
+    let mut workspace = Rk4Workspace::new(y.len());
     for i in 0..total_steps {
         if i % progress_chunk_steps.max(1) == 0 {
             poll().map_err(IntegrationError::Callback)?;
@@ -305,7 +306,7 @@ where
         let elapsed = i as f64 * dt;
         let h = if i == full { remainder } else { dt };
         runtime.as_ref().body_disturbances.refresh(i as u64);
-        y = rk4_vec(&y, jd + elapsed / 86400., h, runtime.as_ref())?;
+        rk4_into(&mut y, jd + elapsed / 86400., h, runtime.as_ref(), &mut workspace)?;
         let recorded = (i + 1) % record_every == 0 || i + 1 == total_steps;
         let t_now = if i + 1 == total_steps {
             tf
@@ -361,7 +362,7 @@ where
         min_step,
         progress,
         progress_chunk_steps,
-        record_every,
+        0,
         record_every,
         poll,
         |_, _, _, _, _| Ok(false),
@@ -523,6 +524,9 @@ where
     } else {
         dt * stop_every as f64
     };
+    let mut dense = Dop853DenseOutput::default();
+    let mut record_step = record_every;
+    let mut next_record = record_step as f64 * dt;
     let mut sample_idx: usize = 1;
     let mut next_sample = sample_interval;
     // Noisy constant torques and leak forces are held over each plant step
@@ -538,6 +542,7 @@ where
     let (full, remainder) = split_duration(tf, dt);
     let mut h = dt.min(max_step);
     let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
+    let mut workspace = Dop853Workspace::new(y.len());
     let mut trials = 0usize;
     let mut bar = if progress {
         Some(NativeProgress::new(
@@ -593,8 +598,16 @@ where
                 "DOP853 reached min_step before satisfying tolerances".to_owned(),
             ));
         }
-        let (candidate, next_f, error) =
-            dop853_vec(&y, &f, jd + t / 86400., step, runtime.as_ref(), rtol, &atol)?;
+        let error = dop853_into(
+            &y,
+            &f,
+            jd + t / 86400.,
+            step,
+            runtime.as_ref(),
+            rtol,
+            &atol,
+            &mut workspace,
+        )?;
         if !error.is_finite() {
             return Err(IntegrationError::Native(
                 "DOP853 produced a nonfinite error estimate".to_owned(),
@@ -606,36 +619,77 @@ where
             let hit_hold = hold > 0.
                 && next_hold < tf
                 && ((t + step) - next_hold).abs() <= GRID_RTOL * (t + step).abs();
+            let start = t;
             t = if hit_sample {
-                if time_reached(next_sample, tf) {
-                    tf
-                } else {
-                    next_sample
-                }
+                next_sample
             } else if hit_hold {
-                if time_reached(next_hold, tf) {
-                    tf
+                next_hold
+            } else if !event_limited && step == dt {
+                // Anchor only full ticks to the base clock. Preserve off-grid events.
+                let tick = (start / dt).round();
+                let end = (tick + 1.0) * dt;
+                if start == tick * dt && end > start {
+                    end
                 } else {
-                    next_hold
+                    start + step
                 }
             } else {
-                t + step
+                start + step
             };
-            y = candidate;
-            f = next_f;
-            check_integration_state(&y, runtime.as_ref().radius, t)?;
+            if time_reached(t, tf) {
+                t = tf;
+            }
+            check_integration_state(&workspace.next, runtime.as_ref().radius, t)?;
+
+            // Emit interior samples before any endpoint action can change
+            // controls, sensor state or the current disturbance draw. None
+            // signals that the observer must only record, never tick.
+            if record_every != 0 && !time_reached(next_record, t) {
+                dense.prepare(
+                    &y,
+                    jd + start / 86400.,
+                    step,
+                    runtime.as_ref(),
+                    &mut workspace,
+                )?;
+                while !time_reached(next_record, t) {
+                    let sample =
+                        dense.sample(&y, (next_record - start) / step, runtime.as_ref())?;
+                    check_integration_state(&sample, runtime.as_ref().radius, next_record)?;
+                    if observe(next_record, &sample, true, None, &mut runtime)? {
+                        return Err(IntegrationError::Native(
+                            "DOP853 observer changed the plant at an interpolated row".to_owned(),
+                        ));
+                    }
+                    times.push(next_record);
+                    states.push(sample);
+                    record_step += record_every;
+                    next_record = record_step as f64 * dt;
+                }
+            }
+            std::mem::swap(&mut y, &mut workspace.next);
+            std::mem::swap(&mut f, &mut workspace.k[12]);
+            // Preserve unrecorded physical ticks. At a coincident output, the
+            // observer updates control first and records only once.
             let stop_step = hit_sample.then_some(sample_idx * stop_every);
-            // Keep the native endpoint, even if the caller will later drop it.
-            let recorded = record_every == 0
-                || stop_step.is_some_and(|k| k % record_every == 0 || t == tf);
-            let mutated = observe(t, &y, recorded, stop_step, &mut runtime)
-                .map_err(IntegrationError::Native)?;
+            let hit_record = record_every != 0 && time_reached(t, next_record);
+            let recorded = record_every == 0 || hit_record || t == tf;
+            let time = if hit_record && t != tf {
+                next_record
+            } else {
+                t
+            };
+            let mutated = observe(time, &y, recorded, stop_step, &mut runtime)?;
             if mutated && t < tf {
-                f = derivative_vec(&y, jd + t / 86400., runtime.as_ref())?;
+                derivative_into(&y, jd + t / 86400., runtime.as_ref(), &mut f)?;
             }
             if recorded {
-                times.push(t);
+                times.push(time);
                 states.push(y.clone());
+            }
+            if hit_record {
+                record_step += record_every;
+                next_record = record_step as f64 * dt;
             }
             if hit_sample {
                 sample_idx += 1;
@@ -645,7 +699,7 @@ where
                 hold_tick += 1;
                 next_hold = (hold_tick + 1) as f64 * hold;
                 runtime.as_ref().body_disturbances.refresh(hold_tick);
-                f = derivative_vec(&y, jd + t / 86400., runtime.as_ref())?;
+                derivative_into(&y, jd + t / 86400., runtime.as_ref(), &mut f)?;
             }
             if let Some(bar) = bar.as_mut() {
                 bar.advance_to(t);
@@ -670,11 +724,6 @@ where
     }
     if let Some(bar) = bar.as_mut() {
         bar.finish();
-    }
-    if sample_interval > 0. && (times.last().unwrap() - tf).abs() > GRID_RTOL * tf {
-        observe(tf, &y, true, None, &mut runtime).map_err(IntegrationError::Native)?;
-        times.push(tf);
-        states.push(y);
     }
     Ok((times, states))
 }

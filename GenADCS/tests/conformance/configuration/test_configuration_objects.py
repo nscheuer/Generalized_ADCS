@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import inspect
 from dataclasses import fields
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -176,6 +177,16 @@ def _solvers(api, dynamics):
     ]
 
 
+def test_split_solver_rejects_rk45_placeholder() -> None:
+    from .conftest import split_run
+
+    api = load_backend("python")
+    sat, env, dyn, state, solver, results = split_run(api)
+    solver.attitude.propagator = api.propagation.AdaptiveRK45AttitudePropagator(0.5)
+    with pytest.raises(TypeError, match="RK4 or reference attitude propagator"):
+        api.simulate(sat, env, dyn, state, solver, backend=api.backend, resultsformat=results)
+
+
 def test_every_solver_round_trips(api, tmp_path) -> None:
     env = environment(api)
     dynamics = api.config.DynamicsConfig(torques=[api.dynamics.StaticGravityGradientModel(geometry(api))])
@@ -274,10 +285,22 @@ def test_every_environment_field_is_saved() -> None:
 
 def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
     """Account for every argument, including models the v1 run codec cannot store."""
-    saved = {"satellite", "environment", "dynamics", "state", "solver", "backend", "resultsformat", "seed"}
+    saved = {
+        "satellite",
+        "environment",
+        "dynamics",
+        "state",
+        "solver",
+        "backend",
+        "resultsformat",
+        "seed",
+        "onboard_inputs",
+    }
     assert set(inspect.signature(api.simulate).parameters) == saved | {"model_satellite", "estimator_models"}
     assert set(inspect.signature(api.simulate_constellation).parameters) == (
-        saved - {"satellite", "state"} | {"satellites", "states", "model_satellites"})
+        saved - {"satellite", "state"}
+        | {"satellites", "states", "model_satellites", "estimator_models"}
+    )
     sat, env = satellite(api), environment(api)
     block = run.encode_run(env, api.config.DynamicsConfig(), cartesian_state(api),
                            api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=1.0),
@@ -287,10 +310,18 @@ def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
 
 
 @pytest.mark.parametrize("argument", ["model_satellite", "estimator_models", "model_satellites"])
-def test_unstored_models_block_replay_without_consuming_overrides(api, argument) -> None:
+def test_unstored_models_block_replay_without_consuming_overrides(
+    api: SimpleNamespace, argument: str
+) -> None:
     """A model must not be silently replaced by the plant when a run is replayed."""
     fleet = argument == "model_satellites"
-    plant, model = satellite(api), satellite(api, sensors=False)
+    from GenADCS.backends.python.hardware.state_machine import StateMachine
+
+    class CustomModeTable(StateMachine):
+        pass
+
+    plant, model = satellite(api), satellite(api)
+    model.state_machine = CustomModeTable("science")
     overrides = iter([(object(), model)])
     inputs = {
         "satellites" if fleet else "satellite": [plant] if fleet else plant,

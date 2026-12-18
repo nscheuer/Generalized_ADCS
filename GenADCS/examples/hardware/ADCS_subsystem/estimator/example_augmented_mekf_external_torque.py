@@ -38,8 +38,8 @@ def run_example(*, show: bool = True, backend: str = backend):
         simulate,
     )
     from GenADCS.backends.python.dynamics import (
+        ConstantTorqueModel,
         StaticGravityGradientModel,
-        StaticResidualDipoleModel,
     )
     from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AugmentedAttitudeMEKF
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
@@ -49,6 +49,7 @@ def run_example(*, show: bool = True, backend: str = backend):
 
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     true_rate = np.array([0.005, -0.003, 0.004])
+    true_torque = np.array([4e-6, -3e-6, 2e-6])  # N m, unknown to the filter
 
     gyro = Gyroscope(np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-10, np.zeros(3))
     tracker = AutonomousStarTracker(
@@ -69,7 +70,7 @@ def run_example(*, show: bool = True, backend: str = backend):
         acceleration_psd=1e-12,
         estimate_external_torque=True,
         initial_external_torque=np.zeros(3),
-        external_torque_psd=1e-12,
+        external_torque_psd=1e-14,
     )
     satellite = Satellite(
         SatelliteGeometry(12.0, np.diag([0.13, 0.10, 0.05]), []),
@@ -83,7 +84,7 @@ def run_example(*, show: bool = True, backend: str = backend):
     dynamics = DynamicsConfig(
         torques=[
             StaticGravityGradientModel(satellite.geometry),
-            StaticResidualDipoleModel(np.array([0.2, -0.15, 0.1])),
+            ConstantTorqueModel(true_torque),
         ]
     )
     result = simulate(
@@ -102,6 +103,7 @@ def run_example(*, show: bool = True, backend: str = backend):
     )
     sat_res = result.satellites["sat_000"]
     print(f"[{backend}] Final estimated external torque:", sat_res.estimated_external_torque[-1])
+    print(f"[{backend}] Constant torque applied:      ", true_torque)
     plot(result, EstimatedRatePlot(), EstimatedExternalTorquePlot(), layout=(1, 2), show=show)
     if show:
         import matplotlib.pyplot as plt

@@ -1,9 +1,11 @@
 #include "coordinate_goal.hpp"
 
+#include "_orbit_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace omni::hardware::goals {
 namespace {
@@ -11,52 +13,42 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegreesToRadians = kPi / 180.0;
 
-Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
-                               double epoch_jd, const Vector3 &target_ecef) {
-  const Vector3 target =
-      omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd) * target_ecef;
-  const Vector3 relative = target - position;
-  const double distance = relative.norm();
-  if (distance == 0.0) {
-    throw std::invalid_argument(
-        "spacecraft position coincides with coordinate target");
+// Exact reference: the line of sight differentiates the target through the
+// complete Earth-orientation matrix (GMST, precession, nutation) and the
+// spacecraft along its two-body orbit. With constrain_roll body +X follows
+// the velocity projected normal to the line of sight (the radial direction
+// when they are parallel), and the rate is the exact rate of that frame.
+GoalReference coordinate_reference(const Eigen::Ref<const Eigen::VectorXd> &state, double epoch_jd,
+                                   double mu, const Vector3 &target_ecef, const Vector3 &boresight,
+                                   bool constrain_roll) {
+  const Vector3 position = state.segment<3>(7);
+  const Vector3 velocity = state.segment<3>(10);
+  const double radius = position.norm();
+  if (radius == 0.0) {
+    throw std::invalid_argument("coordinate goal is undefined at zero position");
   }
-  const Vector3 z_axis = relative / distance;
-
-  Vector3 x_raw = velocity - velocity.dot(z_axis) * z_axis;
-  double x_norm = x_raw.norm();
-  if (x_norm < 1e-12) {
-    const double position_norm = position.norm();
-    if (position_norm == 0.0) {
+  const auto [rotation, rotation_rate] =
+      omni::frames::gcrf_to_ecef_matrix_and_rate(epoch_jd, epoch_jd);
+  const Vector3 relative = rotation.transpose() * target_ecef - position;
+  if (relative.norm() == 0.0) {
+    throw std::invalid_argument("spacecraft position coincides with coordinate target");
+  }
+  const auto [z_axis, z_dot] =
+      detail::unit_rate(relative, rotation_rate.transpose() * target_ecef - velocity);
+  if (!constrain_roll) {
+    // Free roll uses no roll axis.
+    const Vector3 unused = Vector3::Zero();
+    return detail::pointing_reference(state, z_axis, z_dot, unused, unused, boresight, false);
+  }
+  Vector3 x_raw = velocity;
+  Vector3 x_dot_raw = -mu * position / (radius * radius * radius);
+  if ((x_raw - x_raw.dot(z_axis) * z_axis).norm() < 1e-12) {
+    std::tie(x_raw, x_dot_raw) = detail::unit_rate(position, velocity);
+    if ((x_raw - x_raw.dot(z_axis) * z_axis).norm() < 1e-12) {
       throw std::invalid_argument("coordinate goal roll reference is degenerate");
     }
-    const Vector3 radial = position / position_norm;
-    x_raw = radial - radial.dot(z_axis) * z_axis;
-    x_norm = x_raw.norm();
   }
-  if (x_norm < 1e-12) {
-    throw std::invalid_argument("coordinate goal roll reference is degenerate");
-  }
-  return detail::build_triad_dcm(z_axis, x_raw / x_norm);
-}
-
-// Minimal rotation taking +Z to the unit boresight (Rodrigues), with the
-// 180 degree flip about +X for -Z. Same matrix as the orbit goals use.
-Eigen::Matrix3d coordinate_boresight_rotation(const Vector3 &boresight) {
-  const double bx = boresight[0];
-  const double by = boresight[1];
-  const double bz = boresight[2];
-  if (bz < -1.0 + 1e-12) {
-    return Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
-  }
-  const double vx = -by;
-  const double vy = bx;
-  const double k = 1.0 / (1.0 + bz);
-  Eigen::Matrix3d rot;
-  rot << 1.0 - vy * vy * k, vx * vy * k, vy, //
-      vx * vy * k, 1.0 - vx * vx * k, -vx,  //
-      -vy, vx, 1.0 - (vx * vx + vy * vy) * k;
-  return rot;
+  return detail::frame_reference(z_axis, z_dot, x_raw, x_dot_raw, boresight);
 }
 
 } // namespace
@@ -78,10 +70,12 @@ Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg,
       (prime_vertical * (1.0 - eccentricity_sq) + altitude_m) * sin_lat);
 }
 
-CoordinateGoal::CoordinateGoal(double lat, double lon, double alt,
-                               std::optional<Vector3> boresight)
-    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt), boresight_(0.0, 0.0, 1.0) {
-  if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt)) {
+CoordinateGoal::CoordinateGoal(double lat, double lon, double alt_km,
+                               std::optional<Vector3> boresight,
+                               bool constrain_roll)
+    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt_km), boresight_(0.0, 0.0, 1.0),
+      constrain_roll_(constrain_roll) {
+  if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt_km)) {
     throw std::invalid_argument(
         "latitude, longitude, and altitude must be finite");
   }
@@ -92,11 +86,11 @@ CoordinateGoal::CoordinateGoal(double lat, double lon, double alt,
     throw std::invalid_argument(
         "longitude must be between -180 and 180 degrees");
   }
-  if (alt < -6378.137) {
+  if (alt_km < -6378.137) {
     throw std::invalid_argument(
         "altitude is below the WGS84 ellipsoid center");
   }
-  target_ecef_m_ = geodetic_to_ecef(lat, lon, alt);
+  target_ecef_m_ = geodetic_to_ecef(lat, lon, alt_km);
   if (boresight.has_value()) {
     if (!boresight->allFinite()) {
       throw std::invalid_argument("boresight must be finite");
@@ -116,20 +110,8 @@ GoalReference CoordinateGoal::reference(
   if (!std::isfinite(epoch_jd)) {
     throw std::invalid_argument("epoch_jd must be finite");
   }
-  GoalReference ref = detail::central_difference_reference(
-      state, epoch_jd, runtime.mu,
-      [this](const Vector3 &pos, const Vector3 &vel, double jd) {
-        return coordinate_dcm(pos, vel, jd, target_ecef_m_);
-      },
-      "coordinate goal is undefined at zero position");
-  if (boresight_[2] < 1.0 - 1e-12) {
-    const Eigen::Matrix3d rot = coordinate_boresight_rotation(boresight_);
-    const Eigen::Matrix3d dcm = coordinate_dcm(
-        state.segment<3>(7), state.segment<3>(10), epoch_jd, target_ecef_m_);
-    ref.first = omni::rotations::dcm_to_quaternion(rot * dcm);
-    ref.second = rot * *ref.second;
-  }
-  return ref;
+  return coordinate_reference(state, epoch_jd, runtime.mu, target_ecef_m_, boresight_,
+                              constrain_roll_);
 }
 
 } // namespace omni::hardware::goals

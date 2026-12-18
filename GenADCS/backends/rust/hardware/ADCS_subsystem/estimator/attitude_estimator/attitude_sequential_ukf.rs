@@ -3,19 +3,24 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
     latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
+use math_native::{
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
 
+/// Radians. Limit the sigma quaternion vector norm to 0.95 to avoid
+/// the half-turn branch cut in rotation-vector coordinates.
 #[inline]
-fn chart_limit_angle() -> f64 {
+pub(crate) fn chart_limit_angle() -> f64 {
     2.0 * 0.95_f64.asin()
 }
 
@@ -27,7 +32,7 @@ pub struct AttitudeSequentialUKF {
     pub kappa: f64,
     /// `true`: a fine Sun/Earth update adds to its noise covariance `R` the
     /// covariance of the angle curvature the sigma points miss, computed from
-    /// the prior by `second_order_noise`. No tuning parameter. Default `false`.
+    /// the prior by `second_order_noise`. No tuning parameter. Default `true`.
     pub fine_sensor_underweighting: bool,
     /// Off by default. When set, a fine Sun or fine Earth sensor that returns
     /// no reading is used as "target outside the field of view".
@@ -49,7 +54,7 @@ impl AttitudeSequentialUKF {
             alpha,
             beta,
             kappa,
-            fine_sensor_underweighting: false,
+            fine_sensor_underweighting: true,
             fine_sensor_no_reading_update: false,
         })
     }
@@ -180,9 +185,8 @@ fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_CO
 
 /// Returns the alpha that keeps every sigma point below the chart limit.
 ///
-/// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
-/// `UKF._weights` did), so the weights for the returned alpha still reproduce
-/// `factor * factor^T` exactly.
+/// Shrinks the whole sigma set instead of clipping single points so the weights
+/// for the returned alpha reproduce `factor * factor^T` exactly.
 pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 {
     let largest = (0..COVARIANCE_SIZE)
         .map(|i| {
@@ -471,8 +475,8 @@ pub fn predict(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     // Recombining identical sigma points can invent uncertainty at zero dt.
     if dt == 0.0 {
@@ -536,8 +540,8 @@ pub fn predict_dynamics(
     model: &ProcessModel,
     inputs: &ProcessInputs,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    if dt < 0.0 {
-        return Err("dt must be nonnegative");
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
     }
     if dt == 0.0 {
         return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
@@ -547,7 +551,7 @@ pub fn predict_dynamics(
     let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
     let mut w_mean = [0.0; 3];
     for k in 0..SIGMA_COUNT {
-        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt)?;
         q_prop[k] = qk;
         w_prop[k] = wk;
         for i in 0..3 {
@@ -599,6 +603,29 @@ pub(crate) struct UnscentedCorrection {
     pub(crate) p_zz: Mat3,
 }
 
+/// Joseph form for a gyro with H = [0, mount]. Keep the prior and sensor
+/// contributions separate to avoid subtracting nearly equal covariances.
+fn gyro_posterior(p: Mat6, gain: [[f64; 3]; 6], mount: Mat3, r: Mat3) -> Mat6 {
+    let mut map = identity6();
+    for i in 0..6 {
+        for j in 0..3 {
+            for k in 0..3 {
+                map[i][j + 3] -= gain[i][k] * mount[k][j];
+            }
+        }
+    }
+    let mut post = matmul6(matmul6(map, p), transpose6(map));
+    for i in 0..6 {
+        let kr = mul3v(r, gain[i]);
+        for j in 0..6 {
+            for k in 0..3 {
+                post[i][j] += kr[k] * gain[j][k];
+            }
+        }
+    }
+    post
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn correct_unscented(
     q: [f64; 4],
@@ -610,6 +637,7 @@ pub(crate) fn correct_unscented(
     r: Mat3,
     residual: [f64; 3],
     width: usize,
+    gyro_mount: Option<Mat3>,
 ) -> Result<UnscentedCorrection, &'static str> {
     let mut p_zz = [[0.0; 3]; 3];
     for a in 0..width {
@@ -641,10 +669,14 @@ pub(crate) fn correct_unscented(
     }
 
     // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
-    let a_zz: Vec<f64> = (0..width * width)
-        .map(|k| p_zz[k / width][k % width])
-        .collect();
-    let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
+    let mut a_zz = [0.0; 9];
+    let mut gain_t = [0.0; 18];
+    for i in 0..width {
+        a_zz[i * width..(i + 1) * width].copy_from_slice(&p_zz[i][..width]);
+        for j in 0..6 {
+            gain_t[i * 6 + j] = p_xz[j][i];
+        }
+    }
     innovation_solve(&a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
@@ -665,27 +697,32 @@ pub(crate) fn correct_unscented(
     let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
     let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
 
-    // p_raw = p - gain * p_zz * gain^T
-    let mut gp = [[0.0; 3]; 6];
-    for a in 0..6 {
-        for b in 0..width {
-            let mut sum = 0.0;
-            for k in 0..width {
-                sum += gain[a][k] * p_zz[k][b];
+    let p_raw = if let Some(mount) = gyro_mount {
+        gyro_posterior(p, gain, mount, r)
+    } else {
+        // p_raw = p - gain * p_zz * gain^T
+        let mut gp = [[0.0; 3]; 6];
+        for a in 0..6 {
+            for b in 0..width {
+                let mut sum = 0.0;
+                for k in 0..width {
+                    sum += gain[a][k] * p_zz[k][b];
+                }
+                gp[a][b] = sum;
             }
-            gp[a][b] = sum;
         }
-    }
-    let mut p_raw = [[0.0; 6]; 6];
-    for a in 0..6 {
-        for b in 0..6 {
-            let mut sum = 0.0;
-            for k in 0..width {
-                sum += gp[a][k] * gain[b][k];
+        let mut p_raw = [[0.0; 6]; 6];
+        for a in 0..6 {
+            for b in 0..6 {
+                let mut sum = 0.0;
+                for k in 0..width {
+                    sum += gp[a][k] * gain[b][k];
+                }
+                p_raw[a][b] = p[a][b] - sum;
             }
-            p_raw[a][b] = p[a][b] - sum;
         }
-    }
+        p_raw
+    };
 
     let mut reset = identity6();
     let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
@@ -795,7 +832,7 @@ pub(crate) fn record_measurement_diagnostics(
     p_zz: Mat3,
     post_residual: [f64; 3],
     gain: [[f64; 3]; 6],
-) -> Result<(), &'static str> {
+) {
     for a in 0..3 {
         out[43 + a] = if a < width { residual[a] } else { f64::NAN };
         out[57 + a] = if a < width { post_residual[a] } else { f64::NAN };
@@ -807,13 +844,12 @@ pub(crate) fn record_measurement_diagnostics(
             };
         }
     }
-    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
+    out[55] = innovation_nis(p_zz, width, residual).unwrap_or(f64::NAN);
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
         }
     }
-    Ok(())
 }
 
 /// Non-detection update for a silent fine sensor; see `direction_correction`.
@@ -928,36 +964,30 @@ fn step_impl(
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mount = dcm(mount_q);
-            let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
-            let mut z_mean = [0.0; 3];
-            for k in 0..SIGMA_COUNT {
-                let rot_w = mul3v(mount, w_pts[k]);
-                z_pts[k] = [
-                    rot_w[0] + config.bias[i][0],
-                    rot_w[1] + config.bias[i][1],
-                    rot_w[2] + config.bias[i][2],
-                ];
-                z_mean[0] += w_m[k] * z_pts[k][0];
-                z_mean[1] += w_m[k] * z_pts[k][1];
-                z_mean[2] += w_m[k] * z_pts[k][2];
-            }
-            let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
-            for k in 0..SIGMA_COUNT {
-                dz_pts[k] = [
-                    z_pts[k][0] - z_mean[0],
-                    z_pts[k][1] - z_mean[1],
-                    z_pts[k][2] - z_mean[2],
-                ];
-            }
+            // A fixed bias shifts only the mean. Rotate deviations directly.
+            let central = mul3v(mount, w);
+            let z_mean: [f64; 3] = std::array::from_fn(|a| central[a] + config.bias[i][a]);
+            let dz_pts = dx_pts.map(|dx| mul3v(mount, [dx[3], dx[4], dx[5]]));
             let residual = [
                 observed[0] - z_mean[0],
                 observed[1] - z_mean[1],
                 observed[2] - z_mean[2],
             ];
-            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
+            let corr = match correct_unscented(
+                q,
+                w,
+                p,
+                &dx_pts,
+                &dz_pts,
+                &w_c,
+                r,
+                residual,
+                3,
+                Some(mount),
+            ) {
                 Ok(corr) => corr,
                 Err(msg) => {
-                    eprintln!("WARNING: sequential UKF gyro update skipped ({msg})");
+                    config.report_skipped(i, "sequential UKF gyro", msg);
                     continue;
                 }
             };
@@ -968,9 +998,7 @@ fn step_impl(
                     observed[1] - (post_rot[1] + config.bias[i][1]),
                     observed[2] - (post_rot[2] + config.bias[i][2]),
                 ];
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential UKF gyro diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -989,19 +1017,18 @@ fn step_impl(
             }
             let obs_q = normalize([observed[0], observed[1], observed[2], observed[3]]);
             let residual = quaternion_to_rotation_vector(mul(obs_q, z_mean_conj));
-            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
-                Ok(corr) => corr,
-                Err(msg) => {
-                    eprintln!("WARNING: sequential UKF star tracker update skipped ({msg})");
-                    continue;
-                }
-            };
+            let corr =
+                match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3, None) {
+                    Ok(corr) => corr,
+                    Err(msg) => {
+                        config.report_skipped(i, "sequential UKF star tracker", msg);
+                        continue;
+                    }
+                };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
                 let post_res = quaternion_to_rotation_vector(mul(obs_q, conjugate(post_pred)));
-                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
-                    eprintln!("WARNING: sequential UKF star tracker diagnostics skipped ({msg})");
-                }
+                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
             }
             q = corr.q;
             w = corr.w;
@@ -1073,10 +1100,12 @@ fn step_impl(
                 }
             }
 
-            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width) {
+            let corr = match correct_unscented(
+                q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width, None,
+            ) {
                 Ok(corr) => corr,
                 Err(msg) => {
-                    eprintln!("WARNING: sequential UKF direction update skipped ({msg})");
+                    config.report_skipped(i, "sequential UKF direction", msg);
                     continue;
                 }
             };
@@ -1093,16 +1122,14 @@ fn step_impl(
                         };
                     }
                 }
-                if let Err(msg) = record_measurement_diagnostics(
+                record_measurement_diagnostics(
                     out,
                     meas_width,
                     residual,
                     corr.p_zz,
                     post_res,
                     corr.gain,
-                ) {
-                    eprintln!("WARNING: sequential UKF direction diagnostics skipped ({msg})");
-                }
+                );
             }
             q = corr.q;
             w = corr.w;
@@ -1337,103 +1364,12 @@ pub fn step_diagnostics_process(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        match cholesky6(p) {
-            Ok(l) => {
-                let mut z = [0.0; 6];
-                for a in 0..6 {
-                    let mut sum = error[a];
-                    for b in 0..a {
-                        sum -= l[a][b] * z[b];
-                    }
-                    z[a] = sum / l[a][a];
-                }
-                out[56] = z.iter().map(|x| x * x).sum();
-            }
-            Err(msg) => {
-                eprintln!("WARNING: sequential UKF NEES skipped ({msg})");
-                out[56] = f64::NAN;
-            }
-        }
+        out[56] = super::innovation::attitude_nees(&p, &error);
     }
     state.base.quaternion = q;
     state.base.rate = w;
     state.base.covariance = p;
     Ok(out)
-}
-
-pub(crate) fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
-    let angle = dot3(v, v).sqrt();
-    if angle < 1e-12 {
-        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
-    }
-    let scale = (angle * 0.5).sin() / angle;
-    [
-        (angle * 0.5).cos(),
-        v[0] * scale,
-        v[1] * scale,
-        v[2] * scale,
-    ]
-}
-
-pub(crate) fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
-    let mut q = normalize(q);
-    if q[0] < 0.0 {
-        q = q.map(|x| -x);
-    }
-    let n = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n < 1e-12 {
-        return [2.0 * q[1], 2.0 * q[2], 2.0 * q[3]];
-    }
-    let k = 2.0 * n.atan2(q[0]) / n;
-    [q[1] * k, q[2] * k, q[3] * k]
-}
-
-pub(crate) fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
-}
-
-pub(crate) fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
-pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
-    [q[0], -q[1], -q[2], -q[3]]
-}
-
-pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
-    let q = normalize(q);
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
 }
 
 pub(crate) fn identity6() -> Mat6 {

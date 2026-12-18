@@ -1,14 +1,15 @@
 """Numba-compiled thruster actuator model."""
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
-from numba import njit
 import numpy as np
+from numba import njit
 
 from GenADCS.backends.python.helpers.math.frames.frames import (
     body_to_inertial,
 )
+from GenADCS.backends.shared import actuator_records
 
 
 def thruster_direction_with_misalignment(
@@ -16,22 +17,7 @@ def thruster_direction_with_misalignment(
     misalignment: tuple[float, float, float],
 ) -> np.ndarray:
     """Return the unit thrust direction in body frame with Euler misalignment."""
-    axis = np.asarray(orientation, dtype=np.float64)
-    norm = float(np.linalg.norm(axis))
-    if not math.isfinite(norm) or norm <= 0.0:
-        raise ValueError("thruster orientation must be a nonzero finite vector")
-    axis = axis / norm
-    rx, ry, rz = (float(misalignment[0]), float(misalignment[1]), float(misalignment[2]))
-    if rx == 0.0 and ry == 0.0 and rz == 0.0:
-        return np.ascontiguousarray(axis)
-    cx, sx = math.cos(rx), math.sin(rx)
-    cy, sy = math.cos(ry), math.sin(ry)
-    cz, sz = math.cos(rz), math.sin(rz)
-    rot_x = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
-    rot_y = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
-    rot_z = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    direction = rot_z @ (rot_y @ (rot_x @ axis))
-    return np.ascontiguousarray(direction / np.linalg.norm(direction))
+    return actuator_records.thruster_direction_with_misalignment(orientation, misalignment)
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -102,11 +88,11 @@ class Thruster:
     :type orientation: tuple[float, float, float]
     :param thrust: Nominal thrust magnitude [N] (non-negative).
     :type thrust: float
-    :param isp: Specific impulse [s] (positive).
+    :param isp: Positive specific impulse [s], stored as metadata. Propagation uses constant mass.
     :type isp: float
     :param misalignment: Small-angle Euler misalignment ``(rx, ry, rz)`` [rad].
     :type misalignment: tuple[float, float, float]
-    :param noise: 1-sigma thrust noise [N] (non-negative).
+    :param noise: Reserved thrust noise [N]. Simulation requires zero.
     :type noise: float
     :param bias: Constant thrust bias [N].
     :type bias: float

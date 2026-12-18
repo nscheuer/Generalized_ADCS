@@ -1,5 +1,5 @@
 extends RefCounted
-## Offline rendering: `--render JOB.json --out DIR` (started by ADCS.viz.render).
+## Offline rendering: `--render JOB.json --out DIR` (started by GenADCS.backends.shared.viewer.render).
 ##
 ## For every sub-frame listed in the job ({i, j, t, cam}) the camera and the
 ## simulation time are set explicitly, one frame is drawn and the image is

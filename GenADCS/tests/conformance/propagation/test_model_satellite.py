@@ -18,6 +18,8 @@ inertial-to-body DCM, ``C(q) = (w^2 - v.v) I + 2 v v^T + 2 w [v x]``.
 from __future__ import annotations
 
 import copy
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -104,7 +106,7 @@ def _sensors(
     sensors = [
         Gyroscope(zero, unit, unit, 10.0, np.eye(3) * 1e-14, zero),
         Magnetometer(zero, unit, unit, 1e-3, np.eye(3) * 1e-16, zero),
-        # A 0.1 rad Sun and Earth exclusion cone (the default pi blanks it).
+        # A narrow Sun exclusion keeps the tracker available for this update.
         AutonomousStarTracker(
             zero, unit, tracker_mis, 10.0, np.eye(3) * 1e-14, zero, fov_half_angle=0.1
         ),
@@ -239,25 +241,32 @@ def test_no_model_and_equal_model_are_bit_identical(backend: str, solver: str) -
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("source", ["plant", "controller", "estimator", "constellation"])
-def test_saved_run_never_silently_substitutes_plant_for_model(backend, source, tmp_path):
+@pytest.mark.parametrize(
+    "source", ["plant", "controller", "estimator", "constellation", "broadcast"]
+)
+def test_saved_run_never_silently_substitutes_plant_for_model(
+    backend: str, source: str, tmp_path: Path
+) -> None:
     from GenADCS.backends.shared.simulationresult import SimulationResult
     from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
 
     estimator = _mekf()
     truth = _satellite(estimator=estimator)
     model = _satellite(1.1 * INERTIA)
-    common = dict(
-        environment=_environment(),
-        dynamics=DynamicsConfig(forces=[], torques=[]),
-        solver=_solver("coupled_rk4", 0.2),
-        backend=backend,
-        resultsformat=LOGS,
-        seed=7,
-    )
-    if source == "constellation":
+    common: dict[str, Any] = {
+        "environment": _environment(),
+        "dynamics": DynamicsConfig(forces=[], torques=[]),
+        "solver": _solver("coupled_rk4", 0.2),
+        "backend": backend,
+        "resultsformat": LOGS,
+        "seed": 7,
+    }
+    if source in ("constellation", "broadcast"):
         result = simulate_constellation(
-            truth, states=[_state(), _state(0.3)], model_satellites=[None, model], **common
+            truth,
+            states=[_state(), _state(0.3)],
+            model_satellites=[None, model] if source == "constellation" else model,
+            **common,
         )
     elif source == "estimator":
         pairs = iter([(estimator, model)])
@@ -267,11 +276,15 @@ def test_saved_run_never_silently_substitutes_plant_for_model(backend, source, t
         result = simulate(truth, state=_state(), model_satellite=assumed, **common)
 
     loaded = SimulationResult.load(result.save(tmp_path / "model.h5"))
-    if source == "plant":
-        np.testing.assert_array_equal(
-            loaded.rerun().satellites["sat_000"].estimated_rate,
-            result.satellites["sat_000"].estimated_rate,
-        )
+    if source != "estimator":
+        for recorded in (result, loaded):
+            assert recorded.rerunnable
+            repeated = recorded.rerun()
+            for key, original in result.satellites.items():
+                for name in ("estimated_rate", "commanded_wheel_torque", "satellite_rate"):
+                    np.testing.assert_array_equal(
+                        repeated.satellites[key].fields[name], original.fields[name]
+                    )
         return
     for recorded in (result, loaded):
         assert recorded.configuration["rerunnable"] is False
@@ -548,6 +561,11 @@ def test_augmented_filter_takes_model_inertia_unless_given(backend: str) -> None
     from_model = run(None, model)
     np.testing.assert_array_equal(from_model, run(model_inertia, None))
     assert not np.array_equal(from_model, own)
+    # Average each mirrored pair within the model, independently of truth.
+    rounded = model_inertia.copy()
+    rounded[0, 1] += 1e-8
+    assumed = _satellite(rounded, sensors=sensors, control=False)
+    np.testing.assert_array_equal(run(None, assumed), run((rounded + rounded.T) / 2, None))
     # An explicit inertia is kept even when a model is given.
     np.testing.assert_array_equal(run(INERTIA.copy(), model), run(INERTIA.copy(), None))
 
@@ -555,23 +573,9 @@ def test_augmented_filter_takes_model_inertia_unless_given(backend: str) -> None
 def _rate_after_one_tick(
     inertia: np.ndarray, torque: np.ndarray, wheel_momentum: np.ndarray, dt: float
 ) -> np.ndarray:
-    """Solve ``J w_dot = tau - w x (J w + h)`` from ``w = 0`` over ``dt``.
-
-    Fixed-step RK4 with 1000 sub-steps: an independent solution of Euler's
-    equation for the torque the filter believes was applied.
-    """
-
-    def rhs(w: np.ndarray) -> np.ndarray:
-        return np.linalg.solve(inertia, torque - np.cross(w, inertia @ w + wheel_momentum))
-
-    w, h = np.zeros(3), dt / 1000.0
-    for _ in range(1000):
-        k1 = rhs(w)
-        k2 = rhs(w + 0.5 * h * k1)
-        k3 = rhs(w + 0.5 * h * k2)
-        k4 = rhs(w + h * k3)
-        w = w + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-    return w
+    """An internal wheel torque transfers equal and opposite angular impulse."""
+    np.testing.assert_allclose(wheel_momentum, -dt * torque, atol=1e-15, rtol=0)
+    return np.linalg.solve(inertia, -wheel_momentum)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -632,6 +636,8 @@ def test_augmented_filter_maps_wheel_impulse_through_model_axes(
     h1 = -dt * loss_rate
     np.testing.assert_allclose(run.satellite_wheel_momenta[1], h1, rtol=1e-8, atol=1e-15)
 
+    # The predicted total momentum also starts at zero. With only internal
+    # torque, J w(t) + A_model h(t) stays zero throughout the wheel ramp.
     expected = _rate_after_one_tick(INERTIA, a_model @ loss_rate, a_model @ h1, dt)
     wrong = _rate_after_one_tick(INERTIA, loss_rate, h1, dt)
     w1 = np.asarray(run.estimated_rate[1])

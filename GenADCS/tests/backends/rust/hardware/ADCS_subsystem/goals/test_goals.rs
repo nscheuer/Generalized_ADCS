@@ -358,7 +358,9 @@ fn test_coordinate_goal_boresight() {
     // (+X: e_z -> e_x about +Y; -Z: 180 degrees about +X).
     let state = circular_equatorial_state();
     let jd = 2451545.0;
-    let plain = CoordinateGoal::new(10.0, 20.0, Some(0.5)).unwrap();
+    let plain = CoordinateGoal::new(10.0, 20.0, Some(0.5))
+        .unwrap()
+        .with_constrain_roll(true);
     assert_eq!(plain.boresight(), [0.0, 0.0, 1.0]);
     let (q0, w0) = plain.reference(&state, jd, DEFAULT_MU).unwrap();
     let (q0, w0) = (q0.unwrap(), w0.unwrap());
@@ -429,7 +431,7 @@ fn test_coordinate_fmc_goal() {
     let lon = target[1].atan2(target[0]).to_degrees();
 
     // Level 1 is nadir pointing, in and out of the pass.
-    let fmc1 = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(1.0), None).unwrap();
+    let fmc1 = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(1.0), None).unwrap().with_constrain_roll(true);
     for t in [-900.0, -40.0, 0.0, 70.0] {
         let (dcm, _) = fmc_dcm(&fmc1, t);
         assert!((dcm - fmc_nadir_dcm(t)).norm() < 1e-7);
@@ -439,7 +441,7 @@ fn test_coordinate_fmc_goal() {
     let mut state = fmc_orbit_state(0.0);
     state[10] = 0.01 * state[11].hypot(state[12]);
     for level in [1.0, 5.0] {
-        let fmc = CoordinateFMCGoal::new(lat, lon, None, Some(level), None).unwrap();
+        let fmc = CoordinateFMCGoal::new(lat, lon, None, Some(level), None).unwrap().with_constrain_roll(true);
         let (q, _) = fmc.reference(&state, FMC_EPOCH_JD, DEFAULT_MU).unwrap();
         let dcm = inertial_to_body_matrix_native(q.unwrap());
         assert!((dcm - fmc_nadir_dcm(0.0)).norm() < 1e-9);
@@ -448,7 +450,7 @@ fn test_coordinate_fmc_goal() {
     // Level 4: the footprint is the sub-point of the slowed time t / 4, it moves
     // at a quarter of the ground speed, and it is on the target at t = 0.
     let level = 4.0;
-    let fmc = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(level), None).unwrap();
+    let fmc = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(level), None).unwrap().with_constrain_roll(true);
     assert!((fmc_footprint(&fmc, 0.0) - target).norm() < 0.05);
     for t in [-60.0, -20.0, 30.0, 80.0] {
         assert!((fmc_footprint(&fmc, t) - fmc_sub_point(t / level)).norm() < 1.0);
@@ -472,7 +474,7 @@ fn test_coordinate_fmc_goal() {
     }
 
     // The pass ends at the maximum off-nadir angle; outside it the goal is nadir.
-    let narrow = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(4.0), Some(10.0)).unwrap();
+    let narrow = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(4.0), Some(10.0)).unwrap().with_constrain_roll(true);
     let off_nadir_deg = |t: f64| {
         let state = fmc_orbit_state(t);
         let (dcm, _) = fmc_dcm(&narrow, t);
@@ -492,12 +494,12 @@ fn test_coordinate_fmc_goal() {
 
     // A target on the far side of the Earth gives nadir pointing.
     let far_lon = if lon > 0.0 { lon - 180.0 } else { lon + 180.0 };
-    let far = CoordinateFMCGoal::new(-lat, far_lon, Some(0.0), Some(4.0), None).unwrap();
+    let far = CoordinateFMCGoal::new(-lat, far_lon, Some(0.0), Some(4.0), None).unwrap().with_constrain_roll(true);
     assert!((fmc_dcm(&far, 0.0).0 - fmc_nadir_dcm(0.0)).norm() < 1e-7);
 
     // A very large level stares at the target, like CoordinateGoal.
-    let stare_fmc = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(1.0e6), None).unwrap();
-    let stare = CoordinateGoal::new(lat, lon, Some(0.0)).unwrap();
+    let stare_fmc = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(1.0e6), None).unwrap().with_constrain_roll(true);
+    let stare = CoordinateGoal::new(lat, lon, Some(0.0)).unwrap().with_constrain_roll(true);
     for t in [-50.0, 0.0, 60.0] {
         let (dcm_fmc, rate_fmc) = fmc_dcm(&stare_fmc, t);
         let (dcm, rate) = fmc_dcm(&stare, t);
@@ -507,6 +509,68 @@ fn test_coordinate_fmc_goal() {
             norm3([rate_fmc[0] - rate[0], rate_fmc[1] - rate[1], rate_fmc[2] - rate[2]]) < 5e-6
         );
     }
+}
+
+/// Free roll: the boresight turns to the line of sight by the shortest arc,
+/// and the rate is the turn rate of the line of sight, checked against a
+/// finite difference of the closed-form satellite and ground motion.
+#[test]
+fn test_coordinate_goals_free_roll() {
+    type V = nalgebra::Vector3<f64>;
+    let ecef = V::from(CoordinateGoal::geodetic_to_ecef(2.0, -58.0, 0.0));
+    let position = |t: f64| -> V {
+        let state = fmc_orbit_state(t);
+        V::new(state[7], state[8], state[9])
+    };
+    let line_of_sight = |t: f64| -> V {
+        let spin = nalgebra::Rotation3::from_axis_angle(&V::z_axis(), 7.292115e-5 * t);
+        (fmc_inertial_to_fixed(0.0).transpose() * (spin * ecef) - position(t)).normalize()
+    };
+    let nadir = |t: f64| -> V { -position(t).normalize() };
+    let check = |goal: &dyn Goal, direction: &dyn Fn(f64) -> V, b: V, t: f64| {
+        let mut state = fmc_orbit_state(t);
+        let n = norm4([0.5, -0.3, 0.7, 0.2]);
+        for (value, q) in state.iter_mut().zip([0.5, -0.3, 0.7, 0.2]) {
+            *value = q / n;
+        }
+        let (q, w) = goal
+            .reference(&state, FMC_EPOCH_JD + t / 86400.0, DEFAULT_MU)
+            .unwrap();
+        let (dcm, w) = (inertial_to_body_matrix_native(q.unwrap()), V::from(w.unwrap()));
+        let z = direction(t);
+        assert!((dcm.transpose() * b - z).norm() < 1e-6);
+        let now = inertial_to_body_matrix_native([state[0], state[1], state[2], state[3]]);
+        let turn = nalgebra::Rotation3::rotation_between(&(now * z), &b).unwrap();
+        assert!((dcm - turn.matrix() * now).norm() < 1e-5);
+        let z_dot = (direction(t + 0.1) - direction(t - 0.1)) / 0.2;
+        assert!(w.dot(&b).abs() < 1e-15);
+        assert!((w - dcm * z.cross(&z_dot)).norm() < 2e-6);
+    };
+    for b in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.6, 0.0, -0.8]] {
+        let goal = CoordinateGoal::new(2.0, -58.0, None)
+            .and_then(|g| g.with_boresight(Some(b)))
+            .unwrap()
+            .with_constrain_roll(false);
+        assert!(!goal.constrain_roll());
+        for t in [0.0, 60.0] {
+            check(&goal, &line_of_sight, V::from(b), t);
+        }
+    }
+    // The target is outside this narrow pass window, so the goal is nadir.
+    let fmc = CoordinateFMCGoal::new(2.0, -58.0, None, Some(4.0), Some(1.0))
+        .unwrap()
+        .with_constrain_roll(false);
+    assert!(!fmc.constrain_roll());
+    check(&fmc, &nadir, V::z(), 40.0);
+
+    assert_eq!(
+        CoordinateGoal::new(0.0, 0.0, None).unwrap().constrain_roll(),
+        CoordinateGoal::DEFAULT_CONSTRAIN_ROLL
+    );
+    assert_eq!(
+        CoordinateFMCGoal::new(0.0, 0.0, None, None, None).unwrap().constrain_roll(),
+        CoordinateFMCGoal::DEFAULT_CONSTRAIN_ROLL
+    );
 }
 
 #[test]

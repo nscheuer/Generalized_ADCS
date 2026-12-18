@@ -1,113 +1,63 @@
 """Python-facing orchestration for the compiled C++ propagators."""
 
 import math
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
-from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
+from GenADCS.backends.shared.preparation import prepare_run, run_options
+from GenADCS.backends.shared.sensor_records import SPECS as SENSOR_SPECS
+from GenADCS.backends.shared.sensor_records import build_sensor, lower_sensor
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
+from GenADCS.backends.shared.simulationresult.field_specs import requested_diagnostics
 from GenADCS.backends.shared.simulationresult.record import (
-    check_requested_fields,
+    check_single_biases,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.simulationresult.resultsformat import (
+    ResultsFormat,
+    single_results_format,
+)
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
-    resolve_estimator_models,
-    validate_simulation_config,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 
-def _sensor_bias(sensor):
-    """The sensor's bias model when it has one (drift, random walk or scale factor), else its constant bias."""
-    model = getattr(sensor, "bias_model", None)
-    if model is None or not (
-        np.any(model.drift_rate) or np.any(model.std_bias) or np.any(model.scale_factor_error)
-    ):
-        return sensor.bias
-    model = model.copy()
-    model.bias = np.atleast_1d(np.array(sensor.bias, dtype=float))
-    return model
-
-
-def _to_cpp_sensor(sensor, sensors_mod):
-    name = type(sensor).__name__
-    cls = getattr(sensors_mod, name, None)
-    if cls is None:
-        raise TypeError(f"unsupported sensor {name!r}")
+def _to_cpp_sensor(sensor, index, sensors_mod):
+    """The sensor itself when it is already native, else a native copy of its record."""
+    record = lower_sensor(sensor, index)
+    cls = getattr(sensors_mod, SENSOR_SPECS[record.kind].name)
     if isinstance(sensor, cls):
         return sensor
-    if name in ("Gyroscope", "Magnetometer", "Accelerometer"):
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-        )
-    elif name == "CoarseSunSensor":
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.normal, sensor.sensitivity, sensor.saturation_value,
-            sensor.noise_variance, _sensor_bias(sensor), sensor.fov_half_angle,
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-            albedo=float(getattr(sensor, "albedo", 0.0)),
-            earth_radius=float(getattr(sensor, "earth_radius", 6378137.0)),
-        )
-    elif name in ("FineSunSensor", "FineEarthSensor"):
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.noise, _sensor_bias(sensor), sensor.fov_half_angles,
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-        )
-    elif name == "GNSS":
-        converted = cls(
-            sensor.noise, _sensor_bias(sensor),
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-        )
-    elif name == "AutonomousStarTracker":
-        converted = cls(
-            sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
-            fov_half_angle=sensor.fov_half_angle,
-            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-            earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
-            min_stars=int(getattr(sensor, "min_stars", 0)),
-            star_fov_half_angle=getattr(sensor, "star_fov_half_angle", np.deg2rad(10.0)),
-            star_catalogue=(None if getattr(sensor, "use_environment_catalogue", False)
-                            else getattr(sensor, "star_catalogue", None)),
-            moon_exclusion_half_angle=getattr(sensor, "moon_exclusion_half_angle", 0.0),
-        )
-    else:
-        raise TypeError(f"unsupported sensor {name!r}")
-    if not getattr(sensor, "enabled", True):
-        converted.enabled = False
-    return converted
+    return build_sensor(cls, record)
 
 
-_PLAIN_ESTIMATORS = (
+_PROCESS_ESTIMATORS = (
     "AttitudeMEKF",
     "AttitudeEKF",
     "AttitudeSequentialUKF",
     "AttitudeBatchedUKF",
     "AttitudeSequentialSRUKF",
+    "AugmentedAttitudeMEKF",
+    "AugmentedAttitudeUKF",
+    "AugmentedAttitudeSRUKF",
 )
 
 
-def _propagation_kwargs(estimator, adcs):
-    """Plain-filter propagation options; ``control_noise=None`` means each
-    actuator's ``noise``, resolved here because the native runtime has no
-    actuator noise."""
+def _propagation_kwargs(estimator, model_adcs):
+    """Use explicit control noise, a separate model's defaults, or native zeros."""
     noise = estimator.control_noise
-    if noise is None and adcs is not None:
-        noise = [float(w.noise) for w in getattr(adcs, "reaction_wheels", ())] + [
-            float(m.noise) for m in getattr(adcs, "magnetorquers", ())
+    if noise is None and model_adcs is not None:
+        noise = [float(w.noise) for w in getattr(model_adcs, "reaction_wheels", ())] + [
+            float(m.noise) for m in getattr(model_adcs, "magnetorquers", ())
         ]
     return dict(
         propagation=estimator.propagation,
@@ -119,7 +69,7 @@ def _propagation_kwargs(estimator, adcs):
 
 def _check_estimator_environment(estimator, environment):
     """Reject dynamics-model disturbance torques the environment cannot supply."""
-    if type(estimator).__name__ not in _PLAIN_ESTIMATORS:
+    if type(estimator).__name__ not in _PROCESS_ESTIMATORS:
         return
     if estimator.propagation != "dynamics":
         return
@@ -152,7 +102,7 @@ def _to_cpp_estimator(estimator, est_mod, adcs=None):
     if cls is None:
         raise TypeError(f"unsupported estimator {name!r}")
     if isinstance(estimator, cls) and (
-        name not in _PLAIN_ESTIMATORS or estimator.control_noise is not None
+        name not in _PROCESS_ESTIMATORS or estimator.control_noise is not None
     ):
         return estimator
     record = set(getattr(estimator, "record", ()))
@@ -191,8 +141,8 @@ def _to_cpp_estimator(estimator, est_mod, adcs=None):
             estimate_external_torque=estimator.estimate_external_torque,
             initial_external_torque=estimator.initial_external_torque,
             external_torque_psd=estimator.external_torque_psd,
-            inertia=estimator.inertia,
             record=record,
+            **_propagation_kwargs(estimator, adcs),
         )
         if name != "AugmentedAttitudeMEKF":
             kwargs.update(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
@@ -242,7 +192,7 @@ def _as_cpp_adcs(adcs, estimator_adcs=None, native_estimators=None):
     def convert_estimator(source):
         key = id(source)
         if key not in converted:
-            owner = (estimator_adcs or {}).get(key, adcs)
+            owner = (estimator_adcs or {}).get(key)
             converted[key] = _to_cpp_estimator(source, est_mod, owner)
             if native_estimators is not None and source is not None:
                 native_estimators[key] = converted[key]
@@ -254,7 +204,10 @@ def _as_cpp_adcs(adcs, estimator_adcs=None, native_estimators=None):
             converted[key] = _to_cpp_orbit_estimator(source, orbit_mod)
         return converted[key]
 
-    sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
+    sensors = tuple(
+        _to_cpp_sensor(sensor, index, sensors_mod)
+        for index, sensor in enumerate(getattr(adcs, "sensors", ()))
+    )
     estimator = convert_estimator(getattr(adcs, "estimator", None))
     orbit_estimator = convert_orbit_estimator(getattr(adcs, "orbit_estimator", None))
     sm = getattr(adcs, "state_machine", None)
@@ -319,7 +272,10 @@ def _prepare_model(satellite, model_satellite, environment):
         return None, None
     from .propagation.coupled_propagators._coupled_dynamics import _prepare
 
-    hardware = _prepare(model_satellite, environment, SimpleNamespace(forces=(), torques=()))
+    hardware = _prepare(
+        model_satellite, environment, SimpleNamespace(forces=(), torques=()), is_model=True
+    )
+    hardware.model_residual_dipole = getattr(model_satellite, "model_residual_dipole", None)
     adcs = model_satellite.adcs
     # Only the devices are read: the model's own flight software is ignored.
     devices = SimpleNamespace(
@@ -337,7 +293,7 @@ def _prepare_model(satellite, model_satellite, environment):
     return hardware, _as_cpp_adcs(devices)
 
 
-def _native_models(satellite, model_satellite, estimator_models, environment, backend="C"):
+def _native_models(satellite, model_satellite, entries, environment):
     """The native ADCS and the keyword arguments that carry the models.
 
     Returns ``(native_adcs, kwargs)``. ``kwargs`` is empty without a model,
@@ -346,7 +302,6 @@ def _native_models(satellite, model_satellite, estimator_models, environment, ba
     one ``(native estimator, model hardware, model ADCS)`` triple per
     estimator with a model.
     """
-    entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
     if model_satellite is satellite:
         model_satellite = None
     if model_satellite is None and all(model is None for _, model in entries):
@@ -378,20 +333,42 @@ def _native_models(satellite, model_satellite, estimator_models, environment, ba
 
 
 @records_configuration()
-def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0,
-             model_satellite=None, estimator_models=None):
+def simulate(
+    satellite,
+    environment,
+    dynamics,
+    state,
+    solver,
+    backend="C",
+    resultsformat=None,
+    seed=0,
+    model_satellite=None,
+    estimator_models=None,
+    *,
+    onboard_inputs: OnboardInputs | None = None,
+):
     """Integrate with the C++ propagator and assemble the sampled result in Python.
 
     ``model_satellite`` is the hardware the controllers and estimators assume
     and ``estimator_models`` gives single estimators their own model; see the
     Python backend's ``simulate``.
     """
-    backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
-    if backend != "C":
-        raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
-    validate_simulation_config(satellite, backend, solver, dynamics)
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    backend, seed = run_options(backend, seed, "C")
+    entry_models = prepare_run(
+        satellite,
+        environment,
+        dynamics,
+        solver,
+        resultsformat,
+        backend,
+        model_satellite,
+        estimator_models,
+    )
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
+    warn_if_mekf_step_unreliable(satellite, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -408,15 +385,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if not isinstance(resultsformat, ResultsFormat):
         raise TypeError("resultsformat must be a ResultsFormat")
     _check_adcs_estimators(satellite.adcs, environment)
+    flight = flight_view(satellite, onboard_inputs)
+    if model_satellite is satellite:
+        model_satellite = None
     if isinstance(resultsformat.N, bool) or not isinstance(resultsformat.N, int) or resultsformat.N < 1:
         raise ValueError("ResultsFormat.N must be a positive integer")
     adcs = getattr(satellite, "adcs", None)
-    estimator = getattr(adcs, "estimator", None)
-    if estimator is not None and estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in estimator.record})
-    orbit_estimator = getattr(adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, "C")
@@ -424,35 +400,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
         raise ValueError("ADCSSubsystem.N must be positive")
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
-        raise ValueError("seed must be an unsigned 64-bit integer")
-    seed = int(seed)
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
     separate = is_solver and getattr(solver, "coupled", None) is None
     propagator = None
     sensor_rows = None
-    diagnostic_fields = {
-        name for name in (
-            "estimated_attitude", "estimated_rate", "estimated_covariance",
-            "estimated_attitude_covariance", "estimated_rate_covariance",
-            "estimated_sensor_biases", "estimated_inertia",
-            "estimated_residual_dipole", "estimated_external_torque",
-            "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-            "measurement_innovation", "measurement_innovation_covariance",
-            "normalized_innovation_squared", "normalized_estimation_error_squared",
-            "measurement_residual", "kalman_gain", "expected_reading_missing",
-            "obc_mode", "adcs_mode", "adcs_goal",
-            "goal_attitude", "goal_rate",
-            "feedforward_torque", "feedforward_attitude", "feedforward_rate",
-            "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
-            "thruster_enabled",
-        ) if getattr(resultsformat, name)
-    }
+    diagnostic_fields = requested_diagnostics(resultsformat)
     if separate:
         if getattr(solver, "orbital", None) is None or getattr(solver, "attitude", None) is None:
             raise TypeError("separate Solver requires orbital and attitude solvers")
@@ -518,9 +473,10 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
                 raise ValueError("Sun-pointing reference attitude requires an ephemeris")
             attitude_mode = {0: "nadir", 1: "along-track", 2: "sun"}[attitude.mode]
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
-        runtime = _prepare(satellite, environment, dynamics)
+
+        runtime = _prepare(flight, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, estimator_models, environment
+            flight, model_satellite, entry_models, environment
         )
         sgp4_tle = None
         sgp4_residual_s = 0.0
@@ -548,9 +504,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         if prop_name not in ("CoupledRK4Propagator", "CoupledDOP853Propagator"):
             raise TypeError("native coupled simulation requires RK4 or DOP853")
         adaptive = prop_name == "CoupledDOP853Propagator"
-        runtime = _prepare(satellite, environment, dynamics)
+        runtime = _prepare(flight, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, estimator_models, environment
+            flight, model_satellite, entry_models, environment
         )
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])

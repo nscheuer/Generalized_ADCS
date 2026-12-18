@@ -226,6 +226,7 @@ fn step_skips_disabled_sensors_and_consumes_direction_sensors() {
         enabled: vec![false],
         offsets: vec![0],
         reference: vec![[0.0; 3]],
+        ..SensorConfig::default()
     };
     let (q_skip, w_skip, _) = step(
         [1.0, 0.0, 0.0, 0.0],
@@ -252,6 +253,7 @@ fn step_skips_disabled_sensors_and_consumes_direction_sensors() {
         enabled: vec![true; 3],
         offsets: vec![0, 3, 4],
         reference: vec![[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        ..SensorConfig::default()
     };
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let (q_dir, _, p_dir) = step(

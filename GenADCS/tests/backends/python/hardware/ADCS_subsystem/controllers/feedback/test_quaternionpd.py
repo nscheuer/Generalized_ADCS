@@ -8,6 +8,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.feedback import
     FB_QUATERNION_PD,
     quaternion_pd_step,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.feedback.feedback import (
+    to_gain_matrix,
+)
 
 _step = getattr(quaternion_pd_step, "py_func", quaternion_pd_step)
 
@@ -18,9 +21,20 @@ def test_quaternion_pd_gain_validation() -> None:
     kp, kd = fb.to_matrices()
     assert kp.shape == (3, 3) and kd.shape == (3, 3)
     with pytest.raises(ValueError):
-        QuaternionPD(kp=0.0, kd=1.0)
+        QuaternionPD(kp=np.nan, kd=1.0)
     with pytest.raises(ValueError):
-        QuaternionPD(kp=0.5, kd=-0.1)
+        QuaternionPD(kp=0.5, kd=np.inf)
+
+
+def test_explicit_definiteness_checks_remain_available() -> None:
+    with pytest.raises(ValueError, match="positive definite"):
+        to_gain_matrix(0.0, "kp", require_spd=True)
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        to_gain_matrix(-1.0, "kd", require_spd=False)
+    gain = 1e-9 * np.array([[1, 9, 0], [0, 1, 0], [0, 0, 1]])
+    np.testing.assert_array_equal(QuaternionPD(0.0, gain).kd, gain)
+    with pytest.raises(ValueError, match="symmetric"):
+        to_gain_matrix(gain, "kd", require_spd=False)
 
 
 def test_quaternion_pd_step_restoring_and_gyroscopic_torque() -> None:

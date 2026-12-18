@@ -49,6 +49,27 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
 
+## Magnetic controllers
+
+`Wisniewski` is again the 0.2.2 sliding-mode law, with the same gains
+`lambda_s` and `lambda_q`, so 0.2.2 gains carry over. Two things differ, as for
+`Lovera`: the gyroscopic term is opt-in (below), and when a magnetorquer reaches
+its limit 3.0 clips each magnetorquer on its own, so the dipole direction can
+change, where 0.2.2 scaled the whole dipole down. The constant-gain PD law with
+`kp` and `kd` that carried the name during 3.0 development is now
+`WisniewskiPD`, and runs saved with it load as `WisniewskiPD`. See
+[Wisniewski](../backends/hardware/controllers/wisniewski.md).
+
+Version 0.2 always added the gyroscopic torque in `Lovera` and `Wisniewski`.
+Both now leave it out by default. Magnetorquers can only produce the
+part perpendicular to the magnetic field, and that part can slow down settling
+or, with stored wheel momentum, worsen the pointing. Pass
+`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+larger wheel momentum, so compare both. Saved configurations without the option
+load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
+gyroscopic torque. The option does not add feedforward for a changing
+reference rate.
+
 ## The simulation call
 
 0.2.2:
@@ -76,13 +97,15 @@ result = simulate(satellite, environment, dynamics, state, solver, backend="Pyth
 | Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |
 | Output | `SimulationResults` | `SimulationResult`: `result.satellites["sat_000"]`, with `times_s` and `fields[...]`. `ResultsFormat` selects what is recorded. |
 
-The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed on the seed, the tick and the sensor index, so a run does not depend on the recording interval.
+The 3.0 `simulate` also takes `resultsformat` and `seed`. The seed, tick and sensor index select the random draw for each sensor. Changing the recording interval preserves these draws. Coupled DOP853 interpolates output between accepted steps. The default maximum step now equals `dt`. Pass `max_step=np.inf` for unrestricted adaptive growth, and check convergence before relying on the result. See {ref}`dop853-recording`.
 
 ### Checking a port against an earlier run
 
 - **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
+- **Ground pointing.** `Coordinate_Goal` left roll free and so does `CoordinateGoal` by default. Pass `constrain_roll=True` to put body +X along the projected velocity.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
+- **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
 ## Names

@@ -25,6 +25,7 @@ _CONTROLLERS = (
     "mode_switching_attitude",
     "mrp_l2_nadir",
     "wisniewski",
+    "wisniewski_pd",
 )
 _CASES = [
     *(f"{_ADCS}.controllers.example_{name}" for name in _CONTROLLERS),

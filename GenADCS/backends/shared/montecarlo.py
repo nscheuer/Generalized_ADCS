@@ -13,7 +13,15 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.constellation import one_member_thread
 from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
+from GenADCS.backends.shared.estimator_overrides import override_arguments, prepare_overrides
+from GenADCS.backends.shared.montecarlo_model import (
+    custom_inputs,
+    ensemble_models,
+    model_arguments,
+)
+from GenADCS.backends.shared.onboard_inputs import FleetInputs, OnboardInputs, member_inputs
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
@@ -168,6 +176,8 @@ _GEOMETRY_MODEL_FIELDS: dict[str, tuple[str, ...]] = {
     "StaticGravityGradientModel": ("inertia",),
     "ProjectedAreaDragForceModel": ("panels", "center_of_mass"),
     "ProjectedAreaDragTorqueModel": ("panels", "center_of_mass"),
+    "SentmanDragForceModel": ("panels", "center_of_mass"),
+    "SentmanDragTorqueModel": ("panels", "center_of_mass"),
     "ProjectedAreaSRPForceModel": ("center_of_mass",),
     "ProjectedAreaSRPTorqueModel": ("center_of_mass",),
     "LunisolarForceModel": ("mass",),
@@ -190,6 +200,14 @@ def _rebuild_geometry_model(
         return type(model)(geom, environment, model.degrees)
     if name == "LunisolarForceModel":
         return type(model)(geom, model.ephemeris)
+    if name in ("SentmanDragForceModel", "SentmanDragTorqueModel"):
+        return type(model)(
+            geom,
+            gas_temperature=model.gas_temperature,
+            wall_temperature=model.wall_temperature,
+            accommodation=model.accommodation,
+            molecular_mass_amu=model.molecular_mass_amu,
+        )
     return type(model)(geom)
 
 
@@ -435,13 +453,21 @@ def _apply_mc_config(
         recorded["residual_dipole"] = _json_safe(dipole)
 
     if config.custom is not None:
-        new_sat, new_dyn, new_state = config.custom(rng, new_sat, new_dyn, new_state)
+        # The callback may edit nested devices in place. Copy all three inputs
+        # together to retain shared geometry within the run and isolate draws.
+        inputs = custom_inputs(new_sat, new_dyn, new_state)
+        new_sat, new_dyn, new_state = config.custom(rng, *inputs)
 
     return new_sat, new_dyn, new_state, recorded
 
 
-def _run_seed(base_seed: int, run_idx: int) -> int:
-    return (base_seed + run_idx * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+def _noise_seed(base_seed: int, slot: int) -> int:
+    """Advance by ``slot`` noise streams, wrapping in unsigned 64-bit arithmetic.
+
+    The odd stride permutes all 2**64 seeds. Run r starts at slot r*S for
+    S satellites, so adding member offset i selects the unique slot r*S + i.
+    """
+    return (base_seed + slot * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
 
 
 def _copy_propagator_with_dt(propagator: Any, dt: float) -> Any:
@@ -502,7 +528,8 @@ def _apply_timing(
         if coupled is None:
             new_solver = replace(new_solver, tf=drawn_tf)
         else:
-            new_solver = replace(new_solver, coupled=replace(coupled, tf=drawn_tf))
+            # The CoupledSolver's tf is the one used, so drop the copy on the Solver.
+            new_solver = replace(new_solver, coupled=replace(coupled, tf=drawn_tf), tf=None)
         recorded["tf"] = drawn_tf
     return new_solver
 
@@ -514,6 +541,10 @@ class _MCContext:
     solver: Any
     resultsformat: ResultsFormat | None
     backend: str
+    models: tuple[Any, ...]
+    is_constellation: bool
+    estimator_overrides: tuple = ()
+    onboard_inputs: FleetInputs = None
 
 
 # Process workers receive this once on startup. Concurrent callers and thread
@@ -532,6 +563,9 @@ def _mc_context(
     resultsformat: ResultsFormat | None,
     backend: str,
     is_constellation: bool,
+    models: tuple[Any, ...],
+    estimator_overrides: tuple = (),
+    onboard_inputs: FleetInputs = None,
 ) -> _MCContext:
     if backend == "Python":
         from GenADCS.backends.python.simulate import simulate as single_sim
@@ -545,7 +579,15 @@ def _mc_context(
     else:
         raise ValueError(f"unsupported backend: {backend!r}")
     return _MCContext(
-        const_sim if is_constellation else single_sim, environment, solver, resultsformat, backend
+        const_sim if is_constellation else single_sim,
+        environment,
+        solver,
+        resultsformat,
+        backend,
+        models,
+        is_constellation,
+        estimator_overrides,
+        onboard_inputs,
     )
 
 
@@ -560,7 +602,16 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
         c_sat, context.environment, c_dyn, c_state,
         c_solver if c_solver is not None else context.solver,
         backend=context.backend, resultsformat=context.resultsformat, seed=c_seed,
+        onboard_inputs=context.onboard_inputs,
+        **model_arguments(context.models, c_sat, c_dyn, context.is_constellation),
+        **override_arguments(context.estimator_overrides, c_sat, context.is_constellation),
     )
+
+
+def _exec_mc_worker(case: tuple[Any, ...], context: _MCContext | None = None) -> SimulationResult:
+    """Run one case in a pool. The workers already fill the processor."""
+    with one_member_thread():
+        return _exec_mc_case(case, context)
 
 
 def _mute_progress(solver: Any) -> Any:
@@ -574,7 +625,7 @@ def _mute_progress(solver: Any) -> Any:
         try:
             quiet = copy.copy(quiet)
             quiet.progress = False
-        except Exception:
+        except (AttributeError, TypeError):  # cannot be copied, or progress is read-only
             pass
     inner = getattr(quiet, "coupled", None)
     if inner is not None and getattr(inner, "progress", False):
@@ -584,7 +635,7 @@ def _mute_progress(solver: Any) -> Any:
             inner = copy.copy(inner)
             inner.progress = False
             quiet.coupled = inner
-        except Exception:
+        except (AttributeError, TypeError):
             pass
     return quiet
 
@@ -617,11 +668,25 @@ def simulate_mc(
     seed: int | np.integer = 0,
     max_workers: int | None = None,
     progress: bool = False,
+    model_satellite: Any = None,
+    model_satellites: Any = None,
+    estimator_models: Any = None,
+    onboard_inputs: FleetInputs = None,
 ) -> MonteCarloResult:
     """Run ``n_runs`` randomized simulations in parallel across any backend.
 
     Supports both single-satellite (``state`` is a ``State``) and constellation
     (``state`` is a ``Sequence[State]``) Monte Carlo ensembles.
+
+    Hardware draws perturb the plant. Onboard calculations use the design
+    supplied before sampling, with nominal sensor and thruster calibration.
+    For a known calibration, pass a fixed ``model_satellite``. The explicit
+    choice ``"as_built"`` gives the controller and estimators each sampled
+    spacecraft. For fleets, ``model_satellites`` accepts one choice to
+    broadcast or one per member. State and estimator-prior draws still apply.
+    Use ``estimator_models`` as in ``simulate`` (one mapping or iterable of
+    pairs per spacecraft for a fleet). Name estimators from the design.
+    Each named model stays fixed. A pair with ``None`` uses the drawn plant.
     """
     if isinstance(n_runs, bool) or not isinstance(n_runs, int) or n_runs < 1:
         raise ValueError("n_runs must be a positive integer")
@@ -656,8 +721,34 @@ def simulate_mc(
         else:
             cfg_list = [mc_config] * n_sats
     else:
+        n_sats = 1
         if isinstance(mc_config, Sequence):
             raise TypeError("mc_config sequence is only valid for constellation simulations")
+
+    if is_constellation:
+        member_inputs(onboard_inputs, n_sats)
+    elif onboard_inputs is not None and not isinstance(onboard_inputs, OnboardInputs):
+        raise TypeError("onboard_inputs must be OnboardInputs")
+
+    if n_runs * n_sats > 2**64:
+        raise ValueError("n_runs * n_sats must not exceed 2**64 distinct noise seeds")
+
+    if is_constellation:
+        if model_satellite is not None:
+            raise TypeError("use model_satellites for a constellation")
+        models = ensemble_models(sat_list, dyn_list, cfg_list, model_satellites)
+        overrides = prepare_overrides(sat_list, dyn_list, cfg_list, estimator_models, backend)
+    else:
+        if model_satellites is not None:
+            raise TypeError("use model_satellite for a single satellite")
+        models = ensemble_models([satellite], [dynamics], [mc_config], model_satellite)
+        overrides = prepare_overrides(
+            [satellite],
+            [dynamics],
+            [mc_config],
+            None if estimator_models is None else [estimator_models],
+            backend,
+        )
 
     # Each timing field is shared across the constellation. The first config
     # that specifies a field supplies it, even if dt and tf come from different configs.
@@ -676,7 +767,7 @@ def simulate_mc(
     cases: list[tuple[Any, ...]] = []
     config_failures: list[tuple[int, BaseException]] = []
     for r in range(n_runs):
-        r_seed = _run_seed(base_seed, r)
+        r_seed = _noise_seed(base_seed, r * n_sats)
         rng = np.random.default_rng(np.random.SeedSequence([base_seed, r]))
         if is_constellation:
             r_sats, r_dyns, r_states = [], [], []
@@ -696,7 +787,7 @@ def simulate_mc(
                     if sub:
                         r_params[f"sat_{i:03d}"] = sub
                 run_solver = _apply_timing(timing_config, base_solver, rng, r_params)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 if sub:
                     r_params[f"sat_{i:03d}"] = sub
@@ -712,14 +803,21 @@ def simulate_mc(
                     environment=environment, recorded=rec,
                 )
                 run_solver = _apply_timing(timing_config, base_solver, rng, rec)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 cases.append((None, None, None, r_seed, rec, run_solver))
                 continue
             cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
     context = _mc_context(
-        environment, base_solver, resultsformat, backend, is_constellation
+        environment,
+        base_solver,
+        resultsformat,
+        backend,
+        is_constellation,
+        models,
+        overrides,
+        onboard_inputs,
     )
 
     runs: list[SimulationResult | None] = [None] * n_runs
@@ -761,7 +859,7 @@ def simulate_mc(
             if case[0] is not None:
                 try:
                     runs[r] = _exec_mc_case(case, context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(r, exc)
             if progress:
                 print(f"\rMonte Carlo ({backend}): {r + 1}/{n_runs}", end="", flush=True)
@@ -775,7 +873,7 @@ def simulate_mc(
             if cases[0][0] is not None:
                 try:
                     runs[0] = _exec_mc_case(cases[0], context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(0, exc)
             start_idx = 1
             if progress:
@@ -799,7 +897,7 @@ def simulate_mc(
             shutdown_done = False
             try:
                 futures = {
-                    executor.submit(_exec_mc_case, cases[r], task_context): r
+                    executor.submit(_exec_mc_worker, cases[r], task_context): r
                     for r in range(start_idx, n_runs)
                     if cases[r][0] is not None
                 }
@@ -809,7 +907,7 @@ def simulate_mc(
                         runs[idx] = fut.result()
                     except KeyboardInterrupt:
                         raise
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                         _record_failure(idx, exc)
                     completed += 1
                     if progress:

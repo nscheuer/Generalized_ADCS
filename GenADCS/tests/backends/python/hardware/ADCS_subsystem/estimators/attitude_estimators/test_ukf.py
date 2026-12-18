@@ -365,9 +365,7 @@ def test_ukf_kernels_reject_invalid_alpha_and_kappa(alpha: float, kappa: float, 
         )
 
 
-def test_ukf_singular_star_tracker_update_warning_names_the_sensor(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
+def test_ukf_singular_star_tracker_update_warning_names_the_sensor() -> None:
     tracker = AutonomousStarTracker(
         np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-6, np.zeros(3)
     )
@@ -375,10 +373,17 @@ def test_ukf_singular_star_tracker_update_warning_names_the_sensor(
         [tracker], Environment(ephemeris=cast(EphemerisModel, object()))
     )
     config[4][:] = 0.0  # zero noise and zero covariance give a singular innovation
-    step(IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros((3, 3)), 0.0, IDENTITY.copy(), config)
-    out = capfd.readouterr().out
-    assert "sequential UKF star tracker update skipped (innovation covariance is singular)" in out
-    assert "gyro" not in out
+    with pytest.warns(RuntimeWarning) as caught:
+        step(
+            IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros((3, 3)), 0.0, IDENTITY.copy(), config
+        )
+    message = (
+        "measurement update of sensor 0 skipped "
+        "(singular innovation covariance or non-finite prediction)"
+    )
+    assert [str(w.message) for w in caught] == [message]
+
+
 # One tick from a wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth)
 # off boresight, outside the +-60 deg fields of view. Expected values come from an
 # independent numpy UKF (textbook scaled unscented transform on the plain atan2
@@ -510,8 +515,10 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     # The pinned values below are for alpha = 1, beta = 2, kappa = 0 (the weights of
     # the numpy filter that produced them), so the tuning is passed explicitly.
     tuning = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
+    # Underweighting off: the plain unscented update.
     q1, w1, p1 = step(
-        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs, **tuning
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs,
+        fine_sensor_underweighting=False, **tuning,
     )
     np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
@@ -542,3 +549,12 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     q_pred, _, p_pred = predict(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
     np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
     np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
+
+
+def test_unrepresentable_correlation_does_not_drop_the_off_diagonals():
+    # A deliberately broken internal covariance has finite entries, but
+    # P_01 / sqrt(P_00 P_11) exceeds the range of a double.
+    p = np.eye(6) * 1e-300
+    p[0, 1] = p[1, 0] = 1e100
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="correlation"):
+        predict(IDENTITY, np.zeros(3), p, np.zeros((3, 3)), 1.0)

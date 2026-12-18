@@ -2,14 +2,15 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::AUGMENTED_DIAGNOSTIC_FIELDS;
 use super::augmented_attitude_mekf_py::{
-    dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_inertia_vec6,
-    parse_meta, parse_psd_spec, vector,
+    dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_bias_map,
+    parse_inertia_vec6, parse_meta, parse_psd_spec, vector,
 };
 use super::augmented_attitude_srukf::{self, AugmentedAttitudeSRUKF};
 use super::base::{AttitudeEstimator, DIAGNOSTIC_FIELDS};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
@@ -57,7 +58,8 @@ impl PyAugmentedAttitudeSRUKF {
             inner.base.acceleration_psd,
             Vec::new(),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_options(slf.as_ref().inner.options.clone());
         let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
             .add_subclass(Self { inner });
         handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
@@ -82,7 +84,10 @@ impl PyAugmentedAttitudeSRUKF {
         estimate_external_torque=false,
         initial_external_torque=None,
         external_torque_psd=None,
+        propagation="dynamics",
         inertia=None,
+        disturbance_torques=None,
+        control_noise=None,
         alpha=1.0,
         beta=2.0,
         kappa=None,
@@ -105,7 +110,10 @@ impl PyAugmentedAttitudeSRUKF {
         estimate_external_torque: bool,
         initial_external_torque: Option<&PyAny>,
         external_torque_psd: Option<&PyAny>,
+        propagation: &str,
         inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
         alpha: f64,
         beta: f64,
         kappa: Option<f64>,
@@ -137,10 +145,16 @@ impl PyAugmentedAttitudeSRUKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let nom_j = match inertia {
-            Some(v) if !v.is_none() => Some(matrix::<3, 3>(py, v, "inertia")?),
-            _ => None,
-        };
+        let options = super::base_py::propagation_options(
+            py, propagation, inertia, disturbance_torques, control_noise,
+        )?;
+        if options.propagation == super::process_model::Propagation::ConstantRate
+            && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
+        {
+            return Err(PyValueError::new_err(
+                "estimating inertia, dipole or external torque requires dynamics propagation",
+            ));
+        }
         let rec = match record {
             Some(v) if !v.is_none() => v.extract::<Vec<String>>()?,
             _ => Vec::new(),
@@ -162,7 +176,7 @@ impl PyAugmentedAttitudeSRUKF {
             estimate_external_torque,
             init_t,
             t_psd,
-            nom_j,
+            options.inertia,
             alpha,
             beta,
             kappa,
@@ -171,7 +185,8 @@ impl PyAugmentedAttitudeSRUKF {
         .map_err(PyValueError::new_err)?;
 
         let base = AttitudeEstimator::new(q, w, [[0.0; 6]; 6], acc_psd, Vec::new())
-            .map_err(PyValueError::new_err)?;
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
     }
 
@@ -400,14 +415,14 @@ fn predict_augmented_srukf(
     beta: f64,
     kappa: Option<f64>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
     let kappa = kappa.unwrap_or(3.0 - n_total as f64);
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
-    let meta = parse_meta(py, aug_meta)?;
+    let meta = parse_meta(py, aug_meta, aug_v.len(), n_total, apsd_v.len())?;
     let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
     let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
     let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
@@ -453,23 +468,14 @@ fn step_augmented_srukf(
     beta: f64,
     kappa: Option<f64>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
     let kappa = kappa.unwrap_or(3.0 - n_total as f64);
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
-    let meta = parse_meta(py, aug_meta)?;
-    let sbm_rows: Vec<Vec<i64>> = py
-        .import("numpy")?
-        .call_method1("asarray", (sensor_bias_map, "int64"))?
-        .call_method0("tolist")?
-        .extract()?;
-    let sbm: Vec<[isize; 2]> = sbm_rows
-        .into_iter()
-        .map(|r| [r[0] as isize, r[1] as isize])
-        .collect();
+    let meta = parse_meta(py, aug_meta, aug_v.len(), n_total, apsd_v.len())?;
     let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
     let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
     let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
@@ -479,6 +485,7 @@ fn step_augmented_srukf(
         .call_method0("ravel")?
         .extract()?;
     let cfg = parse_sensor_config(py, sensor_config, references)?;
+    let sbm = parse_bias_map(py, sensor_bias_map, &cfg.code, meta.n_bias)?;
     // Row 0 of `references` is the inertial magnetic field, as in the Python kernel.
     let mag_i = match references {
         Some(refs) if !refs.is_none() => matrix::<3, 3>(py, refs, "references")?[0],
@@ -486,10 +493,11 @@ fn step_augmented_srukf(
     };
 
     let (qn, wn, an, pn) = augmented_attitude_srukf::step_augmented_srukf(
-        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h,
-        mag_i, dt, &reading, &cfg, alpha, beta, kappa,
+        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h, mag_i,
+        dt, &reading, &cfg, alpha, beta, kappa,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &cfg)?;
 
     let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
     let tuple = [

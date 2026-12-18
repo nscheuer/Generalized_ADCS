@@ -1,12 +1,12 @@
 #include "attitude_mekf.hpp"
+#include "skipped_updates_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 namespace py = pybind11;
 using namespace omni::hardware::estimator;
 void bind_estimator_mekf(py::module_ &m) {
-  m.def("sample", &AttitudeMEKF::sample,
-        py::call_guard<py::gil_scoped_release>());
+  m.def("sample", counted_sample(&AttitudeMEKF::sample));
   py::class_<Sensor>(m, "Sensor")
       .def(py::init<>())
       .def_readwrite("code", &Sensor::code)
@@ -24,8 +24,8 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("saturation", &Sensor::saturation)
       .def_readwrite("noise_std", &Sensor::noise_std);
   py::class_<AttitudeMEKF, AttitudeEstimator>(m, "AttitudeMEKF")
-      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
-                       py::object a, std::set<std::string> record, std::string propagation,
+      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object a,
+                       py::iterable record, std::string propagation,
                        std::optional<Eigen::Matrix3d> inertia,
                        std::vector<std::string> disturbance_torques,
                        std::optional<Eigen::VectorXd> control_noise) {
@@ -35,13 +35,15 @@ void bind_estimator_mekf(py::module_ &m) {
              } else {
                psd = a.cast<Eigen::Matrix3d>();
              }
-             return AttitudeMEKF(q, w, p, psd, record,
+             std::set<std::string> fields;
+             for (const auto name : record)
+               fields.insert(py::cast<std::string>(name));
+             return AttitudeMEKF(q, w, p, psd, std::move(fields),
                  PropagationOptions::make(propagation, inertia,
                                           disturbance_torques, control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
-           py::arg("acceleration_psd"), py::kw_only(),
-           py::arg("record") = std::set<std::string>{},
+           py::arg("acceleration_psd"), py::kw_only(), py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
            py::arg("disturbance_torques") = std::vector<std::string>{},
@@ -72,10 +74,11 @@ void bind_estimator_mekf(py::module_ &m) {
             .state;
     return py::make_tuple(s.quaternion, s.rate, s.covariance);
   });
-  m.def("step",
-        [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a,
-           double dt, Eigen::VectorXd readings, std::vector<Sensor> sensors) {
-          auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, sensors);
-          return py::make_tuple(s.quaternion, s.rate, s.covariance);
-        });
+  m.def("step", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a, double dt,
+                   Eigen::VectorXd readings, std::vector<Sensor> sensors) {
+    const CountedSensors counted(std::move(sensors));
+    auto s = AttitudeMEKF::step({q, w, p}, a, dt, readings, counted.sensors());
+    counted.warn();
+    return py::make_tuple(s.quaternion, s.rate, s.covariance);
+  });
 }

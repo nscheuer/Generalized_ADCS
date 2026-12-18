@@ -18,6 +18,8 @@ except ModuleNotFoundError as exc:
     hint = "From the GenADCS source root, run 'just -f build.cpp.just build' in this environment."
     raise ModuleNotFoundError(f"{exc}. {hint}", name=exc.name, path=exc.path) from exc
 
+from GenADCS.backends.shared._body_disturbances import noise_profile
+
 from .._body_disturbances import finite_vector, noise_factor
 
 
@@ -31,7 +33,7 @@ class BodyFixedForceModel:
 
     :param force_b: Nominal force in body coordinates [N].
     :param point_b: Point of application in body coordinates [m], or ``None``.
-    :param noise: ``None``, ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance)`` [N].
+    :param noise: ``None``, ``GaussianWhiteNoise(sigma)`` or ``Noise(covariance, mean, bounds)`` [N].
     """
 
     def __init__(self, force_b, point_b=None, noise=None):
@@ -50,6 +52,6 @@ class BodyFixedForceModel:
         )
         force_i, torque_b = body_fixed_force(
             np.asarray(q_b_from_i, dtype=np.float64), self.force_b, arm,
-            self.noise_factor, int(seed), int(tick), int(stream),
+            self.noise_factor, int(seed), int(tick), int(stream), noise_profile(self.noise),
         )
         return np.asarray(force_i), np.asarray(torque_b)

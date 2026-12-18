@@ -1,6 +1,7 @@
 //! Rust-native common configuration for three-axis sensors.
 use super::bias_model;
 use bias_native::bias::Bias;
+use math_native::qnormalize_checked as normalize;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sensor {
@@ -26,14 +27,26 @@ impl Sensor {
         noise: &[Vec<f64>],
         bias: &[f64],
     ) -> Result<Self, &'static str> {
-        if position.len() != 3 || orientation.len() != 4 || misalignment.len() != 4 {
-            return Err("position must have 3 components and quaternions 4");
+        if position.len() != 3 {
+            return Err("position must have 3 components");
         }
-        if noise.len() != 3 || noise.iter().any(|row| row.len() != 3) || bias.len() != 3 {
-            return Err("noise must be a 3x3 covariance and bias a 3-vector");
+        if orientation.len() != 4 {
+            return Err("orientation must have 4 components");
         }
-        if saturation_value <= 0.0 {
+        if misalignment.len() != 4 {
+            return Err("misalignment must have 4 components");
+        }
+        if noise.len() != 3 || noise.iter().any(|row| row.len() != 3) {
+            return Err("noise must be a 3x3 covariance");
+        }
+        if bias.len() != 3 {
+            return Err("bias must have 3 components");
+        }
+        if saturation_value.is_nan() || saturation_value <= 0.0 {
             return Err("saturation_value must be positive");
+        }
+        if noise.iter().flatten().any(|value| !value.is_finite()) {
+            return Err("noise covariance must be finite");
         }
         let position = [position[0], position[1], position[2]];
         let orientation = normalize([
@@ -41,13 +54,13 @@ impl Sensor {
             orientation[1],
             orientation[2],
             orientation[3],
-        ]);
+        ])?;
         let misalignment = normalize([
             misalignment[0],
             misalignment[1],
             misalignment[2],
             misalignment[3],
-        ]);
+        ])?;
         let noise = std::array::from_fn(|i| std::array::from_fn(|j| noise[i][j]));
         let bias = [bias[0], bias[1], bias[2]];
         Ok(Self {
@@ -91,9 +104,4 @@ impl Sensor {
     pub fn availability(&self) -> bool {
         self.enabled
     }
-}
-
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let norm = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / norm)
 }

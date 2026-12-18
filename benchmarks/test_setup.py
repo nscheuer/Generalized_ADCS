@@ -26,9 +26,7 @@ class TestSetup(unittest.TestCase):
             folder.mkdir(parents=True)
             self.stub("python", "exit 1", folder)
             self.stub("pip", f'echo {key} "$@"', folder)
-            (folder / "activate").write_text(
-                'export PATH="$PWD/.bench/genadcs3/bin:$PATH"\n'
-            )
+            (folder / "activate").write_text('export PATH="$PWD/.bench/genadcs3/bin:$PATH"\n')
 
     def stub(self, name, body, folder=None):
         path = (folder or self.bin) / name

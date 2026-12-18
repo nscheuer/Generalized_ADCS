@@ -1,7 +1,10 @@
 """Select recorded fields and full-dt sampling interval for a simulation."""
 
-from dataclasses import dataclass, fields, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any
+
+from .field_specs import FIELD_SPECS
 
 
 @dataclass(frozen=True, slots=True)
@@ -10,8 +13,11 @@ class ResultsFormat:
 
     Each Boolean option selects the field of the same name. By default
     the simulation records attitude, body rate and wheel momenta. The
-    positive integer ``N`` sets the spacing in full solver steps, starting
-    at zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    positive integer ``N`` sets the spacing to ``N * dt`` seconds from time
+    zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    Coupled DOP853 ends steps at recording times. Changing ``N`` can
+    therefore change the numerical trajectory. For identical histories
+    at common times, record once and select rows from that run.
 
     Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
     in newton metres in the body frame, about the centre of mass. Each
@@ -40,6 +46,9 @@ class ResultsFormat:
 
     ``thruster_enabled`` has one column per thruster (1 firing, 0 off).
     """
+
+    #: Read-only descriptions shared by every backend. Not a constructor option.
+    field_specs = FIELD_SPECS
 
     satellite_attitude: bool = True
     satellite_rate: bool = True
@@ -128,13 +137,45 @@ class ResultsFormat:
     environmental_torque: bool = False
     AOCS_force: bool = False
     AOCS_torque: bool = False
+    skipped_measurements: bool = False
+    sensor_biases: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:
             raise ValueError("N must be a positive integer")
-        for name in (field.name for field in fields(self) if field.name != "N"):
+        for name in FIELD_SPECS:
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a bool")
+
+
+def estimators_of(satellite: Any, attribute: str) -> list[Any]:
+    """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
+    ``"estimator"`` or ``"orbit_estimator"``."""
+    adcs = getattr(satellite, "adcs", None)
+    found = [getattr(adcs, attribute, None)]
+    machines = [getattr(adcs, "state_machine", None)]
+    machines.append(getattr(getattr(satellite, "obc", None), "state_machine", None))
+    for machine in machines:
+        for mode in getattr(machine, "modes", None) or ():
+            found.append(getattr(mode, attribute, None))
+    return [e for e in found if e is not None]
+
+
+def fleet_results_format(
+    resultsformat: ResultsFormat | None, satellites: Sequence[Any]
+) -> ResultsFormat:
+    """Collect shared attitude requests before checking the first satellite.
+
+    Orbit diagnostics stay local to the member that requested them.
+    """
+    fmt = ResultsFormat() if resultsformat is None else resultsformat
+    fields = {
+        name: True
+        for satellite in satellites
+        for estimator in estimators_of(satellite, "estimator")
+        for name in getattr(estimator, "record", ()) or ()
+    }
+    return replace(fmt, **fields) if fields else fmt
 
 
 def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFormat:
@@ -143,3 +184,8 @@ def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFo
     if estimator is None or not estimator.record:
         return resultsformat
     return replace(resultsformat, **{name: True for name in estimator.record})
+
+
+def single_results_format(resultsformat: ResultsFormat | None, satellite: Any) -> ResultsFormat:
+    """Include the same mode, subsystem and orbit requests as a one-member fleet."""
+    return with_orbit_record(fleet_results_format(resultsformat, (satellite,)), satellite)

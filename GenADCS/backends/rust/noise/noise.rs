@@ -1,7 +1,5 @@
 //! Rust-native covariance noise model.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 /// Gaussian covariance noise model with Cholesky factorization.
 ///
 /// `apply` adds `n = clip(mean + L z, lower, upper)` with `z ~ N(0, I)`. The
@@ -17,6 +15,10 @@ pub struct Noise {
     pub mean: Option<Vec<f64>>,
     /// Per-axis `(lower, upper)` limits on the noise sample, if configured.
     pub bounds: Option<(Vec<f64>, Vec<f64>)>,
+    /// Seed of this object's standalone draws, zero by default as in Python and C++.
+    pub seed: u64,
+    /// Number of standalone draws taken since the seed was set.
+    pub tick: u64,
 }
 
 fn broadcast(
@@ -42,6 +44,8 @@ impl Noise {
                 cholesky_factor: None,
                 mean: None,
                 bounds: None,
+                seed: 0,
+                tick: 0,
             });
         };
         let n = cov.len();
@@ -73,7 +77,14 @@ impl Noise {
             cholesky_factor: Some(l),
             mean: None,
             bounds: None,
+            seed: 0,
+            tick: 0,
         })
+    }
+    /// Set the seed and restart this object's standalone draws at tick zero.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.seed = seed;
+        self.tick = 0;
     }
     /// Set a constant noise offset `mean` and `(lower, upper)` sample `bounds`.
     ///
@@ -144,7 +155,9 @@ impl Noise {
             .cholesky_factor
             .as_ref()
             .ok_or("configure a covariance or use a concrete noise model")?;
-        let z = standard_normals(seed, tick, l.len());
+        // Match Python's standalone covariance stream. Each tick starts
+        // a new counter, even when one draw spans multiple Philox blocks.
+        let z = philox_native::philox::standard_normals(seed, tick, 0x4000_0000, l.len());
         Ok((0..l.len())
             .map(|i| (0..=i).map(|j| l[i][j] * z[j]).sum())
             .collect())
@@ -167,41 +180,27 @@ impl Noise {
             .map(|(v, n)| v + n)
             .collect())
     }
-    /// Apply additive correlated Gaussian noise to `value` using an internal tick counter.
-    pub fn apply(&self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str> {
-        static TICK: AtomicU64 = AtomicU64::new(0);
-        let tick = TICK.fetch_add(1, Ordering::Relaxed);
-        let sample = self.gaussian_sample(0, tick)?;
-        if value.len() != sample.len() {
+    /// Reject invalid values before consuming either a native or caller-owned draw.
+    pub(crate) fn check_value(&self, value: &[f64]) -> Result<(), &'static str> {
+        let factor = self
+            .cholesky_factor
+            .as_ref()
+            .ok_or("configure a covariance or use a concrete noise model")?;
+        if value.len() != factor.len() {
             return Err("value length must match noise covariance");
         }
+        Ok(())
+    }
+
+    /// Apply additive correlated Gaussian noise to `value` and advance this object's draw counter.
+    pub fn apply(&mut self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str> {
+        self.check_value(value)?;
+        let sample = self.gaussian_sample(self.seed, self.tick)?;
+        self.tick += 1;
         Ok(value
             .iter()
             .zip(self.shape(sample))
             .map(|(v, n)| v + n)
             .collect())
     }
-}
-
-pub(crate) fn standard_normals(seed: u64, tick: u64, n: usize) -> Vec<f64> {
-    let mut state = seed ^ tick.wrapping_mul(0x9e3779b97f4a7c15);
-    let mut uni = || {
-        state = state.wrapping_add(0x9e3779b97f4a7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-        z ^= z >> 31;
-        ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    };
-    let mut out = Vec::with_capacity(n);
-    while out.len() < n {
-        let u = uni().max(f64::MIN_POSITIVE);
-        let v = uni();
-        let r = (-2. * u.ln()).sqrt();
-        out.push(r * (std::f64::consts::TAU * v).cos());
-        if out.len() < n {
-            out.push(r * (std::f64::consts::TAU * v).sin());
-        }
-    }
-    out
 }

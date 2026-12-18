@@ -18,9 +18,9 @@ def test_quaternion_pd_kind_and_gain_validation_conformance(adcs_api: Any) -> No
     assert np.allclose(np.asarray(fb.kd), np.diag((1.0, 1.2, 1.4)))
 
     with pytest.raises((ValueError, RuntimeError)):
-        adcs_api.QuaternionPD(0.0, 1.0)
+        adcs_api.QuaternionPD(np.nan, 1.0)
     with pytest.raises((ValueError, RuntimeError)):
-        adcs_api.QuaternionPD(0.5, -0.1)
+        adcs_api.QuaternionPD(0.5, np.inf)
 
 
 def test_quaternion_pd_step_restoring_and_gyroscopic_conformance(adcs_api: Any) -> None:
@@ -65,3 +65,23 @@ def test_quaternion_pd_shortest_path_sign_flip_conformance(adcs_api: Any) -> Non
     assert tau_pos[0] > 0.0
     assert np.allclose(tau_pos[1:], 0.0, atol=1e-12)
     assert np.allclose(tau_pos, tau_neg, atol=1e-12)
+
+
+@pytest.mark.parametrize("desired", [False, True])
+@pytest.mark.parametrize("value", [0.0, np.nan, np.inf, 1e200])
+def test_quaternion_pd_rejects_undefined_attitude_error(
+    adcs_api: Any, desired: bool, value: float
+) -> None:
+    """An invalid relative rotation cannot be treated as zero tracking error."""
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    bad = np.array([value, value, 0.0, 0.0])
+    current, target = (q, bad) if desired else (bad, q)
+    zeros = np.zeros(3)
+    eye = np.eye(3)
+    with (
+        np.errstate(invalid="ignore", over="ignore"),
+        pytest.raises(ValueError, match="quaternion"),
+    ):
+        _feedback_module(adcs_api).quaternion_pd_step(
+            current, zeros, target, zeros, zeros, np.empty(0), eye, np.empty((0, 3)), eye, eye
+        )

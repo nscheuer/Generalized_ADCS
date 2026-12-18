@@ -7,12 +7,11 @@
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
-Accelerometer::Accelerometer(V p, Q q, Q m, double saturation, M covariance,
-                             V b, bool est_bias)
-    : position(p), orientation(kernels::normalize(q)),
-      misalignment(kernels::normalize(m)), saturation_value(saturation),
-      noise(covariance), noise_cholesky(kernels::cholesky(noise)), bias(b),
-      estimate_bias(est_bias) {
+Accelerometer::Accelerometer(V p, QuatArray q, QuatArray m, double saturation, M covariance, V b,
+                             bool est_bias)
+    : position(p), orientation(kernels::normalize(q)), misalignment(kernels::normalize(m)),
+      saturation_value(saturation), noise(covariance), noise_cholesky(kernels::cholesky(noise)),
+      bias(b), estimate_bias(est_bias) {
   bias_model = sensor_bias::constant(bias);
   if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
@@ -34,11 +33,11 @@ void Accelerometer::set_bias_model(const omni::bias::Bias &model) {
 void Accelerometer::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
   sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
-                       seed);
+                       seed, random_stream);
 }
 
 Accelerometer::V Accelerometer::measure(const V &acceleration, const V &gravity,
-                                        const Q &attitude, bool with_bias,
+                                        const QuatArray &attitude, bool with_bias,
                                         bool with_noise) {
   V draw{};
   if (with_noise) {
@@ -62,29 +61,26 @@ Accelerometer::V Accelerometer::measure(const V &acceleration, const V &gravity,
       with_noise ? &draw : nullptr);
 }
 
-Accelerometer::V
-Accelerometer::noiseless_biasfree_measurement(const V &a, const V &g,
-                                              const Q &q) const {
+Accelerometer::V Accelerometer::noiseless_biasfree_measurement(const V &a, const V &g,
+                                                               const QuatArray &q) const {
   return const_cast<Accelerometer *>(this)->measure(a, g, q, false, false);
 }
 Accelerometer::V Accelerometer::noiseless_biased_measurement(const V &a,
                                                              const V &g,
-                                                             const Q &q) const {
+                                                             const QuatArray &q) const {
   return const_cast<Accelerometer *>(this)->measure(a, g, q, true, false);
 }
-Accelerometer::V
-Accelerometer::noisy_biasfree_measurement(const V &a, const V &g, const Q &q) {
+Accelerometer::V Accelerometer::noisy_biasfree_measurement(const V &a, const V &g,
+                                                           const QuatArray &q) {
   return measure(a, g, q, false, true);
 }
 Accelerometer::V Accelerometer::noisy_biased_measurement(const V &a, const V &g,
-                                                         const Q &q) {
+                                                         const QuatArray &q) {
   return measure(a, g, q, true, true);
 }
 
-Accelerometer::V Accelerometer::body_force(const V &a, const V &g,
-                                           const Q &q) const {
-  return kernels::multiply(kernels::quaternion_matrix(kernels::normalize(q)),
-                           specific_force(a, g));
+Accelerometer::V Accelerometer::body_force(const V &a, const V &g, const QuatArray &q) const {
+  return kernels::multiply(kernels::quaternion_matrix(kernels::normalize(q)), specific_force(a, g));
 }
 
 // The attitude Jacobians are for a body-frame attitude error: the reading is
@@ -95,22 +91,20 @@ Accelerometer::M Accelerometer::mounted(const M &body_jacobian) const {
       body_jacobian);
 }
 
-Accelerometer::M
-Accelerometer::jacobian_relative_quaternion(const V &a, const V &g, const Q &q,
-                                            const Q &delta) const {
-  return mounted(
-      kernels::attitude_vector_jacobian_quaternion(body_force(a, g, q), delta));
+Accelerometer::M Accelerometer::jacobian_relative_quaternion(const V &a, const V &g,
+                                                             const QuatArray &q,
+                                                             const QuatArray &delta) const {
+  return mounted(kernels::attitude_vector_jacobian_quaternion(body_force(a, g, q), delta));
 }
-Accelerometer::M Accelerometer::jacobian_relative_mrp(const V &a, const V &g,
-                                                      const Q &q,
+Accelerometer::M Accelerometer::jacobian_relative_mrp(const V &a, const V &g, const QuatArray &q,
                                                       const V &delta) const {
   return mounted(
       kernels::attitude_vector_jacobian_mrp(body_force(a, g, q), delta));
 }
-Accelerometer::M Accelerometer::jacobian_relative_angle_vector(
-    const V &a, const V &g, const Q &q, const V &delta) const {
-  return mounted(
-      kernels::attitude_vector_jacobian_angle(body_force(a, g, q), delta));
+Accelerometer::M Accelerometer::jacobian_relative_angle_vector(const V &a, const V &g,
+                                                               const QuatArray &q,
+                                                               const V &delta) const {
+  return mounted(kernels::attitude_vector_jacobian_angle(body_force(a, g, q), delta));
 }
 Accelerometer::M Accelerometer::jacobian_bias() const {
   return kernels::identity();
