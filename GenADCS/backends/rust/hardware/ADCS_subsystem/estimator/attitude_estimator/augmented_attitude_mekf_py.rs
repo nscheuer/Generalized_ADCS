@@ -5,8 +5,7 @@ use pyo3::pyclass_init::PyClassInitializer;
 use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::{
     self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState,
-    PsdSpec,
-    AUGMENTED_DIAGNOSTIC_FIELDS,
+    PsdSpec, AUGMENTED_DIAGNOSTIC_FIELDS,
 };
 use super::augmented_process::AugmentedProcess;
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
@@ -908,10 +907,10 @@ fn process_rate(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
-/// Rows of a row-major `rows x cols` buffer.
-fn rows_of(data: &[f64], cols: usize) -> Vec<Vec<f64>> {
+/// Rows of a row-major `rows x cols` buffer (`rows` empty rows when `cols` is 0).
+fn rows_of(data: &[f64], rows: usize, cols: usize) -> Vec<Vec<f64>> {
     if cols == 0 {
-        return vec![Vec::new(); data.len()];
+        return vec![Vec::new(); rows];
     }
     data.chunks(cols).map(<[f64]>::to_vec).collect()
 }
@@ -999,19 +998,20 @@ fn process_jacobians(
     let mut process = AugmentedProcess::new(&model, inputs, meta_of(py, meta, n)?);
     match kind {
         "propagate" => {
-            let (qn, wn) = process.propagate_with(q, w, &state, dt, steps).map_err(err)?;
+            let (qn, wn) = process
+                .propagate_with(q, w, &state, dt, steps)
+                .map_err(err)?;
             let values = [out(py, qn.to_vec())?, out(py, wn.to_vec())?];
             return Ok(pyo3::types::PyTuple::new(py, values).into());
         }
         "transition" => {
             let t = process.transition(q, w, &state, dt).map_err(err)?;
-            let m = t.gamma.len() / 6;
             let values = [
                 out(py, t.quaternion.to_vec())?,
                 out(py, t.rate.to_vec())?,
                 out(py, t.phi.to_vec())?,
-                out(py, rows_of(&t.gamma, m))?,
-                out(py, rows_of(&t.parameters, n))?,
+                out(py, rows_of(&t.gamma, 6, noise.len()))?,
+                out(py, rows_of(&t.parameters, 6, n))?,
             ];
             return Ok(pyo3::types::PyTuple::new(py, values).into());
         }
@@ -1022,12 +1022,11 @@ fn process_jacobians(
     if kind == "ekf_transition" {
         let (qn, wn, f, gamma) =
             attitude_ekf::dynamics_transition(q, w, local, interval, dt).map_err(err)?;
-        let m = gamma.len() / 7;
         let values = [
             out(py, qn.to_vec())?,
             out(py, wn.to_vec())?,
             out(py, f.to_vec())?,
-            out(py, rows_of(&gamma, m))?,
+            out(py, rows_of(&gamma, 7, noise.len()))?,
         ];
         return Ok(pyo3::types::PyTuple::new(py, values).into());
     }
@@ -1082,7 +1081,11 @@ fn process_jacobians(
                 nominal_inertia: matrix::<3, 3>(py, inertia, "inertia")?,
             };
             process.predict_mekf(&mut runtime, dt).map_err(err)?;
-            (runtime.quaternion, runtime.rate, rows_of(&runtime.covariance, size))
+            (
+                runtime.quaternion,
+                runtime.rate,
+                rows_of(&runtime.covariance, size, size),
+            )
         }
         _ => return Err(PyValueError::new_err("unknown kind")),
     };
@@ -1122,7 +1125,7 @@ fn standalone_transition(
     let values = [
         out(py, qn.to_vec())?,
         out(py, wn.to_vec())?,
-        out(py, rows_of(&rows, 6 + state.len()))?,
+        out(py, rows_of(&rows, 6, 6 + state.len()))?,
     ];
     Ok(pyo3::types::PyTuple::new(py, values).into())
 }

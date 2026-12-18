@@ -95,7 +95,15 @@ impl<'a> AugmentedProcess<'a> {
         dt: f64,
     ) -> Result<ErrorTransition, &'static str> {
         self.set_parameters(state)?;
-        error_transition(q, w, &self.model, &self.inputs, dt, Some(&self.meta), state.len())
+        error_transition(
+            q,
+            w,
+            &self.model,
+            &self.inputs,
+            dt,
+            Some(&self.meta),
+            state.len(),
+        )
     }
 
     /// Mean of [`propagate`] with the parameters `state` and `steps`
@@ -111,7 +119,11 @@ impl<'a> AugmentedProcess<'a> {
         steps: usize,
     ) -> Result<([f64; 4], [f64; 3]), &'static str> {
         self.set_parameters(state)?;
-        let n = if steps > 0 { steps } else { super::process_model::substeps(w, dt) };
+        let n = if steps > 0 {
+            steps
+        } else {
+            super::process_model::substeps(w, dt)
+        };
         super::process_model::propagate_steps(q, w, &self.model, &self.inputs, dt, n)
     }
 
@@ -160,7 +172,16 @@ impl<'a> AugmentedProcess<'a> {
         } else {
             [0.; 3]
         };
-        parameter_rate_jacobian(q, w, wdot, &self.model, &self.inputs, 0., &self.meta, state.len())
+        parameter_rate_jacobian(
+            q,
+            w,
+            wdot,
+            &self.model,
+            &self.inputs,
+            0.,
+            &self.meta,
+            state.len(),
+        )
     }
 
     /// The mean, the exact RK4 transition with the parameter columns (zero

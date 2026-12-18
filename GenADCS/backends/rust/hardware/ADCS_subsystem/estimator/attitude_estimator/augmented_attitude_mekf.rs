@@ -710,7 +710,9 @@ fn standalone_stage(
             std::array::from_fn(|k| 4.0 * (0..4).map(|r| basis[r][k] * a[r]).sum::<f64>());
         d_w.push(std::array::from_fn(|i| {
             let row = &jacobian[i * cols..(i + 1) * cols];
-            let mut value = (0..3).map(|k| row[k] * theta[k] + row[3 + k] * b[k]).sum::<f64>();
+            let mut value = (0..3)
+                .map(|k| row[k] * theta[k] + row[3 + k] * b[k])
+                .sum::<f64>();
             if c >= 6 {
                 value += row[c];
             }
@@ -719,6 +721,9 @@ fn standalone_stage(
     }
     Ok((k_q, k_w, d_q, d_w))
 }
+
+/// `(q+, w+, Phi)` of [`rk4_transition_state`], `Phi` 6 x (6 + n) row-major.
+pub type StandaloneTransition = ([f64; 4], [f64; 3], Vec<f64>);
 
 /// `(q+, w+, Phi)`: the one-step RK4 of the standalone prediction and
 /// `Phi = d[dtheta+, w+] / d[dtheta, w, aug_state]` (6 x (6 + n),
@@ -737,7 +742,7 @@ pub fn rk4_transition_state(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
     dt: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
+) -> Result<StandaloneTransition, &'static str> {
     use super::process_model::{normalization_jacobian, quaternion_error_basis};
     let n = 6 + aug_state.len();
     let start = quaternion_error_basis(q);
@@ -775,12 +780,10 @@ pub fn rk4_transition_state(
             .collect();
         (a, b)
     };
-    let lin4 = |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] {
-        std::array::from_fn(|i| a[i] + c * b[i])
-    };
-    let lin3 = |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] {
-        std::array::from_fn(|i| a[i] + c * b[i])
-    };
+    let lin4 =
+        |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let lin3 =
+        |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
     let (k1_q, k1_w, d1_q, d1_w) = stage(q, w, &tq, &tw)?;
     let v2 = lin4(q, k1_q, 0.5 * dt);
     let (a2, b2) = advance(0.5 * dt, &d1_q, &d1_w, v2);
@@ -799,10 +802,14 @@ pub fn rk4_transition_state(
         w[i] + (dt / 6.0) * (k1_w[i] + 2.0 * k2_w[i] + 2.0 * k3_w[i] + k4_w[i])
     });
     let sum_q: Vec<[f64; 4]> = (0..n)
-        .map(|k| std::array::from_fn(|i| d1_q[k][i] + 2.0 * d2_q[k][i] + 2.0 * d3_q[k][i] + d4_q[k][i]))
+        .map(|k| {
+            std::array::from_fn(|i| d1_q[k][i] + 2.0 * d2_q[k][i] + 2.0 * d3_q[k][i] + d4_q[k][i])
+        })
         .collect();
     let sum_w: Vec<[f64; 3]> = (0..n)
-        .map(|k| std::array::from_fn(|i| d1_w[k][i] + 2.0 * d2_w[k][i] + 2.0 * d3_w[k][i] + d4_w[k][i]))
+        .map(|k| {
+            std::array::from_fn(|i| d1_w[k][i] + 2.0 * d2_w[k][i] + 2.0 * d3_w[k][i] + d4_w[k][i])
+        })
         .collect();
     let (sq, sw) = advance(dt / 6.0, &sum_q, &sum_w, v_next);
     let end = quaternion_error_basis(q_next);

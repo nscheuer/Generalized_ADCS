@@ -222,7 +222,8 @@ pub fn predict_dynamics(
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
-    let q6 = process_model::acceleration_noise(normalize(q), w, acceleration_psd, model, inputs, dt)?;
+    let q6 =
+        process_model::acceleration_noise(normalize(q), w, acceleration_psd, model, inputs, dt)?;
     let (q_next, w_next, f, gamma) = dynamics_transition(q, w, model, inputs, dt)?;
     let held = process_model::held_command_noise(&gamma, 7, model);
     let held: Mat7 = std::array::from_fn(|i| std::array::from_fn(|j| held[i * 7 + j]));

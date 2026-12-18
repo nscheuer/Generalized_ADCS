@@ -857,7 +857,10 @@ pub fn parameter_rate_jacobian(
     }
     if meta.estimate_external_torque {
         for j in 0..3 {
-            set(meta.idx_torque + j, [inverse[0][j], inverse[1][j], inverse[2][j]]);
+            set(
+                meta.idx_torque + j,
+                [inverse[0][j], inverse[1][j], inverse[2][j]],
+            );
         }
     }
     Ok(columns)
@@ -902,7 +905,11 @@ struct Tangent {
 
 impl Tangent {
     fn zeros(rows: usize, cols: usize) -> Self {
-        Self { rows, cols, data: vec![0.0; rows * cols] }
+        Self {
+            rows,
+            cols,
+            data: vec![0.0; rows * cols],
+        }
     }
     fn at(&self, r: usize, c: usize) -> f64 {
         self.data[r * self.cols + c]
@@ -912,7 +919,12 @@ impl Tangent {
         Tangent {
             rows: self.rows,
             cols: self.cols,
-            data: self.data.iter().zip(&other.data).map(|(a, b)| a + c * b).collect(),
+            data: self
+                .data
+                .iter()
+                .zip(&other.data)
+                .map(|(a, b)| a + c * b)
+                .collect(),
         }
     }
     /// Replace the quaternion rows by `n * rows`.
@@ -970,7 +982,10 @@ fn stage_derivative(
         .collect();
     // With only body-fixed wheel torques, the attitude derivative is zero.
     let attitude = if model.flags != 0 || n_m > 0 {
-        let block = matmul3(inverse, body_torque_attitude_jacobian(q, model, inputs, fraction)?);
+        let block = matmul3(
+            inverse,
+            body_torque_attitude_jacobian(q, model, inputs, fraction)?,
+        );
         let basis = quaternion_error_basis(q);
         Some(std::array::from_fn::<[f64; 4], 3, _>(|i| {
             std::array::from_fn(|j| 4.0 * (0..3).map(|k| block[i][k] * basis[j][k]).sum::<f64>())
@@ -1059,25 +1074,40 @@ fn rk4_span_sensitivity(
     count: usize,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Tangent), &'static str> {
     let fm = 0.5 * (f0 + f1);
-    let lin4 = |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
-    let lin3 = |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
-    let linv = |a: &[f64], b: &[f64], c: f64| -> Vec<f64> { a.iter().zip(b).map(|(x, y)| x + c * y).collect() };
-    let stage = |q: [f64; 4], w: [f64; 3], h: &[f64], t: &Tangent, s: f64| -> Result<_, &'static str> {
-        let (wd, hd) = rates(q, w, h, model, inputs, s)?;
-        let d = stage_derivative(q, w, h, wd, t, model, inputs, s, meta, n_seed, count)?;
-        Ok((quaternion_derivative(q, w), wd, hd, d))
+    let lin4 =
+        |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let lin3 =
+        |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let linv = |a: &[f64], b: &[f64], c: f64| -> Vec<f64> {
+        a.iter().zip(b).map(|(x, y)| x + c * y).collect()
     };
+    let stage =
+        |q: [f64; 4], w: [f64; 3], h: &[f64], t: &Tangent, s: f64| -> Result<_, &'static str> {
+            let (wd, hd) = rates(q, w, h, model, inputs, s)?;
+            let d = stage_derivative(q, w, h, wd, t, model, inputs, s, meta, n_seed, count)?;
+            Ok((quaternion_derivative(q, w), wd, hd, d))
+        };
     let (k1q, k1w, k1h, d1) = stage(q, w, h, t, f0)?;
     let v2 = lin4(q, k1q, 0.5 * dt);
     let mut t2 = t.plus(0.5 * dt, &d1);
     t2.normalize_rows(normalization_jacobian(v2));
-    let (k2q, k2w, k2h, d2) =
-        stage(normalize(v2), lin3(w, k1w, 0.5 * dt), &linv(h, &k1h, 0.5 * dt), &t2, fm)?;
+    let (k2q, k2w, k2h, d2) = stage(
+        normalize(v2),
+        lin3(w, k1w, 0.5 * dt),
+        &linv(h, &k1h, 0.5 * dt),
+        &t2,
+        fm,
+    )?;
     let v3 = lin4(q, k2q, 0.5 * dt);
     let mut t3 = t.plus(0.5 * dt, &d2);
     t3.normalize_rows(normalization_jacobian(v3));
-    let (k3q, k3w, k3h, d3) =
-        stage(normalize(v3), lin3(w, k2w, 0.5 * dt), &linv(h, &k2h, 0.5 * dt), &t3, fm)?;
+    let (k3q, k3w, k3h, d3) = stage(
+        normalize(v3),
+        lin3(w, k2w, 0.5 * dt),
+        &linv(h, &k2h, 0.5 * dt),
+        &t3,
+        fm,
+    )?;
     let v4 = lin4(q, k3q, dt);
     let mut t4 = t.plus(dt, &d3);
     t4.normalize_rows(normalization_jacobian(v4));
@@ -1085,7 +1115,8 @@ fn rk4_span_sensitivity(
     let c = dt / 6.0;
     let v_next: [f64; 4] =
         std::array::from_fn(|i| q[i] + c * (k1q[i] + 2.0 * k2q[i] + 2.0 * k3q[i] + k4q[i]));
-    let w_next = std::array::from_fn(|i| w[i] + c * (k1w[i] + 2.0 * k2w[i] + 2.0 * k3w[i] + k4w[i]));
+    let w_next =
+        std::array::from_fn(|i| w[i] + c * (k1w[i] + 2.0 * k2w[i] + 2.0 * k3w[i] + k4w[i]));
     let h_next = (0..h.len())
         .map(|i| h[i] + c * (k1h[i] + 2.0 * k2h[i] + 2.0 * k3h[i] + k4h[i]))
         .collect();
@@ -1093,7 +1124,9 @@ fn rk4_span_sensitivity(
         rows: t.rows,
         cols: t.cols,
         data: (0..t.data.len())
-            .map(|k| t.data[k] + c * (d1.data[k] + 2.0 * d2.data[k] + 2.0 * d3.data[k] + d4.data[k]))
+            .map(|k| {
+                t.data[k] + c * (d1.data[k] + 2.0 * d2.data[k] + 2.0 * d3.data[k] + d4.data[k])
+            })
             .collect(),
     };
     t_next.normalize_rows(normalization_jacobian(v_next));
@@ -1162,7 +1195,12 @@ pub fn propagate_sensitivity(
         t = tn;
     }
     t.data.truncate(7 * cols);
-    Ok(Sensitivity { quaternion: state.0, rate: state.1, jacobian: t.data, columns: cols })
+    Ok(Sensitivity {
+        quaternion: state.0,
+        rate: state.1,
+        jacobian: t.data,
+        columns: cols,
+    })
 }
 
 /// [`propagate`] and its exact derivative in the left error `[dtheta, dw]`,
@@ -1204,13 +1242,18 @@ pub fn error_transition(
     let mut full = vec![0.0; 6 * cols];
     for c in 0..cols {
         for r in 0..3 {
-            full[r * cols + c] = 4.0 * (0..4).map(|k| end[k][r] * s.jacobian[k * cols + c]).sum::<f64>();
+            full[r * cols + c] = 4.0
+                * (0..4)
+                    .map(|k| end[k][r] * s.jacobian[k * cols + c])
+                    .sum::<f64>();
             full[(3 + r) * cols + c] = s.jacobian[(4 + r) * cols + c];
         }
     }
     let n_u = model.wheel_axes.len() + model.mtq_axes.len();
     let block = |first: usize, width: usize| -> Vec<f64> {
-        (0..6).flat_map(|r| full[r * cols + first..r * cols + first + width].to_vec()).collect()
+        (0..6)
+            .flat_map(|r| full[r * cols + first..r * cols + first + width].to_vec())
+            .collect()
     };
     Ok(ErrorTransition {
         quaternion: s.quaternion,

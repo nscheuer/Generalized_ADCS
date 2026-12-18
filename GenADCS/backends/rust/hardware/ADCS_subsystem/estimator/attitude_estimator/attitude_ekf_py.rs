@@ -219,8 +219,17 @@ impl PyAttitudeEKF {
 
 /// The constant-rate prediction's mean and exact 7 x 7 transition.
 #[pyfunction]
-fn ekf_constant_rate_transition(py: Python<'_>, quaternion: &PyAny, rate: &PyAny, dt: f64) -> PyResult<PyObject> {
-    let (q, f) = attitude_ekf::constant_rate_transition(vector(py, quaternion, "quaternion")?, vector(py, rate, "rate")?, dt);
+fn ekf_constant_rate_transition(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    rate: &PyAny,
+    dt: f64,
+) -> PyResult<PyObject> {
+    let (q, f) = attitude_ekf::constant_rate_transition(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, rate, "rate")?,
+        dt,
+    );
     let values = [out(py, q.to_vec())?, out(py, f.to_vec())?];
     Ok(pyo3::types::PyTuple::new(py, values).into())
 }
