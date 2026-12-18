@@ -9,10 +9,12 @@ import numpy as np
 from numba import config, njit, objmode, typed, types
 from numba.extending import is_jitted
 
+from GenADCS.backends.shared._runtime_spec import EST_CUSTOM
+
 from .base import AttitudeEstimator
 
 # Keep callbacks outside the sequential range used by built-in estimators.
-CUSTOM_ESTIMATOR = 100
+CUSTOM_ESTIMATOR = EST_CUSTOM
 _SYMMETRY_RTOL = 1e-10
 _SYMMETRY_ATOL = 1e-12
 

@@ -34,9 +34,12 @@ If you are new to the project, these are good first contributions:
 
 ## Development Setup
 
-Before contributing, follow the installation instructions to ensure a compatible development environment:
-
-- [Installation Guide](https://nscheuer.github.io/Generalized_ADCS/installation/index.html)
+For all three backends, use an activated CPython 3.12 environment in the
+[checkout](INSTALL.md). Run `just -f build.python.just build` to install
+the pinned requirements and the editable package. Build the native
+extensions in the same environment before running cross-backend tests.
+See [Building native backends](INSTALL.md#building-native-backends-in-an-editable-checkout)
+for prerequisites and commands.
 
 ## Testing & Documentation
 

@@ -21,7 +21,12 @@ from GenADCS.backends.shared.montecarlo_model import (
     ensemble_models,
     model_arguments,
 )
-from GenADCS.backends.shared.onboard_inputs import FleetInputs, OnboardInputs, member_inputs
+from GenADCS.backends.shared.onboard_inputs import (
+    LEGACY_INPUTS,
+    FleetInputs,
+    OnboardInputs,
+    member_inputs,
+)
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
@@ -742,7 +747,11 @@ def simulate_mc(
 
     if is_constellation:
         member_inputs(onboard_inputs, n_sats)
-    elif onboard_inputs is not None and not isinstance(onboard_inputs, OnboardInputs):
+    elif (
+        onboard_inputs is not None
+        and onboard_inputs is not LEGACY_INPUTS
+        and not isinstance(onboard_inputs, OnboardInputs)
+    ):
         raise TypeError("onboard_inputs must be OnboardInputs")
 
     if n_runs * n_sats > 2**64:

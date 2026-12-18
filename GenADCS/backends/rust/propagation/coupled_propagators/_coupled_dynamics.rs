@@ -42,6 +42,9 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
     if n == 0. {
         return Err("quaternion must have nonzero norm".to_owned());
     }
+    if !n.is_finite() {
+        return Err("non-finite state: quaternion must be finite and have nonzero norm".to_owned());
+    }
     for v in &mut y[..4] {
         *v /= n;
     }
@@ -236,7 +239,10 @@ impl Runtime {
         {
             return Err("body disturbance arrays must have matching lengths".to_owned());
         }
-        if d.torque_nominal.iter().chain(&d.force_nominal).any(|v| !v.is_finite())
+        if d.torque_nominal
+            .iter()
+            .chain(&d.force_nominal)
+            .any(|v| !v.is_finite())
             || d.factors.iter().flatten().flatten().any(|v| !v.is_finite())
             || d.arms.iter().flatten().any(|v| !v.is_finite())
         {
@@ -284,15 +290,18 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
 }
 
 use dynamics_native::{
-    drag_model::projected_area::projected_area_drag,
-    gravity_gradient_model::static_model::static_gravity_gradient_torque,
-    residual_dipole_model::static_residual_dipole_torque,
-    srp_model::projected_area_srp,
+    drag_model::projected_area::projected_area_drag_with_rot,
+    gravity_gradient_model::static_model::static_gravity_gradient_torque_with_rot,
+    srp_model::projected_area_srp_with_rot,
 };
 
 /// Solar and lunar third-body acceleration at ``pos`` for inertial Sun and
 /// Moon positions [m]; a free-falling accelerometer does not sense it.
-fn lunisolar_acceleration(pos: [f64; 3], sun: [f64; 3], moon: [f64; 3]) -> Result<[f64; 3], String> {
+fn lunisolar_acceleration(
+    pos: [f64; 3],
+    sun: [f64; 3],
+    moon: [f64; 3],
+) -> Result<[f64; 3], String> {
     dynamics_native::lunisolar_acceleration_native(
         pos,
         sun,
@@ -310,9 +319,18 @@ pub fn third_body_acceleration(pos: [f64; 3], jd: f64, p: &Runtime) -> Result<[f
         return Ok([0.; 3]);
     }
     let tdb = magnetic_native::native_tdb_jd(jd).map_err(|error| error.to_string())?;
-    let eph = p.ephemeris.as_ref().ok_or_else(|| "third-body model requires an ephemeris".to_owned())?;
-    let sun = scale3(eph.position_km(0, tdb).map_err(|error| error.to_string())?, 1000.);
-    let moon = scale3(eph.position_km(2, tdb).map_err(|error| error.to_string())?, 1000.);
+    let eph = p
+        .ephemeris
+        .as_ref()
+        .ok_or_else(|| "third-body model requires an ephemeris".to_owned())?;
+    let sun = scale3(
+        eph.position_km(0, tdb).map_err(|error| error.to_string())?,
+        1000.,
+    );
+    let moon = scale3(
+        eph.position_km(2, tdb).map_err(|error| error.to_string())?,
+        1000.,
+    );
     lunisolar_acceleration(pos, sun, moon)
 }
 
@@ -357,15 +375,18 @@ fn derivative_from(
                 atmosphere_native::native_density_indexed(pos, jd, &p.space_weather)
                     .map_err(|error| error.to_string())?
             }
-            _ => p.atmosphere.density(pos, jd).map_err(|error| error.to_string())?,
+            _ => p
+                .atmosphere
+                .density(pos, jd)
+                .map_err(|error| error.to_string())?,
         };
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
         let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
         let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
         if let (true, Some(sentman)) = (sentman_force || sentman_torque, &p.sentman) {
-            let (force_i, torque_b) = sentman_kernel::sentman_drag(
+            let (force_i, torque_b) = sentman_kernel::sentman_drag_with_rot(
                 relative,
-                q,
+                rot,
                 density,
                 &p.normals,
                 sentman_torque.then_some(p.arms.as_slice()),
@@ -383,9 +404,9 @@ fn derivative_from(
         let projected_force = p.drag_force && !sentman_force;
         let projected_torque = p.drag_torque && !sentman_torque;
         if projected_force || projected_torque {
-            let (force_i, torque_b) = projected_area_drag(
+            let (force_i, torque_b) = projected_area_drag_with_rot(
                 relative,
-                q,
+                rot,
                 density,
                 &p.normals,
                 projected_torque.then_some(p.arms.as_slice()),
@@ -416,12 +437,16 @@ fn derivative_from(
         }
         if p.srp_force || p.srp_torque {
             let illumination = ephemeris_native::native_eclipse(
-                pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M,
-            ).0;
-            let (force_i, torque_b) = projected_area_srp(
                 pos,
                 sun,
-                q,
+                p.radius,
+                ephemeris_native::SUN_RADIUS_M,
+            )
+            .0;
+            let (force_i, torque_b) = projected_area_srp_with_rot(
+                pos,
+                sun,
+                rot,
                 &p.normals,
                 p.srp_torque.then_some(p.arms.as_slice()),
                 &p.areas,
@@ -437,23 +462,27 @@ fn derivative_from(
         }
     }
     if p.gravity_gradient {
-        let gradient = static_gravity_gradient_torque(pos, q, p.inertia, p.mu)?;
+        let gradient = static_gravity_gradient_torque_with_rot(pos, rot, p.inertia, p.mu)?;
         torque = add3(torque, gradient);
     }
     if let Some(magnetic) = &p.magnetic {
         let field = magnetic
             .field_inertial_tesla(pos, jd)
             .map_err(|error| error.to_string())?;
-        let residual = static_residual_dipole_torque(p.dipole, field, q)?;
-        torque = add3(torque, residual);
-        if !p.dipole_commands.is_empty() {
-            let b_body = mv3(rot, field);
-            let mut mtq_dipole = [0.0; 3];
-            for (axis, &cmd) in p.mtq_axes.iter().zip(&p.dipole_commands) {
-                mtq_dipole = add3(mtq_dipole, scale3(*axis, cmd));
-            }
-            torque = add3(torque, cross3(mtq_dipole, b_body));
+        // static_residual_dipole_torque ran these checks on every stage in
+        // the base; keep the finite-dipole and finite-field errors it raised.
+        if !p.dipole.iter().all(|value| value.is_finite()) {
+            return Err("dipole_b must be a finite 3-vector".to_owned());
         }
+        if !field.iter().all(|value| value.is_finite()) {
+            return Err("field_i must be a finite 3-vector".to_owned());
+        }
+        let b_body = mv3(rot, field);
+        let mut total_dipole = p.dipole;
+        for (axis, &cmd) in p.mtq_axes.iter().zip(&p.dipole_commands) {
+            total_dipole = add3(total_dipole, scale3(*axis, cmd));
+        }
+        torque = add3(torque, cross3(total_dipole, b_body));
     }
     for (axis, &command) in p.wheel_axes.iter().zip(&p.wheel_commands) {
         torque = add3(torque, scale3(*axis, command));
@@ -482,7 +511,10 @@ fn derivative_from(
     }
     let mut angular_momentum = mv3(p.inertia, omega);
     let mut omegadot = if p.wheel_axes.is_empty() {
-        mv3(p.inverse_inertia, sub3(torque, cross3(omega, angular_momentum)))
+        mv3(
+            p.inverse_inertia,
+            sub3(torque, cross3(omega, angular_momentum)),
+        )
     } else {
         for (wheel, axis) in p.wheel_axes.iter().enumerate() {
             angular_momentum = add3(angular_momentum, scale3(*axis, y[13 + wheel]));
@@ -504,8 +536,8 @@ fn derivative_from(
     let any_at_limit = (0..n_wheels).any(|w| y[13 + w].abs() >= p.wheel_max_momentum[w]);
     if !any_at_limit {
         for wheel in 0..n_wheels {
-            dy[13 + wheel] =
-                -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
+            dy[13 + wheel] = -p.wheel_commands[wheel]
+                - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
         }
     } else {
         // Until the rates are known, the wheel slots of `dy` mark the wheels
@@ -528,7 +560,10 @@ fn derivative_from(
                     || (momentum <= -limit && initial <= -limit && rate < 0.0)
                 {
                     dy[13 + wheel] = 0.;
-                    eff_torque = sub3(eff_torque, scale3(p.wheel_axes[wheel], p.wheel_commands[wheel]));
+                    eff_torque = sub3(
+                        eff_torque,
+                        scale3(p.wheel_axes[wheel], p.wheel_commands[wheel]),
+                    );
                     changed = true;
                 }
             }
@@ -587,8 +622,8 @@ mod rw_tests {
 
     fn test_runtime_with_wheel() -> Runtime {
         Runtime {
-            mu: 3.986004415e14,
-            radius: 6_378_137.0,
+            mu: crate::earth_constants::EARTH_MU_M3_S2,
+            radius: crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M,
             mass: 10.0,
             inertia: [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
             inverse_inertia: [[0.5, 0.0, 0.0], [0.0, 1.0 / 3.0, 0.0], [0.0, 0.0, 0.25]],
@@ -612,7 +647,11 @@ mod rw_tests {
             magnetic: None,
             wheel_axes: vec![[0.0, 0.0, 1.0]],
             wheel_inertias: vec![0.1],
-            inverse_bus_inertia: [[0.5, 0.0, 0.0], [0.0, 1.0 / 3.0, 0.0], [0.0, 0.0, 1.0 / 3.9]],
+            inverse_bus_inertia: [
+                [0.5, 0.0, 0.0],
+                [0.0, 1.0 / 3.0, 0.0],
+                [0.0, 0.0, 1.0 / 3.9],
+            ],
             wheel_commands: vec![0.05],
             wheel_max_momentum: vec![0.5],
             mtq_axes: Vec::new(),
@@ -630,7 +669,20 @@ mod rw_tests {
     fn projects_wheel_momentum_within_limits() {
         let runtime = test_runtime_with_wheel();
         let mut y = vec![
-            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7_000_000.0, 0.0, 0.0, 0.0, 7_500.0, 0.0, 1.2,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            1.2,
         ];
         project_wheel_momentum(&mut y, &runtime).unwrap();
         assert!((y[13] - 0.5).abs() < 1e-12);
@@ -644,17 +696,37 @@ mod rw_tests {
     fn derivative_and_integrators_support_reaction_wheels() {
         let runtime = test_runtime_with_wheel();
         let y = vec![
-            1.0, 0.0, 0.0, 0.0, 0.01, -0.02, 0.03, 7_000_000.0, 0.0, 0.0, 0.0, 7_500.0, 0.0, 0.1,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.01,
+            -0.02,
+            0.03,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            0.1,
         ];
         let dy = derivative_vec(&y, 2460000.5, &runtime).unwrap();
         assert_eq!(dy.len(), 14);
         assert!(dy.iter().all(|v| v.is_finite()));
 
-        let (_, rk4_states) =
-            integrate_rk4_native(y.clone(), 2460000.5, 0.5, 1.0, &runtime, false, 10, 1, || {
-                Ok::<(), ()>(())
-            })
-            .unwrap();
+        let (_, rk4_states) = integrate_rk4_native(
+            y.clone(),
+            2460000.5,
+            0.5,
+            1.0,
+            &runtime,
+            false,
+            10,
+            1,
+            || Ok::<(), ()>(()),
+        )
+        .unwrap();
         assert_eq!(rk4_states.len(), 3);
         assert_eq!(rk4_states[2].len(), 14);
 
@@ -683,7 +755,20 @@ mod rw_tests {
         let mut runtime = test_runtime_with_wheel();
         runtime.wheel_commands = vec![-0.1];
         let y = vec![
-            1.0, 0.0, 0.0, 0.0, 0.1, -0.05, 0.2, 7_000_000.0, 0.0, 0.0, 0.0, 7_500.0, 0.0, 0.5,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.1,
+            -0.05,
+            0.2,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            0.5,
         ];
         let dy_sat = derivative_vec(&y, 2460000.5, &runtime).unwrap();
         assert_eq!(dy_sat[13], 0.0);
@@ -707,5 +792,60 @@ mod rw_tests {
             cross3(omega, h_tot),
         );
         assert!(h_dot_desat.iter().all(|v| v.abs() < 1e-14));
+    }
+
+    #[test]
+    fn gravity_gradient_rejects_nonfinite_quaternion() {
+        let mut runtime = test_runtime_with_wheel();
+        runtime.gravity_gradient = true;
+        let mut y = vec![
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.1,
+            -0.05,
+            0.2,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            0.0,
+        ];
+        assert!(derivative_vec(&y, 2460000.5, &runtime).is_ok());
+
+        y[0] = f64::NAN;
+        let err = derivative_vec(&y, 2460000.5, &runtime).unwrap_err();
+        assert!(err.contains("finite"));
+        assert!(err.contains("nonzero"));
+    }
+
+    #[test]
+    fn magnetic_rejects_nonfinite_dipole() {
+        let mut runtime = test_runtime_with_wheel();
+        runtime.magnetic = Some(magnetic_native::NativeMagneticField::igrf14().unwrap());
+        runtime.dipole = [f64::NAN, 0.0, 0.0];
+        let y = vec![
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.1,
+            -0.05,
+            0.2,
+            7_000_000.0,
+            0.0,
+            0.0,
+            0.0,
+            7_500.0,
+            0.0,
+            0.0,
+        ];
+        // The base raised this through static_residual_dipole_torque on every
+        // stage; the merged dipole pass must keep the same error.
+        let err = derivative_vec(&y, 2460000.5, &runtime).unwrap_err();
+        assert!(err.contains("dipole_b must be a finite 3-vector"));
     }
 }

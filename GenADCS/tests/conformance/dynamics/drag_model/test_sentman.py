@@ -116,3 +116,12 @@ def test_mismatched_panels_are_rejected(dynamics_api: Any) -> None:
     with pytest.raises(ValueError, match="panel arrays must have matching row counts"):
         dynamics_api.sentman_drag_torque(np.array([0.0, 0.0, 7600.0]), np.array([1.0, 0.0, 0.0, 0.0]), 1e-11,
                                          NORMALS, ARMS[:2], AREAS, *DEFAULTS)
+
+
+@pytest.mark.parametrize(
+    "speed", (0.0, -1.0, math.nan, math.inf), ids=("zero", "negative", "nan", "inf")
+)
+def test_reemission_ratio_rejects_invalid_speed(dynamics_api: Any, speed: float) -> None:
+    # The C++ and Rust bindings surface their errors as ValueError too.
+    with pytest.raises(ValueError, match="speed must be positive and finite"):
+        dynamics_api.sentman_reemission_ratio(speed, 300.0, 0.93, 16.0)
