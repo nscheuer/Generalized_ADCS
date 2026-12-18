@@ -49,12 +49,12 @@ def test_new_condition_updates_opcode_bounds(
     """Generate a synthetic next leaf without modifying the checked-in tables."""
     tools = Path(__file__).resolve().parents[4] / "tools"
     generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
-    data = json.loads((tools / "runtime_spec.json").read_text())
+    data = json.loads((tools / "runtime_spec.json").read_text(encoding="utf-8"))
     added = max(data["conditions"].values()) + 1
     # Deliberately put the largest code first to test order independence.
     data["conditions"] = {"NEW_LEAF": added, **data["conditions"]}
     source = tmp_path / "runtime_spec.json"
-    source.write_text(json.dumps(data))
+    source.write_text(json.dumps(data), encoding="utf-8")
     files = dict(generate(source))
     cpp = files["cpp/hardware/OBC_subsystem/condition_codes.hpp"]
     rust = files["rust/hardware/OBC_subsystem/condition_codes.rs"]
@@ -76,10 +76,10 @@ def test_new_condition_updates_opcode_bounds(
 def test_invalid_condition_codes_are_rejected(tmp_path: Path, invalid: dict[str, object]) -> None:
     tools = Path(__file__).resolve().parents[4] / "tools"
     generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
-    data = json.loads((tools / "runtime_spec.json").read_text())
+    data = json.loads((tools / "runtime_spec.json").read_text(encoding="utf-8"))
     data["conditions"] = invalid
     source = tmp_path / "runtime_spec.json"
-    source.write_text(json.dumps(data))
+    source.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="condition"):
         list(generate(source))
 
@@ -108,13 +108,13 @@ def test_invalid_runtime_layout_fails_before_writing(
 ) -> None:
     tools = Path(__file__).resolve().parents[4] / "tools"
     generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
-    data = json.loads((tools / "runtime_spec.json").read_text())
+    data = json.loads((tools / "runtime_spec.json").read_text(encoding="utf-8"))
     block = data[section]
     if index is not None:
         block = block[index]
     block[key] = value
     source = tmp_path / "runtime_spec.json"
-    source.write_text(json.dumps(data))
+    source.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match=section):
         next(generate(source))
 
@@ -152,13 +152,13 @@ def test_invalid_code_families_fail_before_writing(
 ) -> None:
     tools = Path(__file__).resolve().parents[4] / "tools"
     generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
-    data = json.loads((tools / "runtime_spec.json").read_text())
+    data = json.loads((tools / "runtime_spec.json").read_text(encoding="utf-8"))
     if key is None:
         data[section] = value
     else:
         data[section][key] = value
     source = tmp_path / "runtime_spec.json"
-    source.write_text(json.dumps(data))
+    source.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match=section):
         next(generate(source))
 
@@ -166,10 +166,10 @@ def test_invalid_code_families_fail_before_writing(
 def test_new_controller_code_reaches_every_backend(tmp_path: Path) -> None:
     tools = Path(__file__).resolve().parents[4] / "tools"
     generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
-    data = json.loads((tools / "runtime_spec.json").read_text())
+    data = json.loads((tools / "runtime_spec.json").read_text(encoding="utf-8"))
     data["controllers"]["NEXT_LAW"] = 42
     source = tmp_path / "runtime_spec.json"
-    source.write_text(json.dumps(data))
+    source.write_text(json.dumps(data), encoding="utf-8")
     files = dict(generate(source))
     assert "CTRL_NEXT_LAW = 42" in files["shared/_runtime_spec.py"]
     assert (
@@ -267,7 +267,7 @@ def _literal_code_uses(root: Path) -> list[str]:
         ):
             continue
         depth = None
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = re.sub(r"(#|//).*", "", line)
             if depth is not None:
                 depth += code.count("{") - code.count("}")
@@ -298,7 +298,7 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
     }
     for name, text in samples.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
+        (tmp_path / name).write_text(text, encoding="utf-8")
     lines = [hit.split(": ", 1)[0] for hit in _literal_code_uses(tmp_path)]
     assert lines == [
         "cpp/b.cpp:1",
@@ -345,7 +345,7 @@ _RUST_TABLES = (
 def _native_table(files: tuple[str, ...], pattern: str) -> dict[str, object]:
     table: dict[str, object] = {}
     for file in files:
-        for name, value in re.findall(pattern, (_GENERATED / file).read_text()):
+        for name, value in re.findall(pattern, (_GENERATED / file).read_text(encoding="utf-8")):
             values = [float(v) for v in value.strip("[]{} ").split(",")]
             table[name] = values if value.lstrip()[0] in "[{" else values[0]
     return table
@@ -411,7 +411,7 @@ def _earth_literal_uses(root: Path) -> list[str]:
             or "target" in path.parts
         ):
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = re.sub(r"(#|//).*", "", line)
             if _EARTH_LITERAL.search(code):
                 found.append(f"{relative}:{number}: {line.strip()}")
@@ -431,6 +431,6 @@ def test_earth_literal_scan_flags_each_form(tmp_path: Path) -> None:
     }
     for name, text in samples.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
+        (tmp_path / name).write_text(text, encoding="utf-8")
     lines = [hit.split(": ", 1)[0] for hit in _earth_literal_uses(tmp_path)]
     assert lines == ["cpp/b.cpp:2", "python/a.py:1", "python/a.py:2", "rust/c.rs:1", "rust/c.rs:2"]
