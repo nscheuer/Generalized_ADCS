@@ -155,59 +155,18 @@ pub fn tt_jd(utc: f64) -> Result<f64, String> {
 }
 
 type Mat = [[f64; 3]; 3];
-fn mm(a: Mat, b: Mat) -> Mat {
-    let mut o = [[0.; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            for k in 0..3 {
-                o[i][j] += a[i][k] * b[k][j];
-            }
-        }
-    }
-    o
-}
-fn r1(a: f64) -> Mat {
-    let (c, s) = (a.cos(), a.sin());
-    [[1., 0., 0.], [0., c, -s], [0., s, c]]
-}
-fn r2(a: f64) -> Mat {
-    let (c, s) = (a.cos(), a.sin());
-    [[c, 0., s], [0., 1., 0.], [-s, 0., c]]
-}
-fn r3(a: f64) -> Mat {
-    let (c, s) = (a.cos(), a.sin());
-    [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]]
-}
-fn precession(jd: f64) -> Mat {
-    let t = (jd - 2451545.) / 36525.;
-    let q = PI / (180. * 3600.);
-    let zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) * q;
-    let z = (2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) * q;
-    let th = (2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) * q;
-    mm(mm(r3(z), r2(-th)), r3(zeta))
-}
-fn gcrf_teme(jd: f64) -> Mat {
-    let t = (jd - 2451545.) / 36525.;
-    let om = (125.04452 - 1934.136261 * t).to_radians();
-    let ms = (280.4665 + 36000.7698 * t).to_radians();
-    let mn = (218.3165 + 481267.8813 * t).to_radians();
-    let q = PI / (180. * 3600.);
-    let dp = (-17.20 * om.sin() - 1.32 * (2. * ms).sin() - 0.23 * (2. * mn).sin()
-        + 0.21 * (2. * om).sin())
-        * q;
-    let de = (9.20 * om.cos() + 0.57 * (2. * ms).cos() + 0.10 * (2. * mn).cos()
-        - 0.09 * (2. * om).cos())
-        * q;
-    let eps = (23.43929111 - 0.013004167 * t - 1.64e-7 * t * t + 5.04e-7 * t * t * t).to_radians();
-    let nut = mm(mm(r1(eps + de), r3(dp)), r1(-eps));
-    mm(mm(r3(-dp * eps.cos()), nut), precession(jd))
-}
+
 pub(super) fn gcrf_ecef(utc: f64, tt: f64) -> Mat {
-    let t = (utc - 2451545.) / 36525.;
-    let sec = 67310.54841 + ((876600. * 3600.) + 8640184.812866) * t + 0.093104 * t * t
-        - 6.2e-6 * t * t * t;
-    let angle = (sec / 86400. - (sec / 86400.).floor()) * 2. * PI;
-    mm(r3(-angle), gcrf_teme(tt))
+    // Reuse the shared per-thread GCRF->ECEF cache from the frames crate so
+    // the magnetic and atmosphere paths hit the same entry as the goals and
+    // the OBC. Polar motion is zero here: the field and atmosphere models
+    // only need the Earth-angle part of the rotation.
+    let m = frames_native::gcrf_to_ecef_matrix_native(utc, tt, 0.0, 0.0);
+    [
+        [m[(0, 0)], m[(0, 1)], m[(0, 2)]],
+        [m[(1, 0)], m[(1, 1)], m[(1, 2)]],
+        [m[(2, 0)], m[(2, 1)], m[(2, 2)]],
+    ]
 }
 
 /// Evaluate an inertial magnetic field from flattened Schmidt-normalized coefficients.
