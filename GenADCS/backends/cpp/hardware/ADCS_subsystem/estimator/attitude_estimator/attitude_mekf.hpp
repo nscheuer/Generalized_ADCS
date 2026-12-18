@@ -1,4 +1,5 @@
 #pragma once
+#include "../../runtime_codes.hpp"
 #include "base.hpp"
 #include <iostream>
 #include <map>
@@ -7,8 +8,7 @@
 
 namespace omni::hardware::estimator {
 struct Sensor {
-  int code = -1; // 0 gyro, 1 magnetometer, 2 tracker, 3 coarse Sun, 4 fine Sun,
-                 // 5 fine Earth
+  int code = -1; // a SENSOR_* kind from runtime_codes.hpp
   Eigen::Vector4d orientation = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector4d misalignment = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector3d bias = Eigen::Vector3d::Zero();
@@ -77,6 +77,13 @@ public:
                                  const Eigen::Vector3d &measured_rate,
                                  const Eigen::Matrix3d &mounting,
                                  const Eigen::Matrix3d &covariance);
+  /// Star-tracker residual Log(z (M q)*), M the normalised mounting quaternion.
+  static Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q, const Eigen::Vector4d &measured,
+                                          const Eigen::Vector4d &mounting_quaternion);
+  /// H = -d tracker_residual / d e in the left attitude error q = Exp(e) q;
+  /// residual is tracker_residual at q.
+  static Eigen::Matrix3d tracker_jacobian(const Eigen::Vector3d &residual,
+                                          const Eigen::Vector4d &mounting_quaternion);
   static Correction
   correct_star_tracker(const State &state,
                        const Eigen::Vector4d &measured_quaternion,

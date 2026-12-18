@@ -2,22 +2,102 @@
 #include "../../helpers/math/frames/conversions.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <complex>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 namespace omni::environment {
 constexpr double kMagneticReferenceRadiusKm = 6371.2;
 constexpr double kPi = 3.14159265358979323846;
-Eigen::Vector3d eval_field(const Eigen::Vector3d &position, double jd,
-                           const Eigen::MatrixXd &g, const Eigen::MatrixXd &h,
-                           int nmax) {
+
+namespace {
+// Below sin(theta) = 1e-4 both acos(z/r) and the spherical derivatives lose precision.
+constexpr double kPolarSinSquared = 1e-8;
+
+bool near_axis(const Eigen::Vector3d &fixed, double radius) {
+  return fixed.head<2>().squaredNorm() < kPolarSinSquared * radius * radius;
+}
+
+// On the unit sphere write w = x + i y. The angular terms of degree n
+// sum to H = sum_m F_nm(z) Re[(g_nm - i h_nm) w^m]. Removing sin(theta)^m
+// from P_nm leaves F_nn = 1 and the same off-diagonal Legendre recurrence.
+// Return the ECEF field [T] and its time derivative [T/s] without longitude.
+std::pair<Eigen::Vector3d, Eigen::Vector3d>
+polar_field_and_rate(const Eigen::Vector3d &fixed, const Eigen::Vector3d &velocity, double radius,
+                     const Eigen::MatrixXd &g, const Eigen::MatrixXd &h, int nmax,
+                     const Eigen::MatrixXd *g_dot = nullptr,
+                     const Eigen::MatrixXd *h_dot = nullptr) {
+  using Complex = std::complex<double>;
+  const Eigen::Vector3d u = fixed / radius;
+  const double dilation = u.dot(velocity) / radius;
+  const Eigen::Vector3d du = velocity / radius - dilation * u;
+  const double z = u.z(), dz = du.z();
+  const Complex w(u.x(), u.y()), dw(du.x(), du.y());
+  // F and its first two derivatives with respect to z.
+  using Row = std::vector<std::array<double, 3>>;
+  Row previous(static_cast<std::size_t>(nmax + 1)), current(previous);
+  current[0][0] = 1.0;
+  Eigen::Vector3d field = Eigen::Vector3d::Zero(), rate = Eigen::Vector3d::Zero();
+  const double ar = kMagneticReferenceRadiusKm / (radius / 1000.0);
+  double weight = ar * ar * 1e-9;
+  for (int n = 1; n <= nmax; ++n) {
+    weight *= ar;
+    double angular = 0., d_angular = 0., grad_z = 0., d_grad_z = 0.;
+    // The complex gradient stores dH/dx - i dH/dy.
+    Complex grad_xy{}, d_grad_xy{}, power{1.}, first{}, second{};
+    for (int m = 0; m <= n; ++m) {
+      double f = 1., fp = 0., fpp = 0.;
+      if (m != n) {
+        const double k = ((n - 1.) * (n - 1.) - m * m) / ((2. * n - 1.) * (2. * n - 3.));
+        const auto &a = current[m];
+        const auto &b = previous[m];
+        f = z * a[0] - k * b[0];
+        fp = z * a[1] + a[0] - k * b[1];
+        fpp = z * a[2] + 2. * a[1] - k * b[2];
+      }
+      previous[m] = {f, fp, fpp};
+      const Complex c(g(n, m), -h(n, m));
+      const Complex dc = g_dot && h_dot ? Complex((*g_dot)(n, m), -(*h_dot)(n, m)) : Complex{};
+      const double value = (c * power).real();
+      const double change = (dc * power + c * first * dw).real();
+      angular += f * value;
+      d_angular += fp * dz * value + f * change;
+      grad_z += fp * value;
+      d_grad_z += fpp * dz * value + fp * change;
+      grad_xy += f * c * first;
+      d_grad_xy += (fp * dz * c + f * dc) * first + f * c * second * dw;
+      // w^(m+1) and its first two derivatives with respect to w.
+      second = w * second + 2. * first;
+      first = w * first + power;
+      power *= w;
+    }
+    std::swap(previous, current);
+    const Eigen::Vector3d grad(grad_xy.real(), -grad_xy.imag(), grad_z);
+    const Eigen::Vector3d d_grad(d_grad_xy.real(), -d_grad_xy.imag(), d_grad_z);
+    const double radial = (n + 1.) * angular + u.dot(grad);
+    const double d_radial = (n + 1.) * d_angular + du.dot(grad) + u.dot(d_grad);
+    const Eigen::Vector3d term = radial * u - grad;
+    field += weight * term;
+    rate += weight * (d_radial * u + radial * du - d_grad - (n + 2.) * dilation * term);
+  }
+  return {field, rate};
+}
+} // namespace
+
+Eigen::Vector3d eval_field(const Eigen::Vector3d &position, double jd, const Eigen::MatrixXd &g,
+                           const Eigen::MatrixXd &h, int nmax) {
   const double jdtt = jd >= 2441317.5 ? omni::time::utc_jd_to_tt_jd(jd) : jd;
   const Eigen::Matrix3d rot = omni::frames::gcrf_to_ecef_matrix(jd, jdtt);
   const Eigen::Vector3d fixed = rot * position;
   const double radius = fixed.norm();
   if (radius <= 0.0) {
     throw std::invalid_argument("position must have positive radius");
+  }
+  if (near_axis(fixed, radius)) {
+    const auto result = polar_field_and_rate(fixed, Eigen::Vector3d::Zero(), radius, g, h, nmax);
+    return rot.transpose() * result.first;
   }
   const double theta = std::acos(std::clamp(fixed.z() / radius, -1.0, 1.0));
   const double phi = std::atan2(fixed.y(), fixed.x());
@@ -90,6 +170,11 @@ eval_field_and_rate(const Eigen::Vector3d &position, const Eigen::Vector3d &velo
   const double radius = fixed.norm();
   if (radius <= 0.0) {
     throw std::invalid_argument("position must have positive radius");
+  }
+  if (near_axis(fixed, radius)) {
+    const auto [field, rate] =
+        polar_field_and_rate(fixed, fixed_velocity, radius, g, h, nmax, &g_dot, &h_dot);
+    return {rot.transpose() * field, rot_rate.transpose() * field + rot.transpose() * rate};
   }
   const double theta = std::acos(std::clamp(fixed.z() / radius, -1.0, 1.0));
   const double phi = std::atan2(fixed.y(), fixed.x());

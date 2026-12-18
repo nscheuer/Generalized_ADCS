@@ -128,10 +128,16 @@ def mekf_mag(q, w, p, z, mount, b_inertial, bias, r):
     return mekf_correct(q, w, p, z - (mount @ b + bias), h, r)
 
 
-def mekf_tracker(q, w, p, z, mount_q, r):
+def mekf_tracker(
+    q: np.ndarray, w: np.ndarray, p: np.ndarray, z: np.ndarray, mount_q: np.ndarray, r: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    residual = cast(np.ndarray, qlog(qmul(z, qconj(qmul(mount_q, q)))))
+    # M (x) exp(e) (x) q = exp(R(M) e) (x) M (x) q, so the residual is
+    # log(exp(residual) (x) exp(-R(M) e)): -d/de = J_r(residual)^-1 R(M), with
+    # J_r(v) = J_l(-v).
     h = np.zeros((3, 6))
-    h[:, :3] = rot(mount_q)  # M (x) exp(e) (x) q = exp(R(M) e) (x) M (x) q
-    return mekf_correct(q, w, p, qlog(qmul(z, qconj(qmul(mount_q, q)))), h, r)
+    h[:, :3] = np.linalg.inv(cast(np.ndarray, left_jacobian(-residual))) @ rot(mount_q)
+    return cast(tuple[np.ndarray, np.ndarray, np.ndarray], mekf_correct(q, w, p, residual, h, r))
 
 
 # ----------------------------------------------------------------- EKF
@@ -369,10 +375,18 @@ def test_first_tick_matches_independent_reference(
     q0, w0, p0 = _prior(filt, sigma)
     ref_q, ref_w, ref_p = _reference(filt, order, q0, w0, p0)
     q, w, p = _backend_step(adcs_api, filt, order, q0, w0, p0)
-    # Python and the native direction updates use finite-difference Jacobians
-    # (step 1e-7), so agreement is ~1e-9, not machine precision.
-    assert _angle(q, ref_q) < 1e-7
-    np.testing.assert_allclose(w, ref_w, atol=1e-9)
+    # The measurement Jacobians are analytic on both sides (issue #882): the
+    # MEKF agrees to rounding (3e-15 rad, covariance 7e-13 relative). The EKF
+    # still differences its state transition with a 1e-7 step: 2e-11 rad,
+    # covariance 4e-7 relative.
+    ref_q, ref_w, ref_p = cast(tuple[np.ndarray, np.ndarray, np.ndarray], (ref_q, ref_w, ref_p))
+    if filt == "mekf":
+        assert _angle(q, ref_q) < 1e-13
+        np.testing.assert_allclose(w, ref_w, atol=1e-15)
+        np.testing.assert_allclose(p, ref_p, rtol=1e-10, atol=1e-20)
+        return
+    assert _angle(q, ref_q) < 1e-9
+    np.testing.assert_allclose(w, ref_w, atol=1e-10)
     np.testing.assert_allclose(p, ref_p, rtol=1e-5, atol=1e-11)
 
 

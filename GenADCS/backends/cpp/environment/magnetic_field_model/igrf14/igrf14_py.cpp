@@ -21,6 +21,7 @@ void bind_magnetic_field_model_igrf14_igrf14(py::module_ &module) {
   py::class_<env::IGRF14, env::MagneticFieldModel,
              std::shared_ptr<env::IGRF14>>(module, "IGRF14")
       .def(py::init<>())
-      .def("field", &env::IGRF14::field)
-      .def("field_inertial_tesla", &env::IGRF14::field_inertial_tesla);
+      .def("field", &env::IGRF14::field, py::arg("position_inertial_m"), py::arg("epoch_jd"))
+      .def("field_inertial_tesla", &env::IGRF14::field_inertial_tesla,
+           py::arg("position_inertial_m"), py::arg("epoch_jd"));
 }

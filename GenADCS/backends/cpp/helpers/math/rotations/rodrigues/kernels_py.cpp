@@ -24,8 +24,8 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_rodrigues_kernels(py::module_ &module) {
-  module.def("rodrigues_to_quaternion",
-             &rotations::rodrigues_to_quaternion_parameters);
-  module.def("quaternion_to_rodrigues",
-             &rotations::quaternion_to_rodrigues_parameters);
+  module.def("rodrigues_to_quaternion", &rotations::rodrigues_to_quaternion_parameters,
+             py::arg("parameters"));
+  module.def("quaternion_to_rodrigues", &rotations::quaternion_to_rodrigues_parameters,
+             py::arg("quaternion"));
 }

@@ -29,12 +29,14 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 from GenADCS.backends.python.helpers.math.vector import saturate_vector, skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.noise.noise import add_gaussian_noise
+from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M
 
 
 # Spherical Earth of the limb rule: the WGS 84 semi-major axis, the same radius as
 # ``Earth().reference_radius``. It is deliberately not the gravity-field reference
 # radius (6378136.3 m of EGM2008), which only scales the zonal coefficients.
-EARTH_LIMB_RADIUS_M = 6378137.0
+EARTH_LIMB_RADIUS_M = EARTH_EQUATORIAL_RADIUS_M
+
 
 @njit(cache=True, nogil=True)
 def vector_measurement(

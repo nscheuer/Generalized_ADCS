@@ -48,6 +48,15 @@ public:
                        const Eigen::Vector4d &measured_quaternion,
                        const Eigen::Vector4d &mounting_quaternion,
                        const Eigen::Matrix3d &covariance);
+  /// Star-tracker residual Log(z (M q)*), with the reading z taken in the
+  /// hemisphere of M q (M the normalised mounting quaternion).
+  static Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q, const Eigen::Vector4d &measured,
+                                          const Eigen::Vector4d &mounting_quaternion);
+  /// H = -d tracker_residual / d q in the four raw quaternion components,
+  /// through the normalisation; residual is tracker_residual at q.
+  static Eigen::Matrix<double, 3, 4> tracker_jacobian(const Eigen::Vector4d &q,
+                                                      const Eigen::Vector3d &residual,
+                                                      const Eigen::Vector4d &mounting_quaternion);
   static State step(const State &state, const Eigen::Matrix3d &acceleration_psd,
                     double dt, const Eigen::VectorXd &readings,
                     const std::vector<Sensor> &sensors);

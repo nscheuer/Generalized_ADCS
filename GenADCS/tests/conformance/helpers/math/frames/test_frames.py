@@ -109,7 +109,19 @@ def test_frame_rotation_context_and_inverse_contract(frames: Any) -> None:
     with pytest.raises(ValueError):
         frames.frame_rotation("GCRF", "ECEF")
     with pytest.raises(ValueError):
+        frames.frame_rotation("GCRF", "ECEF", jd_tt=2451545.0)
+    with pytest.raises(ValueError):
+        frames.frame_rotation("ECEF", "GCRF", jd_tt=2451545.0)
+    with pytest.raises(ValueError):
+        frames.frame_rotation("GCRF", "TEME", jd_ut1=2451545.0)
+    with pytest.raises(ValueError):
+        frames.frame_rotation("TEME", "GCRF", jd_ut1=2451545.0)
+    with pytest.raises(ValueError):
         frames.frame_rotation("unsupported", "GCRF")
+    with pytest.raises(ValueError):
+        frames.frame_rotation("TEME", "ECEF", jd_ut1=2451545.0, jd_tt=np.nan)
+    with pytest.raises(ValueError):
+        frames.frame_rotation("ECEF", "TEME", jd_ut1=2451545.0, jd_tt=np.nan)
 
 
 @pytest.mark.parametrize(
@@ -118,11 +130,12 @@ def test_frame_rotation_context_and_inverse_contract(frames: Any) -> None:
 def test_earth_fixed_and_teme_rotations_match_skyfield(
     frames: Any, jd_ut1: float, jd_tt: float, gcrf_to_itrs: Any, gcrf_to_teme: Any
 ) -> None:
-    context = {"jd_ut1": jd_ut1, "jd_tt": jd_tt}
-    ecef = frames.frame_rotation("GCRF", "ECEF", **context)
-    teme = frames.frame_rotation("GCRF", "TEME", **context)
+    ecef = frames.frame_rotation("GCRF", "ECEF", jd_ut1=jd_ut1, jd_tt=jd_tt)
+    teme = frames.frame_rotation("GCRF", "TEME", jd_tt=jd_tt)
+    teme_to_gcrf = frames.frame_rotation("TEME", "GCRF", jd_tt=jd_tt)
     assert _rotation_angle_arcsec(ecef, gcrf_to_itrs) < 0.5
     assert _rotation_angle_arcsec(teme, gcrf_to_teme) < 0.5
+    assert _rotation_angle_arcsec(teme_to_gcrf, np.asarray(gcrf_to_teme).T) < 0.5
 
 
 def test_polar_motion_puts_the_pole_at_xp_minus_yp(frames: Any) -> None:

@@ -1,6 +1,7 @@
 #ifndef GENADCS_HARDWARE_SENSORS_COARSE_SUN_SENSOR_HPP
 #define GENADCS_HARDWARE_SENSORS_COARSE_SUN_SENSOR_HPP
 
+#include "../../../helpers/earth_constants.hpp"
 #include "bias_model.hpp"
 #include "sensor_stream.hpp"
 
@@ -10,7 +11,7 @@
 
 namespace omni::hardware::sensors {
 /// WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
-inline constexpr double EARTH_RADIUS_M = 6378137.0;
+inline constexpr double EARTH_RADIUS_M = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
 
 /// One photodiode. With `albedo` > 0 the reading also sees earthshine,
 /// a (R/|r|)^2 max(r_hat . s_hat_earth, 0) times the cosine law towards
