@@ -27,6 +27,7 @@ from .ADCS_subsystem import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
 )
 from .ADCS_subsystem import (
     CustomEstimator as CustomEstimator,

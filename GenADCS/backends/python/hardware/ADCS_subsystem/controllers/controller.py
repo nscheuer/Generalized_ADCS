@@ -30,6 +30,7 @@ CTRL_LOVERA = 4
 CTRL_WISNIEWSKI = 5
 CTRL_MAGSPIN = 6
 CTRL_CUSTOM = 7
+CTRL_WISNIEWSKI_PD = 8
 
 
 @njit(cache=True, nogil=True, inline="always")

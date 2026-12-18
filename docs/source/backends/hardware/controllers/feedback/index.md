@@ -15,8 +15,8 @@ A `Feedback` law takes the estimated state $(\mathbf{q}, \boldsymbol{\omega})$, 
 (controller-gain-inputs)=
 ## Gain inputs
 
-`QuaternionPD`, `MRPFeedbackLinearized`, `Lovera` and `Wisniewski` each take
-two gains, `kp` and `kd`. Use a finite scalar $c$ for $c I_3$, a vector of
+`QuaternionPD`, `MRPFeedbackLinearized`, `Lovera` and `WisniewskiPD` each take
+two gains, `kp` and `kd`; `Wisniewski` takes `lambda_s` and `lambda_q` by the same rules. Use a finite scalar $c$ for $c I_3$, a vector of
 shape `(3,)` for the diagonal, or a matrix of shape `(3, 3)` for the full
 gain. Row $i$, column $j$ maps error component $j$ into output component $i$.
 
