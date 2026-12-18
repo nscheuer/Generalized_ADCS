@@ -771,6 +771,12 @@ def _step_augmented(
         else:
             expected = _direction_measurement(q, i, sensor_config, references, b_est, use_override)
         if not np.all(np.isfinite(expected)):
+            # The enabled sensor supplied a finite reading, even if the
+            # estimated direction places its target outside the field of view.
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
 
         h = np.zeros((width, n_total))

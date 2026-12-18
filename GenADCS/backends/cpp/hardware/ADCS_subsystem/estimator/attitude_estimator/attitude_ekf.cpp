@@ -253,8 +253,10 @@ State AttitudeEKF::step(const State &state,
     try {
       if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
           sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite())
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "EKF measurement", "non-finite direction prediction");
           continue;
+        }
         current = correct_direction(current, sensor, value).state;
         continue;
       }
@@ -387,8 +389,10 @@ void AttitudeEKF::update_sample(State &current,
     try {
       if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
           sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite())
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "EKF measurement", "non-finite direction prediction");
           continue;
+        }
         SaturationAdjustment adjustment;
         const DirectionCorrection correction =
             correct_direction(current, sensor, value,
