@@ -2,9 +2,8 @@
 #include <cmath>
 #include <stdexcept>
 namespace omni::dynamics {
-V srp(const V &position, const V &sun, const Q &q,
-      const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
-      const Eigen::MatrixXd &optical, const Eigen::MatrixXd &arms,
+V srp(const V &position, const V &sun, const QuatVector &q, const Eigen::MatrixXd &normals,
+      const Eigen::VectorXd &areas, const Eigen::MatrixXd &optical, const Eigen::MatrixXd &arms,
       double illumination, bool torque) {
   V delta = sun - position;
   const double distance = delta.norm();

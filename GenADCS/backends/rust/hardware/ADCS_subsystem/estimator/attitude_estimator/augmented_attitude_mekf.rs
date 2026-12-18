@@ -5,13 +5,28 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
+use super::direction_correction::{direction_prediction, magnetic_projection};
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
 use math_native::{
     cross3 as cross, quaternion_derivative_native as quaternion_derivative, dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
     rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
 };
+
+// kg m^2. Keep estimated diagonal moments away from zero in the rate
+// dynamics. The floor alone cannot ensure a positive definite tensor.
+const INERTIA_FLOOR: f64 = 1e-5;
+
+#[inline]
+pub(crate) fn clamp_inertia_augmented(state: &mut [f64], meta: &AugmentedMeta) {
+    if meta.estimate_inertia {
+        for moment in &mut state[meta.idx_inertia..meta.idx_inertia + 3] {
+            if *moment < INERTIA_FLOOR {
+                *moment = INERTIA_FLOOR;
+            }
+        }
+    }
+}
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
@@ -923,28 +938,6 @@ pub(crate) fn direction_measurement_with_bias(
     direction_prediction(&cfg_copy, index, q)
 }
 
-/// [`direction_measurement_with_bias`] with no field-of-view test on fine Sun/Earth angles.
-///
-/// The augmented UKF and SRUKF use this for sigma points: a sigma point is a hypothesis about
-/// the attitude, not a statement that the sensor saw the target. They gate on the reading
-/// instead, like the sequential UKF.
-pub(crate) fn direction_measurement_with_bias_ungated(
-    q: [f64; 4],
-    index: usize,
-    config: &SensorConfig,
-    bias_override: &[f64],
-    use_override: bool,
-) -> Result<(usize, [f64; 3]), &'static str> {
-    if !use_override {
-        return direction_prediction_ungated(config, index, q);
-    }
-    let mut cfg_copy = config.clone();
-    for j in 0..bias_override.len().min(6) {
-        cfg_copy.bias[index][j] = bias_override[j];
-    }
-    direction_prediction_ungated(&cfg_copy, index, q)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn step_augmented(
     q: [f64; 4],
@@ -1256,14 +1249,7 @@ fn step_impl(
                 corr.record(out, &residual, &h);
             }
             let (qn, wn, mut an, pn) = corr.next;
-            if aug_meta.estimate_inertia {
-                let idx_j = aug_meta.idx_inertia;
-                for k in 0..3 {
-                    if an[idx_j + k] < 1e-5 {
-                        an[idx_j + k] = 1e-5;
-                    }
-                }
-            }
+            clamp_inertia_augmented(&mut an, aug_meta);
             q = qn;
             w = wn;
             aug_state = an;

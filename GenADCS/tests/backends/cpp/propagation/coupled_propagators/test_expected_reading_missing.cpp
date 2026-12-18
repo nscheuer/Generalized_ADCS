@@ -15,7 +15,7 @@
 using namespace omni::propagation;
 namespace kernels = omni::hardware::sensors::kernels;
 using kernels::M;
-using kernels::Q;
+using kernels::QuatArray;
 using kernels::V;
 using omni::hardware::estimator::AttitudeEKF;
 using omni::hardware::estimator::AttitudeMEKF;
@@ -33,14 +33,14 @@ using omni::hardware::sensors::Gyroscope;
 namespace {
 const double PI = std::acos(-1.0);
 const double DEG = PI / 180.0;
-const Q IDENTITY{{1, 0, 0, 0}};
+const QuatArray IDENTITY{{1, 0, 0, 0}};
 // Sensor z along body +x.
-const Q MOUNT{{std::cos(PI / 4), 0, -std::sin(PI / 4), 0}};
+const QuatArray MOUNT{{std::cos(PI / 4), 0, -std::sin(PI / 4), 0}};
 const double FOV = 30.0 * DEG;
 const double SIGMA = 0.01; // attitude 1-sigma per axis, rad (0.57 deg)
 constexpr int TICKS = 20;
 
-Q axis_angle(const V &axis, double angle) {
+QuatArray axis_angle(const V &axis, double angle) {
   const double n =
       std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
   const double k = std::sin(angle / 2) / n;

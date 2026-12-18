@@ -39,13 +39,9 @@ from GenADCS.backends.python.environment.atmosphere.atmospheric_model import (
     co_rotating_atmosphere_velocity,
 )
 from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import (
-    NRLMSISE00,
     nrlmsise00_density,
 )
-from GenADCS.backends.python.environment.atmosphere.SMAD.smad import (
-    SMADAtmosphere,
-    smad_density,
-)
+from GenADCS.backends.python.environment.atmosphere.SMAD.smad import smad_density
 from GenADCS.backends.python.environment.atmosphere.space_weather import (
     space_weather_indices,
 )
@@ -72,25 +68,16 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     WMM,
     wmm_field_inertial_tesla,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem import ReactionWheel, Thruster
-from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer import (
-    magnetorquer_axis,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
-    max_torque_limits,
-    reaction_wheel_axis,
-)
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
     thruster_body_torque,
-    thruster_direction_with_misalignment,
     thruster_inertial_force,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
-from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
 from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
@@ -281,8 +268,8 @@ _stage_values = attrgetter(*_StageRuntime._fields)
 
 
 # Only _environment_conditions reads these fields at a derivative stage.
-# Keep one more Numba signature for runs that never need those lookups.
-_ENVIRONMENT_TABLES = {
+# A magnetic torque needs the field tables but no drag or ephemeris data.
+_AIR_AND_EPHEMERIS_TABLES = {
     "sw_start_jd",
     "sw_f107",
     "sw_f107a",
@@ -295,6 +282,8 @@ _ENVIRONMENT_TABLES = {
     "ephemeris_segments",
     "ephemeris_times",
     "ephemeris_data",
+}
+_ENVIRONMENT_TABLES = _AIR_AND_EPHEMERIS_TABLES | {
     "magnetic_kind",
     "magnetic_times",
     "magnetic_g",
@@ -303,6 +292,14 @@ _ENVIRONMENT_TABLES = {
     "magnetic_static_h",
     "magnetic_include_static",
 }
+# Derive the fields at runtime, like the other compact Numba stage records.
+_MAGNETIC_STAGE_FIELDS: list[str] = [
+    name for name in _StageRuntime._fields if name not in _AIR_AND_EPHEMERIS_TABLES
+]
+_MagneticStageRuntime = namedtuple(  # pyright: ignore[reportUntypedNamedTuple]
+    "_MagneticStageRuntime", _MAGNETIC_STAGE_FIELDS
+)
+_magnetic_stage_values = attrgetter(*_MagneticStageRuntime._fields)
 _LocalStageRuntime = namedtuple(
     "_LocalStageRuntime",
     [name for name in _StageRuntime._fields if name not in _ENVIRONMENT_TABLES],
@@ -312,8 +309,11 @@ _local_stage_values = attrgetter(*_LocalStageRuntime._fields)
 
 def _stage_runtime(runtime: _Runtime):
     """Select once per integration. Sensors and control keep the full runtime."""
-    if any(environment_requirements(runtime)):
+    air, illumination, moon, field = environment_requirements(runtime)
+    if air or illumination or moon:
         return _StageRuntime._make(_stage_values(runtime))
+    if field:
+        return _MagneticStageRuntime._make(_magnetic_stage_values(runtime))
     return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
@@ -334,50 +334,52 @@ def _environment_conditions(
     moon = position
     illumination = 0.0
     field = position
-    # Numba resolves this at compile time. The compact RK4 tuple omits all
-    # three sets of environment tables together when no stage consumes them.
+    # Numba resolves these attributes at compile time. Reject an incomplete
+    # stage before a newly enabled consumer can read placeholder values.
     need_air, need_illumination, need_moon, need_field = environment_requirements(p)
-    if not hasattr(p, "atmosphere_kind"):
+    if not hasattr(p, "magnetic_kind"):
         if need_air or need_illumination or need_moon or need_field:
             raise ValueError("RK4 stage is missing required environment tables")
         return density, relative_velocity, sun, moon, illumination, field
-    if need_air:
-        if p.atmosphere_kind == ATMOSPHERE_SMAD:
-            density = smad_density(
-                position,
-                epoch_jd,
-                p.atmosphere_altitude_km,
-                p.atmosphere_log_density,
+    if not hasattr(p, "atmosphere_kind"):
+        if need_air or need_illumination or need_moon:
+            raise ValueError("RK4 stage is missing required environment tables")
+    else:
+        if need_air:
+            if p.atmosphere_kind == ATMOSPHERE_SMAD:
+                density = smad_density(
+                    position,
+                    epoch_jd,
+                    p.atmosphere_altitude_km,
+                    p.atmosphere_log_density,
+                )
+            else:
+                f107, f107a, ap = space_weather_indices(
+                    epoch_jd,
+                    p.sw_start_jd,
+                    p.sw_f107,
+                    p.sw_f107a,
+                    p.sw_ap,
+                    p.sw_pinned,
+                    p.sw_fallback,
+                )
+                density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
+            relative_velocity = velocity - co_rotating_atmosphere_velocity(position, epoch_jd)
+        if need_illumination or need_moon:
+            tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
+            sun = 1000.0 * ephemeris_position(
+                BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
             )
-        else:
-            f107, f107a, ap = space_weather_indices(
-                epoch_jd,
-                p.sw_start_jd,
-                p.sw_f107,
-                p.sw_f107a,
-                p.sw_ap,
-                p.sw_pinned,
-                p.sw_fallback,
-            )
-            density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
-        relative_velocity = velocity - co_rotating_atmosphere_velocity(
-            position, epoch_jd
-        )
-    if need_illumination or need_moon:
-        tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
-        sun = 1000.0 * ephemeris_position(
-            BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
-        )
-        if need_moon:
-            moon = 1000.0 * ephemeris_position(
-                BODY_MOON,
-                tdb_jd,
-                p.ephemeris_segments,
-                p.ephemeris_times,
-                p.ephemeris_data,
-            )
-        if need_illumination:
-            illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
+            if need_moon:
+                moon = 1000.0 * ephemeris_position(
+                    BODY_MOON,
+                    tdb_jd,
+                    p.ephemeris_segments,
+                    p.ephemeris_times,
+                    p.ephemeris_data,
+                )
+            if need_illumination:
+                illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
     if need_field:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
@@ -812,7 +814,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.ephemeris import ephemeris_path
     from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+    from GenADCS.backends.shared.validation import is_builtin_environment_model
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
@@ -910,44 +914,8 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     inertia = symmetric_geometry_inertia(geometry.inertia)
     if np.linalg.eigvalsh(inertia).min() <= 0:
         raise ValueError("geometry.inertia must be positive definite")
-    # ADCS wheel axes, rotor inertias, momentum and torque sign conventions.
-    wheels = satellite.adcs.reaction_wheels
-    if any(
-        not isinstance(wheel, ReactionWheel)
-        for wheel in cast(list[object], wheels)
-    ):
-        raise TypeError("reaction wheels must be ReactionWheel instances")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
-
-    validate_wheel_misalignment(wheels)
-    validate_wheel_torque(wheels, is_model=is_model)
-    wheel_axes = np.ascontiguousarray(
-        np.array(
-            [reaction_wheel_axis(wheel.orientation) for wheel in wheels], dtype=np.float64
-        ).reshape((-1, 3))
-    )
-    wheel_inertias = np.ascontiguousarray(
-        np.array([wheel.rotational_inertia for wheel in wheels], dtype=np.float64)
-    )
-    wheel_torque_limits = max_torque_limits(wheels)
-    wheel_max_momentum = np.asarray(
-        [wheel.max_momentum for wheel in wheels], dtype=np.float64
-    )
-    if (
-        not np.all(np.isfinite(wheel_axes))
-        or not np.all(np.isfinite(wheel_inertias))
-        or np.any(wheel_inertias <= 0.0)
-        or not np.all(np.isfinite(wheel_torque_limits))
-        or np.any(wheel_torque_limits <= 0.0)
-        or not np.all(np.isfinite(wheel_max_momentum))
-        or np.any(wheel_max_momentum <= 0.0)
-    ):
-        raise ValueError("wheel axes, inertias and limits must be finite and valid")
-    # Before the first control update all motor torques are zero.
-    commands = np.zeros(len(wheels), dtype=np.float64)
-    bus_inertia = bus_inertia_excluding_rotors(inertia, wheel_axes, wheel_inertias)
-    if np.linalg.eigvalsh(bus_inertia).min() <= 0:
-        raise ValueError("inertia excluding wheel rotors must be positive definite")
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    actuators = prepare_actuators(satellite.adcs, inertia, com, is_model=is_model)
     body = environment.planetary_body
     mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
     if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
@@ -1007,11 +975,21 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
     atmosphere = environment.atmosphere
-    if has_drag and type(atmosphere) not in (NRLMSISE00, SMADAtmosphere):
+    # Both native SMAD bindings expose the same altitude and log-density arrays.
+    # Identify them even when only an estimator uses drag, otherwise it would
+    # silently select the fallback NRLMSISE-00 predictor.
+    uses_smad = is_builtin_environment_model(atmosphere, ("SMADAtmosphere",))
+    uses_nrl = is_builtin_environment_model(atmosphere, ("NRLMSISE00",))
+    if has_drag and not (uses_smad or uses_nrl):
         raise ValueError(
             "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
         )
-    if (has_srp or third_body) and type(environment.ephemeris) is not DE421:
+    ephemeris = environment.ephemeris
+    if not isinstance(ephemeris, DE421) and is_builtin_environment_model(ephemeris, ("DE421",)):
+        # Use the configured native file, including when only the predictor
+        # needs the Sun. The C++ model does not expose the SPK arrays.
+        ephemeris = DE421(ephemeris_path(ephemeris, third_body_model, mass))
+    if (has_srp or third_body) and type(ephemeris) is not DE421:
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
@@ -1062,7 +1040,6 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError(
             "gravity_gradient_model inertia differs from satellite.geometry"
         )
-    ephemeris = environment.ephemeris
     if third_body_model is not None and isinstance(ephemeris, DE421):
         model = third_body_model
         if (
@@ -1076,15 +1053,15 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     atmosphere_kind = 0
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
-    if isinstance(atmosphere, NRLMSISE00):
+    if uses_nrl:
         atmosphere_kind = ATMOSPHERE_NRLMSISE00
-    elif isinstance(atmosphere, SMADAtmosphere):
+    elif uses_smad:
         atmosphere_kind = ATMOSPHERE_SMAD
         atmosphere_altitude_km = np.ascontiguousarray(
-            atmosphere.altitude_range, dtype=np.float64
+            _prepared_array(atmosphere, "altitude_range"), dtype=np.float64
         )
         atmosphere_log_density = np.ascontiguousarray(
-            atmosphere.log_density, dtype=np.float64
+            _prepared_array(atmosphere, "log_density"), dtype=np.float64
         )
     zonals = np.zeros(5)
     if zonal_model is not None:
@@ -1140,46 +1117,6 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_times = _prepared_array(magnetic, "_epochs")
         magnetic_g = _prepared_array(magnetic, "_g")
         magnetic_h = _prepared_array(magnetic, "_h")
-    mtqs = satellite.adcs.magnetorquers
-    mtq_axes = np.ascontiguousarray(
-        np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape(
-            (-1, 3)
-        )
-    )
-    mtq_max_dipole = np.ascontiguousarray(
-        np.array([m.max_dipole for m in mtqs], dtype=np.float64)
-    )
-    if not np.all(np.isfinite(mtq_max_dipole)) or np.any(mtq_max_dipole <= 0.0):
-        raise ValueError("max_dipole must be finite and positive")
-    dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
-    thrusters = satellite.adcs.thrusters
-    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
-    if thrusters:
-        for thr in thrusters:
-            if not isinstance(thr, Thruster):
-                raise TypeError("thrusters must be Thruster instances")
-        thruster_axes = np.ascontiguousarray(
-            np.vstack(
-                [
-                    thruster_direction_with_misalignment(thr.orientation, thr.misalignment)
-                    for thr in thrusters
-                ]
-            )
-        )
-        thruster_arms = np.ascontiguousarray(
-            np.array([thr.position for thr in thrusters], dtype=np.float64) - com
-        )
-        thruster_thrust = np.ascontiguousarray(
-            np.array([max(0.0, thr.thrust + thr.bias) for thr in thrusters], dtype=np.float64)
-        )
-        thruster_enabled = np.ascontiguousarray(
-            np.array([thr.enabled for thr in thrusters], dtype=np.bool_)
-        )
-    else:
-        thruster_axes = np.zeros((0, 3), dtype=np.float64)
-        thruster_arms = np.zeros((0, 3), dtype=np.float64)
-        thruster_thrust = np.zeros(0, dtype=np.float64)
-        thruster_enabled = np.zeros(0, dtype=np.bool_)
     disturbances = prepare_body_disturbances(force_models, torque_models, com)
     return _Runtime(
         mu,
@@ -1223,22 +1160,22 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_static_g,
         magnetic_static_h,
         magnetic_include_static,
-        wheel_axes,
-        wheel_inertias,
-        np.ascontiguousarray(np.linalg.inv(bus_inertia)),
-        commands,
-        commands,
-        dipole_commands,
-        wheel_torque_limits,
+        actuators.wheel_axes,
+        actuators.wheel_inertias,
+        actuators.inverse_bus_inertia,
+        actuators.wheel_commands,
+        actuators.wheel_commands,
+        actuators.dipole_commands,
+        actuators.wheel_max_torque,
         False,
-        np.ascontiguousarray(wheel_max_momentum),
-        mtq_axes,
-        mtq_max_dipole,
-        dipole_commands,
-        thruster_axes,
-        thruster_arms,
-        thruster_thrust,
-        thruster_enabled,
+        actuators.wheel_max_momentum,
+        actuators.mtq_axes,
+        actuators.mtq_max_dipole,
+        actuators.dipole_commands,
+        actuators.thruster_axes,
+        actuators.thruster_arms,
+        actuators.thruster_thrust,
+        actuators.thruster_enabled,
         disturbances["disturbance_torque_nominal"],
         disturbances["disturbance_force_nominal"],
         disturbances["disturbance_factors"],

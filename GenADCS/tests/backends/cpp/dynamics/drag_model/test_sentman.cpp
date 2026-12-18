@@ -40,7 +40,7 @@ int main() {
   arm << 0.3, -0.2, 0.5;
   Eigen::VectorXd area(1);
   area << 2.0;
-  const Q identity(1, 0, 0, 0);
+  const QuatVector identity(1, 0, 0, 0);
 
   // Panel forces against the quadrature reference.
   const struct {
@@ -89,7 +89,7 @@ int main() {
   areas << 0.5, 1.0, 0.25, 2.0;
   two << 2.0, 2.0, 2.0, 2.0;
   const SentmanParameters cold{1e-12, 0.0, 1.0, 16.0};
-  const Q q = Q(0.9, 0.2, -0.3, 0.25).normalized();
+  const QuatVector q = QuatVector(0.9, 0.2, -0.3, 0.25).normalized();
   const V velocity(3000.0, -5000.0, 4500.0);
   for (bool torque : {false, true}) {
     const V a = sentman_drag(velocity, q, 1e-11, normals, areas, arms, cold, torque);

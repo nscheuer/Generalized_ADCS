@@ -132,19 +132,19 @@ def _inertial_to_body(q_body_inertial: np.ndarray, vectors: np.ndarray) -> np.nd
     return vectors + 2.0 * w * cross + 2.0 * np.cross(u, cross)
 
 
-_ACTUATOR_TORQUE_PROVENANCE = (
-    "recomputed from the recorded commands: wheel torque commands along the wheel axes plus "
-    "commanded dipole x recorded magnetic field; no actuator noise, bias or misalignment"
+_COMMAND_TORQUE_PROVENANCE = (
+    "commanded torque recomputed from the recorded commands (wheel axes and dipole x magnetic field), "
+    "without actuator limits, noise, bias or misalignment"
 )
 
 
 def _actuator_torque(fields: Dict[str, np.ndarray], adcs: Any, n: int) -> Optional[np.ndarray]:
-    """Total commanded actuator torque on the body [N m], or ``None`` when it cannot be rebuilt.
+    """Recorded body actuator torque [N m], falling back to nominal commands.
 
-    Uses the same sum as the simulation: each wheel command acts along its
-    axis and the magnetorquers give ``m x B``. Thruster firings are not
-    recorded, so a satellite with thrusters gets no channel.
+    Wheel and dipole commands alone cannot reconstruct thruster torque.
     """
+    if "AOCS_torque" in fields:
+        return np.asarray(fields["AOCS_torque"], dtype=float)
     wheels = list(getattr(adcs, "reaction_wheels", None) or ())
     mtqs = list(getattr(adcs, "magnetorquers", None) or ())
     if list(getattr(adcs, "thrusters", None) or ()) or not (wheels or mtqs):
@@ -347,6 +347,8 @@ def _sat_columns(
     satellite: Any,
     epoch_jd: float,
     ephem: Any,
+    *,
+    include_actuator_torque: bool = True,
 ) -> tuple[Dict[str, np.ndarray], Dict[str, Channel], List[str]]:
     t_s = np.asarray(sat_res.times_s, dtype=float)
     n = len(t_s)
@@ -424,10 +426,15 @@ def _sat_columns(
             cols["h_rw_body"] = h_wheel @ _unit_axes(wheels)
             specs["h_rw_body"] = channel_spec("h_rw_body")
 
-    tau_act = _actuator_torque(fields, adcs, n)
+    tau_act = _actuator_torque(fields, adcs, n) if include_actuator_torque else None
     if tau_act is not None:
         cols["tau_act_body"] = tau_act
-        specs["tau_act_body"] = channel_spec("tau_act_body", provenance=_ACTUATOR_TORQUE_PROVENANCE)
+        source = (
+            "delivered torque from recorded AOCS_torque"
+            if "AOCS_torque" in fields
+            else _COMMAND_TORQUE_PROVENANCE
+        )
+        specs["tau_act_body"] = channel_spec("tau_act_body", provenance=source)
 
     if "commanded_magnetic_dipole" in fields and fields["commanded_magnetic_dipole"].shape[1] > 0:
         cmd_mtq = np.asarray(fields["commanded_magnetic_dipole"], dtype=float)
@@ -623,6 +630,7 @@ def results_to_vizlog(
     path: str | Path,
     *,
     ephem: Any = None,
+    include_actuator_torque: bool = True,
     overwrite: bool = False,
     model: Optional[str | Path] = None,
     overlays: Optional[Any] = "default",
@@ -630,13 +638,28 @@ def results_to_vizlog(
     bookmarks: Optional[List[Any]] = None,
     sites: Optional[List[Any]] = None,
 ) -> Path:
-    """Convert a GenADCS :class:`SimulationResult` into a vizlog directory."""
+    """Convert a GenADCS :class:`SimulationResult` into a vizlog directory.
+
+    Use recorded ``AOCS_torque`` where available. Otherwise reconstruct
+    commanded torque when possible. Set ``include_actuator_torque=False``
+    to omit both sources and the default torque overlay while retaining
+    wheel momentum.
+    """
     if ephem is None:
         ephem = DE421()
 
     sat_items = list(sim.satellites.items())
     first_sat = sat_items[0][1].to_satellite(partial=True)
-    per_run = [_sat_columns(sat_res, sat_res.to_satellite(partial=True), sim.epoch_jd, ephem) for _, sat_res in sat_items]
+    per_run = [
+        _sat_columns(
+            sat_res,
+            sat_res.to_satellite(partial=True),
+            sim.epoch_jd,
+            ephem,
+            include_actuator_torque=include_actuator_torque,
+        )
+        for _, sat_res in sat_items
+    ]
 
     for name, arr in (extra_channels or {}).items():
         arr = np.asarray(arr, dtype=float)
@@ -658,6 +681,18 @@ def results_to_vizlog(
                 cols[ch_name] = np.hstack(
                     [cols[ch_name], np.full((cols[ch_name].shape[0], pad), np.nan, dtype=float)]
                 )
+
+    # The channel table is shared even when satellites record different fields.
+    torque_sources = {
+        sid: run_specs["tau_act_body"].provenance
+        for (sid, _), (_, run_specs, _) in zip(sat_items, per_run)
+        if "tau_act_body" in run_specs
+    }
+    mixed_torque = len(set(torque_sources.values())) > 1
+    if mixed_torque:
+        specs["tau_act_body"] = channel_spec(
+            "tau_act_body", provenance="see actuator_torque_by_run in the manifest"
+        )
 
     required = [n for n in REQUIRED_CHANNELS if n != "t_s"]
     ordered = required + [n for n in specs if n not in REQUIRED_CHANNELS]
@@ -711,6 +746,8 @@ def results_to_vizlog(
         scene["timeline"] = validate_timeline(bookmarks, sites, t_range=(0.0, t_last))
 
     metadata = manifest_metadata(ephem)
+    if mixed_torque:
+        metadata["actuator_torque_by_run"] = torque_sources
     recorded = [key for key, sat in sat_items if "eclipse_state" in sat.fields]
     if recorded:
         # Saved samples do not identify the occulting radius. Keep the

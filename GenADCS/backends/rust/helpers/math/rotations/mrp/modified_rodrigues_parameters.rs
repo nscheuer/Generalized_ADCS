@@ -34,9 +34,7 @@ pub fn mrp_multiply_native(p: [f64; 3], other: [f64; 3]) -> Result<[f64; 3], &'s
 }
 
 pub fn mrp_relative_native(p: [f64; 3], other: [f64; 3]) -> Result<[f64; 3], &'static str> {
-    let q = quaternion_relative_native(
-        mrp_to_quaternion_native(p),
-        mrp_to_quaternion_native(other),
-    )?;
+    let q =
+        relative_quaternion_native(mrp_to_quaternion_native(other), mrp_to_quaternion_native(p))?;
     quaternion_to_mrp_native(q)
 }

@@ -32,12 +32,12 @@ from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
+    clamp_inertia_augmented,
 )
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _augmented_post_residual,
     _build_process_noise_augmented,
-    _clamp_inertia_augmented,
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,
@@ -218,7 +218,7 @@ def _correct_srukf_augmented(
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     aug_next = aug_state + delta[6:]
-    _clamp_inertia_augmented(aug_next, aug_meta)
+    clamp_inertia_augmented(aug_next, aug_meta)
 
     u_mat = gain @ s_z
     s_raw = s_mat.copy()

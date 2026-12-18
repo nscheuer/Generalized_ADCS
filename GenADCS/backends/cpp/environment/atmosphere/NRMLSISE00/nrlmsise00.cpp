@@ -4,6 +4,7 @@
 #include "../../native_helpers.hpp"
 #include "_nrlmsise00_core.hpp"
 #include <cmath>
+#include <stdexcept>
 namespace omni::environment {
 double nrlmsise_density_geodetic(int doy, double sec, double alt, double lat,
                                  double lon, double f107, double f107a,
@@ -36,7 +37,11 @@ double nrlmsise_density_geodetic(int doy, double sec, double alt, double lat,
   }
   nrlmsise_output output{};
   run_nrlmsise00(input, flags, output, effective);
-  return output.d[5] * 1000.0; // g/cm^3 to kg/m^3
+  const double density = output.d[5] * 1000.0; // g/cm^3 to kg/m^3
+  if (!std::isfinite(density) || density < 0.0) {
+    throw std::invalid_argument("NRLMSISE-00 returned a negative or nonfinite density");
+  }
+  return density;
 }
 
 double nrlmsise_density(const Eigen::Vector3d &p, double jd, double f107,

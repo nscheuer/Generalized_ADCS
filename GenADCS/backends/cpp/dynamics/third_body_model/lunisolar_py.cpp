@@ -3,7 +3,7 @@
 #include <pybind11/pybind11.h>
 namespace py = pybind11;
 using omni::dynamics::M;
-using omni::dynamics::Q;
+using omni::dynamics::QuatVector;
 using omni::dynamics::V;
 
 void bind_third_body_model_lunisolar(py::module_ &m) {

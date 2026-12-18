@@ -105,9 +105,10 @@ Eigen::MatrixXd sentman_face_forces(const V &velocity_b, double density,
   return forces;
 }
 
-V sentman_drag(const V &velocity, const Q &q, double density, const Eigen::MatrixXd &normals,
-               const Eigen::VectorXd &areas, const Eigen::MatrixXd &arms,
-               const SentmanParameters &p, bool torque) {
+V sentman_drag(const V &velocity, const QuatVector &q, double density,
+               const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
+               const Eigen::MatrixXd &arms, const SentmanParameters &p,
+               bool torque) {
   if (torque && arms.rows() != areas.size()) {
     throw std::invalid_argument("panel arrays must have matching row counts");
   }

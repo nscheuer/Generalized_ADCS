@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import inspect
 from dataclasses import fields
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -297,10 +298,18 @@ def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
 
 
 @pytest.mark.parametrize("argument", ["model_satellite", "estimator_models", "model_satellites"])
-def test_unstored_models_block_replay_without_consuming_overrides(api, argument) -> None:
+def test_unstored_models_block_replay_without_consuming_overrides(
+    api: SimpleNamespace, argument: str
+) -> None:
     """A model must not be silently replaced by the plant when a run is replayed."""
     fleet = argument == "model_satellites"
-    plant, model = satellite(api), satellite(api, sensors=False)
+    from GenADCS.backends.python.hardware.state_machine import StateMachine
+
+    class CustomModeTable(StateMachine):
+        pass
+
+    plant, model = satellite(api), satellite(api)
+    model.state_machine = CustomModeTable("science")
     overrides = iter([(object(), model)])
     inputs = {
         "satellites" if fleet else "satellite": [plant] if fleet else plant,
