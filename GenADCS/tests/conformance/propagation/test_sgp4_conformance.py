@@ -35,6 +35,8 @@ from GenADCS import (
 from GenADCS.backends.python.dynamics import (
     ProjectedAreaDragForceModel,
     ProjectedAreaDragTorqueModel,
+    SentmanDragForceModel,
+    SentmanDragTorqueModel,
     ZonalForceModel,
 )
 from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
@@ -132,6 +134,56 @@ def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str, drag: str) 
     assert propagator.bstar == pytest.approx(0.5 * 0.15696615 * 2.2 * 0.04 / 4 / 10.0, rel=1e-12)
     assert propagator.tle[0][53:61] == " 17266-3"
     assert propagator.fit_residual_m <= 20.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("force", "torque", "bstar"),
+    [
+        ("sentman", None, None),
+        (None, "sentman", None),
+        ("sentman", "sentman", None),
+        ("sentman", "projected", None),
+        ("projected", "sentman", None),
+        ("sentman", "sentman", 4e-4),
+    ],
+)
+def test_only_projected_drag_supplies_bstar(
+    backend: str, force: str | None, torque: str | None, bstar: float | None
+) -> None:
+    panel = SatellitePanel(
+        position=(0.1, 0.0, 0.0), orientation=(0.0, 0.0, 0.0), dimensions=(0.2, 0.2), cd=2.2
+    )
+    initial, satellite = _setup(panels=[panel])
+    state = State(initial.attitude, OrbitalState.from_cartesian(R0, V0, EPOCH))
+    geometry = satellite.geometry
+    forces = {"sentman": SentmanDragForceModel, "projected": ProjectedAreaDragForceModel}
+    torques = {"sentman": SentmanDragTorqueModel, "projected": ProjectedAreaDragTorqueModel}
+    dynamics = DynamicsConfig(
+        forces=[] if force is None else [forces[force](geometry)],
+        torques=[] if torque is None else [torques[torque](geometry)],
+    )
+    propagator = SGP4OrbitalPropagator(60.0, bstar=bstar)
+    solver = Solver(
+        orbital=OrbitalSolver(propagator),
+        attitude=AttitudeSolver(RK4AttitudePropagator(60.0)),
+        tf=120.0,
+        progress=False,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        simulate(
+            satellite,
+            Environment(atmosphere=NRLMSISE00()),
+            dynamics,
+            state,
+            solver,
+            backend=backend,
+        )
+    projected = "projected" in (force, torque)
+    expected = 0.15696615 * 2.2 * 0.04 / (8.0 * 10.0) if projected else 0.0
+    assert propagator.bstar == pytest.approx(expected if bstar is None else bstar)
+    assert sum("no bstar" in str(w.message) for w in caught) == int(not projected and bstar is None)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
