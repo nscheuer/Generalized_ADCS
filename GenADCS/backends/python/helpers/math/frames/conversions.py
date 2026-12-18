@@ -115,10 +115,7 @@ def _gcrf_to_teme(jd_tt: float) -> np.ndarray:
 def _gmst82(jd_ut1: float) -> float:
     t = (jd_ut1 - 2451545.0) / 36525.0
     seconds = (
-        67310.54841
-        + (876600.0 * 3600.0 + 8640184.812866) * t
-        + 0.093104 * t * t
-        - 6.2e-6 * t**3
+        67310.54841 + (876600.0 * 3600.0 + 8640184.812866) * t + 0.093104 * t * t - 6.2e-6 * t**3
     )
     turns = seconds / 86400.0
     turns -= np.floor(turns)
@@ -144,9 +141,7 @@ def _gcrf_to_ecef(jd_ut1: float, jd_tt: float, xp: float, yp: float) -> np.ndarr
 
 
 @njit(cache=True, nogil=True)
-def gcrf_to_lvlh_matrix(
-    position_gcrf: np.ndarray, velocity_gcrf: np.ndarray
-) -> np.ndarray:
+def gcrf_to_lvlh_matrix(position_gcrf: np.ndarray, velocity_gcrf: np.ndarray) -> np.ndarray:
     """Return the GCRF-to-LVLH (RSW) rotation. See docs/source/CONVENTIONS.md."""
     r = np.asarray(position_gcrf, dtype=np.float64)
     v = np.asarray(velocity_gcrf, dtype=np.float64)
@@ -188,19 +183,13 @@ def _gcrf_to_frame_matrix(
         return _gcrf_to_teme(float(jd_tt))
     if frame == "LVLH":
         if position_gcrf is None or velocity_gcrf is None:
-            raise ValueError(
-                "position_gcrf and velocity_gcrf are required for LVLH conversions"
-            )
+            raise ValueError("position_gcrf and velocity_gcrf are required for LVLH conversions")
         return gcrf_to_lvlh_matrix(position_gcrf, velocity_gcrf)
     if frame == "BODY":
         if q_body_from_gcrf is None:
             raise ValueError("q_body_from_gcrf is required for body-frame conversions")
-        return np.asarray(
-            quaternion_to_dcm(np.asarray(q_body_from_gcrf, dtype=np.float64))
-        )
-    raise ValueError(
-        f"unsupported frame {frame!r}; expected one of {sorted(_FRAME_NAMES)}"
-    )
+        return np.asarray(quaternion_to_dcm(np.asarray(q_body_from_gcrf, dtype=np.float64)))
+    raise ValueError(f"unsupported frame {frame!r}; expected one of {sorted(_FRAME_NAMES)}")
 
 
 def frame_rotation(
@@ -229,6 +218,14 @@ def frame_rotation(
         raise ValueError(f"unsupported target frame {target!r}")
     if source == target:
         return np.eye(3)
+    if (source, target) == ("TEME", "ECEF"):
+        if jd_ut1 is None or jd_tt is None:
+            raise ValueError("jd_ut1 and jd_tt are required for TEME/ECEF conversions")
+        return teme_to_ecef_matrix(float(jd_ut1), float(xp), float(yp))
+    if (source, target) == ("ECEF", "TEME"):
+        if jd_ut1 is None or jd_tt is None:
+            raise ValueError("jd_ut1 and jd_tt are required for ECEF/TEME conversions")
+        return ecef_to_teme_matrix(float(jd_ut1), float(xp), float(yp))
     r_target_from_gcrf = _gcrf_to_frame_matrix(
         target,
         jd_ut1,
@@ -259,17 +256,20 @@ def convert_vector(
     value = np.asarray(vector, dtype=np.float64)
     if value.shape != (3,) or not np.all(np.isfinite(value)):
         raise ValueError("vector must be a finite 3-vector")
-    return frame_rotation(
-        source,
-        target,
-        jd_ut1=cast(float | None, frame_context.get("jd_ut1")),
-        jd_tt=cast(float | None, frame_context.get("jd_tt")),
-        xp=cast(float, frame_context.get("xp", 0.0)),
-        yp=cast(float, frame_context.get("yp", 0.0)),
-        position_gcrf=cast(np.ndarray | None, frame_context.get("position_gcrf")),
-        velocity_gcrf=cast(np.ndarray | None, frame_context.get("velocity_gcrf")),
-        q_body_from_gcrf=cast(np.ndarray | None, frame_context.get("q_body_from_gcrf")),
-    ) @ value
+    return (
+        frame_rotation(
+            source,
+            target,
+            jd_ut1=cast(float | None, frame_context.get("jd_ut1")),
+            jd_tt=cast(float | None, frame_context.get("jd_tt")),
+            xp=cast(float, frame_context.get("xp", 0.0)),
+            yp=cast(float, frame_context.get("yp", 0.0)),
+            position_gcrf=cast(np.ndarray | None, frame_context.get("position_gcrf")),
+            velocity_gcrf=cast(np.ndarray | None, frame_context.get("velocity_gcrf")),
+            q_body_from_gcrf=cast(np.ndarray | None, frame_context.get("q_body_from_gcrf")),
+        )
+        @ value
+    )
 
 
 @njit(cache=True, nogil=True)
@@ -294,15 +294,11 @@ def teme_to_gcrf_matrix(jd_tt: float) -> np.ndarray:
     return gcrf_to_teme_matrix(jd_tt).T
 
 
-def teme_to_ecef_matrix(
-    jd_ut1: float, xp: float = 0.0, yp: float = 0.0
-) -> np.ndarray:
+def teme_to_ecef_matrix(jd_ut1: float, xp: float = 0.0, yp: float = 0.0) -> np.ndarray:
     return _teme_to_ecef(float(jd_ut1), float(xp), float(yp))
 
 
-def ecef_to_teme_matrix(
-    jd_ut1: float, xp: float = 0.0, yp: float = 0.0
-) -> np.ndarray:
+def ecef_to_teme_matrix(jd_ut1: float, xp: float = 0.0, yp: float = 0.0) -> np.ndarray:
     return teme_to_ecef_matrix(jd_ut1, xp, yp).T
 
 

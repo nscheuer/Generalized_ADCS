@@ -1,5 +1,5 @@
 use frames_native::ecef_to_gcrf_matrix_native;
-use math_native::dcm_to_quaternion_native;
+use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native};
 use nalgebra::{Matrix3, Vector3};
 
 use super::goal::{
@@ -16,11 +16,7 @@ pub(crate) fn ecef_target_to_gcrf(epoch_jd: f64, target_ecef: [f64; 3]) -> [f64;
 }
 
 #[inline]
-pub(crate) fn finish_dcm(
-    z_axis: [f64; 3],
-    x_raw: [f64; 3],
-    x_norm: f64,
-) -> Matrix3<f64> {
+pub(crate) fn finish_dcm(z_axis: [f64; 3], x_raw: [f64; 3], x_norm: f64) -> Matrix3<f64> {
     let x_axis = vec_scale(x_raw, 1.0 / x_norm);
     let y_raw = vec_cross(z_axis, x_axis);
     let y_axis = vec_scale(y_raw, 1.0 / vec_norm(y_raw));
@@ -271,13 +267,7 @@ impl Goal for CoordinateGoal {
             return Err("epoch_jd must be finite".into());
         }
         if !self.constrain_roll {
-            return free_roll_reference(
-                state,
-                epoch_jd,
-                mu,
-                self.target_ecef_m,
-                self.boresight,
-            );
+            return free_roll_reference(state, epoch_jd, mu, self.target_ecef_m, self.boresight);
         }
         let position = [state[7], state[8], state[9]];
         let velocity = [state[10], state[11], state[12]];
@@ -293,7 +283,10 @@ impl Goal for CoordinateGoal {
             return Ok(reference);
         }
         let rot = coordinate_boresight_rotation(self.boresight);
-        let dcm = coordinate_dcm(position, velocity, epoch_jd, self.target_ecef_m)?;
+        let q_ref = reference
+            .0
+            .ok_or_else(|| "missing coordinate reference quaternion".to_string())?;
+        let dcm = quaternion_to_dcm_native(q_ref);
         let quaternion = dcm_to_quaternion_native(rot * dcm).map_err(|e| e.to_string())?;
         let rate = reference.1.map(|w| {
             let r = rot * Vector3::new(w[0], w[1], w[2]);

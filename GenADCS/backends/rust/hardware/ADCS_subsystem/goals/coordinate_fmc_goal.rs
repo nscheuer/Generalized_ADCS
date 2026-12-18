@@ -265,7 +265,8 @@ impl Goal for CoordinateFMCGoal {
             return Err("coordinate FMC goal is undefined at zero position".into());
         }
         // Work in the inertial frame that coincides with the Earth-fixed frame now.
-        let gcrf_to_frame = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0).transpose();
+        let frame_to_gcrf = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
+        let gcrf_to_frame = frame_to_gcrf.transpose();
         let p = gcrf_to_frame * position_gcrf;
         let v = gcrf_to_frame * velocity_gcrf;
         let position = [p[0], p[1], p[2]];
@@ -334,10 +335,9 @@ impl Goal for CoordinateFMCGoal {
         }
 
         if !self.constrain_roll() {
-            let frame_to_gcrf = gcrf_to_frame.transpose();
             let z = frame_to_gcrf * Vector3::from(z_axis);
-            let z_dot =
-                frame_to_gcrf * Vector3::from(vec_scale(vec_sub(z_plus, z_minus), 1.0 / (2.0 * step)));
+            let z_dot = frame_to_gcrf
+                * Vector3::from(vec_scale(vec_sub(z_plus, z_minus), 1.0 / (2.0 * step)));
             // Free roll uses no roll axis.
             let unused = [0.0; 3];
             return pointing_reference(

@@ -344,7 +344,7 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight, constrain
 @njit(cache=True, nogil=True)
 def _coordinate_fmc_rate(
     state,
-    epoch_jd,
+    epoch_jd: float,
     target_ground,
     mu,
     fmc_level,
@@ -369,7 +369,8 @@ def _coordinate_fmc_rate(
     if np.linalg.norm(position_gcrf) == 0.0:
         raise ValueError("coordinate FMC goal is undefined at zero position")
     # Work in the inertial frame that coincides with the Earth-fixed frame now.
-    gcrf_to_frame = np.ascontiguousarray(ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T)
+    frame_to_gcrf = np.ascontiguousarray(ecef_to_gcrf_matrix(epoch_jd, epoch_jd))
+    gcrf_to_frame = np.ascontiguousarray(frame_to_gcrf.T)
     position = gcrf_to_frame @ np.ascontiguousarray(position_gcrf)
     velocity = gcrf_to_frame @ np.ascontiguousarray(velocity_gcrf)
 
@@ -419,7 +420,6 @@ def _coordinate_fmc_rate(
         z_minus = -minus_position / np.linalg.norm(minus_position)
 
     if not constrain_roll:
-        frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
         z_dot = (z_plus - z_minus) / (2.0 * step)
         # Free roll uses no roll axis.
         unused = np.zeros(3)
