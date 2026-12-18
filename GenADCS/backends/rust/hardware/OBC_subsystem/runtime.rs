@@ -15,42 +15,11 @@ use super::state_machine::{
 mod time_grid;
 use self::time_grid::time_reached;
 
-pub const FDIR_ANGULAR_RATE: i64 = 1;
-pub const FDIR_WHEEL_SAT: i64 = 2;
-pub const FDIR_ACE: i64 = 3;
-pub const FDIR_COV: i64 = 4;
+include!("condition_codes.rs");
+
 pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
-pub const R_EARTH_M: f64 = 6378137.0;
 pub const ESTIMATOR_FAILED_SLOT: usize = 5;
 pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
-
-pub const COND_AND: i64 = 1;
-pub const COND_OR: i64 = 2;
-pub const COND_NOT: i64 = 3;
-pub const COND_RATE_BELOW: i64 = 4;
-pub const COND_RATE_ABOVE: i64 = 5;
-pub const COND_ACE_BELOW: i64 = 6;
-pub const COND_ACE_ABOVE: i64 = 7;
-pub const COND_WHEEL_ABOVE: i64 = 8;
-pub const COND_WHEEL_BELOW: i64 = 9;
-pub const COND_COV_ABOVE: i64 = 10;
-pub const COND_COV_BELOW: i64 = 11;
-pub const COND_IN_ECLIPSE: i64 = 12;
-pub const COND_AFTER: i64 = 13;
-pub const COND_IN_FOV: i64 = 14;
-pub const COND_HOLD_FOR: i64 = 15;
-pub const COND_MISSION_TIME_AFTER: i64 = 16;
-pub const COND_GS_ELEV_ABOVE: i64 = 17;
-pub const COND_SUN_ANGLE_BELOW: i64 = 18;
-pub const COND_SUN_ANGLE_ABOVE: i64 = 19;
-pub const COND_ALT_BELOW: i64 = 20;
-pub const COND_ALT_ABOVE: i64 = 21;
-pub const COND_WHEEL_SAT_BELOW: i64 = 22;
-pub const COND_WHEEL_SAT_ABOVE: i64 = 23;
-pub const COND_RATE_ERR_BELOW: i64 = 24;
-pub const COND_RATE_ERR_ABOVE: i64 = 25;
-pub const COND_EST_VALID: i64 = 26;
-pub const COND_EST_FAILED: i64 = 27;
 
 const CONDITION_STACK_SIZE: usize = 32;
 
@@ -59,6 +28,9 @@ const CONDITION_STACK_SIZE: usize = 32;
 fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
     let mut depth = 0_usize;
     for &kind in ops {
+        if !(CONDITION_CODE_MIN..=CONDITION_CODE_MAX).contains(&kind) {
+            return Err("unknown OBC condition opcode".into());
+        }
         match kind {
             COND_AND | COND_OR => depth -= 1,
             COND_NOT | COND_HOLD_FOR => {}

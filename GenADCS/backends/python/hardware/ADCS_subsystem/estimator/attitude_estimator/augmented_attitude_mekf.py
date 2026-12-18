@@ -33,6 +33,19 @@ from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 
+# kg m^2. Keep estimated diagonal moments away from zero in the rate
+# dynamics. The floor alone cannot ensure a positive definite tensor.
+_INERTIA_FLOOR = 1e-5
+
+
+@njit(cache=True, nogil=True)
+def clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
+    if aug_meta[1] == 1:
+        idx_j = aug_meta[2]
+        for k in range(3):
+            aug_state[idx_j + k] = max(aug_state[idx_j + k], _INERTIA_FLOOR)
+
+
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
     arr = np.asarray(value, dtype=np.float64)
     if arr.shape == (6,):
@@ -546,7 +559,15 @@ def correct_augmented(
 
 
 @njit(cache=True, nogil=True)
-def _correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov):
+def _correct_augmented_detail(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    residual: np.ndarray,
+    h: np.ndarray,
+    r_cov: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_total, m = 6 + aug_state.size, residual.size
     if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
         raise ValueError("inconsistent augmented correction dimensions")
@@ -850,11 +871,7 @@ def _step_augmented(
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, residual, h, noise
             )
-            if aug_meta[1] == 1:
-                idx_j = aug_meta[2]
-                for k in range(3):
-                    if aug_state[idx_j + k] < 1e-5:
-                        aug_state[idx_j + k] = 1e-5
+            clamp_inertia_augmented(aug_state, aug_meta)
         except Exception:
             if skipped is not None:
                 skipped[i] += 1.0

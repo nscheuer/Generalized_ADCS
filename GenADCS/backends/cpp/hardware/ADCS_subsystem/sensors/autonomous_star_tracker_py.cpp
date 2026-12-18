@@ -175,7 +175,7 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
           [](const sensors::AutonomousStarTracker &s, py::object q,
              py::object earth, py::object sun, py::object moon,
              py::object position, double earth_radius) {
-            std::optional<sensors::AutonomousStarTracker::Q> attitude;
+            std::optional<sensors::AutonomousStarTracker::QuatArray> attitude;
             std::optional<sensors::AutonomousStarTracker::V> e, so, mo, r;
             if (!moon.is_none()) {
               mo = sensors::kernels::read_vector3(moon, "moon_inertial");

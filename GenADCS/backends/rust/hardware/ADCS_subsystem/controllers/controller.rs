@@ -27,6 +27,29 @@ pub(super) fn mat3_vec(m: &super::feedback::Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// Keep cancelling pairs together in the scalar of target * conjugate(current).
+pub(super) fn feedback_quaternion(target: [f64; 4], current: [f64; 4]) -> [f64; 4] {
+    let mut error = multiply_native(target, conjugate_native(current));
+    error[0] = (target[0] * current[0] + target[1] * current[1])
+        + (target[2] * current[2] + target[3] * current[3]);
+    error
+}
+
+/// At a half-turn choose the largest component positive, breaking ties X, Y, Z.
+pub(super) fn half_turn_axis(axis: [f64; 3]) -> [f64; 3] {
+    let mut pivot = 0;
+    for i in 1..3 {
+        if axis[i].abs() > axis[pivot].abs() {
+            pivot = i;
+        }
+    }
+    if axis[pivot] < 0.0 {
+        axis.map(|x| -x)
+    } else {
+        axis
+    }
+}
+
 pub fn magnetic_attitude_error(
     q: [f64; 4],
     omega: [f64; 3],
@@ -36,11 +59,16 @@ pub fn magnetic_attitude_error(
     let e_q = if q_goal.iter().any(|v| v.is_nan()) {
         [0.0; 3]
     } else {
-        let mut q_err = multiply_native(q, conjugate_native(q_goal));
+        let mut q_err = feedback_quaternion(q, q_goal);
         if q_err[0] < 0.0 {
             q_err = [-q_err[0], -q_err[1], -q_err[2], -q_err[3]];
         }
-        [-q_err[1], -q_err[2], -q_err[3]]
+        let axis = [-q_err[1], -q_err[2], -q_err[3]];
+        if q_err[0] == 0.0 {
+            half_turn_axis(axis)
+        } else {
+            axis
+        }
     };
     let w_e = if w_goal.iter().any(|v| v.is_nan()) {
         omega
