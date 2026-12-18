@@ -11,7 +11,7 @@ use adcs_subsystem::state_machine::{
     apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{
-    init_obc_work, merge_adcs_command, rate_norm, step_obc_with_matches, OBCRuntime,
+    init_obc_work, merge_adcs_command, rate_norm, step_obc_with_entries, OBCRuntime,
 };
 
 use super::process_model::{ProcessModel, THRUSTER};
@@ -147,17 +147,13 @@ fn compute_obc_cond_inputs(
 }
 
 fn apply_obc_state_masks(
-    state_id: i64,
+    idx: usize,
     obc_rt: &OBCRuntime,
     sensor_enabled: &mut [bool],
     rw_enabled: &mut [bool],
     mtq_enabled: &mut [bool],
     thruster_enabled: &mut [bool],
 ) {
-    if state_id < 0 {
-        return;
-    }
-    let idx = state_id as usize;
     if idx >= obc_rt.state_sensor_mask.len() {
         return;
     }
@@ -168,17 +164,13 @@ fn apply_obc_state_masks(
 }
 
 fn apply_obc_tc_masks(
-    tc_idx: i64,
+    idx: usize,
     obc_rt: &OBCRuntime,
     sensor_enabled: &mut [bool],
     rw_enabled: &mut [bool],
     mtq_enabled: &mut [bool],
     thruster_enabled: &mut [bool],
 ) {
-    if tc_idx < 0 {
-        return;
-    }
-    let idx = tc_idx as usize;
     if idx >= obc_rt.tc_trans_sensor_mask.len() {
         return;
     }
@@ -574,7 +566,7 @@ impl ControlLoopContext {
         mut estimate: ObcEstimate,
         sampler: &SimulationSampler,
         runtime: &Runtime,
-    ) -> Result<(usize, i64, i64, i64, i64), String> {
+    ) -> Result<(usize, i64, i64, bool), String> {
         let jd = self.epoch_jd + t / 86400.0;
         let first = self.obc_work[1] as usize;
         if let Some(live) = &mut self.live {
@@ -620,7 +612,7 @@ impl ControlLoopContext {
             runtime.radius,
         )?;
         self.obc_work[ESTIMATOR_FAILED_SLOT] = f64::from(estimate.health.failed());
-        let step = step_obc_with_matches(
+        let (state, mode_cmd, goal_cmd, entered, _) = step_obc_with_entries(
             y,
             t,
             jd,
@@ -635,6 +627,28 @@ impl ControlLoopContext {
             est_valid,
             rate_norm(rate[0], rate[1], rate[2]),
             self.live.as_mut().map(|live| live.matched.as_mut_slice()),
+            |state, transition| {
+                // Each command overrides only the devices it names. Keep the
+                // preceding entries' other switches until the final ADCS mask.
+                apply_obc_state_masks(
+                    state,
+                    &self.obc_rt,
+                    &mut self.sensor_enabled,
+                    &mut self.rw_enabled,
+                    &mut self.mtq_enabled,
+                    &mut self.thruster_enabled,
+                );
+                if let Some(idx) = transition {
+                    apply_obc_tc_masks(
+                        idx,
+                        &self.obc_rt,
+                        &mut self.sensor_enabled,
+                        &mut self.rw_enabled,
+                        &mut self.mtq_enabled,
+                        &mut self.thruster_enabled,
+                    );
+                }
+            },
         );
         if let Some(live) = &self.live {
             for idx in first..self.obc_work[1] as usize {
@@ -665,7 +679,7 @@ impl ControlLoopContext {
                 ));
             }
         }
-        Ok(step)
+        Ok((state, mode_cmd, goal_cmd, entered >= 0))
     }
 
     fn unavailable_signal(&self, idx: usize) -> &'static str {
@@ -740,7 +754,7 @@ impl ControlLoopContext {
                     .copied()
                     .unwrap_or(-1);
                 apply_obc_state_masks(
-                    init_state as i64,
+                    init_state,
                     &self.obc_rt,
                     &mut self.sensor_enabled,
                     &mut self.rw_enabled,
@@ -763,29 +777,9 @@ impl ControlLoopContext {
                 );
                 let slot = self.mode_slot.get(mode).copied().unwrap_or(0);
                 let prior = ObcEstimate::prior(self.estimator_slots[slot].as_ref());
-                let (st, cm, cg, entered_state, fired_tc_idx) =
+                let (st, cm, cg, _) =
                     self.step_obc(0.0, y, self.dt_obc, goal as i64, prior, sampler, runtime)?;
                 self.active_obc_mode = st as i64;
-                if entered_state >= 0 {
-                    apply_obc_state_masks(
-                        entered_state,
-                        &self.obc_rt,
-                        &mut self.sensor_enabled,
-                        &mut self.rw_enabled,
-                        &mut self.mtq_enabled,
-                        &mut self.thruster_enabled,
-                    );
-                }
-                if fired_tc_idx >= 0 {
-                    apply_obc_tc_masks(
-                        fired_tc_idx,
-                        &self.obc_rt,
-                        &mut self.sensor_enabled,
-                        &mut self.rw_enabled,
-                        &mut self.mtq_enabled,
-                        &mut self.thruster_enabled,
-                    );
-                }
                 (self.pending_cmd_mode, self.pending_cmd_goal) =
                     merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
                 hw_dirty = true;
@@ -820,7 +814,7 @@ impl ControlLoopContext {
                     self.dt_obc
                 };
                 self.last_obc_time = t;
-                let (st, cm, cg, entered_state, fired_tc_idx) = self.step_obc(
+                let (st, cm, cg, entered) = self.step_obc(
                     t,
                     y,
                     dt_step,
@@ -830,28 +824,7 @@ impl ControlLoopContext {
                     runtime,
                 )?;
                 self.active_obc_mode = st as i64;
-                if entered_state >= 0 {
-                    apply_obc_state_masks(
-                        entered_state,
-                        &self.obc_rt,
-                        &mut self.sensor_enabled,
-                        &mut self.rw_enabled,
-                        &mut self.mtq_enabled,
-                        &mut self.thruster_enabled,
-                    );
-                    hw_dirty = true;
-                }
-                if fired_tc_idx >= 0 {
-                    apply_obc_tc_masks(
-                        fired_tc_idx,
-                        &self.obc_rt,
-                        &mut self.sensor_enabled,
-                        &mut self.rw_enabled,
-                        &mut self.mtq_enabled,
-                        &mut self.thruster_enabled,
-                    );
-                    hw_dirty = true;
-                }
+                hw_dirty |= entered;
                 (self.pending_cmd_mode, self.pending_cmd_goal) =
                     merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
             }
