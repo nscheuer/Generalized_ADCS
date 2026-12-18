@@ -24,11 +24,12 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_quaternion_conversions(py::module_ &module) {
-  module.def("_quaternion_to_dcm", &rotations::quaternion_to_dcm);
-  module.def("_dcm_to_quaternion", &rotations::dcm_to_quaternion);
-  module.def("_axis_angle_to_quaternion", &rotations::axis_angle_to_quaternion);
-  module.def("rotation_vector_to_quaternion",
-             &rotations::rotation_vector_to_quaternion);
-  module.def("quaternion_to_rotation_vector",
-             &rotations::quaternion_to_rotation_vector);
+  module.def("_quaternion_to_dcm", &rotations::quaternion_to_dcm, py::arg("q"));
+  module.def("_dcm_to_quaternion", &rotations::dcm_to_quaternion, py::arg("matrix"));
+  module.def("_axis_angle_to_quaternion", &rotations::axis_angle_to_quaternion, py::arg("axis"),
+             py::arg("angle"));
+  module.def("rotation_vector_to_quaternion", &rotations::rotation_vector_to_quaternion,
+             py::arg("rotation_vector"));
+  module.def("quaternion_to_rotation_vector", &rotations::quaternion_to_rotation_vector,
+             py::arg("q"));
 }

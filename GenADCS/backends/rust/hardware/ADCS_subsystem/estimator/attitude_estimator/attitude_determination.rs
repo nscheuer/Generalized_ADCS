@@ -5,6 +5,11 @@ use super::base::AttitudeEstimator;
 use math_native::{qconj as conj4, qmul as mul4, qnormalize_or_identity as norm4};
 use math_native::{cross3, dot3, matmul3 as mat3_mul, transpose3};
 
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+};
+
 // Two directions count as parallel when the sine of the angle between them is
 // below this, in either frame: the rotation about a common direction is then
 // unobservable, and closer to it the eigenvector solve loses accuracy. The
@@ -204,7 +209,7 @@ fn coarse_sun_direction(
 ) -> Option<([f64; 3], f64)> {
     let mut rows: Vec<CssRow> = Vec::new();
     for i in 0..config.code.len() {
-        if !config.enabled[i] || config.code[i] != 3 {
+        if !config.enabled[i] || config.code[i] != SENSOR_COARSE_SUN_SENSOR {
             continue;
         }
         let off = config.offsets[i];
@@ -284,7 +289,7 @@ fn determination_observations(
         let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
         let off = config.offsets[i];
         let b = config.bias[i];
-        if kind_i == 0 {
+        if kind_i == SENSOR_GYROSCOPE {
             if off + 3 <= readings.len() {
                 let v = [
                     readings[off] - b[0],
@@ -295,7 +300,7 @@ fn determination_observations(
                     rate = Some(rotate_vector(back, v));
                 }
             }
-        } else if kind_i == 1 {
+        } else if kind_i == SENSOR_MAGNETOMETER {
             if off + 3 > readings.len() {
                 continue;
             }
@@ -326,7 +331,7 @@ fn determination_observations(
                 ],
                 sigma: sigma / sensor_weight(weights, i).sqrt(),
             });
-        } else if kind_i == 4 || kind_i == 5 {
+        } else if kind_i == SENSOR_FINE_SUN_SENSOR || kind_i == SENSOR_FINE_EARTH_SENSOR {
             if off + 2 > readings.len() {
                 continue;
             }
@@ -338,7 +343,11 @@ fn determination_observations(
             if a0.abs() >= std::f64::consts::FRAC_PI_2 || a1.abs() >= std::f64::consts::FRAC_PI_2 {
                 continue;
             }
-            let reference = if kind_i == 4 { sun_ref } else { earth_ref };
+            let reference = if kind_i == SENSOR_FINE_SUN_SENSOR {
+                sun_ref
+            } else {
+                earth_ref
+            };
             let ref_length = norm3(reference);
             if !(ref_length > 0.0) {
                 continue;
@@ -880,7 +889,7 @@ fn gyro_noise(readings: &[f64], config: &SensorConfig) -> [[f64; 3]; 3] {
     let mut covariance = [[0.0; 3]; 3];
     for i in 0..config.code.len() {
         let off = config.offsets[i];
-        if !config.enabled[i] || config.code[i] != 0 || off + 3 > readings.len() {
+        if !config.enabled[i] || config.code[i] != SENSOR_GYROSCOPE || off + 3 > readings.len() {
             continue;
         }
         let b = config.bias[i];

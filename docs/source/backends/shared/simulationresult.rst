@@ -3,7 +3,7 @@ Simulation results
 
 Pass a ``ResultsFormat`` to ``simulate()`` to select arrays on any backend.
 For example, this records the default attitude, body rate and wheel momenta
-plus position and velocity at every fourth solver step.
+plus position and velocity at intervals of ``4 * dt`` seconds.
 
 .. code-block:: python
 
@@ -125,36 +125,11 @@ Forces are inertial vectors in newtons. Torques are body-frame vectors
 in N m. The diagnostics evaluate the selected models at each recorded
 state. A missing force or torque model contributes zero.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
-
-   * - Field
-     - Contribution
-   * - ``gravity_force``
-     - Central, two-body gravity.
-   * - ``J2_force``, ``J3_force``, ``J4_force``, ``J5_force``, ``J6_force``
-     - Separate zonal gravity contributions for each degree.
-   * - ``lunisolar_force``
-     - Third-body perturbation from the Moon and Sun.
-   * - ``aerodynamic_force``, ``aerodynamic_torque``
-     - Drag and its moment about the centre of mass.
-   * - ``solar_radiation_force``, ``solar_radiation_torque``
-     - Solar radiation pressure and its moment about the centre of mass.
-   * - ``gravity_gradient_torque``, ``magnetic_torque``
-     - Gravity-gradient torque and the torque of the residual magnetic dipole.
-   * - ``body_fixed_force``, ``body_fixed_torque``
-     - Sum of body-fixed forces rotated to inertial axes, and their
-       moment about the centre of mass in body axes.
-   * - ``disturbance_torque``
-     - Sum of constant torque models, including their sampled noise.
-   * - ``total_force``, ``total_torque``
-     - Sums of the force and torque contributions in this table, including
-       central gravity in the force sum. Both exclude actuators.
-
-For example, a firing thruster can change the propagated velocity without
-appearing in ``total_force``. In that case dividing this field by mass
-omits the thruster acceleration. The controller fields below report commands.
+The totals include the actuators. For example, a firing thruster on the
+coupled solver contributes to ``total_force`` and, if it acts off-centre,
+to ``total_torque``. A controller command can exceed the torque the
+hardware delivers. See `Force and torque fields`_ for the component sums
+and the split solver's treatment of thrust.
 
 Sensor readings
 ---------------
@@ -482,7 +457,8 @@ Notes:
   wheel can deliver only 10 µN m, a 20 µN m request contributes at most
   10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
 * ``thruster_enabled`` records the flags held over the same step, one
-  column per thruster (1 firing, 0 off).
+  column per thruster (1 enabled, 0 disabled). An enabled thruster can
+  produce zero thrust if its bias cancels its nominal thrust.
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``
   still acts.

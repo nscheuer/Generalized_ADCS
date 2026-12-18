@@ -50,15 +50,15 @@ void bind_rotations_rodrigues_rodrigues_parameters(py::module_ &module) {
       .def(py::init<const rotations::Vector3 &>(),
            py::arg("values") = rotations::Vector3::Zero())
       .def_static("identity", &rotations::RodriguesParameters::identity)
-      .def_static("from_quaternion",
-                  &rotations::RodriguesParameters::from_quaternion)
-      .def_static("from_quaternion_array",
-                  &rotations::RodriguesParameters::from_quaternion_array)
-      .def_static("from_axis_angle",
-                  &rotations::RodriguesParameters::from_axis_angle)
-      .def_static("from_rotation_vector",
-                  &rotations::RodriguesParameters::from_rotation_vector)
-      .def_static("from_dcm", &rotations::RodriguesParameters::from_dcm)
+      .def_static("from_quaternion", &rotations::RodriguesParameters::from_quaternion,
+                  py::arg("quaternion"))
+      .def_static("from_quaternion_array", &rotations::RodriguesParameters::from_quaternion_array,
+                  py::arg("quaternion"))
+      .def_static("from_axis_angle", &rotations::RodriguesParameters::from_axis_angle,
+                  py::arg("axis"), py::arg("angle"))
+      .def_static("from_rotation_vector", &rotations::RodriguesParameters::from_rotation_vector,
+                  py::arg("rotation_vector"))
+      .def_static("from_dcm", &rotations::RodriguesParameters::from_dcm, py::arg("matrix"))
       .def("normalized", &rotations::RodriguesParameters::normalized)
       .def("conjugate",
            [](const rotations::RodriguesParameters &self) {
@@ -70,8 +70,8 @@ void bind_rotations_rodrigues_rodrigues_parameters(py::module_ &module) {
              return rotations::RodriguesParameters::from_quaternion(
                  self.to_quaternion().inverse());
            })
-      .def("multiply", &rodrigues_from_quaternion_product)
-      .def("relative_to", &rodrigues_relative_to)
+      .def("multiply", &rodrigues_from_quaternion_product, py::arg("other"))
+      .def("relative_to", &rodrigues_relative_to, py::arg("reference"))
       .def("__mul__", &rodrigues_from_quaternion_product)
       .def(
           "__array__",

@@ -74,10 +74,14 @@ Trace a run in :doc:`start_here` or look up :doc:`CONVENTIONS`.
       :link: backends/index
       :link-type: doc
 
-      Every component, with Python, C++ and Rust tabs.
+      Component guides with Python, C++ and Rust tabs where available.
 
 What you can do with Generalized ADCS
 -------------------------------------
+
+Each example download matches this version of the guide. To run an example
+with its companion files, use the matching script under ``GenADCS/examples``
+in the checkout.
 
 .. grid:: 1 2 2 2
    :gutter: 3
@@ -88,7 +92,7 @@ What you can do with Generalized ADCS
       Rust backend by changing one argument to ``simulate()``.
 
       :doc:`Learning GenADCS <learning_genadcs/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/benchmarks/single_import_backend_switch.py>`__
+      :download:`Example <../../GenADCS/examples/benchmarks/single_import_backend_switch.py>`
 
    .. grid-item-card:: Model sensors and actuators
 
@@ -100,7 +104,7 @@ What you can do with Generalized ADCS
       fine Sun sensors and fine Earth sensors with ``estimate_bias=True``.
 
       :doc:`Hardware API <backends/hardware/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
+      :download:`Example <../../GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>` ·
       :doc:`Lesson <learning_adcs/attitude_sensors>`
 
    .. grid-item-card:: Simulate the space environment
@@ -112,7 +116,7 @@ What you can do with Generalized ADCS
 
       :doc:`Environment API <backends/environment/index>` ·
       :doc:`Dynamics API <backends/dynamics/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/ephemeris/srp_torque.py>`__ ·
+      :download:`Example <../../GenADCS/examples/plotting/ephemeris/srp_torque.py>` ·
       :doc:`Lesson <learning_adcs/disturbance_torques>`
 
    .. grid-item-card:: Design attitude controllers
@@ -122,7 +126,7 @@ What you can do with Generalized ADCS
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 
       :doc:`Controllers API <backends/hardware/controllers/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>` ·
       :doc:`Lesson <learning_adcs/attitude_control>`
 
    .. grid-item-card:: Estimate attitude
@@ -132,7 +136,7 @@ What you can do with Generalized ADCS
       dipole, external torque or inertia.
 
       :doc:`Estimator API <backends/hardware/estimator>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>` ·
       :doc:`Lesson <learning_adcs/attitude_estimation>`
 
    .. grid-item-card:: Run a mission
@@ -142,7 +146,7 @@ What you can do with Generalized ADCS
       pointing.
 
       :doc:`State machine API <backends/hardware/state_machine>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py>` ·
       :doc:`Lesson <learning_adcs/first_mission>`
 
    .. grid-item-card:: Visualize the results
@@ -153,7 +157,7 @@ What you can do with Generalized ADCS
 
       :doc:`Plotting API <backends/shared/plotting>` ·
       :doc:`Viewer API <backends/shared/viewer>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>`__ ·
+      :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>` ·
       :doc:`Plotting <learning_genadcs/plotting_results>` ·
       :doc:`Viewer <learning_genadcs/viewer>`
 

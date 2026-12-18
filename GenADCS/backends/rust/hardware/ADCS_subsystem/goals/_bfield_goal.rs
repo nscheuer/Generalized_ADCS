@@ -11,6 +11,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::runtime_codes::{MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
+
 use magnetic_native::NativeMagneticField;
 
 use super::goal::{
@@ -81,10 +83,10 @@ pub fn shared_field_model(
         &OnceLock<Arc<NativeMagneticField>>,
         fn(bool) -> Result<NativeMagneticField, String>,
     ) = match magnetic_kind {
-        1 => (&IGRF, |_| NativeMagneticField::igrf14()),
-        2 if include_static => (&CHAOS_STATIC, NativeMagneticField::chaos8),
-        2 => (&CHAOS, NativeMagneticField::chaos8),
-        3 => (&WMM, |_| NativeMagneticField::wmm()),
+        MAGNETIC_IGRF14 => (&IGRF, |_| NativeMagneticField::igrf14()),
+        MAGNETIC_CHAOS8 if include_static => (&CHAOS_STATIC, NativeMagneticField::chaos8),
+        MAGNETIC_CHAOS8 => (&CHAOS, NativeMagneticField::chaos8),
+        MAGNETIC_WMM => (&WMM, |_| NativeMagneticField::wmm()),
         _ => return Err(MISSING_FIELD_MODEL.to_string()),
     };
     if let Some(model) = cell.get() {

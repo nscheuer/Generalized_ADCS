@@ -25,10 +25,11 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_dynamics(py::module_ &module) {
-  module.def("rigid_body_angular_acceleration",
-             &math::rigid_body_angular_acceleration);
-  module.def("wheel_coupled_angular_acceleration",
-             &math::wheel_coupled_angular_acceleration);
+  module.def("rigid_body_angular_acceleration", &math::rigid_body_angular_acceleration,
+             py::arg("angular_velocity_b"), py::arg("torque_b"), py::arg("inertia_b"));
+  module.def("wheel_coupled_angular_acceleration", &math::wheel_coupled_angular_acceleration,
+             py::arg("angular_velocity_b"), py::arg("wheel_momentum"), py::arg("wheel_axes_b"),
+             py::arg("torque_b"), py::arg("bus_inertia_b"));
   module.def(
       "relative_wheel_momentum_derivative",
       [](const py::array_t<double> &torque, const py::array_t<double> &alpha,
@@ -55,5 +56,6 @@ void bind_dynamics(py::module_ &module) {
                          1) < 0)
           throw py::error_already_set();
         return math::wheel_momentum_derivative(torque, alpha, axes);
-      });
+      },
+      py::arg("wheel_torque"), py::arg("angular_acceleration_b"), py::arg("wheel_axes_b"));
 }

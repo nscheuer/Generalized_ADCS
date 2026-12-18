@@ -188,3 +188,41 @@ pub fn so3_left_jacobian(v: [f64; 3]) -> [[f64; 3]; 3] {
         std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 }) + a * k[i][j] + b * k2[i][j])
     })
 }
+/// Inverse of [`so3_left_jacobian`]: `I - [v x] / 2 + c [v x]^2` with
+/// `c = 1 / t^2 - (1 + cos t) / (2 t sin t)` and `t = |v|`. It is the
+/// derivative of `Log` under a left perturbation:
+/// `Log(Exp(d) Exp(v)) = v + J_l(v)^-1 d` to first order; the right form is
+/// `J_r(v)^-1 = J_l(-v)^-1`. Below 1e-2 rad the series
+/// `1/12 + t^2/720 + t^4/30240` is used (next term under 1e-18), where the
+/// closed form cancels. Finite up to pi, as far as `Log` goes.
+#[inline]
+pub fn so3_left_jacobian_inverse(v: [f64; 3]) -> [[f64; 3]; 3] {
+    let t = dot3(v, v).sqrt();
+    let c = if t < 1e-2 {
+        let square = t * t;
+        1.0 / 12.0 + square / 720.0 + square * square / 30240.0
+    } else {
+        1.0 / (t * t) - (1.0 + t.cos()) / (2.0 * t * t.sin())
+    };
+    let k = skew3(v);
+    let k2 = matmul3(k, k);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 }) - 0.5 * k[i][j] + c * k2[i][j])
+    })
+}
+/// Left rotation vector of a change in the four raw components of `q`: the
+/// 3x4 matrix `2 [-v | w I + [v x]] / |q|` of the unit quaternion
+/// `(w, v) = q / |q|`. A change `dq` normalises to `Exp(e) q / |q|` with `e`
+/// this matrix times `dq`, to first order. It annihilates `q`, so it includes
+/// the normalisation.
+#[inline]
+pub fn quaternion_error_jacobian(q: [f64; 4]) -> [[f64; 4]; 3] {
+    let norm = qnorm(q);
+    let [w, x, y, z] = q.map(|c| c / norm);
+    let scale = 2.0 / norm;
+    [
+        [-x * scale, w * scale, -z * scale, y * scale],
+        [-y * scale, z * scale, w * scale, -x * scale],
+        [-z * scale, -y * scale, x * scale, w * scale],
+    ]
+}

@@ -38,6 +38,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_ukf_params,
     update_estimator,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_config import SensorConfig
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 HALF = pi / 3.0
@@ -49,7 +50,8 @@ def _config(kind=5, fov=(HALF, HALF), enabled=True):
     chol[0, :2, :2] = np.eye(2) * 1e-3
     counts = np.zeros(8, dtype=np.int64)
     counts[kind] = 2
-    return (
+    # A SensorConfig, as the simulation passes: compiled (JIT) code reads its fields by name.
+    return SensorConfig(
         np.array([kind], dtype=np.int64), IDENTITY[None].copy(), IDENTITY[None].copy(),
         one(6), chol, one(3), np.array([fov], dtype=float), one(3),
         np.array([enabled]), np.zeros(1, dtype=np.int64), counts, np.zeros(8, dtype=np.int64),

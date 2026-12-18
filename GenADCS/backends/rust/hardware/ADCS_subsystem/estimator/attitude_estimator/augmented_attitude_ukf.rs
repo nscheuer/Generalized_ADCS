@@ -1,5 +1,9 @@
 //! Augmented unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
+use crate::runtime_codes::{
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
@@ -672,7 +676,7 @@ impl UnscentedCorrection {
     ) -> [f64; 3] {
         let (q, w, aug, _) = &self.next;
         let kind = config.code[i];
-        if kind == 2 {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
             let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
             let predicted = normalize(mul(mount, *q));
             let obs = normalize([observed[0], observed[1], observed[2], observed[3]]);
@@ -686,7 +690,7 @@ impl UnscentedCorrection {
         } else {
             &config.bias[i][..m]
         };
-        if kind == 0 {
+        if kind == SENSOR_GYROSCOPE {
             let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
             let rotated = mul3v(dcm(mount), *w);
             return std::array::from_fn(|j| observed[j] - (rotated[j] + bias[j]));
@@ -697,7 +701,11 @@ impl UnscentedCorrection {
             for j in 0..m {
                 let r = observed[j] - predicted[j];
                 if r.is_finite() {
-                    post[j] = if matches!(kind, 4 | 5) { wrap_angle(r) } else { r };
+                    post[j] = if matches!(kind, SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR) {
+                        wrap_angle(r)
+                    } else {
+                        r
+                    };
                 }
             }
         }
@@ -809,7 +817,7 @@ pub(crate) fn compute_measurement_sigma_points(
     sensor_bias_map: &[[isize; 2]],
 ) -> Option<(Vec<f64>, Vec<f64>, [f64; 2])> {
     let count = pts.q_pts.len();
-    if kind == 0 {
+    if kind == SENSOR_GYROSCOPE {
         let mount_q = normalize(mul(
             sensor_config.misalignment[i],
             sensor_config.orientation[i],
@@ -862,7 +870,7 @@ pub(crate) fn compute_measurement_sigma_points(
             observed[2] - z_mean[2],
         ];
         Some((dz, res, [0.0; 2]))
-    } else if kind == 2 {
+    } else if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
         let mount_q = normalize(mul(
             sensor_config.misalignment[i],
             sensor_config.orientation[i],
@@ -906,7 +914,7 @@ pub(crate) fn compute_measurement_sigma_points(
                 z_pts[k * meas_width + a] = z_k[a];
             }
         }
-        if kind == 4 || kind == 5 {
+        if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
             let mut dz = z_pts;
             let mut res = vec![0.0; meas_width];
             let mut extra = [0.0; 2];
@@ -1018,27 +1026,31 @@ fn step_impl(
 
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+        if !sensor_config.enabled[i]
+            || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind)
+        {
             continue;
         }
-        let obs_width = match kind {
-            2 => 4,
-            0 | 1 => 3,
-            3 => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + obs_width > readings.len() {
             continue;
         }
         let observed = &readings[off..off + obs_width];
-        if kind == 2 && observed == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && observed == [0.0; 4] {
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) && sensor_config.reference.get(i).is_none()
+        {
             continue;
         }
 
@@ -1056,7 +1068,7 @@ fn step_impl(
             w,
             &aug_state,
         );
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = sensor_residual_width(kind);
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let r_mat3 = sensor_noise_matrix(kind, meas_width, &sensor_config.noise_cholesky[i], scalars_i);
         let mut r_cov = vec![0.0; meas_width * meas_width];

@@ -113,7 +113,11 @@ orbit the along-track axis follows the transverse part of velocity alone.
 
 .. cpp:function:: Matrix3 frame_rotation(Frame source, Frame target, const FrameContext &context = {})
 
-   Compute the 3x3 rotation matrix from source frame to target frame.
+   Compute the 3x3 rotation matrix from source frame to target frame. The
+   ``FrameContext`` must carry the epochs the pair needs: GCRF to TEME (and
+   back) requires ``jd_tt`` only; every pair involving ECEF requires both
+   ``jd_ut1`` and ``jd_tt``, TEME to ECEF (and back) included. Pairs without
+   TEME or ECEF, such as GCRF to LVLH, need no epochs.
 
 .. cpp:function:: Vector3 convert_vector(const Vector3 &vector, Frame source, Frame target, const FrameContext &context = {})
 

@@ -244,13 +244,24 @@ def _has_sensor_bias(hardware: Any) -> bool:
     )
 
 
+def _records_sensor_bias(satellite: Any, entries: Sequence[tuple[Any, Any]]) -> bool:
+    """Only an augmented filter can expose the bias states of its own model."""
+    return any(
+        _records_augmented_block(estimator, "estimated_sensor_biases")
+        and _has_sensor_bias(satellite if model is None else model)
+        for estimator, model in entries
+    )
+
+
 def check_fleet_biases(
-    resultsformat: Any, satellites: Sequence[Any], models: Sequence[Any]
+    resultsformat: Any,
+    satellites: Sequence[Any],
+    entries_by_satellite: Sequence[Sequence[tuple[Any, Any]]],
 ) -> None:
     """Every member has an eligible filter. At least one must have bias states."""
     if resultsformat.estimated_sensor_biases and not any(
-        _has_sensor_bias(sat if model is None else model)
-        for sat, model in zip(satellites, models, strict=True)
+        _records_sensor_bias(sat, entries)
+        for sat, entries in zip(satellites, entries_by_satellite, strict=True)
     ):
         raise _estimator_error("estimated_sensor_biases")
 
