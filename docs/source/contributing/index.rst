@@ -40,9 +40,20 @@ each supported combination of source class and simulator.
 Development setup
 -----------------
 
-Follow the :doc:`installation guide <../installation/index>` to set up a
-source checkout. Build the C++ and Rust backends as well if your change touches
-them. See :doc:`dependencies` for locked installs and version checks.
+Follow the :doc:`installation guide <../installation/index>` to create a
+checkout and activate its virtual environment. For all three backends, use
+CPython 3.12 and the tools in :doc:`../local_build`. From the checkout root,
+install the pinned dependencies and editable package, then compile the
+extensions in that same environment.
+
+.. code-block:: bash
+
+   just -f build.python.just build
+   just -f build.cpp.just build
+   just -f build.rust.just build
+
+See :doc:`dependencies` for locked installs and version checks. To work on
+the documentation, also run ``python -m pip install -r docs/requirements.txt``.
 
 Tests
 -----

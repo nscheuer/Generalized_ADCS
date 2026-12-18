@@ -82,7 +82,7 @@ def set_reference_attitude(y, epoch_jd, mode, runtime):
 
 
 class ReferenceAttitudePropagator:
-    r"""Prescribed nadir, along-track, or Sun pointing for a Keplerian orbit.
+    r"""Prescribed nadir, along-track, or Sun pointing for a Keplerian or SGP4 orbit.
 
     :param dt: Reference evaluation step size in seconds.
     :type dt: float

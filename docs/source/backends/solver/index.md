@@ -19,6 +19,26 @@ A simulation can be configured in one of two mutually exclusive modes:
 
 For a walkthrough with a runnable comparison, see {doc}`/learning_genadcs/solvers_and_propagators`.
 
+## Solver methods available from Python
+
+`GenADCS` exports the Python configuration classes. Passing `backend="Rust"`
+or `backend="C"` to `simulate()` selects the simulation implementation.
+If you import the wrappers directly from `GenADCS.backends.python.solver`,
+`GenADCS.backends.cpp.solver` or `GenADCS.backends.rust.solver`, these are the
+methods and properties available on the wrappers themselves.
+
+| Wrapper member | Python | C++ | Rust |
+|---|---|---|---|
+| `CoupledSolver.step` | Yes | Yes | Yes |
+| `OrbitalSolver.step` and `OrbitalSolver.integrate` | No | Yes | No |
+| `Solver.mode` | No | No | Yes |
+
+On all three backends, `solver.coupled is None` identifies a split
+`Solver`. For an orbital step, use the [orbital propagator](../propagation/orbital_propagators.md)
+held in `orbital_solver.propagator`. The `AttitudeSolver` wrapper has no
+`step` or `integrate` method. See the [attitude propagators](../propagation/attitude_propagators.md)
+for standalone support.
+
 ## Timing and recorded samples
 
 Schedules use elapsed seconds from the start of the run. If a command falls
