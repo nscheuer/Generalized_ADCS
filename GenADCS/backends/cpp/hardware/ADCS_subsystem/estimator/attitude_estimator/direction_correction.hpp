@@ -257,10 +257,11 @@ inline Eigen::MatrixXd direction_attitude_jacobian(const Sensor &sensor, const E
     h = Eigen::MatrixXd::Zero(1, 3);
     const double norm = sensor.reference.norm();
     const double cosine = norm > 0.0 ? sensor.normal.dot(mount * body) / norm : 0.0;
-    if (sensors::kernels::outside_coarse_cone(cosine, sensor.fov[0]))
-      return h;
+    const bool accepted = !sensors::kernels::outside_coarse_cone(cosine, sensor.fov[0]);
     const bool lit = cosine > 0.0;
-    if (norm > 0.0 && (!clipped || (lit && expected[0] > 0.0 && expected[0] < sensor.saturation)))
+    // A blocked signal still needs the four-column lift for the additive EKF.
+    if (norm > 0.0 && accepted &&
+        (!clipped || (lit && expected[0] > 0.0 && expected[0] < sensor.saturation)))
       h.row(0) = sensor.sensitivity * (sensor.normal.transpose() * rotated) / norm;
   } else {
     const Eigen::Vector3d s = mount * body;
