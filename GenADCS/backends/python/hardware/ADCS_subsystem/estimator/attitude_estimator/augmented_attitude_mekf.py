@@ -517,7 +517,15 @@ def rk4_transition_state(
     tw = np.zeros((3, n))
     tw[:, 3:6] = np.eye(3)
     k1_q, k1_w, d1_q, d1_w = _standalone_stage(
-        q, w, tq, tw, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
+        q,
+        w,
+        tq,
+        tw,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
         mag_field_i,
     )
     v2 = q + 0.5 * dt * k1_q

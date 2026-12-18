@@ -153,7 +153,7 @@ def predict_dynamics(
 
 
 @njit(cache=True, nogil=True)
-def _lift(q):
+def _lift(q: np.ndarray) -> np.ndarray:
     """``G(q)``: left attitude error to the quaternion tangent space."""
     lift = np.zeros((7, 6))
     lift[:4, :3] = quaternion_error_basis(q)
@@ -167,7 +167,7 @@ def _skew(v):
 
 
 @njit(cache=True, nogil=True)
-def _tangent_covariance(q, p):
+def _tangent_covariance(q: np.ndarray, p: np.ndarray) -> np.ndarray:
     projection = np.eye(7)
     projection[:4, :4] -= np.outer(q, q)
     result = projection @ p @ projection.T
