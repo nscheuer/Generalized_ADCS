@@ -20,6 +20,25 @@ $$
 - `quaternion_to_euler321` and `EulerAnglePlot` return the 3-2-1 angles of the body relative to the inertial frame ([derivatives](derivatives.md)).
 :::
 
+## Calling rotation helpers from Python
+
+For the default classes, use `from GenADCS import DCM, Quaternion`.
+For a specific backend, import `Quaternion` from its
+`helpers.math.rotations` package and `DCM` from the `dcm` subpackage.
+For example, the Rust bindings expose both classes.
+
+```python
+from GenADCS.backends.rust.helpers.math.rotations import Quaternion
+from GenADCS.backends.rust.helpers.math.rotations.dcm import DCM
+```
+
+The `quaternion` subpackage exports `slerp`,
+`rotation_vector_to_quaternion` and `quaternion_to_rotation_vector` on all
+three backends. Only the Python backend also exports `multiply`,
+`rotate_vector` and `quaternion_to_dcm` there under those names.
+For quaternion objects on any backend, use `q.multiply(other)`,
+`q.rotate(vector)` and `q.to_dcm()`.
+
 ## API Reference
 
 ::::{tab-set}
@@ -45,10 +64,11 @@ $$
 :sync: cpp
 
 ```{eval-rst}
-.. cpp:namespace:: omni::math::rotations
+.. cpp:namespace:: omni::rotations
 
 .. note::
-   C++ rotation types and sensor kernels are defined in ``rotation_types.hpp``, ``_parameter_base.hpp``, and ``sensor_kernels.hpp``.
+   See ``rotation_types.hpp`` for rotations. The sensor kernels in
+   ``sensor_kernels.hpp`` use ``omni::hardware::sensors::kernels``.
 ```
 
 :::
@@ -56,7 +76,10 @@ $$
 :::{tab-item} Rust
 :sync: rust
 
-*No Rust implementation for this module.*
+Rust implements quaternions, direction cosine matrices, Rodrigues parameters
+and modified Rodrigues parameters in `GenADCS/backends/rust/helpers/math/rotations`.
+The Rust bindings do not expose a separate `rotations.sensor_kernels`
+Python module.
 
 :::
 

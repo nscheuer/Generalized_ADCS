@@ -285,7 +285,8 @@ impl Goal for CoordinateFMCGoal {
             return Err("coordinate FMC goal is undefined at zero position".into());
         }
         // Work in the inertial frame that coincides with the Earth-fixed frame now.
-        let gcrf_to_frame = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0).transpose();
+        let frame_to_gcrf = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
+        let gcrf_to_frame = frame_to_gcrf.transpose();
         let p = gcrf_to_frame * position_gcrf;
         let v = gcrf_to_frame * velocity_gcrf;
         let position = [p[0], p[1], p[2]];
@@ -319,7 +320,6 @@ impl Goal for CoordinateFMCGoal {
             (z_axis, z_dot) = unit_rate(vec_scale(position, -1.0), vec_scale(velocity, -1.0))?;
         }
 
-        let frame_to_gcrf = gcrf_to_frame.transpose();
         let z_gcrf: [f64; 3] = (frame_to_gcrf * Vector3::from(z_axis)).into();
         let z_dot_gcrf: [f64; 3] = (frame_to_gcrf * Vector3::from(z_dot)).into();
         if !self.constrain_roll() {

@@ -330,6 +330,20 @@ Matrix3 frame_rotation(Frame source, Frame target, const FrameContext &context) 
   if (source == target) {
     return Matrix3::Identity();
   }
+  if (source == Frame::Teme && target == Frame::Ecef) {
+    if (!context.jd_ut1 || !context.jd_tt) {
+      throw std::invalid_argument("jd_ut1 and jd_tt are required for TEME/ECEF conversions");
+    }
+    require_finite(*context.jd_tt, "jd_tt");
+    return teme_to_ecef_matrix(*context.jd_ut1, context.xp, context.yp);
+  }
+  if (source == Frame::Ecef && target == Frame::Teme) {
+    if (!context.jd_ut1 || !context.jd_tt) {
+      throw std::invalid_argument("jd_ut1 and jd_tt are required for ECEF/TEME conversions");
+    }
+    require_finite(*context.jd_tt, "jd_tt");
+    return ecef_to_teme_matrix(*context.jd_ut1, context.xp, context.yp);
+  }
   const Matrix3 target_from_gcrf = gcrf_to_frame_matrix(target, context);
   const Matrix3 source_from_gcrf = gcrf_to_frame_matrix(source, context);
   return target_from_gcrf * source_from_gcrf.transpose();

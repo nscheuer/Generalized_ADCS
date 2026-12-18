@@ -316,7 +316,8 @@ def _coordinate_fmc_rate(
     if np.linalg.norm(position_gcrf) == 0.0:
         raise ValueError("coordinate FMC goal is undefined at zero position")
     # Work in the inertial frame that coincides with the Earth-fixed frame now.
-    gcrf_to_frame = np.ascontiguousarray(ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T)
+    frame_to_gcrf = np.ascontiguousarray(ecef_to_gcrf_matrix(epoch_jd, epoch_jd))
+    gcrf_to_frame = np.ascontiguousarray(frame_to_gcrf.T)
     position = gcrf_to_frame @ np.ascontiguousarray(position_gcrf)
     velocity = gcrf_to_frame @ np.ascontiguousarray(velocity_gcrf)
 
@@ -337,7 +338,6 @@ def _coordinate_fmc_rate(
     if not in_pass:
         z_axis, z_dot = unit_rate(-position, -velocity)
 
-    frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
     z_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_axis)
     z_dot_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_dot)
     if not constrain_roll:
