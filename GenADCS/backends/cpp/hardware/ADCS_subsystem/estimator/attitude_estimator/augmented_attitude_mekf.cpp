@@ -127,11 +127,11 @@ Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
                                          bool use_override) {
   Sensor s = sensor;
   if (use_override) {
-    if (sensor.code == 1) {
+    if (sensor.code == SENSOR_MAGNETOMETER) {
       s.bias = bias_override.head<3>();
-    } else if (sensor.code == 3) {
+    } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
       s.bias[0] = bias_override[0];
-    } else if (sensor.code == 4 || sensor.code == 5) {
+    } else if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
       s.bias[0] = bias_override[0];
       s.bias[1] = bias_override[1];
     }
@@ -182,14 +182,14 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
 
 int sensor_bias_width(int code) {
   switch (code) {
-  case 0:
+  case SENSOR_GYROSCOPE:
     return 3;
-  case 1:
+  case SENSOR_MAGNETOMETER:
     return 3;
-  case 3:
+  case SENSOR_COARSE_SUN_SENSOR:
     return 1;
-  case 4:
-  case 5:
+  case SENSOR_FINE_SUN_SENSOR:
+  case SENSOR_FINE_EARTH_SENSOR:
     return 2;
   default:
     return 0;
@@ -332,7 +332,7 @@ AugmentedConfig AugmentedAttitudeMEKF::build_augmented_config(
   Eigen::Index n_bias = 0;
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     if (sensors[static_cast<std::size_t>(i)].estimate_bias) {
-      if (sensors[static_cast<std::size_t>(i)].code == 2) {
+      if (sensors[static_cast<std::size_t>(i)].code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
         throw std::invalid_argument(
             "AutonomousStarTracker has no bias states; set estimate_bias=False");
       }
@@ -611,7 +611,7 @@ AugmentedState step_impl(
     mag_field_i = *mag_field_i_override;
   } else {
     for (const auto &s : sensors) {
-      if (s.code == 1) {
+      if (s.code == SENSOR_MAGNETOMETER) {
         mag_field_i = s.reference;
         break;
       }
@@ -629,11 +629,11 @@ AugmentedState step_impl(
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
     const int kind = sensor.code;
-    if (!sensor.enabled ||
-        (kind != 1 && kind != 3 && kind != 4 && kind != 5)) {
+    if (!sensor.enabled || (kind != SENSOR_MAGNETOMETER && kind != SENSOR_COARSE_SUN_SENSOR &&
+                            kind != SENSOR_FINE_SUN_SENSOR && kind != SENSOR_FINE_EARTH_SENSOR)) {
       continue;
     }
-    const int width = kind == 1 ? 3 : (kind == 3 ? 1 : 2);
+    const int width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -670,11 +670,11 @@ AugmentedState step_impl(
     Eigen::MatrixXd r_cov =
         sensor.noise_cholesky.topLeftCorner(width, width) *
         sensor.noise_cholesky.topLeftCorner(width, width).transpose();
-    if (kind == 3) {
+    if (kind == SENSOR_COARSE_SUN_SENSOR) {
       r_cov(0, 0) = sensor.noise_std * sensor.noise_std;
     }
     Eigen::VectorXd residual = observed - expected;
-    if (kind == 4 || kind == 5) {
+    if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) {
       for (int k = 0; k < width; ++k) {
         residual[k] = std::remainder(residual[k], 2.0 * 3.14159265358979323846);
       }
@@ -700,15 +700,15 @@ AugmentedState step_impl(
       continue;
     }
     const int kind = sensor.code;
-    if (kind != 0 && kind != 2) {
+    if (kind != SENSOR_GYROSCOPE && kind != SENSOR_AUTONOMOUS_STAR_TRACKER) {
       continue;
     }
-    const int width = kind == 0 ? 3 : 4;
+    const int width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
@@ -722,7 +722,7 @@ AugmentedState step_impl(
         sensor.noise_cholesky * sensor.noise_cholesky.transpose();
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, n_total);
     Eigen::Vector3d residual;
-    if (kind == 0) {
+    if (kind == SENSOR_GYROSCOPE) {
       h.block<3, 3>(0, 3) = mount;
       const Eigen::Index b_off =
           i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
@@ -922,13 +922,13 @@ AugmentedAttitudeMEKF::sample_augmented_mekf(
     if (mag_fields_i.rows() == times.size() && mag_fields_i.cols() == 3) {
       mag = mag_fields_i.row(row).transpose();
       for (auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           s.reference = mag;
         }
       }
     } else {
       for (const auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           mag = s.reference;
           break;
         }

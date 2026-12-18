@@ -41,7 +41,13 @@ py::array_t<double> matrix_array(const Matrix &values) {
 } // namespace
 
 void bind_sensors_gyroscope(py::module_ &module) {
-  py::class_<native_sensors::Gyroscope>(module, "Gyroscope")
+  py::class_<native_sensors::Gyroscope>(
+      module, "Gyroscope",
+      "Body angular rate in sensor axes (rad/s).\n\n"
+      "Position is in body-frame metres. The scalar-first quaternions orientation "
+      "and misalignment map body axes to sensor axes in that order. Supply noise "
+      "as a 3 x 3 covariance per reading. Bias and saturation_value are in rad/s "
+      "per axis.")
       .def(py::init([](py::object position, py::object orientation,
                        py::object misalignment, double saturation_value,
                        py::object noise, py::object bias, bool estimate_bias) {

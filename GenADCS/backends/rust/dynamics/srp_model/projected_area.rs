@@ -48,12 +48,12 @@ pub fn projected_area_srp_torque(
     .map(|(_, torque)| torque)
 }
 
-/// Return inertial force and body torque in one panel pass. Omitting the
-/// moment arms skips the torque calculation and returns zero torque.
-pub fn projected_area_srp(
+/// Return inertial force and body torque in one panel pass using a precomputed DCM.
+#[allow(clippy::too_many_arguments)]
+pub fn projected_area_srp_with_rot(
     position: Vector3,
     sun: Vector3,
-    q: Quaternion,
+    rotation: [[f64; 3]; 3],
     normals: &[Vector3],
     arms: Option<&[Vector3]>,
     areas: &[f64],
@@ -65,9 +65,6 @@ pub fn projected_area_srp(
     }
     if sun.iter().any(|value| !value.is_finite()) {
         return Err("sun_position_i must be a finite 3-vector");
-    }
-    if q.iter().any(|value| !value.is_finite()) {
-        return Err("q_b_from_i must be a finite 4-vector");
     }
     if !illumination.is_finite() {
         return Err("illumination must be finite");
@@ -105,7 +102,6 @@ pub fn projected_area_srp(
     if distance == 0. {
         return Err("spacecraft and Sun positions coincide");
     }
-    let rotation = rotation(q);
     let direction = mv(rotation, scale(delta, 1. / distance));
     // 1361 W/m^2 is the nominal total solar irradiance of IAU 2015 Resolution B3
     // (Prsa et al., Astron. J. 152, 41, 2016, doi:10.3847/0004-6256/152/2/41). See
@@ -135,6 +131,34 @@ pub fn projected_area_srp(
         rotation[0][2] * force_b[0] + rotation[1][2] * force_b[1] + rotation[2][2] * force_b[2],
     ];
     Ok((force_i, torque_b))
+}
+
+/// Return inertial force and body torque in one panel pass. Omitting the
+/// moment arms skips the torque calculation and returns zero torque.
+#[allow(clippy::too_many_arguments)]
+pub fn projected_area_srp(
+    position: Vector3,
+    sun: Vector3,
+    q: Quaternion,
+    normals: &[Vector3],
+    arms: Option<&[Vector3]>,
+    areas: &[f64],
+    optical: &[Vector3],
+    illumination: f64,
+) -> Result<(Vector3, Vector3), &'static str> {
+    if q.iter().any(|value| !value.is_finite()) {
+        return Err("q_b_from_i must be a finite 4-vector");
+    }
+    projected_area_srp_with_rot(
+        position,
+        sun,
+        rotation(q),
+        normals,
+        arms,
+        areas,
+        optical,
+        illumination,
+    )
 }
 
 fn rotation(q: Quaternion) -> [[f64; 3]; 3] {

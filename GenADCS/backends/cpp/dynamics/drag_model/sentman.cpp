@@ -107,21 +107,34 @@ Eigen::MatrixXd sentman_face_forces(const V &velocity_b, double density,
   return forces;
 }
 
-V sentman_drag(const V &velocity, const QuatVector &q, double density,
-               const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
-               const Eigen::MatrixXd &arms, const SentmanParameters &p,
-               bool torque) {
-  if (torque && arms.rows() != areas.size()) {
+std::pair<V, V> sentman_drag_with_rot(const V &velocity, const M &rot, double density,
+                                      const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
+                                      const Eigen::MatrixXd &arms, const SentmanParameters &p,
+                                      bool compute_force, bool compute_torque) {
+  if (compute_torque && arms.rows() != areas.size()) {
     throw std::invalid_argument("panel arrays must have matching row counts");
   }
-  const M rot = rotation(q);
   const V velocity_b = rot * velocity;
   const Eigen::MatrixXd forces = sentman_face_forces(velocity_b, density, normals, areas, p);
-  V out = V::Zero();
+  V force_b = V::Zero();
+  V torque_b = V::Zero();
   for (Eigen::Index k = 0; k < forces.rows(); ++k) {
     const V force = forces.row(k).transpose();
-    out += torque ? V(V(arms.row(k).transpose()).cross(force)) : force;
+    if (compute_force) {
+      force_b += force;
+    }
+    if (compute_torque) {
+      torque_b += V(arms.row(k).transpose()).cross(force);
+    }
   }
-  return torque ? out : V(rot.transpose() * out);
+  return {compute_force ? V(rot.transpose() * force_b) : V::Zero(), torque_b};
+}
+
+V sentman_drag(const V &velocity, const QuatVector &q, double density,
+               const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
+               const Eigen::MatrixXd &arms, const SentmanParameters &p, bool torque) {
+  const auto [force_i, torque_b] = sentman_drag_with_rot(velocity, rotation(q), density, normals,
+                                                         areas, arms, p, !torque, torque);
+  return torque ? torque_b : force_i;
 }
 } // namespace omni::dynamics

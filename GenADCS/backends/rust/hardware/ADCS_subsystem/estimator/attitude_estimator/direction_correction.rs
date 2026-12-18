@@ -1,15 +1,18 @@
 //! Shared magnetic and optical direction-sensor corrections for 6-state MEKF and 7-state EKF.
 
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_MAGNETOMETER,
+};
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
-use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
-pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_submatrix};
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
 };
+pub(crate) use super::innovation::{innovation_nis, innovation_solve};
 use math_native::{dot3, quat_to_mat3 as dcm, rotvec_to_quat as rotation_to_q, skew3 as skew};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -52,7 +55,7 @@ pub(crate) fn magnetic_projection(
     observed: &[f64],
 ) -> Option<MagneticProjection> {
     let saturation = config.scalars.get(index)?[0];
-    if config.code[index] != 1
+    if config.code[index] != SENSOR_MAGNETOMETER
         || (0..3).any(|i| expected[i].abs() >= saturation || observed[i].abs() >= saturation)
     {
         return None;
@@ -200,10 +203,12 @@ pub fn outside_fov_angle(config: &SensorConfig, index: usize, q: [f64; 4]) -> f6
 /// such condition: it is silent only when the Earth is out of view.
 pub fn non_detection_valid(config: &SensorConfig, index: usize, sun_lit: bool) -> bool {
     let kind = config.code[index];
-    if (kind != 4 && kind != 5) || !config.enabled[index] {
+    if (kind != SENSOR_FINE_SUN_SENSOR && kind != SENSOR_FINE_EARTH_SENSOR)
+        || !config.enabled[index]
+    {
         return false;
     }
-    if kind == 4 && !sun_lit {
+    if kind == SENSOR_FINE_SUN_SENSOR && !sun_lit {
         return false;
     }
     let Some(reference) = config.reference.get(index) else {
@@ -286,7 +291,7 @@ fn predict_direction(
         .unwrap_or([0.0, 0.0, 0.0]);
 
     match code {
-        1 => {
+        SENSOR_MAGNETOMETER => {
             let sat = scalars[0];
             Ok((
                 3,
@@ -297,7 +302,7 @@ fn predict_direction(
                 ],
             ))
         }
-        3 => {
+        SENSOR_COARSE_SUN_SENSOR => {
             let sat = scalars[0];
             let sensitivity = scalars[1];
             let normal = config
@@ -315,7 +320,7 @@ fn predict_direction(
                 .min(sat);
             Ok((1, [val, 0.0, 0.0]))
         }
-        4 | 5 => {
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
             let angle_x = direction[0].atan2(direction[2]);
             let angle_y = direction[1].atan2(direction[2]);
             let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
@@ -369,7 +374,7 @@ pub fn direction_attitude_jacobian(
         .unwrap_or([0.0, 0.0, 0.0]);
     let mut h = [[0.0; 3]; 3];
     let width = match config.code[index] {
-        1 => {
+        SENSOR_MAGNETOMETER => {
             for row in 0..3 {
                 if expected[row].abs() < scalars[0] {
                     h[row] = rotated[row];
@@ -377,7 +382,7 @@ pub fn direction_attitude_jacobian(
             }
             3
         }
-        3 => {
+        SENSOR_COARSE_SUN_SENSOR => {
             let normal = config.normal.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
             let norm = dot3(reference, reference).sqrt();
             let lit = dot3(normal, mul3v(mount, body)) > 0.0;
@@ -390,7 +395,7 @@ pub fn direction_attitude_jacobian(
             }
             1
         }
-        4 | 5 => {
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
             let s = mul3v(mount, body);
             let xden = s[0] * s[0] + s[2] * s[2];
             let yden = s[1] * s[1] + s[2] * s[2];
@@ -515,7 +520,7 @@ pub fn correct_direction<const N: usize>(
     }
 
     let mut coarse_sun_noise = 0.0;
-    if code == 3 {
+    if code == SENSOR_COARSE_SUN_SENSOR {
         // A clipped reading is not a point on the cosine law: use the moments
         // of the clipped reading. Far from the limits this changes nothing.
         let variance: f64 = (0..N)
@@ -532,14 +537,14 @@ pub fn correct_direction<const N: usize>(
     let mut residual = [f64::NAN; 3];
     for i in 0..width {
         let mut r = observed[i] - expected[i];
-        if code == 4 || code == 5 {
+        if code == SENSOR_FINE_SUN_SENSOR || code == SENSOR_FINE_EARTH_SENSOR {
             r = (r + PI).rem_euclid(2.0 * PI) - PI;
         }
         residual[i] = r;
     }
 
     let mut r_mat = [[0.0; 3]; 3];
-    if code == 3 {
+    if code == SENSOR_COARSE_SUN_SENSOR {
         r_mat[0][0] = coarse_sun_noise;
     } else {
         let chol = &config.noise_cholesky[index];
@@ -623,7 +628,7 @@ pub fn correct_direction<const N: usize>(
     // Joseph form: P_next = A * P * A^T + K * R * K^T
     // Apply A to a square root when R is below sqrt(eps) times
     // the projected attitude variance. This leaves the given R intact.
-    let factored = code == 3
+    let factored = code == SENSOR_COARSE_SUN_SENSOR
         && coarse_sun_noise
             < f64::EPSILON.sqrt()
                 * h[0].iter().map(|x| x * x).sum::<f64>()

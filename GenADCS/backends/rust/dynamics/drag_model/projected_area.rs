@@ -40,9 +40,10 @@ fn cross(a: Vector3, b: Vector3) -> Vector3 {
 }
 
 /// Compute inertial-frame drag force and body-frame drag torque.
-pub fn projected_area_drag(
+/// Compute projected-area drag force in inertial frame and torque in body frame using a precomputed DCM.
+pub fn projected_area_drag_with_rot(
     relative_velocity_i: Vector3,
-    q_b_from_i: Quaternion,
+    rot: [[f64; 3]; 3],
     density_kg_m3: f64,
     normals_b: &[Vector3],
     arms_b: Option<&[Vector3]>,
@@ -51,7 +52,6 @@ pub fn projected_area_drag(
 ) -> Result<(Vector3, Vector3), &'static str> {
     if !relative_velocity_i
         .iter()
-        .chain(q_b_from_i.iter())
         .chain(areas_m2)
         .chain(drag_coefficients)
         .chain(std::iter::once(&density_kg_m3))
@@ -71,7 +71,6 @@ pub fn projected_area_drag(
     {
         return Err("panel arrays must have matching row counts");
     }
-    let rot = rotation(q_b_from_i);
     let velocity = mv(rot, relative_velocity_i);
     let speed = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
     let mut force_b = [0.; 3];
@@ -106,4 +105,27 @@ pub fn projected_area_drag(
         rot[0][2] * force_b[0] + rot[1][2] * force_b[1] + rot[2][2] * force_b[2],
     ];
     Ok((force_i, torque_b))
+}
+
+pub fn projected_area_drag(
+    relative_velocity_i: Vector3,
+    q_b_from_i: Quaternion,
+    density_kg_m3: f64,
+    normals_b: &[Vector3],
+    arms_b: Option<&[Vector3]>,
+    areas_m2: &[f64],
+    drag_coefficients: &[f64],
+) -> Result<(Vector3, Vector3), &'static str> {
+    if !q_b_from_i.iter().all(|v| v.is_finite()) {
+        return Err("drag inputs must be finite");
+    }
+    projected_area_drag_with_rot(
+        relative_velocity_i,
+        rotation(q_b_from_i),
+        density_kg_m3,
+        normals_b,
+        arms_b,
+        areas_m2,
+        drag_coefficients,
+    )
 }
