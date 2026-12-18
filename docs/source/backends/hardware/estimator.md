@@ -48,8 +48,12 @@ disabled, a prediction from 0 to 2.5 s includes 1 s of acceleration and
 Only the reading at 2.5 s corrects that prediction. Between sensor ticks
 the OBC sees the last sampled estimate.
 
-When `on_missing="inhibit"` delays the first attitude update until the
-first navigation fix, the filter can propagate across a constant command.
+An attitude estimator that needs an orbit can wait for a configured
+navigation estimator's first fix under either missing-input policy.
+With no navigation source, the default policy raises when an orbit is
+required. Independent consumers still check their own inputs.
+
+At the first fix the filter can propagate across a constant command.
 For example, after four missed 0.25 s intervals it predicts once over 1 s
 using the new orbit. A cutoff exactly at the fix preserves the whole burn.
 
