@@ -217,6 +217,14 @@ impl PyAttitudeEKF {
     }
 }
 
+/// The constant-rate prediction's mean and exact 7 x 7 transition.
+#[pyfunction]
+fn ekf_constant_rate_transition(py: Python<'_>, quaternion: &PyAny, rate: &PyAny, dt: f64) -> PyResult<PyObject> {
+    let (q, f) = attitude_ekf::constant_rate_transition(vector(py, quaternion, "quaternion")?, vector(py, rate, "rate")?, dt);
+    let values = [out(py, q.to_vec())?, out(py, f.to_vec())?];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
 #[pyfunction]
 fn ekf_predict(
     py: Python<'_>,
@@ -373,6 +381,7 @@ fn ekf_tracker_jacobian(
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEKF>()?;
     module.add_function(wrap_pyfunction!(ekf_predict, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_constant_rate_transition, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_gyro, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_star_tracker, module)?)?;
