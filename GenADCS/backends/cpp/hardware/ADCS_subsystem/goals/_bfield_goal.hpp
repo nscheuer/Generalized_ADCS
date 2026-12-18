@@ -19,8 +19,6 @@ enum class MagneticFieldGoalMode {
   Perpendicular = 2, ///< ``unit(B_hat x v_hat)`` (PerpBFieldGoal)
 };
 
-/// Half-width in seconds of the central difference that gives ``dB/dt``.
-inline constexpr double kFieldRateStepS = 1.0;
 /// Norm below which ``B_hat x v_hat`` falls back to a fixed inertial axis.
 inline constexpr double kPerpFallbackTolerance = 1e-6;
 
@@ -37,12 +35,6 @@ GoalReference bfield_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                const Vector3 &boresight, double mu,
                                bool constrain_roll = false);
 
-/// Field at the spacecraft and its rate along the two-body arc, by a central
-/// difference over ``kFieldRateStepS`` seconds.
-std::pair<Vector3, Vector3>
-field_and_rate(const omni::environment::MagneticFieldModel &model,
-               const Vector3 &position, const Vector3 &velocity,
-               double epoch_jd, double mu);
 
 /// Base for the magnetic-field pointing goals; evaluates
 /// ``runtime.magnetic`` and throws when it is not set.

@@ -6,9 +6,9 @@ from os import PathLike
 import numpy as np
 from numba import njit
 
-from ...helpers.math.frames.conversions import gcrf_to_ecef_matrix
+from ...helpers.math.frames.conversions import _gcrf_to_ecef_and_rate, gcrf_to_ecef_matrix
 from ...helpers.math.time.conversions import utc_jd_to_tt_jd
-from ._spherical_harmonics import eval_one, schmidt_table
+from ._spherical_harmonics import eval_one, eval_one_with_rate, schmidt_table
 
 
 @lru_cache(maxsize=4)
@@ -154,6 +154,70 @@ def _field_kernel(
     return rotation.T @ fixed_field
 
 
+@njit(cache=True, nogil=True)
+def _field_and_rate_kernel(
+    position_inertial_m: np.ndarray,
+    velocity_inertial_m_s: np.ndarray,
+    epoch_jd: float,
+    g: np.ndarray,
+    h: np.ndarray,
+    g_dot: np.ndarray,
+    h_dot: np.ndarray,
+    nmax: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """GCRF field [T] and its time derivative [T/s] along the motion.
+
+    ``g_dot`` and ``h_dot`` are the coefficient rates [nT/s]. With ``R`` the
+    GCRF-to-ECEF matrix, ``x = R r`` and ``f`` the Earth-fixed field,
+    ``B = R^T f(x)`` and
+
+    ``dB/dt = dR^T/dt f + R^T (grad f (dR/dt r + R v) + f(g_dot, h_dot))``,
+
+    where ``grad f`` is the Earth-fixed spatial gradient of the
+    spherical-harmonic field.
+    """
+    jd_tt = utc_jd_to_tt_jd(epoch_jd) if epoch_jd >= 2441317.5 else epoch_jd
+    rotation, rotation_rate = _gcrf_to_ecef_and_rate(epoch_jd, jd_tt, 0.0, 0.0)
+    fixed = rotation @ position_inertial_m
+    fixed_velocity = rotation_rate @ position_inertial_m + rotation @ velocity_inertial_m_s
+    radius = np.sqrt(np.dot(fixed, fixed))
+    if radius <= 0.0:
+        raise ValueError("position must have positive radius")
+    theta = np.arccos(max(-1.0, min(1.0, fixed[2] / radius)))
+    phi = np.arctan2(fixed[1], fixed[0])
+    spherical, partials, coefficient_rate = eval_one_with_rate(
+        radius / 1000.0, theta, phi, g, h, g_dot, h_dot, nmax
+    )
+    st, ct, cp, sp = np.sin(theta), np.cos(theta), np.cos(phi), np.sin(phi)
+    e_r = np.array((st * cp, st * sp, ct))
+    e_t = np.array((ct * cp, ct * sp, -st))
+    e_p = np.array((-sp, cp, 0.0))
+    br, bt, bp = spherical[0], spherical[1], spherical[2]
+    fixed_field = (br * e_r + bt * e_t + bp * e_p) * 1e-9
+    # Partials of the Earth-fixed field by radius [m], colatitude, longitude.
+    by_radius = (partials[0, 0] * e_r + partials[1, 0] * e_t + partials[2, 0] * e_p) * 1e-12
+    by_colatitude = (
+        (partials[0, 1] - bt) * e_r + (partials[1, 1] + br) * e_t + partials[2, 1] * e_p
+    ) * 1e-9
+    by_longitude = (
+        (partials[0, 2] - bp * st) * e_r
+        + (partials[1, 2] - bp * ct) * e_t
+        + (partials[2, 2] + br * st + bt * ct) * e_p
+    ) * 1e-9
+    radius_rate = np.dot(e_r, fixed_velocity)
+    colatitude_rate = np.dot(e_t, fixed_velocity) / radius
+    longitude_rate = np.dot(e_p, fixed_velocity) / (radius * st)
+    fixed_rate = (
+        by_radius * radius_rate
+        + by_colatitude * colatitude_rate
+        + by_longitude * longitude_rate
+        + (coefficient_rate[0] * e_r + coefficient_rate[1] * e_t + coefficient_rate[2] * e_p) * 1e-9
+    )
+    field = rotation.T @ fixed_field
+    field_rate = rotation_rate.T @ fixed_field + rotation.T @ fixed_rate
+    return field, field_rate
+
+
 class MagneticFieldModel:
     """Interface for GCRF magnetic vectors [T] at UTC Julian dates."""
 
@@ -164,3 +228,14 @@ class MagneticFieldModel:
 
     def field(self, position_inertial_m: np.ndarray, epoch_jd: float) -> np.ndarray:
         return self.field_inertial_tesla(position_inertial_m, epoch_jd)
+
+    def field_and_rate_inertial_tesla(
+        self,
+        position_inertial_m: np.ndarray,
+        velocity_inertial_m_s: np.ndarray,
+        epoch_jd: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """GCRF field [T] and its exact time derivative [T/s] for a spacecraft
+        moving at ``velocity_inertial_m_s``: field gradient times the
+        Earth-fixed velocity, Earth orientation rate and secular variation."""
+        raise NotImplementedError("Choose a magnetic field model")

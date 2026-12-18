@@ -17,7 +17,7 @@ from .goal import shortest_arc_goal_quaternion
 
 
 @njit(cache=True, nogil=True, inline="always")
-def _unit_rate(vector, derivative):
+def _unit_rate(vector: np.ndarray, derivative: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     length = np.linalg.norm(vector)
     if length <= 0.0:
         raise ValueError("reference direction is undefined")

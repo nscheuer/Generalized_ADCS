@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace omni::environment {
@@ -64,6 +65,13 @@ public:
   virtual Eigen::Vector3d
   field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
                        double epoch_jd) const = 0;
+  /// Field [T] and its exact time derivative [T/s] for a spacecraft moving
+  /// at ``velocity_inertial_m_s``: field gradient times the Earth-fixed
+  /// velocity, Earth-orientation rate and secular variation.
+  virtual std::pair<Eigen::Vector3d, Eigen::Vector3d>
+  field_and_rate_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                                const Eigen::Vector3d &velocity_inertial_m_s,
+                                double epoch_jd) const = 0;
   Eigen::Vector3d field(const Eigen::Vector3d &position_inertial_m,
                         double epoch_jd) const;
 };
@@ -73,6 +81,10 @@ public:
   Eigen::Vector3d
   field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
                        double epoch_jd) const override;
+  std::pair<Eigen::Vector3d, Eigen::Vector3d>
+  field_and_rate_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                                const Eigen::Vector3d &velocity_inertial_m_s,
+                                double epoch_jd) const override;
 
 private:
   std::vector<double> times_;
@@ -85,6 +97,10 @@ public:
   Eigen::Vector3d
   field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
                        double epoch_jd) const override;
+  std::pair<Eigen::Vector3d, Eigen::Vector3d>
+  field_and_rate_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                                const Eigen::Vector3d &velocity_inertial_m_s,
+                                double epoch_jd) const override;
 
 private:
   bool include_static_;
@@ -98,6 +114,10 @@ public:
   Eigen::Vector3d
   field_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
                        double epoch_jd) const override;
+  std::pair<Eigen::Vector3d, Eigen::Vector3d>
+  field_and_rate_inertial_tesla(const Eigen::Vector3d &position_inertial_m,
+                                const Eigen::Vector3d &velocity_inertial_m_s,
+                                double epoch_jd) const override;
 
 private:
   double epoch_ = 0.0;
