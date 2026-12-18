@@ -321,12 +321,18 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "the rate error and aug_state, and r_cov the measurement noise covariance. The update "
       "uses the Joseph form and resets the attitude error into q.");
 
-  m.def("omega_dot", &omega_dot, py::arg("q"), py::arg("w"), py::arg("aug_state"),
-        py::arg("aug_meta"), py::arg("nominal_inertia"), py::arg("applied_torque"),
-        py::arg("wheel_momentum"), py::arg("mag_field_i"));
-  m.def("omega_dot_jacobian", &omega_dot_jacobian, py::arg("q"), py::arg("w"), py::arg("aug_state"),
-        py::arg("aug_meta"), py::arg("nominal_inertia"), py::arg("applied_torque"),
-        py::arg("wheel_momentum"), py::arg("mag_field_i"));
+  m.def("omega_dot", &omega_dot,
+        "Body angular acceleration (rad/s^2) of the standalone augmented MEKF for the scalar-first "
+        "quaternion q (GCRF to body), body rate w (rad/s), augmented state and held inputs.",
+        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+        py::arg("mag_field_i"));
+  m.def("omega_dot_jacobian", &omega_dot_jacobian,
+        "Derivative of omega_dot with respect to the attitude error, body rate and augmented "
+        "parameters, 3 x (6 + n), in the left attitude error convention.",
+        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+        py::arg("mag_field_i"));
 
   // The simulation's process model at the step start with the augmented
   // parameters `state`: (angular acceleration, its Jacobian
@@ -354,6 +360,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
             error_jacobians(q, w, augmented.model(), augmented.inputs()).first.bottomRows<3>();
         return py::make_tuple(rate, jacobian);
       },
+      "Body angular acceleration (rad/s^2) and its derivative with respect to the augmented "
+      "state for the augmented process model at the step start (test hook).",
       py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"), py::arg("wheel_inertias"),
       py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"), py::arg("areas"),
       py::arg("drag_coefficients"), py::arg("optical_coefficients"), py::arg("dipole"),
@@ -425,6 +433,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
         }
         throw std::invalid_argument("unknown kind");
       },
+      "Test hook: the analytic process Jacobians, transition and noise of the named prediction "
+      "kind for one step of dt seconds, for comparison with finite differences.",
       py::arg("kind"), py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"),
       py::arg("wheel_inertias"), py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"),
       py::arg("areas"), py::arg("drag_coefficients"), py::arg("optical_coefficients"),
@@ -444,6 +454,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                                  wheel_momentum, mag_field_i, dt);
         return py::make_tuple(t.quaternion, t.rate, t.phi);
       },
+      "Exact RK4 transition of the standalone augmented MEKF prediction over dt seconds: the "
+      "propagated mean and the derivative of the propagated state with respect to the prior one.",
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
       py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
       py::arg("mag_field_i"), py::arg("dt"));
