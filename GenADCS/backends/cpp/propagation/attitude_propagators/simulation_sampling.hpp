@@ -74,6 +74,10 @@ public:
   const Eigen::VectorXd &readings() const { return readings_; }
   void set_estimator_recovery(bool enabled) { recover_ = enabled; }
   void set_satellite_index(std::size_t index) { satellite_index_ = index; }
+  bool rate_available() const {
+    return !estimator_failed() &&
+           ((quest_ || triad_ || request_) ? gyro_valid_ : estimator_valid());
+  }
   bool estimator_valid() const { return health_ == Health::Valid; }
   bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
@@ -105,6 +109,7 @@ private:
   // corrupted filter must wait for a fresh prior before it can run again.
   enum class Health { Valid, Acquiring, Lost, Blocked };
   Health health_ = Health::Valid;
+  bool gyro_valid_ = false;
   bool recover_ = false;
   std::size_t satellite_index_ = 0;
   void update_attitude(const Vector &state, double time);

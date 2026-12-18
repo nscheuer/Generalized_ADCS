@@ -958,6 +958,7 @@ pub struct SimulationSampler {
     pub process: Option<ProcessModel>,
     pub(super) estimator_failure: EstimatorFailure,
     pub(super) health: Health,
+    pub(super) gyro_valid: bool,
     thruster_intervals: Vec<ThrusterInterval>,
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
@@ -1059,6 +1060,7 @@ impl SimulationSampler {
             plant_config,
             estimator_model: None,
             controller_model: None,
+            gyro_valid: false,
             health: if estimate
                 .as_ref()
                 .is_some_and(EstimateState::is_determination)
@@ -1464,6 +1466,24 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
+        // The determination updates its body rate before it tries to
+        // solve for attitude. Distinguish a real zero reading from no gyro.
+        if self
+            .estimate
+            .as_ref()
+            .is_some_and(EstimateState::is_determination)
+        {
+            self.gyro_valid = self.specs.iter().enumerate().any(|(i, s)| {
+                if !s.enabled || SENSOR_NAMES[s.kind] != "gyroscope" {
+                    return false;
+                }
+                let off = self.estimator_config.offsets[i];
+                (0..3).all(|j| {
+                    (self.scratch_readings_flat[off + j] - self.estimator_config.bias[i][j])
+                        .is_finite()
+                })
+            });
+        }
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
         if self.health != Health::Blocked {
@@ -2009,6 +2029,7 @@ impl SimulationSampler {
         // Each estimator brings its own process model; a fresh clone of the
         // slot's model remembers no inputs.
         self.process = process;
+        self.gyro_valid = false;
         let Some(mut next_est) = next else {
             if self.health.failed() {
                 self.held_quaternion_and_rate = None;

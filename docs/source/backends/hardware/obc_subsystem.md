@@ -176,10 +176,23 @@ completed estimate. The OBC runs before sensor sampling, so a gyro update
 can change the decision on the next OBC tick at the earliest. Older runs
 used the simulated body rate and may switch modes at different times.
 
-Modes without an estimator and QUEST, TRIAD or REQUEST before their first
-fix still use the simulated rate. Once a determination acquires a solution,
-it supplies its gyro-based rate. A failed filter leaves these rate
-comparisons unavailable. Use `EstimatorFailed()` for recovery.
+QUEST, TRIAD and REQUEST have no rate prior. An enabled gyro can supply a
+rate before the first attitude solution, starting at the OBC tick after the
+sample. Without a finite gyro reading on the last sample, rate comparisons
+are unavailable. A moving free-roll reference also needs an attitude fix.
+A failed filter leaves these comparisons unavailable. Use `EstimatorFailed()`
+for recovery. Modes without an estimator retain their ideal-rate behavior.
+
+### When a reading is unavailable
+
+An unavailable comparison stays unknown under `Not`. For example,
+`Not(ACEAbove(0.1))` cannot establish that the pointing error is small
+before the first attitude solution. A missing reading breaks a continuous
+`HoldFor` interval. An independent true alternative in an OR condition
+can still trigger a transition. A measured rate of zero is a valid reading.
+
+Wheel saturation fractions use the controller model's momentum limits.
+The physical wheels still saturate at the spacecraft's actual limits.
 
 ## Attitude estimator health
 

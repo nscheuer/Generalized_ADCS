@@ -31,7 +31,9 @@ impl ObcEstimate {
         let health = Health::Valid.switched(estimator.is_some_and(EstimateState::is_determination));
         Self {
             quaternion: estimator.map(EstimateState::quaternion),
-            rate: estimator.map(EstimateState::rate),
+            rate: estimator
+                .filter(|_| health == Health::Valid)
+                .map(EstimateState::rate),
             covariance_trace: estimator
                 .filter(|_| health == Health::Valid)
                 .map_or(f64::NAN, EstimateState::covariance_trace),
@@ -42,7 +44,11 @@ impl ObcEstimate {
     fn live(sampler: &SimulationSampler) -> Self {
         Self {
             quaternion: sampler.estimate.as_ref().map(EstimateState::quaternion),
-            rate: sampler.estimate.as_ref().map(EstimateState::rate),
+            rate: sampler
+                .estimate
+                .as_ref()
+                .filter(|est| !est.is_determination() || sampler.gyro_valid)
+                .map(EstimateState::rate),
             covariance_trace: sampler.covariance_trace(),
             health: sampler.health,
         }
@@ -548,12 +554,10 @@ impl ControlLoopContext {
         if let Some(live) = &mut self.live {
             live.pause_if_due(t, y, &self.obc_work, &mut self.obc_rt)?;
         }
-        // A determination has no rate prior at startup. A failed filter must
-        // never switch back to the true rate.
         let rate = match (estimate.health, estimate.rate) {
-            (Health::Valid, Some(rate)) => rate,
-            (Health::Lost | Health::Blocked, _) => [f64::NAN; 3],
-            _ => [y[4], y[5], y[6]],
+            (Health::Valid | Health::Acquiring, Some(rate)) => rate,
+            (Health::Valid, None) if estimate.quaternion.is_none() => [y[4], y[5], y[6]],
+            _ => [f64::NAN; 3],
         };
         let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) =
             compute_obc_cond_inputs(

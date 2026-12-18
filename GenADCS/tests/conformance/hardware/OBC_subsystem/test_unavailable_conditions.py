@@ -1,0 +1,104 @@
+"""An unavailable condition is neither a successful comparison nor its negation."""
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeState,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Environment,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeQUEST
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.OBC_subsystem import (
+    ACEAbove,
+    ACEBelow,
+    CovarianceAbove,
+    HoldFor,
+    MissionTimeAfter,
+    Mode,
+    Not,
+    OBCSubsystem,
+    StateMachine,
+    Telecommand,
+    Transition,
+    Trigger,
+)
+
+
+def _modes(backend: str, guard: Trigger, *, command: bool = False) -> np.ndarray:
+    # QUEST has no prior and no measurements. In particular the real zero
+    # attitude error cannot justify leaving acquisition.
+    zero = np.zeros(3)
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    track = ADCSMode(
+        "track",
+        goal=QuaternionGoal(identity),
+        estimator=AttitudeQUEST(),
+        sensors={"*": False},
+    )
+    adcs = ADCSSubsystem(
+        sensors=[Gyroscope(zero, identity, identity, 1.0, 1e-8 * np.eye(3), zero)],
+        state_machine=ADCSStateMachine(initial="track", modes=[track]),
+    )
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="acquire",
+            modes=[Mode("acquire"), Mode("auto"), Mode("manual")],
+            transitions=[
+                Transition("acquire", "auto", guard),
+                Transition("acquire", "manual", Telecommand("override")),
+            ],
+            timeline=[(0.25, "override")] if command else [],
+        )
+    )
+    orbit = OrbitalState.from_cartesian(
+        position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
+    )
+    result = simulate(
+        Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+        Environment(),
+        DynamicsConfig(),
+        State(AttitudeState(identity, zero), orbit),
+        CoupledSolver(CoupledRK4Propagator(0.25), tf=0.5, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(obc_mode=True),
+    )
+    return result.satellites["sat_000"].fields["obc_mode"][:, 0]
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        (Not(ACEAbove(0.1)), [0, 0, 0]),
+        (Not(ACEBelow(0.1)), [0, 0, 0]),
+        (Not(CovarianceAbove(1.0)), [0, 0, 0]),
+        (HoldFor(Not(ACEAbove(0.1)), 0.25), [0, 0, 0]),
+        (Not(HoldFor(ACEAbove(0.1), 0.25)), [0, 0, 0]),
+        # True OR unknown and false AND unknown have definite results.
+        (ACEAbove(0.1) | MissionTimeAfter(0.25), [0, 1, 1]),
+        (Not(MissionTimeAfter(1.0) & ACEAbove(0.1)), [1, 1, 1]),
+        # True AND unknown and false OR unknown stay unknown after NOT.
+        (Not(MissionTimeAfter(0.0) & ACEAbove(0.1)), [0, 0, 0]),
+        (Not(ACEAbove(0.1) | MissionTimeAfter(1.0)), [0, 0, 0]),
+    ],
+)
+def test_unavailable_comparison(backend: str, guard: Trigger, expected: list[int]) -> None:
+    np.testing.assert_array_equal(_modes(backend, guard), expected)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_independent_command_can_leave_acquisition(backend: str) -> None:
+    np.testing.assert_array_equal(_modes(backend, Not(ACEAbove(0.1)), command=True), [0, 2, 2])

@@ -110,6 +110,9 @@ from .state_machine import (
 
 _CONDITION_STACK_SIZE = 32
 
+# Signed, one-based index of the first unresolved decision on this tick.
+# Monitors are negative. Conditions then direct InFOV transitions are positive.
+OBC_UNAVAILABLE = 4
 OBC_EST_FAILED = 5
 _OBC_WORK_BASE = 6
 
@@ -940,11 +943,11 @@ def prepare_obc(
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     """Allocate mutable scalar state.
 
-    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, est_failed,
+    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, unavailable, est_failed,
     *hold_t, *after_t, *ace_t]``. ``after_t[i]`` is the start time of timed
     transition ``i`` (-1 while its source set is not occupied) and
     ``next_timed_t`` the earliest deadline among the ones that can fire in the
-    current state. ``next_fov_t`` is reserved for layout compatibility.
+    current state. ``unavailable`` is zero when no decision lacks an input.
     """
     n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
     after_base = _OBC_WORK_BASE + runtime.n_hold_timers
@@ -953,7 +956,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     work[1] = 0.0
     work[2] = np.inf
     work[3] = 0.0
-    work[4] = 0.0  # Retain the work array layout for existing callers.
+    work[OBC_UNAVAILABLE] = 0.0
     work[OBC_EST_FAILED] = 0.0
     for i in range(_OBC_WORK_BASE, work.size):
         work[i] = -1.0
@@ -1070,6 +1073,20 @@ def _visible(sat: np.ndarray, place: np.ndarray, limit: float, in_fov: bool) -> 
     return math.atan2(vertical, cross_norm) + tol >= limit
 
 
+# False < unavailable < true. AND takes the minimum, OR the maximum,
+# and NOT changes the sign. A decisive operand can still resolve a condition.
+_FALSE = -1
+_UNKNOWN = 0
+_TRUE = 1
+
+
+@njit(cache=True, inline="always")
+def _condition(holds: bool, available: bool = True) -> int:
+    if not available:
+        return _UNKNOWN
+    return _TRUE if holds else _FALSE
+
+
 @njit(cache=True, nogil=True, inline="always")
 def _eval_cond_rpn(
     op_start: int,
@@ -1088,15 +1105,15 @@ def _eval_cond_rpn(
     sun_z: float,
     est_valid: bool,
     body_rate: float,
-) -> bool:
-    stack = np.zeros(_CONDITION_STACK_SIZE, dtype=np.bool_)
+) -> int:
+    stack = np.empty(_CONDITION_STACK_SIZE, dtype=np.int8)
     sp = 0
     w_sq = 0.0
     for j in range(13, y.size):
         w_sq += y[j] * y[j]
     wheel_norm = np.sqrt(w_sq)
     max_sat = 0.0
-    has_sat = (y.size > 13) and (obc.rw_max_momentum.size > 0)
+    has_sat = y.size > 13 and obc.rw_max_momentum.size == y.size - 13 and not np.isnan(wheel_norm)
     if has_sat:
         n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
         for j in range(n_rw_check):
@@ -1116,56 +1133,57 @@ def _eval_cond_rpn(
         param = obc.cond_op_param[op_i]
         if kind == _COND_AND:
             sp -= 1
-            stack[sp - 1] = stack[sp - 1] and stack[sp]
+            stack[sp - 1] = min(stack[sp - 1], stack[sp])
         elif kind == _COND_OR:
             sp -= 1
-            stack[sp - 1] = stack[sp - 1] or stack[sp]
+            stack[sp - 1] = max(stack[sp - 1], stack[sp])
         elif kind == _COND_NOT:
-            stack[sp - 1] = not stack[sp - 1]
+            stack[sp - 1] = -stack[sp - 1]
         elif kind == _COND_RATE_BELOW:
-            stack[sp] = body_rate < param
+            stack[sp] = _condition(body_rate < param, not np.isnan(body_rate))
             sp += 1
         elif kind == _COND_RATE_ABOVE:
-            stack[sp] = body_rate > param
+            stack[sp] = _condition(body_rate > param, not np.isnan(body_rate))
             sp += 1
         elif kind == _COND_ACE_BELOW:
-            stack[sp] = (not np.isnan(ace_rad)) and (ace_rad < param)
+            stack[sp] = _condition(ace_rad < param, np.isfinite(ace_rad))
             sp += 1
         elif kind == _COND_ACE_ABOVE:
-            stack[sp] = (not np.isnan(ace_rad)) and (ace_rad > param)
+            stack[sp] = _condition(ace_rad > param, np.isfinite(ace_rad))
             sp += 1
         elif kind == _COND_WHEEL_ABOVE:
-            stack[sp] = (y.size > 13) and (wheel_norm > param)
+            stack[sp] = _condition(wheel_norm > param, y.size > 13 and not np.isnan(wheel_norm))
             sp += 1
         elif kind == _COND_WHEEL_BELOW:
-            stack[sp] = (y.size > 13) and (wheel_norm < param)
+            stack[sp] = _condition(wheel_norm < param, y.size > 13 and not np.isnan(wheel_norm))
             sp += 1
         # NaN means unavailable. A positive overflow exceeds every finite threshold.
         elif kind == _COND_COV_ABOVE:
-            stack[sp] = cov_trace > param
+            stack[sp] = _condition(cov_trace > param, not np.isnan(cov_trace))
             sp += 1
         elif kind == _COND_COV_BELOW:
-            stack[sp] = cov_trace < param
+            stack[sp] = _condition(cov_trace < param, not np.isnan(cov_trace))
             sp += 1
         elif kind == _COND_IN_ECLIPSE:
-            stack[sp] = in_eclipse
+            stack[sp] = _condition(in_eclipse, np.isfinite(r_norm))
             sp += 1
         elif kind == _COND_AFTER:
             # The clock of this transition, started when its source set was entered.
             start_t = work[_OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
-            stack[sp] = start_t >= 0.0 and time_reached(elapsed_s, start_t + param)
+            stack[sp] = _condition(
+                bool(start_t >= 0.0) and time_reached(elapsed_s, start_t + param)
+            )
             sp += 1
         elif kind == _COND_HOLD_FOR:
             slot = _OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
-            if stack[sp - 1]:
+            if stack[sp - 1] == _TRUE:
                 if work[slot] < 0.0:
                     work[slot] = elapsed_s
-                stack[sp - 1] = time_reached(elapsed_s, work[slot] + param)
+                stack[sp - 1] = _condition(time_reached(elapsed_s, work[slot] + param))
             else:
                 work[slot] = -1.0
-                stack[sp - 1] = False
         elif kind == _COND_MISSION_TIME_AFTER:
-            stack[sp] = time_reached(elapsed_s, param)
+            stack[sp] = _condition(time_reached(elapsed_s, param))
             sp += 1
         elif kind == _COND_IN_FOV or kind == _COND_GS_ELEV_ABOVE:
             idx = int(obc.cond_op_fov_idx[op_i])
@@ -1173,16 +1191,16 @@ def _eval_cond_rpn(
             visible = _visible(
                 sat_ecef, obc.cond_fov_ecef[idx], obc.cond_fov_limit_rad[idx], kind == _COND_IN_FOV
             )
-            stack[sp] = (not visible) if obc.cond_fov_negate[idx] else visible
+            stack[sp] = _condition(visible != obc.cond_fov_negate[idx], np.isfinite(r_norm))
             sp += 1
         elif kind == _COND_SUN_ANGLE_BELOW or kind == _COND_SUN_ANGLE_ABOVE:
-            ok = False
+            result = _UNKNOWN
             if not np.isnan(sun_x) and not np.isnan(sun_y) and not np.isnan(sun_z):
                 sx = sun_x - r_sat[0]
                 sy = sun_y - r_sat[1]
                 sz = sun_z - r_sat[2]
                 s_norm = np.sqrt(sx * sx + sy * sy + sz * sz)
-                if s_norm > 0.0:
+                if s_norm > 0.0 and np.isfinite(s_norm):
                     u_sun_eci = np.array(
                         [sx / s_norm, sy / s_norm, sz / s_norm], dtype=np.float64
                     )
@@ -1195,37 +1213,38 @@ def _eval_cond_rpn(
                         + b[1] * u_sun_body[1]
                         + b[2] * u_sun_body[2]
                     )
-                    if kind == _COND_SUN_ANGLE_BELOW:
-                        ok = cos_ang > obc.cond_sun_cos[s_idx]
-                    else:
-                        ok = cos_ang < obc.cond_sun_cos[s_idx]
-            stack[sp] = ok
+                    if np.isfinite(cos_ang):
+                        if kind == _COND_SUN_ANGLE_BELOW:
+                            result = _condition(cos_ang > obc.cond_sun_cos[s_idx])
+                        else:
+                            result = _condition(cos_ang < obc.cond_sun_cos[s_idx])
+            stack[sp] = result
             sp += 1
         elif kind == _COND_ALT_BELOW:
-            stack[sp] = alt_m < param
+            stack[sp] = _condition(alt_m < param, np.isfinite(alt_m))
             sp += 1
         elif kind == _COND_ALT_ABOVE:
-            stack[sp] = alt_m > param
+            stack[sp] = _condition(alt_m > param, np.isfinite(alt_m))
             sp += 1
         elif kind == _COND_WHEEL_SAT_BELOW:
-            stack[sp] = has_sat and (max_sat < param)
+            stack[sp] = _condition(max_sat < param, has_sat)
             sp += 1
         elif kind == _COND_WHEEL_SAT_ABOVE:
-            stack[sp] = has_sat and (max_sat > param)
+            stack[sp] = _condition(max_sat > param, has_sat)
             sp += 1
         elif kind == _COND_RATE_ERR_BELOW:
-            stack[sp] = rate_err < param
+            stack[sp] = _condition(rate_err < param, not np.isnan(rate_err))
             sp += 1
         elif kind == _COND_RATE_ERR_ABOVE:
-            stack[sp] = rate_err > param
+            stack[sp] = _condition(rate_err > param, not np.isnan(rate_err))
             sp += 1
         elif kind == _COND_EST_FAILED:
-            stack[sp] = work[OBC_EST_FAILED] != 0.0
+            stack[sp] = _condition(work[OBC_EST_FAILED] != 0.0)
             sp += 1
         elif kind == _COND_EST_VALID:
-            stack[sp] = est_valid
+            stack[sp] = _condition(est_valid)
             sp += 1
-    return stack[0] if sp > 0 else False
+    return int(stack[0]) if sp > 0 else _FALSE
 
 
 @njit(cache=True, nogil=True)
@@ -1324,6 +1343,7 @@ def _step_obc_core(
     sun_z: float = np.nan,
     est_valid: bool = True,
     body_rate: float = -1.0,
+    onboard_y: np.ndarray | None = None,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
     if ace_rad < 0.0:
@@ -1332,9 +1352,7 @@ def _step_obc_core(
         cov_trace = np.nan
     if rate_err < 0.0:
         rate_err = np.nan
-    if body_rate < 0.0:
-        # Only standalone callers omit the speed. NaN means unavailable.
-        body_rate = _rate_norm(y[4], y[5], y[6])
+    work[OBC_UNAVAILABLE] = 0.0
     state = int(work[0])
     cmd_mode = -1
     cmd_goal = -1
@@ -1345,20 +1363,33 @@ def _step_obc_core(
     if live.size and time_reached(elapsed_s, live[0]):
         _pause_session(y, elapsed_s, state, live)
 
+    # The interactive observer sees the plant. Only the selected onboard
+    # signals may drive the monitors and transitions below.
+    if onboard_y is not None:
+        y = onboard_y
+    if body_rate < 0.0:
+        # Only standalone callers omit the speed. NaN means unavailable.
+        body_rate = _rate_norm(y[4], y[5], y[6])
+
     # 1. Fast FDIR check.
     if obc.fdir_enabled and work[3] == 0.0:
         for i in range(obc.fdir_monitor_kinds.size):
             mkind = obc.fdir_monitor_kinds[i]
             limit = obc.fdir_monitor_thresholds[i]
             tripped = False
+            missing = False
             if mkind == _FDIR_ANGULAR_RATE:
+                missing = np.isnan(body_rate)
                 tripped = body_rate > limit
             elif mkind == _FDIR_WHEEL_SAT:
+                missing = y.size <= 13 or obc.rw_max_momentum.size != y.size - 13
                 if y.size > 13 and obc.rw_max_momentum.size > 0:
                     n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
                     for j in range(n_rw_check):
                         h_max = obc.rw_max_momentum[j]
-                        if h_max > 0.0 and abs(y[13 + j]) / h_max > limit:
+                        if h_max <= 0.0 or np.isnan(y[13 + j]):
+                            missing = True
+                        elif abs(y[13 + j]) / h_max > limit:
                             tripped = True
                             break
             elif mkind == _FDIR_ACE:
@@ -1367,7 +1398,8 @@ def _step_obc_core(
                     if ace_slot >= 0:
                         work[ace_slot] = -1.0
                 else:
-                    above = (not np.isnan(ace_rad)) and (ace_rad > limit)
+                    missing = not np.isfinite(ace_rad)
+                    above = not missing and ace_rad > limit
                     if ace_slot >= 0:
                         # Debounce: the error must stay above the limit for the
                         # monitor duration before commanding the target mode.
@@ -1382,7 +1414,10 @@ def _step_obc_core(
                     else:
                         tripped = above
             elif mkind == _FDIR_COV:
+                missing = np.isnan(cov_trace)
                 tripped = cov_trace > limit
+            if missing and not tripped and work[OBC_UNAVAILABLE] == 0.0:
+                work[OBC_UNAVAILABLE] = -(i + 1)
             if tripped:
                 work[3] = 1.0
                 fdir_target = obc.fdir_monitor_targets[i]
@@ -1503,7 +1538,10 @@ def _step_obc_core(
     # 3. Check each OBC tick. As the spacecraft climbs the horizon moves too.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
-    if fov_start < fov_end:
+    if fov_start < fov_end and not np.all(np.isfinite(y[7:10])):
+        if work[OBC_UNAVAILABLE] == 0.0:
+            work[OBC_UNAVAILABLE] = obc.cond_trans_target.size + fov_start + 1
+    elif fov_start < fov_end:
         sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ y[7:10]
         for k in range(fov_start, fov_end):
             in_cone = _visible(sat_ecef, obc.fov_ecef[k], obc.fov_limit_rad[k], True)
@@ -1543,7 +1581,7 @@ def _step_obc_core(
     c_start = obc.cond_trans_start[state]
     c_end = obc.cond_trans_end[state]
     for k in range(c_start, c_end):
-        if _eval_cond_rpn(
+        decision = _eval_cond_rpn(
             obc.cond_trans_op_start[k],
             obc.cond_trans_op_end[k],
             y,
@@ -1560,37 +1598,42 @@ def _step_obc_core(
             sun_z,
             est_valid,
             body_rate,
-        ):
-            if entered_state < 0:
-                c_target = obc.cond_trans_target[k]
-                if c_target != state:
-                    work[3] = 0.0
-                state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
-                _restart_fired_timers(
-                    obc.cond_trans_op_start[k], obc.cond_trans_op_end[k],
-                    state, elapsed_s, obc, work,
-                )
-                entered_state = state
-                cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
-                _eval_entry_conditions(
-                    state,
-                    y,
-                    elapsed_s,
-                    epoch_jd,
-                    obc,
-                    work,
-                    ace_rad,
-                    cov_trace,
-                    in_eclipse,
-                    rate_err,
-                    sun_x,
-                    sun_y,
-                    sun_z,
-                    est_valid,
-                    body_rate,
-                )
-                return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
-
+        )
+        if decision == _UNKNOWN and entered_state < 0 and work[OBC_UNAVAILABLE] == 0.0:
+            work[OBC_UNAVAILABLE] = k + 1
+        if decision == _TRUE and entered_state < 0:
+            c_target = obc.cond_trans_target[k]
+            if c_target != state:
+                work[3] = 0.0
+            state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
+            _restart_fired_timers(
+                obc.cond_trans_op_start[k],
+                obc.cond_trans_op_end[k],
+                state,
+                elapsed_s,
+                obc,
+                work,
+            )
+            entered_state = state
+            cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
+            _eval_entry_conditions(
+                state,
+                y,
+                elapsed_s,
+                epoch_jd,
+                obc,
+                work,
+                ace_rad,
+                cov_trace,
+                in_eclipse,
+                rate_err,
+                sun_x,
+                sun_y,
+                sun_z,
+                est_valid,
+                body_rate,
+            )
+            return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
     return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
 
