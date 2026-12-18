@@ -106,7 +106,10 @@ Eigen::MatrixXd AugmentedProcess::parameter_jacobian(const Eigen::Vector4d &q,
       Eigen::Vector3d term = -(basis * wdot) - w.cross(basis * w);
       if (gravity)
         term += scale * radial.cross(basis * radial);
-      columns.col(layout_[2] + k) = inverse * term;
+      // A fixed-size temporary: GCC 15 misreads the vectorised copy of the
+      // product straight into a dynamic column as an out-of-bounds read.
+      const Eigen::Vector3d column = inverse * term;
+      columns.col(layout_[2] + k) = column;
     }
   }
   if (layout_[3]) {
