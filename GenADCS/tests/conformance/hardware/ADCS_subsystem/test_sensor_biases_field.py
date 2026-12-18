@@ -3,9 +3,9 @@
 import warnings
 from typing import Any
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 from GenADCS import (
     DE421,
@@ -137,11 +137,10 @@ def test_the_bias_is_held_between_adcs_ticks() -> None:
 
 
 def _drawn(result: SimulationResult) -> dict[str, np.ndarray]:
-    figure, axes = plt.subplots()
+    axes = Figure().subplots()
     estimated: Any = EstimatedBiasPlot()
     estimated.draw(axes, [result], "single")
     lines = {str(line.get_label()): np.asarray(line.get_ydata()) for line in axes.get_lines()}
-    plt.close(figure)
     return lines
 
 
