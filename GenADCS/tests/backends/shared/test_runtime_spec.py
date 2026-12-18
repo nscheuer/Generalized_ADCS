@@ -228,7 +228,11 @@ def test_unknown_goal_and_controller_codes_raise():
 
 # Variables that hold a generated code. A comparison against a bare integer
 # would hide a code from the specification.
-_CODE = r"(?:[A-Za-z_][\w.]*\.)?(?:\w*_)?(?:kind|kinds|code|codes)(?:_i)?(?:\[[^\]]*\])?"
+# An index may hold one nested index (``code[block[j]]``), and the owner may be
+# indexed too (``sensors[block[0]].code``).
+_INDEX = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+_OWNER = r"(?:[A-Za-z_]\w*(?:" + _INDEX + r")*\.)*"
+_CODE = _OWNER + r"(?:\w*_)?(?:kind|kinds|code|codes)(?:_i)?(?:" + _INDEX + r")?"
 _LITERAL_CODE = [
     re.compile(r"(?<![\w.])" + _CODE + r"\s*(?:==|!=)\s*-?\d+\b"),
     re.compile(r"\b\d+\s*(?:==|!=)\s*" + _CODE + r"(?![\w(])"),
@@ -295,6 +299,8 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
         "rust/c.rs": "let w = match kind {\n    0 | 1 => 3,\n    _ => 2,\n};\n"
         "let f = matches!(kind, 4 | 5);\n",
         "python/d.py": "if kind == SENSOR_GNSS:\n    pass\n",
+        "python/e.py": "if code[block_sensor[j]] == 0:\n    pass\n",
+        "cpp/f.cpp": "if (sensors[block[0]].code == 0) {}\n",
     }
     for name, text in samples.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
@@ -303,8 +309,10 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
     assert lines == [
         "cpp/b.cpp:1",
         "cpp/b.cpp:3",
+        "cpp/f.cpp:1",
         "python/a.py:1",
         "python/a.py:3",
+        "python/e.py:1",
         "rust/c.rs:2",
         "rust/c.rs:5",
     ]
