@@ -321,6 +321,176 @@ fn evaluate_with_rows(
     ])
 }
 
+/// Inertial field [T] and its exact time derivative [T/s] for a spacecraft at
+/// `position` moving at `velocity`. `g_dot` and `h_dot` are the coefficient
+/// rates [nT/s]. With `R` the GCRF-to-ECEF matrix and `f` the Earth-fixed
+/// field, `dB/dt = dR^T/dt f + R^T (grad f (dR/dt r + R v) + f(g_dot, h_dot))`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_with_rate(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    jd: f64,
+    g: &[f64],
+    h: &[f64],
+    g_dot: &[f64],
+    h_dot: &[f64],
+    nmax: usize,
+) -> Result<([f64; 3], [f64; 3]), String> {
+    if position
+        .iter()
+        .chain(velocity.iter())
+        .any(|value| !value.is_finite())
+        || !jd.is_finite()
+    {
+        return Err("position, velocity and epoch must be finite".to_owned());
+    }
+    let side = nmax + 1;
+    if [g.len(), h.len(), g_dot.len(), h_dot.len()]
+        .iter()
+        .any(|len| *len < side * side)
+    {
+        return Err("coefficient arrays are too small".to_owned());
+    }
+    let tt = if jd >= 2441317.5 { tt_jd(jd)? } else { jd };
+    let (rot, rot_rate) = frames_native::gcrf_to_ecef_matrix_and_rate_native(jd, tt, 0.0, 0.0);
+    let pos = nalgebra_vector(position);
+    let vel = nalgebra_vector(velocity);
+    let fixed = rot * pos;
+    let fixed_velocity = rot_rate * pos + rot * vel;
+    let radius = fixed.norm();
+    if radius <= 0. {
+        return Err("position must have positive radius".to_owned());
+    }
+    let theta = (fixed[2] / radius).clamp(-1., 1.).acos();
+    let phi = fixed[1].atan2(fixed[0]);
+    // The Legendre functions use the same tiny offset at the poles as
+    // `evaluate`.
+    let safe_theta = if theta == 0. {
+        1e-7_f64.to_radians()
+    } else if theta == PI {
+        PI - 1e-7_f64.to_radians()
+    } else {
+        theta
+    };
+    let (sinth, costh) = (safe_theta.sin(), safe_theta.cos());
+    let (sp, cp) = (phi.sin(), phi.cos());
+    let mut cm = vec![0.; nmax + 1];
+    let mut sm = vec![0.; nmax + 1];
+    cm[0] = 1.;
+    for m in 1..=nmax {
+        cm[m] = cm[m - 1] * cp - sm[m - 1] * sp;
+        sm[m] = sm[m - 1] * cp + cm[m - 1] * sp;
+    }
+    let mut p1 = vec![0.; nmax + 2];
+    let mut p2 = p1.clone();
+    let mut pc = p1.clone();
+    let mut d1 = p1.clone();
+    let mut d2 = p1.clone();
+    let mut dc = p1.clone();
+    let mut e1 = p1.clone();
+    let mut e2 = p1.clone();
+    let mut ec = p1.clone();
+    p1[0] = 1.;
+    let ri = radius / 1000.;
+    let ar = RE_KM / ri;
+    let mut arn = ar * ar;
+    let (mut br, mut bt, mut q) = (0., 0., 0.);
+    let (mut br_r, mut br_t, mut br_p) = (0., 0., 0.);
+    let (mut bt_r, mut bt_t, mut bt_p) = (0., 0., 0.);
+    let (mut q_r, mut q_t, mut q_p) = (0., 0., 0.);
+    let (mut br_c, mut bt_c, mut q_c) = (0., 0., 0.);
+    for n in 1..=nmax {
+        arn *= ar;
+        for m in 0..=n {
+            if n == m {
+                pc[n] = sinth * p1[m - 1];
+                dc[n] = sinth * d1[m - 1] + costh * p1[m - 1];
+                ec[n] = sinth * e1[m - 1] + 2. * costh * d1[m - 1] - sinth * p1[m - 1];
+            } else if n == 1 {
+                pc[m] = costh * p1[m];
+                dc[m] = costh * d1[m] - sinth * p1[m];
+                ec[m] = costh * e1[m] - 2. * sinth * d1[m] - costh * p1[m];
+            } else {
+                let k = (((n - 1) * (n - 1)) as f64 - (m * m) as f64)
+                    / ((2 * n - 1) * (2 * n - 3)) as f64;
+                pc[m] = costh * p1[m] - k * p2[m];
+                dc[m] = costh * d1[m] - sinth * p1[m] - k * d2[m];
+                ec[m] = costh * e1[m] - 2. * sinth * d1[m] - costh * p1[m] - k * e2[m];
+            }
+        }
+        pc[n + 1] = 0.;
+        dc[n + 1] = 0.;
+        ec[n + 1] = 0.;
+        let radial = -(n as f64 + 2.) / ri;
+        let nf = n as f64;
+        for m in 0..=n {
+            let ix = n * side + m;
+            let mf = m as f64;
+            let cc = g[ix] * cm[m] + h[ix] * sm[m];
+            let ss = h[ix] * cm[m] - g[ix] * sm[m];
+            let cc_c = g_dot[ix] * cm[m] + h_dot[ix] * sm[m];
+            let ss_c = h_dot[ix] * cm[m] - g_dot[ix] * sm[m];
+            let term_r = arn * (nf + 1.) * cc * pc[m];
+            let term_t = -arn * cc * dc[m];
+            let term_q = -arn * mf * ss * pc[m];
+            br += term_r;
+            bt += term_t;
+            q += term_q;
+            br_r += radial * term_r;
+            bt_r += radial * term_t;
+            q_r += radial * term_q;
+            br_t += arn * (nf + 1.) * cc * dc[m];
+            bt_t -= arn * cc * ec[m];
+            q_t -= arn * mf * ss * dc[m];
+            br_p += arn * (nf + 1.) * mf * ss * pc[m];
+            bt_p -= arn * mf * ss * dc[m];
+            q_p += arn * mf * mf * cc * pc[m];
+            br_c += arn * (nf + 1.) * cc_c * pc[m];
+            bt_c -= arn * cc_c * dc[m];
+            q_c -= arn * mf * ss_c * pc[m];
+        }
+        std::mem::swap(&mut p2, &mut p1);
+        std::mem::swap(&mut p1, &mut pc);
+        std::mem::swap(&mut d2, &mut d1);
+        std::mem::swap(&mut d1, &mut dc);
+        std::mem::swap(&mut e2, &mut e1);
+        std::mem::swap(&mut e1, &mut ec);
+    }
+    let bp = q / sinth;
+    let bp_r = q_r / sinth;
+    let bp_t = q_t / sinth - q * costh / (sinth * sinth);
+    let bp_p = q_p / sinth;
+    let bp_c = q_c / sinth;
+
+    let (st, ct) = (theta.sin(), theta.cos());
+    let e_r = nalgebra_vector([st * cp, st * sp, ct]);
+    let e_t = nalgebra_vector([ct * cp, ct * sp, -st]);
+    let e_p = nalgebra_vector([-sp, cp, 0.]);
+    let fixed_field = (e_r * br + e_t * bt + e_p * bp) * 1e-9;
+    // Partials of the Earth-fixed field by radius [m], colatitude, longitude.
+    let by_radius = (e_r * br_r + e_t * bt_r + e_p * bp_r) * 1e-12;
+    let by_colatitude = (e_r * (br_t - bt) + e_t * (bt_t + br) + e_p * bp_t) * 1e-9;
+    let by_longitude =
+        (e_r * (br_p - bp * st) + e_t * (bt_p - bp * ct) + e_p * (bp_p + br * st + bt * ct)) * 1e-9;
+    let radius_rate = e_r.dot(&fixed_velocity);
+    let colatitude_rate = e_t.dot(&fixed_velocity) / radius;
+    let longitude_rate = e_p.dot(&fixed_velocity) / (radius * st);
+    let fixed_rate = by_radius * radius_rate
+        + by_colatitude * colatitude_rate
+        + by_longitude * longitude_rate
+        + (e_r * br_c + e_t * bt_c + e_p * bp_c) * 1e-9;
+    let field = rot.transpose() * fixed_field;
+    let field_rate = rot_rate.transpose() * fixed_field + rot.transpose() * fixed_rate;
+    Ok((
+        [field[0], field[1], field[2]],
+        [field_rate[0], field_rate[1], field_rate[2]],
+    ))
+}
+
+fn nalgebra_vector(value: [f64; 3]) -> nalgebra::Vector3<f64> {
+    nalgebra::Vector3::new(value[0], value[1], value[2])
+}
+
 pub fn padded(source: &Coefficients, epoch: usize, nmax: usize) -> (Vec<f64>, Vec<f64>) {
     let side = nmax + 1;
     let mut g = vec![0.; side * side];

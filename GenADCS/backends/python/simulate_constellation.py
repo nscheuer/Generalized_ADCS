@@ -11,12 +11,21 @@ from typing import Any, cast
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
 
+from GenADCS.backends.shared.onboard_inputs import (
+    FleetInputs,
+    flight_view,
+    member_inputs,
+    member_scope,
+)
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.montecarlo import _noise_seed
+from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
+    check_fleet_biases,
     drop_unrequested_fields,
+    fleet_member_biases,
     record_samples,
     with_actuator_logs,
 )
@@ -30,8 +39,10 @@ from GenADCS.backends.shared.space_weather import (
 )
 from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
+    member_estimator_models,
     normalize_model_satellites,
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -62,6 +73,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
 )
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -209,7 +221,13 @@ def simulate_constellation(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
-    model_satellites: Satellite | Sequence[Satellite | None] | None = None,
+    model_satellites: Satellite
+    | SatelliteWithDipole
+    | Sequence[Satellite | SatelliteWithDipole | None]
+    | None = None,
+    estimator_models: Sequence[Any] | None = None,
+    *,
+    onboard_inputs: FleetInputs = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites with a shared epoch and recording grid.
 
@@ -217,7 +235,9 @@ def simulate_constellation(
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``), or ``"Rust"`` (also ``"rust"``).
 
-    Coupled RK4 advances members together. Python custom controllers and
+    Coupled RK4 advances members together except for native fleets with
+    per-estimator overrides, which use one native solver per member.
+    Python custom controllers and
     estimators run in time order, with simultaneous ticks in satellite order.
     DOP853 and split solvers run one complete simulation per member in input
     order. Keep custom state and random streams independent across members.
@@ -233,12 +253,17 @@ def simulate_constellation(
 
     ``model_satellites`` (one, broadcast, or one per state; ``None`` entries
     allowed) is the hardware each spacecraft's controller and estimator
-    assume, as ``model_satellite`` in :func:`simulate`.
+    assume, as ``model_satellite`` in :func:`simulate`. For ``estimator_models``
+    pass one mapping or iterable of pairs per spacecraft, in state order.
+    A ``None`` entry keeps that spacecraft's default. An explicit
+    ``(estimator, None)`` pair selects its physical hardware.
     """
     backend, seed = run_options(backend, seed)
-    native_kwargs = (
+    native_kwargs: dict[str, Any] = (
         {} if model_satellites is None else {"model_satellites": model_satellites}
     )
+    if estimator_models is not None:
+        native_kwargs["estimator_models"] = estimator_models
     if backend == "C":
         from GenADCS.backends.cpp.simulate_constellation import (
             simulate_constellation as cpp_simulate_constellation,
@@ -253,6 +278,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            onboard_inputs=onboard_inputs,
             **native_kwargs,
         )
     if backend == "Rust":
@@ -269,6 +295,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            onboard_inputs=onboard_inputs,
             **native_kwargs,
         )
     configured_solver = solver
@@ -289,7 +316,9 @@ def simulate_constellation(
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
     n_sats = len(sat_list)
+    inputs = member_inputs(onboard_inputs, n_sats)
     model_list = normalize_model_satellites(model_satellites, sat_list)
+    overrides = member_estimator_models(estimator_models, n_sats)
 
     epoch_jd = constellation_epoch(state_list)
     warn_if_constellation_leaves_space_weather(
@@ -300,7 +329,7 @@ def simulate_constellation(
 
     resultsformat = fleet_results_format(resultsformat, sat_list)
     entries_by_satellite: list[list[tuple[Any, Any]]] = []
-    for sat, dyn, model in zip(sat_list, dyn_list, model_list, strict=True):
+    for sat, dyn, model, pairs in zip(sat_list, dyn_list, model_list, overrides, strict=True):
         entries_by_satellite.append(
             prepare_run(
                 sat,
@@ -310,8 +339,12 @@ def simulate_constellation(
                 resultsformat,
                 backend,
                 model,
+                pairs,
             )
         )
+        # Other solvers delegate to simulate(), which issues its own warning.
+        if synchronous:
+            warn_if_mekf_step_unreliable(sat, configured_solver)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
         if sat.adcs.state_machine is not None and any(
@@ -322,6 +355,7 @@ def simulate_constellation(
                 "simulations; give each satellite one subsystem estimator"
             )
 
+    check_fleet_biases(resultsformat, sat_list, model_list)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     if synchronous:
@@ -369,8 +403,9 @@ def simulate_constellation(
         wheel_torque_limits = max_torque_limits(sat.adcs.reaction_wheels)
         bus_inertia = model_bus_inertia(rt)
 
+        flight = flight_view(sat, inputs[i], i)
         control = prepare_control_loop(
-            sat,
+            flight,
             rt,
             wheel_torque_limits,
             bus_inertia,
@@ -384,8 +419,9 @@ def simulate_constellation(
         )
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
-            getattr(sat.adcs, "use_estimated_orbit", True),
+            getattr(flight.adcs, "use_estimated_orbit", True),
             (model_sat if model_sat is not None else sat).adcs.sensors,
+            flight,
         )
         if synchronous:
             prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))
@@ -397,16 +433,23 @@ def simulate_constellation(
         for i, (sat, dyn, st, model) in enumerate(
             zip(sat_list, dyn_list, state_list, model_list, strict=True)
         ):
-            with fleet_weather_checked(environment, st):
+            member_format = with_orbit_record(requested_format, sat)
+            with (
+                member_scope(i),
+                fleet_weather_checked(environment, st),
+                fleet_member_biases(sat, member_format),
+            ):
                 single = simulate(
                     sat,
                     environment,
                     dyn,
                     st,
                     configured_solver,
-                    resultsformat=with_orbit_record(requested_format, sat),
+                    resultsformat=member_format,
                     seed=seeds[i],
                     model_satellite=model,
+                    estimator_models=overrides[i],
+                    onboard_inputs=inputs[i],
                 )
             satellites_out[f"sat_{i:03d}"] = single.satellites["sat_000"]
         return SimulationResult(
@@ -513,6 +556,7 @@ def simulate_constellation(
             base_m_max,
             cast(EstimatorRuntime, est_rt),
             cast(int, est_inherit),
+            orbit_rt,
         )
         sm_scalars = np.array(
             [-1, act_obc_mode, act_adcs_mode, act_adcs_goal, pend_cmd_mode, pend_cmd_goal],
@@ -558,6 +602,8 @@ def simulate_constellation(
                 est_idx, act_adcs_mode, False, est_work, est_rt, live, y, epoch_jd, 0.0,
                 rt, s_cfg, reading[0], estimator_flags, estimates, 0, cov_start,
                 orbit[0:3], orbit_record_width(orbit_rt),
+                orbit_state=orbit,
+                orbit_rt=orbit_rt,
             )
             if ctrl_rt.enabled:
                 (
@@ -568,6 +614,10 @@ def simulate_constellation(
                     def_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]), int(sm_scalars[3]),
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
                     goal_state(y, orbit),
+                    missing_goal_orbit(orbit_rt),
+                    orbit_rt=orbit_rt,
+                    est_work=est_work,
+                    loaded_kind=est_rt.kinds[est_idx],
                 )
                 last_ff_t[:] = ff_t
                 last_ff_q[:] = ff_q

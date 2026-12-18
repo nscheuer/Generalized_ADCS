@@ -24,7 +24,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -204,7 +204,7 @@ def step(
     dynamics ``model`` (see ``process_model``) the prediction is constant rate.
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
@@ -254,21 +254,19 @@ def step(
                 q, w, p = correct_gyro(
                     q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: MEKF gyro update skipped (innovation covariance is singular)")
+                    report_skipped_update(i)
         else:
             try:
                 q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: MEKF star tracker update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
     return q, w, p
 
 
@@ -348,9 +346,7 @@ def step_with_diagnostics(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         gain = solved.T
         delta = gain @ residual
@@ -366,11 +362,11 @@ def step_with_diagnostics(
             diagnostics[17:35] = gain.ravel()
         try:
             q, w, p = correct(q, w, p, residual, h, r)
-        except Exception:
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: MEKF correction failed (singular innovation); skipping measurement")
+                report_skipped_update(i)
             continue
     if flags & 4:
         diagnostics[35:44] = p[:3, :3].ravel()

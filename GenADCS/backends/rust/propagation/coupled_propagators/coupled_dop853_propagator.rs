@@ -1,6 +1,9 @@
+include!("_dop853_dense_coefficients.rs");
+
 /// Stage storage for `dop853_into`, kept between steps so that a step does not allocate.
 pub struct Dop853Workspace {
-    k: [Vec<f64>; 13],
+    // The last three stages are needed only for continuous output.
+    k: [Vec<f64>; 16],
     trial: Vec<f64>,
     next: Vec<f64>,
 }
@@ -27,8 +30,7 @@ pub fn dop853_vec(
 ) -> Result<(Vec<f64>, Vec<f64>, f64), String> {
     let mut w = Dop853Workspace::new(y.len());
     let error = dop853_into(y, f, jd, h, p, rtol, atol, &mut w)?;
-    let [.., slope] = w.k;
-    Ok((w.next, slope, error))
+    Ok((w.next, std::mem::take(&mut w.k[12]), error))
 }
 
 /// Perform one DOP853 trial step in `w` and return its error norm.
@@ -96,6 +98,80 @@ pub fn dop853_into(
         h.abs() * n5 / ((n5 + 0.01 * n3) * y.len() as f64).sqrt()
     };
     Ok(error)
+}
+
+/// Seventh-degree continuous extension of one accepted step. Only prepare
+/// the polynomial if at least one output lies strictly inside the step.
+#[derive(Default)]
+struct Dop853DenseOutput {
+    coefficients: [Vec<f64>; 7],
+}
+
+impl Dop853DenseOutput {
+    fn prepare(
+        &mut self,
+        y: &[f64],
+        jd: f64,
+        h: f64,
+        p: &Runtime,
+        w: &mut Dop853Workspace,
+    ) -> Result<(), String> {
+        // Extra stages see the accepted step's controls and held noise. Keep
+        // its endpoint and the derivative used by the next step untouched.
+        for i in 0..3 {
+            w.trial.copy_from_slice(y);
+            for (&a, slope) in A_EXTRA[i].iter().zip(&w.k).take(13 + i) {
+                if a != 0.0 {
+                    for (z, &k) in w.trial.iter_mut().zip(slope) {
+                        *z += h * a * k;
+                    }
+                }
+            }
+            derivative_into(&w.trial, jd + C_EXTRA[i] * h / 86400., p, &mut w.k[13 + i])?;
+        }
+        for row in &mut self.coefficients {
+            row.resize(y.len(), 0.0);
+        }
+        for (j, &value) in y.iter().enumerate() {
+            let delta = w.next[j] - value;
+            self.coefficients[0][j] = delta;
+            self.coefficients[1][j] = h * w.k[0][j] - delta;
+            self.coefficients[2][j] = 2.0 * delta - h * (w.k[12][j] + w.k[0][j]);
+        }
+        for (row, weights) in self.coefficients[3..].iter_mut().zip(&D) {
+            row.fill(0.0);
+            for (&weight, slope) in weights.iter().zip(&w.k) {
+                if weight != 0.0 {
+                    for (z, &k) in row.iter_mut().zip(slope) {
+                        *z += weight * k;
+                    }
+                }
+            }
+            for z in row {
+                *z *= h;
+            }
+        }
+        Ok(())
+    }
+
+    fn sample(&self, y: &[f64], x: f64, p: &Runtime) -> Result<Vec<f64>, String> {
+        // Nested form in alternating x and 1-x, with x measured from the start.
+        let mut out = vec![0.; y.len()];
+        for (i, row) in self.coefficients.iter().enumerate().rev() {
+            let factor = if i % 2 == 0 { x } else { 1.0 - x };
+            for (z, &a) in out.iter_mut().zip(row) {
+                *z = (*z + a) * factor;
+            }
+        }
+        for (z, &value) in out.iter_mut().zip(y) {
+            *z += value;
+        }
+        normalize_q(&mut out)?;
+        if !p.wheel_commands.is_empty() {
+            project_wheel_momentum(&mut out, p)?;
+        }
+        Ok(out)
+    }
 }
 
 /// Treat a wheel reaching its momentum limit as an event.

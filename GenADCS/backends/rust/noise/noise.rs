@@ -1,7 +1,5 @@
 //! Rust-native covariance noise model.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 /// Gaussian covariance noise model with Cholesky factorization.
 ///
 /// `apply` adds `n = clip(mean + L z, lower, upper)` with `z ~ N(0, I)`. The
@@ -17,6 +15,10 @@ pub struct Noise {
     pub mean: Option<Vec<f64>>,
     /// Per-axis `(lower, upper)` limits on the noise sample, if configured.
     pub bounds: Option<(Vec<f64>, Vec<f64>)>,
+    /// Seed of this object's standalone draws, zero by default as in Python and C++.
+    pub seed: u64,
+    /// Number of standalone draws taken since the seed was set.
+    pub tick: u64,
 }
 
 fn broadcast(
@@ -42,6 +44,8 @@ impl Noise {
                 cholesky_factor: None,
                 mean: None,
                 bounds: None,
+                seed: 0,
+                tick: 0,
             });
         };
         let n = cov.len();
@@ -73,7 +77,14 @@ impl Noise {
             cholesky_factor: Some(l),
             mean: None,
             bounds: None,
+            seed: 0,
+            tick: 0,
         })
+    }
+    /// Set the seed and restart this object's standalone draws at tick zero.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.seed = seed;
+        self.tick = 0;
     }
     /// Set a constant noise offset `mean` and `(lower, upper)` sample `bounds`.
     ///
@@ -181,12 +192,11 @@ impl Noise {
         Ok(())
     }
 
-    /// Apply additive correlated Gaussian noise to `value` using an internal tick counter.
-    pub fn apply(&self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str> {
-        static TICK: AtomicU64 = AtomicU64::new(0);
+    /// Apply additive correlated Gaussian noise to `value` and advance this object's draw counter.
+    pub fn apply(&mut self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str> {
         self.check_value(value)?;
-        let tick = TICK.fetch_add(1, Ordering::Relaxed);
-        let sample = self.gaussian_sample(0, tick)?;
+        let sample = self.gaussian_sample(self.seed, self.tick)?;
+        self.tick += 1;
         Ok(value
             .iter()
             .zip(self.shape(sample))

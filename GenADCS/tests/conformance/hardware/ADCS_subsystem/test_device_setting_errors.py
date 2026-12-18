@@ -114,6 +114,27 @@ CASES = (
         4.0,
         r"AutonomousStarTracker\[3\]\.fov_half_angle must be in \(0, pi\]",
     ),
+    (
+        "sensors",
+        0,
+        "noise",
+        np.diag((1.0, np.nan, 1.0)),
+        r"Gyroscope\[0\]\.noise must be a finite 3x3 covariance",
+    ),
+    (
+        "sensors",
+        1,
+        "noise",
+        np.eye(3),
+        r"FineSunSensor\[1\]\.noise must be a finite 2x2 covariance",
+    ),
+    (
+        "sensors",
+        2,
+        "noise_variance",
+        -1e-4,
+        r"CoarseSunSensor\[2\]\.noise_variance must be finite and positive",
+    ),
 )
 
 

@@ -211,17 +211,43 @@ void bind_controllers(py::module_ &module) {
       .def_property_readonly("kd", &ctrl::Lovera::kd)
       .def_property_readonly("epsilon", &ctrl::Lovera::epsilon);
 
-  py::class_<ctrl::Wisniewski, ctrl::Controller,
-             std::shared_ptr<ctrl::Wisniewski>>(module, "Wisniewski")
+  py::class_<ctrl::Wisniewski, ctrl::Controller, std::shared_ptr<ctrl::Wisniewski>>(module,
+                                                                                    "Wisniewski")
+      .def(py::init(
+               [](const py::handle &lambda_s, const py::handle &lambda_q, bool gyro_compensation) {
+                 auto s_mat = parse_gain_matrix(lambda_s, "lambda_s");
+                 auto q_mat = parse_gain_matrix(lambda_q, "lambda_q");
+                 return std::make_shared<ctrl::Wisniewski>(s_mat, q_mat, gyro_compensation);
+               }),
+           py::arg("lambda_s"), py::arg("lambda_q"),
+           py::arg("gyro_compensation").noconvert() = false)
+      // Any other call: name the gains, and point the PD gains to WisniewskiPD.
+      .def(py::init(
+          [](const py::args &, const py::kwargs &kwargs) -> std::shared_ptr<ctrl::Wisniewski> {
+            if (kwargs.contains("kp") || kwargs.contains("kd")) {
+              throw py::type_error(
+                  "Wisniewski is the sliding-mode law of GenADCS 0.2.2 and takes lambda_s "
+                  "(sliding-surface gain) and lambda_q (attitude gain), not kp and kd. "
+                  "The constant-gain PD law with kp and kd is now WisniewskiPD.");
+            }
+            throw py::type_error("Wisniewski takes lambda_s, lambda_q and an optional bool "
+                                 "gyro_compensation");
+          }))
+      .def_property_readonly("gyro_compensation", &ctrl::Wisniewski::gyro_compensation)
+      .def_property_readonly("lambda_s", &ctrl::Wisniewski::lambda_s)
+      .def_property_readonly("lambda_q", &ctrl::Wisniewski::lambda_q);
+
+  py::class_<ctrl::WisniewskiPD, ctrl::Controller, std::shared_ptr<ctrl::WisniewskiPD>>(
+      module, "WisniewskiPD")
       .def(py::init([](const py::handle &kp, const py::handle &kd, bool gyro_compensation) {
              auto kp_mat = parse_gain_matrix(kp, "kp");
              auto kd_mat = parse_gain_matrix(kd, "kd");
-             return std::make_shared<ctrl::Wisniewski>(kp_mat, kd_mat, gyro_compensation);
+             return std::make_shared<ctrl::WisniewskiPD>(kp_mat, kd_mat, gyro_compensation);
            }),
            py::arg("kp"), py::arg("kd"), py::arg("gyro_compensation").noconvert() = false)
-      .def_property_readonly("gyro_compensation", &ctrl::Wisniewski::gyro_compensation)
-      .def_property_readonly("kp", &ctrl::Wisniewski::kp)
-      .def_property_readonly("kd", &ctrl::Wisniewski::kd);
+      .def_property_readonly("gyro_compensation", &ctrl::WisniewskiPD::gyro_compensation)
+      .def_property_readonly("kp", &ctrl::WisniewskiPD::kp)
+      .def_property_readonly("kd", &ctrl::WisniewskiPD::kd);
 
   py::class_<ctrl::MagSpin, ctrl::Controller, std::shared_ptr<ctrl::MagSpin>>(
       module, "MagSpin")

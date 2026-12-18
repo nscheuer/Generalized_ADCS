@@ -185,3 +185,78 @@ fn axial_dipole_is_continuous_at_both_poles_for_fixed_and_dynamic_storage() {
         }
     }
 }
+
+/// Richardson-extrapolated central difference of `function` at 0 with steps
+/// halving from `step`. A power-of-two step in days keeps `jd + s` exact.
+fn richardson_derivative(function: impl Fn(f64) -> [f64; 3], step: f64, levels: i32) -> [f64; 3] {
+    let mut table: Vec<Vec<[f64; 3]>> = Vec::new();
+    for i in 0..levels {
+        let h = step * 2f64.powi(-i);
+        let (plus, minus) = (function(h), function(-h));
+        let mut row = vec![std::array::from_fn(|k| (plus[k] - minus[k]) / (2.0 * h))];
+        let mut factor = 4.0;
+        for j in 1..=i as usize {
+            let (left, above) = (row[j - 1], table[i as usize - 1][j - 1]);
+            row.push(std::array::from_fn(|k| {
+                left[k] + (left[k] - above[k]) / (factor - 1.0)
+            }));
+            factor *= 4.0;
+        }
+        table.push(row);
+    }
+    *table.last().unwrap().last().unwrap()
+}
+
+#[test]
+fn field_and_rate_match_richardson_differences() {
+    // Position part along the motion plus the (exact Julian date) time part.
+    let r = [5_100_000.0, -3_900_000.0, 2_700_000.0];
+    let v = [4_100.0, 3_800.0, -5_200.0];
+    let cases = [
+        (
+            NativeMagneticField::igrf14().unwrap(),
+            2458849.8125,
+            4.0,
+            -8,
+        ),
+        (NativeMagneticField::wmm().unwrap(), 2461000.6875, 4.0, -8),
+        (
+            NativeMagneticField::chaos8(false).unwrap(),
+            2458849.8125,
+            2.0,
+            -12,
+        ),
+        (
+            NativeMagneticField::chaos8(true).unwrap(),
+            2458849.8125,
+            0.25,
+            -14,
+        ),
+    ];
+    for (model, jd, space_step, time_log2) in cases {
+        let (b, b_dot) = model.field_and_rate_inertial_tesla(r, v, jd).unwrap();
+        let direct = model.field_inertial_tesla(r, jd).unwrap();
+        assert!(norm(std::array::from_fn(|k| b[k] - direct[k])) <= 1e-15 * norm(b));
+        let along = richardson_derivative(
+            |s| {
+                model
+                    .field_inertial_tesla(std::array::from_fn(|k| r[k] + v[k] * s), jd)
+                    .unwrap()
+            },
+            space_step,
+            6,
+        );
+        let in_time = richardson_derivative(
+            |days| model.field_inertial_tesla(r, jd + days).unwrap(),
+            2f64.powi(time_log2),
+            5,
+        );
+        let error = norm(std::array::from_fn(|k| {
+            b_dot[k] - along[k] - in_time[k] / 86400.0
+        }));
+        assert!(error < 1e-8 * norm(b_dot), "error={error:e} rate={b_dot:?}");
+        assert!(model
+            .field_and_rate_inertial_tesla(r, [f64::NAN, 0.0, 0.0], jd)
+            .is_err());
+    }
+}

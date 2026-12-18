@@ -71,8 +71,17 @@ def test_nearby_rotations_keep_their_shorter_turn(adcs_api: ModuleType, scalar: 
         np.testing.assert_allclose(pd, KP @ axis, atol=1e-16)
 
 
+# Every law gives the torque -2e-6 * e at rest. The sliding-mode Wisniewski
+# law gives -lambda_s * lambda_q * e there.
+LAWS = {
+    "Lovera": lambda: g.Lovera(kp=2e-6, kd=1e-3),
+    "WisniewskiPD": lambda: g.WisniewskiPD(kp=2e-6, kd=1e-3),
+    "Wisniewski": lambda: g.Wisniewski(lambda_s=2e-3, lambda_q=1e-3),
+}
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("law", [g.Lovera, g.Wisniewski])
+@pytest.mark.parametrize("law", list(LAWS))
 @pytest.mark.parametrize(
     ("current", "target"),
     [
@@ -81,9 +90,9 @@ def test_nearby_rotations_keep_their_shorter_turn(adcs_api: ModuleType, scalar: 
     ],
 )
 def test_magnetic_half_turn_uses_the_same_error_as_pd(
-    backend: str, law: type, current: np.ndarray, target: np.ndarray
+    backend: str, law: str, current: np.ndarray, target: np.ndarray
 ) -> None:
-    mode = ADCSMode("point", goal=g.QuaternionGoal(target), controller=law(kp=2e-6, kd=1e-3))
+    mode = ADCSMode("point", goal=g.QuaternionGoal(target), controller=LAWS[law]())
     adcs = g.ADCSSubsystem(
         magnetorquers=[g.Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 10.0) for axis in np.eye(3)],
         sensors=[g.Magnetometer(ZERO, IDENTITY, IDENTITY, 1.0, 1e-18 * np.eye(3), ZERO)],
@@ -106,7 +115,7 @@ def test_magnetic_half_turn_uses_the_same_error_as_pd(
         ).satellites["sat_000"]
         field = np.asarray(out.fields["magnetometer_reading"][0], dtype=float).reshape(3)
         torque = np.array([-2e-6, 0.0, 0.0])
-        divisor = float(field @ field if law is g.Lovera else np.linalg.norm(field))
+        divisor = float(np.linalg.norm(field) if law == "WisniewskiPD" else field @ field)
         expected = np.cross(field, torque) / divisor
         assert np.linalg.norm(expected) > 1e-7
         np.testing.assert_allclose(out.fields["commanded_magnetic_dipole"][0], expected, atol=1e-15)

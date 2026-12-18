@@ -40,6 +40,8 @@ No standalone C++ class is defined for ``GaussianWhiteNoise``; use :cpp:class:`o
    Independent zero-mean Gaussian white noise model.
 
    :field standard_deviation: ``f64`` — Standard deviation of each independent component.
+   :field seed: ``u64`` — Seed of this object's standalone draws, zero by default.
+   :field tick: ``u64`` — Number of standalone draws since the seed was set.
 
 .. describe:: fn GaussianWhiteNoise::new(standard_deviation: f64) -> Result<Self, &'static str>
 
@@ -49,9 +51,14 @@ No standalone C++ class is defined for ``GaussianWhiteNoise``; use :cpp:class:`o
 
    Apply white Gaussian noise to ``value`` using an explicit standard normal ``draw``.
 
-.. describe:: fn GaussianWhiteNoise::apply(&self, value: &[f64], _dt: f64) -> Vec<f64>
+.. describe:: fn GaussianWhiteNoise::set_seed(&mut self, seed: u64)
 
-   Apply independent Gaussian white noise to ``value`` using an internal tick counter.
+   Set the seed and restart this object's standalone draws at tick zero.
+
+.. describe:: fn GaussianWhiteNoise::apply(&mut self, value: &[f64], _dt: f64) -> Vec<f64>
+
+   Apply independent Gaussian white noise to ``value`` and advance this object's draw counter.
+   The draws are those of ``Noise`` with covariance :math:`\sigma^2 I` and the same seed.
 ```
 :::
 

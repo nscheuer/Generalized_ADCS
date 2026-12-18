@@ -17,9 +17,19 @@ significant digits, and solving with it amplifies rounding error by more than
 """
 
 import numpy as np
-from numba import njit
+from numba import njit, objmode
+
+from GenADCS.backends.shared.skipped_updates import warn_skipped_update
 
 INNOVATION_PIVOT_TOLERANCE = 1e-12
+
+
+# Not nogil: the warning needs the GIL. A simulation counts skips instead.
+@njit(cache=True)
+def report_skipped_update(sensor: int) -> None:
+    """Warn that a direct filter step could not use the reading of ``sensor``."""
+    with objmode():
+        warn_skipped_update(sensor)
 
 
 @njit(cache=True, nogil=True)
