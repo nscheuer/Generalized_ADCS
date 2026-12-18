@@ -1,6 +1,7 @@
 """State packing for the C coupled backend."""
 import numpy as np
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.shared._runtime_spec import (
     QUATERNION,
     RATES,
@@ -20,10 +21,12 @@ def pack_state(state, wheel_count):
 def unpack_state(values, initial_state, elapsed_s):
     return State(
         AttitudeState(values[QUATERNION].copy(), values[RATES].copy()),
-        OrbitalState.from_cartesian(
+        stepped_orbit(
+            OrbitalState.from_cartesian,
+            initial_state.orbit,
+            elapsed_s,
             values[POSITION].copy(),
             values[VELOCITY].copy(),
-            initial_state.orbit.julian_date + elapsed_s / 86400.0,
-            initial_state.orbit.ephemeris),
+        ),
         WheelMomentumState(wheel_momentum=values[WHEEL_MOMENTUM].copy()),
     )

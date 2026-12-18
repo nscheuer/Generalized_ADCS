@@ -219,7 +219,7 @@ class OrbitalState:
         default=None, init=False, repr=False, compare=False
     )
 
-    # Standalone SGP4 keeps the public Julian date and its rounding error (s).
+    # Standalone propagation keeps the public Julian date and its rounding error (s).
     _sgp4_epoch: tuple[float, float] | None = field(
         default=None, init=False, repr=False, compare=False
     )
