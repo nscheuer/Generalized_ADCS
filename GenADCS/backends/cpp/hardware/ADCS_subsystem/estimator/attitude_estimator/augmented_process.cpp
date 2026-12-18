@@ -1,6 +1,4 @@
 #include "augmented_process.hpp"
-#include "../../../../helpers/math/matrix_exponential.hpp"
-#include "../../../../helpers/math/vector.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -39,35 +37,36 @@ AugmentedProcess::predict(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
   return propagate(q, w, model_, inputs_, dt);
 }
 
-Eigen::MatrixXd AugmentedProcess::noise(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-    const Eigen::VectorXd &state, const Eigen::Matrix3d &acceleration_psd,
-    const Eigen::VectorXd &aug_psd, double dt, Eigen::MatrixXd *transition) {
+Eigen::MatrixXd AugmentedProcess::noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                        const Eigen::VectorXd &state,
+                                        const Eigen::Matrix3d &acceleration_psd,
+                                        const Eigen::VectorXd &aug_psd, double dt) {
   set_parameters(state);
-  const auto [phi, qd] =
-      discrete_noise(q, w, acceleration_psd, model_, inputs_, dt);
   const auto n = 6 + state.size();
   Eigen::MatrixXd noise = Eigen::MatrixXd::Zero(n, n);
-  noise.topLeftCorner<6, 6>() = qd;
+  noise.topLeftCorner<6, 6>() = discrete_noise(q, w, acceleration_psd, model_, inputs_, dt);
   noise.diagonal().tail(state.size()) = aug_psd * dt;
-  if (!transition)
-    return noise;
-
-  transition->setIdentity(n, n);
-  transition->topLeftCorner<6, 6>() = phi;
-  const auto bias_count = layout_[0];
-  if (bias_count == state.size())
-    return noise;
-
-  // Only the physical parameters drive angular acceleration. The first six
-  // columns use the plain model.
-  Eigen::MatrixXd f = Eigen::MatrixXd::Zero(n, n);
-  f.topLeftCorner<6, 6>() = error_jacobians(q, w, model_, inputs_).first;
-  f.block(3, 6, 3, state.size()) = parameter_jacobian(q, w, state);
-  const auto count = state.size() - bias_count;
-  transition->topRightCorner(6, count) =
-      omni::math::matrix_exponential(f * dt).topRightCorner(6, count);
   return noise;
+}
+
+AugmentedProcess::Linearised
+AugmentedProcess::linearise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                            const Eigen::VectorXd &state,
+                            const Eigen::Matrix3d &acceleration_psd,
+                            const Eigen::VectorXd &aug_psd, double dt) {
+  set_parameters(state);
+  const ErrorTransition t = error_transition(q, w, model_, inputs_, dt, layout_, state.size());
+  const auto n = 6 + state.size();
+  Linearised result{t.quaternion, t.rate, Eigen::MatrixXd::Identity(n, n),
+                    Eigen::MatrixXd::Zero(n, n)};
+  result.transition.topLeftCorner<6, 6>() = t.phi;
+  result.transition.topRightCorner(6, state.size()) = t.parameters;
+  const Eigen::Matrix<double, 6, 6> qd =
+      acceleration_noise(q, w, acceleration_psd, model_, inputs_, dt) +
+      held_command_noise(t.gamma, model_);
+  result.noise.topLeftCorner<6, 6>() = qd;
+  result.noise.diagonal().tail(state.size()) = aug_psd * dt;
+  return result;
 }
 
 Eigen::Vector3d AugmentedProcess::acceleration(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
@@ -79,46 +78,10 @@ Eigen::Vector3d AugmentedProcess::acceleration(const Eigen::Vector4d &q, const E
 Eigen::MatrixXd AugmentedProcess::parameter_jacobian(const Eigen::Vector4d &q,
                                                      const Eigen::Vector3d &w,
                                                      const Eigen::VectorXd &state) {
-  using omni::math::skew;
   set_parameters(state);
-  const Eigen::Matrix3d &inverse = model_.inverse_bus;
-  const Eigen::Matrix3d rot =
-      Eigen::Quaterniond(q[0], q[1], q[2], q[3]).normalized().toRotationMatrix();
-  Eigen::MatrixXd columns = Eigen::MatrixXd::Zero(3, state.size());
-  if (layout_[1]) {
-    const Eigen::Vector3d wdot = rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first;
-    const bool gravity = (model_.flags & kGravityGradient) != 0;
-    Eigen::Vector3d radial = Eigen::Vector3d::Zero();
-    double scale = 0.0;
-    if (gravity) {
-      const Eigen::Vector3d position = interpolate(inputs_.start, inputs_.end, 0, 0.0);
-      const double r = position.norm();
-      if (r == 0.0)
-        throw std::invalid_argument("gravity gradient is undefined at the body's centre");
-      radial = rot * (position / r);
-      scale = 3.0 * model_.mu / (r * r * r);
-    }
-    for (int k = 0; k < 6; ++k) {
-      Eigen::Matrix<double, 6, 1> unit = Eigen::Matrix<double, 6, 1>::Zero();
-      unit[k] = 1.0;
-      Eigen::Matrix3d basis;
-      basis << unit[0], unit[3], unit[4], unit[3], unit[1], unit[5], unit[4], unit[5], unit[2];
-      Eigen::Vector3d term = -(basis * wdot) - w.cross(basis * w);
-      if (gravity)
-        term += scale * radial.cross(basis * radial);
-      // A fixed-size temporary: GCC 15 misreads the vectorised copy of the
-      // product straight into a dynamic column as an out-of-bounds read.
-      const Eigen::Vector3d column = inverse * term;
-      columns.col(layout_[2] + k) = column;
-    }
-  }
-  if (layout_[3]) {
-    const Eigen::Vector3d field = interpolate(inputs_.start, inputs_.end, 6, 0.0);
-    if (field.allFinite())
-      columns.middleCols(layout_[4], 3) = -(inverse * skew(Eigen::Vector3d(rot * field)));
-  }
-  if (layout_[5])
-    columns.middleCols(layout_[6], 3) = inverse;
-  return columns;
+  const Eigen::Vector3d wdot =
+      layout_[1] ? rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first
+                 : Eigen::Vector3d::Zero();
+  return parameter_rate_jacobian(q, w, wdot, model_, inputs_, 0.0, layout_, state.size());
 }
 } // namespace omni::hardware::estimator

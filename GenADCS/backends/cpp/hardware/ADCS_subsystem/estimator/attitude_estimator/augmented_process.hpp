@@ -14,21 +14,31 @@ public:
   std::pair<Eigen::Vector4d, Eigen::Vector3d>
   predict(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
           const Eigen::VectorXd &state, double dt);
-  // The UKFs propagate each sigma point. Only the MEKF needs the transition.
+  /// Noise of the sigma-point filters: discrete_noise of the six-state
+  /// error, then a random walk per parameter.
   Eigen::MatrixXd noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                         const Eigen::VectorXd &state,
                         const Eigen::Matrix3d &acceleration_psd,
-                        const Eigen::VectorXd &aug_psd, double dt,
-                        Eigen::MatrixXd *transition = nullptr);
+                        const Eigen::VectorXd &aug_psd, double dt);
+  /// The augmented MEKF prediction of the mean, the transition and the noise.
+  struct Linearised {
+    Eigen::Vector4d quaternion;
+    Eigen::Vector3d rate;
+    /// [d x+ / d [dtheta, w, state]; 0 I]: the exact derivative of the RK4
+    /// step (error_transition), parameter columns zero for sensor biases.
+    Eigen::MatrixXd transition;
+    /// Van Loan acceleration noise plus the held command noise through the
+    /// exact command columns, and a random walk per parameter.
+    Eigen::MatrixXd noise;
+  };
+  Linearised linearise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                       const Eigen::VectorXd &state, const Eigen::Matrix3d &acceleration_psd,
+                       const Eigen::VectorXd &aug_psd, double dt);
   /// Angular acceleration at the step start with the parameters `state`.
   Eigen::Vector3d acceleration(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                const Eigen::VectorXd &state);
-  /// d acceleration / d state (3 x n). With wdot = M (tau - w x (J w + sum
-  /// a_i h_i)), M = J^-1 once the inertia is estimated (otherwise the bus
-  /// inverse), E_k = dJ/dp_k: inertia M(-E_k wdot - w x E_k w + k r_b x E_k
-  /// r_b), the last term only with gravity gradient (k = 3 mu / r^3);
-  /// residual dipole -M [B_b]x when the field is defined; external torque M;
-  /// sensor biases zero.
+  /// d acceleration / d state (3 x n): parameter_rate_jacobian at the step
+  /// start.
   Eigen::MatrixXd parameter_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                      const Eigen::VectorXd &state);
   /// The model with the parameters of the last call substituted.
