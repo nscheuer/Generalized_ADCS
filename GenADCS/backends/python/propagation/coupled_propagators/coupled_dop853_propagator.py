@@ -45,6 +45,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -612,6 +613,7 @@ def _integrate_adaptive_chunk(
                             last_ff_w,
                             last_ref_torque,
                             goal_y,
+                            missing_goal_orbit(orbit_rt),
                         )
                         last_ff_torque[:] = ff_t
                         last_ff_q[:] = ff_q
@@ -994,6 +996,7 @@ class CoupledDOP853Propagator:
                 last_ff_w,
                 last_ref_torque,
                 goal_y=goal_state(y, orbit),
+                orbit_missing=missing_goal_orbit(orbit_rt),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q

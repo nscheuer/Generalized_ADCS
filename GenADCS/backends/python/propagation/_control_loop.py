@@ -21,9 +21,12 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
+    CTRL_BCROSS,
+    CTRL_BDOT,
     CTRL_CUSTOM,
     CTRL_LOVERA,
     CTRL_MAGSPIN,
+    CTRL_NONE,
     CTRL_WISNIEWSKI,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
@@ -53,7 +56,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_ANGULAR_RATE,
+    GOAL_NONE,
     GOAL_QUATERNION,
+    GOAL_TWO_VECTOR,
     GOAL_VECTOR,
     GOAL_SUN,
     ADCSSMRuntime,
@@ -806,6 +812,7 @@ def step_ctrl(
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
     goal_y: np.ndarray | None = None,
+    orbit_missing: bool = False,
 ):
     """Step the controller with the post-update estimate and the current mode.
 
@@ -845,6 +852,21 @@ def step_ctrl(
                 np.full(4, np.nan),
                 np.full(3, np.nan),
                 np.full(3, np.nan),
+            )
+        # Check the active goal only after the receiver update. Passive
+        # modes and controllers driven solely by sensors need no orbit.
+        if (
+            orbit_missing
+            and ctrl_rt.kinds[ctrl_idx] not in (CTRL_NONE, CTRL_BDOT, CTRL_BCROSS)
+            and active_adcs_goal > 0
+            and adcs_sm_runtime.goal_kinds[active_adcs_goal]
+            not in (GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR)
+        ):
+            raise ValueError(
+                "Controller goal requires an orbit estimate before the first GNSS fix. "
+                "Enable GNSS or supply an OrbitEKF prior. ADCS mode and time (s)",
+                active_adcs_mode,
+                elapsed_s,
             )
         reference = _pointing_state(
             y if goal_y is None else goal_y,

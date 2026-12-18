@@ -62,6 +62,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
 )
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     goal_state,
+    missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
@@ -568,6 +569,7 @@ def simulate_constellation(
                     def_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]), int(sm_scalars[3]),
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
                     goal_state(y, orbit),
+                    missing_goal_orbit(orbit_rt),
                 )
                 last_ff_t[:] = ff_t
                 last_ff_q[:] = ff_q

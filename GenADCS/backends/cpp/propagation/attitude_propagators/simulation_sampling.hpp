@@ -81,6 +81,8 @@ public:
   /// Position and velocity the attitude references and the goal use: the
   /// orbit estimate when it exists and is selected, otherwise the truth.
   Eigen::Matrix<double, 6, 1> orbit_reference(const Vector &state) const;
+  /// Call after sampling, only for a controller that needs an orbit.
+  void require_controller_orbit(int mode) const;
   /// `state` with [7:13] replaced by orbit_reference(state).
   Vector goal_state(const Vector &state) const;
   bool has_orbit_estimator() const { return orbit_estimator_ != nullptr; }

@@ -136,8 +136,9 @@ def orbit_tick(
     """Update the orbit estimate at a sensor tick and return the GNC orbit.
 
     The returned 6-vector is the estimated ``[r, v]`` when the estimate exists
-    and ``use_estimated`` is set, otherwise the true ``y[7:13]``. With an
-    estimate the last 42 columns of ``estimates_row`` receive position,
+    and ``use_estimated`` is set, otherwise the true ``y[7:13]``. A controller
+    that needs an orbit must also check :func:`missing_goal_orbit` before
+    using that vector. With an estimate the last 42 columns of ``estimates_row`` receive position,
     velocity and the row-major covariance.
     """
     if rt.kind == ORBIT_NONE:
@@ -163,6 +164,12 @@ def orbit_tick(
         if rt.use_estimated:
             return rt.x.copy()
     return y[7:13].copy()
+
+
+@njit(cache=True, nogil=True, inline="always")
+def missing_goal_orbit(rt: OrbitRuntime | None) -> bool:
+    """Whether the selected navigation source has yet to supply any orbit."""
+    return rt is not None and rt.use_estimated and rt.status[0] == 0
 
 
 @njit(cache=True, nogil=True)

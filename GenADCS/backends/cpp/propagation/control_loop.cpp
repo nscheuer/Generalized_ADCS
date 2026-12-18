@@ -387,8 +387,16 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
       sampler.has_estimator() ? sampler.estimate().quaternion : Eigen::Vector4d(y.head<4>());
   const Eigen::Vector3d w_est =
       sampler.has_estimator() ? sampler.estimate().rate : Eigen::Vector3d(y.segment<3>(4));
-  // Choose the orbit as before, but resolve free roll from the feedback
-  // attitude. The independent goal log still evaluates the plant state.
+  // Check the selected goal after the receiver update. Unused goals and
+  // the independent geometric log do not need a navigation solution.
+  if (!independent && active_adcs_goal > 0) {
+    const int goal = adcs_sm_rt.goal_kinds.at(static_cast<std::size_t>(active_adcs_goal));
+    if (goal != omni::hardware::GOAL_NONE && goal != omni::hardware::GOAL_QUATERNION &&
+        goal != omni::hardware::GOAL_ANGULAR_RATE && goal != omni::hardware::GOAL_VECTOR &&
+        goal != omni::hardware::GOAL_TWO_VECTOR) {
+      sampler.require_controller_orbit(active_adcs_mode);
+    }
+  }
   auto goal_state = sampler.goal_state(y);
   if (sampler.estimator_valid())
     goal_state.head<4>() = q_est;
