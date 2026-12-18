@@ -2,7 +2,6 @@
 
 #include "helpers/math/rotations/rotation_types.hpp"
 
-#include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -33,10 +32,12 @@ magspin_step(const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen
   }
 
   // Rotate the goal boresight directly via the relative quaternion q * conj(q_goal).
-  const Eigen::Quaterniond q_rel =
-      Eigen::Quaterniond(q[0], q[1], q[2], q[3]) *
-      Eigen::Quaterniond(q_goal[0], q_goal[1], q_goal[2], q_goal[3]).conjugate();
-  const Eigen::Vector3d target_body = q_rel * goal_axis;
+  // quaternion_to_dcm keeps the |q|^2 scaling, so a non-unit q still gives the
+  // right direction after the normalisation below (as in Python and Rust).
+  const Eigen::Vector4d q_rel =
+      omni::rotations::multiply(q, omni::rotations::conjugate(q_goal));
+  const Eigen::Vector3d target_body =
+      omni::rotations::quaternion_to_dcm(q_rel) * goal_axis;
   const double target_norm = target_body.norm();
   if (target_norm <= 1e-12) {
     dipole_commands.setZero();
