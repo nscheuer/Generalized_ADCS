@@ -282,30 +282,7 @@ int main() {
         srukf, times, truth, no_readings, no_sensors, 1.0, fields));
   }
 
-  // 8. A star tracker has no bias states, so estimate_bias on it is rejected
-  // instead of being ignored. A gyroscope still gets its three states.
-  {
-    Sensor tracker;
-    tracker.code = 2;
-    tracker.estimate_bias = true;
-    Sensor biased_gyro = gyro;
-    biased_gyro.estimate_bias = true;
-    const AugmentedAttitudeMEKF mekf(q, w, p6, accel_psd);
-    const AugmentedAttitudeUKF ukf(q, w, p6, accel_psd);
-    const AugmentedAttitudeSRUKF srukf(q, w, p6, accel_psd);
-    expect_invalid_arg([&] { (void)mekf.build_augmented_config({tracker}); });
-    expect_invalid_arg([&] { (void)ukf.build_augmented_config({tracker}); });
-    expect_invalid_arg([&] { (void)srukf.build_augmented_config({tracker}); });
-    const Eigen::MatrixXd p9 = Eigen::MatrixXd::Identity(9, 9) * 0.1;
-    const AugmentedAttitudeMEKF mekf9(q, w, p9, accel_psd);
-    const AugmentedAttitudeUKF ukf9(q, w, p9, accel_psd);
-    const AugmentedAttitudeSRUKF srukf9(q, w, p9, accel_psd);
-    CHECK(mekf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
-    CHECK(ukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
-    CHECK(srukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
-  }
-
-  // 9. With torque along a principal axis, the x rate after 0.25 s at
+  // With torque along a principal axis, the x rate after 0.25 s at
   // 4 N m from rest is 1/Jxx. Test fixed and estimated inertia separately.
   {
     const Eigen::Vector3d torque(4.0, 0.0, 0.0);
@@ -330,6 +307,29 @@ int main() {
                   torque, zero3, nan3, 0.25, 1.0, 2.0, std::nullopt, nullptr);
       CHECK(std::abs(estimated.rate[0] - expected) < 1e-12);
     }
+  }
+
+  // 8. A star tracker has no bias states, so estimate_bias on it is rejected
+  // instead of being ignored. A gyroscope still gets its three states.
+  {
+    Sensor tracker;
+    tracker.code = 2;
+    tracker.estimate_bias = true;
+    Sensor biased_gyro = gyro;
+    biased_gyro.estimate_bias = true;
+    const AugmentedAttitudeMEKF mekf(q, w, p6, accel_psd);
+    const AugmentedAttitudeUKF ukf(q, w, p6, accel_psd);
+    const AugmentedAttitudeSRUKF srukf(q, w, p6, accel_psd);
+    expect_invalid_arg([&] { (void)mekf.build_augmented_config({tracker}); });
+    expect_invalid_arg([&] { (void)ukf.build_augmented_config({tracker}); });
+    expect_invalid_arg([&] { (void)srukf.build_augmented_config({tracker}); });
+    const Eigen::MatrixXd p9 = Eigen::MatrixXd::Identity(9, 9) * 0.1;
+    const AugmentedAttitudeMEKF mekf9(q, w, p9, accel_psd);
+    const AugmentedAttitudeUKF ukf9(q, w, p9, accel_psd);
+    const AugmentedAttitudeSRUKF srukf9(q, w, p9, accel_psd);
+    CHECK(mekf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
+    CHECK(ukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
+    CHECK(srukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
   }
 
   return 0;
