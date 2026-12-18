@@ -63,9 +63,6 @@ mod test_lovera;
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_wisniewski.rs"]
 mod test_wisniewski;
 #[cfg(test)]
-#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_wisniewski_pd.rs"]
-mod test_wisniewski_pd;
-#[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_magspin.rs"]
 mod test_magspin;
 #[cfg(test)]
@@ -95,3 +92,7 @@ mod test_qpallocator;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_allocator_sizes.rs"]
 mod test_allocator_sizes;
+
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_wisniewski_pd.rs"]
+mod test_wisniewski_pd;
