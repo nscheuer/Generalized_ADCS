@@ -41,12 +41,12 @@ void Runtime::initialize_models() {
     ephemeris = load_ephemeris();
   }
   if (residual_dipole || requested_dipole().size() > 0) {
-    if (magnetic_kind == 1) {
+    if (magnetic_kind == hardware::MAGNETIC_IGRF14) {
       igrf = std::make_unique<omni::environment::IGRF14>();
-    } else if (magnetic_kind == 2) {
+    } else if (magnetic_kind == hardware::MAGNETIC_CHAOS8) {
       chaos =
           std::make_unique<omni::environment::CHAOS8>(magnetic_include_static);
-    } else if (magnetic_kind == 3) {
+    } else if (magnetic_kind == hardware::MAGNETIC_WMM) {
       wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("unsupported magnetic model");
@@ -102,9 +102,9 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
   double density = 0, illumination = 0;
   V relative = vel, sun = V::Zero(), moon = V::Zero(), field = V::Zero();
   if (r.drag_force || r.drag_torque) {
-    if (r.atmosphere_kind == 2 && r.smad) {
+    if (r.atmosphere_kind == hardware::ATMOSPHERE_SMAD && r.smad) {
       density = r.smad->density(pos, jd);
-    } else if (r.atmosphere_kind == 1) {
+    } else if (r.atmosphere_kind == hardware::ATMOSPHERE_NRLMSISE00) {
       std::array<double, 7> history;
       history.fill(-1.);
       const auto indices = r.space_weather.at(jd);

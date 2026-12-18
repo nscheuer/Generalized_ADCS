@@ -1,6 +1,14 @@
 """Six-error-state multiplicative EKF. All operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -208,17 +216,22 @@ def step(
         if not enabled[i]:
             continue
         kind = code[i]
-        if kind == 1 or kind == 3 or kind == 4 or kind == 5:
+        if (
+            kind == SENSOR_MAGNETOMETER
+            or kind == SENSOR_COARSE_SUN_SENSOR
+            or kind == SENSOR_FINE_SUN_SENSOR
+            or kind == SENSOR_FINE_EARTH_SENSOR
+        ):
             q, w, p = update_direction(
                 q, w, p, readings, sensor_config, references, False, i, skipped=skipped
             )
             continue
-        if kind != 0 and kind != 2:
+        if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
             continue
         offset = offsets[i]
-        width = 3 if kind == 0 else 4
+        width = 3 if kind == SENSOR_GYROSCOPE else 4
         value = readings[offset : offset + width]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -229,7 +242,7 @@ def step(
                 noise[row, column] = 0.0
                 for k in range(3):
                     noise[row, column] += chol[i, row, k] * chol[i, column, k]
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             try:
                 q, w, p = correct_gyro(
                     q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
@@ -296,15 +309,20 @@ def step_with_diagnostics(
     ) = sensor_config
     for i in range(code.size):
         kind = code[i]
-        if enabled[i] and (kind == 1 or kind == 3 or kind == 4 or kind == 5):
+        if enabled[i] and (
+            kind == SENSOR_MAGNETOMETER
+            or kind == SENSOR_COARSE_SUN_SENSOR
+            or kind == SENSOR_FINE_SUN_SENSOR
+            or kind == SENSOR_FINE_EARTH_SENSOR
+        ):
             q, w, p = update_direction(
                 q, w, p, readings, sensor_config, references, False, i, flags, diagnostics, skipped
             )
             continue
-        if not enabled[i] or (kind != 0 and kind != 2):
+        if not enabled[i] or (kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER):
             continue
-        value = readings[offsets[i] : offsets[i] + (3 if kind == 0 else 4)]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        value = readings[offsets[i] : offsets[i] + (3 if kind == SENSOR_GYROSCOPE else 4)]
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -316,7 +334,7 @@ def step_with_diagnostics(
                 for k in range(3):
                     r[a, b] += chol[i, a, k] * chol[i, b, k]
         h = np.zeros((3, 6))
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             h[:, 3:] = mount
             residual = value - bias[i, :3] - mount @ w
         else:

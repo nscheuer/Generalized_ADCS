@@ -12,6 +12,9 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include "../../hardware/ADCS_subsystem/runtime_codes.hpp"
+
 namespace omni::propagation {
 /// Signal check for the native loops. It raises KeyboardInterrupt when the
 /// cooperative flag is set (Monte Carlo) or when Python has a pending signal
@@ -88,7 +91,7 @@ inline Runtime runtime_from_python(
   r.magnetic_kind = p.attr("magnetic_kind").cast<int>();
   if (pybind11::hasattr(p, "atmosphere_kind")) {
     r.atmosphere_kind = p.attr("atmosphere_kind").cast<int>();
-    if (r.atmosphere_kind == 2) {
+    if (r.atmosphere_kind == hardware::ATMOSPHERE_SMAD) {
       try {
         r.smad = std::make_shared<const omni::environment::SMADAtmosphere>(
             p.attr("atmosphere_altitude_km").cast<Vector>(),

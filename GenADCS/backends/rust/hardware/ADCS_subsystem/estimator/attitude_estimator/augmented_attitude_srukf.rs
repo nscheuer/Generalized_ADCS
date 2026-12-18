@@ -13,6 +13,10 @@ use super::augmented_attitude_ukf::{
 };
 use super::base::Mat3;
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
+use crate::runtime_codes::{
+    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -531,13 +535,15 @@ fn step_impl(
 
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+        if !sensor_config.enabled[i]
+            || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind)
+        {
             continue;
         }
         let obs_width = match kind {
-            2 => 4,
-            0 | 1 => 3,
-            3 => 1,
+            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_COARSE_SUN_SENSOR => 1,
             _ => 2,
         };
         let off = sensor_config.offsets[i];
@@ -545,32 +551,40 @@ fn step_impl(
             continue;
         }
         let observed = &readings[off..off + obs_width];
-        if kind == 2 && observed == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && observed == [0.0; 4] {
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) && sensor_config.reference.get(i).is_none()
+        {
             continue;
         }
 
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;
-        let dx_pts = state_deviations_augmented(
-            &pts.q_pts,
-            &pts.w_pts,
-            &pts.aug_pts,
-            q,
-            w,
-            &aug_state,
-        );
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let dx_pts =
+            state_deviations_augmented(&pts.q_pts, &pts.w_pts, &pts.aug_pts, q, w, &aug_state);
+        let meas_width = if matches!(
+            kind,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER | SENSOR_AUTONOMOUS_STAR_TRACKER
+        ) {
+            3
+        } else {
+            obs_width
+        };
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let chol_i = &sensor_config.noise_cholesky[i];
         let mut s_r = vec![0.0; meas_width * meas_width];
-        if kind == 3 {
+        if kind == SENSOR_COARSE_SUN_SENSOR {
             s_r[0] = scalars_i[2].abs();
         } else {
             for a in 0..meas_width {

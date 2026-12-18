@@ -1,4 +1,5 @@
 #pragma once
+#include "../../runtime_codes.hpp"
 #include "base.hpp"
 #include <iostream>
 #include <map>
@@ -7,8 +8,7 @@
 
 namespace omni::hardware::estimator {
 struct Sensor {
-  int code = -1; // 0 gyro, 1 magnetometer, 2 tracker, 3 coarse Sun, 4 fine Sun,
-                 // 5 fine Earth
+  int code = -1; // a SENSOR_* kind from runtime_codes.hpp
   Eigen::Vector4d orientation = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector4d misalignment = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector3d bias = Eigen::Vector3d::Zero();

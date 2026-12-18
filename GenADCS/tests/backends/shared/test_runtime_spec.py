@@ -1,6 +1,8 @@
 """Catch stale generated interfaces without importing native extensions."""
 
+import importlib
 import json
+import re
 import runpy
 import subprocess
 import sys
@@ -111,3 +113,194 @@ def test_invalid_runtime_layout_fails_before_writing(
     source.write_text(json.dumps(data))
     with pytest.raises(ValueError, match=section):
         next(generate(source))
+
+
+def test_controller_goal_and_estimator_codes_are_stable():
+    """These integers are stored in run records and compared across backends."""
+    assert (spec.CTRL_NONE, spec.CTRL_MAGSPIN, spec.CTRL_CUSTOM) == (0, 6, 7)
+    assert spec.CTRL_WISNIEWSKI_PD == 8
+    assert spec.CTRL_PARAM_WIDTH == 8
+    assert (spec.GOAL_NONE, spec.GOAL_QUATERNION, spec.GOAL_PERP_BFIELD) == (0, 9, 15)
+    assert (spec.EST_NONE, spec.EST_QUEST, spec.EST_REQUEST, spec.EST_CUSTOM) == (0, 9, 11, 100)
+    assert (spec.ATMOSPHERE_NRLMSISE00, spec.ATMOSPHERE_SMAD) == (1, 2)
+    assert (spec.ESTIMATOR_FAILED_SLOT, spec.OBC_WORK_BASE) == (5, 6)
+    assert spec.SENSOR_AUTONOMOUS_STAR_TRACKER == 2
+    assert spec.SENSOR_ACCELEROMETER == 7
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("controllers", "BDOT", 0),
+        ("controllers", "BDOT", -1),
+        ("controllers", "BDOT", True),
+        ("controllers", "bdot", 9),
+        ("goals", "NADIR", 1.0),
+        ("estimators", "MEKF", 2),
+        ("atmosphere", "SMAD", 1),
+        ("controller_param_width", None, 0),
+        ("goal_param_width", None, 2.0),
+        ("obc_work", "ESTIMATOR_FAILED_SLOT", -1),
+    ],
+)
+def test_invalid_code_families_fail_before_writing(
+    tmp_path: Path, section: str, key: str | None, value: object
+) -> None:
+    tools = Path(__file__).resolve().parents[4] / "tools"
+    generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
+    data = json.loads((tools / "runtime_spec.json").read_text())
+    if key is None:
+        data[section] = value
+    else:
+        data[section][key] = value
+    source = tmp_path / "runtime_spec.json"
+    source.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=section):
+        next(generate(source))
+
+
+def test_new_controller_code_reaches_every_backend(tmp_path: Path) -> None:
+    tools = Path(__file__).resolve().parents[4] / "tools"
+    generate = runpy.run_path(str(tools / "generate_runtime_spec.py"))["generated_files"]
+    data = json.loads((tools / "runtime_spec.json").read_text())
+    data["controllers"]["NEXT_LAW"] = 42
+    source = tmp_path / "runtime_spec.json"
+    source.write_text(json.dumps(data))
+    files = dict(generate(source))
+    assert "CTRL_NEXT_LAW = 42" in files["shared/_runtime_spec.py"]
+    assert (
+        "inline constexpr int CTRL_NEXT_LAW = 42;"
+        in files["cpp/hardware/ADCS_subsystem/runtime_codes.hpp"]
+    )
+    assert (
+        "pub const CTRL_NEXT_LAW: i32 = 42;"
+        in files["rust/hardware/ADCS_subsystem/runtime_codes.rs"]
+    )
+
+
+def test_unknown_goal_and_controller_codes_raise():
+    """A code with no evaluator branch is an error, not NaN or a missing command."""
+    from GenADCS.backends.python.environment import Earth, Environment
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
+        init_controller_work,
+        prepare_controllers,
+        step_controller,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        prepare_sensors,
+    )
+
+    state_machine = importlib.import_module(
+        "GenADCS.backends.python.hardware.ADCS_subsystem.state_machine"
+    )
+    unknown = 99
+    goal = getattr(state_machine.evaluate_goal, "py_func", state_machine.evaluate_goal)
+    kinds = np.array([spec.GOAL_NONE, unknown])
+    with pytest.raises(ValueError, match="unknown goal code"):
+        goal(1, kinds, np.zeros((2, 10)), np.zeros(13), 2451545.0, None)
+
+    rt = prepare_controllers([], [], np.eye(3), np.ones(3))
+    rt.kinds[0] = unknown
+    step = getattr(step_controller, "py_func", step_controller)
+    sensors = prepare_sensors([], Environment(planetary_body=Earth()))
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="unknown controller code"):
+        step(
+            0,
+            0.1,
+            identity,
+            np.zeros(3),
+            identity,
+            np.zeros(3),
+            np.zeros(0),
+            np.zeros(0),
+            sensors,
+            rt,
+            init_controller_work(),
+            np.zeros(0),
+            np.zeros(3),
+        )
+
+
+# Variables that hold a generated code. A comparison against a bare integer
+# would hide a code from the specification.
+_CODE = r"(?:[A-Za-z_][\w.]*\.)?(?:\w*_)?(?:kind|kinds|code|codes)(?:_i)?(?:\[[^\]]*\])?"
+_LITERAL_CODE = [
+    re.compile(r"(?<![\w.])" + _CODE + r"\s*(?:==|!=)\s*-?\d+\b"),
+    re.compile(r"\b\d+\s*(?:==|!=)\s*" + _CODE + r"(?![\w(])"),
+    re.compile(r"(?<![\w.])" + _CODE + r"\s+(?:not\s+)?in\s+[(\[]\s*\d"),
+    re.compile(r"matches!\(\s*\*?" + _CODE + r"\s*,\s*\d"),
+    re.compile(r"\[\s*\d+(?:\s*,\s*\d+)+\s*\]\.contains\(&\*?" + _CODE + r"\)"),
+]
+_BRANCH = re.compile(r"\b(?:switch\s*\(|match\s+)\*?" + _CODE + r"\)?\s*\{\s*$")
+_LITERAL_ARM = re.compile(r"^\s*(?:case\s+)?\d+(?:\s*\|\s*\d+)*\s*(?:if\b.*)?(?:=>|:)")
+# Integers named kind or code that are not runtime codes.
+_NOT_RUNTIME_CODES = {
+    # Attitude parametrization of a sensor Jacobian: quaternion, MRP, rotation vector.
+    "cpp/hardware/ADCS_subsystem/sensors/kernels.cpp",
+    "python/hardware/ADCS_subsystem/sensors/kernels.py",
+    "python/helpers/math/rotations/sensor_kernels.py",
+    # SGP4 and TLE status codes.
+    "cpp/propagation/orbital_propagators/sgp4_orbit_propagator.cpp",
+    "cpp/propagation/orbital_propagators/tle.cpp",
+    "python/propagation/orbital_propagators/sgp4_orbital_propagator.py",
+    "python/propagation/uncoupled.py",
+    "rust/propagation/orbital_propagators/sgp4_orbital_propagator.rs",
+    "rust/propagation/orbital_propagators/tle.rs",
+    # SPK ephemeris segment types.
+    "rust/environment/ephemeris/ephemeris_model.rs",
+}
+
+
+def _literal_code_uses(root: Path) -> list[str]:
+    found: list[str] = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if (
+            path.suffix not in {".py", ".cpp", ".hpp", ".rs"}
+            or relative in _NOT_RUNTIME_CODES
+            or "viewer" in path.parts
+        ):
+            continue
+        depth = None
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            code = re.sub(r"(#|//).*", "", line)
+            if depth is not None:
+                depth += code.count("{") - code.count("}")
+                if depth <= 0:
+                    depth = None
+                elif _LITERAL_ARM.search(code):
+                    found.append(f"{relative}:{number}: {line.strip()}")
+            elif _BRANCH.search(code):
+                depth = 1
+            if any(pattern.search(code) for pattern in _LITERAL_CODE):
+                found.append(f"{relative}:{number}: {line.strip()}")
+    return found
+
+
+def test_backends_compare_codes_by_name():
+    """Fail when a bare integer code comparison reappears in backend sources."""
+    root = Path(__file__).resolve().parents[3] / "backends"
+    assert _literal_code_uses(root) == []
+
+
+def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
+    samples = {
+        "python/a.py": "if kind == 3:\n    pass\nok = kinds[i] in (4, 5)\n",
+        "cpp/b.cpp": "if (sensor.code != 1) {}\nswitch (code) {\ncase 2:\n  break;\n}\n",
+        "rust/c.rs": "let w = match kind {\n    0 | 1 => 3,\n    _ => 2,\n};\n"
+        "let f = matches!(kind, 4 | 5);\n",
+        "python/d.py": "if kind == SENSOR_GNSS:\n    pass\n",
+    }
+    for name, text in samples.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    lines = [hit.split(": ", 1)[0] for hit in _literal_code_uses(tmp_path)]
+    assert lines == [
+        "cpp/b.cpp:1",
+        "cpp/b.cpp:3",
+        "python/a.py:1",
+        "python/a.py:3",
+        "rust/c.rs:2",
+        "rust/c.rs:5",
+    ]

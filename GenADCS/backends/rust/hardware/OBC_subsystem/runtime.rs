@@ -18,8 +18,6 @@ use self::time_grid::time_reached;
 include!("condition_codes.rs");
 
 pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
-pub const ESTIMATOR_FAILED_SLOT: usize = 5;
-pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
 
 const CONDITION_STACK_SIZE: usize = 32;
 

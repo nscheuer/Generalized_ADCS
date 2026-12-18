@@ -9,6 +9,11 @@ use math_native::{
     dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
 };
 
+use crate::runtime_codes::{
+    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
+
 pub type Mat7 = [[f64; 7]; 7];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -413,26 +418,32 @@ pub fn step_process(
     let (mut q, mut w, mut p) = predict_with(q, w, p, acceleration_psd, dt, process)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
         let width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
+            SENSOR_COARSE_SUN_SENSOR => 1,
             _ => 2,
         };
         let offset = config.offsets[i];
         let Some(value) = readings.get(offset..offset + width) else {
             return Err("sensor reading offset is out of range");
         };
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) {
             match correct_direction::<7>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => {
                     q = corr.quaternion;
@@ -454,7 +465,7 @@ pub fn step_process(
                 }
             }
         }
-        let res = if kind == 0 {
+        let res = if kind == SENSOR_GYROSCOPE {
             let measured = [
                 value[0] - config.bias[i][0],
                 value[1] - config.bias[i][1],
@@ -528,26 +539,32 @@ pub fn step_diagnostics_process(
     let mut out = [f64::NAN; 109];
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
         let width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
+            SENSOR_COARSE_SUN_SENSOR => 1,
             _ => 2,
         };
         let offset = config.offsets[i];
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) {
             let corr = match correct_direction::<7>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
@@ -606,7 +623,7 @@ pub fn step_diagnostics_process(
             }
         }
         let mut h = [[0.0; 7]; 3];
-        let residual = if kind == 0 {
+        let residual = if kind == SENSOR_GYROSCOPE {
             let rot = dcm(mount);
             for a in 0..3 {
                 for b in 0..3 {

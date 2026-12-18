@@ -32,6 +32,14 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
 )
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_SMAD,
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
+from GenADCS.backends.shared import _runtime_spec as runtime_codes
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 from .attitude_estimator import (
@@ -112,19 +120,20 @@ NUMERICAL_FAILURE = (
 _ProcessInputs = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 _AugmentedSpan = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 
-# Compiled estimator kind opcodes, mirroring the controller kind constants.
-EST_NONE = 0
-EST_MEKF = 1
-EST_EKF = 2
-EST_UKF = 3
-EST_SRUKF = 4
-EST_BATCHED_UKF = 5
-EST_AUGMENTED_MEKF = 6
-EST_AUGMENTED_UKF = 7
-EST_AUGMENTED_SRUKF = 8
-EST_QUEST = 9
-EST_TRIAD = 10
-EST_REQUEST = 11
+# Compiled estimator kind codes, generated from tools/runtime_spec.json.
+EST_NONE = runtime_codes.EST_NONE
+EST_MEKF = runtime_codes.EST_MEKF
+EST_EKF = runtime_codes.EST_EKF
+EST_UKF = runtime_codes.EST_UKF
+EST_SRUKF = runtime_codes.EST_SRUKF
+EST_BATCHED_UKF = runtime_codes.EST_BATCHED_UKF
+EST_AUGMENTED_MEKF = runtime_codes.EST_AUGMENTED_MEKF
+EST_AUGMENTED_UKF = runtime_codes.EST_AUGMENTED_UKF
+EST_AUGMENTED_SRUKF = runtime_codes.EST_AUGMENTED_SRUKF
+EST_QUEST = runtime_codes.EST_QUEST
+EST_TRIAD = runtime_codes.EST_TRIAD
+EST_REQUEST = runtime_codes.EST_REQUEST
+
 
 # The diagnostic bits a filter step records itself: attitude and rate
 # covariance, innovation, innovation covariance, NIS, NEES, residual and
@@ -219,7 +228,7 @@ def prepare_estimator_model(
     ))
     if flags & SRP and runtime.ephemeris_segments.size == 0:  # type: ignore[attr-defined]
         raise ValueError("the srp disturbance torque requires environment.ephemeris=DE421()")
-    if flags & RESIDUAL_DIPOLE and runtime.magnetic_kind == 0:  # type: ignore[attr-defined]
+    if flags & RESIDUAL_DIPOLE and runtime.magnetic_kind == MAGNETIC_NONE:  # type: ignore[attr-defined]
         raise ValueError("the residual_dipole disturbance torque requires a magnetic field model")
     inertia = runtime.inertia if estimator.inertia is None else estimator.inertia  # type: ignore[attr-defined]
     return process_model(
@@ -268,7 +277,7 @@ def estimator_inputs(
     environment[3:6] = y[10:13]
     if flags & DRAG:
         environment[3:6] = y[10:13] - co_rotating_atmosphere_velocity(position, jd)
-        if p.atmosphere_kind == 2:  # SMAD
+        if p.atmosphere_kind == ATMOSPHERE_SMAD:
             environment[12] = smad_density(
                 position, jd, p.atmosphere_altitude_km, p.atmosphere_log_density
             )
@@ -287,15 +296,15 @@ def estimator_inputs(
         environment[13] = illumination
     environment[6:9] = np.nan
     if p.mtq_axes.shape[0] > 0 or flags & RESIDUAL_DIPOLE:
-        if p.magnetic_kind == 1:
+        if p.magnetic_kind == MAGNETIC_IGRF14:
             environment[6:9] = igrf14_field_inertial_tesla(
                 position, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 3:
+        elif p.magnetic_kind == MAGNETIC_WMM:
             environment[6:9] = wmm_field_inertial_tesla(
                 position, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 2:
+        elif p.magnetic_kind == MAGNETIC_CHAOS8:
             environment[6:9] = chaos8_field_inertial_tesla(
                 position,
                 jd,

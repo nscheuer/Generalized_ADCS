@@ -21,6 +21,8 @@ two-body arc.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from numba import njit
 
@@ -32,6 +34,11 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 )
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_inertial_tesla,
+)
+from GenADCS.backends.shared._runtime_spec import (
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_WMM,
 )
 
 from ._orbital_kernels import _orbit_axes, _pointing_reference, _unit_rate
@@ -87,9 +94,9 @@ def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu, constrain_ro
 
 
 @njit(cache=True)
-def _runtime_field(position, epoch_jd, runtime):
+def _runtime_field(position: np.ndarray, epoch_jd: float, runtime: Any) -> np.ndarray:
     """Evaluate the simulation's field model (IGRF-14, CHAOS-8 or WMM) in ECI."""
-    if runtime.magnetic_kind == 1:
+    if runtime.magnetic_kind == MAGNETIC_IGRF14:
         return igrf14_field_inertial_tesla(
             position,
             epoch_jd,
@@ -97,7 +104,7 @@ def _runtime_field(position, epoch_jd, runtime):
             runtime.magnetic_g,
             runtime.magnetic_h,
         )
-    if runtime.magnetic_kind == 2:
+    if runtime.magnetic_kind == MAGNETIC_CHAOS8:
         return chaos8_field_inertial_tesla(
             position,
             epoch_jd,
@@ -108,7 +115,7 @@ def _runtime_field(position, epoch_jd, runtime):
             runtime.magnetic_static_h,
             runtime.magnetic_include_static,
         )
-    if runtime.magnetic_kind == 3:
+    if runtime.magnetic_kind == MAGNETIC_WMM:
         return wmm_field_inertial_tesla(
             position,
             epoch_jd,

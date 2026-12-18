@@ -428,11 +428,11 @@ inline Eigen::VectorXd direction_prediction_aug(
     const Eigen::VectorXd &bias_override, bool use_override) {
   Sensor s = sensor;
   if (use_override) {
-    if (sensor.code == 1) {
+    if (sensor.code == SENSOR_MAGNETOMETER) {
       s.bias = bias_override.head<3>();
-    } else if (sensor.code == 3) {
+    } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
       s.bias[0] = bias_override[0];
-    } else if (sensor.code == 4 || sensor.code == 5) {
+    } else if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
       s.bias[0] = bias_override[0];
       s.bias[1] = bias_override[1];
     }
@@ -442,13 +442,13 @@ inline Eigen::VectorXd direction_prediction_aug(
 
 inline int sensor_bias_width(int code) {
   switch (code) {
-  case 0:
-  case 1:
+  case SENSOR_GYROSCOPE:
+  case SENSOR_MAGNETOMETER:
     return 3;
-  case 3:
+  case SENSOR_COARSE_SUN_SENSOR:
     return 1;
-  case 4:
-  case 5:
+  case SENSOR_FINE_SUN_SENSOR:
+  case SENSOR_FINE_EARTH_SENSOR:
     return 2;
   default:
     return 0;
@@ -631,7 +631,7 @@ inline void validate_sensor_bias_map(
 
 inline Eigen::MatrixXd sensor_noise_matrix_dyn(const Sensor &sensor,
                                                int meas_width) {
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     Eigen::MatrixXd r(1, 1);
     r(0, 0) = sensor.noise_std * sensor.noise_std;
     return r;
@@ -663,7 +663,7 @@ inline AugmentedConfig build_augmented_config_impl(
   Eigen::Index n_bias = 0;
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     if (sensors[static_cast<std::size_t>(i)].estimate_bias) {
-      if (sensors[static_cast<std::size_t>(i)].code == 2) {
+      if (sensors[static_cast<std::size_t>(i)].code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
         throw std::invalid_argument(
             "AutonomousStarTracker has no bias states; set estimate_bias=False");
       }

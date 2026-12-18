@@ -71,13 +71,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
-    OBC_EST_FAILED,
     _rate_norm,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.shared._runtime_spec import ESTIMATOR_FAILED_SLOT
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
     prepare_runtime,
@@ -640,7 +640,7 @@ def step_obc_and_sm(
             )
         )
         if est_work is not None:
-            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            obc_work[ESTIMATOR_FAILED_SLOT] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
             if est_work[UNAVAILABLE]:
                 cov_trace = np.nan
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(

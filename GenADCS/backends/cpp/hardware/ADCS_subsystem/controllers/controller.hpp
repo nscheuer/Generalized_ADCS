@@ -1,6 +1,8 @@
 #ifndef ADCS_OMNI_HARDWARE_ADCS_SUBSYSTEM_CONTROLLERS_CONTROLLER_HPP
 #define ADCS_OMNI_HARDWARE_ADCS_SUBSYSTEM_CONTROLLERS_CONTROLLER_HPP
 
+#include "../runtime_codes.hpp"
+
 #include <Eigen/Core>
 #include <cmath>
 #include <string>
@@ -8,14 +10,6 @@
 #include <vector>
 
 namespace omni::hardware::controllers {
-
-inline constexpr int CTRL_NONE = 0;
-inline constexpr int CTRL_BDOT = 1;
-inline constexpr int CTRL_BCROSS = 2;
-inline constexpr int CTRL_ATTITUDE = 3;
-inline constexpr int CTRL_LOVERA = 4;
-inline constexpr int CTRL_WISNIEWSKI = 5;
-inline constexpr int CTRL_MAGSPIN = 6;
 
 // Return target * conjugate(current) for attitude feedback.
 Eigen::Vector4d feedback_quaternion(const Eigen::Vector4d &target, const Eigen::Vector4d &current);

@@ -1,6 +1,14 @@
 """Six-error-state batched unscented Kalman filter. All hot-loop operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -253,18 +261,37 @@ def step(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = (
+            4
+            if kind == SENSOR_AUTONOMOUS_STAR_TRACKER
+            else (
+                3
+                if kind in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER)
+                else (1 if kind == SENSOR_COARSE_SUN_SENSOR else 2)
+            )
+        )
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             continue
 
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = (
+            3
+            if kind in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER, SENSOR_AUTONOMOUS_STAR_TRACKER)
+            else obs_width
+        )
         r_i = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
             z_pts = np.empty((count, 3))
@@ -273,7 +300,7 @@ def step(
             z_mean = w_m @ z_pts
             dz_buf[m_total : m_total + 3, :] = (z_pts - z_mean).T
             res_buf[m_total : m_total + 3] = observed - z_mean
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -292,7 +319,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
-            if kind == 4 or kind == 5:
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 # Applied one at a time after the stacked update.
                 fine_sensor[n_fine] = i
                 n_fine += 1
@@ -317,7 +344,7 @@ def step(
                 continue
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
-            if kind == 3:
+            if kind == SENSOR_COARSE_SUN_SENSOR:
                 # Moments of the clipped reading; no change far from the limits.
                 z_mean[0], slope, r_i[0, 0] = coarse_sun_censoring(
                     z_mean[0],

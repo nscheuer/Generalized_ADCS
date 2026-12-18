@@ -35,9 +35,15 @@
     "COV": 4
   },
   "magnetic": {
+    "NONE": 0,
     "IGRF14": 1,
     "CHAOS8": 2,
     "WMM": 3
+  },
+  "atmosphere": {
+    "NONE": 0,
+    "NRLMSISE00": 1,
+    "SMAD": 2
   },
   "sensors": [
     {
@@ -94,5 +100,54 @@
     "RATES": 3,
     "POSITION": 3,
     "VELOCITY": 3
+  },
+  "obc_work": {
+    "ESTIMATOR_FAILED_SLOT": 5
+  },
+  "controllers": {
+    "NONE": 0,
+    "BDOT": 1,
+    "BCROSS": 2,
+    "ATTITUDE": 3,
+    "LOVERA": 4,
+    "WISNIEWSKI": 5,
+    "MAGSPIN": 6,
+    "CUSTOM": 7,
+    "WISNIEWSKI_PD": 8
+  },
+  "controller_param_width": 8,
+  "goals": {
+    "NONE": 0,
+    "NADIR": 1,
+    "ZENITH": 2,
+    "ALONG_TRACK": 3,
+    "CROSS_TRACK": 4,
+    "VELOCITY": 5,
+    "SUN": 6,
+    "COORDINATE": 7,
+    "COORDINATE_FMC": 8,
+    "QUATERNION": 9,
+    "ANGULAR_RATE": 10,
+    "VECTOR": 11,
+    "TWO_VECTOR": 12,
+    "BFIELD": 13,
+    "ANTI_BFIELD": 14,
+    "PERP_BFIELD": 15
+  },
+  "goal_param_width": 4,
+  "estimators": {
+    "NONE": 0,
+    "MEKF": 1,
+    "EKF": 2,
+    "UKF": 3,
+    "SRUKF": 4,
+    "BATCHED_UKF": 5,
+    "AUGMENTED_MEKF": 6,
+    "AUGMENTED_UKF": 7,
+    "AUGMENTED_SRUKF": 8,
+    "QUEST": 9,
+    "TRIAD": 10,
+    "REQUEST": 11,
+    "CUSTOM": 100
   }
 }

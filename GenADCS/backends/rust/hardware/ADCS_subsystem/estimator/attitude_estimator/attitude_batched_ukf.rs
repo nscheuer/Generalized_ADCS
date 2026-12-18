@@ -30,6 +30,11 @@ use math_native::{
     rotvec_to_quat as rotation_to_q, so3_left_jacobian,
 };
 
+use crate::runtime_codes::{
+    SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
+
 pub const COVARIANCE_SIZE: usize = 6;
 
 /// Scratch owned by one sampler. Each tick resets the active rows but retains capacity
@@ -135,35 +140,42 @@ fn predict_and_stack(
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
         let obs_width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_AUTONOMOUS_STAR_TRACKER => 4,
+            SENSOR_COARSE_SUN_SENSOR => 1,
             _ => 2,
         };
         let offset = config.offsets[i];
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
         };
-        if kind == 2 && observed == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && observed == [0.0; 4] {
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if kind == 4 || kind == 5 {
+        if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
             // Applied one at a time after the stacked update (fine_sensor_updates).
             continue;
         }
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = if matches!(
+            kind,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER | SENSOR_AUTONOMOUS_STAR_TRACKER
+        ) {
+            3
+        } else {
+            obs_width
+        };
         dz_t.resize(m_total + meas_width, [0.0; SIGMA_COUNT]);
         res_all.resize(m_total + meas_width, 0.0);
         let mut coarse_sun_noise = None;
 
-        if kind == 0 {
+        if kind == SENSOR_GYROSCOPE {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mount = dcm(mount_q);
             let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
@@ -185,7 +197,7 @@ fn predict_and_stack(
                 }
                 res_all[m_total + a] = observed[a] - z_mean[a];
             }
-        } else if kind == 2 {
+        } else if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mut z_pts = [[0.0; 4]; SIGMA_COUNT];
             for k in 0..SIGMA_COUNT {
@@ -233,7 +245,7 @@ fn predict_and_stack(
                     dz_t[m_total + a][k] = z_pts[k][a] - z_mean_a;
                 }
                 res_all[m_total + a] = observed[a] - z_mean_a;
-                if kind == 3 {
+                if kind == SENSOR_COARSE_SUN_SENSOR {
                     // Coarse Sun sensor: moments of the clipped reading.
                     // Far from the limits this changes nothing.
                     let variance: f64 = (0..SIGMA_COUNT)
@@ -458,7 +470,9 @@ fn fine_sensor_updates(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(kind == 4 || kind == 5) {
+        if !config.enabled[i]
+            || !(kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR)
+        {
             continue;
         }
         let offset = config.offsets[i];

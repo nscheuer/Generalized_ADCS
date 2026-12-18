@@ -3,13 +3,10 @@ use nalgebra::DMatrix;
 
 pub use crate::estimator::attitude_estimator::attitude_mekf::SensorConfig;
 
-pub const CTRL_NONE: i32 = 0;
-pub const CTRL_BDOT: i32 = 1;
-pub const CTRL_BCROSS: i32 = 2;
-pub const CTRL_ATTITUDE: i32 = 3;
-pub const CTRL_LOVERA: i32 = 4;
-pub const CTRL_WISNIEWSKI: i32 = 5;
-pub const CTRL_MAGSPIN: i32 = 6;
+pub use crate::runtime_codes::{
+    CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_CUSTOM, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE,
+    CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
+};
 
 pub(super) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [

@@ -62,7 +62,7 @@ Eigen::MatrixXd qr_lower_triangular_dyn(const Eigen::MatrixXd &compound) {
 }
 
 Eigen::MatrixXd sensor_noise_sqrt_dyn(const Sensor &sensor, int meas_width) {
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     Eigen::MatrixXd s_r(1, 1);
     s_r(0, 0) = std::abs(sensor.noise_std);
     return s_r;
@@ -395,7 +395,7 @@ AugmentedState step_impl(
     mag_field_i = *mag_field_i_override;
   } else {
     for (const auto &s : sensors) {
-      if (s.code == 1) {
+      if (s.code == SENSOR_MAGNETOMETER) {
         mag_field_i = s.reference;
         break;
       }
@@ -415,16 +415,19 @@ AugmentedState step_impl(
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
     const int kind = sensor.code;
-    if (!sensor.enabled || kind < 0 || kind > 5) {
+    if (!sensor.enabled || kind < SENSOR_GYROSCOPE || kind > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const int obs_width =
-        kind == 2 ? 4 : ((kind == 0 || kind == 1) ? 3 : (kind == 3 ? 1 : 2));
+    const int obs_width = kind == SENSOR_AUTONOMOUS_STAR_TRACKER
+                              ? 4
+                              : ((kind == SENSOR_GYROSCOPE || kind == SENSOR_MAGNETOMETER)
+                                     ? 3
+                                     : (kind == SENSOR_COARSE_SUN_SENSOR ? 1 : 2));
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd observed = readings.segment(sensor.offset, obs_width);
-    if (sensor.code == 2 && (observed.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (observed.array() == 0.0).all()) {
       continue;
     }
     if (!observed.allFinite()) {
@@ -432,10 +435,11 @@ AugmentedState step_impl(
     }
 
     Sensor local_sensor = sensor;
-    if (kind == 1 && mag_field_i_override != nullptr) {
+    if (kind == SENSOR_MAGNETOMETER && mag_field_i_override != nullptr) {
       local_sensor.reference = *mag_field_i_override;
     }
-    if ((kind == 1 || kind == 3 || kind == 4 || kind == 5) &&
+    if ((kind == SENSOR_MAGNETOMETER || kind == SENSOR_COARSE_SUN_SENSOR ||
+         kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) &&
         !local_sensor.reference.allFinite()) {
       report_skipped(sensor, "augmented SRUKF sensor " + std::to_string(i),
                      "predicted measurement is not finite");
@@ -452,14 +456,16 @@ AugmentedState step_impl(
     const Eigen::MatrixXd dx_pts = detail::state_deviations_augmented(
         q_pts, w_pts, aug_pts, q, w, aug_state);
 
-    const int meas_width =
-        (kind == 0 || kind == 1 || kind == 2) ? 3 : obs_width;
+    const int meas_width = (kind == SENSOR_GYROSCOPE || kind == SENSOR_MAGNETOMETER ||
+                            kind == SENSOR_AUTONOMOUS_STAR_TRACKER)
+                               ? 3
+                               : obs_width;
     Eigen::MatrixXd s_r = sensor_noise_sqrt_dyn(sensor, meas_width);
 
     Eigen::MatrixXd dz_pts(count, meas_width);
     Eigen::VectorXd residual(meas_width);
 
-    if (kind == 0) {
+    if (kind == SENSOR_GYROSCOPE) {
       const Q mount_q = (detail::quat(sensor.misalignment) *
                          detail::quat(sensor.orientation))
                             .normalized();
@@ -478,7 +484,7 @@ AugmentedState step_impl(
       for (int j = 0; j < 3; ++j) {
         residual[j] = observed[j] - z_mean[j];
       }
-    } else if (kind == 2) {
+    } else if (kind == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Q mount_q = (detail::quat(sensor.misalignment) *
                          detail::quat(sensor.orientation))
                             .normalized();
@@ -525,7 +531,7 @@ AugmentedState step_impl(
                        "predicted measurement is not finite");
         continue;
       }
-      if (kind == 4 || kind == 5) {
+      if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) {
         Eigen::VectorXd z_mean(meas_width);
         for (int c = 0; c < meas_width; ++c) {
           z_mean[c] = circular_mean(
@@ -663,13 +669,13 @@ AugmentedAttitudeSRUKF::sample_augmented_srukf(
     if (mag_fields_i.rows() == times.size() && mag_fields_i.cols() == 3) {
       mag = mag_fields_i.row(row).transpose();
       for (auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           s.reference = mag;
         }
       }
     } else {
       for (const auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           mag = s.reference;
           break;
         }

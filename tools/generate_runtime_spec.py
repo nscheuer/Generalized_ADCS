@@ -31,6 +31,12 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
     magnetic = list(spec["magnetic"].values())
     if any(type(code) is not int for code in magnetic) or len(set(magnetic)) != len(magnetic):
         raise ValueError("magnetic IDs must be unique integers")
+    families = _code_families(spec)
+    slots = spec["obc_work"]
+    if any(type(slot) is not int or slot < 0 for slot in slots.values()):
+        raise ValueError("obc_work slots must be nonnegative integers")
+    if len(set(slots.values())) != len(slots):
+        raise ValueError("obc_work slots must be unique")
     conditions = {}
     for group, prefix in (("conditions", "COND"), ("monitors", "FDIR")):
         values = spec[group]
@@ -54,12 +60,23 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
         cpp.append(f"inline constexpr int {name} = {value};")
         rust.append(f"pub const {name}: i64 = {value};")
         py.append(f"{name} = {value}")
+    for name, value in slots.items():
+        cpp.append(f"inline constexpr std::size_t {name} = {value};")
+        rust.append(f"pub const {name}: usize = {value};")
+        py.append(f"{name} = {value}")
+    work_base = max(slots.values()) + 1
+    cpp.append(f"inline constexpr std::size_t OBC_WORK_BASE = {work_base};")
+    rust.append(f"pub const OBC_WORK_BASE: usize = {work_base};")
+    py.append(f"OBC_WORK_BASE = {work_base}")
+    cpp.insert(2, "#include <cstddef>")
     cpp += [f"inline constexpr double R_EARTH_M = {radius};", "} // namespace omni::hardware::obc"]
     rust.append(f"pub const R_EARTH_M: f64 = {radius};")
     yield "cpp/hardware/OBC_subsystem/condition_codes.hpp", cpp
     yield "rust/hardware/OBC_subsystem/condition_codes.rs", rust
 
-    cpp = [f"// {NOTICE}", "#pragma once"]
+    yield from _code_files(spec, families, sensors, py)
+
+    cpp = [f"// {NOTICE}", "#pragma once", '#include "runtime_codes.hpp"']
     cpp.extend(sorted(f'#include "sensors/{s["name"]}.hpp"' for s in sensors))
     cpp.extend(["#include <array>", "#include <variant>", "", "namespace omni::hardware {"])
     variant = ", ".join(f"sensors::{s['cls']}" for s in sensors)
@@ -87,10 +104,8 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
     py.append(f"WIDTHS = ({widths}{',' if n == 1 else ''})")
     rust.append(f"pub const SENSOR_WIDTH: [usize; {n}] = [{widths}];")
     cpp.append(f"inline constexpr std::array<int, {n}> sensor_widths = {{{widths}}};")
-    for key, value in spec["magnetic"].items():
-        cpp.append(f"inline constexpr int MAGNETIC_{key} = {value};")
-        rust.append(f"pub const MAGNETIC_{key}: i32 = {value};")
-        py.append(f"MAGNETIC_{key} = {value}")
+    for sensor in sensors:
+        rust.append(f"pub const SENSOR_{sensor['name'].upper()}: usize = {sensor['kind']};")
     offset = 0
     for name, width in spec["state"].items():
         py.append(f"{name} = slice({offset}, {offset + width})")
@@ -106,6 +121,76 @@ def generated_files(spec_path: Path = ROOT / "tools/runtime_spec.json"):
     yield "cpp/hardware/ADCS_subsystem/sensor_layout.hpp", cpp
     yield "rust/propagation/coupled_propagators/sensor_layout.rs", rust
     yield "shared/_runtime_spec.py", py
+
+
+# Code families shared by the three backends: (spec key, prefix, Rust type).
+# Python and C++ use plain integers; Rust uses the type of the fields it compares.
+CODE_FAMILIES = (
+    ("controllers", "CTRL", "i32"),
+    ("goals", "GOAL", "i32"),
+    ("estimators", "EST", "i32"),
+    ("atmosphere", "ATMOSPHERE", "i32"),
+    ("magnetic", "MAGNETIC", "i32"),
+)
+# The compiled backends pack goal parameters into GOAL_PARAM_WIDTH slots. The
+# Python goal table keeps its own wider row with the pointing axis, so Python
+# receives only CTRL_PARAM_WIDTH.
+PARAM_WIDTHS = (
+    ("controller_param_width", "CTRL_PARAM_WIDTH"),
+    ("goal_param_width", "GOAL_PARAM_WIDTH"),
+)
+
+
+def _code_families(spec):
+    """Validate every integer code family before any file is produced."""
+    families = {}
+    for key, prefix, _ in CODE_FAMILIES:
+        values = spec[key]
+        if not values or any(type(code) is not int or code < 0 for code in values.values()):
+            raise ValueError(f"{key} IDs must be nonnegative integers")
+        if len(set(values.values())) != len(values):
+            raise ValueError(f"{key} IDs must be unique")
+        if any(not name.isidentifier() or name != name.upper() for name in values):
+            raise ValueError(f"{key} names must be upper-case identifiers")
+        families[key] = {f"{prefix}_{name}": code for name, code in values.items()}
+    for key, _ in PARAM_WIDTHS:
+        if type(spec[key]) is not int or spec[key] < 1:
+            raise ValueError(f"{key} must be a positive integer")
+    return families
+
+
+def _code_files(spec, families, sensors, py):
+    """Return the ADCS code headers and extend the Python table in place."""
+    cpp = [f"// {NOTICE}", "#pragma once", "", "namespace omni::hardware {"]
+    rust = [f"// {NOTICE}", "// Sensor kinds use i64, the type of the estimator measurement codes."]
+    for sensor in sensors:
+        name = f"SENSOR_{sensor['name'].upper()}"
+        cpp.append(f"inline constexpr int {name} = {sensor['kind']};")
+        rust.append(f"pub const {name}: i64 = {sensor['kind']};")
+        py.append(f"{name} = {sensor['kind']}")
+    for key, prefix, rust_type in CODE_FAMILIES:
+        if prefix == "CTRL":
+            continue
+        for name, code in families[key].items():
+            cpp.append(f"inline constexpr int {name} = {code};")
+            rust.append(f"pub const {name}: {rust_type} = {code};")
+            py.append(f"{name} = {code}")
+    cpp.append(f"inline constexpr int GOAL_PARAM_WIDTH = {spec['goal_param_width']};")
+    rust.append(f"pub const GOAL_PARAM_WIDTH: usize = {spec['goal_param_width']};")
+    cpp += ["} // namespace omni::hardware", "", "namespace omni::hardware::controllers {"]
+    for name, code in families["controllers"].items():
+        cpp.append(f"inline constexpr int {name} = {code};")
+        rust.append(f"pub const {name}: i32 = {code};")
+        py.append(f"{name} = {code}")
+    width = spec["controller_param_width"]
+    cpp += [
+        f"inline constexpr int CTRL_PARAM_WIDTH = {width};",
+        "} // namespace omni::hardware::controllers",
+    ]
+    rust.append(f"pub const CTRL_PARAM_WIDTH: usize = {width};")
+    py.append(f"CTRL_PARAM_WIDTH = {width}")
+    yield "cpp/hardware/ADCS_subsystem/runtime_codes.hpp", cpp
+    yield "rust/hardware/ADCS_subsystem/runtime_codes.rs", rust
 
 
 def main():

@@ -16,20 +16,23 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
+from GenADCS.backends.shared import _runtime_spec as runtime_codes
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
         SensorConfig,
     )
 
-CTRL_NONE = 0
-CTRL_BDOT = 1
-CTRL_BCROSS = 2
-CTRL_ATTITUDE = 3
-CTRL_LOVERA = 4
-CTRL_WISNIEWSKI = 5
-CTRL_MAGSPIN = 6
-CTRL_CUSTOM = 7
+# Controller kind codes, generated from tools/runtime_spec.json.
+CTRL_NONE = runtime_codes.CTRL_NONE
+CTRL_BDOT = runtime_codes.CTRL_BDOT
+CTRL_BCROSS = runtime_codes.CTRL_BCROSS
+CTRL_ATTITUDE = runtime_codes.CTRL_ATTITUDE
+CTRL_LOVERA = runtime_codes.CTRL_LOVERA
+CTRL_WISNIEWSKI = runtime_codes.CTRL_WISNIEWSKI
+CTRL_MAGSPIN = runtime_codes.CTRL_MAGSPIN
+CTRL_CUSTOM = runtime_codes.CTRL_CUSTOM
+CTRL_WISNIEWSKI_PD = runtime_codes.CTRL_WISNIEWSKI_PD
 
 
 @njit(cache=True, nogil=True, inline="always")

@@ -30,6 +30,10 @@ mod propagators_py;
 mod separate_solver_py;
 
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/runtime_codes.rs"]
+mod runtime_codes;
+
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/base.rs"]
 mod base;
 #[allow(dead_code)]

@@ -7,6 +7,9 @@ Ordinary Differential Equations I: Nonstiff Problems", 2nd rev. ed., Springer,
 """
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    EST_NONE,
+)
 from numba import njit
 from numpy.typing import ArrayLike
 
@@ -1043,7 +1046,7 @@ class CoupledDOP853Propagator:
 
         if tf == 0.0:
             result: tuple[np.ndarray, ...] = (np.array([0.0]), y.reshape(1, y.size))
-            if np.any(est_rt.kinds != 0) or orbit_rt.kind:
+            if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind:
                 result = (*result, clean, reading, estimates)
             elif sensor_every:
                 result = (*result, clean, reading)
@@ -1251,7 +1254,7 @@ class CoupledDOP853Propagator:
             if ctrl_log_flags & 64:
                 cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
         result = (times, states)
-        if np.any(est_rt.kinds != 0) or orbit_rt.kind:
+        if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind:
             result = (*result, clean, reading, estimates)
         elif sensor_every:
             result = (*result, clean, reading)

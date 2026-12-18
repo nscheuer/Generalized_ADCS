@@ -7,6 +7,7 @@ mod adcs_subsystem_py;
 pub mod controllers;
 pub mod estimator;
 pub mod goals;
+pub mod runtime_codes;
 pub mod sensors;
 pub mod state_machine;
 pub mod state_machine_py;

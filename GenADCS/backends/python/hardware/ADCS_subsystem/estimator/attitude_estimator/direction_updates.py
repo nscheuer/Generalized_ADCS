@@ -1,6 +1,12 @@
 """Shared magnetic and optical attitude corrections for EKF and MEKF."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 from numpy.typing import NDArray
 from ...sensors.kernels import (
@@ -43,7 +49,7 @@ def measurement(q, i, config, references):
         starts,
     ) = config
     kind = code[i]
-    if kind == 1:
+    if kind == SENSOR_MAGNETOMETER:
         return vector_measurement(
             references[0],
             q,
@@ -55,7 +61,7 @@ def measurement(q, i, config, references):
             True,
             False,
         )
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         return np.array(
             [
                 scalar_sun_measurement(
@@ -73,7 +79,7 @@ def measurement(q, i, config, references):
                 )
             ]
         )
-    direction = references[1] if kind == 4 else references[2]
+    direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
     if not fine_direction_available(direction, q, ori[i], mis[i], fov[i], True, True):
         return np.full(2, np.nan)
     return fine_direction_measurement(
@@ -164,11 +170,11 @@ def non_detection_valid(i, config, references, sun_lit):
     has no such condition: it is silent only when the Earth is out of view.
     """
     kind = config[0][i]
-    if (kind != 4 and kind != 5) or not config[8][i]:
+    if (kind != SENSOR_FINE_SUN_SENSOR and kind != SENSOR_FINE_EARTH_SENSOR) or not config[8][i]:
         return False
-    if kind == 4 and not sun_lit:
+    if kind == SENSOR_FINE_SUN_SENSOR and not sun_lit:
         return False
-    direction = references[1] if kind == 4 else references[2]
+    direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
     if not np.all(np.isfinite(direction)) or not np.dot(direction, direction) > 0.0:
         return False
     for axis in range(2):
@@ -223,8 +229,8 @@ def ungated_measurement(q, i, config, references):
     target. They gate on the reading instead.
     """
     kind = config[0][i]
-    if kind == 4 or kind == 5:
-        direction = references[1] if kind == 4 else references[2]
+    if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
+        direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
         return fine_direction_measurement(
             direction,
             q,
@@ -286,9 +292,14 @@ def update(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     for i in range(config[0].size):
         kind = config[0][i]
-        if not config[8][i] or kind not in (1, 3, 4, 5):
+        if not config[8][i] or kind not in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        width = 3 if kind == 1 else (1 if kind == 3 else 2)
+        width = 3 if kind == SENSOR_MAGNETOMETER else (1 if kind == SENSOR_COARSE_SUN_SENSOR else 2)
         observed = readings[config[9][i] : config[9][i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -319,7 +330,7 @@ def update(
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T
-        if kind == 3:
+        if kind == SENSOR_COARSE_SUN_SENSOR:
             # A clipped reading is not a point on the cosine law: use the
             # moments of the clipped reading. Far from the limits this
             # returns (expected, 1, noise variance) and changes nothing.
@@ -328,11 +339,11 @@ def update(
             )
             h *= slope
         residual = observed - expected
-        if kind == 4 or kind == 5:
+        if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi
         innovation = h @ p @ h.T + r
         projection = None
-        if kind == 1:
+        if kind == SENSOR_MAGNETOMETER:
             projection = magnetic_projection(
                 expected, observed, config[3][i, :3], config[7][i, 0], config[4][i, :3, :3]
             )
@@ -390,7 +401,7 @@ def update(
         # Avoid amplifying cancellation in A P A.T when R is smaller than
         # sqrt(eps) times the projected variance scale (half the digits lost).
         cols = 4 if full else 3
-        if kind == 3 and r[0, 0] < (
+        if kind == SENSOR_COARSE_SUN_SENSOR and r[0, 0] < (
             np.sqrt(np.finfo(np.float64).eps) * np.sum(h * h) * np.max(np.diag(p)[:cols])
         ):
             al = a @ _direction_factor(p)

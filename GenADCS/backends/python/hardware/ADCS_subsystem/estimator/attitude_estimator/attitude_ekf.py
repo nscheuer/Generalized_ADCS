@@ -1,6 +1,14 @@
 """Seven-state quaternion EKF. Numerical work stays in Numba kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -217,16 +225,23 @@ def step(
     (code, orientation, misalignment, bias, chol, _normal, _fov, _scalars,
      enabled, offsets, _counts, _starts) = sensor_config
     for i in range(code.size):
-        if enabled[i] and (code[i] == 1 or code[i] == 3 or code[i] == 4 or code[i] == 5):
+        if enabled[i] and (
+            code[i] == SENSOR_MAGNETOMETER
+            or code[i] == SENSOR_COARSE_SUN_SENSOR
+            or code[i] == SENSOR_FINE_SUN_SENSOR
+            or code[i] == SENSOR_FINE_EARTH_SENSOR
+        ):
             q, w, p = update_direction(
                 q, w, p, readings, sensor_config, references, True, i, flags, diagnostics, skipped
             )
             continue
-        if not enabled[i] or (code[i] != 0 and code[i] != 2):
+        if not enabled[i] or (
+            code[i] != SENSOR_GYROSCOPE and code[i] != SENSOR_AUTONOMOUS_STAR_TRACKER
+        ):
             continue
         kind = code[i]
-        value = readings[offsets[i]:offsets[i] + (3 if kind == 0 else 4)]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        value = readings[offsets[i] : offsets[i] + (3 if kind == SENSOR_GYROSCOPE else 4)]
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -238,7 +253,7 @@ def step(
                 for k in range(3):
                     r[a, b] += chol[i, a, k] * chol[i, b, k]
         h = np.zeros((3, 7))
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             h[:, 4:] = mount
             residual = value - bias[i, :3] - mount @ w
         else:

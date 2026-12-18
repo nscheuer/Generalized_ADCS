@@ -52,7 +52,7 @@ struct MagneticProjection {
 inline std::optional<MagneticProjection>
 magnetic_projection(const Sensor &sensor, const Eigen::VectorXd &expected,
                     const Eigen::VectorXd &observed) {
-  if (sensor.code != 1 || expected.cwiseAbs().maxCoeff() >= sensor.saturation ||
+  if (sensor.code != SENSOR_MAGNETOMETER || expected.cwiseAbs().maxCoeff() >= sensor.saturation ||
       observed.cwiseAbs().maxCoeff() >= sensor.saturation)
     return std::nullopt;
   const Eigen::Vector3d field = expected - sensor.bias;
@@ -185,12 +185,12 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   const Eigen::Vector3d direction = mount.toRotationMatrix() *
                                     attitude.normalized().toRotationMatrix() *
                                     sensor.reference;
-  if (sensor.code == 1) {
+  if (sensor.code == SENSOR_MAGNETOMETER) {
     return (direction + sensor.bias)
         .cwiseMax(-sensor.saturation)
         .cwiseMin(sensor.saturation);
   }
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
     if (!clipped) {
@@ -243,9 +243,10 @@ inline double outside_fov_angle(const Sensor &sensor,
 // condition under which the Sun sensors are sampled. The Earth sensor has no
 // such condition: it is silent only when the Earth is out of view.
 inline bool non_detection_valid(const Sensor &sensor, bool sun_lit) {
-  if ((sensor.code != 4 && sensor.code != 5) || !sensor.enabled)
+  if ((sensor.code != SENSOR_FINE_SUN_SENSOR && sensor.code != SENSOR_FINE_EARTH_SENSOR) ||
+      !sensor.enabled)
     return false;
-  if (sensor.code == 4 && !sun_lit)
+  if (sensor.code == SENSOR_FINE_SUN_SENSOR && !sun_lit)
     return false;
   if (!sensor.reference.allFinite() || !(sensor.reference.squaredNorm() > 0.0))
     return false;
@@ -315,7 +316,7 @@ inline DirectionCorrection correct_direction(const State &prior,
   const int n = full ? 7 : 6;
   const Eigen::Index width = observed.size();
   // The coarse Sun sensor is linearised before its clip; see below.
-  const bool clipped = sensor.code != 3;
+  const bool clipped = sensor.code != SENSOR_COARSE_SUN_SENSOR;
   const double epsilon = 1e-7;
   Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
   for (int j = 0; j < (full ? 4 : 3); ++j) {
@@ -347,7 +348,7 @@ inline DirectionCorrection correct_direction(const State &prior,
   if (!expected.allFinite() || !observed.allFinite())
     throw std::invalid_argument("direction prediction or observation is non-finite");
   double coarse_sun_noise = sensor.noise_std * sensor.noise_std;
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     // A clipped reading is not a point on the cosine law: use the moments of
     // the clipped reading. Far from the limits this changes nothing.
     const CensoredTerms terms = coarse_sun_censoring(
@@ -358,13 +359,13 @@ inline DirectionCorrection correct_direction(const State &prior,
     coarse_sun_noise = terms.noise;
   }
   Eigen::VectorXd residual = observed - expected;
-  if (sensor.code == 4 || sensor.code == 5)
+  if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR)
     for (Eigen::Index i = 0; i < width; ++i)
       residual[i] = std::remainder(residual[i], 2 * 3.14159265358979323846);
   Eigen::MatrixXd r =
       sensor.noise_cholesky.topLeftCorner(width, width) *
       sensor.noise_cholesky.topLeftCorner(width, width).transpose();
-  if (sensor.code == 3)
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR)
     r(0, 0) = coarse_sun_noise;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
   Eigen::MatrixXd gain;
@@ -396,7 +397,7 @@ inline DirectionCorrection correct_direction(const State &prior,
   Eigen::MatrixXd p;
   const Eigen::Index cols = full ? 4 : 3;
   // Below sqrt(eps) the direct product can lose half its significant digits.
-  if (sensor.code == 3 &&
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR &&
       coarse_sun_noise < std::sqrt(std::numeric_limits<double>::epsilon()) * h.squaredNorm() *
                              prior.covariance.diagonal().head(cols).maxCoeff()) {
     const Eigen::MatrixXd al = a * direction_factor(prior.covariance);

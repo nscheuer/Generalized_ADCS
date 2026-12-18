@@ -931,7 +931,7 @@ impl ControlLoopContext {
                 &mut self.wheel_commands,
                 &mut self.dipole_commands,
                 goal_axis,
-            );
+            )?;
 
             if (self.ctrl_log_flags & 4) != 0 {
                 self.scratch_ctrl[7..10].copy_from_slice(&tau_ff);

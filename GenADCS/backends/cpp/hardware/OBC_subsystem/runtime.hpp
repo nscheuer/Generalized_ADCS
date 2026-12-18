@@ -22,8 +22,6 @@
 namespace omni::hardware::obc {
 
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
-inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
-inline constexpr std::size_t OBC_WORK_BASE = 6;
 
 class GoalTable {
 public:

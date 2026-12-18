@@ -1,6 +1,15 @@
 """Prepare C backend model data for the native coupled integrators."""
 from types import SimpleNamespace
 
+from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_NONE,
+    ATMOSPHERE_NRLMSISE00,
+    ATMOSPHERE_SMAD,
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 import numpy as np
 from GenADCS.backends.cpp.dynamics._body_disturbances import prepare_body_disturbances
@@ -32,7 +41,7 @@ _SUPPORTED_TORQUE_NAMES = frozenset({
     "ConstantTorqueModel",
 })
 
-_ATMOSPHERE_KINDS = {"NRLMSISE00": 1, "SMADAtmosphere": 2}
+_ATMOSPHERE_KINDS = {"NRLMSISE00": ATMOSPHERE_NRLMSISE00, "SMADAtmosphere": ATMOSPHERE_SMAD}
 
 
 def _atmosphere_fields(atmosphere, has_drag):
@@ -40,13 +49,17 @@ def _atmosphere_fields(atmosphere, has_drag):
     if atmosphere is None:
         if has_drag:
             raise ValueError("drag requires environment.atmosphere")
-        return {"atmosphere_kind": 0, "atmosphere_altitude_km": np.empty(0), "atmosphere_density": np.empty(0)}
-    kind = _ATMOSPHERE_KINDS.get(type(atmosphere).__name__, 0)
+        return {
+            "atmosphere_kind": ATMOSPHERE_NONE,
+            "atmosphere_altitude_km": np.empty(0),
+            "atmosphere_density": np.empty(0),
+        }
+    kind = _ATMOSPHERE_KINDS.get(type(atmosphere).__name__, ATMOSPHERE_NONE)
     if has_drag and not is_builtin_environment_model(atmosphere, _ATMOSPHERE_KINDS):
         raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
-    if kind == 2:
+    if kind == ATMOSPHERE_SMAD:
         return {
-            "atmosphere_kind": 2,
+            "atmosphere_kind": ATMOSPHERE_SMAD,
             "atmosphere_altitude_km": np.ascontiguousarray(atmosphere.altitude_range, dtype=np.float64),
             "atmosphere_density": np.ascontiguousarray(atmosphere.rho_range, dtype=np.float64),
         }
@@ -172,7 +185,15 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
         **space_weather_runtime(
             environment.atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
         ),
-        magnetic_kind=(2 if type(environment.magnetic_field).__name__ == "CHAOS8" else 3 if type(environment.magnetic_field).__name__ == "WMM" else 1) if environment.magnetic_field is not None else 0,
+        magnetic_kind=(
+            MAGNETIC_CHAOS8
+            if type(environment.magnetic_field).__name__ == "CHAOS8"
+            else MAGNETIC_WMM
+            if type(environment.magnetic_field).__name__ == "WMM"
+            else MAGNETIC_IGRF14
+        )
+        if environment.magnetic_field is not None
+        else MAGNETIC_NONE,
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
         wheel_axes=actuators.wheel_axes,
         wheel_inertias=actuators.wheel_inertias,

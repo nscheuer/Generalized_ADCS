@@ -77,13 +77,19 @@ from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivati
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
 from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_NONE,
+    ATMOSPHERE_NRLMSISE00,
+    ATMOSPHERE_SMAD,
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
 from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
-# Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
-ATMOSPHERE_NRLMSISE00 = 1
-ATMOSPHERE_SMAD = 2
 
 
 def _prepared_array(model: object, attribute: str) -> np.ndarray:
@@ -381,15 +387,15 @@ def _environment_conditions(
             if need_illumination:
                 illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
     if need_field:
-        if p.magnetic_kind == 1:
+        if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 3:
+        elif p.magnetic_kind == MAGNETIC_WMM:
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 2:
+        elif p.magnetic_kind == MAGNETIC_CHAOS8:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -1050,7 +1056,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
-    atmosphere_kind = 0
+    atmosphere_kind = ATMOSPHERE_NONE
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
     if uses_nrl:
@@ -1069,13 +1075,13 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         zonals[:] = zonal_model.coefficients_for_radius(radius)
     magnetic = environment.magnetic_field
     magnetic_kind = (
-        1
+        MAGNETIC_IGRF14
         if isinstance(magnetic, IGRF14)
-        else 2
+        else MAGNETIC_CHAOS8
         if isinstance(magnetic, CHAOS8)
-        else 3
+        else MAGNETIC_WMM
         if isinstance(magnetic, WMM)
-        else 0
+        else MAGNETIC_NONE
     )
     dipole = residual_dipole_model.dipole_b if residual_dipole else np.zeros(3)
     ephemeris_segments = (

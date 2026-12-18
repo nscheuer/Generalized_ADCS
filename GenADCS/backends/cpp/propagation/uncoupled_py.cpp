@@ -191,14 +191,14 @@ goal_field_model(const std::vector<int> &goal_kinds,
   if (runtime.wmm) {
     return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.wmm.get());
   }
-  if (runtime.magnetic_kind == 1) {
+  if (runtime.magnetic_kind == hardware::MAGNETIC_IGRF14) {
     return std::make_shared<omni::environment::IGRF14>();
   }
-  if (runtime.magnetic_kind == 2) {
+  if (runtime.magnetic_kind == hardware::MAGNETIC_CHAOS8) {
     return std::make_shared<omni::environment::CHAOS8>(
         runtime.magnetic_include_static);
   }
-  if (runtime.magnetic_kind == 3) {
+  if (runtime.magnetic_kind == hardware::MAGNETIC_WMM) {
     return std::make_shared<omni::environment::WMM>();
   }
   throw py::value_error("BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
@@ -753,10 +753,10 @@ std::vector<std::string> set_sensor_enabled(const std::vector<hardware::Sensor> 
           using T = std::decay_t<decltype(dev)>;
           en = dev.enabled;
           if constexpr (std::is_same_v<T, hardware::sensors::Gyroscope>) {
-            code = 0;
+            code = hardware::SENSOR_GYROSCOPE;
             tname = "Gyroscope";
           } else if constexpr (std::is_same_v<T, hardware::sensors::Magnetometer>) {
-            code = 1;
+            code = hardware::SENSOR_MAGNETOMETER;
             tname = "Magnetometer";
           } else if constexpr (std::is_same_v<T, hardware::sensors::AutonomousStarTracker>) {
             tname = "AutonomousStarTracker";
@@ -780,7 +780,7 @@ std::vector<std::string> set_sensor_enabled(const std::vector<hardware::Sensor> 
         sensors[i]);
     ctx.sensor_enabled.push_back(en);
     sensor_names.push_back(tname);
-    if (code == 0 || code == 1) {
+    if (code == hardware::SENSOR_GYROSCOPE || code == hardware::SENSOR_MAGNETOMETER) {
       // offset will be matched below
     }
   }
@@ -805,10 +805,10 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
           int code = -1;
           int width = 0;
           if constexpr (std::is_same_v<T, hardware::sensors::Gyroscope>) {
-            code = 0;
+            code = hardware::SENSOR_GYROSCOPE;
             width = 3;
           } else if constexpr (std::is_same_v<T, hardware::sensors::Magnetometer>) {
-            code = 1;
+            code = hardware::SENSOR_MAGNETOMETER;
             width = 3;
           } else if constexpr (std::is_same_v<T, hardware::sensors::AutonomousStarTracker>) {
             width = 4;
@@ -820,7 +820,7 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
             width = 2;
           }
           if (width > 0) {
-            if (code == 0 || code == 1) {
+            if (code == hardware::SENSOR_GYROSCOPE || code == hardware::SENSOR_MAGNETOMETER) {
               auto &entry = ctx.ctrl_sensor_config[sensor_i];
               entry.code = code;
               entry.enabled = ctx.sensor_enabled[sensor_i];

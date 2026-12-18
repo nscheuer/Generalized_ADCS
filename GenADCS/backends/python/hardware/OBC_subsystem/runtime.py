@@ -15,6 +15,8 @@ from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M as
 from GenADCS.backends.shared._runtime_spec import (
     CONDITION_CODE_MIN,
     CONDITION_CODE_MAX,
+    ESTIMATOR_FAILED_SLOT,
+    OBC_WORK_BASE,
     FDIR_ANGULAR_RATE as _FDIR_ANGULAR_RATE,
     FDIR_WHEEL_SAT as _FDIR_WHEEL_SAT,
     FDIR_ACE as _FDIR_ACE,
@@ -110,8 +112,6 @@ from .state_machine import (
 
 _CONDITION_STACK_SIZE = 32
 
-OBC_EST_FAILED = 5
-_OBC_WORK_BASE = 6
 
 # A timed transition: duration (s), target state, priority, source states.
 _Timer = tuple[float, int, int, list[int]]
@@ -913,7 +913,7 @@ def prepare_obc(
     # auto_target.
     timers = conditions.after_timers + duration_timers
     n_hold_timers = len(conditions.hold_sources)
-    fdir = _fdir_arrays(obc.fdir, tree, _OBC_WORK_BASE + n_hold_timers + len(timers))
+    fdir = _fdir_arrays(obc.fdir, tree, OBC_WORK_BASE + n_hold_timers + len(timers))
 
     return OBCRuntime(
         enabled=True,
@@ -947,15 +947,15 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     current state. ``next_fov_t`` is reserved for layout compatibility.
     """
     n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
-    after_base = _OBC_WORK_BASE + runtime.n_hold_timers
+    after_base = OBC_WORK_BASE + runtime.n_hold_timers
     work = np.empty(after_base + runtime.n_after_timers + n_ace, dtype=np.float64)
     work[0] = float(runtime.initial_state)
     work[1] = 0.0
     work[2] = np.inf
     work[3] = 0.0
     work[4] = 0.0  # Retain the work array layout for existing callers.
-    work[OBC_EST_FAILED] = 0.0
-    for i in range(_OBC_WORK_BASE, work.size):
+    work[ESTIMATOR_FAILED_SLOT] = 0.0
+    for i in range(OBC_WORK_BASE, work.size):
         work[i] = -1.0
     for i in range(runtime.n_after_timers):
         if runtime.after_src_mask[i, runtime.initial_state]:
@@ -968,7 +968,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
 @njit(cache=True, nogil=True, inline="always")
 def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
     """Store the earliest deadline of the timed transitions of ``state``."""
-    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    after_base = OBC_WORK_BASE + obc.n_hold_timers
     next_t = np.inf
     for i in range(obc.n_after_timers):
         if obc.after_target[i] >= 0 and obc.after_src_mask[i, state]:
@@ -994,10 +994,10 @@ def _enter_state(
     for i in range(obc.n_hold_timers):
         keep = prev != target and obc.hold_src_mask[i, prev] and obc.hold_src_mask[i, target]
         if not keep:
-            work[_OBC_WORK_BASE + i] = -1.0
+            work[OBC_WORK_BASE + i] = -1.0
     # The clocks of the timed transitions follow the same rule: one starts when
     # its source set is entered and stops when the set is left.
-    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    after_base = OBC_WORK_BASE + obc.n_hold_timers
     for i in range(obc.n_after_timers):
         if obc.after_src_mask[i, target]:
             keep = prev != target and obc.after_src_mask[i, prev]
@@ -1030,7 +1030,7 @@ def _restart_fired_timers(
     the target lies inside its own source set (a parent-level or ``*``
     transition into one of its own leaves).
     """
-    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    after_base = OBC_WORK_BASE + obc.n_hold_timers
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         if kind == _COND_AFTER:
@@ -1038,7 +1038,7 @@ def _restart_fired_timers(
             if obc.after_src_mask[idx, state]:
                 work[after_base + idx] = elapsed_s
         elif kind == _COND_HOLD_FOR:
-            work[_OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
+            work[OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -1152,11 +1152,11 @@ def _eval_cond_rpn(
             sp += 1
         elif kind == _COND_AFTER:
             # The clock of this transition, started when its source set was entered.
-            start_t = work[_OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
+            start_t = work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
             stack[sp] = start_t >= 0.0 and time_reached(elapsed_s, start_t + param)
             sp += 1
         elif kind == _COND_HOLD_FOR:
-            slot = _OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
+            slot = OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
             if stack[sp - 1]:
                 if work[slot] < 0.0:
                     work[slot] = elapsed_s
@@ -1220,7 +1220,7 @@ def _eval_cond_rpn(
             stack[sp] = rate_err > param
             sp += 1
         elif kind == _COND_EST_FAILED:
-            stack[sp] = work[OBC_EST_FAILED] != 0.0
+            stack[sp] = work[ESTIMATOR_FAILED_SLOT] != 0.0
             sp += 1
         elif kind == _COND_EST_VALID:
             stack[sp] = est_valid
@@ -1439,7 +1439,7 @@ def _step_obc_core(
         # mode), then to declaration order. None fires on a tick a telecommand
         # already switched the state.
         if entered_state < 0 and time_reached(elapsed_s, work[2]):
-            after_base = _OBC_WORK_BASE + obc.n_hold_timers
+            after_base = OBC_WORK_BASE + obc.n_hold_timers
             best = -1
             best_prio = 0
             best_deadline = 0.0

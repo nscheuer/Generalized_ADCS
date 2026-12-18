@@ -1,3 +1,7 @@
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
@@ -512,9 +516,9 @@ pub(crate) fn parse_bias_map(
             continue;
         }
         let expected = match *code {
-            0 | 1 => 3,
-            3 => 1,
-            4 | 5 => 2,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_COARSE_SUN_SENSOR => 1,
+            SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => 2,
             _ => 0,
         };
         if expected == 0 || width != expected || offset < 0 || offset > n_bias as isize - width {

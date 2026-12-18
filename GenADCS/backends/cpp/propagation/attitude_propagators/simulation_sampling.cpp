@@ -65,12 +65,13 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
             entry.orientation[i] = device.orientation[i];
             entry.misalignment[i] = device.misalignment[i];
           }
-          if constexpr (!std::is_same_v<
-                            T, omni::hardware::sensors::CoarseSunSensor>) {
-            for (int i = 0; i < (entry.code == 2 ? 3 : width); ++i) {
-              if (entry.code != 2)
+          if constexpr (!std::is_same_v<T, omni::hardware::sensors::CoarseSunSensor>) {
+            for (int i = 0;
+                 i < (entry.code == hardware::SENSOR_AUTONOMOUS_STAR_TRACKER ? 3 : width); ++i) {
+              if (entry.code != hardware::SENSOR_AUTONOMOUS_STAR_TRACKER)
                 entry.bias[i] = device.bias[i];
-              for (int j = 0; j < (entry.code == 2 ? 3 : width); ++j)
+              for (int j = 0;
+                   j < (entry.code == hardware::SENSOR_AUTONOMOUS_STAR_TRACKER ? 3 : width); ++j)
                 entry.noise_cholesky(i, j) = device.noise_cholesky[i][j];
             }
           } else {
@@ -294,7 +295,8 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
       ensure_process_environment(e);
     if (fields.count("expected_reading_missing")) {
       for (const auto &device : devices_) {
-        if (device.code == 4 || device.code == 5)
+        if (device.code == hardware::SENSOR_FINE_SUN_SENSOR ||
+            device.code == hardware::SENSOR_FINE_EARTH_SENSOR)
           expected_missing_.push_back(0.0);
       }
       scratch_["expected_reading_missing"] = Eigen::MatrixXd::Constant(
@@ -374,15 +376,15 @@ void SimulationSampler::load_process_model(
       runtime_.mu);
 }
 void SimulationSampler::ensure_magnetic_model() {
-  if (runtime_.magnetic_kind == 0 || runtime_.igrf || runtime_.chaos ||
+  if (runtime_.magnetic_kind == hardware::MAGNETIC_NONE || runtime_.igrf || runtime_.chaos ||
       runtime_.wmm)
     return;
-  if (runtime_.magnetic_kind == 1) {
+  if (runtime_.magnetic_kind == hardware::MAGNETIC_IGRF14) {
     runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
-  } else if (runtime_.magnetic_kind == 2) {
+  } else if (runtime_.magnetic_kind == hardware::MAGNETIC_CHAOS8) {
     runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
         runtime_.magnetic_include_static);
-  } else if (runtime_.magnetic_kind == 3) {
+  } else if (runtime_.magnetic_kind == hardware::MAGNETIC_WMM) {
     runtime_.wmm = std::make_unique<omni::environment::WMM>();
   }
 }
@@ -447,24 +449,24 @@ void SimulationSampler::count_missing_expected_readings(
   Eigen::MatrixXd &row = scratch_.at("expected_reading_missing");
   Eigen::Index column = 0;
   for (const auto &device : devices_) {
-    if (device.code != 4 && device.code != 5)
+    if (device.code != hardware::SENSOR_FINE_SUN_SENSOR &&
+        device.code != hardware::SENSOR_FINE_EARTH_SENSOR)
       continue;
-    if (device.code == 4 && !sun_checked) {
+    if (device.code == hardware::SENSOR_FINE_SUN_SENSOR && !sun_checked) {
       sun_checked = true;
       sunlit = runtime_.ephemeris &&
                std::get<0>(omni::environment::eclipse_state(
                    pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
     }
-    const Eigen::Vector3d direction = device.code == 4 ? sun : -pos;
+    const Eigen::Vector3d direction = device.code == hardware::SENSOR_FINE_SUN_SENSOR ? sun : -pos;
     const bool expected = kernels::fine_direction_expected(
         {direction[0], direction[1], direction[2]}, {q[0], q[1], q[2], q[3]},
         {device.orientation[0], device.orientation[1], device.orientation[2],
          device.orientation[3]},
-        {device.misalignment[0], device.misalignment[1],
-         device.misalignment[2], device.misalignment[3]},
-        {device.fov[0], device.fov[1]}, attitude_covariance,
-        EXPECTED_READING_MARGIN_SIGMA, device.enabled,
-        device.code == 5 || sunlit);
+        {device.misalignment[0], device.misalignment[1], device.misalignment[2],
+         device.misalignment[3]},
+        {device.fov[0], device.fov[1]}, attitude_covariance, EXPECTED_READING_MARGIN_SIGMA,
+        device.enabled, device.code == hardware::SENSOR_FINE_EARTH_SENSOR || sunlit);
     const bool arrived = readings_.segment<2>(device.offset).allFinite();
     double &count = expected_missing_[static_cast<std::size_t>(column)];
     count = expected && !arrived ? count + 1.0 : 0.0;
@@ -774,11 +776,12 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
     sun_lit = std::get<0>(omni::environment::eclipse_state(
                   pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
   for (auto &device : devices_) {
-    if (device.code == 1)
+    if (device.code == hardware::SENSOR_MAGNETOMETER)
       device.reference = field;
-    else if (device.code == 3 || device.code == 4)
+    else if (device.code == hardware::SENSOR_COARSE_SUN_SENSOR ||
+             device.code == hardware::SENSOR_FINE_SUN_SENSOR)
       device.reference = sun;
-    else if (device.code == 5)
+    else if (device.code == hardware::SENSOR_FINE_EARTH_SENSOR)
       device.reference = -pos;
   }
   std::optional<est::ProcessInputs> inputs;
