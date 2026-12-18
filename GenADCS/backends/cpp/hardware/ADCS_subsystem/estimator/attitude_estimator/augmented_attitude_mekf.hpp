@@ -26,6 +26,24 @@ struct AugmentedConfig {
   Eigen::Matrix3d nominal_inertia = Eigen::Matrix3d::Identity();
 };
 
+/// Angular acceleration of the standalone augmented prediction:
+/// J^-1 (applied + m x B_b + tau_aug - w x (J w + h)), with the estimated
+/// inertia, dipole and torque when they are states.
+Eigen::Vector3d
+omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+          const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+          const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+          const Eigen::Vector3d &mag_field_i);
+/// d omega_dot / d [dtheta, w, aug_state] (3 x (6 + n)), left attitude
+/// error: attitude -J^-1 [m]x[B_b]x; rate J^-1([J w + h]x - [w]x J);
+/// inertia J^-1(-E_k omega_dot - w x E_k w); dipole -J^-1 [B_b]x; torque
+/// J^-1; sensor biases zero.
+Eigen::MatrixXd
+omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                   const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
+                   const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+                   const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i);
+
 class AugmentedAttitudeMEKF : public AttitudeEstimator {
 public:
   AugmentedAttitudeMEKF(
