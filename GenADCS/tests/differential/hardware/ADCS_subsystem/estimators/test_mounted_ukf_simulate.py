@@ -88,6 +88,7 @@ def _run(filter_name: str, backend: str, gyro_first: bool) -> dict[str, np.ndarr
         g.CoupledSolver(g.CoupledRK4Propagator(0.5), tf=3.0, progress=False),
         backend=backend,
         seed=37,
+        model_satellite=satellite,  # the filter knows both misalignments
         resultsformat=g.ResultsFormat(
             **dict.fromkeys(FIELDS, True),
             satellite_attitude=True,

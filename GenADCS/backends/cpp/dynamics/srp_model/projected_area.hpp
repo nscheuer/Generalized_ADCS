@@ -12,8 +12,7 @@ namespace omni::dynamics {
 /// @param illumination Eclipse illumination factor in [0, 1].
 /// @param torque If true, return body-frame torque [N m]; otherwise inertial-frame force [N].
 /// @return SRP force [N] (inertial) or torque [N m] (body).
-V srp(const V &position, const V &sun, const Q &q,
-      const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas,
-      const Eigen::MatrixXd &optical, const Eigen::MatrixXd &arms,
+V srp(const V &position, const V &sun, const QuatVector &q, const Eigen::MatrixXd &normals,
+      const Eigen::VectorXd &areas, const Eigen::MatrixXd &optical, const Eigen::MatrixXd &arms,
       double illumination, bool torque);
 }

@@ -2,7 +2,7 @@
 #include <cmath>
 #include <stdexcept>
 namespace omni::dynamics {
-V gravity_gradient(const V &p, const Q &q, const M &inertia, double mu) {
+V gravity_gradient(const V &p, const QuatVector &q, const M &inertia, double mu) {
   const double radius = p.norm();
   if (radius == 0) {
     throw std::invalid_argument(

@@ -1,4 +1,4 @@
-use math_native::{cross3, qconj, qmul, qnormalize_native};
+use math_native::{cross3, qnormalize_native};
 
 use super::feedback::{finite_gain_matrix, Feedback, GainInput, Mat3, FB_QUATERNION_PD};
 
@@ -23,11 +23,15 @@ pub fn quaternion_pd_step(
     kp: &Mat3,
     kd: &Mat3,
 ) -> [f64; 3] {
-    let mut q_err = qnormalize_native(qmul(q_d, qconj(q))).unwrap_or([1.0, 0.0, 0.0, 0.0]);
+    let mut q_err = qnormalize_native(super::super::controller::feedback_quaternion(q_d, q))
+        .unwrap_or([1.0, 0.0, 0.0, 0.0]);
     if q_err[0] < 0.0 {
         q_err = [-q_err[0], -q_err[1], -q_err[2], -q_err[3]];
     }
-    let q_e = [q_err[1], q_err[2], q_err[3]];
+    let mut q_e = [q_err[1], q_err[2], q_err[3]];
+    if q_err[0] == 0.0 {
+        q_e = super::super::controller::half_turn_axis(q_e);
+    }
     let omega_e = [
         omega[0] - omega_d[0],
         omega[1] - omega_d[1],

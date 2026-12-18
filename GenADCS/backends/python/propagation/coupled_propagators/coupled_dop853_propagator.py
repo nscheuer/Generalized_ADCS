@@ -684,9 +684,11 @@ def _integrate_adaptive_chunk(
 class CoupledDOP853Propagator:
     r"""Adaptive DOP853 for the same coupled dynamics as RK4.
 
-    ``dt`` is the initial proposed step in seconds. ``max_step`` caps later
-    accepted steps. Error is controlled with componentwise absolute tolerance
-    and a common relative tolerance.
+    ``dt`` sets the initial proposed step and the base clock in seconds.
+    ``max_step`` caps every trial. In ``simulate()``, the integrator stops
+    at recording times, so changing ``ResultsFormat.N`` can change the
+    accepted steps and the trajectory. Check convergence at common times
+    with a smaller ``max_step`` and tighter tolerances.
 
     :param dt: Initial proposed integration step size in seconds.
     :type dt: float
@@ -852,7 +854,7 @@ class CoupledDOP853Propagator:
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
-            satellite.adcs.sensors,
+            (model_satellite if model_satellite is not None else satellite).adcs.sensors,
         )
         cov_start, estimates = allocate_estimates(
             sensor_rows,

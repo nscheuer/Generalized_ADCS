@@ -70,25 +70,6 @@ GoalReference free_roll_reference(const Eigen::Ref<const Eigen::VectorXd> &state
   return detail::pointing_reference(state, z, z_dot, unused, unused, boresight, false);
 }
 
-// Minimal rotation taking +Z to the unit boresight (Rodrigues), with the
-// 180 degree flip about +X for -Z. Same matrix as the orbit goals use.
-Eigen::Matrix3d coordinate_boresight_rotation(const Vector3 &boresight) {
-  const double bx = boresight[0];
-  const double by = boresight[1];
-  const double bz = boresight[2];
-  if (bz < -1.0 + 1e-12) {
-    return Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
-  }
-  const double vx = -by;
-  const double vy = bx;
-  const double k = 1.0 / (1.0 + bz);
-  Eigen::Matrix3d rot;
-  rot << 1.0 - vy * vy * k, vx * vy * k, vy, //
-      vx * vy * k, 1.0 - vx * vx * k, -vx,   //
-      -vy, vx, 1.0 - (vx * vx + vy * vy) * k;
-  return rot;
-}
-
 } // namespace
 
 Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg, double alt_km) {
@@ -149,9 +130,10 @@ GoalReference CoordinateGoal::reference(const Eigen::Ref<const Eigen::VectorXd> 
         return coordinate_dcm(pos, vel, jd, target_ecef_m_);
       },
       "coordinate goal is undefined at zero position");
-  if (boresight_[2] < 1.0 - 1e-12) {
-    const Eigen::Matrix3d rot = coordinate_boresight_rotation(boresight_);
-    const Eigen::Matrix3d dcm = omni::rotations::quaternion_to_dcm(ref.first.value());
+  if (boresight_ != Vector3::UnitZ()) {
+    const Eigen::Matrix3d rot = detail::boresight_rotation(boresight_);
+    const Eigen::Matrix3d dcm = coordinate_dcm(
+        state.segment<3>(7), state.segment<3>(10), epoch_jd, target_ecef_m_);
     ref.first = omni::rotations::dcm_to_quaternion(rot * dcm);
     ref.second = rot * *ref.second;
   }

@@ -132,6 +132,7 @@ impl PyCoarseSunSensor {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -194,6 +195,7 @@ impl PyCoarseSunSensor {
     fn set_estimate_bias(&mut self, x: bool) {
         self.inner.estimate_bias = x
     }
+    /// Return the photocell output without noise or bias for an inertial Sun vector.
     #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noiseless_biasfree_measurement(
         &self,
@@ -212,6 +214,7 @@ impl PyCoarseSunSensor {
             None => Ok(self.inner.noiseless_biasfree_measurement(sun, attitude)),
         }
     }
+    /// Return the photocell output with bias only for an inertial Sun vector.
     #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noiseless_biased_measurement(
         &self,
@@ -227,6 +230,7 @@ impl PyCoarseSunSensor {
             None => Ok(self.inner.noiseless_biased_measurement(sun, attitude)),
         }
     }
+    /// Return the photocell output with noise only for an inertial Sun vector.
     #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noisy_biasfree_measurement(
         &self,
@@ -242,6 +246,7 @@ impl PyCoarseSunSensor {
             None => Ok(self.inner.noisy_biasfree_measurement(sun, attitude)),
         }
     }
+    /// Return the photocell output with noise and bias for an inertial Sun vector.
     #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noisy_biased_measurement(
         &self,
@@ -257,9 +262,11 @@ impl PyCoarseSunSensor {
             None => Ok(self.inner.noisy_biased_measurement(sun, attitude)),
         }
     }
+    /// Return the measurement Jacobian with respect to the sensor bias.
     fn jacobian_bias(&self) -> f64 {
         self.inner.jacobian_bias()
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
     #[pyo3(signature=(sun_inertial, attitude, delta_quaternion, position=None))]
     fn jacobian_relative_quaternion(
         &self,
@@ -283,6 +290,7 @@ impl PyCoarseSunSensor {
         };
         out(py, row)
     }
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
     #[pyo3(signature=(sun_inertial, attitude, delta_mrp, position=None))]
     fn jacobian_relative_mrp(
         &self,
@@ -301,6 +309,7 @@ impl PyCoarseSunSensor {
         };
         out(py, row)
     }
+    /// Return the measurement Jacobian for a body rotation vector (rad).
     #[pyo3(signature=(sun_inertial, attitude, delta_angle, position=None))]
     fn jacobian_relative_angle_vector(
         &self,
@@ -324,6 +333,7 @@ impl PyCoarseSunSensor {
         };
         out(py, row)
     }
+    /// Check sensor enablement and any applicable visibility limits.
     #[pyo3(signature=(sun_inertial,attitude,sun_visible=true))]
     fn availability(
         &self,
@@ -338,6 +348,7 @@ impl PyCoarseSunSensor {
             sun_visible,
         ))
     }
+    /// Return the Fisher information matrix for the body attitude error.
     #[pyo3(signature=(sun_inertial,attitude,sun_visible=true))]
     fn fisher_information_matrix(
         &self,

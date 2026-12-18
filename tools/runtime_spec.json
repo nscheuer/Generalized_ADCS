@@ -1,0 +1,98 @@
+{
+  "conditions": {
+    "AND": 1,
+    "OR": 2,
+    "NOT": 3,
+    "RATE_BELOW": 4,
+    "RATE_ABOVE": 5,
+    "ACE_BELOW": 6,
+    "ACE_ABOVE": 7,
+    "WHEEL_ABOVE": 8,
+    "WHEEL_BELOW": 9,
+    "COV_ABOVE": 10,
+    "COV_BELOW": 11,
+    "IN_ECLIPSE": 12,
+    "IN_FOV": 13,
+    "AFTER": 14,
+    "HOLD_FOR": 15,
+    "MISSION_TIME_AFTER": 16,
+    "GS_ELEV_ABOVE": 17,
+    "SUN_ANGLE_BELOW": 18,
+    "SUN_ANGLE_ABOVE": 19,
+    "ALT_BELOW": 20,
+    "ALT_ABOVE": 21,
+    "WHEEL_SAT_BELOW": 22,
+    "WHEEL_SAT_ABOVE": 23,
+    "RATE_ERR_BELOW": 24,
+    "RATE_ERR_ABOVE": 25,
+    "EST_VALID": 26,
+    "EST_FAILED": 27
+  },
+  "monitors": {
+    "ANGULAR_RATE": 1,
+    "WHEEL_SAT": 2,
+    "ACE": 3,
+    "COV": 4
+  },
+  "magnetic": {
+    "IGRF14": 1,
+    "CHAOS8": 2,
+    "WMM": 3
+  },
+  "sensors": [
+    {
+      "kind": 0,
+      "cls": "Gyroscope",
+      "name": "gyroscope",
+      "width": 3
+    },
+    {
+      "kind": 1,
+      "cls": "Magnetometer",
+      "name": "magnetometer",
+      "width": 3
+    },
+    {
+      "kind": 2,
+      "cls": "AutonomousStarTracker",
+      "name": "autonomous_star_tracker",
+      "width": 4
+    },
+    {
+      "kind": 3,
+      "cls": "CoarseSunSensor",
+      "name": "coarse_sun_sensor",
+      "width": 1
+    },
+    {
+      "kind": 4,
+      "cls": "FineSunSensor",
+      "name": "fine_sun_sensor",
+      "width": 2
+    },
+    {
+      "kind": 5,
+      "cls": "FineEarthSensor",
+      "name": "fine_earth_sensor",
+      "width": 2
+    },
+    {
+      "kind": 6,
+      "cls": "GNSS",
+      "name": "gnss",
+      "width": 6
+    },
+    {
+      "kind": 7,
+      "cls": "Accelerometer",
+      "name": "accelerometer",
+      "width": 3
+    }
+  ],
+  "state": {
+    "QUATERNION": 4,
+    "RATES": 3,
+    "POSITION": 3,
+    "VELOCITY": 3
+  }
+}

@@ -58,6 +58,37 @@ step to approach the predicted crossing, moves the wheel onto its limit
 within tolerance, and transfers the momentum difference to the body.
 The next step starts with the wheel held.
 
+(dop853-recording)=
+## DOP853 recording times and accuracy
+
+In `simulate()`, `dt` sets the first proposed step and the base clock.
+With `ResultsFormat(N=10)` and `dt=60` seconds, the solver saves a row
+every 600 seconds. It shortens a step if it would cross a recording time.
+Changing only `N` can therefore change the sequence of accepted steps and
+the solution at the same physical time. The solver also stops for ADCS
+and OBC updates. Their schedules stay fixed when you change `N`.
+
+For example, in a 30-day circular two-body orbit of radius 7,000 km with
+no control or sensor updates, the final position error was about 1.3 cm
+with 60-second output and 512 m with 600-second output. Both runs used
+`dt=60`, `rtol=1e-9`, `atol=1e-12` and no explicit step cap. Frequent
+recording happened to limit the step size in the first run.
+
+To save a row every ten minutes while limiting each trial to one minute,
+use the following settings in that example.
+
+```python
+propagator = CoupledDOP853Propagator(dt=60.0, max_step=60.0)
+output = ResultsFormat(N=10, satellite_position=True)
+```
+
+The cap restored the 1.3 cm result in this example. Select a cap for
+your dynamics and repeat with a smaller cap and tighter tolerances.
+Compare the states at matching times, including the end of the interval
+of interest. A cap alone does not guarantee identical step sequences
+across output grids. If you need the very same trajectory at several
+output rates, save the finest history once and subsample it.
+
 ## API Reference
 
 ::::{tab-set}

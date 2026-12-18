@@ -334,7 +334,7 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight, constrain
             0.5 * (omega_skew_body[1, 0] - omega_skew_body[0, 1]),
         ]
     )
-    if boresight[2] < 1.0 - 1e-12:
+    if boresight[0] != 0.0 or boresight[1] != 0.0 or boresight[2] < 0.0:
         rot = _boresight_rotation(boresight)
         quaternion = dcm_to_quaternion(rot @ dcm)
         body_rate = rot @ body_rate
