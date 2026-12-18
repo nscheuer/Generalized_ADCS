@@ -66,6 +66,16 @@ void bind_estimator_ekf(py::module_ &m) {
       "(rad/s), p the 7 x 7 covariance of the quaternion components and the rate, and "
       "acceleration_psd the 3 x 3 white angular-acceleration spectral density in rad^2/s^3.");
   m.def(
+      "ekf_constant_rate_transition",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, double dt) {
+        const EKFTransition t = AttitudeEKF::constant_rate_transition(q, w, dt);
+        return py::make_tuple(t.quaternion, t.f);
+      },
+      "Mean and exact 7 x 7 transition of the constant-rate EKF prediction over dt seconds: the "
+      "propagated scalar-first quaternion (GCRF to body) and the derivative of the propagated "
+      "(quaternion, rate) with respect to the prior ones, for body rate in rad/s.",
+      py::arg("quaternion"), py::arg("rate"), py::arg("dt"));
+  m.def(
       "ekf_correct",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p, Eigen::Vector3d residual,
          Eigen::Matrix<double, 3, 7> h, Eigen::Matrix3d covariance) {

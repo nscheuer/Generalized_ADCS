@@ -19,6 +19,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -187,6 +188,7 @@ def test_magnetometer_innovation_covariance_uses_scaled_weights(
             DynamicsConfig(),
             _state(np.zeros(3)),
             CoupledSolver(CoupledRK4Propagator(0.25), tf=0.0, progress=False),
+            onboard_inputs=OnboardInputs(orbit="ideal"),
             backend=backend,
             seed=7,
             resultsformat=ResultsFormat(

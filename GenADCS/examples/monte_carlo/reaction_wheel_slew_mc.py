@@ -24,6 +24,7 @@ from GenADCS import (
     Environment,
     MCConfig,
     MonteCarloResult,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -128,6 +129,9 @@ def main() -> None:
         backend=args.backend,
         resultsformat=rf,
         seed=args.seed,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
     final_rates = np.array([

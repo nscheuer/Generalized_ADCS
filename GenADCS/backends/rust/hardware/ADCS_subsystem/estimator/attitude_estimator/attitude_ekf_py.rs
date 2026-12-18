@@ -228,6 +228,25 @@ impl PyAttitudeEKF {
     }
 }
 
+/// Mean and exact 7 x 7 transition of the constant-rate EKF prediction over dt seconds: the
+/// propagated scalar-first quaternion (GCRF to body) and the derivative of the propagated
+/// (quaternion, rate) with respect to the prior ones, for body rate `rate` in rad/s.
+#[pyfunction]
+fn ekf_constant_rate_transition(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    rate: &PyAny,
+    dt: f64,
+) -> PyResult<PyObject> {
+    let (q, f) = attitude_ekf::constant_rate_transition(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, rate, "rate")?,
+        dt,
+    );
+    let values = [out(py, q.to_vec())?, out(py, f.to_vec())?];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
 /// Propagate an EKF state over dt seconds at constant body rate and return (q, w, p). q is the
 /// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), p the 7 x
 /// 7 covariance of the quaternion components and the rate, and acceleration_psd the 3 x 3 white
@@ -405,6 +424,7 @@ fn ekf_tracker_jacobian(
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEKF>()?;
     module.add_function(wrap_pyfunction!(ekf_predict, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_constant_rate_transition, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_gyro, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_star_tracker, module)?)?;

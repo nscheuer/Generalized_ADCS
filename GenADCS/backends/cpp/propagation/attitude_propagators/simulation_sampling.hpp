@@ -68,6 +68,7 @@ public:
   void sample(const Vector &state, double time, std::uint64_t tick, int mode = 0);
   void record(Eigen::Index row);
   void set_sensor_enabled(const std::vector<bool> &enabled);
+  void set_ignore_thruster_force(bool ignore) { sensors_.set_ignore_thruster_force(ignore); }
   // Close a held-torque interval before an actuator mask takes effect.
   void remember_thruster_switch(const Vector &state, double time,
                                 const std::vector<bool> &next_enabled);
@@ -124,6 +125,8 @@ private:
   double epoch_;
   SensorSampler sensors_;
   const omni::hardware::estimator::AttitudeEstimator *estimator_;
+  // Identity survives modes with no estimator and aliases of the failed filter.
+  const omni::hardware::estimator::AttitudeEstimator *blocked_estimator_ = nullptr;
   bool ekf_ = false;
   const omni::hardware::estimator::AttitudeSequentialUKF *ukf_ = nullptr;
   const omni::hardware::estimator::AttitudeBatchedUKF *batched_ukf_ = nullptr;

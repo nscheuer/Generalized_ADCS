@@ -6,6 +6,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
@@ -178,6 +179,7 @@ def test_simulate_quest_to_mekf_switching_matches_across_backends(
                 adcs_mode=True,
             ),
             seed=3,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
         ).satellites["sat_000"]
 
     # All three backends step the OBC/ADCS state machine, switch the estimator,

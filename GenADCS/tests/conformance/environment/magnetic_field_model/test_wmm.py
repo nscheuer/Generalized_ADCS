@@ -4,6 +4,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     IGRF14,
     WMM,
@@ -206,6 +207,7 @@ def test_wmm_evaluated_only_when_needed(backend: str, consumer: str) -> None:
             resultsformat=ResultsFormat(
                 magnetometer_clean=consumer != "estimator", estimated_rate=consumer == "estimator"
             ),
+            onboard_inputs=OnboardInputs(orbit="ideal"),
         ).satellites["sat_000"]
 
     if consumer in ("magnetometer", "estimator"):
@@ -277,11 +279,21 @@ def test_wmm_as_only_field_consumer(backend: str, solver: str, consumer: str) ->
     )
     if solver == "fleet":
         result = simulate_constellation(
-            *args, [state, state], integration, backend=backend, resultsformat=fmt
+            *args,
+            [state, state],
+            integration,
+            backend=backend,
+            resultsformat=fmt,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
         ).satellites["sat_001"]
     else:
         result = simulate(
-            *args, state, integration, backend=backend, resultsformat=fmt
+            *args,
+            state,
+            integration,
+            backend=backend,
+            resultsformat=fmt,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
         ).satellites["sat_000"]
     # NOAA rounds each component to 0.1 nT. The orbit moves under 0.8 m
     # during the step. Substituting IGRF-14 changes both checks by >2 nT.

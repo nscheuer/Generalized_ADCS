@@ -44,6 +44,7 @@ from GenADCS import (
     KeplerianOrbitalPropagator,
     Magnetorquer,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     RK4AttitudePropagator,
     ResultsFormat,
@@ -149,6 +150,11 @@ def _run(
         state,
         _solver(path),
         backend=backend,
+        onboard_inputs=(
+            OnboardInputs(orbit="ideal")
+            if adcs.estimator is not None
+            else OnboardInputs(angular_rate="ideal")
+        ),
         resultsformat=ResultsFormat(
             N=1,
             obc_mode=True,

@@ -48,7 +48,13 @@ from .direction_updates import (
 )
 from .direction_updates import ungated_latent_measurement as latent_measurement
 from .direction_updates import ungated_measurement as direction_measurement
-from .innovation import attitude_nees, innovation_solve, report_skipped_update, sqrt_factor_singular
+from .innovation import (
+    attitude_nees,
+    innovation_solve,
+    report_skipped_update,
+    sqrt_factor_singular,
+    whiten_in_place,
+)
 from .process_model import discrete_noise, propagate
 
 
@@ -317,7 +323,7 @@ def _predict_sqrt_dynamics(
     w_prop = np.empty((count, 3))
     for k in range(count):
         q_prop[k], w_prop[k] = propagate(q_pts[k], w_pts[k], model, inputs, dt)
-    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     return _square_root_prediction(q_prop, w_prop, w_m, w_c, noise, dt)
 
 
@@ -407,10 +413,23 @@ def srukf_gain(
     s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
     if sqrt_factor_singular(s_z):
         return None
-    p_xz = (dx_pts.T * w_c) @ dz_pts
-    # Solve S_z @ Y = P_xz.T, then S_z.T @ K.T = Y
-    y_solve = np.linalg.solve(s_z, p_xz.T)
-    gain = np.linalg.solve(s_z.T, y_solve).T
+    # Start with P_xz. Solve S_z Y = P_xz.T and S_z.T K.T = Y one state
+    # at a time, reusing the cross-covariance rows for the gain.
+    gain = (dx_pts.T * w_c) @ dz_pts
+    for row in gain:
+        whiten_in_place(s_z, row)
+        for i in range(m - 1, -1, -1):
+            value = row[i]
+            for j in range(i + 1, m):
+                value -= s_z[j, i] * row[j]
+            row[i] = value / s_z[i, i]
+    # The one finite test of this solve, the same with Numba on and off. A
+    # non-finite cross covariance, or an overflow in either substitution,
+    # leaves a non-finite gain, because s_z is finite with a nonzero diagonal.
+    # The message is the one the state downdate gives for such a gain where
+    # it detects it, here and in C++ and Rust.
+    if not np.all(np.isfinite(gain)):
+        raise ValueError("UKF covariance must be finite: the SRUKF gain is not finite")
     return s_z, gain
 
 

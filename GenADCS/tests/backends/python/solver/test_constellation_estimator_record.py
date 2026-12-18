@@ -10,6 +10,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -58,6 +59,7 @@ def test_constellation_records_missing_earth_reading_from_first_tick(every):
         CoupledSolver(CoupledRK4Propagator(0.25), tf=5.0, progress=False),
         seed=17,
         resultsformat=ResultsFormat(N=every),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     )
     for index in (0, 1):
         missing = result.satellites[f"sat_{index:03d}"].fields[

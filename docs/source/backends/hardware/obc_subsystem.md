@@ -42,8 +42,17 @@ mission entries precede the subsystem entries, preserving order within each
 schedule. Each simulation takes a snapshot at preparation. Editing the
 list from a callback affects the next run only.
 
+If several commands arrive before one OBC poll, each match enters its
+destination mode. The OBC applies the mode's hardware switches followed by
+the command's switches. Changes persist until another switch names the same
+device. For example, disabling a wheel and then disabling a gyro on the same
+poll leaves both off. A later ADCS mode entry can override those switches.
+
 The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
-goal timeline. It executes on ADCS ticks.
+goal timeline. It executes on ADCS ticks, after any pending OBC mode and
+goal commands. A scheduled goal can therefore replace a braking goal even
+when fault protection selected the braking mode. Check for overlapping
+entries when designing a safe mode.
 
 ## Pausing a simulation to send a command
 
@@ -128,6 +137,12 @@ Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
 
+A direct visibility transition, like a Boolean condition, cannot leave a
+mode on the poll that just entered it. If a timer enters coast at 2 s and
+the target is already visible, the first visibility exit is at 3 s on a
+1 s OBC clock. A continuously true `HoldFor` still starts timing on entry.
+Conditions of the initial mode can fire on the first poll.
+
 ## Mode bindings
 
 The simulator reads three case-sensitive keys in `Mode.bindings`.
@@ -162,9 +177,11 @@ transitions in declaration order.
 All three backends allow for floating-point roundoff when checking OBC and
 ADCS deadlines. At elapsed time $t$, a deadline $D$ is due if
 $D - t \le 4 \epsilon |t|$, where $\epsilon = 2^{-52}$ is binary64 machine
-epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
-seconds as tied. Two genuinely different deadlines can fall on the same tick
-and still be ordered by time.
+epsilon. The same comparison treats timed transition deadlines such as
+$0.3 + 0.6$ and $0.9$ seconds as tied. Telecommands are sorted by the
+stored arrival time before polling. In binary64, `0.3 + 0.6` sorts before
+`0.9` even when both are due on the same tick. Use one shared timestamp
+when commands must follow the equal-time precedence rule.
 
 ## What the flight software can see
 
@@ -212,9 +229,11 @@ For a fleet, pass one selection or a list with one per member. The saved run
 configuration records the selection for replay. Physics, sensor generation
 and truth logs continue to use the simulated state.
 
-During migration, omitting `onboard_inputs` preserves the previous implicit
-sources. Pass `OnboardInputs()` to check that a scenario can run without any
-ideal state reads.
+Omitting `onboard_inputs` or passing `None` is equivalent to `OnboardInputs()`.
+Older version 1 and 2 saved configurations have no source selection. Their
+replay preserves the earlier implicit choices. To move an old study to the
+new behavior, get its arguments with `to_inputs()`, replace the
+`onboard_inputs` entry, and start a new simulation.
 
 ## Body rate for transitions and fault monitors
 
@@ -231,8 +250,8 @@ rate before the first attitude solution, starting at the OBC tick after the
 sample. Without a finite gyro reading on the last sample, rate comparisons
 are unavailable. A moving free-roll reference also needs an attitude fix.
 A failed filter leaves these comparisons unavailable. Use `EstimatorFailed()`
-for recovery. With explicit inputs, a mode without a rate estimate needs an ideal
-rate if it uses a rate condition.
+for recovery. A mode without a rate estimate needs an explicit ideal rate
+if it uses a rate condition.
 
 ### When a reading is unavailable
 

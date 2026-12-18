@@ -22,6 +22,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -133,6 +134,7 @@ def _run(cls: Any, backend: str, underweighting: bool | None) -> dict[str, np.nd
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=1.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             fine_earth_sensor_reading=True,
