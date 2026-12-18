@@ -191,3 +191,45 @@ def test_dop853_obc_timeline_event_fires_on_its_tick(backend):
     # 900.05 s lies between steps 9000 and 9001, so the command fires at step 9001.
     expected = np.where(np.arange(rows) >= 9001, 1.0, 0.0)
     np.testing.assert_array_equal(mode, expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("max_step", [None, 60.0, np.inf])
+def test_dense_output_preserves_circular_orbit_and_spin(
+    backend: str, max_step: float | None
+) -> None:
+    # An independent circular orbit and a principal-axis spin check interior
+    # values. Bitwise comparisons separately catch any effect on propagation.
+    env, state = _environment_and_state()
+    dt = 2.0
+
+    def run(n: int):
+        settings: dict[str, float] = {} if max_step is None else {"max_step": max_step}
+        prop = CoupledDOP853Propagator(dt, rtol=1e-11, atol=1e-14, **settings)
+        if max_step is None:
+            assert prop.max_step == dt
+        return simulate(
+            Satellite(_geometry(), ADCSSubsystem()),
+            env,
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(prop, tf=1200.0, progress=False),
+            backend=backend,
+            resultsformat=ResultsFormat(N=n, satellite_position=True, satellite_attitude=True),
+        ).satellites["sat_000"]
+
+    full = run(1)
+    sparse = run(15)
+    np.testing.assert_array_equal(full.times_s, np.arange(601) * dt)
+    np.testing.assert_array_equal(sparse.times_s, full.times_s[::15])
+    for name in ("satellite_position", "satellite_attitude"):
+        np.testing.assert_array_equal(sparse.fields[name], full.fields[name][::15])
+    radius = 6_878_137.0
+    phase = full.times_s * math.sqrt(env.planetary_body.gravitational_parameter / radius**3)
+    exact = radius * np.column_stack((np.cos(phase), np.sin(phase), np.zeros_like(phase)))
+    assert full.satellite_position is not None
+    np.testing.assert_allclose(full.satellite_position, exact, atol=1e-4, rtol=0)
+    q = full.satellite_attitude
+    assert q is not None
+    np.testing.assert_allclose(np.linalg.norm(q, axis=1), 1.0, rtol=0, atol=5e-16)
+    np.testing.assert_allclose(q[:, 0], np.cos(0.5 * RATE * full.times_s), atol=2e-9, rtol=0)

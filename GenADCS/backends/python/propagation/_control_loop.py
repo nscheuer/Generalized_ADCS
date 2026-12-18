@@ -44,6 +44,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_TRIAD,
     EST_REQUEST,
     EstimatorRuntime,
+    EstimatorTable,
     FAULT_AGE,
     HOLD_COMMAND,
     UNAVAILABLE,
@@ -141,7 +142,7 @@ def prepare_model(
     return model_runtime, model_config._replace(enabled=sensor_config.enabled)
 
 
-def model_bus_inertia(model_runtime) -> np.ndarray:
+def model_bus_inertia(model_runtime: RuntimeParameters) -> np.ndarray:
     """Inertia without the wheel rotors' spin-axis inertia."""
     return bus_inertia_excluding_rotors(
         model_runtime.inertia, model_runtime.wheel_axes, model_runtime.wheel_inertias
@@ -154,11 +155,26 @@ def prepare_control_loop(
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
     sensor_config: SensorConfig | None = None,
-    environment=None,
+    environment: Environment | None = None,
     model_satellite: Satellite | None = None,
-    estimator_models=None,
-    member=0,
-):
+    estimator_models: list[tuple[object, Satellite | None]] | None = None,
+    member: int = 0,
+) -> tuple[
+    ControllerRuntime,
+    ADCSSMRuntime,
+    OBCRuntime,
+    int,
+    int,
+    int,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    EstimatorRuntime,
+    int,
+    EstimatorTable,
+    RuntimeParameters,
+]:
     """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
 
     The last two entries are the estimator table's index of the subsystem
@@ -915,7 +931,7 @@ def record_control_row(
     rec_idx: int,
     y: np.ndarray,
     cur_jd: float,
-    runtime,
+    runtime: RuntimeParameters,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_every: int,
     adcs_sm_every: int,

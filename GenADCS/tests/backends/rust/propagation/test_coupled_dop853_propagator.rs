@@ -215,3 +215,56 @@ fn dop853_observes_intermediate_stops_without_retaining_them() {
         }
     }
 }
+
+#[test]
+fn dense_output_between_control_ticks() {
+    // The torque switches at 0.5 and 1 s. The observation at 0.75 must
+    // see the old command even after the step to 1 s has been accepted.
+    let mut runtime = torque_free_runtime();
+    let initial = vec![
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+    ];
+    let mut ticks = Vec::new();
+    let mut saved = Vec::new();
+    let (times, states) = crate::integrate_dop853_scheduled(
+        initial,
+        2_451_545.0,
+        0.25,
+        3.125,
+        &mut runtime,
+        1e-9,
+        vec![1e-12; 13],
+        1.0,
+        1e-6,
+        false,
+        500,
+        2,
+        3,
+        || Ok::<(), ()>(()),
+        |t, _, recorded, step, rt| {
+            if let Some(k) = step {
+                ticks.push(k);
+                let torque = if k == 2 { 0.01 } else { 0.0 };
+                rt.body_disturbances.torque_b.set([0., 0., torque]);
+            }
+            if recorded {
+                saved.push(t);
+                if t == 0.75 {
+                    assert_eq!(rt.body_disturbances.torque_b.get()[2], 0.01);
+                }
+            }
+            Ok(step.is_some())
+        },
+    )
+    .unwrap();
+    assert_eq!(ticks, [0, 2, 4, 6, 8, 10, 12]);
+    assert_eq!(saved, [0., 0.75, 1.5, 2.25, 3., 3.125]);
+    assert_eq!(times, saved);
+    for (t, state) in times.iter().zip(states) {
+        let pulse = (t - 0.5).clamp(0., 0.5);
+        let coast = (t - 1.).max(0.);
+        let angle = 0.1 * t + 0.005 * (pulse * pulse + coast);
+        assert!((state[6] - (0.1 + 0.01 * pulse)).abs() < 1e-12);
+        assert!((state[3] + (angle / 2.).sin()).abs() < 1e-10);
+    }
+}

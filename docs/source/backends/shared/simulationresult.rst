@@ -30,10 +30,8 @@ returned times are 0, 1 and 2 seconds. Only full recording intervals count.
 The recording clock is independent of the sensor and controller clock
 set by ``ADCSSubsystem.N``.
 
-With coupled DOP853, recording times also constrain the adaptive steps.
-Changing ``ResultsFormat.N`` can change the numerical result at a shared
-time. To compare different output rates on exactly the same trajectory,
-record once and take a subset of the rows. See
+With coupled DOP853, a row inside an accepted step uses dense output.
+Changing the output stride leaves the integration schedule unchanged. See
 :ref:`dop853-recording` for step limits and a convergence check.
 
 * ``sat.fields`` maps each recorded name to a two-dimensional array with
