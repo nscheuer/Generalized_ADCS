@@ -1,5 +1,6 @@
 """Bias estimates use the filter model for identity and the plant for truth."""
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -83,6 +84,13 @@ def test_plot_selects_the_member_model_and_bias_history() -> None:
     lines = _drawn(run, "sat_001", ylabel="Bias [T]")
     recorded = run.satellites["sat_001"].fields["sensor_biases"]
     np.testing.assert_array_equal(lines["Magnetometer x (real)"], recorded[:, 3])
+
+
+def test_default_calibration_after_save_and_load(tmp_path: Path) -> None:
+    run = _run(_satellite(), None)
+    loaded = g.SimulationResult.load(run.save(tmp_path / "ordinary.h5"))
+    lines = _drawn(loaded)
+    np.testing.assert_array_equal(lines["Gyroscope x (real)"], 2e-3)
 
 
 def test_missing_model_does_not_guess_from_plant_flags() -> None:

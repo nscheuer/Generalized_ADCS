@@ -543,38 +543,21 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
     def _layout(self, run):
         """Recover the model's shared augmented layout and the matching plant sensors."""
         from GenADCS.backends.shared.sensor_records import sensor_bias_width
-        from GenADCS.backends.shared.simulationresult.configuration import run as saved_run
-        from GenADCS.backends.shared.simulationresult.configuration import satellite_codec
         from GenADCS.backends.shared.simulationresult.simulationresult import key_index
         from GenADCS.backends.shared.validation import resolve_estimator_models
 
-        config = saved_run.check(run.configuration)
-        if (
-            config["version"] in (saved_run.VERSION, saved_run.INPUTS_VERSION)
-            and "model_is_satellite" in config
-            and not config.get("has_model_block")
-            and not {"model_satellite", "model_satellites", "estimator_models"}.intersection(config)
-        ):
-            # With no separate models, only this member's plant is needed.
-            # Incomplete headers do not establish which hardware was used.
-            plant = satellite_codec.decode_satellite(
-                run.satellites[self.satellite].satellite_config, "Python"
-            )
-            model = overrides = None
-        else:
-            # Replay handles shared hardware, plant references and estimator overrides.
-            inputs = run.to_inputs(backend="Python")
-            index = key_index(self.satellite)
-            plant = inputs.get("satellites", inputs.get("satellite"))
-            model = inputs.get("model_satellites", inputs.get("model_satellite"))
-            overrides = inputs.get("estimator_models")
-            if isinstance(plant, list):
-                plant = plant[index]
-            if isinstance(model, list):
-                model = model[index]
-            if "satellites" in inputs and overrides is not None:
-                overrides = overrides[index]
-
+        # Replay handles shared hardware, plant references and estimator overrides.
+        inputs = run.to_inputs(backend="Python")
+        index = key_index(self.satellite)
+        plant = inputs.get("satellites", inputs.get("satellite"))
+        model = inputs.get("model_satellites", inputs.get("model_satellite"))
+        overrides = inputs.get("estimator_models")
+        if isinstance(plant, list):
+            plant = plant[index]
+        if isinstance(model, list):
+            model = model[index]
+        if "satellites" in inputs and overrides is not None:
+            overrides = overrides[index]
         layouts = set()
         for estimator, hardware in resolve_estimator_models(plant, model, overrides):
             if not hasattr(estimator, "estimate_inertia"):
