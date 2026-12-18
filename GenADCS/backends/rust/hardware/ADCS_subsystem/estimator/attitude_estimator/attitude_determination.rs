@@ -172,13 +172,23 @@ fn css_solve(rows: &[CssRow]) -> Option<([f64; 3], [f64; 3], f64)> {
     for (k, row) in regularized.iter_mut().enumerate() {
         row[k] += ridge;
     }
-    let inverse = inverse3(regularized)?;
-    let sun = mat3_vec(inverse, right);
+    if !ridge.is_finite() || ridge <= 0.0 {
+        return None;
+    }
+    let matrix = nalgebra::Matrix3::from_fn(|i, j| regularized[i][j]);
+    let factor = matrix.cholesky()?;
+    let sun: [f64; 3] = factor.solve(&nalgebra::Vector3::from(right)).into();
     let length = norm3(sun);
     if !length.is_finite() || length <= 0.0 {
         return None;
     }
-    let noise_covariance = mat3_mul(mat3_mul(inverse, information), inverse);
+    // Propagate each independent face through the same factorization.
+    let mut noise = nalgebra::Matrix3::zeros();
+    for row in rows.iter().filter(|r| r.used) {
+        let response = factor.solve(&(nalgebra::Vector3::from(row.axis) * row.info.sqrt()));
+        noise += response * response.transpose();
+    }
+    let noise_covariance = std::array::from_fn(|r| std::array::from_fn(|c| noise[(r, c)]));
     let unit = [sun[0] / length, sun[1] / length, sun[2] / length];
     let length_sigma = dot3(unit, mat3_vec(noise_covariance, unit)).max(0.0).sqrt();
     let shortfall = (1.0 - length - CSS_LIT_SIGMAS * length_sigma).max(0.0);
@@ -187,8 +197,9 @@ fn css_solve(rows: &[CssRow]) -> Option<([f64; 3], [f64; 3], f64)> {
         return None;
     }
     let unseen = gate * gate + shortfall * (2.0 - shortfall);
+    let unseen_axes = factor.solve(&(nalgebra::Matrix3::identity() * ridge));
     let covariance: [[f64; 3]; 3] = std::array::from_fn(|r| {
-        std::array::from_fn(|c| noise_covariance[r][c] + unseen * ridge * inverse[r][c])
+        std::array::from_fn(|c| noise_covariance[r][c] + unseen * unseen_axes[(r, c)])
     });
     Some((sun, unit, angular_sigma(sun, covariance).max(SIGMA_FLOOR)))
 }

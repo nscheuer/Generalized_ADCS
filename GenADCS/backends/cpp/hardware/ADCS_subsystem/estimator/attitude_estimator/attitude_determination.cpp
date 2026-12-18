@@ -143,16 +143,23 @@ bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out,
     gate = std::max(gate, row.gate);
   }
   const double ridge = CSS_RIDGE * information.trace();
-  Eigen::Matrix3d inverse;
-  if (!inverse3(information + ridge * Eigen::Matrix3d::Identity(), inverse)) {
+  if (!std::isfinite(ridge) || ridge <= 0.0)
     return false;
-  }
-  const Eigen::Vector3d sun = inverse * right;
+  const Eigen::LLT<Eigen::Matrix3d> factor(information + ridge * Eigen::Matrix3d::Identity());
+  if (factor.info() != Eigen::Success)
+    return false;
+  const Eigen::Vector3d sun = factor.solve(right);
   const double length = sun.norm();
-  if (!std::isfinite(length) || length <= 0.0) {
+  if (!std::isfinite(length) || length <= 0.0)
     return false;
+  // Propagate each independent face through the same factorization.
+  Eigen::Matrix3d noise_covariance = Eigen::Matrix3d::Zero();
+  for (const auto &row : rows) {
+    if (row.use) {
+      const Eigen::Vector3d response = factor.solve(std::sqrt(row.info) * row.axis);
+      noise_covariance += response * response.transpose();
+    }
   }
-  const Eigen::Matrix3d noise_covariance = inverse * information * inverse;
   const Eigen::Vector3d unit = sun / length;
   const double length_sigma =
       std::sqrt(std::max(unit.dot(noise_covariance * unit), 0.0));
@@ -164,7 +171,7 @@ bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out,
   }
   const double unseen = gate * gate + shortfall * (2.0 - shortfall);
   const Eigen::Matrix3d covariance =
-      noise_covariance + unseen * ridge * inverse;
+      noise_covariance + unseen * factor.solve(ridge * Eigen::Matrix3d::Identity());
   sun_out = sun;
   unit_out = unit;
   sigma_out = std::max(angular_sigma(sun, covariance), SIGMA_FLOOR);

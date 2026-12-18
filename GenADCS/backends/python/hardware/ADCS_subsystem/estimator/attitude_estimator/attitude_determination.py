@@ -46,6 +46,7 @@ Attitude Determination," Journal of Guidance, Control, and Dynamics 19(5),
 
 import numpy as np
 from numba import njit
+from numpy.typing import NDArray
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
@@ -298,7 +299,14 @@ def _angular_sigma(vector, covariance):
 
 
 @njit(cache=True, nogil=True)
-def _css_solve(axes, cosines, infos, gates, use, count):
+def _css_solve(
+    axes: NDArray[np.float64],
+    cosines: NDArray[np.float64],
+    infos: NDArray[np.float64],
+    gates: NDArray[np.float64],
+    use: NDArray[np.bool_],
+    count: int,
+) -> tuple[bool, NDArray[np.float64], NDArray[np.float64], float]:
     """Ridge least-squares Sun direction over the rows marked in ``use``.
 
     Returns ``(found, sun, unit direction, angular sigma)``; see
@@ -313,22 +321,33 @@ def _css_solve(axes, cosines, infos, gates, use, count):
             right += infos[k] * cosines[k] * axes[k]
             gate = max(gate, gates[k])
     ridge = CSS_RIDGE * np.trace(information)
-    inverse, ok = _inverse3(information + ridge * np.eye(3))
-    if not ok:
+    if not np.isfinite(ridge) or ridge <= 0.0:
         return False, np.zeros(3), np.zeros(3), 0.0
-    sun = inverse @ right
+    # Solve for the direction and the noise response to each independent
+    # face together. Forming M N M loses precision for a tilted rank-one N.
+    system: np.ndarray[tuple[int, int], np.dtype[np.float64]] = information + ridge * np.eye(3)
+    rhs: np.ndarray[tuple[int, int], np.dtype[np.float64]] = np.zeros((3, 4 + count))
+    rhs[:, 0] = right
+    rhs[:, 1:4] = ridge * np.eye(3)
+    for k in range(count):
+        if use[k]:
+            rhs[:, 4 + k] = np.sqrt(infos[k]) * axes[k]
+    solved = np.linalg.solve(system, rhs)
+    sun = solved[:, 0].copy()
     length = np.sqrt(np.dot(sun, sun))
     if not np.isfinite(length) or length <= 0.0:
         return False, np.zeros(3), np.zeros(3), 0.0
-    noise_covariance = inverse @ information @ inverse
+    response = np.ascontiguousarray(solved[:, 4:])
+    noise_covariance = response @ response.T
     unit = sun / length
-    length_sigma = np.sqrt(max(unit @ noise_covariance @ unit, 0.0))
+    length_variance = float(unit @ noise_covariance @ unit)
+    length_sigma = np.sqrt(max(length_variance, 0.0))
     shortfall = max(0.0, 1.0 - length - CSS_LIT_SIGMAS * length_sigma)
     if 1.0 - shortfall < CSS_MIN_SEEN:
         # Most of the Sun vector is unseen: no usable direction.
         return False, np.zeros(3), np.zeros(3), 0.0
     unseen = gate * gate + shortfall * (2.0 - shortfall)
-    covariance = noise_covariance + unseen * ridge * inverse
+    covariance = noise_covariance + unseen * solved[:, 1:4]
     sigma = max(_angular_sigma(sun, covariance), SIGMA_FLOOR)
     return True, sun, unit, sigma
 
