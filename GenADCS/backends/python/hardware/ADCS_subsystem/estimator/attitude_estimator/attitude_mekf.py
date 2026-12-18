@@ -107,12 +107,27 @@ def correct(
     covariance: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Shared Joseph-form correction and multiplicative covariance reset."""
-    innovation = h @ p @ h.T + covariance
-    solved, ok = innovation_solve(innovation, h @ p)
+    hp = h @ p
+    innovation = hp @ h.T + covariance
+    solved, ok = innovation_solve(innovation, hp)
     if not ok:
         raise ValueError("innovation covariance is singular")
     gain = solved.T
     delta = gain @ residual
+    return _apply_correction(q, w, p, h, covariance, gain, delta)
+
+
+@njit(cache=True, nogil=True)
+def _apply_correction(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    h: np.ndarray,
+    covariance: np.ndarray,
+    gain: np.ndarray,
+    delta: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply the gain and increment already computed for the measurement."""
     q_next = normalize_quaternion(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
     )
@@ -344,7 +359,7 @@ def step_with_diagnostics(
         if flags & 512:
             diagnostics[17:35] = gain.ravel()
         try:
-            q, w, p = correct(q, w, p, residual, h, r)
+            q, w, p = _apply_correction(q, w, p, h, r, gain, delta)
         except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0

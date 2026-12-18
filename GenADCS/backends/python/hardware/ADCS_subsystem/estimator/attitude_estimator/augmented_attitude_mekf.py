@@ -567,8 +567,9 @@ def _correct_augmented_detail(
     n_total, m = 6 + aug_state.size, residual.size
     if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
         raise ValueError("inconsistent augmented correction dimensions")
-    innovation = h @ p @ h.T + r_cov
-    solved, ok = innovation_solve(innovation, h @ p)
+    hp = h @ p
+    innovation = hp @ h.T + r_cov
+    solved, ok = innovation_solve(innovation, hp)
     if not ok:
         raise ValueError("innovation covariance is singular")
     gain = solved.T
