@@ -205,21 +205,11 @@ inline Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
                    -(q[0] * w[2] + w[0] * q[2] - w[1] * q[1]));
 }
 
-inline Eigen::Vector3d omega_dot_aug(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-    const Eigen::VectorXd &aug_state,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum,
-    const Eigen::Vector3d &mag_field_i) {
-  Eigen::Matrix3d j;
-  if (aug_meta[1] == 1) {
-    j = build_inertia(aug_state.segment<6>(aug_meta[2]));
-  } else {
-    j = nominal_inertia;
-  }
-
+inline Eigen::Vector3d
+omega_dot_aug(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+              const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &j,
+              const Eigen::LDLT<Eigen::Matrix3d> &factor, const Eigen::Vector3d &applied_torque,
+              const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
   Eigen::Vector3d torque = applied_torque;
   if (aug_meta[3] == 1) {
     const Eigen::Vector3d dipole_b = aug_state.segment<3>(aug_meta[4]);
@@ -233,55 +223,48 @@ inline Eigen::Vector3d omega_dot_aug(
   }
 
   const Eigen::Vector3d h_total = j * w + wheel_momentum;
-  return j.ldlt().solve(torque - w.cross(h_total));
+  return factor.solve(torque - w.cross(h_total));
 }
 
 inline std::pair<Eigen::Vector4d, Eigen::Vector3d> rk4_propagate_state_aug(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-    const Eigen::VectorXd &aug_state,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt) {
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+    const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &j,
+    const Eigen::LDLT<Eigen::Matrix3d> &factor, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt) {
   const Eigen::Vector4d k1_q = quaternion_derivative(q, w);
-  const Eigen::Vector3d k1_w =
-      omega_dot_aug(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
+  const Eigen::Vector3d k1_w = omega_dot_aug(q, w, aug_state, aug_meta, j, factor, applied_torque,
+                                             wheel_momentum, mag_field_i);
 
   const Eigen::Vector4d q2 = normalize_q(q + 0.5 * dt * k1_q);
   const Eigen::Vector3d w2 = w + 0.5 * dt * k1_w;
   const Eigen::Vector4d k2_q = quaternion_derivative(q2, w2);
-  const Eigen::Vector3d k2_w =
-      omega_dot_aug(q2, w2, aug_state, aug_meta, nominal_inertia,
-                    applied_torque, wheel_momentum, mag_field_i);
+  const Eigen::Vector3d k2_w = omega_dot_aug(q2, w2, aug_state, aug_meta, j, factor, applied_torque,
+                                             wheel_momentum, mag_field_i);
 
   const Eigen::Vector4d q3 = normalize_q(q + 0.5 * dt * k2_q);
   const Eigen::Vector3d w3 = w + 0.5 * dt * k2_w;
   const Eigen::Vector4d k3_q = quaternion_derivative(q3, w3);
-  const Eigen::Vector3d k3_w =
-      omega_dot_aug(q3, w3, aug_state, aug_meta, nominal_inertia,
-                    applied_torque, wheel_momentum, mag_field_i);
+  const Eigen::Vector3d k3_w = omega_dot_aug(q3, w3, aug_state, aug_meta, j, factor, applied_torque,
+                                             wheel_momentum, mag_field_i);
 
   const Eigen::Vector4d q4 = normalize_q(q + dt * k3_q);
   const Eigen::Vector3d w4 = w + dt * k3_w;
   const Eigen::Vector4d k4_q = quaternion_derivative(q4, w4);
-  const Eigen::Vector3d k4_w =
-      omega_dot_aug(q4, w4, aug_state, aug_meta, nominal_inertia,
-                    applied_torque, wheel_momentum, mag_field_i);
+  const Eigen::Vector3d k4_w = omega_dot_aug(q4, w4, aug_state, aug_meta, j, factor, applied_torque,
+                                             wheel_momentum, mag_field_i);
 
   const Eigen::Vector4d q_next =
       normalize_q(q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q));
-  const Eigen::Vector3d w_next =
-      w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w);
+  const Eigen::Vector3d w_next = w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w);
   return {q_next, w_next};
 }
 
-inline void sigma_points_from_factor_augmented(
-    const Q &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
-    const Eigen::MatrixXd &s_mat, double alpha, double beta, double kappa,
-    std::vector<Q> &q_pts, Eigen::MatrixXd &w_pts, Eigen::MatrixXd &aug_pts,
-    Eigen::VectorXd &w_m, Eigen::VectorXd &w_c) {
+inline void sigma_points_from_factor_augmented(const Q &q, const Eigen::Vector3d &w,
+                                               const Eigen::VectorXd &aug_state,
+                                               const Eigen::MatrixXd &s_mat, double alpha,
+                                               double beta, double kappa, std::vector<Q> &q_pts,
+                                               Eigen::MatrixXd &w_pts, Eigen::MatrixXd &aug_pts,
+                                               Eigen::VectorXd &w_m, Eigen::VectorXd &w_c) {
   const Eigen::Index n_total = s_mat.rows();
   const Eigen::Index n_aug = aug_state.size();
   double gamma = 0.0;
@@ -368,13 +351,19 @@ inline void propagate_sigma_points_augmented(
   const bool dynamic_mode =
       (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
 
+  // The standalone dynamics hold inertia fixed through all four RK4 stages.
+  // Only an estimated inertia can differ between sigma points.
+  Eigen::LDLT<Eigen::Matrix3d> factor;
+  if (!process && dynamic_mode && aug_meta[1] != 1) {
+    factor.compute(nominal_inertia);
+  }
   for (Eigen::Index k = 0; k < count; ++k) {
     auto augmented = aug_prop.row(k);
     clamp_inertia_augmented(augmented, aug_meta);
     const Eigen::Vector3d w_k = w_pts.row(k).transpose();
     if (process) {
-      const auto [q_next, w_next] = process->predict(
-          vec(q_pts[k]), w_k, aug_prop.row(k).transpose(), dt);
+      const auto [q_next, w_next] =
+          process->predict(vec(q_pts[k]), w_k, aug_prop.row(k).transpose(), dt);
       q_prop[k] = quat(q_next);
       w_prop.row(k) = w_next.transpose();
     } else if (!dynamic_mode) {
@@ -385,11 +374,14 @@ inline void propagate_sigma_points_augmented(
     } else {
       const Eigen::Vector4d q_k = vec(q_pts[static_cast<std::size_t>(k)]);
       const Eigen::VectorXd aug_k =
-          n_aug > 0 ? Eigen::VectorXd(aug_prop.row(k).transpose())
-                    : Eigen::VectorXd(0);
+          n_aug > 0 ? Eigen::VectorXd(aug_prop.row(k).transpose()) : Eigen::VectorXd(0);
+      Eigen::Matrix3d j = nominal_inertia;
+      if (aug_meta[1] == 1) {
+        j = build_inertia(aug_k.segment<6>(aug_meta[2]));
+        factor.compute(j);
+      }
       auto [q_next, w_next] = rk4_propagate_state_aug(
-          q_k, w_k, aug_k, aug_meta, nominal_inertia, applied_torque,
-          wheel_momentum, mag_field_i, dt);
+          q_k, w_k, aug_k, aug_meta, j, factor, applied_torque, wheel_momentum, mag_field_i, dt);
       q_prop[static_cast<std::size_t>(k)] = quat(q_next);
       w_prop.row(k) = w_next.transpose();
     }
@@ -397,8 +389,8 @@ inline void propagate_sigma_points_augmented(
 
   q_mean = quaternion_mean_dyn(q_prop, w_m);
   w_mean = (w_m.transpose() * w_prop).transpose();
-  aug_mean = n_aug > 0 ? Eigen::VectorXd((w_m.transpose() * aug_prop).transpose())
-                       : Eigen::VectorXd(0);
+  aug_mean =
+      n_aug > 0 ? Eigen::VectorXd((w_m.transpose() * aug_prop).transpose()) : Eigen::VectorXd(0);
   clamp_inertia_augmented(aug_mean, aug_meta);
   deviations =
       state_deviations_augmented(q_prop, w_prop, aug_prop, q_mean, w_mean, aug_mean);

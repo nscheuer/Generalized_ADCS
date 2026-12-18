@@ -305,5 +305,32 @@ int main() {
     CHECK(srukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
   }
 
+  // 9. With torque along a principal axis, the x rate after 0.25 s at
+  // 4 N m from rest is 1/Jxx. Test fixed and estimated inertia separately.
+  {
+    const Eigen::Vector3d torque(4.0, 0.0, 0.0);
+    const Eigen::Matrix3d fixed = 4.0 * nom_j;
+    const std::array<Eigen::Index, 8> torque_meta{0, 0, 0, 0, 0, 1, 0, 3};
+    const std::array<Eigen::Index, 8> inertia_meta{0, 1, 0, 0, 6, 0, 6, 6};
+    Eigen::VectorXd inertia(6);
+    inertia << 2.0, 3.0, 3.0, 0.0, 0.0, 0.0;
+    Eigen::MatrixXd p = Eigen::MatrixXd::Identity(12, 12) * 1e-16;
+    p(6, 6) = 1.0 / 12.0;
+    // Default sigma spread sqrt(3) gives Jxx = 2 +/- 0.5. Each displaced
+    // point has weight 1/6. All other points have combined weight 2/3.
+    const double expected = (1.0 / 1.5 + 1.0 / 2.5) / 6.0 + (2.0 / 3.0) / 2.0;
+    for (auto predict : {&AugmentedAttitudeUKF::predict_augmented_ukf,
+                         &AugmentedAttitudeSRUKF::predict_augmented_srukf}) {
+      const auto known =
+          predict(q, w, aug3, Eigen::MatrixXd::Identity(9, 9) * 1e-16, accel_psd, aug_psd3,
+                  torque_meta, fixed, torque, zero3, nan3, 0.25, 1.0, 2.0, std::nullopt, nullptr);
+      CHECK(std::abs(known.rate[0] - 0.25) < 1e-12);
+      const auto estimated =
+          predict(q, w, inertia, p, accel_psd, Eigen::VectorXd::Zero(6), inertia_meta, fixed,
+                  torque, zero3, nan3, 0.25, 1.0, 2.0, std::nullopt, nullptr);
+      CHECK(std::abs(estimated.rate[0] - expected) < 1e-12);
+    }
+  }
+
   return 0;
 }
