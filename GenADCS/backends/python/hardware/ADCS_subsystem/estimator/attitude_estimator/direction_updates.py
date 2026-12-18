@@ -189,6 +189,32 @@ def attitude_jacobian(
 
 
 @njit(cache=True, nogil=True)
+def bias_jacobian(i: int, config: tuple[np.ndarray, ...], expected: np.ndarray) -> np.ndarray:
+    """Derivative of the clipped prediction of direction sensor ``i`` in its bias.
+
+    The diagonal: reading ``k`` depends only on bias ``k``. ``expected`` is
+    the clipped prediction (``measurement``, with the bias estimate). The bias
+    adds before the clamp, so the derivative is one inside the limits and
+    zero where the clamp holds the reading: a magnetometer axis with
+    ``|expected| >= saturation``, a coarse Sun reading at zero or at
+    saturation. Behind the coarse Sun sensor the cosine is cut to zero, but
+    the bias still adds: the reading is the bias, clamped. The fine sensors
+    add their bias to the angles without a clamp.
+    """
+    kind = config[0][i]
+    saturation = config[7][i, 0]
+    if kind == 1:
+        h = np.ones(3)
+        for row in range(3):
+            if not abs(expected[row]) < saturation:
+                h[row] = 0.0
+        return h
+    if kind == 3:
+        return np.array([1.0 if 0.0 < expected[0] < saturation else 0.0])
+    return np.ones(2)
+
+
+@njit(cache=True, nogil=True)
 def outside_fov_angle(q, i, config, references):
     """Angle by which the target of fine sensor ``i`` is outside its field of view.
 

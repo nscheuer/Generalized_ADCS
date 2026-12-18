@@ -50,6 +50,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensors,
 )
 from GenADCS.tests.conformance._numerical_jacobian import (
+    jacobian,
     left_attitude_jacobian,
     quaternion_exp,
     quaternion_jacobian,
@@ -66,6 +67,7 @@ BIAS_SCALE = {"magnetometer": 1e-6, "coarse_sun": 0.05, "fine_sun": 0.01, "fine_
 TOLERANCE = 1e-10
 # Rounding differences only: the backends evaluate the same formula.
 BACKEND_TOLERANCE = 1e-12
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 _ESTIMATOR = "GenADCS.backends.{}.hardware.ADCS_subsystem.estimator.attitude_estimator"
 
 
@@ -196,6 +198,28 @@ class _Predictor:
             )
         )
 
+    def bias_jacobian(self, q: np.ndarray, index: int) -> np.ndarray:
+        """Derivative of the clipped prediction in the bias, as the full square matrix."""
+        expected = self.predict(q, index, True)
+        diagonal: Any
+        if self.backend == "python":
+            diagonal = _python("direction_updates").bias_jacobian(index, self.config, expected)
+        elif self.backend == "cpp":
+            diagonal = _native("cpp").direction_bias_jacobian(self.sensors[index], expected)
+        else:
+            diagonal = _native("rust").direction_bias_jacobian(
+                self.config, self.references, index, expected
+            )
+        columns: np.ndarray = np.asarray(diagonal, dtype=float)
+        return np.diag(columns)
+
+    def with_saturation(self, index: int, saturation: float) -> _Predictor:
+        """The same scene with sensor ``index`` clamped at ``saturation``."""
+        scalars = self.config[7].copy()
+        scalars[index, 0] = saturation
+        config = self.config[:7] + (scalars,) + self.config[8:]
+        return _Predictor(self.backend, config, self.references)
+
 
 def _readable_attitude(
     predictor: _Predictor, index: int, clipped: bool, rng: np.random.Generator
@@ -312,6 +336,223 @@ def test_rows_held_at_a_limit_are_zero(backend: str) -> None:
     assert np.all(predictor.jacobian(q, 1, True, False) == 0.0)
     assert np.all(predictor.jacobian(q, 1, True, True) == 0.0)
     assert np.any(predictor.jacobian(q, 1, False, False) != 0.0)
+
+
+WIDTH = {"magnetometer": 3, "coarse_sun": 1, "fine_sun": 2, "fine_earth": 2}
+
+
+def _unclamped(predictor: _Predictor, q: np.ndarray, index: int, bias: np.ndarray) -> np.ndarray:
+    """The reading before the clamp: the prediction with the limit far away."""
+    loose = predictor.with_saturation(index, 1e300).with_bias(index, bias)
+    if predictor.config[0][index] == 1:
+        return loose.predict(q, index, True)
+    # Coarse Sun: sensitivity * max(cosine, 0) + bias, which may be negative.
+    cosine = (loose.predict(q, index, False)[0] - bias[0]) / predictor.config[7][index, 1]
+    return np.array([predictor.config[7][index, 1] * max(cosine, 0.0) + bias[0]])
+
+
+def _bias_case(
+    predictor: _Predictor, kind: str, index: int, rng: np.random.Generator
+) -> tuple[_Predictor, np.ndarray, np.ndarray]:
+    """Random attitude, bias and limit with every reading 5 % of the limit off it.
+
+    About half the magnetometer and coarse Sun cases hold a reading at a
+    limit: a saturated magnetometer axis, a coarse Sun reading at its
+    saturation, or at zero (behind the sensor or with a negative bias).
+    """
+    for _ in range(10_000):
+        q = _readable_attitude(predictor, index, False, rng)
+        if kind == "magnetometer":
+            bias = rng.normal(size=3) * BIAS_SCALE[kind]
+            unclamped = np.abs(_unclamped(predictor, q, index, bias))
+            saturation = rng.uniform(0.3, 1.5) * np.max(unclamped)
+            margin = 0.05 * saturation
+        elif kind == "coarse_sun":
+            bias = np.array([rng.uniform(-1.0, 1.0), 0.0, 0.0])
+            unclamped = _unclamped(predictor, q, index, bias)
+            saturation = rng.uniform(0.5, 2.5)
+            margin = 0.02
+            if not abs(unclamped[0]) > margin:
+                continue
+        else:
+            bias = rng.normal(size=2) * BIAS_SCALE[kind]
+            return predictor.with_bias(index, bias), q, bias
+        if np.all(np.abs(unclamped - saturation) > margin):
+            case = predictor.with_saturation(index, saturation).with_bias(index, bias)
+            return case, q, bias[: WIDTH[kind]]
+    raise AssertionError("no reading away from the limits")
+
+
+@pytest.mark.parametrize("kind", list(KINDS))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_bias_jacobian_matches_high_precision_differences(backend: str, kind: str) -> None:
+    """The augmented MEKF bias columns: d (clipped prediction) / d bias.
+
+    One inside the limits, zero where the clamp holds the reading. The
+    numerical derivative is of the backend's own clipped prediction in the
+    bias estimate, with the bias scaled so that the differencing steps stay
+    far inside the 2 % margin from the limits.
+    """
+    index = KINDS[kind]
+    rng = np.random.default_rng(5000 + index)
+    # The steps reach a few 1e-3 of this: far inside the margin from the limits.
+    scale = {"magnetometer": 1e-5, "coarse_sun": 0.5}.get(kind, 1.0)
+    held = inside = 0
+    held_behind = 0
+    for case in range(2 * CASES):
+        predictor, q, bias = _bias_case(_Predictor(backend, *_scene(case)), kind, index, rng)
+        analytic = predictor.bias_jacobian(q, index)
+
+        def reading(
+            x: np.ndarray, p: _Predictor = predictor, b: np.ndarray = bias, q: np.ndarray = q
+        ) -> np.ndarray:
+            return p.with_bias(index, b + scale * x).predict(q, index, True)
+
+        numerical = jacobian(reading, np.zeros(bias.size)) / scale
+        assert analytic.shape == numerical.shape == (WIDTH[kind], WIDTH[kind])
+        assert np.max(np.abs(analytic - numerical)) < TOLERANCE
+        diagonal: np.ndarray = np.diag(analytic)
+        held += np.count_nonzero(diagonal == 0.0)
+        inside += np.count_nonzero(diagonal == 1.0)
+        if kind == "coarse_sun":
+            latent = predictor.predict(q, index, False)[0] - bias[0]
+            held_behind += int(latent < 0.0 and diagonal[0] == 1.0)
+    assert inside > 0
+    if kind in ("magnetometer", "coarse_sun"):
+        assert held > 0
+    if kind == "coarse_sun":
+        # Behind the sensor a positive bias still reads, one for one.
+        assert held_behind > 0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_bias_columns_at_the_limit(backend: str) -> None:
+    """At the limit the clamp has one-sided derivatives; the filter takes zero.
+
+    A reading exactly at the limit counts as held, for the bias column as for
+    the attitude rows: the filter treats a reading at its limit as saturated
+    and does not move the bias on that axis. Just inside, both are back.
+    """
+    config, references = _scene(11)
+    rng = np.random.default_rng(11)
+    base = _Predictor(backend, config, references)
+    q = random_quaternion(rng)
+    bias = np.array([2e-7, -3e-7, 1e-7])
+    field = np.abs(_unclamped(base, q, 0, bias))
+    axis = int(np.argmax(field))
+    for factor, held in ((1.0, True), (1.0 + 1e-9, False)):
+        predictor = base.with_saturation(0, field[axis] * factor).with_bias(0, bias)
+        columns = np.diag(predictor.bias_jacobian(q, 0))
+        rows = predictor.jacobian(q, 0, True, False)
+        assert bool(columns[axis] == 0.0) is held
+        assert bool(np.all(rows[axis] == 0.0)) is held
+        assert np.all(np.delete(columns, axis) == 1.0)
+    # One-sided: towards the inside the reading follows the bias, outwards it stays.
+    predictor = base.with_saturation(0, field[axis])
+    sign = np.sign(_unclamped(base, q, 0, bias)[axis])
+    step = np.zeros(3)
+    step[axis] = 1e-9
+    at = predictor.with_bias(0, bias).predict(q, 0, True)[axis]
+    inwards = predictor.with_bias(0, bias - sign * step).predict(q, 0, True)[axis]
+    outwards = predictor.with_bias(0, bias + sign * step).predict(q, 0, True)[axis]
+    assert outwards == at
+    assert abs(abs(inwards - at) - 1e-9) < 1e-15
+
+    # Coarse Sun sensor: a reading of exactly zero or exactly the saturation is held.
+    sun = _Predictor(backend, config, references)
+    no_bias = np.zeros(1)
+
+    def cosine(q: np.ndarray) -> float:
+        latent = sun.with_bias(1, no_bias).predict(q, 1, False)[0]
+        return float(latent / config[7][1, 1])
+
+    q = random_quaternion(rng)
+    while not cosine(q) < -0.1:
+        q = random_quaternion(rng)
+    behind = sun.with_bias(1, no_bias)
+    assert behind.predict(q, 1, True)[0] == 0.0
+    assert np.all(behind.bias_jacobian(q, 1) == 0.0)
+    assert np.all(behind.with_bias(1, np.array([1e-9])).bias_jacobian(q, 1) == 1.0)
+    while not cosine(q) > 0.1:
+        q = random_quaternion(rng)
+    reading = sun.with_saturation(1, 1e300).with_bias(1, no_bias).predict(q, 1, True)[0]
+    for factor, held in ((1.0, True), (1.0 + 1e-9, False)):
+        predictor = sun.with_saturation(1, reading * factor).with_bias(1, no_bias)
+        assert bool(predictor.bias_jacobian(q, 1)[0, 0] == 0.0) is held
+        assert bool(np.all(predictor.jacobian(q, 1, True, False) == 0.0)) is held
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_augmented_mekf_keeps_the_bias_of_a_saturated_axis(backend: str) -> None:
+    """One augmented MEKF step with the third axis of the prediction saturated.
+
+    The reading on that axis is just inside the limit, so the residual is not
+    zero. With no prior correlation between the bias and the other states,
+    the zero bias column leaves that bias, and its variance, where they
+    were; the two readable axes move theirs. (Before, the column was one: the
+    filter moved the saturated axis's bias by almost the whole residual and
+    shrank its variance a hundredfold.)
+    """
+    api = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem")
+    field = np.array([2.5e-5, -1.0e-5, 3.5e-5])
+    saturation = 3.0e-5
+    chol = np.eye(3) * 1e-7
+    magnetometer = Magnetometer(
+        np.zeros(3), IDENTITY, IDENTITY, saturation, chol @ chol.T, np.zeros(3), True
+    )
+    if backend == "cpp":
+        sensor = _native("cpp").Sensor()
+        sensor.code = 1
+        sensor.orientation = IDENTITY
+        sensor.misalignment = IDENTITY
+        sensor.noise_cholesky = chol
+        sensor.saturation = saturation
+        sensor.reference = field
+        sensor.offset = 0
+        sensor.estimate_bias = True
+        sensors: list[Any] = [sensor]
+        observation: tuple[Any, ...] = (sensors, field)
+    else:
+        sensors = [magnetometer]
+        environment = Environment(
+            ephemeris=cast(EphemerisModel, object()), magnetic_field=cast(Any, object())
+        )
+        config = tuple(prepare_sensors(cast(list[Sensor], sensors), environment))
+        observation = (config, np.array([field, np.zeros(3), np.zeros(3)]))
+    prior = np.array([1e-7, -2e-7, 3e-7])
+    estimator = api.AugmentedAttitudeMEKF(
+        IDENTITY,
+        np.zeros(3),
+        np.diag(np.concatenate([np.full(6, 1e-4), np.full(3, 1e-12)])),
+        np.eye(3) * 1e-10,
+        sensor_bias_psd=1e-16,
+        initial_sensor_bias=prior,
+    )
+    aug, psd, meta, bias_map, inertia = estimator.build_augmented_config(sensors)
+    q, w, p, acceleration = estimator.prepare()
+    np.testing.assert_array_equal(aug, prior)
+    module = import_module(_ESTIMATOR.format(backend))
+    readings = np.array([2.4e-5, -1.1e-5, 0.97 * saturation])
+    _, _, after, covariance = module.step_augmented(
+        q,
+        w,
+        aug,
+        p,
+        acceleration,
+        psd,
+        meta,
+        bias_map,
+        inertia,
+        np.zeros(3),
+        np.zeros(3),
+        0.1,
+        readings,
+        *observation,
+    )
+    assert after[2] == prior[2]
+    assert covariance[8, 8] >= p[8, 8]
+    assert np.all(np.abs(after[:2] - prior[:2]) > 1e-9)
+    assert np.all(np.diag(covariance)[6:8] < 0.5 * np.diag(p)[6:8])
 
 
 def _tracker(backend: str) -> tuple[Any, Any]:

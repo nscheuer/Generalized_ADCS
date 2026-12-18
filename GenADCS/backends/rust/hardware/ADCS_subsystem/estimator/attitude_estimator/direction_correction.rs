@@ -418,6 +418,34 @@ pub fn direction_attitude_jacobian(
     Ok((width, result))
 }
 
+/// Derivative of the clipped prediction of direction sensor `index` in its bias.
+///
+/// The diagonal: reading `k` depends only on bias `k`. `expected` is the
+/// clipped prediction with the bias estimate. The bias adds before the clamp,
+/// so the derivative is one inside the limits and zero where the clamp holds
+/// the reading: a magnetometer axis with `|expected| >= saturation`, a coarse
+/// Sun reading at zero or at saturation (behind the sensor the reading is the
+/// bias, clamped). The fine sensors add their bias without a clamp.
+pub fn direction_bias_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    expected: &[f64; 3],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    let saturation = config.scalars.get(index).map_or(0.0, |s| s[0]);
+    match config.code.get(index) {
+        Some(1) => Ok((
+            3,
+            expected.map(|x| if x.abs() < saturation { 1.0 } else { 0.0 }),
+        )),
+        Some(3) => {
+            let inside = expected[0] > 0.0 && expected[0] < saturation;
+            Ok((1, [if inside { 1.0 } else { 0.0 }, 0.0, 0.0]))
+        }
+        Some(4 | 5) => Ok((2, [1.0, 1.0, 0.0])),
+        _ => Err("unsupported direction sensor code"),
+    }
+}
+
 /// Pivoted square root for nearly exact scalar directions, including zero pivots.
 fn direction_factor<const N: usize>(mut p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
     let mut l = [[0.0; N]; N];

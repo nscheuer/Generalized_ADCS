@@ -30,7 +30,7 @@ from ...sensors.kernels import (
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
-from .direction_updates import attitude_jacobian
+from .direction_updates import attitude_jacobian, bias_jacobian
 from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 
@@ -771,8 +771,9 @@ def _step_augmented(
         h[:, :3] = attitude_jacobian(q, i, sensor_config, references, expected, True)
 
         if use_override:
+            columns = bias_jacobian(i, sensor_config, expected)
             for j in range(width):
-                h[j, 6 + b_off + j] = 1.0
+                h[j, 6 + b_off + j] = columns[j]
 
         if not np.all(np.isfinite(h)):
             continue

@@ -656,8 +656,9 @@ AugmentedState step_impl(
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n_total);
     h.leftCols(3) = direction_attitude_jacobian(sensor, st.quaternion, expected, true, false);
     if (use_override) {
+      const Eigen::VectorXd columns = direction_bias_jacobian(sensor, expected);
       for (int j = 0; j < width; ++j) {
-        h(j, 6 + b_off + j) = 1.0;
+        h(j, 6 + b_off + j) = columns[j];
       }
     }
     if (!h.allFinite()) {

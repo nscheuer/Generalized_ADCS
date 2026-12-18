@@ -10,6 +10,7 @@
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "helpers/math/rotations/attitude_math.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <random>
@@ -142,6 +143,73 @@ void check_saturated_rows_are_zero() {
     CHECK(direction_attitude_jacobian(css, dark, reading, true, true).isZero(0.0));
 }
 
+// The augmented MEKF bias columns: the clipped prediction in its bias. Random
+// limits hold about half the magnetometer and coarse Sun readings; every
+// reading keeps 5 % of the limit (0.02 for the coarse Sun, at least 0.8 %)
+// from it, far more than the differencing steps.
+void check_bias_jacobians() {
+  std::mt19937 rng(15);
+  std::uniform_real_distribution<double> uniform(0.0, 1.0);
+  int held = 0;
+  int inside = 0;
+  for (int code : {1, 3, 4, 5}) {
+    for (int trial = 0; trial < 40;) {
+      Sensor sensor = random_sensor(code, rng);
+      Eigen::Vector4d q = random_quaternion(rng);
+      while (!readable(sensor, q, false))
+        q = random_quaternion(rng);
+      if (code == 1) {
+        sensor.saturation = 1e300;
+        const Eigen::VectorXd u = direction_prediction(sensor, q).cwiseAbs();
+        sensor.saturation = (0.3 + 1.2 * uniform(rng)) * u.maxCoeff();
+        if (((u.array() - sensor.saturation).abs() < 0.05 * sensor.saturation).any())
+          continue;
+      } else if (code == 3) {
+        sensor.bias[0] = 2.0 * uniform(rng) - 1.0;
+        sensor.saturation = 0.5 + 2.0 * uniform(rng);
+        const double latent = direction_prediction(sensor, q, false)[0] - sensor.bias[0];
+        const double u = std::max(latent, 0.0) + sensor.bias[0];
+        if (std::abs(u) < 0.02 || std::abs(u - sensor.saturation) < 0.02)
+          continue;
+      }
+      ++trial;
+      // Steps of 1e-3 of the limit at most, against a margin of 5e-2.
+      const double scale = code == 4 || code == 5 ? 1.0 : 0.1 * sensor.saturation;
+      const Eigen::VectorXd expected = direction_prediction(sensor, q);
+      const Eigen::VectorXd analytic = direction_bias_jacobian(sensor, expected);
+      CHECK(analytic.size() == expected.size());
+      Eigen::MatrixXd reference(expected.size(), expected.size());
+      for (Eigen::Index j = 0; j < expected.size(); ++j) {
+        reference.col(j) = richardson([&](double step) {
+                             Sensor moved = sensor;
+                             moved.bias[j] += scale * step;
+                             return direction_prediction(moved, q);
+                           }) /
+                           scale;
+      }
+      CHECK((reference - Eigen::MatrixXd(analytic.asDiagonal())).cwiseAbs().maxCoeff() <
+            kTolerance);
+      held += static_cast<int>((analytic.array() == 0.0).count());
+      inside += static_cast<int>((analytic.array() == 1.0).count());
+    }
+  }
+  CHECK(held > 0);
+  CHECK(inside > held);
+  // Exactly at the limit the reading is held: zero, like the attitude row.
+  Sensor sensor = random_sensor(1, rng);
+  const Eigen::Vector4d q = random_quaternion(rng);
+  sensor.saturation = 1e300;
+  const Eigen::VectorXd field = direction_prediction(sensor, q);
+  Eigen::Index axis;
+  field.cwiseAbs().maxCoeff(&axis);
+  sensor.saturation = std::abs(field[axis]);
+  const Eigen::VectorXd at = direction_prediction(sensor, q);
+  CHECK(direction_bias_jacobian(sensor, at)[axis] == 0.0);
+  CHECK(direction_attitude_jacobian(sensor, q, at, true, false).row(axis).isZero(0.0));
+  sensor.saturation *= 1.0 + 1e-9;
+  CHECK(direction_bias_jacobian(sensor, direction_prediction(sensor, q))[axis] == 1.0);
+}
+
 void check_tracker_jacobian() {
   std::mt19937 rng(13);
   std::uniform_real_distribution<double> uniform(0.0, 3.0);
@@ -183,6 +251,7 @@ void check_left_jacobian_inverse() {
 int main() {
   check_direction_jacobians();
   check_saturated_rows_are_zero();
+  check_bias_jacobians();
   check_tracker_jacobian();
   check_left_jacobian_inverse();
   return 0;

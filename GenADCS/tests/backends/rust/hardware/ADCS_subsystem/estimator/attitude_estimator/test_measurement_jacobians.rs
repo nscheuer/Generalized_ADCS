@@ -9,7 +9,7 @@
 use super::attitude_ekf::{tracker_jacobian, tracker_residual};
 use super::attitude_mekf::SensorConfig;
 use super::direction_correction::{
-    direction_attitude_jacobian, direction_prediction, latent_prediction,
+    direction_attitude_jacobian, direction_bias_jacobian, direction_prediction, latent_prediction,
 };
 use math_native::{
     matmul3, qmul, qnormalize_unchecked, quat_to_mat3, rotvec_to_quat, so3_left_jacobian,
@@ -188,6 +188,98 @@ fn saturated_magnetometer_rows_are_zero() {
     let (_, clipped) = direction_prediction(&config, 0, q).unwrap();
     let (_, h) = direction_attitude_jacobian(&config, 0, q, &clipped, true, false).unwrap();
     assert!(h[axis].iter().all(|x| *x == 0.0));
+}
+
+/// The augmented MEKF bias columns: the clipped prediction in its bias. Random
+/// limits hold about half the magnetometer and coarse Sun readings; every
+/// reading keeps 5 % of the limit (0.02 for the coarse Sun) from it, far more
+/// than the differencing steps.
+#[test]
+fn bias_jacobians_match_richardson_differences() {
+    let mut rng = Normal(15);
+    let (mut held, mut inside) = (0, 0);
+    for code in [1, 3, 4, 5] {
+        let mut trial = 0;
+        while trial < 40 {
+            let mut config = scene(code, &mut rng);
+            let mut q = rng.quaternion();
+            while !readable(&config, q, false) {
+                q = rng.quaternion();
+            }
+            if code == 1 {
+                config.scalars[0][0] = 1e300;
+                let (_, u) = direction_prediction(&config, 0, q).unwrap();
+                let largest = u.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                let saturation = (0.3 + 1.2 * rng.uniform()) * largest;
+                config.scalars[0][0] = saturation;
+                if u.iter()
+                    .any(|x| (x.abs() - saturation).abs() < 0.05 * saturation)
+                {
+                    continue;
+                }
+            } else if code == 3 {
+                config.bias[0][0] = 2.0 * rng.uniform() - 1.0;
+                config.scalars[0][0] = 0.5 + 2.0 * rng.uniform();
+                let latent = latent_prediction(&config, 0, q).unwrap().1[0] - config.bias[0][0];
+                let u = latent.max(0.0) + config.bias[0][0];
+                if u.abs() < 0.02 || (u - config.scalars[0][0]).abs() < 0.02 {
+                    continue;
+                }
+            }
+            trial += 1;
+            // Steps of 1e-3 of the limit at most, against a margin of 5e-2.
+            let scale = if code == 4 || code == 5 {
+                1.0
+            } else {
+                0.1 * config.scalars[0][0]
+            };
+            let (width, expected) = direction_prediction(&config, 0, q).unwrap();
+            let (columns, analytic) = direction_bias_jacobian(&config, 0, &expected).unwrap();
+            assert_eq!(columns, width);
+            for j in 0..width {
+                let column = richardson(|step| {
+                    let mut moved = config.clone();
+                    moved.bias[0][j] += scale * step;
+                    direction_prediction(&moved, 0, q).unwrap().1[..width].to_vec()
+                });
+                for (row, value) in column.iter().enumerate() {
+                    let exact = if row == j { analytic[j] } else { 0.0 };
+                    let error = (value / scale - exact).abs();
+                    assert!(error < TOLERANCE, "code {code}: error {error:e}");
+                }
+            }
+            held += analytic[..width].iter().filter(|x| **x == 0.0).count();
+            inside += analytic[..width].iter().filter(|x| **x == 1.0).count();
+        }
+    }
+    assert!(held > 0 && inside > held);
+}
+
+/// Exactly at the limit the reading is held: zero, like the attitude row.
+#[test]
+fn bias_column_at_the_limit_is_zero() {
+    let mut rng = Normal(16);
+    let mut config = scene(1, &mut rng);
+    let q = rng.quaternion();
+    config.scalars[0][0] = 1e300;
+    let (_, field) = direction_prediction(&config, 0, q).unwrap();
+    let axis = (0..3)
+        .max_by(|a, b| field[*a].abs().total_cmp(&field[*b].abs()))
+        .unwrap();
+    config.scalars[0][0] = field[axis].abs();
+    let (_, at) = direction_prediction(&config, 0, q).unwrap();
+    assert_eq!(
+        direction_bias_jacobian(&config, 0, &at).unwrap().1[axis],
+        0.0
+    );
+    let (_, h) = direction_attitude_jacobian(&config, 0, q, &at, true, false).unwrap();
+    assert!(h[axis].iter().all(|x| *x == 0.0));
+    config.scalars[0][0] *= 1.0 + 1e-9;
+    let (_, inside) = direction_prediction(&config, 0, q).unwrap();
+    assert_eq!(
+        direction_bias_jacobian(&config, 0, &inside).unwrap().1[axis],
+        1.0
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{
-    direction_attitude_jacobian, direction_prediction, magnetic_projection,
+    direction_attitude_jacobian, direction_bias_jacobian, direction_prediction, magnetic_projection,
 };
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
@@ -1068,9 +1068,12 @@ fn step_impl(
         }
 
         if use_override {
+            let Ok((_, columns)) = direction_bias_jacobian(sensor_config, i, &expected) else {
+                continue;
+            };
             let u = b_off as usize;
             for j in 0..width {
-                h[j * n_total + 6 + u + j] = 1.0;
+                h[j * n_total + 6 + u + j] = columns[j];
             }
         }
 

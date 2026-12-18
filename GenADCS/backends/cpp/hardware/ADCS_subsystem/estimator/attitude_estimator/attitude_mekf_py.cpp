@@ -85,4 +85,6 @@ void bind_estimator_mekf(py::module_ &m) {
         py::arg("clipped") = true, py::arg("fov_gate") = true);
   m.def("direction_attitude_jacobian", &direction_attitude_jacobian, py::arg("sensor"),
         py::arg("quaternion"), py::arg("expected"), py::arg("clipped"), py::arg("full"));
+  m.def("direction_bias_jacobian", &direction_bias_jacobian, py::arg("sensor"),
+        py::arg("expected"));
 }

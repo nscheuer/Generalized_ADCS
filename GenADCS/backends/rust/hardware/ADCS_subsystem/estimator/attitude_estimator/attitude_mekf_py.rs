@@ -463,6 +463,34 @@ fn direction_attitude_jacobian(
     )
 }
 
+/// Derivative of the clipped prediction of sensor `index` in its bias (the
+/// diagonal); `expected` is that prediction.
+#[pyfunction]
+fn direction_bias_jacobian(
+    py: Python<'_>,
+    sensor_config: &PyAny,
+    references: &PyAny,
+    index: usize,
+    expected: &PyAny,
+) -> PyResult<PyObject> {
+    let config = parse_sensor_config(py, sensor_config, Some(references))?;
+    if index >= config.code.len() {
+        return Err(PyValueError::new_err("sensor index is out of range"));
+    }
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (expected, "float64"))?
+        .call_method0("ravel")?
+        .extract()?;
+    let mut padded = [0.0; 3];
+    for (slot, value) in padded.iter_mut().zip(values) {
+        *slot = value;
+    }
+    let (width, h) = direction_correction::direction_bias_jacobian(&config, index, &padded)
+        .map_err(PyValueError::new_err)?;
+    out(py, h[..width].to_vec())
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEstimator>()?;
     module.add_class::<PyAttitudeMEKF>()?;
@@ -473,5 +501,6 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(step, module)?)?;
     module.add_function(wrap_pyfunction!(direction_prediction, module)?)?;
     module.add_function(wrap_pyfunction!(direction_attitude_jacobian, module)?)?;
+    module.add_function(wrap_pyfunction!(direction_bias_jacobian, module)?)?;
     Ok(())
 }

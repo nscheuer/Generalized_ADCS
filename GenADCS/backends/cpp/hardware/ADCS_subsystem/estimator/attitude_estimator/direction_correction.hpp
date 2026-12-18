@@ -272,6 +272,29 @@ inline Eigen::MatrixXd direction_attitude_jacobian(const Sensor &sensor, const E
   return h;
 }
 
+// Derivative of the clipped prediction of a direction sensor in its bias: the
+// diagonal, as reading k depends only on bias k. expected is the clipped
+// prediction with the bias estimate. The bias adds before the clamp, so the
+// derivative is one inside the limits and zero where the clamp holds the
+// reading: a magnetometer axis with |expected| >= saturation, a coarse Sun
+// reading at zero or at saturation (behind the sensor the reading is the bias,
+// clamped). The fine sensors add their bias without a clamp.
+inline Eigen::VectorXd direction_bias_jacobian(const Sensor &sensor,
+                                               const Eigen::VectorXd &expected) {
+  if (sensor.code == 1) {
+    Eigen::VectorXd h = Eigen::VectorXd::Ones(3);
+    for (Eigen::Index row = 0; row < 3; ++row)
+      if (!(std::abs(expected[row]) < sensor.saturation))
+        h[row] = 0.0;
+    return h;
+  }
+  if (sensor.code == 3) {
+    const bool inside = expected[0] > 0.0 && expected[0] < sensor.saturation;
+    return Eigen::VectorXd::Constant(1, inside ? 1.0 : 0.0);
+  }
+  return Eigen::VectorXd::Ones(2);
+}
+
 // Angle by which the target of a fine Sun or fine Earth sensor is outside its
 // field of view; direction is the target in the sensor frame.
 //
