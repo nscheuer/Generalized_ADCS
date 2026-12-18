@@ -1,9 +1,11 @@
 #include "kernels.hpp"
+#include <Eigen/Cholesky>
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 namespace omni::hardware::sensors::kernels {
 namespace {
 V finish(V value, const V &bias, const M &noise_cholesky, double saturation,
@@ -449,8 +451,13 @@ M fine_sun_fisher_information(const std::array<double, 2> &angles,
   Eigen::Matrix3d mount =
       Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(
           quaternion_matrix(multiply(misalignment, orientation))[0].data());
-  Eigen::Matrix3d info =
-      mount.transpose() * k.transpose() * cov.inverse() * k * mount;
+  // Whiten the two angular rows without forming the covariance determinant.
+  const Eigen::LLT<Eigen::Matrix2d> factor(cov);
+  if (factor.info() != Eigen::Success) {
+    throw std::invalid_argument("noise covariance must be positive definite");
+  }
+  const Eigen::Matrix<double, 2, 3> whitened = factor.matrixL().solve(k * mount);
+  const Eigen::Matrix3d info = whitened.transpose() * whitened;
   M out{};
   Eigen::Map<Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(out[0].data()) =
       info;

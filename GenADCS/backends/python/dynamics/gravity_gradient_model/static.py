@@ -10,6 +10,21 @@ from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 
 @njit(cache=True, nogil=True)
+def static_gravity_gradient_torque_with_rot(
+    position_i: np.ndarray,
+    rot: np.ndarray,
+    inertia_b: np.ndarray,
+    mu: float,
+) -> np.ndarray:
+    """Return gravity-gradient torque in body coordinates using a precomputed DCM."""
+    radius = np.sqrt(np.dot(position_i, position_i))
+    if radius == 0.0:
+        raise ValueError("gravity gradient is undefined at the body's centre")
+    radial_b = rot @ (position_i / radius)
+    return (3.0 * mu / radius**3) * np.cross(radial_b, inertia_b @ radial_b)
+
+
+@njit(cache=True, nogil=True)
 def static_gravity_gradient_torque(
     position_i: np.ndarray,
     q_b_from_i: np.ndarray,

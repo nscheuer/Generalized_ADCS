@@ -14,6 +14,48 @@ from .._geometry import prepare_panels
 
 
 @njit(cache=True, nogil=True)
+def projected_area_drag_with_rot(
+    velocity_relative_i: np.ndarray,
+    rot: np.ndarray,
+    density: float,
+    normals_b: np.ndarray,
+    arms_b: np.ndarray,
+    areas: np.ndarray,
+    drag_coefficients: np.ndarray,
+    compute_force: bool,
+    compute_torque: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return aerodynamic drag inertial force and body torque using a precomputed DCM."""
+    if len(normals_b) != len(areas) or len(drag_coefficients) != len(areas):
+        raise ValueError("panel arrays must have matching row counts")
+    if compute_torque and len(arms_b) != len(areas):
+        raise ValueError("panel arrays must have matching row counts")
+    velocity_b = rot @ velocity_relative_i
+    speed = np.sqrt(np.dot(velocity_b, velocity_b))
+    force_b = np.zeros(3)
+    torque_b = np.zeros(3)
+    if speed > 0.0 and density > 0.0:
+        for i in range(len(areas)):
+            incidence = np.dot(normals_b[i], velocity_b) / speed
+            if incidence > 0.0:
+                face_force_b = (
+                    -0.5
+                    * density
+                    * speed
+                    * areas[i]
+                    * drag_coefficients[i]
+                    * incidence
+                    * velocity_b
+                )
+                if compute_force:
+                    force_b += face_force_b
+                if compute_torque:
+                    torque_b += np.cross(arms_b[i], face_force_b)
+    force_i = rot.T @ force_b if compute_force else np.zeros(3)
+    return force_i, torque_b
+
+
+@njit(cache=True, nogil=True)
 def projected_area_drag_force(
     velocity_relative_i: np.ndarray,
     q_b_from_i: np.ndarray,
@@ -50,13 +92,7 @@ def projected_area_drag_force(
             incidence = np.dot(normals_b[i], velocity_b) / speed
             if incidence > 0.0:
                 force_b -= (
-                    0.5
-                    * density
-                    * speed
-                    * areas[i]
-                    * drag_coefficients[i]
-                    * incidence
-                    * velocity_b
+                    0.5 * density * speed * areas[i] * drag_coefficients[i] * incidence * velocity_b
                 )
     return body_to_inertial(force_b, q_b_from_i)
 
@@ -164,9 +200,7 @@ class ProjectedAreaDragForceModel(_ProjectedAreaDragBase):
         :return: Aerodynamic drag force in inertial coordinates [N].
         :rtype: np.ndarray
         """
-        relative_velocity, density = self._flow(
-            position_i, velocity_i, epoch_jd, environment
-        )
+        relative_velocity, density = self._flow(position_i, velocity_i, epoch_jd, environment)
         return projected_area_drag_force(
             relative_velocity,
             np.asarray(q_b_from_i, dtype=np.float64),
@@ -204,9 +238,7 @@ class ProjectedAreaDragTorqueModel(_ProjectedAreaDragBase):
         :return: Aerodynamic drag torque in body coordinates [N m].
         :rtype: np.ndarray
         """
-        relative_velocity, density = self._flow(
-            position_i, velocity_i, epoch_jd, environment
-        )
+        relative_velocity, density = self._flow(position_i, velocity_i, epoch_jd, environment)
         return projected_area_drag_torque(
             relative_velocity,
             np.asarray(q_b_from_i, dtype=np.float64),

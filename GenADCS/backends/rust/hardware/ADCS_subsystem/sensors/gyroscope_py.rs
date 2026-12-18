@@ -9,6 +9,11 @@ use pyo3::types::{PyDict, PyTuple};
 
 const MEASUREMENT_INPUTS: [(&str, &str); 1] = [("angular_velocity_body", "w")];
 
+/// Body angular rate in sensor axes (rad/s).
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Supply noise as a 3 x 3 covariance per reading.
+/// Bias and saturation_value are in rad/s per axis.
 #[pyclass(name = "Gyroscope")]
 pub struct PyGyroscope {
     inner: Native,
