@@ -3,13 +3,15 @@
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared import _runtime_spec as codes
+
 from .censored_measurement import truncated_gaussian_moments
 from .innovation import innovation_solve
 
-AS_REPORTED = 0
-DISCARD = 1
-CENSORED = 2
-INFLATE = 3
+AS_REPORTED = codes.SATURATION_AS_REPORTED
+DISCARD = codes.SATURATION_DISCARD
+CENSORED = codes.SATURATION_CENSORED
+INFLATE = codes.SATURATION_INFLATE
 
 
 @njit(cache=True, nogil=True)

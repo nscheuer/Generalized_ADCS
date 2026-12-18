@@ -38,14 +38,40 @@ def test_saturation_settings(subsystem_backend: Any, name: str) -> None:
         assert estimator.saturation_policy == policy
         assert estimator.saturation_inflation is None
 
-    for policy, factor in (("unknown", None), ("discard", 2.0), ("censored", 2.0)):
-        with pytest.raises(ValueError, match="saturation"):
-            _filter(subsystem_backend, name, saturation_policy=policy, saturation_inflation=factor)
+    for policy in ("discard", "censored"):
+        with pytest.raises(ValueError, match="saturation_inflation"):
+            _filter(subsystem_backend, name, saturation_policy=policy, saturation_inflation=2.0)
     for factor in (None, -1.0, 0.0, 1.0, np.nan, np.inf):
         with pytest.raises(ValueError, match="saturation_inflation"):
             _filter(
                 subsystem_backend, name, saturation_policy="inflate", saturation_inflation=factor
             )
+
+
+@pytest.mark.parametrize("name", ("AttitudeEstimator", *FILTERS))
+def test_native_saturation_help(subsystem_backend: Any, name: str) -> None:
+    help_text = getattr(subsystem_backend, name).__doc__ or ""
+    for keyword in (
+        "saturation_policy",
+        "saturation_inflation",
+        "discard",
+        "as_reported",
+        "censored",
+        "inflate",
+        "greater than one",
+    ):
+        assert keyword in help_text
+
+
+@pytest.mark.parametrize("backend", ("python", "cpp", "rust"))
+@pytest.mark.parametrize("name", FILTERS)
+def test_unknown_policy_lists_alternatives(backend: str, name: str) -> None:
+    api = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem")
+    with pytest.raises(ValueError) as error:
+        _filter(api, name, saturation_policy="unknown")
+    assert str(error.value) == (
+        "saturation_policy must be one of ('as_reported', 'discard', 'censored', 'inflate')"
+    )
 
 
 @pytest.mark.parametrize("name", FILTERS)

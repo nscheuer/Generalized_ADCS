@@ -15,6 +15,7 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
 
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AugmentedAttitudeUKF", extends = PyAttitudeEstimator)]
 pub struct PyAugmentedAttitudeUKF {
     pub(crate) inner: AugmentedAttitudeUKF,

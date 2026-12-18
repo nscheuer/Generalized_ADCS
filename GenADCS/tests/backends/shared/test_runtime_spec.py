@@ -126,6 +126,12 @@ def test_controller_goal_and_estimator_codes_are_stable():
     assert spec.CTRL_PARAM_WIDTH == 8
     assert (spec.GOAL_NONE, spec.GOAL_QUATERNION, spec.GOAL_PERP_BFIELD) == (0, 9, 15)
     assert (spec.EST_NONE, spec.EST_QUEST, spec.EST_REQUEST, spec.EST_CUSTOM) == (0, 9, 11, 100)
+    assert (
+        spec.SATURATION_AS_REPORTED,
+        spec.SATURATION_DISCARD,
+        spec.SATURATION_CENSORED,
+        spec.SATURATION_INFLATE,
+    ) == (0, 1, 2, 3)
     assert (spec.ATMOSPHERE_NRLMSISE00, spec.ATMOSPHERE_SMAD) == (1, 2)
     assert (spec.ESTIMATOR_FAILED_SLOT, spec.OBC_WORK_BASE) == (5, 6)
     assert spec.SENSOR_AUTONOMOUS_STAR_TRACKER == 2
@@ -141,6 +147,9 @@ def test_controller_goal_and_estimator_codes_are_stable():
         ("controllers", "bdot", 9),
         ("goals", "NADIR", 1.0),
         ("estimators", "MEKF", 2),
+        ("saturation_policies", "AS_REPORTED", 4),
+        ("saturation_policies", "DISCARD", 2),
+        ("saturation_policies", "INFLATE", 256),
         ("atmosphere", "SMAD", 1),
         ("controller_param_width", None, 0),
         ("goal_param_width", None, 2.0),
@@ -232,7 +241,7 @@ def test_unknown_goal_and_controller_codes_raise():
 # indexed too (``sensors[block[0]].code``).
 _INDEX = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
 _OWNER = r"(?:[A-Za-z_]\w*(?:" + _INDEX + r")*\.)*"
-_CODE = _OWNER + r"(?:\w*_)?(?:kind|kinds|code|codes)(?:_i)?(?:" + _INDEX + r")?"
+_CODE = _OWNER + r"(?:\w*_)?(?:kind|kinds|code|codes|policy)(?:_i)?(?:" + _INDEX + r")?"
 _LITERAL_CODE = [
     re.compile(r"(?<![\w.])" + _CODE + r"\s*(?:==|!=)\s*-?\d+\b"),
     re.compile(r"\b\d+\s*(?:==|!=)\s*" + _CODE + r"(?![\w(])"),
@@ -301,6 +310,8 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
         "python/d.py": "if kind == SENSOR_GNSS:\n    pass\n",
         "python/e.py": "if code[block_sensor[j]] == 0:\n    pass\n",
         "cpp/f.cpp": "if (sensors[block[0]].code == 0) {}\n",
+        "cpp/g.cpp": "if (sensor.saturation_policy == 3) {}\n",
+        "rust/h.rs": "if self.policy == 2.0 {}\n",
     }
     for name, text in samples.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
@@ -310,11 +321,13 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
         "cpp/b.cpp:1",
         "cpp/b.cpp:3",
         "cpp/f.cpp:1",
+        "cpp/g.cpp:1",
         "python/a.py:1",
         "python/a.py:3",
         "python/e.py:1",
         "rust/c.rs:2",
         "rust/c.rs:5",
+        "rust/h.rs:1",
     ]
 
 

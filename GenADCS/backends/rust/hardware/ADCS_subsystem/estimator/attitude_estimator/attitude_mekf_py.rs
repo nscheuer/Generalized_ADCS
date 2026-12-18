@@ -206,6 +206,7 @@ pub(crate) fn warn_skipped(py: Python<'_>, config: &SensorConfig) -> PyResult<()
     Ok(())
 }
 
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name="AttitudeMEKF",extends=PyAttitudeEstimator)]
 pub struct PyAttitudeMEKF {
     pub(crate) _inner: AttitudeMEKF,

@@ -12,10 +12,11 @@ use super::augmented_attitude_ukf::{
 };
 use super::base::Mat6;
 use super::process_model::{
-    discrete_noise, error_jacobians, inverse3, propagate, rates, ProcessInputs, ProcessModel,
-    RESIDUAL_DIPOLE, THRUSTER,
+    dcm, discrete_noise, error_jacobians, interp, inverse3, norm3, propagate, rates, scale3,
+    ProcessInputs, ProcessModel, GRAVITY_GRADIENT, RESIDUAL_DIPOLE, THRUSTER,
 };
 use math_native::matrix_exponential::matrix_exponential;
+use math_native::{cross3, mv3 as mul3v, skew3 as skew};
 use std::borrow::Cow;
 
 pub(crate) struct AugmentedProcess<'a> {
@@ -36,6 +37,7 @@ impl<'a> AugmentedProcess<'a> {
         }
     }
 
+    /// Estimating the dipole switches its torque on, as the simulation does.
     fn set_parameters(&mut self, state: &[f64]) -> Result<(), &'static str> {
         let meta = self.meta;
         if meta.estimate_inertia {
@@ -96,6 +98,105 @@ impl<'a> AugmentedProcess<'a> {
         Ok((phi, noise))
     }
 
+    /// Continuous left-error Jacobians of the model as last substituted.
+    // Used by the subsystem crate's bindings, not by the simulation.
+    #[allow(dead_code)]
+    pub(crate) fn error_jacobians(
+        &self,
+        q: [f64; 4],
+        w: [f64; 3],
+    ) -> Result<(Mat6, Vec<f64>), &'static str> {
+        error_jacobians(q, w, &self.model, &self.inputs)
+    }
+
+    /// Angular acceleration at the step start with the parameters `state`.
+    #[allow(dead_code)]
+    pub(crate) fn acceleration(
+        &mut self,
+        q: [f64; 4],
+        w: [f64; 3],
+        state: &[f64],
+    ) -> Result<[f64; 3], &'static str> {
+        self.set_parameters(state)?;
+        Ok(rates(q, w, &self.inputs.momentum, &self.model, &self.inputs, 0.)?.0)
+    }
+
+    /// `d acceleration / d state`, 3 x n row-major. With
+    /// `wdot = M (tau - w x (J w + sum a_i h_i))`, `M` the inverse of the bus
+    /// inertia `J - sum J_i a_i a_i^T` (rebuilt from the estimated `J` when the
+    /// inertia is estimated, so `dM^-1/dp_k = E_k`), `E_k = dJ/dp_k`: inertia
+    /// `M (-E_k wdot - w x E_k w + k r_b x E_k r_b)`, the last term only with
+    /// gravity gradient (`k = 3 mu / r^3`); residual dipole `-M [B_b]x` when
+    /// the field is defined; external torque `M`; sensor biases zero.
+    pub(crate) fn parameter_jacobian(
+        &mut self,
+        q: [f64; 4],
+        w: [f64; 3],
+        state: &[f64],
+    ) -> Result<Vec<f64>, &'static str> {
+        self.set_parameters(state)?;
+        let n = state.len();
+        let meta = self.meta;
+        let model = &self.model;
+        let inputs = &self.inputs;
+        let inverse = model.inverse_bus;
+        let rot = dcm(q);
+        let mut columns = vec![0.; 3 * n];
+        let mut set = |column: usize, value: [f64; 3]| {
+            for i in 0..3 {
+                columns[i * n + column] = value[i];
+            }
+        };
+        if meta.estimate_inertia {
+            let (wdot, _) = rates(q, w, &inputs.momentum, model, inputs, 0.)?;
+            let gravity = model.flags & GRAVITY_GRADIENT != 0;
+            let (mut radial, mut scale) = ([0.; 3], 0.);
+            if gravity {
+                let position = interp(&inputs.start, &inputs.end, 0, 0.);
+                let r = norm3(position);
+                if r == 0. {
+                    return Err("gravity gradient is undefined at the body's centre");
+                }
+                radial = mul3v(rot, scale3(position, 1. / r));
+                scale = 3. * model.mu / r.powi(3);
+            }
+            for k in 0..6 {
+                let mut unit = [0.; 6];
+                unit[k] = 1.;
+                let basis = build_inertia(&unit);
+                let ew = mul3v(basis, wdot);
+                let gyro = cross3(w, mul3v(basis, w));
+                let mut term: [f64; 3] = std::array::from_fn(|i| -ew[i] - gyro[i]);
+                if gravity {
+                    let gg = cross3(radial, mul3v(basis, radial));
+                    for i in 0..3 {
+                        term[i] += scale * gg[i];
+                    }
+                }
+                set(meta.idx_inertia + k, mul3v(inverse, term));
+            }
+        }
+        if meta.estimate_residual_dipole {
+            let field = interp(&inputs.start, &inputs.end, 6, 0.);
+            if field.iter().all(|x| x.is_finite()) {
+                let block = skew(mul3v(rot, field));
+                for j in 0..3 {
+                    let column = mul3v(inverse, [block[0][j], block[1][j], block[2][j]]);
+                    set(meta.idx_dipole + j, column.map(|x| -x));
+                }
+            }
+        }
+        if meta.estimate_external_torque {
+            for j in 0..3 {
+                set(
+                    meta.idx_torque + j,
+                    [inverse[0][j], inverse[1][j], inverse[2][j]],
+                );
+            }
+        }
+        Ok(columns)
+    }
+
     /// Compute the cross columns of exp(F dt) only for the physical states.
     /// Sensor biases never drive angular acceleration.
     fn fill_parameter_columns(
@@ -107,27 +208,15 @@ impl<'a> AugmentedProcess<'a> {
         let (q, w) = (s.quaternion, s.rate);
         let n = s.n_total;
         let b = self.meta.n_bias;
+        let columns = self.parameter_jacobian(q, w, &s.aug_state)?;
         let (f6, _) = error_jacobians(q, w, &self.model, &self.inputs)?;
         let mut f = vec![0.; n * n];
         for i in 0..6 {
             f[i * n..i * n + 6].copy_from_slice(&f6[i]);
         }
-        let mut acceleration = |state: &[f64]| -> Result<[f64; 3], &'static str> {
-            self.set_parameters(state)?;
-            Ok(rates(q, w, &self.inputs.momentum, &self.model, &self.inputs, 0.)?.0)
-        };
-        let mut perturbed = s.aug_state.clone();
-        for j in b..s.aug_state.len() {
-            let value = s.aug_state[j];
-            let delta = 1e-6 * value.abs().max(1.);
-            perturbed[j] = value + delta;
-            let plus = acceleration(&perturbed)?;
-            perturbed[j] = value - delta;
-            let minus = acceleration(&perturbed)?;
-            perturbed[j] = value;
-            for i in 0..3 {
-                f[(i + 3) * n + 6 + j] = (plus[i] - minus[i]) / (2. * delta);
-            }
+        let m = s.aug_state.len();
+        for i in 0..3 {
+            f[(i + 3) * n + 6..(i + 4) * n].copy_from_slice(&columns[i * m..(i + 1) * m]);
         }
         for element in &mut f {
             *element *= dt;
@@ -213,7 +302,9 @@ impl<'a> AugmentedProcess<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process_model::ENVIRONMENT_SIZE;
+    // This file is compiled into two crates; `super::super` is the module
+    // that holds `process_model` in both.
+    use super::super::process_model::ENVIRONMENT_SIZE;
 
     #[test]
     fn estimate_inertia_wheel_command_vs_observed_impulse() {

@@ -6,6 +6,8 @@ numeric arrays and the compiled kernels supplied by a concrete estimator.
 
 import numpy as np
 
+from GenADCS.backends.shared import _runtime_spec as codes
+
 from .process_model import DISTURBANCE_TORQUES, PROPAGATION_MODES, _validated_inertia
 
 
@@ -33,7 +35,13 @@ def _validate_psd(value: np.ndarray, name: str) -> None:
         raise ValueError(f"{name} must be finite, symmetric and positive semidefinite")
 
 
-SATURATION_POLICIES = ("as_reported", "discard", "censored", "inflate")
+_SATURATION_CODES = {
+    "as_reported": codes.SATURATION_AS_REPORTED,
+    "discard": codes.SATURATION_DISCARD,
+    "censored": codes.SATURATION_CENSORED,
+    "inflate": codes.SATURATION_INFLATE,
+}
+SATURATION_POLICIES = tuple(_SATURATION_CODES)
 
 
 def saturation_settings(policy: str, inflation: float | None) -> tuple[int, float]:
@@ -45,7 +53,7 @@ def saturation_settings(policy: str, inflation: float | None) -> tuple[int, floa
             raise ValueError("saturation_inflation must be finite and greater than 1 for inflate")
     elif inflation is not None:
         raise ValueError("saturation_inflation requires saturation_policy='inflate'")
-    return SATURATION_POLICIES.index(policy), 1.0 if inflation is None else float(inflation)
+    return _SATURATION_CODES[policy], 1.0 if inflation is None else float(inflation)
 
 
 class AttitudeEstimator:

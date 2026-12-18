@@ -4,6 +4,17 @@ use pyo3::prelude::*;
 use super::base::{AttitudeEstimator, Mat3};
 use super::process_model::PropagationOptions;
 
+macro_rules! saturation_help {
+    () => {
+        "saturation_policy controls gyro and magnetometer axes at their limits.
+'discard' (default) skips clipped axes. 'as_reported' uses the reported values.
+'censored' uses a one-sided observation. 'inflate' multiplies the affected
+noise variances by saturation_inflation, a finite factor greater than one
+required only for 'inflate'. The raw sensor readings stay unchanged."
+    };
+}
+pub(super) use saturation_help;
+
 /// Convert the plain filters' propagation keyword arguments.
 pub(crate) fn propagation_options(
     py: Python<'_>,
@@ -82,6 +93,7 @@ fn as_array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<PyObject>
         .into())
 }
 
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeEstimator", subclass)]
 pub struct PyAttitudeEstimator {
     pub(crate) inner: AttitudeEstimator,

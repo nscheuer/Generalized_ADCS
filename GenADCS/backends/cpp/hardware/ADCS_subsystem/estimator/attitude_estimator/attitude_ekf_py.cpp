@@ -1,4 +1,5 @@
 #include "attitude_ekf.hpp"
+#include "saturation_py.hpp"
 #include "skipped_updates_py.hpp"
 
 #include <pybind11/eigen.h>
@@ -12,7 +13,7 @@ void bind_estimator_ekf(py::module_ &m) {
   m.def("sample_ekf", counted_sample(&AttitudeEKF::sample), py::arg("estimator"), py::arg("times"),
         py::arg("truth"), py::arg("readings"), py::arg("sensors"), py::arg("interval"),
         py::arg("fields"));
-  py::class_<AttitudeEKF, AttitudeEstimator>(m, "AttitudeEKF")
+  py::class_<AttitudeEKF, AttitudeEstimator>(m, "AttitudeEKF", saturation_help)
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p, py::object acceleration_psd,
                        std::set<std::string> record, std::string propagation,
                        std::optional<Eigen::Matrix3d> inertia,

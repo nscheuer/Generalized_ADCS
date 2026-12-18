@@ -119,7 +119,9 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                             : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
   }
   if (counts[ACCELEROMETER]) {
-    acceleration = array(derivative(y, jd, r).segment<3>(10));
+    Vector dy;
+    derivative(y, jd, r, dy, nullptr, ignore_thruster_force);
+    acceleration = array(dy.segment<3>(10));
     gravity = array(omni::environment::gravity_acceleration_inertial_m_s2(
         y.segment<3>(POSITION), jd, r.mu, r.radius, r.zonals));
     if (r.third_body) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../runtime_codes.hpp"
 #include "process_model.hpp"
 #include <Eigen/Dense>
 #include <cmath>
@@ -33,21 +34,22 @@ inline void require_nonzero_quaternion(const Eigen::Vector4d &q) {
 /// Measurement handling belongs to the estimator, independent of the sensor.
 struct SaturationSettings {
   std::string name = "discard";
-  int code = 1;
+  int code = SATURATION_DISCARD;
   std::optional<double> inflation;
 
   SaturationSettings() = default;
   SaturationSettings(const std::string &policy, std::optional<double> factor)
       : name(policy), inflation(factor) {
     if (policy == "as_reported")
-      code = 0;
+      code = SATURATION_AS_REPORTED;
     else if (policy == "censored")
-      code = 2;
+      code = SATURATION_CENSORED;
     else if (policy == "inflate")
-      code = 3;
+      code = SATURATION_INFLATE;
     else if (policy != "discard")
-      throw std::invalid_argument("invalid saturation_policy");
-    if (code == 3) {
+      throw std::invalid_argument(
+          "saturation_policy must be one of ('as_reported', 'discard', 'censored', 'inflate')");
+    if (policy == "inflate") {
       if (!factor || !std::isfinite(*factor) || *factor <= 1.0)
         throw std::invalid_argument(
             "saturation_inflation must be finite and greater than 1 for inflate");

@@ -70,6 +70,7 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeBatchedUKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeBatchedUKF {
     pub(crate) inner: AttitudeBatchedUKF,

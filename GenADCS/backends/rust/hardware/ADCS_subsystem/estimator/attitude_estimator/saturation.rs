@@ -5,11 +5,10 @@ use super::attitude_sequential_srukf::qr_to_lower;
 use super::base::Mat3;
 use super::censored_measurement::truncated_gaussian_moments;
 use super::innovation::innovation_solve;
-use crate::runtime_codes::{SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER};
-
-const AS_REPORTED: f64 = 0.0;
-const CENSORED: f64 = 2.0;
-const INFLATE: f64 = 3.0;
+use crate::runtime_codes::{
+    SATURATION_AS_REPORTED, SATURATION_CENSORED, SATURATION_INFLATE, SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+};
 
 #[derive(Default)]
 pub(super) struct Saturation {
@@ -32,7 +31,7 @@ impl Saturation {
             return Self::default();
         }
         let [limit, policy, inflation] = config.scalars.get(index).copied().unwrap_or_default();
-        if policy == AS_REPORTED {
+        if policy == f64::from(SATURATION_AS_REPORTED) {
             return Self::default();
         }
         let observed = [observed[0], observed[1], observed[2]];
@@ -62,7 +61,7 @@ impl Saturation {
         }
         let n = h.len() / 3;
         let mut s = [[0.0; 3]; 3];
-        if self.policy == CENSORED {
+        if self.policy == f64::from(SATURATION_CENSORED) {
             for a in 0..3 {
                 for j in 0..n {
                     let hp: f64 = (0..n).map(|k| h[a * n + k] * p[k * n + j]).sum();
@@ -94,7 +93,7 @@ impl Saturation {
             return true;
         }
         let mut s = [[0.0; 3]; 3];
-        if self.policy == CENSORED {
+        if self.policy == f64::from(SATURATION_CENSORED) {
             for (point, &weight) in dz.iter().zip(weights) {
                 for a in 0..3 {
                     for b in 0..3 {
@@ -142,7 +141,7 @@ impl Saturation {
             for k in 0..3 {
                 rows[k][i] = self.scale(i) * factor[3 * i + k];
             }
-            if self.policy == CENSORED {
+            if self.policy == f64::from(SATURATION_CENSORED) {
                 rows[i + 3][i] = (r[i][i] - original[i][i]).sqrt();
             }
         }
@@ -151,7 +150,7 @@ impl Saturation {
     }
 
     fn scale(&self, i: usize) -> f64 {
-        if self.policy == INFLATE && self.clipped[i] {
+        if self.policy == f64::from(SATURATION_INFLATE) && self.clipped[i] {
             self.inflation.sqrt()
         } else {
             1.0
@@ -162,7 +161,7 @@ impl Saturation {
     /// and noise of the ordinary Kalman update. One bound is exact under
     /// the Gaussian model. Further bounds use the updated Gaussian in turn.
     fn condition(&mut self, mut s: Mat3, residual: &mut [f64], noise: &mut [f64]) -> bool {
-        if self.policy == INFLATE {
+        if self.policy == f64::from(SATURATION_INFLATE) {
             for i in 0..3 {
                 for j in 0..3 {
                     noise[3 * i + j] *= self.scale(i) * self.scale(j);
@@ -171,7 +170,7 @@ impl Saturation {
             return true;
         }
         self.discarded = self.clipped;
-        if self.policy == CENSORED {
+        if self.policy == f64::from(SATURATION_CENSORED) {
             for i in 0..3 {
                 for j in 0..3 {
                     s[i][j] += noise[3 * i + j];
