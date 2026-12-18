@@ -323,7 +323,7 @@ def _predict_sqrt_dynamics(
     w_prop = np.empty((count, 3))
     for k in range(count):
         q_prop[k], w_prop[k] = propagate(q_pts[k], w_pts[k], model, inputs, dt)
-    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     return _square_root_prediction(q_prop, w_prop, w_m, w_c, noise, dt)
 
 
