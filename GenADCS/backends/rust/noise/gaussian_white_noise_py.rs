@@ -2,6 +2,10 @@ use super::gaussian_white_noise::GaussianWhiteNoise as NativeGaussianWhiteNoise;
 use super::noise_py::parse_seed;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
+/// Independent zero-mean Gaussian white noise with one standard deviation for every component.
+///
+/// Create the model with standard_deviation in the units of the value it is added to. Raises
+/// ValueError when it is negative or not finite.
 #[pyclass(name = "GaussianWhiteNoise")]
 pub struct GaussianWhiteNoise {
     inner: NativeGaussianWhiteNoise,
@@ -37,6 +41,9 @@ impl GaussianWhiteNoise {
             .standard_deviation;
         Ok(())
     }
+    /// Return value, flattened to a vector, plus independent Gaussian noise with the standard
+    /// deviation of the model. rng is an optional NumPy generator for the standard normal draw;
+    /// None uses the seeded sequence of the model. dt is not used.
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
         &mut self,

@@ -1,4 +1,8 @@
 use super::noise_py::no_standalone_sampling;
+/// Parameters of first-order Gauss-Markov (exponentially correlated) noise. This is a parameter
+/// object: apply raises NotImplementedError.
+///
+/// Create the parameters with the steady-state standard_deviation and the correlation_time in s.
 #[pyclass(name = "GaussMarkovNoise")]
 pub struct PyGaussMarkovNoise {
     inner: GaussMarkovNoise,

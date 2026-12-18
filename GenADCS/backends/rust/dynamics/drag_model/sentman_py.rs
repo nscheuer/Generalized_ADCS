@@ -22,6 +22,9 @@ fn rows3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<Vec<Vector3>> {
         .collect())
 }
 
+/// Check the Sentman gas-surface parameters and return them as a tuple. Raises ValueError unless
+/// all are finite, the gas temperature (K) and the molecular mass (amu) are positive, the wall
+/// temperature (K) is not negative and the accommodation coefficient lies between 0 and 1.
 #[pyfunction]
 pub fn validate_sentman_parameters(
     gas_temperature: f64,
@@ -35,11 +38,16 @@ pub fn validate_sentman_parameters(
     Ok((gas_temperature, wall_temperature, accommodation, molecular_mass_amu))
 }
 
+/// Return the speed ratio S = speed / sqrt(2 k T / m) for a flow speed (m/s), the free-stream gas
+/// temperature T (K) and the mean molecular mass m (amu).
 #[pyfunction]
 pub fn sentman_speed_ratio(speed: f64, gas_temperature: f64, molecular_mass_amu: f64) -> f64 {
     super::sentman::sentman_speed_ratio(speed, gas_temperature, molecular_mass_amu)
 }
 
+/// Return the re-emission speed divided by the flow speed. The arguments are the flow speed (m/s),
+/// the wall temperature (K), the energy accommodation coefficient (0 to 1) and the mean molecular
+/// mass (amu). Raises ValueError unless speed is positive and finite.
 #[pyfunction]
 pub fn sentman_reemission_ratio(
     speed: f64,
@@ -56,6 +64,10 @@ pub fn sentman_reemission_ratio(
     .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
+/// Return the Sentman drag and lift coefficients of every panel as two arrays of length n, each
+/// referenced to the area of its own panel. velocity_b is the velocity relative to the atmosphere
+/// in body axes (m/s) and normals_b the unit outward panel normals in body axes with shape (n, 3).
+/// Temperatures are in K and the molecular mass in amu.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_coefficients(
@@ -78,6 +90,9 @@ pub fn sentman_drag_coefficients(
     ))
 }
 
+/// Return the Sentman force on every panel in body axes (N) with shape (n, 3). velocity_b is the
+/// velocity relative to the atmosphere in body axes (m/s). The density is in kg/m^3, the panel
+/// areas in m^2, the temperatures in K and the molecular mass in amu.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn sentman_face_forces(
@@ -103,6 +118,12 @@ pub fn sentman_face_forces(
     Ok(flat.to_pyarray(py).reshape([count, 3])?.into_py(py))
 }
 
+/// Return the Sentman free-molecular aerodynamic force in inertial coordinates (N). The arguments
+/// are the velocity relative to the atmosphere in inertial coordinates (m/s), the scalar-first
+/// quaternion from inertial to body axes, the atmospheric mass density (kg/m^3), the unit outward
+/// panel normals in body axes with shape (n, 3), the panel areas (m^2), the gas and wall
+/// temperatures (K), the energy accommodation coefficient (0 to 1) and the mean molecular mass
+/// (amu).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_force(
@@ -128,6 +149,9 @@ pub fn sentman_drag_force(
     Ok(out(py, force))
 }
 
+/// Return the Sentman free-molecular aerodynamic torque about the center of mass in body axes (N
+/// m). The arguments are those of sentman_drag_force plus arms_b, the panel centers of pressure
+/// relative to the center of mass in body axes (m) with shape (n, 3).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_torque(

@@ -1,5 +1,10 @@
 use super::super::*;
 
+/// Return the gravity-gradient torque in body axes (N m): 3 mu / r^3 times the cross product of the
+/// unit position and the inertia times the unit position, in body axes. The arguments are the
+/// inertial position from the center of the central body (m), the scalar-first quaternion from
+/// inertial to body axes, the 3 x 3 inertia tensor in body axes (kg m^2) and the gravitational
+/// parameter of the central body (m^3/s^2).
 #[pyfunction]
 pub fn static_gravity_gradient_torque(
     py: Python<'_>,

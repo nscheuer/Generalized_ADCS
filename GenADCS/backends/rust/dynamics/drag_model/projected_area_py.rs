@@ -1,5 +1,10 @@
 use super::super::*;
 
+/// Return the aerodynamic drag force in inertial coordinates (N), summed over flat panels. The
+/// arguments are the velocity relative to the atmosphere in inertial coordinates (m/s), the
+/// scalar-first quaternion from inertial to body axes, the atmospheric mass density (kg/m^3), the
+/// unit outward panel normals in body axes with shape (n, 3), the panel areas (m^2) and the panel
+/// drag coefficients.
 #[pyfunction]
 pub fn projected_area_drag_force(
     py: Python<'_>,
@@ -31,6 +36,9 @@ pub fn projected_area_drag_force(
     Ok(out(py, force))
 }
 
+/// Return the aerodynamic drag torque about the center of mass in body axes (N m), summed over flat
+/// panels. The arguments are those of projected_area_drag_force plus arms_b, the panel centers of
+/// pressure relative to the center of mass in body axes (m) with shape (n, 3).
 #[pyfunction]
 pub fn projected_area_drag_torque(
     py: Python<'_>,
