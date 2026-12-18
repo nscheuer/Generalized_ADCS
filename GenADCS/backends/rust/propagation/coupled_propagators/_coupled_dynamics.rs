@@ -39,8 +39,11 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
         return Err("state must contain a quaternion".to_owned());
     }
     let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
-    if !n.is_finite() || n == 0. {
-        return Err("quaternion must be finite and have nonzero norm".to_owned());
+    if n == 0. {
+        return Err("quaternion must have nonzero norm".to_owned());
+    }
+    if !n.is_finite() {
+        return Err("non-finite state: quaternion must be finite and have nonzero norm".to_owned());
     }
     for v in &mut y[..4] {
         *v /= n;
