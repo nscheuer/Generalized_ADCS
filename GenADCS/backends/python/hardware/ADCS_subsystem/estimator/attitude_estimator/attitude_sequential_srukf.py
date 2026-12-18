@@ -410,11 +410,16 @@ def srukf_gain(
         whiten_in_place(s_z, row)
         for i in range(m - 1, -1, -1):
             value = row[i]
-            if not np.isfinite(value):
-                raise np.linalg.LinAlgError("Array must not contain infs or NaNs.")
             for j in range(i + 1, m):
                 value -= s_z[j, i] * row[j]
             row[i] = value / s_z[i, i]
+    # The one finite test of this solve, the same with Numba on and off. A
+    # non-finite cross covariance, or an overflow in either substitution,
+    # leaves a non-finite gain, because s_z is finite with a nonzero diagonal.
+    # The message is the one the state downdate gives for such a gain where
+    # it detects it, here and in C++ and Rust.
+    if not np.all(np.isfinite(gain)):
+        raise ValueError("UKF covariance must be finite: the SRUKF gain is not finite")
     return s_z, gain
 
 
