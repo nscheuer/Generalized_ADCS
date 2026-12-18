@@ -1,6 +1,16 @@
 """Six-error-state batched unscented Kalman filter. All hot-loop operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -257,20 +267,27 @@ def step(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             continue
 
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         r_i = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
         on_rail = saturated(kind, observed, scalars[i])
         latent_magnetic = use_latent_field(kind, scalars[i])
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
             # Rotate the rate deviations directly. A fixed bias shifts only
@@ -278,7 +295,7 @@ def step(
             z_mean = mount @ w_pts[0] + bias[i, :3]
             dz_buf[m_total : m_total + 3, :] = mount @ dx_pts[:, 3:].T.copy()
             res_buf[m_total : m_total + 3] = observed - z_mean
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -297,7 +314,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
-            if kind == 4 or kind == 5:
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 # Applied one at a time after the stacked update.
                 fine_sensor[n_fine] = i
                 n_fine += 1
@@ -321,7 +338,7 @@ def step(
                 continue
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
-            if kind == 3:
+            if kind == SENSOR_COARSE_SUN_SENSOR:
                 # Moments of the clipped reading; no change far from the limits.
                 z_mean[0], slope, r_i[0, 0] = coarse_sun_censoring(
                     z_mean[0],
@@ -348,7 +365,7 @@ def step(
                     active_rows = np.ones(max_meas, dtype=np.bool_)
                 active_rows[m_total:end] = kept
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
-        has_gyro = has_gyro or kind == 0
+        has_gyro = has_gyro or kind == SENSOR_GYROSCOPE
         block_sensor[n_blocks] = i
         block_start[n_blocks] = m_total
         block_width[n_blocks] = meas_width
@@ -378,7 +395,7 @@ def step(
                     active_rows = active_rows[rows]
                 has_gyro = False
                 for j in range(n_blocks):
-                    if code[block_sensor[j]] == 0 and block_start[j] in rows:
+                    if code[block_sensor[j]] == SENSOR_GYROSCOPE and block_start[j] in rows:
                         has_gyro = True
                         break
                 if has_gyro:

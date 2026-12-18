@@ -47,21 +47,23 @@ inline double attitude_nees(const Eigen::Ref<const Eigen::MatrixXd> &p,
   return score;
 }
 
-// Solve S X = B. Returns std::nullopt when S fails the shared test.
-inline std::optional<Eigen::MatrixXd>
-innovation_solve(const Eigen::Ref<const Eigen::MatrixXd> &s,
-                 const Eigen::Ref<const Eigen::MatrixXd> &b) {
+namespace detail {
+template <int MaxRows>
+inline std::optional<Eigen::MatrixXd> solve_innovation(const Eigen::Ref<const Eigen::MatrixXd> &s,
+                                                       const Eigen::Ref<const Eigen::MatrixXd> &b) {
+  using Vector = Eigen::Matrix<double, Eigen::Dynamic, 1, 0, MaxRows>;
+  using Matrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, 0, MaxRows, MaxRows>;
   const Eigen::Index n = s.rows();
   const Eigen::Index cols = b.cols();
   if (!s.allFinite())
     return std::nullopt;
-  Eigen::VectorXd scale(n);
+  Vector scale(n);
   for (Eigen::Index i = 0; i < n; ++i) {
     if (!(s(i, i) > 0.0))
       return std::nullopt;
     scale[i] = 1.0 / std::sqrt(s(i, i));
   }
-  Eigen::MatrixXd lower = Eigen::MatrixXd::Zero(n, n);
+  Matrix lower(n, n);
   for (Eigen::Index j = 0; j < n; ++j) {
     double pivot = 1.0;
     for (Eigen::Index k = 0; k < j; ++k)
@@ -77,7 +79,7 @@ innovation_solve(const Eigen::Ref<const Eigen::MatrixXd> &s,
     }
   }
   Eigen::MatrixXd x = Eigen::MatrixXd::Zero(n, cols);
-  Eigen::VectorXd y(n);
+  Vector y(n);
   for (Eigen::Index c = 0; c < cols; ++c) {
     for (Eigen::Index i = 0; i < n; ++i) {
       double value = scale[i] * b(i, c);
@@ -95,6 +97,18 @@ innovation_solve(const Eigen::Ref<const Eigen::MatrixXd> &s,
       x(i, c) *= scale[i];
   }
   return x;
+}
+
+} // namespace detail
+
+// Solve S X = B. Keep the three work arrays inline for small measurements.
+// Batched observations can be larger and use the same solve with dynamic storage.
+inline std::optional<Eigen::MatrixXd> innovation_solve(const Eigen::Ref<const Eigen::MatrixXd> &s,
+                                                       const Eigen::Ref<const Eigen::MatrixXd> &b) {
+  constexpr int kInlineRows = 6;
+  if (s.rows() <= kInlineRows)
+    return detail::solve_innovation<kInlineRows>(s, b);
+  return detail::solve_innovation<Eigen::Dynamic>(s, b);
 }
 
 // With no right-hand sides the solve performs only the relative pivot

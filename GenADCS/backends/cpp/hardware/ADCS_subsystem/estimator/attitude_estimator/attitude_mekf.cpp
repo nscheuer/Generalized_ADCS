@@ -132,26 +132,24 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
                          const std::vector<Sensor> &sensors) {
   State current = predict(state, a, dt);
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index width = sensor.code == 0 || sensor.code == 1 ? 3
-                               : sensor.code == 2                   ? 4
-                               : sensor.code == 3                   ? 1
-                                                                    : 2;
+    const Eigen::Index width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
           report_skipped(sensor, "MEKF measurement", "non-finite direction prediction");
           continue;
@@ -161,7 +159,7 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
       }
       const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
       Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
-      if (sensor.code == 0) {
+      if (sensor.code == SENSOR_GYROSCOPE) {
         Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
         Eigen::Vector3d reading = value.head<3>() - sensor.bias;
         if (!condition_gyro(current, sensor, value, gyro_mount, reading, noise).any())
@@ -270,26 +268,24 @@ void AttitudeMEKF::update_sample(State &current,
     }
   };
   for (const auto &sensor : sensors) {
-    if (!sensor.enabled || sensor.code > 5 || sensor.code < 0) {
+    if (!sensor.enabled || sensor.code > SENSOR_FINE_EARTH_SENSOR ||
+        sensor.code < SENSOR_GYROSCOPE) {
       continue;
     }
-    const int width = sensor.code == 0 || sensor.code == 1 ? 3
-                      : sensor.code == 2                   ? 4
-                      : sensor.code == 3                   ? 1
-                                                           : 2;
+    const int width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
           report_skipped(sensor, "MEKF measurement", "non-finite direction prediction");
           continue;
@@ -328,14 +324,15 @@ void AttitudeMEKF::update_sample(State &current,
       SaturationAdjustment adjustment;
       Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
       Eigen::Vector3d reading = value.head<3>() - sensor.bias;
-      if (sensor.code == 0) {
+      if (sensor.code == SENSOR_GYROSCOPE) {
         adjustment = condition_gyro(current, sensor, value, gyro_mount, reading, noise);
         if (!adjustment.any())
           continue;
       }
       const Correction correction =
-          sensor.code == 0 ? correct_gyro(current, reading, gyro_mount, noise)
-                           : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
+          sensor.code == SENSOR_GYROSCOPE
+              ? correct_gyro(current, reading, gyro_mount, noise)
+              : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
       store("measurement_innovation", correction.innovation);
       store("measurement_innovation_covariance",
             correction.innovation_covariance);

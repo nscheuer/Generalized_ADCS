@@ -5,6 +5,7 @@ use super::attitude_sequential_srukf::qr_to_lower;
 use super::base::Mat3;
 use super::censored_measurement::truncated_gaussian_moments;
 use super::innovation::innovation_solve;
+use crate::runtime_codes::{SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER};
 
 const AS_REPORTED: f64 = 0.0;
 const CENSORED: f64 = 2.0;
@@ -27,7 +28,7 @@ pub(super) struct Saturation {
 
 impl Saturation {
     pub fn new(config: &SensorConfig, index: usize, observed: &[f64]) -> Self {
-        if !matches!(config.code[index], 0 | 1) {
+        if !matches!(config.code[index], SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER) {
             return Self::default();
         }
         let [limit, policy, inflation] = config.scalars.get(index).copied().unwrap_or_default();
@@ -38,7 +39,7 @@ impl Saturation {
         let clipped = observed.map(|v| limit > 0.0 && v.abs() >= limit);
         Self {
             active: clipped.contains(&true),
-            latent_field: config.code[index] == 1,
+            latent_field: config.code[index] == SENSOR_MAGNETOMETER,
             clipped,
             observed,
             limit,

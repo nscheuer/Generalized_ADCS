@@ -1,5 +1,9 @@
 //! Six-error-state square-root unscented Kalman filter (SR-UKF) with stack-allocated arrays.
 
+use crate::runtime_codes::{
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
+};
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
@@ -876,7 +880,7 @@ fn correct_srukf(
 ) -> Result<SquareRootCorrection, &'static str> {
     match width {
         1 => {
-            let s_r = if kind == 3 {
+            let s_r = if kind == SENSOR_COARSE_SUN_SENSOR {
                 [[scalars_i[2].abs()]]
             } else {
                 [[chol_i[0][0]]]
@@ -1041,20 +1045,15 @@ fn step_impl(
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
-        let obs_width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let offset = config.offsets[i];
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
         };
-        if kind == 2 && observed == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && observed == [0.0; 4] {
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
@@ -1076,11 +1075,11 @@ fn step_impl(
         let (q_pts, w_pts, w_m, w_c) =
             sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
-        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let meas_width = sensor_residual_width(kind);
         let mut saturation = Saturation::new(config, i, observed);
         let mut scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
 
-        if kind == 0 {
+        if kind == SENSOR_GYROSCOPE {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mut mount = dcm(mount_q);
             // A fixed bias shifts only the mean. Rotate deviations directly.
@@ -1141,7 +1140,7 @@ fn step_impl(
             q = corr.q;
             w = corr.w;
             s_mat = corr.s;
-        } else if kind == 2 {
+        } else if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
             let mut z_pts = [[0.0; 4]; SIGMA_COUNT];
             for k in 0..SIGMA_COUNT {
@@ -1209,7 +1208,7 @@ fn step_impl(
             let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut residual = [0.0; 3];
             let mut extra_noise = None;
-            if kind == 4 || kind == 5 {
+            if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
                 let mut extra = if fine_sensor_underweighting {
                     let Some(noise) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
                         continue;
@@ -1243,7 +1242,7 @@ fn step_impl(
                     }
                     residual[a] = observed[a] - z_mean[a];
                 }
-                if kind == 3 {
+                if kind == SENSOR_COARSE_SUN_SENSOR {
                     // Coarse Sun sensor: moments of the clipped reading. Far
                     // from the limits this changes nothing.
                     let variance: f64 = (0..SIGMA_COUNT)
@@ -1302,11 +1301,12 @@ fn step_impl(
                 if post_pred[..meas_width].iter().all(|x| x.is_finite()) {
                     for a in 0..meas_width {
                         let diff = observed[a] - post_pred[a] + saturation.shift[a];
-                        post_res[a] = if kind == 4 || kind == 5 {
-                            wrap_angle(diff)
-                        } else {
-                            diff
-                        };
+                        post_res[a] =
+                            if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
+                                wrap_angle(diff)
+                            } else {
+                                diff
+                            };
                     }
                 }
                 record_measurement_diagnostics(

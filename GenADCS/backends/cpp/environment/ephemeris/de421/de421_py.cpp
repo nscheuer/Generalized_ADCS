@@ -122,21 +122,28 @@ void bind_ephemeris_de421_de421(py::module_ &module) {
           },
           py::arg("target"), py::arg("epoch_jd_tdb"),
           py::arg("observer") = "earth")
-      .def("position", &env::DE421::position)
-      .def("velocity", &env::DE421::velocity)
-      .def("sun_position_eci", [](const env::DE421 &self, double jd) {
-        return self.position(0, jd);
-      });
+      .def("position", &env::DE421::position, py::arg("body_id"), py::arg("epoch_jd"))
+      .def("velocity", &env::DE421::velocity, py::arg("body_id"), py::arg("epoch_jd"))
+      .def(
+          "sun_position_eci",
+          [](const env::DE421 &self, double jd) { return self.position(0, jd); },
+          py::arg("epoch_jd_tdb"));
   module.attr("DE421").attr("DATA_FILENAME") = "de421.bsp";
   module.attr("BODY_SUN") = 0;
   module.attr("BODY_EARTH") = 1;
   module.attr("BODY_MOON") = 2;
-  module.def("ephemeris_position", [](int id, double jd) {
-    static const env::DE421 kernel;
-    return kernel.position(id, jd);
-  });
-  module.def("ephemeris_velocity", [](int id, double jd) {
-    static const env::DE421 kernel;
-    return kernel.velocity(id, jd);
-  });
+  module.def(
+      "ephemeris_position",
+      [](int id, double jd) {
+        static const env::DE421 kernel;
+        return kernel.position(id, jd);
+      },
+      py::arg("body_id"), py::arg("epoch_jd"));
+  module.def(
+      "ephemeris_velocity",
+      [](int id, double jd) {
+        static const env::DE421 kernel;
+        return kernel.velocity(id, jd);
+      },
+      py::arg("body_id"), py::arg("epoch_jd"));
 }

@@ -9,7 +9,9 @@ namespace py = pybind11;
 using namespace omni::hardware::estimator;
 
 void bind_estimator_sequential_srukf(py::module_ &m) {
-  m.def("sample_srukf", counted_sample(&AttitudeSequentialSRUKF::sample));
+  m.def("sample_srukf", counted_sample(&AttitudeSequentialSRUKF::sample), py::arg("estimator"),
+        py::arg("times"), py::arg("truth"), py::arg("readings"), py::arg("sensors"),
+        py::arg("interval"), py::arg("fields"));
   py::class_<AttitudeSequentialSRUKF, AttitudeEstimator>(m, "AttitudeSequentialSRUKF")
       .def(
           py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object acceleration_psd,
@@ -45,8 +47,7 @@ void bind_estimator_sequential_srukf(py::module_ &m) {
           py::arg("saturation_policy") = "discard",
           py::arg("saturation_inflation") = std::optional<double>{})
       .def_property_readonly_static(
-          "COVARIANCE_SIZE",
-          [](py::object) { return AttitudeSequentialSRUKF::COVARIANCE_SIZE; })
+          "COVARIANCE_SIZE", [](py::object) { return AttitudeSequentialSRUKF::COVARIANCE_SIZE; })
       .def_readonly("alpha", &AttitudeSequentialSRUKF::alpha)
       .def_readonly("beta", &AttitudeSequentialSRUKF::beta)
       .def_readonly("kappa", &AttitudeSequentialSRUKF::kappa)

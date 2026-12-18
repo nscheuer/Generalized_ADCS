@@ -118,6 +118,10 @@ def test_frame_rotation_context_and_inverse_contract(frames: Any) -> None:
         frames.frame_rotation("TEME", "GCRF", jd_ut1=2451545.0)
     with pytest.raises(ValueError):
         frames.frame_rotation("unsupported", "GCRF")
+    with pytest.raises(ValueError):
+        frames.frame_rotation("TEME", "ECEF", jd_ut1=2451545.0, jd_tt=np.nan)
+    with pytest.raises(ValueError):
+        frames.frame_rotation("ECEF", "TEME", jd_ut1=2451545.0, jd_tt=np.nan)
 
 
 @pytest.mark.parametrize(

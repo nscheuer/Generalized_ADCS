@@ -32,12 +32,21 @@ sat = reloaded.satellites["sat_000"]
 print(reloaded.backend, reloaded.epoch_jd, sat.times_s.shape)
 ```
 
-## Recording every `N` steps with `ResultsFormat`
+## Recording at intervals of `N * dt` with `ResultsFormat`
 
-By default, `ResultsFormat` records every physics step (`N=1`) and enables only
-`satellite_attitude`, `satellite_rate`, and `satellite_wheel_momenta`. For long
-simulations, set `ResultsFormat(N=...)` to downsample what is stored in memory
-and on disk without changing the physics integrator step size `dt`.
+`ResultsFormat(N=1)` saves the initial state and every full `dt` interval.
+It selects `satellite_attitude`, `satellite_rate` and `satellite_wheel_momenta`
+by default. An estimator can request additional fields through `record`.
+Increase `N` to store fewer rows. The spacing is `N * dt` seconds.
+
+For example, with `dt=0.25` s, `N=2` and `tf=1.375` s, `sat.times_s` holds
+0, 0.5 and 1 s. The solver advances to 1.375 s without adding a row for
+the final partial interval. See [solver timing](../backends/solver/index.md)
+for endpoints near the recording grid.
+
+Use `"atmospheric_density" in sat.fields` to check whether the run recorded
+density. An omitted field returns `None`, which distinguishes it from a
+recorded zero. An unknown attribute raises `AttributeError`.
 
 ```{image} /_static/diagrams/save_every_n_steps-light.svg
 :class: only-light
