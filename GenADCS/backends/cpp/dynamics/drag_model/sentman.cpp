@@ -27,12 +27,14 @@ double sentman_speed_ratio(double speed, double gas_temperature, double molecula
   return speed / std::sqrt(2.0 * kBoltzmann * gas_temperature / mass);
 }
 
+namespace {
 double reemission_ratio_unchecked(double speed, double wall_temperature, double accommodation,
                                   double molecular_mass_amu) {
   const double mass = molecular_mass_amu * kAtomicMass;
   const double thermal = 4.0 * kBoltzmann * wall_temperature / (mass * speed * speed);
   return std::sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)));
 }
+} // namespace
 
 double sentman_reemission_ratio(double speed, double wall_temperature, double accommodation,
                                 double molecular_mass_amu) {
