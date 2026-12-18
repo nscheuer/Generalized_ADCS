@@ -10,13 +10,13 @@ from numba import njit
 
 from GenADCS.backends.python.helpers.math.frames.conversions import (
     EARTH_ROTATION_RATE_RAD_S,
-    _gcrf_to_ecef_and_rate,
+    gcrf_to_ecef_matrix_and_rate,
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
 from GenADCS.backends.shared.renamed import accept_alt
 
-from ._orbital_kernels import _frame_reference, _pointing_reference, _unit_rate
+from ._orbital_kernels import frame_reference, pointing_reference, unit_rate
 from .goal import Goal, validate_reference_state, validate_vector
 
 # Forward-motion compensation (CoordinateFMCGoal).
@@ -186,7 +186,7 @@ def _fmc_line_of_sight(
         position, velocity, mu, slowed_offset
     )
     earth_rate = np.array([0.0, 0.0, _EARTH_RATE])
-    sub_slowed, sub_slowed_dot = _unit_rate(
+    sub_slowed, sub_slowed_dot = unit_rate(
         _rotate_about_z(slowed_position, -_EARTH_RATE * slowed_offset),
         _rotate_about_z(
             slowed_velocity - np.cross(earth_rate, slowed_position),
@@ -204,7 +204,7 @@ def _fmc_line_of_sight(
     cos_arc_dot = np.dot(sub_closest, sub_slowed_dot)
     along = np.dot(axis, target_unit) / (1.0 + cos_arc)
     along_dot = (np.dot(axis_dot, target_unit) - along * cos_arc_dot) / (1.0 + cos_arc)
-    aim_unit, aim_unit_dot = _unit_rate(
+    aim_unit, aim_unit_dot = unit_rate(
         cos_arc * target_unit + np.cross(axis, target_unit) + axis * along,
         cos_arc_dot * target_unit
         + np.cross(axis_dot, target_unit)
@@ -217,7 +217,7 @@ def _fmc_line_of_sight(
     quadric = np.dot(aim_unit, gradient)
     radius = _WGS84_A / math.sqrt(quadric)
     radius_dot = -radius * np.dot(aim_unit_dot, gradient) / quadric
-    normal, normal_dot = _unit_rate(gradient, gradient_dot)
+    normal, normal_dot = unit_rate(gradient, gradient_dot)
     aim = radius * aim_unit + height_m * normal
     aim_dot = radius_dot * aim_unit + radius * aim_unit_dot + height_m * normal_dot
 
@@ -231,7 +231,7 @@ def _fmc_line_of_sight(
     position_radius = np.linalg.norm(position)
     cos_off_nadir = -np.dot(relative, position) / (distance * position_radius)
     sin_elevation = -np.dot(relative, normal) / distance
-    line_of_sight, fixed_rate = _unit_rate(
+    line_of_sight, fixed_rate = unit_rate(
         relative, aim_dot - velocity + np.cross(earth_rate, position)
     )
     rate = fixed_rate + np.cross(earth_rate, line_of_sight)
@@ -254,7 +254,7 @@ def _coordinate_reference(
     roll and the rate is the exact rate of that frame. A boresight other than
     +Z rotates that frame by the minimal rotation taking +Z to the boresight,
     as the orbit-relative goals do. When False, roll is free as in
-    :func:`_pointing_reference`, with the exact line-of-sight rate.
+    :func:`pointing_reference`, with the exact line-of-sight rate.
 
     The line-of-sight rate differentiates the target position through the
     complete Earth-orientation matrix (GMST, precession, nutation) and the
@@ -265,25 +265,23 @@ def _coordinate_reference(
     radius = np.linalg.norm(position)
     if radius == 0.0:
         raise ValueError("coordinate goal is undefined at zero position")
-    rotation, rotation_rate = _gcrf_to_ecef_and_rate(epoch_jd, epoch_jd, 0.0, 0.0)
+    rotation, rotation_rate = gcrf_to_ecef_matrix_and_rate(epoch_jd, epoch_jd, 0.0, 0.0)
     relative = rotation.T @ target_ecef - position
     if np.linalg.norm(relative) == 0.0:
         raise ValueError("spacecraft position coincides with coordinate target")
-    z_axis, z_dot = _unit_rate(relative, rotation_rate.T @ target_ecef - velocity)
+    z_axis, z_dot = unit_rate(relative, rotation_rate.T @ target_ecef - velocity)
     if not constrain_roll:
         # Free roll uses no roll axis.
         unused = np.zeros(3)
-        return _pointing_reference(
-            state, z_axis, z_dot, unused, unused, boresight, False
-        )
+        return pointing_reference(state, z_axis, z_dot, unused, unused, boresight, False)
 
     x_raw = velocity.copy()
     x_dot_raw = -mu * position / radius**3
     if np.linalg.norm(x_raw - np.dot(x_raw, z_axis) * z_axis) < 1e-12:
-        x_raw, x_dot_raw = _unit_rate(position, velocity)
+        x_raw, x_dot_raw = unit_rate(position, velocity)
         if np.linalg.norm(x_raw - np.dot(x_raw, z_axis) * z_axis) < 1e-12:
             raise ValueError("coordinate goal roll reference is degenerate")
-    return _frame_reference(z_axis, z_dot, x_raw, x_dot_raw, boresight)
+    return frame_reference(z_axis, z_dot, x_raw, x_dot_raw, boresight)
 
 
 @njit(cache=True, nogil=True)
@@ -306,7 +304,7 @@ def _coordinate_fmc_rate(
     target at ``t_c``. Outside the pass window the reference is nadir
     pointing. The rate is the exact rate of the same frame along the two-body
     orbit (see :func:`_fmc_line_of_sight`). When ``constrain_roll`` is False,
-    roll is free as in :func:`_pointing_reference` and the rate is that of the
+    roll is free as in :func:`pointing_reference` and the rate is that of the
     line of sight alone.
     """
     position_gcrf = state[7:10]
@@ -333,7 +331,7 @@ def _coordinate_fmc_rate(
             and sin_elevation >= _FMC_MIN_SIN_ELEVATION
         )
     if not in_pass:
-        z_axis, z_dot = _unit_rate(-position, -velocity)
+        z_axis, z_dot = unit_rate(-position, -velocity)
 
     frame_to_gcrf = np.ascontiguousarray(gcrf_to_frame.T)
     z_gcrf = frame_to_gcrf @ np.ascontiguousarray(z_axis)
@@ -341,7 +339,7 @@ def _coordinate_fmc_rate(
     if not constrain_roll:
         # Free roll uses no roll axis.
         unused = np.zeros(3)
-        return _pointing_reference(
+        return pointing_reference(
             state, z_gcrf, z_dot_gcrf, unused, unused, np.array([0.0, 0.0, 1.0]), False
         )
 
@@ -349,12 +347,12 @@ def _coordinate_fmc_rate(
     radius = np.linalg.norm(position_gcrf)
     x_dot_raw = -mu * np.ascontiguousarray(position_gcrf) / radius**3
     if np.linalg.norm(x_raw - np.dot(x_raw, z_gcrf) * z_gcrf) < 1e-12:
-        x_raw, x_dot_raw = _unit_rate(
+        x_raw, x_dot_raw = unit_rate(
             np.ascontiguousarray(position_gcrf), np.ascontiguousarray(velocity_gcrf)
         )
         if np.linalg.norm(x_raw - np.dot(x_raw, z_gcrf) * z_gcrf) < 1e-12:
             raise ValueError("coordinate FMC roll reference is degenerate")
-    return _frame_reference(z_gcrf, z_dot_gcrf, x_raw, x_dot_raw, np.array([0.0, 0.0, 1.0]))
+    return frame_reference(z_gcrf, z_dot_gcrf, x_raw, x_dot_raw, np.array([0.0, 0.0, 1.0]))
 
 
 @accept_alt

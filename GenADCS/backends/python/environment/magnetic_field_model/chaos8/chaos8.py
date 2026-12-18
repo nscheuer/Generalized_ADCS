@@ -8,7 +8,7 @@ from numba import njit
 from ..magnetic_field_model import (
     _check_field_inputs,
     MagneticFieldModel,
-    _field_and_rate_kernel,
+    field_and_rate_kernel,
     _field_kernel,
     read_shc,
 )
@@ -109,7 +109,7 @@ def chaos8_field_and_rate_inertial_tesla(
                 hb[n, m] += weights[j] * h[start + j, n, m]
                 gb_dot[n, m] += weight_rates[j] * g[start + j, n, m]
                 hb_dot[n, m] += weight_rates[j] * h[start + j, n, m]
-    return _field_and_rate_kernel(
+    return field_and_rate_kernel(
         position_inertial_m,
         velocity_inertial_m_s,
         epoch_jd,

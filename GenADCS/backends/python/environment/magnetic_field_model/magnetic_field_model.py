@@ -6,7 +6,7 @@ from os import PathLike
 import numpy as np
 from numba import njit
 
-from ...helpers.math.frames.conversions import _gcrf_to_ecef_and_rate, gcrf_to_ecef_matrix
+from ...helpers.math.frames.conversions import gcrf_to_ecef_matrix_and_rate, gcrf_to_ecef_matrix
 from ...helpers.math.time.conversions import utc_jd_to_tt_jd
 from ._spherical_harmonics import eval_one, eval_one_with_rate, schmidt_table
 
@@ -155,7 +155,7 @@ def _field_kernel(
 
 
 @njit(cache=True, nogil=True)
-def _field_and_rate_kernel(
+def field_and_rate_kernel(
     position_inertial_m: np.ndarray,
     velocity_inertial_m_s: np.ndarray,
     epoch_jd: float,
@@ -177,7 +177,7 @@ def _field_and_rate_kernel(
     spherical-harmonic field.
     """
     jd_tt = utc_jd_to_tt_jd(epoch_jd) if epoch_jd >= 2441317.5 else epoch_jd
-    rotation, rotation_rate = _gcrf_to_ecef_and_rate(epoch_jd, jd_tt, 0.0, 0.0)
+    rotation, rotation_rate = gcrf_to_ecef_matrix_and_rate(epoch_jd, jd_tt, 0.0, 0.0)
     fixed = rotation @ position_inertial_m
     fixed_velocity = rotation_rate @ position_inertial_m + rotation @ velocity_inertial_m_s
     radius = np.sqrt(np.dot(fixed, fixed))

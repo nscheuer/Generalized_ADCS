@@ -37,14 +37,22 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_and_rate_inertial_tesla,
 )
 
-from ._orbital_kernels import _orbit_axes, _pointing_reference, _unit_rate
+from ._orbital_kernels import orbit_axes, pointing_reference, unit_rate
 
 #: Norm below which ``B_hat x v_hat`` falls back to a fixed inertial axis.
 PERP_FALLBACK_TOLERANCE = 1e-6
 
 
 @njit(cache=True)
-def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu, constrain_roll=False):
+def _bfield_reference(
+    state: np.ndarray,
+    b_eci: np.ndarray,
+    b_dot_eci: np.ndarray,
+    mode: int,
+    boresight: np.ndarray,
+    mu: float,
+    constrain_roll: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
     """Reference for a given inertial field ``b_eci`` [T] and its rate [T/s].
 
     ``mode`` is 0 (along B), 1 (against B) or 2 (perpendicular to B and the
@@ -53,18 +61,16 @@ def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu, constrain_ro
     """
     position = state[7:10]
     velocity = state[10:13]
-    radial, radial_dot, tangent, tangent_dot, acceleration = _orbit_axes(
-        position, velocity, mu
-    )
+    radial, radial_dot, tangent, tangent_dot, acceleration = orbit_axes(position, velocity, mu)
     if np.linalg.norm(b_eci) <= 0.0:
         raise ValueError("magnetic field vector must be nonzero")
-    b_hat, b_hat_dot = _unit_rate(b_eci, b_dot_eci)
+    b_hat, b_hat_dot = unit_rate(b_eci, b_dot_eci)
     if mode == 0:
         z, z_dot = b_hat, b_hat_dot
     elif mode == 1:
         z, z_dot = -b_hat, -b_hat_dot
     else:
-        v_hat, v_hat_dot = _unit_rate(velocity, acceleration)
+        v_hat, v_hat_dot = unit_rate(velocity, acceleration)
         perp = np.cross(b_hat, v_hat)
         perp_dot = np.cross(b_hat_dot, v_hat) + np.cross(b_hat, v_hat_dot)
         if np.linalg.norm(perp) < PERP_FALLBACK_TOLERANCE:
@@ -75,14 +81,12 @@ def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu, constrain_ro
                 axis = np.array([0.0, 1.0, 0.0])
                 perp = np.cross(b_hat, axis)
                 perp_dot = np.cross(b_hat_dot, axis)
-        z, z_dot = _unit_rate(perp, perp_dot)
+        z, z_dot = unit_rate(perp, perp_dot)
 
     x_raw, x_dot_raw = tangent, tangent_dot
     if np.linalg.norm(x_raw - np.dot(x_raw, z) * z) < 1e-10:
         x_raw, x_dot_raw = radial, radial_dot
-    return _pointing_reference(
-        state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll
-    )
+    return pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll)
 
 
 @njit(cache=True)

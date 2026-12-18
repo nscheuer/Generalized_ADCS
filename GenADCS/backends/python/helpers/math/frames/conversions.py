@@ -165,7 +165,7 @@ def _r3_rate(angle: float, rate: float) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
-def _gcrf_to_ecef_and_rate(
+def gcrf_to_ecef_matrix_and_rate(
     jd_ut1: float, jd_tt: float, xp: float, yp: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """GCRF-to-ECEF matrix and its exact time derivative [1/s].
@@ -410,7 +410,7 @@ def gcrf_to_ecef_matrix_rate(
     per day and constant polar motion. The derivative of
     :func:`ecef_to_gcrf_matrix` is its transpose.
     """
-    return _gcrf_to_ecef_and_rate(float(jd_ut1), float(jd_tt), float(xp), float(yp))[1]
+    return gcrf_to_ecef_matrix_and_rate(float(jd_ut1), float(jd_tt), float(xp), float(yp))[1]
 
 
 @njit(cache=True, nogil=True)

@@ -9,12 +9,8 @@ from numba import njit
 
 from ....helpers.math.time.conversions import calendar_to_jd
 from .._spherical_harmonics import schmidt_table
-from ..magnetic_field_model import (
-    MagneticFieldModel,
-    _check_field_inputs,
-    _field_and_rate_kernel,
-    _field_kernel,
-)
+from ..magnetic_field_model import MagneticFieldModel, _check_field_inputs, _field_kernel
+from ..magnetic_field_model import field_and_rate_kernel
 
 _KERNEL_DIR = (
     Path(__file__).resolve().parents[5]
@@ -113,7 +109,7 @@ def wmm_field_and_rate_inertial_tesla(
     if dt < 0.0 or dt >= 5.0:
         raise ValueError("WMM2025 is valid from 2025-01-01 through 2029-12-31")
     per_second = 1.0 / (length_days * 86400.0)
-    return _field_and_rate_kernel(
+    return field_and_rate_kernel(
         position_inertial_m,
         velocity_inertial_m_s,
         epoch_jd,

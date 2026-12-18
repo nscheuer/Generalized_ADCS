@@ -9,7 +9,7 @@ from ....helpers.math.time.conversions import calendar_to_jd
 from ..magnetic_field_model import (
     _check_field_inputs,
     MagneticFieldModel,
-    _field_and_rate_kernel,
+    field_and_rate_kernel,
     _field_kernel,
     read_shc,
 )
@@ -66,7 +66,7 @@ def igrf14_field_and_rate_inertial_tesla(
     span = epochs[k + 1] - epochs[k]
     weight = (epoch_jd - epochs[k]) / span
     slope_scale = 1.0 / (span * 86400.0)
-    return _field_and_rate_kernel(
+    return field_and_rate_kernel(
         position_inertial_m,
         velocity_inertial_m_s,
         epoch_jd,
