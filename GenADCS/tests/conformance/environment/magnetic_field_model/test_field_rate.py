@@ -17,6 +17,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS.backends.python.helpers.math.frames.conversions import gcrf_to_ecef_matrix
+from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tt_jd
 from GenADCS.tests.conformance._numerical_rate import (
     SECONDS_PER_DAY,
     richardson_derivative,
@@ -87,6 +89,42 @@ def test_rate_matches_richardson_differences(
         along, in_time = _numerical(model, position, velocity, epoch_jd, steps)
         expected = along + in_time
         assert np.linalg.norm(rate - expected) <= RATE_TOLERANCE * np.linalg.norm(expected)
+
+
+@pytest.mark.parametrize(
+    "name,kwargs",
+    [(model, args) for model, args, _ in MODELS],
+    ids=("igrf", "wmm", "chaos", "chaos_static"),
+)
+@pytest.mark.parametrize("pole", (1, -1), ids=("north", "south"))
+def test_rate_crossing_earth_fixed_pole(
+    magnetic_api: Any,
+    name: str,
+    kwargs: dict[str, bool],
+    pole: int,
+) -> None:
+    """A transverse motion has a finite derivative even where longitude is undefined."""
+    model = getattr(magnetic_api, name)(**kwargs)
+    jd = 2461000.5
+    rotation = gcrf_to_ecef_matrix(jd, utc_jd_to_tt_jd(jd))
+    velocity = rotation.T @ np.array([-5180.0, 5600.0, 65.0])
+    # Compare with ordinary field samples on opposite sides of the pole.
+    # These time offsets are exact binary fractions of a Julian day.
+    step = SECONDS_PER_DAY / 2**17
+    for offset in (0.0, 0.01, 1.0, 1000.0):
+        position = rotation.T @ np.array([0.6 * offset, 0.8 * offset, pole * 7e6])
+        field, rate = model.field_and_rate_inertial_tesla(position, velocity, jd)
+
+        def sample(t: float, start: np.ndarray = position) -> np.ndarray:
+            return np.asarray(
+                model.field_inertial_tesla(start + t * velocity, jd + t / SECONDS_PER_DAY)
+            )
+
+        coarse = (sample(step) - sample(-step)) / (2 * step)
+        fine = (sample(step / 2) - sample(-step / 2)) / step
+        expected = (4 * fine - coarse) / 3
+        assert np.linalg.norm(rate - expected) <= 1e-7 * np.linalg.norm(expected)
+        np.testing.assert_allclose(field, sample(0.0), rtol=1e-12, atol=1e-18)
 
 
 @pytest.mark.parametrize("name,kwargs,epochs", MODELS[:2], ids=("igrf", "wmm"))

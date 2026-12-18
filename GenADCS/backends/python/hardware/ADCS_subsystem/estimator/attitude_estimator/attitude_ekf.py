@@ -19,6 +19,10 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     quaternion_to_rotation_vector, rotation_vector_to_quaternion,
 )
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    quaternion_error_jacobian,
+    so3_left_jacobian_inverse,
+)
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
@@ -189,6 +193,24 @@ def _tracker_residual(q, measured, mount_q):
 
 
 @njit(cache=True, nogil=True)
+def tracker_jacobian(q: np.ndarray, residual: np.ndarray, mount_q: np.ndarray) -> np.ndarray:
+    """``H = -d residual / d q`` of :func:`_tracker_residual` in the raw components of ``q``.
+
+    ``residual`` is that residual at ``q`` and ``mount_q`` the unit mounting
+    quaternion. With ``P = M q`` and ``residual = Log(z P*)``, a left change
+    ``Exp(e) q`` turns ``P`` into ``Exp(R(M) e) P``, so the residual becomes
+    ``Log(Exp(residual) Exp(-R(M) e))``: ``-J_r(residual)^-1 R(M) e`` to
+    first order, with ``J_r(v)^-1 = J_l(-v)^-1``. The raw components enter
+    through ``quaternion_error_jacobian``, which includes the normalisation.
+    """
+    return (
+        so3_left_jacobian_inverse(-residual)
+        @ quaternion_to_dcm(mount_q)
+        @ quaternion_error_jacobian(q)
+    )
+
+
+@njit(cache=True, nogil=True)
 def _state_error_jacobian(q):
     jacobian = np.zeros((6, 7))
     jacobian[:3, 0] = -2.0 * q[1:]
@@ -261,15 +283,7 @@ def step(
             residual = value - bias[i, :3] - mount @ w
         else:
             residual = _tracker_residual(q, value, mount_q)
-            # Differentiate the exact rotation-vector observation residual.
-            eps = 1e-7
-            for j in range(4):
-                qp, qm = q.copy(), q.copy()
-                qp[j] += eps
-                qm[j] -= eps
-                rp = _tracker_residual(normalize_quaternion(qp), value, mount_q)
-                rm = _tracker_residual(normalize_quaternion(qm), value, mount_q)
-                h[:, j] = -(rp - rm) / (2.0 * eps)
+            h[:, :4] = tracker_jacobian(q, residual, mount_q)
         innovation = h @ p @ h.T + r
         solved, ok = innovation_solve(innovation, h @ p)
         if not ok:

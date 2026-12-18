@@ -194,6 +194,23 @@ pub fn correct_gyro(
     correct(q, w, p, residual, h, covariance)
 }
 
+/// Star-tracker residual `Log(z (M q)*)`, a rotation vector in the sensor frame.
+pub fn tracker_residual(q: [f64; 4], measured: [f64; 4], mounting_q: [f64; 4]) -> [f64; 3] {
+    quaternion_to_rotation_vector(mul(measured, conjugate(mul(mounting_q, q))))
+}
+
+/// `H = -d residual / d e` of [`tracker_residual`] in the left attitude error.
+///
+/// With `q_true = Exp(e) q` the residual `r = Log(z (M q)*)` becomes
+/// `Log(Exp(r) Exp(-R(M) e))`, so `-dr/de = J_r(r)^-1 R(M) = J_l(-r)^-1 R(M)`:
+/// the mounting `R(M)` at `r = 0`, corrected for a residual of finite size.
+pub fn tracker_jacobian(residual: [f64; 3], mounting_q: [f64; 4]) -> Mat3 {
+    math_native::matmul3(
+        math_native::so3_left_jacobian_inverse(residual.map(|x| -x)),
+        dcm(mounting_q),
+    )
+}
+
 pub fn correct_star_tracker(
     q: [f64; 4],
     w: [f64; 3],
@@ -202,15 +219,11 @@ pub fn correct_star_tracker(
     mounting_q: [f64; 4],
     covariance: Mat3,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let predicted = mul(mounting_q, q);
-    let relative = mul(measured, conjugate(predicted));
-    let residual = quaternion_to_rotation_vector(relative);
-    let mounting = dcm(mounting_q);
+    let residual = tracker_residual(q, measured, mounting_q);
+    let jacobian = tracker_jacobian(residual, mounting_q);
     let mut h = [[0.; 6]; 3];
     for i in 0..3 {
-        for j in 0..3 {
-            h[i][j] = mounting[i][j];
-        }
+        h[i][..3].copy_from_slice(&jacobian[i]);
     }
     correct(q, w, p, residual, h, covariance)
 }
@@ -454,25 +467,27 @@ pub fn step_diagnostics_process(
         }
         let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
         let rotation = dcm(mount);
+        let residual = if kind == SENSOR_GYROSCOPE {
+            let predicted = mul3v(rotation, w);
+            std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
+        } else {
+            tracker_residual(q, [value[0], value[1], value[2], value[3]], mount)
+        };
+        let block = if kind == SENSOR_GYROSCOPE {
+            rotation
+        } else {
+            tracker_jacobian(residual, mount)
+        };
         let mut h = [[0.; 6]; 3];
         let mut r = [[0.; 3]; 3];
         for a in 0..3 {
             for b in 0..3 {
-                h[a][b + if kind == SENSOR_GYROSCOPE { 3 } else { 0 }] = rotation[a][b];
+                h[a][b + if kind == SENSOR_GYROSCOPE { 3 } else { 0 }] = block[a][b];
                 r[a][b] = (0..3)
                     .map(|k| config.noise_cholesky[i][a][k] * config.noise_cholesky[i][b][k])
                     .sum();
             }
         }
-        let residual = if kind == SENSOR_GYROSCOPE {
-            let predicted = mul3v(rotation, w);
-            std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
-        } else {
-            quaternion_to_rotation_vector(mul(
-                [value[0], value[1], value[2], value[3]],
-                conjugate(mul(mount, q)),
-            ))
-        };
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
         let Some(inv) = inverse_submatrix(s, 3) else {

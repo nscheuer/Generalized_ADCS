@@ -373,19 +373,9 @@ pub fn correct_star_tracker(
     let mount = normalize(mounting_q);
     let residual = tracker_residual(q, measured, mount);
     let mut h = [[0.0; 7]; 3];
-    let eps = 1e-7;
-    for col in 0..4 {
-        let mut plus = q;
-        let mut minus = q;
-        plus[col] += eps;
-        minus[col] -= eps;
-        plus = normalize(plus);
-        minus = normalize(minus);
-        let rp = tracker_residual(plus, measured, mount);
-        let rm = tracker_residual(minus, measured, mount);
-        for row in 0..3 {
-            h[row][col] = -(rp[row] - rm[row]) / (2.0 * eps);
-        }
+    let jacobian = tracker_jacobian(q, residual, mount);
+    for row in 0..3 {
+        h[row][..4].copy_from_slice(&jacobian[row]);
     }
     correct(q, w, p, residual, h, covariance)
 }
@@ -624,21 +614,12 @@ pub fn step_diagnostics_process(
             std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
         } else {
             let meas = [value[0], value[1], value[2], value[3]];
-            let eps = 1e-7;
-            for col in 0..4 {
-                let mut plus = q;
-                let mut minus = q;
-                plus[col] += eps;
-                minus[col] -= eps;
-                plus = normalize(plus);
-                minus = normalize(minus);
-                let rp = tracker_residual(plus, meas, mount);
-                let rm = tracker_residual(minus, meas, mount);
-                for row in 0..3 {
-                    h[row][col] = -(rp[row] - rm[row]) / (2.0 * eps);
-                }
+            let residual = tracker_residual(q, meas, mount);
+            let jacobian = tracker_jacobian(q, residual, mount);
+            for row in 0..3 {
+                h[row][..4].copy_from_slice(&jacobian[row]);
             }
-            tracker_residual(q, meas, mount)
+            residual
         };
         let corr = match correct_detailed(q, w, p, residual, h, r) {
             Ok(corr) => corr,
@@ -717,7 +698,9 @@ pub fn step_diagnostics_process(
     Ok(out)
 }
 
-fn tracker_residual(q: [f64; 4], measured: [f64; 4], mount: [f64; 4]) -> [f64; 3] {
+/// Star-tracker residual `Log(z (M q)*)`, with the reading `z` taken in the
+/// hemisphere of `M q` (`mount` the unit mounting quaternion `M`).
+pub fn tracker_residual(q: [f64; 4], measured: [f64; 4], mount: [f64; 4]) -> [f64; 3] {
     let predicted = mul(mount, q);
     let obs = if dot4(measured, predicted) < 0.0 {
         measured.map(|x| -x)
@@ -725,6 +708,25 @@ fn tracker_residual(q: [f64; 4], measured: [f64; 4], mount: [f64; 4]) -> [f64; 3
         measured
     };
     quaternion_to_rotation_vector(mul(obs, conjugate(predicted)))
+}
+
+/// `H = -d residual / d q` of [`tracker_residual`] in the four raw components of `q`.
+///
+/// `residual` is that residual at `q` and `mount` the unit mounting
+/// quaternion. With `P = M q` and `residual = Log(z P*)`, a left change
+/// `Exp(e) q` turns `P` into `Exp(R(M) e) P`, so the residual becomes
+/// `Log(Exp(residual) Exp(-R(M) e))`: `-J_r(residual)^-1 R(M) e` to first
+/// order, with `J_r(v)^-1 = J_l(-v)^-1`. The raw components enter through
+/// `quaternion_error_jacobian`, which includes the normalisation.
+pub fn tracker_jacobian(q: [f64; 4], residual: [f64; 3], mount: [f64; 4]) -> [[f64; 4]; 3] {
+    let left = math_native::matmul3(
+        math_native::so3_left_jacobian_inverse(residual.map(|x| -x)),
+        dcm(mount),
+    );
+    let lift = math_native::quaternion_error_jacobian(q);
+    std::array::from_fn(|row| {
+        std::array::from_fn(|col| (0..3).map(|k| left[row][k] * lift[k][col]).sum())
+    })
 }
 
 fn transition(x: [f64; 7], dt: f64) -> [f64; 7] {

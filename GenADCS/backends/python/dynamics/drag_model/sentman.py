@@ -123,9 +123,7 @@ def _check_parameters(
 
 
 @njit(cache=True, nogil=True)
-def sentman_speed_ratio(
-    speed: float, gas_temperature: float, molecular_mass_amu: float
-) -> float:
+def sentman_speed_ratio(speed: float, gas_temperature: float, molecular_mass_amu: float) -> float:
     r"""Return the speed ratio :math:`S = V / \sqrt{2 k T_\infty / m}`.
 
     :param speed: Flow speed [m/s].
@@ -140,6 +138,18 @@ def sentman_speed_ratio(
     """
     mass = molecular_mass_amu * ATOMIC_MASS_KG
     return speed / math.sqrt(2.0 * BOLTZMANN_J_K * gas_temperature / mass)
+
+
+@njit(cache=True, nogil=True)
+def _reemission_ratio_unchecked(
+    speed: float,
+    wall_temperature: float,
+    accommodation: float,
+    molecular_mass_amu: float,
+) -> float:
+    mass = molecular_mass_amu * ATOMIC_MASS_KG
+    thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed)
+    return math.sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)))
 
 
 @njit(cache=True, nogil=True)
@@ -163,9 +173,9 @@ def sentman_reemission_ratio(
     :return: Re-emission speed ratio [-].
     :rtype: float
     """
-    mass = molecular_mass_amu * ATOMIC_MASS_KG
-    thermal = 4.0 * BOLTZMANN_J_K * wall_temperature / (mass * speed * speed)
-    return math.sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)))
+    if not (speed > 0.0) or not math.isfinite(speed):
+        raise ValueError("speed must be positive and finite")
+    return _reemission_ratio_unchecked(speed, wall_temperature, accommodation, molecular_mass_amu)
 
 
 @njit(cache=True, nogil=True)
@@ -195,9 +205,7 @@ def sentman_drag_coefficients(
     :return: Drag coefficients :math:`C_D` and lift coefficients :math:`C_L`, each shape (N,), referenced to each panel's own area.
     :rtype: tuple[np.ndarray, np.ndarray]
     """
-    _check_parameters(
-        gas_temperature, wall_temperature, accommodation, molecular_mass_amu
-    )
+    _check_parameters(gas_temperature, wall_temperature, accommodation, molecular_mass_amu)
     count = normals_b.shape[0]
     drag = np.zeros(count)
     lift = np.zeros(count)
@@ -209,7 +217,7 @@ def sentman_drag_coefficients(
     if speed == 0.0:
         return drag, lift
     s = sentman_speed_ratio(speed, gas_temperature, molecular_mass_amu)
-    reemission = sentman_reemission_ratio(
+    reemission = _reemission_ratio_unchecked(
         speed, wall_temperature, accommodation, molecular_mass_amu
     )
     g = 1.0 / (2.0 * s * s)
@@ -264,9 +272,7 @@ def sentman_face_forces(
     """
     if len(normals_b) != len(areas):
         raise ValueError("panel arrays must have matching row counts")
-    _check_parameters(
-        gas_temperature, wall_temperature, accommodation, molecular_mass_amu
-    )
+    _check_parameters(gas_temperature, wall_temperature, accommodation, molecular_mass_amu)
     count = len(areas)
     forces = np.zeros((count, 3))
     speed = math.sqrt(
@@ -286,11 +292,7 @@ def sentman_face_forces(
     )
     vhat = velocity_b / speed
     for k in range(count):
-        gamma = (
-            normals_b[k, 0] * vhat[0]
-            + normals_b[k, 1] * vhat[1]
-            + normals_b[k, 2] * vhat[2]
-        )
+        gamma = normals_b[k, 0] * vhat[0] + normals_b[k, 1] * vhat[1] + normals_b[k, 2] * vhat[2]
         ell = math.sqrt(max(0.0, 1.0 - gamma * gamma))
         safe_ell = ell if ell > 0.0 else 1.0
         pressure = 0.5 * density * speed * speed * areas[k]
@@ -424,8 +426,7 @@ def validate_sentman_parameters(
         wall temperature is negative.
     """
     values = tuple(
-        float(v)
-        for v in (gas_temperature, wall_temperature, accommodation, molecular_mass_amu)
+        float(v) for v in (gas_temperature, wall_temperature, accommodation, molecular_mass_amu)
     )
     if not all(math.isfinite(v) for v in values):
         raise ValueError("Sentman parameters must be finite")
@@ -460,9 +461,7 @@ class _SentmanDragBase:
 
     def speed_ratio(self, speed: float) -> float:
         r"""Return the speed ratio :math:`S` for a flow speed in m/s."""
-        return sentman_speed_ratio(
-            float(speed), self.gas_temperature, self.molecular_mass_amu
-        )
+        return sentman_speed_ratio(float(speed), self.gas_temperature, self.molecular_mass_amu)
 
     def reemission_ratio(self, speed: float) -> float:
         r"""Return :math:`v_{re}/V` for a flow speed in m/s."""
@@ -551,9 +550,7 @@ class SentmanDragForceModel(_SentmanDragBase):
         :return: Aerodynamic force in inertial coordinates [N].
         :rtype: np.ndarray
         """
-        relative_velocity, density = self._flow(
-            position_i, velocity_i, epoch_jd, environment
-        )
+        relative_velocity, density = self._flow(position_i, velocity_i, epoch_jd, environment)
         return sentman_drag_force(
             relative_velocity,
             np.asarray(q_b_from_i, dtype=np.float64),
@@ -597,9 +594,7 @@ class SentmanDragTorqueModel(_SentmanDragBase):
         :return: Aerodynamic torque in body coordinates [N m].
         :rtype: np.ndarray
         """
-        relative_velocity, density = self._flow(
-            position_i, velocity_i, epoch_jd, environment
-        )
+        relative_velocity, density = self._flow(position_i, velocity_i, epoch_jd, environment)
         return sentman_drag_torque(
             relative_velocity,
             np.asarray(q_b_from_i, dtype=np.float64),

@@ -69,17 +69,31 @@ void require_seven_state(const State &state) {
     throw std::invalid_argument("EKF covariance must be 7x7");
   }
 }
-Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q,
-                                 const Eigen::Vector4d &measured,
-                                 const Q &mount) {
-  const Q predicted = mount * quat(q);
+} // namespace
+
+Eigen::Vector3d AttitudeEKF::tracker_residual(const Eigen::Vector4d &q,
+                                              const Eigen::Vector4d &measured,
+                                              const Eigen::Vector4d &mounting_quaternion) {
+  const Q predicted = quat(mounting_quaternion).normalized() * quat(q);
   Q observation = quat(measured);
   if (observation.coeffs().dot(predicted.coeffs()) < 0.0) {
     observation.coeffs() *= -1.0;
   }
   return logmap(observation * predicted.conjugate());
 }
-} // namespace
+
+// With P = M q and residual = Log(z P*), a left change Exp(e) q turns P into
+// Exp(R(M) e) P, so the residual becomes Log(Exp(residual) Exp(-R(M) e)):
+// -J_r(residual)^-1 R(M) e to first order, with J_r(v)^-1 = J_l(-v)^-1. The
+// raw components enter through quaternion_error_jacobian, which includes the
+// normalisation.
+Eigen::Matrix<double, 3, 4>
+AttitudeEKF::tracker_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &residual,
+                              const Eigen::Vector4d &mounting_quaternion) {
+  return omni::math::so3_left_jacobian_inverse(-residual) *
+         quat(mounting_quaternion).normalized().toRotationMatrix() *
+         omni::math::quaternion_error_jacobian(q);
+}
 
 AttitudeEKF::AttitudeEKF(Eigen::Vector4d q, Eigen::Vector3d w,
                          Eigen::MatrixXd p, Eigen::Matrix3d a,
@@ -206,21 +220,10 @@ AttitudeEKF::correct_star_tracker(const State &state,
                                   const Eigen::Vector4d &mounting_quaternion,
                                   const Eigen::Matrix3d &covariance) {
   require_seven_state(state);
-  const Q mount = quat(mounting_quaternion).normalized();
   const Eigen::Vector3d residual =
-      tracker_residual(state.quaternion, measured_quaternion, mount);
+      tracker_residual(state.quaternion, measured_quaternion, mounting_quaternion);
   Matrix3x7 h = Matrix3x7::Zero();
-  constexpr double epsilon = 1e-7;
-  for (Eigen::Index column = 0; column < 4; ++column) {
-    Eigen::Vector4d plus = state.quaternion, minus = state.quaternion;
-    plus[column] += epsilon;
-    minus[column] -= epsilon;
-    plus.normalize();
-    minus.normalize();
-    h.col(column) = -(tracker_residual(plus, measured_quaternion, mount) -
-                      tracker_residual(minus, measured_quaternion, mount)) /
-                    (2.0 * epsilon);
-  }
+  h.leftCols<4>() = tracker_jacobian(state.quaternion, residual, mounting_quaternion);
   return correct(state, residual, h, covariance);
 }
 
