@@ -205,7 +205,22 @@ Matrix3 gcrf_to_ecef_matrix(double jd_ut1, double jd_tt, double xp, double yp) {
   require_finite(jd_tt, "jd_tt");
   require_finite(xp, "xp");
   require_finite(yp, "yp");
-  return teme_to_ecef_internal(jd_ut1, xp, yp) * gcrf_to_teme_internal(jd_tt);
+  struct Cache {
+    bool valid = false;
+    double jd_ut1 = 0.0;
+    double jd_tt = 0.0;
+    double xp = 0.0;
+    double yp = 0.0;
+    Matrix3 matrix = Matrix3::Identity();
+  };
+  thread_local Cache cache;
+  if (cache.valid && cache.jd_ut1 == jd_ut1 && cache.jd_tt == jd_tt && cache.xp == xp &&
+      cache.yp == yp) {
+    return cache.matrix;
+  }
+  const Matrix3 out = teme_to_ecef_internal(jd_ut1, xp, yp) * gcrf_to_teme_internal(jd_tt);
+  cache = {true, jd_ut1, jd_tt, xp, yp, out};
+  return out;
 }
 
 std::pair<Matrix3, Matrix3> gcrf_to_ecef_matrix_and_rate(double jd_ut1, double jd_tt, double xp,
