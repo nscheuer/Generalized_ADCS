@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     IGRF14,
@@ -189,7 +190,13 @@ def _format() -> ResultsFormat:
 
 def _single(backend: str, satellite: Satellite, seed: int = SEED, solver: str = "rk4") -> Histories:
     result = simulate(
-        *_inputs(satellite, solver), backend=backend, resultsformat=_format(), seed=seed
+        *_inputs(satellite, solver),
+        backend=backend,
+        resultsformat=_format(),
+        seed=seed,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return result.satellites["sat_000"].fields
 
@@ -211,6 +218,9 @@ def _fleet(backend: str) -> SimulationResult:
         backend=backend,
         resultsformat=_format(),
         seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
 
@@ -224,13 +234,24 @@ def _trials(backend: str) -> list[Histories]:
         resultsformat=_format(),
         seed=SEED,
         max_workers=1,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return [result[run].satellites["sat_000"].fields for run in range(2)]
 
 
 @cache
 def _rerun(backend: str) -> Histories:
-    result = simulate(*_inputs(_satellite()), backend=backend, resultsformat=_format(), seed=SEED)
+    result = simulate(
+        *_inputs(_satellite()),
+        backend=backend,
+        resultsformat=_format(),
+        seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
     with TemporaryDirectory() as folder:
         loaded = SimulationResult.load(result.save(Path(folder) / "run.h5"))
     return loaded.rerun().satellites["sat_000"].fields
@@ -308,6 +329,9 @@ def _model_runs(backend: str) -> tuple[Histories, Histories]:
         backend=backend,
         resultsformat=_format(),
         seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return result.satellites["sat_000"].fields, _single(backend, model)
 

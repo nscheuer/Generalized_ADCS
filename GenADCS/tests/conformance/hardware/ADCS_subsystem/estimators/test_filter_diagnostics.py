@@ -14,6 +14,7 @@ from GenADCS import (
     ADCSSubsystem,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
@@ -203,6 +204,7 @@ def test_single_magnetometer_residual(backend: str, kind: str) -> None:
         DynamicsConfig(),
         _state(np.zeros(3)),
         _solver("rk4", 0.25, 0.0),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         seed=7,
         resultsformat=ResultsFormat(

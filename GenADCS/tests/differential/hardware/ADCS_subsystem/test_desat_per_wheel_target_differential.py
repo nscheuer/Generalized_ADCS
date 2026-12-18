@@ -16,6 +16,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -116,12 +117,32 @@ def _setup(
     return sat, env, DynamicsConfig([], []), state
 
 
-def _run(sat, env, dyn, state, backend, dt, tf, **fields):
+def _run(
+    sat: Satellite,
+    env: Environment,
+    dyn: DynamicsConfig,
+    state: State,
+    backend: str,
+    dt: float,
+    tf: float,
+    **fields: bool,
+):
     rf = ResultsFormat(N=1, satellite_wheel_momenta=True, **fields)
     solver = CoupledSolver(CoupledRK4Propagator(dt=dt), tf=tf)
-    return simulate(sat, env, dyn, state, solver, backend=backend, resultsformat=rf).satellites[
-        "sat_000"
-    ]
+    return simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        backend=backend,
+        resultsformat=rf,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal" if sat.adcs.state_machine else "estimated",
+            angular_rate="ideal",
+            wheel_momentum="ideal",
+        ),
+    ).satellites["sat_000"]
 
 
 def test_each_wheel_reaches_its_own_target_closed_form() -> None:

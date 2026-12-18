@@ -5,6 +5,7 @@ import pytest
 from scipy.linalg import expm
 from scipy.spatial.transform import Rotation
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     ADCSSubsystem,
@@ -122,6 +123,7 @@ def test_wheel_limit_trips_obc_then_reverses_on_next_adcs_tick(backend, kind):
             satellite_wheel_momenta=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
     # The commands at steps 0 and 4 both clip. With H = j*w + h = 0 the
@@ -190,6 +192,7 @@ def test_wheel_fills_at_the_physical_time(
         resultsformat=ResultsFormat(
             satellite_rate=True, satellite_attitude=True, satellite_wheel_momenta=True
         ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
     assert rows.satellite_rate is not None
     assert rows.satellite_wheel_momenta is not None
@@ -443,6 +446,7 @@ def _run_in_frame(backend, kind, change):
             reference_torque=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
 

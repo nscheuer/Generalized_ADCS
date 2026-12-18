@@ -28,6 +28,13 @@ public:
                             const Eigen::Vector3d &velocity, double mu,
                             const Eigen::Vector3d &sun_position = Eigen::Vector3d::Zero(),
                             const Eigen::Vector3d &sun_velocity = Eigen::Vector3d::Zero()) const;
+  // For prescribed orbits, differentiate the supplied frame with both state rates.
+  ReferenceAttitude attitude_with_rates(const Eigen::Vector3d &position,
+                                        const Eigen::Vector3d &velocity,
+                                        const Eigen::Vector3d &position_rate,
+                                        const Eigen::Vector3d &acceleration,
+                                        const Eigen::Vector3d &sun_position,
+                                        const Eigen::Vector3d &sun_velocity) const;
   void apply(Eigen::Ref<Eigen::MatrixXd> states,
              const std::vector<double> &times, double initial_julian_date,
              double mu) const;

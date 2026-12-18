@@ -10,6 +10,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -65,6 +66,7 @@ def test_wheel_guard_requires_wheel_state(backend, guard, momentum):
         state,
         CoupledSolver(CoupledRK4Propagator(0.25), tf=0.5, progress=False),
         backend=backend,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal", on_missing="inhibit"),
         resultsformat=ResultsFormat(obc_mode=True),
     ).satellites["sat_000"]
     ready = momentum is not None and (

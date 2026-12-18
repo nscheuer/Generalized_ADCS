@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     IGRF14,
@@ -210,7 +211,15 @@ def _mekf(q0: np.ndarray | None = None) -> AttitudeMEKF:
     )
 
 
-def _run(satellite, model=None, backend="Python", solver="coupled_rk4", tf=2.0, state=None, fmt=LOGS):
+def _run(
+    satellite: Satellite,
+    model: Satellite | None = None,
+    backend: str = "Python",
+    solver: str = "coupled_rk4",
+    tf: float = 2.0,
+    state: State | None = None,
+    fmt: ResultsFormat = LOGS,
+):
     result = simulate(
         satellite,
         _environment(),
@@ -221,6 +230,9 @@ def _run(satellite, model=None, backend="Python", solver="coupled_rk4", tf=2.0, 
         resultsformat=fmt,
         seed=7,
         model_satellite=model,
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+        if satellite.adcs.estimator is None
+        else OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     )
     return result.satellites["sat_000"]
 
@@ -254,6 +266,7 @@ def test_saved_run_never_silently_substitutes_plant_for_model(
     truth = _satellite(estimator=estimator)
     model = _satellite(1.1 * INERTIA)
     common: dict[str, Any] = {
+        "onboard_inputs": OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
         "environment": _environment(),
         "dynamics": DynamicsConfig(forces=[], torques=[]),
         "solver": _solver("coupled_rk4", 0.2),
@@ -270,10 +283,20 @@ def test_saved_run_never_silently_substitutes_plant_for_model(
         )
     elif source == "estimator":
         pairs = iter([(estimator, model)])
-        result = simulate(truth, state=_state(), estimator_models=pairs, **common)
+        result = simulate(
+            truth,
+            state=_state(),
+            estimator_models=pairs,
+            **common,
+        )
     else:
         assumed = truth if source == "plant" else model
-        result = simulate(truth, state=_state(), model_satellite=assumed, **common)
+        result = simulate(
+            truth,
+            state=_state(),
+            model_satellite=assumed,
+            **common,
+        )
 
     loaded = SimulationResult.load(result.save(tmp_path / "model.h5"))
     if source != "estimator":
@@ -298,15 +321,18 @@ def test_saved_run_never_silently_substitutes_plant_for_model(
 def test_constellation_model_applies_per_satellite(backend: str) -> None:
     truth = _satellite()
     states = [_state(0.2), _state(0.3)]
-    kwargs = dict(
-        environment=_environment(),
-        dynamics=DynamicsConfig(forces=[], torques=[]),
-        states=states,
-        solver=_solver("coupled_rk4", 1.0),
-        backend=backend,
-        resultsformat=ResultsFormat(),
-        seed=3,
-    )
+    kwargs: dict[str, Any] = {
+        "onboard_inputs": OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+        "environment": _environment(),
+        "dynamics": DynamicsConfig(forces=[], torques=[]),
+        "states": states,
+        "solver": _solver("coupled_rk4", 1.0),
+        "backend": backend,
+        "resultsformat": ResultsFormat(),
+        "seed": 3,
+    }
     plain = simulate_constellation(truth, **kwargs)
     equal = simulate_constellation(truth, model_satellites=copy.deepcopy(truth), **kwargs)
     mixed = simulate_constellation(
@@ -470,6 +496,9 @@ def test_constellation_records_delivered_torque_without_exposing_requests(backen
         backend=backend,
         resultsformat=ResultsFormat(total_torque=True),
         model_satellites=_satellite(sensors=[]),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     request = _expected_torque(INERTIA, 0.2, np.zeros(3))
     assert np.min(np.abs(request)) > 1e-5

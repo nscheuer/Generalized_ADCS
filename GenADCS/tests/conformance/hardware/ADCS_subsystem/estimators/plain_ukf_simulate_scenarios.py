@@ -22,6 +22,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -178,12 +179,13 @@ def run_tracking(filter_name: str, solver_name: str, backend: str) -> dict[str, 
         SatelliteGeometry(10.0, np.diag([0.1, 0.1, 0.1]), []),
         ADCSSubsystem(sensors=sensors, estimator=estimator, N=TRACK_EVERY),
     )
-    return simulate(
+    result = simulate(
         satellite,
         Environment(planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14()),
         DynamicsConfig(forces=[], torques=[]),
         _state(TRUE_RATE, TRACK_POSITION_M, TRACK_VELOCITY_M_S),
         _solver(solver_name, TRACK_DT, TRACK_TF),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         seed=11,
         resultsformat=ResultsFormat(
@@ -198,4 +200,5 @@ def run_tracking(filter_name: str, solver_name: str, backend: str) -> dict[str, 
             estimated_attitude_covariance=True,
             estimated_rate_covariance=True,
         ),
-    ).satellites["sat_000"].fields
+    )
+    return result.satellites["sat_000"].fields

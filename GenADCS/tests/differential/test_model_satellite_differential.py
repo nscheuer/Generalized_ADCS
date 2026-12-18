@@ -22,6 +22,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -123,6 +124,7 @@ def test_mismatched_model_closed_loop_matches_across_backends(propagator: str) -
             resultsformat=fmt,
             seed=11,
             model_satellite=model,
+            onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
         ).satellites["sat_000"]
         for backend in ("Python", "C", "Rust")
     }
@@ -135,6 +137,7 @@ def test_mismatched_model_closed_loop_matches_across_backends(propagator: str) -
         CoupledSolver(prop, tf=200.0, progress=False),
         resultsformat=fmt,
         seed=11,
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
     # The model changes the run (so the comparison below exercises it).
     assert np.abs(reference.satellite_attitude - without.satellite_attitude).max() > 1e-3
