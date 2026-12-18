@@ -4,12 +4,12 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
-use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
-pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_submatrix};
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
 };
+pub(crate) use super::innovation::{innovation_nis, innovation_solve};
 use math_native::{dot3, quat_to_mat3 as dcm, rotvec_to_quat as rotation_to_q, skew3 as skew};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]

@@ -4,12 +4,13 @@ use std::cell::Cell;
 use std::fmt::Display;
 
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::direction_correction::correct_direction;
+use super::innovation::{innovation_gain, innovation_nis};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
-    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
-    so3_left_jacobian,
+    qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,9 +140,20 @@ pub fn correct(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let pht = matmul6x3x6(p, h);
     let s = add3m(matmul3x6x6x3(h, pht), r);
-    let sinv = inverse_submatrix(s, 3).ok_or("innovation covariance is singular")?;
-    let k = matmul6x3(pht, sinv);
+    let (k, _) = innovation_gain(s, pht, residual).ok_or("innovation covariance is singular")?;
     let delta = mul6x3v(k, residual);
+    Ok(apply_correction(q, w, p, h, r, k, delta))
+}
+
+fn apply_correction(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    h: [[f64; 6]; 3],
+    r: Mat3,
+    k: [[f64; 3]; 6],
+    delta: [f64; 6],
+) -> ([f64; 4], [f64; 3], Mat6) {
     let dq = rotation_to_q([delta[0], delta[1], delta[2]]);
     let q_next = normalize(mul(dq, q));
     let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
@@ -164,7 +176,7 @@ pub fn correct(
         }
     }
     let updated = sym6(matmul6(matmul6(reset, joseph), transpose6(reset)));
-    Ok((q_next, w_next, updated))
+    (q_next, w_next, updated)
 }
 
 pub fn correct_gyro(
@@ -423,19 +435,10 @@ pub fn step_diagnostics_process(
                     };
                 }
             }
-            if let Some(nis) = corr.magnetic_nis {
-                out[55] = nis;
-            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
-                let mut nis = 0.0;
-                for a in 0..m {
-                    for b in 0..m {
-                        nis += corr.innovation[a] * sinv[a][b] * corr.innovation[b];
-                    }
-                }
-                out[55] = nis;
-            } else {
-                out[55] = f64::NAN;
-            }
+            out[55] = corr
+                .magnetic_nis
+                .or_else(|| innovation_nis(corr.innovation_covariance, m, corr.innovation))
+                .unwrap_or(f64::NAN);
             for a in 0..6 {
                 for b in 0..3 {
                     out[60 + a * 3 + b] = if b < m { corr.gain[a][b] } else { f64::NAN };
@@ -469,23 +472,19 @@ pub fn step_diagnostics_process(
         };
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
-        let Some(inv) = inverse_submatrix(s, 3) else {
+        let Some((gain, nis)) = innovation_gain(s, pht, residual) else {
             config.report_skipped(i, "MEKF measurement", "innovation covariance is singular");
             continue;
         };
-        let gain = matmul6x3(pht, inv);
         let delta = mul6x3v(gain, residual);
-        let Ok((qn, wn, pn)) = correct(q, w, p, residual, h, r) else {
-            config.report_skipped(i, "MEKF measurement", "correction failed");
-            continue;
-        };
+        let (qn, wn, pn) = apply_correction(q, w, p, h, r, gain, delta);
         out[43..46].copy_from_slice(&residual);
         for a in 0..3 {
             for b in 0..3 {
                 out[46 + a * 3 + b] = s[a][b];
             }
         }
-        out[55] = dot3(residual, mul3v(inv, residual));
+        out[55] = nis;
         for a in 0..3 {
             out[57 + a] = residual[a] - (0..6).map(|b| h[a][b] * delta[b]).sum::<f64>();
         }

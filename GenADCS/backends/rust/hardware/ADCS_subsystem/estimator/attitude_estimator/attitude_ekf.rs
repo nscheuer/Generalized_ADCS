@@ -2,11 +2,13 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{is_psd, Mat3, Mat6, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::direction_correction::correct_direction;
+use super::innovation::{innovation_gain, innovation_nis};
 use super::process_model::{self, ProcessInputs, ProcessModel, PropagationOptions};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
-    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
+    qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, skew3 as skew,
 };
 
 pub type Mat7 = [[f64; 7]; 7];
@@ -236,6 +238,7 @@ struct EkfCorrection {
     w: [f64; 3],
     p: Mat7,
     s: Mat3,
+    nis: f64,
     gain: [[f64; 3]; 7],
     post_residual: [f64; 3],
 }
@@ -262,14 +265,8 @@ fn correct_detailed(
             s[i][j] = (0..7).map(|k| h[i][k] * pht[k][j]).sum::<f64>() + r[i][j];
         }
     }
-    let sinv = inverse_submatrix(s, 3).ok_or("innovation covariance is singular")?;
-    // K = P * H^T * S^-1 (7 x 3)
-    let mut gain = [[0.0; 3]; 7];
-    for i in 0..7 {
-        for j in 0..3 {
-            gain[i][j] = (0..3).map(|k| pht[i][k] * sinv[k][j]).sum();
-        }
-    }
+    let (gain, nis) =
+        innovation_gain(s, pht, residual).ok_or("innovation covariance is singular")?;
     let mut delta = [0.0; 7];
     for i in 0..7 {
         delta[i] = (0..3).map(|j| gain[i][j] * residual[j]).sum();
@@ -317,6 +314,7 @@ fn correct_detailed(
         w: w_next,
         p: p_next,
         s,
+        nis,
         gain,
         post_residual,
     })
@@ -568,19 +566,10 @@ pub fn step_diagnostics_process(
                     };
                 }
             }
-            if let Some(nis) = corr.magnetic_nis {
-                out[68] = nis;
-            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
-                let mut nis = 0.0;
-                for a in 0..m {
-                    for b in 0..m {
-                        nis += corr.innovation[a] * sinv[a][b] * corr.innovation[b];
-                    }
-                }
-                out[68] = nis;
-            } else {
-                out[68] = f64::NAN;
-            }
+            out[68] = corr
+                .magnetic_nis
+                .or_else(|| innovation_nis(corr.innovation_covariance, m, corr.innovation))
+                .unwrap_or(f64::NAN);
             let err_j = state_error_jacobian(q);
             for a in 0..6 {
                 for b in 0..3 {
@@ -646,11 +635,7 @@ pub fn step_diagnostics_process(
                 out[59 + a * 3 + b] = corr.s[a][b];
             }
         }
-        if let Some(sinv) = inverse_submatrix(corr.s, 3) {
-            out[68] = dot3(residual, mul3v(sinv, residual));
-        } else {
-            out[68] = f64::NAN;
-        }
+        out[68] = corr.nis;
         out[70..73].copy_from_slice(&corr.post_residual);
         let err_j = state_error_jacobian(q);
         for a in 0..6 {
