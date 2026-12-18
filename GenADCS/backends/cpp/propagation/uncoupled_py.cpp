@@ -840,15 +840,16 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
 }
 
 // Set the enable flags and limits of the wheels, magnetorquers and thrusters.
-// Returns the maximum momentum of each wheel.
+// Return the capacity assumed by the OBC. Physical saturation stays in runtime.
 std::vector<double> set_actuators(const py::object &adcs, const omni::propagation::Runtime &runtime,
                                   const omni::propagation::ModelSatellite *model,
                                   omni::propagation::ControlLoopContext &ctx) {
+  const auto &capacity = model ? model->wheel_max_momentum : runtime.wheel_max_momentum;
   std::vector<double> rw_max_momentum;
+  for (Eigen::Index i = 0; i < capacity.size(); ++i)
+    rw_max_momentum.push_back(capacity[i]);
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
-    rw_max_momentum.push_back(
-        py::hasattr(rw, "max_momentum") ? rw.attr("max_momentum").cast<double>() : 0.0);
     rw_max_t.push_back(rw.attr("max_torque").cast<double>());
     ctx.rw_enabled.push_back(py::hasattr(rw, "enabled") ? rw.attr("enabled").cast<bool>() : true);
   }

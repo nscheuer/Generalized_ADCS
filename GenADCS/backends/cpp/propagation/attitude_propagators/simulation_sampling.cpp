@@ -875,6 +875,15 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
         diagnostics(), 0, srukf_->alpha, srukf_->beta, srukf_->kappa,
         srukf_->fine_sensor_underweighting, no_reading_update, sun_lit, model, process_inputs);
   else if (quest_ || triad_ || request_) {
+    // The gyro can supply a rate even when attitude is unobservable.
+    gyro_valid_ = false;
+    for (const auto &device : devices_) {
+      if (device.enabled && device.code == omni::hardware::layout::GYROSCOPE &&
+          (readings_.segment<3>(device.offset) - device.bias).allFinite()) {
+        gyro_valid_ = true;
+        break;
+      }
+    }
     // One weight per ADCS sensor (validated in switch_estimator); empty
     // weights count as 1.0 for every sensor.
     const Eigen::VectorXd det_weights = (quest_ && quest_->weights.has_value()) ? *quest_->weights
@@ -1012,6 +1021,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       estimate_.covariance};
   const bool failed = estimator_failed();
   estimator_ = new_estimator;
+  gyro_valid_ = false;
   if (!estimator_) {
     health_ = failed ? Health::Lost : Health::Valid;
     process_.reset();

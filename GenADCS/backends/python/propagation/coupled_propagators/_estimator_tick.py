@@ -8,6 +8,8 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE
+
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
     CUSTOM_ESTIMATOR,
     step_custom_estimator,
@@ -24,6 +26,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_TRIAD,
     EST_REQUEST,
     ACQUIRED,
+    GYRO_VALID,
     FAULT_AGE,
     HOLD_TICKS,
     TERMINAL,
@@ -343,6 +346,16 @@ def estimator_tick(
     if not skipped_before:
         _report_first_skip(live.skipped, time)
     determination = kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+    if determination:
+        # Determination updates w from a calibrated gyro even before the
+        # two directions needed for an attitude solution become available.
+        est_work[GYRO_VALID] = 0
+        for i in range(sensor_config[0].size):
+            if sensor_config[0][i] == SENSOR_GYROSCOPE and sensor_config[8][i]:
+                off = sensor_config[9][i]
+                if np.all(np.isfinite(reading_row[off : off + 3] - sensor_config[3][i, :3])):
+                    est_work[GYRO_VALID] = 1
+                    break
     status = (
         -1
         if not ok

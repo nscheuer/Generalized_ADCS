@@ -18,6 +18,9 @@ use self::time_grid::time_reached;
 include!("condition_codes.rs");
 
 pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
+// Signed, one-based index of the first unresolved decision on this tick.
+// Monitors are negative. Conditions then direct InFOV transitions are positive.
+pub const UNAVAILABLE_SLOT: usize = 4;
 pub const ESTIMATOR_FAILED_SLOT: usize = 5;
 pub const OBC_WORK_BASE: usize = ESTIMATOR_FAILED_SLOT + 1;
 
@@ -1106,10 +1109,10 @@ pub fn prepare_obc_with_rw_limits(
 }
 
 /// Mutable scalar state: `[state, tc_idx, next_timed_t, fdir_latched,
-/// next_fov_t, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
+/// unavailable, estimator_failed, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
 /// time of timed transition `i` (-1 while its source set is not occupied);
 /// `next_timed_t` is the earliest deadline among the ones that can fire in the
-/// current state. `next_fov_t` is reserved for layout compatibility.
+/// current state. `unavailable` is zero when no decision lacks an input.
 pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     let n_ace = runtime.fdir_monitor_ace_slot.iter().filter(|&&s| s >= 0).count();
     let after_base = OBC_WORK_BASE + runtime.n_hold_timers;
@@ -1118,7 +1121,7 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     work[1] = 0.0;
     work[2] = f64::INFINITY;
     work[3] = 0.0;
-    work[4] = 0.0; // Retain the work array layout for existing callers.
+    work[UNAVAILABLE_SLOT] = 0.0;
     work[ESTIMATOR_FAILED_SLOT] = 0.0;
     for i in 0..runtime.n_after_timers {
         if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
@@ -1265,6 +1268,24 @@ fn visible(sat: Vector3<f64>, place: &PlaceEcef, limit: f64, kind: i64) -> bool 
     vertical >= -tol * distance && rel.cross(&sat).norm().atan2(rel.dot(&sat)) <= limit + tol
 }
 
+// False < unknown < true. A decisive operand resolves an AND (min) or OR (max).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Decision {
+    False,
+    Unknown,
+    True,
+}
+
+fn condition(holds: bool, available: bool) -> Decision {
+    if !available {
+        Decision::Unknown
+    } else if holds {
+        Decision::True
+    } else {
+        Decision::False
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_cond_rpn(
     op_start: usize,
@@ -1281,8 +1302,8 @@ fn eval_cond_rpn(
     sun_pos: [f64; 3],
     est_valid: bool,
     body_rate: f64,
-) -> bool {
-    let mut stack = [false; CONDITION_STACK_SIZE];
+) -> Decision {
+    let mut stack = [Decision::False; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
     let mut wheel_norm = 0.0;
     if y.len() > 13 {
@@ -1293,7 +1314,8 @@ fn eval_cond_rpn(
         wheel_norm = h_sq.sqrt();
     }
     let mut max_sat = 0.0;
-    let mut has_sat = y.len() > 13 && !obc.rw_max_momentum.is_empty();
+    let mut has_sat =
+        y.len() > 13 && obc.rw_max_momentum.len() == y.len() - 13 && !wheel_norm.is_nan();
     if has_sat {
         let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
         for j in 0..n_check {
@@ -1317,75 +1339,79 @@ fn eval_cond_rpn(
         match kind {
             COND_AND => {
                 sp -= 1;
-                let b = stack[sp];
-                stack[sp - 1] = stack[sp - 1] && b;
+                stack[sp - 1] = stack[sp - 1].min(stack[sp]);
             }
             COND_OR => {
                 sp -= 1;
-                let b = stack[sp];
-                stack[sp - 1] = stack[sp - 1] || b;
+                stack[sp - 1] = stack[sp - 1].max(stack[sp]);
             }
             COND_NOT => {
-                stack[sp - 1] = !stack[sp - 1];
+                stack[sp - 1] = match stack[sp - 1] {
+                    Decision::False => Decision::True,
+                    Decision::Unknown => Decision::Unknown,
+                    Decision::True => Decision::False,
+                };
             }
             COND_RATE_BELOW => {
-                stack[sp] = body_rate < param;
+                stack[sp] = condition(body_rate < param, body_rate >= 0.0);
                 sp += 1;
             }
             COND_RATE_ABOVE => {
-                stack[sp] = body_rate > param;
+                stack[sp] = condition(body_rate > param, body_rate >= 0.0);
                 sp += 1;
             }
             COND_ACE_BELOW => {
-                stack[sp] = ace_rad.is_finite() && ace_rad < param;
+                stack[sp] = condition(ace_rad < param, ace_rad.is_finite());
                 sp += 1;
             }
             COND_ACE_ABOVE => {
-                stack[sp] = ace_rad.is_finite() && ace_rad > param;
+                stack[sp] = condition(ace_rad > param, ace_rad.is_finite());
                 sp += 1;
             }
             COND_WHEEL_ABOVE => {
-                stack[sp] = y.len() > 13 && wheel_norm > param;
+                stack[sp] = condition(wheel_norm > param, y.len() > 13 && !wheel_norm.is_nan());
                 sp += 1;
             }
             COND_WHEEL_BELOW => {
-                stack[sp] = y.len() > 13 && wheel_norm < param;
+                stack[sp] = condition(wheel_norm < param, y.len() > 13 && !wheel_norm.is_nan());
                 sp += 1;
             }
             // NaN means unavailable. A positive overflow exceeds every finite threshold.
             COND_COV_ABOVE => {
-                stack[sp] = cov_trace > param;
+                stack[sp] = condition(cov_trace > param, cov_trace >= 0.0);
                 sp += 1;
             }
             COND_COV_BELOW => {
-                stack[sp] = 0.0 <= cov_trace && cov_trace < param;
+                stack[sp] = condition(cov_trace < param, cov_trace >= 0.0);
                 sp += 1;
             }
             COND_IN_ECLIPSE => {
-                stack[sp] = in_eclipse;
+                stack[sp] = condition(in_eclipse, r_norm.is_finite());
                 sp += 1;
             }
             COND_AFTER => {
                 // The clock of this transition, started when its source set was entered.
                 let start_t =
                     work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[idx] as usize];
-                stack[sp] = start_t >= 0.0 && time_reached(elapsed_s, start_t + param);
+                stack[sp] = condition(
+                    start_t >= 0.0 && time_reached(elapsed_s, start_t + param),
+                    true,
+                );
                 sp += 1;
             }
             COND_HOLD_FOR => {
                 let slot = OBC_WORK_BASE + obc.cond_op_fov_idx[idx] as usize;
-                if stack[sp - 1] {
+                if stack[sp - 1] == Decision::True {
                     if work[slot] < 0.0 {
                         work[slot] = elapsed_s;
                     }
-                    stack[sp - 1] = time_reached(elapsed_s, work[slot] + param);
+                    stack[sp - 1] = condition(time_reached(elapsed_s, work[slot] + param), true);
                 } else {
                     work[slot] = -1.0;
-                    stack[sp - 1] = false;
                 }
             }
             COND_MISSION_TIME_AFTER => {
-                stack[sp] = time_reached(elapsed_s, param);
+                stack[sp] = condition(time_reached(elapsed_s, param), true);
                 sp += 1;
             }
             COND_IN_FOV | COND_GS_ELEV_ABOVE => {
@@ -1398,21 +1424,17 @@ fn eval_cond_rpn(
                     obc.cond_fov_limit_rad[site],
                     obc.cond_op_kind[idx],
                 );
-                stack[sp] = if obc.cond_fov_negate[site] {
-                    !seen
-                } else {
-                    seen
-                };
+                stack[sp] = condition(seen != obc.cond_fov_negate[site], r_norm.is_finite());
                 sp += 1;
             }
             COND_SUN_ANGLE_BELOW | COND_SUN_ANGLE_ABOVE => {
-                let mut ok = false;
+                let mut result = Decision::Unknown;
                 if sun_pos[0].is_finite() && sun_pos[1].is_finite() && sun_pos[2].is_finite() {
                     let sx = sun_pos[0] - y[7];
                     let sy = sun_pos[1] - y[8];
                     let sz = sun_pos[2] - y[9];
                     let s_norm = (sx * sx + sy * sy + sz * sz).sqrt();
-                    if s_norm > 0.0 {
+                    if s_norm > 0.0 && s_norm.is_finite() {
                         let ux = sx / s_norm;
                         let uy = sy / s_norm;
                         let uz = sz / s_norm;
@@ -1429,55 +1451,56 @@ fn eval_cond_rpn(
                         let sidx = obc.cond_op_fov_idx[idx] as usize;
                         let bore = obc.cond_sun_boresights[sidx];
                         let cos_ang = bore[0] * bx + bore[1] * by + bore[2] * bz;
-                        ok = if kind == COND_SUN_ANGLE_BELOW {
+                        let matches = if kind == COND_SUN_ANGLE_BELOW {
                             cos_ang > obc.cond_sun_cos[sidx]
                         } else {
                             cos_ang < obc.cond_sun_cos[sidx]
                         };
+                        result = condition(matches, cos_ang.is_finite());
                     }
                 }
-                stack[sp] = ok;
+                stack[sp] = result;
                 sp += 1;
             }
             COND_ALT_BELOW => {
-                stack[sp] = alt_m < param;
+                stack[sp] = condition(alt_m < param, alt_m.is_finite());
                 sp += 1;
             }
             COND_ALT_ABOVE => {
-                stack[sp] = alt_m > param;
+                stack[sp] = condition(alt_m > param, alt_m.is_finite());
                 sp += 1;
             }
             COND_WHEEL_SAT_BELOW => {
-                stack[sp] = has_sat && max_sat < param;
+                stack[sp] = condition(max_sat < param, has_sat);
                 sp += 1;
             }
             COND_WHEEL_SAT_ABOVE => {
-                stack[sp] = has_sat && max_sat > param;
+                stack[sp] = condition(max_sat > param, has_sat);
                 sp += 1;
             }
             COND_RATE_ERR_BELOW => {
-                stack[sp] = 0.0 <= rate_err && rate_err < param;
+                stack[sp] = condition(rate_err < param, rate_err >= 0.0);
                 sp += 1;
             }
             COND_RATE_ERR_ABOVE => {
-                stack[sp] = rate_err > param;
+                stack[sp] = condition(rate_err > param, rate_err >= 0.0);
                 sp += 1;
             }
             COND_EST_FAILED => {
-                stack[sp] = work[ESTIMATOR_FAILED_SLOT] != 0.0;
+                stack[sp] = condition(work[ESTIMATOR_FAILED_SLOT] != 0.0, true);
                 sp += 1;
             }
             COND_EST_VALID => {
-                stack[sp] = est_valid;
+                stack[sp] = condition(est_valid, true);
                 sp += 1;
             }
             _ => {
-                stack[sp] = false;
+                stack[sp] = Decision::Unknown;
                 sp += 1;
             }
         }
     }
-    sp > 0 && stack[0]
+    stack[0]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1585,6 +1608,7 @@ pub fn step_obc_with_matches(
     body_rate: f64,
     mut matches: Option<&mut [bool]>,
 ) -> (usize, i64, i64, i64, i64) {
+    work[UNAVAILABLE_SLOT] = 0.0;
     let mut state = work[0] as usize;
     let mut cmd_mode = -1_i64;
     let mut cmd_goal = -1_i64;
@@ -1595,15 +1619,22 @@ pub fn step_obc_with_matches(
         for i in 0..obc.fdir_monitor_kinds.len() {
             let mkind = obc.fdir_monitor_kinds[i];
             let limit = obc.fdir_monitor_thresholds[i];
+            let mut missing = false;
             let tripped = match mkind {
-                FDIR_ANGULAR_RATE => body_rate > limit,
+                FDIR_ANGULAR_RATE => {
+                    missing = body_rate.is_nan();
+                    body_rate > limit
+                }
                 FDIR_WHEEL_SAT => {
                     let mut hit = false;
+                    missing = y.len() <= 13 || obc.rw_max_momentum.len() != y.len() - 13;
                     if y.len() > 13 && !obc.rw_max_momentum.is_empty() {
                         let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
                         for j in 0..n_check {
                             let h_max = obc.rw_max_momentum[j];
-                            if h_max > 0.0 && (y[13 + j].abs() / h_max) > limit {
+                            if h_max <= 0.0 || y[13 + j].is_nan() {
+                                missing = true;
+                            } else if (y[13 + j].abs() / h_max) > limit {
                                 hit = true;
                                 break;
                             }
@@ -1619,7 +1650,8 @@ pub fn step_obc_with_matches(
                         }
                         false
                     } else {
-                        let above = ace_rad.is_finite() && ace_rad > limit;
+                        missing = !ace_rad.is_finite();
+                        let above = !missing && ace_rad > limit;
                         if ace_slot >= 0 {
                             // Debounce: the error must stay above the limit for
                             // the monitor duration before commanding the target.
@@ -1640,9 +1672,15 @@ pub fn step_obc_with_matches(
                         }
                     }
                 }
-                FDIR_COV => cov_trace > limit,
+                FDIR_COV => {
+                    missing = cov_trace.is_nan() || cov_trace < 0.0;
+                    cov_trace > limit
+                }
                 _ => false,
             };
+            if missing && !tripped && work[UNAVAILABLE_SLOT] == 0.0 {
+                work[UNAVAILABLE_SLOT] = -((i + 1) as f64);
+            }
             if tripped {
                 work[3] = 1.0;
                 let mut fdir_target = obc.fdir_monitor_targets[i];
@@ -1752,7 +1790,11 @@ pub fn step_obc_with_matches(
     // Check each OBC tick. As the spacecraft climbs the horizon moves too.
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end {
+    if fov_start < fov_end && !y[7..10].iter().all(|v| v.is_finite()) {
+        if work[UNAVAILABLE_SLOT] == 0.0 {
+            work[UNAVAILABLE_SLOT] = (obc.cond_trans_target.len() + fov_start + 1) as f64;
+        }
+    } else if fov_start < fov_end {
         let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
         let sat_ecef = rot.transpose() * Vector3::new(y[7], y[8], y[9]);
         for k in fov_start..fov_end {
@@ -1790,7 +1832,7 @@ pub fn step_obc_with_matches(
         let c_end = obc.cond_trans_end[state];
         if c_start < c_end {
             for k in c_start..c_end {
-                if eval_cond_rpn(
+                let decision = eval_cond_rpn(
                     obc.cond_trans_op_start[k],
                     obc.cond_trans_op_end[k],
                     y,
@@ -1805,7 +1847,14 @@ pub fn step_obc_with_matches(
                     sun_pos,
                     est_valid,
                     body_rate,
-                ) {
+                );
+                if decision == Decision::Unknown
+                    && entered_state < 0
+                    && work[UNAVAILABLE_SLOT] == 0.0
+                {
+                    work[UNAVAILABLE_SLOT] = (k + 1) as f64;
+                }
+                if decision == Decision::True {
                     if entered_state < 0 {
                         let cond_target = obc.cond_trans_target[k];
                         if cond_target != state {
