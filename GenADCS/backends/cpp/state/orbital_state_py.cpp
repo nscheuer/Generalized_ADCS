@@ -110,7 +110,7 @@ void bind_orbital_state(py::module_ &m) {
                                           ? py::cast(*s.keplerian_elements)
                                           : py::none();
                              })
-      .def("body_position", &cached_body_position)
+      .def("body_position", &cached_body_position, py::arg("body"))
       .def_property_readonly("sun_position",
                              [](py::object self) {
                                return cached_body_position(self,
@@ -146,6 +146,6 @@ void bind_orbital_state(py::module_ &m) {
           },
           py::kw_only(), py::arg("satellite_number") = 99999,
           py::arg("classification") = "U")
-      .def_static("from_python", &orbital_from_python)
+      .def_static("from_python", &orbital_from_python, py::arg("state"))
       .def("to_python", [](const OrbitalState &s) { return to_python(s); });
 }

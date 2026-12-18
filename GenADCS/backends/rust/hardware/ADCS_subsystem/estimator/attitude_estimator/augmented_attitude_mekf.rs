@@ -1,5 +1,9 @@
 //! Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation.
 
+use crate::runtime_codes::{
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
@@ -1151,14 +1155,18 @@ fn step_impl(
     // 1. Direction sensors (magnetometer=1, coarse_sun=3, fine_sun=4, fine_earth=5)
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || ![1, 3, 4, 5].contains(&kind) {
+        if !sensor_config.enabled[i]
+            || ![
+                SENSOR_MAGNETOMETER,
+                SENSOR_COARSE_SUN_SENSOR,
+                SENSOR_FINE_SUN_SENSOR,
+                SENSOR_FINE_EARTH_SENSOR,
+            ]
+            .contains(&kind)
+        {
             continue;
         }
-        let width = match kind {
-            1 => 3,
-            3 => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + width > readings.len() {
             continue;
@@ -1217,7 +1225,7 @@ fn step_impl(
         }
 
         let mut r_cov = vec![0.0; width * width];
-        if kind == 3 {
+        if kind == SENSOR_COARSE_SUN_SENSOR {
             let std = sensor_config.scalars.get(i).map(|s| s[2]).unwrap_or(0.0);
             r_cov[0] = std * std;
         } else {
@@ -1232,7 +1240,7 @@ fn step_impl(
         let mut residual = vec![0.0; width];
         for j in 0..width {
             let mut r = observed[j] - expected[j];
-            if kind == 4 || kind == 5 {
+            if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
                 r = (r + PI).rem_euclid(2.0 * PI) - PI;
             }
             residual[j] = r;
@@ -1302,16 +1310,16 @@ fn step_impl(
             continue;
         }
         let kind = sensor_config.code[i];
-        if kind != 0 && kind != 2 {
+        if kind != SENSOR_GYROSCOPE && kind != SENSOR_AUTONOMOUS_STAR_TRACKER {
             continue;
         }
-        let width = if kind == 0 { 3 } else { 4 };
+        let width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + width > readings.len() {
             continue;
         }
         let value = &readings[off..off + width];
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
@@ -1332,7 +1340,7 @@ fn step_impl(
         }
 
         let mut h = vec![0.0; 3 * n_total];
-        let residual = if kind == 0 {
+        let residual = if kind == SENSOR_GYROSCOPE {
             for a in 0..3 {
                 for b in 0..3 {
                     h[a * n_total + 3 + b] = mount[a][b];

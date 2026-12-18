@@ -23,6 +23,11 @@ from typing import TypedDict, cast
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared.earth_constants import (
+    EARTH_EQUATORIAL_RADIUS_M,
+    EARTH_ROTATION_RATE_RAD_S as EARTH_ROTATION_RATE,
+)
+
 from ..rotations.quaternion.conversions import quaternion_to_dcm
 
 _FRAME_NAMES = {"GCRF", "ECEF", "BODY", "LVLH", "TEME"}
@@ -33,7 +38,7 @@ _ARCSEC_TO_RAD = np.pi / (180.0 * 3600.0)
 # point in an inertial frame (omega x r). The other WGS 84 rate,
 # 7.2921158553e-5 rad/s (TR8350.2 eq. 3-10), is measured in a frame that
 # precesses with the equinox and is not used for that.
-EARTH_ROTATION_RATE_RAD_S = 7.292115e-5
+EARTH_ROTATION_RATE_RAD_S = EARTH_ROTATION_RATE
 
 
 class FrameContext(TypedDict, total=False):
@@ -456,7 +461,7 @@ def ecef_to_geodetic(position_ecef_m: np.ndarray) -> tuple[float, float, float]:
     x, y, z = position_ecef_m[0], position_ecef_m[1], position_ecef_m[2]
     if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
         raise ValueError("position_ecef_m must contain only finite values")
-    a = 6378137.0
+    a = EARTH_EQUATORIAL_RADIUS_M
     e2 = 6.6943799901413165e-3
     p = np.hypot(x, y)
     lon = np.arctan2(y, x)

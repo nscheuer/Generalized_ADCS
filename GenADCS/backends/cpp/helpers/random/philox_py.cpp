@@ -36,12 +36,13 @@ std::uint64_t seed_from_python(const py::handle seed) {
 } // namespace
 
 void bind_philox(py::module_ &module) {
-  module.def("_philox4x32",
-             [](const py::object &seed, const std::uint64_t tick,
-                const std::uint32_t sensor, const std::uint32_t block) {
-               return random_helper::philox4x32(seed_from_python(seed), tick,
-                                                sensor, block);
-             });
+  module.def(
+      "_philox4x32",
+      [](const py::object &seed, const std::uint64_t tick, const std::uint32_t sensor,
+         const std::uint32_t block) {
+        return random_helper::philox4x32(seed_from_python(seed), tick, sensor, block);
+      },
+      py::arg("seed"), py::arg("tick"), py::arg("sensor"), py::arg("block"));
   module.def(
       "standard_normals",
       [](const py::object &seed, const std::uint64_t tick,
@@ -50,6 +51,7 @@ void bind_philox(py::module_ &module) {
                                                sensor, count);
       },
       py::arg("seed"), py::arg("tick"), py::arg("sensor"), py::arg("count"));
-  module.def("validate_seed",
-             [](const py::object &seed) { return seed_from_python(seed); });
+  module.def(
+      "validate_seed", [](const py::object &seed) { return seed_from_python(seed); },
+      py::arg("seed"));
 }

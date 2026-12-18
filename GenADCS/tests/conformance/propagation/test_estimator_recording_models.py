@@ -225,3 +225,41 @@ def test_fleet_checks_effective_bias_states_before_start(
                 model_satellites=[_satellite(missing != "bias"), None],
             )
         launch.assert_not_called()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", ("rk4", "dop853", "split"))
+@pytest.mark.parametrize("bias", (True, False))
+@pytest.mark.parametrize("use_plant", (False, True))
+def test_fleet_bias_fields_follow_the_filter_override(
+    backend: str, kind: str, bias: bool, use_plant: bool
+) -> None:
+    # The filter either names the plant explicitly or supplies its own
+    # hardware. Both override the opposite setting on the member's model.
+    est = _filter(bias, ("estimated_sensor_biases",))
+    first = _satellite(bias if use_plant else not bias, est)
+    override = None if use_plant else _satellite(bias)
+
+    def run() -> g.SimulationResult:
+        return g.simulate_constellation(
+            [first, _satellite(False, _filter(False))],
+            g.Environment(),
+            g.DynamicsConfig(),
+            [_state(), _state()],
+            _solver(kind),
+            backend=backend,
+            model_satellites=[_satellite(not bias), None],
+            estimator_models=[[(est, override)], None],
+            resultsformat=g.ResultsFormat(gyroscope_reading=True),
+        )
+
+    if not bias:
+        with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
+            run()
+        return
+    result = run()
+    fields = result.satellites["sat_000"].fields
+    # Initial priors are independent, with 1e-4 variance each in rate and bias.
+    expected = fields["gyroscope_reading"][0] * 1e-4 / (2e-4 + 1e-6)
+    np.testing.assert_allclose(fields["estimated_sensor_biases"][0], expected, atol=1e-12)
+    assert result.satellites["sat_001"].fields["estimated_sensor_biases"].shape == (3, 0)

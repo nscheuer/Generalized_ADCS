@@ -24,13 +24,15 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_derivatives(py::module_ &module) {
-  module.def("quaternion_derivative", &math::quaternion_derivative);
-  module.def("quaternion_rate_matrix", &math::quaternion_rate_matrix);
+  module.def("quaternion_derivative", &math::quaternion_derivative, py::arg("q_b_from_i"),
+             py::arg("angular_velocity_b"));
+  module.def("quaternion_rate_matrix", &math::quaternion_rate_matrix, py::arg("q_b_from_i"));
   module.def("angular_velocity_from_quaternion_derivative",
-             &math::angular_velocity_from_quaternion_derivative);
-  module.def("quaternion_normalization_jacobian",
-             &math::quaternion_normalization_jacobian);
-  module.def("rotated_vector_quaternion_jacobian",
-             &math::rotated_vector_quaternion_jacobian);
-  module.def("quaternion_to_euler321", &math::quaternion_to_euler321);
+             &math::angular_velocity_from_quaternion_derivative, py::arg("q_b_from_i"),
+             py::arg("qdot_b_from_i"));
+  module.def("quaternion_normalization_jacobian", &math::quaternion_normalization_jacobian,
+             py::arg("quaternion"));
+  module.def("rotated_vector_quaternion_jacobian", &math::rotated_vector_quaternion_jacobian,
+             py::arg("q_b_from_i"), py::arg("vector_i"));
+  module.def("quaternion_to_euler321", &math::quaternion_to_euler321, py::arg("q_b_from_i"));
 }
