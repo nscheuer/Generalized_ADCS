@@ -489,7 +489,7 @@ fn coarse_attitude_jacobian(
     normal: Vec3,
     sensitivity: f64,
     param: Parameter,
-    front_only: bool,
+    zero_at_grazing: bool,
 ) -> Vec3 {
     let sun_norm = dot(sun, sun).sqrt();
     if sun_norm <= 0. {
@@ -540,9 +540,10 @@ fn coarse_attitude_jacobian(
             (p, scale(matmul(skew(p), j), -1.))
         }
     };
-    // Only earthshine clips the derivative behind the photodiode. Use the
-    // rotated nadir direction, since the perturbation may change visibility.
-    if front_only && dot(nb, rot) <= 0. {
+    // Test each positive part at the perturbed attitude. At grazing
+    // incidence only direct Sun retains its illuminated-side slope.
+    let incidence = dot(nb, rot);
+    if incidence < 0. || (zero_at_grazing && incidence == 0.) {
         return [0.; 3];
     }
     let mut out = [0.; 3];

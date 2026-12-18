@@ -73,20 +73,20 @@ def test_object_reads_the_hand_value(adcs_api: Any) -> None:
     )
 
 
-def test_object_jacobian_adds_the_nadir_term(adcs_api: Any) -> None:
-    # About the sensor's own axis nothing changes; a small rotation about +z
-    # tilts nadir (-x) towards -y at rate 1 rad/rad, so d(n . nadir)/d(theta_z)
-    # is n . (-y) for an angle-vector perturbation. Sign conventions differ
-    # between frames, so compare magnitudes.
+def test_object_jacobian_for_shaded_sun(adcs_api: Any) -> None:
+    # The direct cosine is strictly negative, so only nadir (-x) contributes.
+    # Its derivative for a small rotation about +z is n . (-y).
     normal = np.array([-1.0, 1.0, 0.0]) / np.sqrt(2.0)
-    plain = _css(adcs_api, normal)
-    shine = _css(adcs_api, normal, albedo=0.3)
-    zero = np.zeros(3)
-    extra = np.asarray(
-        shine.jacobian_relative_angle_vector(NOON_SUN, IDENTITY, zero, POSITION)
-    ) - np.asarray(plain.jacobian_relative_angle_vector(NOON_SUN, IDENTITY, zero))
-    np.testing.assert_allclose(extra[:2], 0.0, atol=1e-15)
-    assert abs(extra[2]) == pytest.approx(NOON_EARTHSHINE / np.sqrt(2.0), rel=1e-12)
+    sensor = _css(adcs_api, normal, albedo=0.3)
+    expected = np.array([0.0, 0.0, -NOON_EARTHSHINE / np.sqrt(2.0)])
+    for jacobian, delta, scale in (
+        (sensor.jacobian_relative_angle_vector, np.zeros(3), 1.0),
+        (sensor.jacobian_relative_mrp, np.zeros(3), 4.0),
+        (sensor.jacobian_relative_quaternion, IDENTITY, 2.0),
+    ):
+        np.testing.assert_array_equal(jacobian(NOON_SUN, IDENTITY, delta), np.zeros(3))
+        row = jacobian(NOON_SUN, IDENTITY, delta, POSITION)
+        np.testing.assert_allclose(row, scale * expected, atol=1e-12, rtol=0.0)
 
 
 @pytest.mark.parametrize("sign", [-1.0, 1.0])
@@ -104,6 +104,12 @@ def test_earthshine_jacobian_uses_perturbed_attitude(adcs_api: Any, sign: float)
     if sign > 0:
         # The geocentric Sun has elevation cosine 0.5.
         expected += 0.5 * NOON_EARTHSHINE * np.cross([-c, -s, 0.0], normal)
+    # At noon the same turn swaps the visible source between Sun and nadir.
+    noon = (
+        NOON_EARTHSHINE * np.cross([-c, -s, 0.0], normal)
+        if sign > 0
+        else 0.5 * np.cross([c, s, 0.0], normal)
+    )
     z = np.array([0.0, 0.0, 1.0])
     mrp = np.tan(angle / 4.0)
     q = np.array([np.cos(angle / 2.0), 0.0, 0.0, np.sin(angle / 2.0)])
@@ -114,6 +120,8 @@ def test_earthshine_jacobian_uses_perturbed_attitude(adcs_api: Any, sign: float)
     ):
         row = jacobian(sun, IDENTITY, delta, POSITION)
         np.testing.assert_allclose(row, scale * expected, atol=1e-12, rtol=0.0)
+        row = jacobian(NOON_SUN, IDENTITY, delta, POSITION)
+        np.testing.assert_allclose(row, scale * noon, atol=1e-12, rtol=0.0)
 
 
 def test_parameters_are_validated(adcs_api: Any) -> None:

@@ -126,6 +126,20 @@ V unit_sun(const V &sun, bool &ok) {
   const double inv = 1.0 / norm;
   return {{sun[0] * inv, sun[1] * inv, sun[2] * inv}};
 }
+QuatArray coarse_delta(const QuatArray &delta, int) { return delta; }
+QuatArray coarse_delta(const V &delta, int kind) {
+  if (kind != 1) {
+    return rotation_vector_quaternion(delta);
+  }
+  const double s = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+  const double den = 1.0 + s;
+  return {{(1.0 - s) / den, 2.0 * delta[0] / den, 2.0 * delta[1] / den, 2.0 * delta[2] / den}};
+}
+bool shaded(const V &normal_body, const V &rotated) {
+  // At grazing incidence retain the illuminated-side slope for direct Sun.
+  return Eigen::Map<const Eigen::Vector3d>(normal_body.data())
+             .dot(Eigen::Map<const Eigen::Vector3d>(rotated.data())) < 0.0;
+}
 V coarse_jacobian(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
                   const QuatArray &misalignment, const V &normal, double sensitivity,
                   const V &delta, int kind) {
@@ -137,6 +151,10 @@ V coarse_jacobian(const V &sun, const QuatArray &attitude, const QuatArray &orie
   const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
   const M mounting = quaternion_matrix(multiply(misalignment, orientation));
   const V normal_body = multiply(transpose(mounting), normal);
+  const V rotated = multiply(quaternion_matrix(coarse_delta(delta, kind)), body);
+  if (shaded(normal_body, rotated)) {
+    return {};
+  }
   M jac{};
   if (kind == 1) {
     jac = attitude_vector_jacobian_mrp(body, delta);
@@ -158,6 +176,11 @@ V coarse_sun_attitude_jacobian(const V &sun, const QuatArray &attitude,
   const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
   const QuatArray q = normalize(delta);
   const V rotated = multiply(quaternion_matrix(q), body);
+  const V normal_body =
+      multiply(transpose(quaternion_matrix(multiply(misalignment, orientation))), normal);
+  if (shaded(normal_body, rotated)) {
+    return {};
+  }
   const M right = scale(
       -2.0,
       multiply(skew(rotated),
@@ -165,9 +188,6 @@ V coarse_sun_attitude_jacobian(const V &sun, const QuatArray &attitude,
                    add(skew(V{{q[1], q[2], q[3]}}),
                        scale(1.0 / q[0], outer(V{{q[1], q[2], q[3]}},
                                                V{{q[1], q[2], q[3]}}))))));
-  const V normal_body = multiply(
-      transpose(quaternion_matrix(multiply(misalignment, orientation))),
-      normal);
   const V row = multiply(transpose(right), normal_body);
   return {{sensitivity * row[0], sensitivity * row[1], sensitivity * row[2]}};
 }
@@ -200,16 +220,6 @@ double nadir_cosine(const V &position, const QuatArray &attitude, const QuatArra
                                 sensitivity, 0.0, 0.0, std::numeric_limits<double>::infinity(),
                                 false, false, 0.0);
 }
-QuatArray earthshine_delta(const QuatArray &delta, int) { return delta; }
-QuatArray earthshine_delta(const V &delta, int kind) {
-  if (kind != 1) {
-    return rotation_vector_quaternion(delta);
-  }
-  const double s = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-  const double den = 1.0 + s;
-  return {{(1.0 - s) / den, 2.0 * delta[0] / den, 2.0 * delta[1] / den,
-           2.0 * delta[2] / den}};
-}
 template <typename Delta>
 V earthshine_jacobian(const V &sun_from_earth, const V &position, const QuatArray &attitude,
                       const QuatArray &orientation, const QuatArray &misalignment, const V &normal,
@@ -220,7 +230,7 @@ V earthshine_jacobian(const V &sun_from_earth, const V &position, const QuatArra
     return {};
   }
   // Test visibility at the same left perturbation used by the Jacobian.
-  const QuatArray perturbed = multiply(earthshine_delta(delta, kind), attitude);
+  const QuatArray perturbed = multiply(coarse_delta(delta, kind), attitude);
   if (nadir_cosine(position, perturbed, orientation, misalignment, normal,
                    sensitivity) <= 0.0) {
     return {};

@@ -205,6 +205,10 @@ def coarse_sun_attitude_jacobian(
     else:
         sun = quaternion_to_dcm(rotation_vector_to_quaternion(parameter)) @ sun_body
         right = -skew(sun) @ so3_left_jacobian(parameter)
+    # The direct response is flat behind the sensor. At grazing incidence
+    # retain the one-sided slope from the illuminated side.
+    if np.dot(normal_body, sun) < 0.0:
+        return np.zeros(3)
     return sensitivity * normal_body @ right
 
 
