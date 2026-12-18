@@ -82,6 +82,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
+    PendingReadings,
     _merge_adcs_command,
     _rate_norm,
     _step_obc_core,
@@ -90,7 +91,11 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
-from GenADCS.backends.shared._runtime_spec import ESTIMATOR_FAILED_SLOT, UNAVAILABLE_SLOT
+from GenADCS.backends.shared._runtime_spec import (
+    ESTIMATOR_FAILED_SLOT,
+    SENSOR_GYROSCOPE,
+    UNAVAILABLE_SLOT,
+)
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
     prepare_runtime,
@@ -434,10 +439,13 @@ def compute_obc_cond_inputs(
     failed: bool = False,
     gyro_valid: bool = False,
     orbit: OrbitRuntime | None = None,
+    before_sampling: bool = False,
+    has_gyro: bool = False,
 ):
     """Resolve OBC comparisons from the selected prior or last completed update."""
     ace_rad = np.nan
     rate_err = np.nan
+    has_goal_rate = False
     cold = estimate_p.size > 0 and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
     est_valid = (
         not unavailable
@@ -517,7 +525,8 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and rate_valid and np.isfinite(w_g_ref[0]):
+        has_goal_rate = obc_runtime.has_rate_err_cond and np.all(np.isfinite(w_g_ref))
+        if has_goal_rate and rate_valid:
             dw0 = rate[0] - w_g_ref[0]
             dw1 = rate[1] - w_g_ref[1]
             dw2 = rate[2] - w_g_ref[2]
@@ -542,6 +551,10 @@ def compute_obc_cond_inputs(
             in_eclipse = in_u or in_p
     if not est_valid:
         cov_trace = np.nan
+    # A determination reads its gyro directly. No startup exemption for a
+    # missing estimator, navigation solution, goal or uninstalled device.
+    gyro = before_sampling and determination and has_gyro and not rate_valid
+    wheels = before_sampling and orbit is not None and orbit.wheels.speed.size > 0
     return (
         ace_rad,
         cov_trace,
@@ -553,6 +566,7 @@ def compute_obc_cond_inputs(
         bool(est_valid),
         body_rate,
         onboard,
+        PendingReadings(wheels, gyro, gyro and bool(has_goal_rate)),
     )
 
 
@@ -568,6 +582,7 @@ def initial_obc_inputs(
     runtime: RuntimeParameters,
     est_rt: EstimatorRuntime,
     est_inherit: int,
+    sensor_config: SensorConfig,
     orbit_rt: OrbitRuntime | None = None,
 ):
     """Preview the goal and estimator together before the first OBC decision.
@@ -591,6 +606,8 @@ def initial_obc_inputs(
         est_rt.rates[idx],
         est_rt.covariances[idx, : n * n].reshape((n, n)),
         orbit=orbit_rt,
+        before_sampling=True,
+        has_gyro=bool(np.any(sensor_config.code == SENSOR_GYROSCOPE)),
     )
 
 
@@ -647,6 +664,7 @@ def init_control_loop_state(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
         ) = initial_obc_inputs(
             obc_runtime,
             adcs_sm_runtime,
@@ -658,6 +676,7 @@ def init_control_loop_state(
             runtime,
             est_rt,
             est_inherit,
+            sensor_config,
             orbit_rt,
         )
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
@@ -677,6 +696,7 @@ def init_control_loop_state(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
         )
         check_obc_inputs(obc_runtime, obc_work, init_obc_state, 0.0, orbit_rt)
         if entered_0 >= 0:
@@ -779,6 +799,7 @@ def step_obc_and_sm(
             est_valid,
             body_rate,
             onboard,
+            pending,
         ) = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
@@ -817,6 +838,7 @@ def step_obc_and_sm(
             est_valid,
             body_rate,
             onboard,
+            pending,
         )
         check_obc_inputs(obc_runtime, obc_work, previous_obc_mode, elapsed_s, orbit_rt)
         if entered_s >= 0:
@@ -997,7 +1019,8 @@ def step_ctrl(
             if orbit_rt.wheels.speed.size:
                 wheel_momentum = orbit_rt.wheels.momentum
             uses_wheels = law in (CTRL_ATTITUDE, CTRL_CUSTOM) or (
-                law in (CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD) and ctrl_rt.params[ctrl_idx, 1] != 0.0
+                law in (CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD)
+                and ctrl_rt.params[ctrl_idx, 1] != 0.0
             )
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
             if options.ideal_attitude:
