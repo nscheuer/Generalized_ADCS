@@ -18,6 +18,12 @@ fn fixed_values<const N: usize>(py: Python<'_>, value: &PyAny, name: &str) -> Py
     Ok(std::array::from_fn(|index| values[index]))
 }
 
+/// Flat surface panel for the aerodynamic drag and solar radiation pressure models.
+///
+/// Create a panel from position, its center in the body frame (m), orientation and dimensions, its
+/// width and height (m). orientation holds extrinsic XYZ Euler angles (roll, pitch, yaw) in rad
+/// that rotate the local +Z normal to the outward panel normal in body axes. eta_s, eta_d and eta_a
+/// are the specular, diffuse and absorbed fractions, and cd is the drag coefficient.
 #[pyclass(name = "SatellitePanel")]
 #[derive(Clone)]
 pub struct SatellitePanel {

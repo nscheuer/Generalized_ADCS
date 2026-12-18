@@ -1,3 +1,9 @@
+/// Rotation stored as a unit scalar-first Hamilton quaternion (w, x, y, z). As an attitude it maps
+/// GCRF to body axes, v_body = R(q) v_gcrf.
+///
+/// Create a quaternion from four finite values (identity by default) and normalize it. convention
+/// is Hamilton (scalar-first, the default) or JPL (scalar-last x, y, z, w, stored as the Hamilton
+/// quaternion w, -x, -y, -z).
 #[pyclass]
 struct Quaternion {
     q: [f64; 4],
@@ -30,6 +36,7 @@ impl Quaternion {
             convention: stored.into(),
         })
     }
+    /// Return the identity rotation.
     #[staticmethod]
     fn identity() -> Self {
         Self {
@@ -37,16 +44,20 @@ impl Quaternion {
             convention: "Hamilton".into(),
         }
     }
+    /// Create the rotation by angle (rad) about axis, a nonzero 3-vector of any length.
     #[staticmethod]
     fn from_axis_angle(py: Python<'_>, axis: &PyAny, angle: f64) -> PyResult<Self> {
         let q: _ = _axis_angle_to_quaternion(py, axis, angle)?;
         Self::new(py, Some(q.as_ref(py)), "Hamilton")
     }
+    /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.
     #[staticmethod]
     fn from_rotation_vector(py: Python<'_>, v: &PyAny) -> PyResult<Self> {
         let q = rotation_vector_to_quaternion(py, v)?;
         Self::new(py, Some(q.as_ref(py)), "Hamilton")
     }
+    /// Create the rotation from a 3 x 3 direction cosine matrix. Raises ValueError unless the
+    /// matrix is a proper rotation (orthonormal with determinant +1).
     #[staticmethod]
     fn from_dcm(py: Python<'_>, m: &PyAny) -> PyResult<Self> {
         let a = mat3(py, m, "matrix")?;
@@ -81,6 +92,8 @@ impl Quaternion {
     fn norm(&self) -> f64 {
         qnorm(self.q)
     }
+    /// Return the four components in the named convention. Hamilton gives (w, x, y, z) and JPL
+    /// gives (-x, -y, -z, w) of the stored Hamilton quaternion.
     #[pyo3(signature=(convention="Hamilton"))]
     fn as_convention(&self, py: Python<'_>, convention: &str) -> PyResult<PyObject> {
         let k = convention.to_lowercase();
@@ -92,29 +105,35 @@ impl Quaternion {
             )),
         }
     }
+    /// Return a Quaternion for the same rotation whose components property uses the named
+    /// convention (Hamilton or JPL).
     #[pyo3(signature=(convention="Hamilton"))]
     fn to_convention(&self, py: Python<'_>, convention: &str) -> PyResult<Self> {
         let v = self.as_convention(py, convention)?;
         Self::new(py, Some(v.as_ref(py)), convention)
     }
+    /// Return a copy with unit norm.
     fn normalized(&self) -> Self {
         Self {
             q: self.q,
             convention: "Hamilton".into(),
         }
     }
+    /// Return the conjugate (w, -x, -y, -z), which is the inverse rotation.
     fn conjugate(&self) -> Self {
         Self {
             q: qconj(self.q),
             convention: "Hamilton".into(),
         }
     }
+    /// Return the inverse rotation.
     fn inverse(&self) -> PyResult<Self> {
         Ok(Self {
             q: qinv(self.q)?,
             convention: "Hamilton".into(),
         })
     }
+    /// Return the product self times other, which applies other first and then self.
     fn multiply(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
         Ok(Self {
             q: qmul(self.q, quatarg(py, other)?),
@@ -124,18 +143,26 @@ impl Quaternion {
     fn __mul__(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
         self.multiply(py, other)
     }
+    /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
+    /// coordinates into body axes.
     fn rotate(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
         pyvec(py, qrotate(self.q, fixed(py, v, "vector")?))
     }
+    /// Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R v_inertial. Same
+    /// as rotate.
     fn inertial_to_body(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
         self.rotate(py, v)
     }
+    /// Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse rotation.
     fn body_to_inertial(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
         pyvec(py, qrotate(qconj(self.q), fixed(py, v, "vector")?))
     }
+    /// Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R v_gcrf.
     fn to_dcm(&self, py: Python<'_>) -> PyResult<PyObject> {
         Ok(pymat(py, &qdcm(self.q)))
     }
+    /// Return this rotation times the inverse of reference, the rotation from reference to this
+    /// one.
     fn relative_to(&self, py: Python<'_>, reference: &PyAny) -> PyResult<Self> {
         let r = quatarg(py, reference)?;
         let mut q = qnormalize(qmul(self.q, qinv(r)?))?;

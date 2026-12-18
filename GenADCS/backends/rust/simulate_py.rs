@@ -370,6 +370,14 @@ fn select_rows<'py>(
     })
 }
 
+/// Integrate orbit and attitude of a satellite in the Rust backend and return the recorded
+/// simulation result. state.orbit.julian_date is the initial Julian date (UTC) and the solver uses
+/// elapsed seconds from it. seed is the 64-bit Philox key of the sensor noise. backend must be Rust
+/// in any letter case.
+///
+/// model_runtime, model_adcs and estimator_models are the prepared hardware models that the
+/// simulate function in simulate.py builds from model_satellite. Call that function, which also
+/// validates the configuration.
 #[pyfunction]
 #[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0,model_runtime=None,model_adcs=None,estimator_models=None))]
 #[allow(clippy::too_many_arguments)]

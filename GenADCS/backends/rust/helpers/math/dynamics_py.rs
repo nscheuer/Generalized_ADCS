@@ -18,6 +18,10 @@ fn wheel_axes(py: Python<'_>, value: &PyAny, expected: usize) -> PyResult<Vec<[f
         .collect()
 }
 
+/// Return the rate of each wheel's spin momentum relative to the body (N m), the motor torque minus
+/// the rotor inertia times the body angular acceleration along the spin axis. Motor torques are in
+/// N m, the body angular acceleration in rad/s^2 in body axes, the spin axes are rows of an N x 3
+/// matrix and the rotor inertias are positive, in kg m^2.
 #[pyfunction]
 fn relative_wheel_momentum_derivative(
     py: Python<'_>,
@@ -46,6 +50,9 @@ fn relative_wheel_momentum_derivative(
     )
 }
 
+/// Deprecated form of relative_wheel_momentum_derivative that assumes a rotor inertia of 1 kg m^2
+/// and emits a DeprecationWarning. Returns the wheel torque (N m) minus the body angular
+/// acceleration (rad/s^2) along each spin axis.
 #[pyfunction]
 fn wheel_momentum_derivative(
     py: Python<'_>,
@@ -68,6 +75,8 @@ fn wheel_momentum_derivative(
     )
 }
 
+/// Return the body angular acceleration (rad/s^2) from Euler's equations for a rigid body. The
+/// inputs are in body axes: angular velocity (rad/s), torque (N m) and the 3 x 3 inertia (kg m^2).
 #[pyfunction]
 fn rigid_body_angular_acceleration(
     py: Python<'_>,
@@ -85,6 +94,9 @@ fn rigid_body_angular_acceleration(
     )
 }
 
+/// Return the body angular acceleration (rad/s^2) of a bus that carries reaction wheels. The inputs
+/// are in body axes: angular velocity (rad/s), wheel momentum per wheel (N m s), wheel spin axes as
+/// rows of an N x 3 matrix, torque on the bus (N m) and the 3 x 3 bus inertia (kg m^2).
 #[pyfunction]
 fn wheel_coupled_angular_acceleration(
     py: Python<'_>,

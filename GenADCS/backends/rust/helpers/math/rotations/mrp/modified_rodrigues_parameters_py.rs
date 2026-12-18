@@ -1,3 +1,8 @@
+/// Rotation stored as modified Rodrigues parameters, v / (1 + w) for the unit scalar-first Hamilton
+/// quaternion (w, v) with w >= 0. As an attitude it maps GCRF to body axes.
+///
+/// Create the parameters from a finite 3-vector (zero by default). A vector with norm above 1 is
+/// replaced by its shadow set.
 #[pyclass(name = "Modified_Rodriguez_Parameters")]
 struct MRP {
     p: [f64; 3],
@@ -18,36 +23,46 @@ impl MRP {
         }
         Ok(Self { p })
     }
+    /// Return the identity rotation.
     #[staticmethod]
     fn identity() -> Self {
         Self { p: [0.; 3] }
     }
+    /// Create the rotation from a Quaternion object.
     #[staticmethod]
     fn from_quaternion(py: Python<'_>, q: &PyAny) -> PyResult<Self> {
         let q = pyvec(py, quatarg(py, q)?)?;
         let p = quaternion_to_mrp(py, q.as_ref(py))?;
         Self::new(py, Some(p.as_ref(py)))
     }
+    /// Create the rotation from the four components (w, x, y, z) of a scalar-first Hamilton
+    /// quaternion.
     #[staticmethod]
     fn from_quaternion_array(py: Python<'_>, q: &PyAny) -> PyResult<Self> {
         let p = quaternion_to_mrp(py, q)?;
         Self::new(py, Some(p.as_ref(py)))
     }
+    /// Create the rotation by angle (rad) about axis, a nonzero 3-vector of any length.
     #[staticmethod]
     fn from_axis_angle(py: Python<'_>, axis: &PyAny, angle: f64) -> PyResult<Self> {
         let q = _axis_angle_to_quaternion(py, axis, angle)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
+    /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.
     #[staticmethod]
     fn from_rotation_vector(py: Python<'_>, v: &PyAny) -> PyResult<Self> {
         let q = rotation_vector_to_quaternion(py, v)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
+    /// Create the rotation from a 3 x 3 direction cosine matrix. The matrix is not checked for
+    /// orthonormality.
     #[staticmethod]
     fn from_dcm(py: Python<'_>, m: &PyAny) -> PyResult<Self> {
         let q = _dcm_to_quaternion(py, m)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
+    /// Return the shadow set -p / (p . p), which describes the same rotation. Raises ValueError for
+    /// the identity.
     fn switch_shadow_set(&self) -> PyResult<Self> {
         let n = dot(&self.p, &self.p);
         if n == 0. {
@@ -71,9 +86,11 @@ impl MRP {
     fn norm(&self) -> f64 {
         dot(&self.p, &self.p).sqrt()
     }
+    /// Return the three parameters as an array.
     fn as_vector(&self, py: Python<'_>) -> PyResult<PyObject> {
         pyvec(py, self.p)
     }
+    /// Return the rotation as a Quaternion object.
     fn to_quaternion(&self, py: Python<'_>) -> PyResult<Quaternion> {
         Quaternion::new(
             py,
@@ -81,30 +98,40 @@ impl MRP {
             "Hamilton",
         )
     }
+    /// Return the rotation as a DCM object.
     fn to_dcm(&self, py: Python<'_>) -> PyResult<DCM> {
         DCM::from_quaternion(py, self.to_quaternion(py)?.into_py(py).as_ref(py))
     }
+    /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
+    /// coordinates into body axes.
     fn rotate(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
         self.to_quaternion(py)?.rotate(py, v)
     }
+    /// Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R v_inertial. Same
+    /// as rotate.
     fn inertial_to_body(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
         self.rotate(py, v)
     }
+    /// Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse rotation.
     fn body_to_inertial(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
         self.to_quaternion(py)?.body_to_inertial(py, v)
     }
+    /// Return a copy with the same components.
     fn normalized(&self) -> Self {
         Self { p: self.p }
     }
+    /// Return the inverse rotation.
     fn conjugate(&self, py: Python<'_>) -> PyResult<Self> {
         Self::from_quaternion(
             py,
             self.to_quaternion(py)?.conjugate().into_py(py).as_ref(py),
         )
     }
+    /// Return the inverse rotation.
     fn inverse(&self, py: Python<'_>) -> PyResult<Self> {
         self.conjugate(py)
     }
+    /// Return the product self times other, which applies other first and then self.
     fn multiply(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
         let a = self.to_quaternion(py)?;
         let b = Quaternion::new(
@@ -119,6 +146,8 @@ impl MRP {
                 .as_ref(py),
         )
     }
+    /// Return this rotation times the inverse of reference, the rotation from reference to this
+    /// one.
     fn relative_to(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
         let a = self.to_quaternion(py)?;
         let b = Quaternion::new(

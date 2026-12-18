@@ -15,12 +15,19 @@ bool equal(py::handle a, py::handle b) {
 }
 } // namespace
 void bind_satellite_panel(py::module_ &module) {
-  py::class_<BoundPanel>(module, "SatellitePanel")
+  py::class_<BoundPanel>(module, "SatellitePanel",
+                         "Flat surface panel for the aerodynamic drag and solar radiation "
+                         "pressure models.")
       .def(py::init<py::object, py::object, py::object, double, double, double,
                     double>(),
            py::arg("position"), py::arg("orientation"), py::arg("dimensions"),
-           py::arg("eta_s") = 0.0, py::arg("eta_d") = 0.0,
-           py::arg("eta_a") = 1.0, py::arg("cd") = 2.2)
+           py::arg("eta_s") = 0.0, py::arg("eta_d") = 0.0, py::arg("eta_a") = 1.0,
+           py::arg("cd") = 2.2,
+           "Create a panel from position, its center in the body frame (m), orientation and "
+           "dimensions, its width and height (m). orientation holds extrinsic XYZ Euler angles "
+           "(roll, pitch, yaw) in rad that rotate the local +Z normal to the outward panel normal "
+           "in body axes. eta_s, eta_d and eta_a are the specular, diffuse and absorbed "
+           "fractions, and cd is the drag coefficient.")
       .def_readwrite("position", &BoundPanel::position)
       .def_readwrite("orientation", &BoundPanel::orientation)
       .def_readwrite("dimensions", &BoundPanel::dimensions)
