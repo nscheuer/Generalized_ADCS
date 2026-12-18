@@ -170,7 +170,8 @@ def _run(
         state,
         _solver(path),
         backend=backend,
-        onboard_inputs=inputs or (
+        onboard_inputs=inputs
+        or (
             OnboardInputs(angular_rate="ideal", wheel_momentum="ideal")
             if estimator is None
             else OnboardInputs(orbit="ideal", wheel_momentum="ideal", on_missing="inhibit")

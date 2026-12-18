@@ -1026,9 +1026,13 @@ def step_ctrl(
                 missing = "wheel_momentum"
             # A lost determination affects only feedback that uses it. A
             # terminal numerical failure keeps its own latched recovery policy.
-            uses_estimate = not options.ideal_rate or (needs_attitude and not options.ideal_attitude)
-            if est_work is None or not est_work[FAULT_AGE] or (
-                not uses_estimate and not est_work[TERMINAL]
+            uses_estimate = not options.ideal_rate or (
+                needs_attitude and not options.ideal_attitude
+            )
+            if (
+                est_work is None
+                or not est_work[FAULT_AGE]
+                or (not uses_estimate and not est_work[TERMINAL])
             ):
                 inhibit = len(missing) > 0
                 if inhibit and options.strict:
@@ -1040,8 +1044,15 @@ def step_ctrl(
                     )
         if inhibit and not independent:
             # Keep applying plant limits and masks during a bounded hold.
-            if changed or estimator_kind != HOLD_COMMAND or (
-                selected and not uses_estimate and est_work is not None and not est_work[TERMINAL]
+            if (
+                changed
+                or estimator_kind != HOLD_COMMAND
+                or (
+                    selected
+                    and not uses_estimate
+                    and est_work is not None
+                    and not est_work[TERMINAL]
+                )
             ):
                 runtime.requested_wheel[:] = 0.0
                 runtime.requested_dipole[:] = 0.0
