@@ -17,8 +17,9 @@ class BFieldGoal(MagneticFieldGoal):
     :math:`\hat{\mathbf{B}}` (radial when they are parallel), as for
     :class:`SunGoal`. The reference rate is the turn rate of the pointing
     direction (roll free) or the exact body rate of the frame (roll fixed),
-    with :math:`\dot{\mathbf{B}}` from a 1 s central difference of the field
-    model along the two-body arc.
+    with the exact :math:`\dot{\mathbf{B}}` of the field model along the
+    motion: the field gradient times the velocity, the Earth's rotation and
+    the secular variation.
 
     Differs from 0.2.2: ``BField_Goal`` used a zero reference rate; a zero
     rate makes the controller lag a target that turns at about twice the

@@ -89,6 +89,12 @@ void bind_conversions(py::module_ &module) {
       py::arg("jd_ut1"), py::arg("jd_tt"), py::arg("xp") = 0.0,
       py::arg("yp") = 0.0);
   module.def(
+      "gcrf_to_ecef_matrix_rate",
+      [](double jd_ut1, double jd_tt, double xp, double yp) {
+        return matrix_to_array(omni_frames::gcrf_to_ecef_matrix_rate(jd_ut1, jd_tt, xp, yp));
+      },
+      py::arg("jd_ut1"), py::arg("jd_tt"), py::arg("xp") = 0.0, py::arg("yp") = 0.0);
+  module.def(
       "ecef_to_gcrf_matrix",
       [](double jd_ut1, double jd_tt, double xp, double yp) {
         return matrix_to_array(
