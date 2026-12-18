@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import IGRF14, Earth, Environment
 from GenADCS.backends.python.hardware import (
@@ -73,7 +74,14 @@ def test_wisniewski_pd_validation_and_requires_magnetometer() -> None:
         ),
     )
     with pytest.raises(ValueError, match="Magnetometer"):
-        simulate(sat_no_mag, env, DynamicsConfig([], []), state, solver)
+        simulate(
+            sat_no_mag,
+            env,
+            DynamicsConfig([], []),
+            state,
+            solver,
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
+        )
 
 
 def test_wisniewski_pd_reduces_attitude_error_in_inclined_orbit() -> None:
@@ -117,6 +125,7 @@ def test_wisniewski_pd_reduces_attitude_error_in_inclined_orbit() -> None:
         state,
         solver,
         resultsformat=ResultsFormat(N=20, satellite_attitude=True, commanded_magnetic_dipole=True),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
     ).satellites["sat_000"]
     dipole = np.asarray(res.fields["commanded_magnetic_dipole"], dtype=np.float64)
     attitude = np.asarray(res.fields["satellite_attitude"], dtype=np.float64)
