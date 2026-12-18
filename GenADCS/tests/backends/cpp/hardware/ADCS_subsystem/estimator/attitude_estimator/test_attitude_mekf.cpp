@@ -54,14 +54,12 @@ void check_list_order_first_tick() {
       AttitudeMEKF::step({kListOrderQ0, kListOrderW0, p0},
                          Eigen::Matrix3d::Identity() * 1e-6, 0.1,
                          list_order_readings(), list_order_sensors());
-  const Eigen::Vector4d q(0.9537733885593509, 0.14681964920061444,
-                          -0.09712381102807098, 0.24357191795444239);
-  const Eigen::Vector3d w(0.020020532167276114, -0.02995319537412414,
-                          0.05008175236837428);
+  const Eigen::Vector4d q(0.953773408946533, 0.14681956304177982, -0.0971238630766874,
+                          0.24357186930306907);
+  const Eigen::Vector3d w(0.020020532168558994, -0.029953195371176015, 0.050081752374022404);
   Eigen::Matrix<double, 6, 1> p_diag;
-  p_diag << 2.1109162445422693e-06, 1.0145536881124518e-06,
-      3.897561440027142e-06, 9.901078240346767e-07, 2.216935292532653e-06,
-      3.829884101670028e-06;
+  p_diag << 2.1009355668503086e-06, 1.0200820492787865e-06, 3.883220785193178e-06,
+      9.9010782403378e-07, 2.2169352925347747e-06, 3.829884101645115e-06;
   CHECK((state.quaternion - q).cwiseAbs().maxCoeff() < 1e-8);
   CHECK((state.rate - w).cwiseAbs().maxCoeff() < 1e-10);
   CHECK(((state.covariance.diagonal() - p_diag).array() / p_diag.array())

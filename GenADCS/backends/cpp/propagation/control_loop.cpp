@@ -16,7 +16,8 @@ bool needs_wheel_momentum(const omni::hardware::controllers::ControllerRuntime &
                           std::size_t index) {
   namespace ctrl = omni::hardware::controllers;
   const auto kind = controllers.kinds.at(index);
-  const bool magnetic = kind == ctrl::CTRL_LOVERA || kind == ctrl::CTRL_WISNIEWSKI;
+  const bool magnetic = kind == ctrl::CTRL_LOVERA || kind == ctrl::CTRL_WISNIEWSKI ||
+                        kind == ctrl::CTRL_WISNIEWSKI_PD;
   return kind == ctrl::CTRL_ATTITUDE ||
          (magnetic && controllers.params(static_cast<Eigen::Index>(index), 1) != 0.0);
 }

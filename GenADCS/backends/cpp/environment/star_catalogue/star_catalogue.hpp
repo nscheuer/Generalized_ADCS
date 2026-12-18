@@ -1,6 +1,8 @@
 #ifndef GENADCS_ENVIRONMENT_STAR_CATALOGUE_HPP
 #define GENADCS_ENVIRONMENT_STAR_CATALOGUE_HPP
 
+#include "../../helpers/earth_constants.hpp"
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -11,7 +13,7 @@
 namespace omni::environment {
 /// Mean lunar radius [m], as GenADCS 0.2.2 (1737.4 km).
 inline constexpr double MOON_RADIUS_M = 1737400.0;
-inline constexpr double STAR_EARTH_RADIUS_M = 6378137.0;
+inline constexpr double STAR_EARTH_RADIUS_M = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
 
 /// Cosine of the angular radius of a sphere seen from `distance`,
 /// sqrt(1 - (radius / distance)^2) = cos(asin(radius / distance)).

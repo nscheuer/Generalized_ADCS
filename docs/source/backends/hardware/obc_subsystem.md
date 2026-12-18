@@ -260,6 +260,27 @@ continuous unavailability. This trigger handles its own comparison only.
 Other consumers still follow `on_missing`. The trigger checks availability
 at the decision time and does not measure the age of a sample.
 
+With the default `on_missing="raise"`, an unresolved comparison stops
+the run even if a later transition can fire. The OBC checks general
+conditions in descending priority, breaking ties in declaration order.
+For example, to leave acquisition when pointing error falls below 0.1 rad
+and enter safe mode when that error is unavailable, check recovery first.
+
+```python
+from GenADCS.backends.python.hardware import ACEBelow, Transition, Unavailable
+
+aligned = ACEBelow(0.1)
+transitions = [
+    Transition("acquire", "safe", Unavailable(aligned), priority=1),
+    Transition("acquire", "point", aligned),
+]
+```
+
+To make the two conditions work in either order, use
+`~Unavailable(aligned) & aligned` for the transition to `point`.
+It evaluates to false when the error is unknown. Use this form also
+when the recovery transition must wait for a `HoldFor` timer.
+
 Wheel saturation fractions use the controller model's momentum limits.
 The physical wheels still saturate at the spacecraft's actual limits.
 

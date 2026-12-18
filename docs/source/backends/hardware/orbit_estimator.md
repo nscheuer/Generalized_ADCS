@@ -74,9 +74,12 @@ adcs = ADCSSubsystem(sensors=[GNSS(noise, np.zeros(6)), ...], estimator=Attitude
 fmt = ResultsFormat(estimated_position=True, estimated_velocity=True, estimated_orbit_covariance=True)
 ```
 
-New runs take their navigation source from `OnboardInputs`. The old
-`use_estimated_orbit` flag only affects replay of older configurations. With `orbit="estimated"`, the OBC, controller and
-attitude filter use onboard navigation. An orbital condition before the first
+New runs take their navigation source from `OnboardInputs`. Even with
+`use_estimated_orbit=False`, the default is `orbit="estimated"`. The old
+flag applies only to replay of runs saved before `OnboardInputs`.
+
+With `orbit="estimated"`, the OBC, controller and attitude filter use
+onboard navigation. An orbital condition before the first
 measurement requires a prior. An attitude filter may also need an orbit to
 predict environmental torques or compute magnetic, Sun and Earth references.
 If a required orbit is missing, the run stops unless the caller selected

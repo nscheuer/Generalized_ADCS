@@ -45,6 +45,14 @@ Attitude Determination," Journal of Guidance, Control, and Dynamics 19(5),
 """
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+    EST_QUEST,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -55,12 +63,6 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     dcm_to_quaternion,
     rotate_vector,
-)
-from GenADCS.backends.shared._runtime_spec import (
-    SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR,
-    SENSOR_GYROSCOPE,
-    SENSOR_MAGNETOMETER,
 )
 
 from ...sensors.sensor_config import SensorConfig
@@ -386,7 +388,7 @@ def coarse_sun_direction(readings, config, weights):
     gates = np.zeros(n)
     count = 0
     for i in range(n):
-        if not enabled[i] or code[i] != 3:
+        if not enabled[i] or code[i] != SENSOR_COARSE_SUN_SENSOR:
             continue
         sensitivity = scalars[i, 1]
         noise = scalars[i, 2]
@@ -513,7 +515,9 @@ def determination_observations(
                 continue
             if abs(angles[0]) >= 0.5 * np.pi or abs(angles[1]) >= 0.5 * np.pi:
                 continue
-            reference = references[1] if kind_i == SENSOR_FINE_SUN_SENSOR else references[2]
+            reference = (  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
+                references[1] if kind_i == SENSOR_FINE_SUN_SENSOR else references[2]
+            )
             ref_length = np.sqrt(np.dot(reference, reference))
             if not ref_length > 0.0:
                 continue
@@ -584,7 +588,7 @@ def triad_covariance_kernel(b1, b2, sigma1, sigma2):
 def step_determination(kind, q, w, covariance, readings, config, references, weights):
     """Resolve attitude and its covariance from one tick of sensor readings.
 
-    ``kind`` selects QUEST (9) or TRIAD (10); ``weights`` holds one weight per
+    ``kind`` selects QUEST (``EST_QUEST``) or TRIAD (``EST_TRIAD``); ``weights`` holds one weight per
     sensor of the ADCS subsystem (see :func:`determination_observations`).
     A gyroscope reading sets the rate. The attitude needs two directions that
     are not parallel in either frame (sine of their angle at least
@@ -614,7 +618,7 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
                 spans = True
     if not spans:
         return q, w, covariance
-    if kind == 9:
+    if kind == EST_QUEST:
         p_att, ok = wahba_covariance_kernel(bodies, sigmas, n)
         if not ok:
             return q, w, covariance
@@ -704,7 +708,7 @@ def _gyro_noise(readings: np.ndarray, config: SensorConfig) -> np.ndarray:
     enabled, offsets = config.enabled, config.offsets
     covariance = np.zeros((3, 3))
     for i in range(code.size):
-        if not enabled[i] or code[i] != 0:
+        if not enabled[i] or code[i] != SENSOR_GYROSCOPE:
             continue
         value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
         if not np.all(np.isfinite(value)):

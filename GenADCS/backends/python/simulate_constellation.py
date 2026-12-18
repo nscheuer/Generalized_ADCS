@@ -356,7 +356,7 @@ def simulate_constellation(
                 "simulations; give each satellite one subsystem estimator"
             )
 
-    check_fleet_biases(resultsformat, sat_list, model_list)
+    check_fleet_biases(resultsformat, sat_list, entries_by_satellite)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     if synchronous:

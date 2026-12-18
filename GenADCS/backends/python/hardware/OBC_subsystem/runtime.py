@@ -15,6 +15,9 @@ from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M as
 from GenADCS.backends.shared._runtime_spec import (
     CONDITION_CODE_MIN,
     CONDITION_CODE_MAX,
+    ESTIMATOR_FAILED_SLOT,
+    OBC_WORK_BASE,
+    UNAVAILABLE_SLOT,
     FDIR_ANGULAR_RATE as _FDIR_ANGULAR_RATE,
     FDIR_WHEEL_SAT as _FDIR_WHEEL_SAT,
     FDIR_ACE as _FDIR_ACE,
@@ -112,11 +115,9 @@ from .state_machine import (
 
 _CONDITION_STACK_SIZE = 32
 
-# Signed, one-based index of the first unresolved decision on this tick.
-# Monitors are negative. Conditions then direct InFOV transitions are positive.
-OBC_UNAVAILABLE = 4
-OBC_EST_FAILED = 5
-_OBC_WORK_BASE = 6
+# work[UNAVAILABLE_SLOT] holds the signed, one-based index of the first
+# unresolved decision on this tick. Monitors are negative. Conditions then
+# direct InFOV transitions are positive.
 
 # A timed transition: duration (s), target state, priority, source states.
 _Timer = tuple[float, int, int, list[int]]
@@ -918,7 +919,7 @@ def prepare_obc(
     # auto_target.
     timers = conditions.after_timers + duration_timers
     n_hold_timers = len(conditions.hold_sources)
-    fdir = _fdir_arrays(obc.fdir, tree, _OBC_WORK_BASE + n_hold_timers + len(timers))
+    fdir = _fdir_arrays(obc.fdir, tree, OBC_WORK_BASE + n_hold_timers + len(timers))
 
     return OBCRuntime(
         enabled=True,
@@ -952,15 +953,15 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     current state. ``unavailable`` is zero when no decision lacks an input.
     """
     n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
-    after_base = _OBC_WORK_BASE + runtime.n_hold_timers
+    after_base = OBC_WORK_BASE + runtime.n_hold_timers
     work = np.empty(after_base + runtime.n_after_timers + n_ace, dtype=np.float64)
     work[0] = float(runtime.initial_state)
     work[1] = 0.0
     work[2] = np.inf
     work[3] = 0.0
-    work[OBC_UNAVAILABLE] = 0.0
-    work[OBC_EST_FAILED] = 0.0
-    for i in range(_OBC_WORK_BASE, work.size):
+    work[UNAVAILABLE_SLOT] = 0.0
+    work[ESTIMATOR_FAILED_SLOT] = 0.0
+    for i in range(OBC_WORK_BASE, work.size):
         work[i] = -1.0
     for i in range(runtime.n_after_timers):
         if runtime.after_src_mask[i, runtime.initial_state]:
@@ -973,7 +974,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
 @njit(cache=True, nogil=True, inline="always")
 def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
     """Store the earliest deadline of the timed transitions of ``state``."""
-    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    after_base = OBC_WORK_BASE + obc.n_hold_timers
     next_t = np.inf
     for i in range(obc.n_after_timers):
         if obc.after_target[i] >= 0 and obc.after_src_mask[i, state]:
@@ -999,10 +1000,10 @@ def _enter_state(
     for i in range(obc.n_hold_timers):
         keep = prev != target and obc.hold_src_mask[i, prev] and obc.hold_src_mask[i, target]
         if not keep:
-            work[_OBC_WORK_BASE + i] = -1.0
+            work[OBC_WORK_BASE + i] = -1.0
     # The clocks of the timed transitions follow the same rule: one starts when
     # its source set is entered and stops when the set is left.
-    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    after_base = OBC_WORK_BASE + obc.n_hold_timers
     for i in range(obc.n_after_timers):
         if obc.after_src_mask[i, target]:
             keep = prev != target and obc.after_src_mask[i, prev]
@@ -1035,7 +1036,7 @@ def _restart_fired_timers(
     the target lies inside its own source set (a parent-level or ``*``
     transition into one of its own leaves).
     """
-    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    after_base = OBC_WORK_BASE + obc.n_hold_timers
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         if kind == _COND_AFTER:
@@ -1043,7 +1044,7 @@ def _restart_fired_timers(
             if obc.after_src_mask[idx, state]:
                 work[after_base + idx] = elapsed_s
         elif kind == _COND_HOLD_FOR:
-            work[_OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
+            work[OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
 
 
 @njit(cache=True, nogil=True)
@@ -1181,6 +1182,10 @@ def _eval_cond_rpn(
     r_sat = y[7:10]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
     alt_m = r_norm - _R_EARTH_M
+    # Reuse the position within this expression only. The initial view avoids
+    # a temporary allocation on guards that never need an Earth-fixed frame.
+    sat_ecef = r_sat
+    sat_ecef_ready = False
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         param = obc.cond_op_param[op_i]
@@ -1224,13 +1229,13 @@ def _eval_cond_rpn(
             sp += 1
         elif kind == _COND_AFTER:
             # The clock of this transition, started when its source set was entered.
-            start_t = work[_OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
+            start_t = work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
             stack[sp] = _condition(
                 bool(start_t >= 0.0) and time_reached(elapsed_s, start_t + param)
             )
             sp += 1
         elif kind == _COND_HOLD_FOR:
-            slot = _OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
+            slot = OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
             if stack[sp - 1] == _TRUE:
                 if work[slot] < 0.0:
                     work[slot] = elapsed_s
@@ -1242,11 +1247,17 @@ def _eval_cond_rpn(
             sp += 1
         elif kind == _COND_IN_FOV or kind == _COND_GS_ELEV_ABOVE:
             idx = int(obc.cond_op_fov_idx[op_i])
-            sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+            if not np.isfinite(r_norm):
+                stack[sp] = _UNKNOWN
+                sp += 1
+                continue
+            if not sat_ecef_ready:
+                sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ r_sat
+                sat_ecef_ready = True
             visible = _visible(
                 sat_ecef, obc.cond_fov_ecef[idx], obc.cond_fov_limit_rad[idx], kind == _COND_IN_FOV
             )
-            stack[sp] = _condition(visible != obc.cond_fov_negate[idx], np.isfinite(r_norm))
+            stack[sp] = _condition(visible != obc.cond_fov_negate[idx])
             sp += 1
         elif kind == _COND_SUN_ANGLE_BELOW or kind == _COND_SUN_ANGLE_ABOVE:
             result = _UNKNOWN
@@ -1294,7 +1305,7 @@ def _eval_cond_rpn(
             stack[sp] = _condition(rate_err > param, not np.isnan(rate_err))
             sp += 1
         elif kind == _COND_EST_FAILED:
-            stack[sp] = _condition(work[OBC_EST_FAILED] != 0.0)
+            stack[sp] = _condition(work[ESTIMATOR_FAILED_SLOT] != 0.0)
             sp += 1
         elif kind == _COND_EST_VALID:
             stack[sp] = _condition(est_valid)
@@ -1407,7 +1418,7 @@ def _step_obc_core(
         cov_trace = np.nan
     if rate_err < 0.0:
         rate_err = np.nan
-    work[OBC_UNAVAILABLE] = 0.0
+    work[UNAVAILABLE_SLOT] = 0.0
     state = int(work[0])
     cmd_mode = -1
     cmd_goal = -1
@@ -1471,8 +1482,8 @@ def _step_obc_core(
             elif mkind == _FDIR_COV:
                 missing = np.isnan(cov_trace)
                 tripped = cov_trace > limit
-            if missing and not tripped and work[OBC_UNAVAILABLE] == 0.0:
-                work[OBC_UNAVAILABLE] = -(i + 1)
+            if missing and not tripped and work[UNAVAILABLE_SLOT] == 0.0:
+                work[UNAVAILABLE_SLOT] = -(i + 1)
             if tripped:
                 work[3] = 1.0
                 fdir_target = obc.fdir_monitor_targets[i]
@@ -1548,7 +1559,7 @@ def _step_obc_core(
         # mode), then to declaration order. None fires on a tick a telecommand
         # already switched the state.
         if entered_state < 0 and time_reached(elapsed_s, work[2]):
-            after_base = _OBC_WORK_BASE + obc.n_hold_timers
+            after_base = OBC_WORK_BASE + obc.n_hold_timers
             best = -1
             best_prio = 0
             best_deadline = 0.0
@@ -1594,8 +1605,8 @@ def _step_obc_core(
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
     if fov_start < fov_end and not np.all(np.isfinite(y[7:10])):
-        if work[OBC_UNAVAILABLE] == 0.0:
-            work[OBC_UNAVAILABLE] = obc.cond_trans_target.size + fov_start + 1
+        if work[UNAVAILABLE_SLOT] == 0.0:
+            work[UNAVAILABLE_SLOT] = obc.cond_trans_target.size + fov_start + 1
     elif fov_start < fov_end:
         sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ y[7:10]
         for k in range(fov_start, fov_end):
@@ -1654,8 +1665,8 @@ def _step_obc_core(
             est_valid,
             body_rate,
         )
-        if decision == _UNKNOWN and entered_state < 0 and work[OBC_UNAVAILABLE] == 0.0:
-            work[OBC_UNAVAILABLE] = k + 1
+        if decision == _UNKNOWN and entered_state < 0 and work[UNAVAILABLE_SLOT] == 0.0:
+            work[UNAVAILABLE_SLOT] = k + 1
         if decision == _TRUE and entered_state < 0:
             c_target = obc.cond_trans_target[k]
             if c_target != state:

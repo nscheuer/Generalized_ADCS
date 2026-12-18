@@ -46,13 +46,14 @@ pub fn sentman_reemission_ratio(
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
-) -> f64 {
+) -> PyResult<f64> {
     super::sentman::sentman_reemission_ratio(
         speed,
         wall_temperature,
         accommodation,
         molecular_mass_amu,
     )
+    .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[pyfunction]
