@@ -121,4 +121,8 @@ void bind_estimator_ekf(py::module_ &m) {
       "reading in sensor order, and return (q, w, p). readings is the flat reading vector and "
       "sensor_config the list of Sensor entries. A non-finite reading is skipped; a finite "
       "reading that cannot be used raises a warning.");
+  m.def("ekf_tracker_residual", &AttitudeEKF::tracker_residual, py::arg("quaternion"),
+        py::arg("measured"), py::arg("mounting_quaternion"));
+  m.def("ekf_tracker_jacobian", &AttitudeEKF::tracker_jacobian, py::arg("quaternion"),
+        py::arg("residual"), py::arg("mounting_quaternion"));
 }

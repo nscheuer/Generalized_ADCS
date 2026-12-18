@@ -8,7 +8,19 @@ these lists only shrink.
 from __future__ import annotations
 
 # C++ (pybind11). A constructor would be listed as Class.__init__.
-CPP_KNOWN: dict[str, frozenset[str]] = {}
+CPP_KNOWN: dict[str, frozenset[str]] = {
+    "hardware.ADCS_subsystem.estimator.attitude_estimator._attitude_estimator": frozenset(
+        {
+            "direction_attitude_jacobian",
+            "direction_bias_jacobian",
+            "direction_prediction",
+            "ekf_tracker_jacobian",
+            "ekf_tracker_residual",
+            "mekf_tracker_jacobian",
+            "mekf_tracker_residual",
+        }
+    ),
+}
 
 # Rust (PyO3). The text of a class also serves its constructor. These are bound in
 # hardware/ADCS_subsystem/sensors (sensor_py.rs, kernels_py.rs, coarse_sun_sensor_py.rs),

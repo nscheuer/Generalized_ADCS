@@ -17,6 +17,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian,
+    so3_left_jacobian_inverse,
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
@@ -142,6 +143,27 @@ def correct_gyro(
 
 
 @njit(cache=True, nogil=True)
+def tracker_residual(
+    q: np.ndarray, measured_quaternion: np.ndarray, mounting_quaternion: np.ndarray
+) -> np.ndarray:
+    """Star-tracker residual ``Log(z (M q)*)``, a rotation vector in the sensor frame."""
+    predicted = multiply(mounting_quaternion, q)
+    return quaternion_to_rotation_vector(multiply(measured_quaternion, conjugate(predicted)))
+
+
+@njit(cache=True, nogil=True)
+def tracker_jacobian(residual: np.ndarray, mounting_quaternion: np.ndarray) -> np.ndarray:
+    """Star-tracker measurement matrix in the left attitude error, ``-d residual / d e``.
+
+    With ``q_true = Exp(e) q`` the residual ``r = Log(z (M q)*)`` becomes
+    ``Log(Exp(r) Exp(-R(M) e))``, so ``-dr/de = J_r(r)^-1 R(M) =
+    J_l(-r)^-1 R(M)``. At ``r = 0`` this is the mounting ``R(M)``; the
+    inverse Jacobian is the correction for a residual of finite size.
+    """
+    return so3_left_jacobian_inverse(-residual) @ quaternion_to_dcm(mounting_quaternion)
+
+
+@njit(cache=True, nogil=True)
 def correct_star_tracker(
     q: np.ndarray,
     w: np.ndarray,
@@ -151,11 +173,9 @@ def correct_star_tracker(
     covariance: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Update attitude from a scalar-first body-to-sensor mounted tracker."""
-    predicted = multiply(mounting_quaternion, q)
-    relative = multiply(measured_quaternion, conjugate(predicted))
-    residual = quaternion_to_rotation_vector(relative)
+    residual = tracker_residual(q, measured_quaternion, mounting_quaternion)
     h = np.zeros((3, 6))
-    h[:, :3] = quaternion_to_dcm(mounting_quaternion)
+    h[:, :3] = tracker_jacobian(residual, mounting_quaternion)
     return correct(q, w, p, residual, h, covariance)
 
 
@@ -318,11 +338,8 @@ def step_with_diagnostics(
             h[:, 3:] = mount
             residual = value - bias[i, :3] - mount @ w
         else:
-            h[:, :3] = mount
-            predicted = multiply(mount_q, q)
-            residual = quaternion_to_rotation_vector(
-                multiply(value, conjugate(predicted))
-            )
+            residual = tracker_residual(q, value, mount_q)
+            h[:, :3] = tracker_jacobian(residual, mount_q)
         s = h @ p @ h.T + r
         solved, ok = innovation_solve(s, h @ p)
         if not ok:
