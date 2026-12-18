@@ -159,6 +159,12 @@
     "REQUEST": 11,
     "CUSTOM": 100
   },
+  "saturation_policies": {
+    "AS_REPORTED": 0,
+    "DISCARD": 1,
+    "CENSORED": 2,
+    "INFLATE": 3
+  },
   "earth": {
     "EARTH_MU_M3_S2": 3.986004415e14,
     "EARTH_GRAVITY_RADIUS_M": 6378136.3,

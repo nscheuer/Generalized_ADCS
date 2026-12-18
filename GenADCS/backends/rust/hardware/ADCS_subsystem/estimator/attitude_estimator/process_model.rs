@@ -20,6 +20,9 @@
 //! linearly over the step; the rest is held at the end value.
 
 use super::base::{Mat3, Mat6};
+use crate::runtime_codes::{
+    SATURATION_AS_REPORTED, SATURATION_CENSORED, SATURATION_DISCARD, SATURATION_INFLATE,
+};
 use math_native::matrix_exponential::{van_loan_discretize, zero_order_hold_noise};
 use math_native::{
     cross3, dot3, matmul3, quaternion_derivative_native as quaternion_derivative, skew3 as skew,
@@ -119,7 +122,7 @@ impl Default for SaturationSettings {
     fn default() -> Self {
         Self {
             name: "discard",
-            code: 1,
+            code: SATURATION_DISCARD,
             inflation: None,
         }
     }
@@ -128,11 +131,15 @@ impl Default for SaturationSettings {
 impl SaturationSettings {
     pub fn new(policy: &str, inflation: Option<f64>) -> Result<Self, &'static str> {
         let (name, code) = match policy {
-            "as_reported" => ("as_reported", 0),
-            "discard" => ("discard", 1),
-            "censored" => ("censored", 2),
-            "inflate" => ("inflate", 3),
-            _ => return Err("invalid saturation_policy"),
+            "as_reported" => ("as_reported", SATURATION_AS_REPORTED),
+            "discard" => ("discard", SATURATION_DISCARD),
+            "censored" => ("censored", SATURATION_CENSORED),
+            "inflate" => ("inflate", SATURATION_INFLATE),
+            _ => {
+                return Err(
+                    "saturation_policy must be one of ('as_reported', 'discard', 'censored', 'inflate')",
+                )
+            }
         };
         if policy == "inflate" {
             if !inflation.is_some_and(|v| v.is_finite() && v > 1.) {

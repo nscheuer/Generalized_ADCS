@@ -1,5 +1,6 @@
 #include "attitude_mekf.hpp"
 #include "direction_correction.hpp"
+#include "saturation_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -28,7 +29,7 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("saturation_policy", &Sensor::saturation_policy)
       .def_readwrite("saturation_inflation", &Sensor::saturation_inflation)
       .def_readwrite("noise_std", &Sensor::noise_std);
-  py::class_<AttitudeMEKF, AttitudeEstimator>(m, "AttitudeMEKF")
+  py::class_<AttitudeMEKF, AttitudeEstimator>(m, "AttitudeMEKF", saturation_help)
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object a,
                        py::iterable record, std::string propagation,
                        std::optional<Eigen::Matrix3d> inertia,

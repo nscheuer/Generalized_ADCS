@@ -279,7 +279,7 @@ SaturationAdjustment condition_vector(const Sensor &sensor, const Eigen::Vector3
                                       Eigen::Ref<Eigen::MatrixXd> noise, Eigen::Matrix3d joint,
                                       bool square_root) {
   SaturationAdjustment result;
-  if (sensor.saturation_policy == 3) {
+  if (sensor.saturation_policy == SATURATION_INFLATE) {
     const double scale = std::sqrt(sensor.saturation_inflation);
     for (int i = 0; i < 3; ++i) {
       if (std::abs(observed[i]) >= sensor.saturation) {
@@ -294,7 +294,7 @@ SaturationAdjustment condition_vector(const Sensor &sensor, const Eigen::Vector3
     result.keep[i] = std::abs(observed[i]) < sensor.saturation;
 
   Eigen::Vector3d extra = Eigen::Vector3d::Zero();
-  if (sensor.saturation_policy == 2) {
+  if (sensor.saturation_policy == SATURATION_CENSORED) {
     for (int i = 0; i < 3; ++i) {
       if (result.keep[i])
         continue;

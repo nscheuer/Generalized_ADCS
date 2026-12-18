@@ -1,5 +1,6 @@
 #include "augmented_attitude_mekf.hpp"
 #include "augmented_inputs_py.hpp"
+#include "saturation_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <cmath>
 #include <pybind11/eigen.h>
@@ -142,7 +143,7 @@ void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
 } // namespace
 
 void bind_estimator_augmented_mekf(py::module_ &m) {
-  py::class_<AugmentedAttitudeMEKF, AttitudeEstimator>(m, "AugmentedAttitudeMEKF")
+  py::class_<AugmentedAttitudeMEKF, AttitudeEstimator>(m, "AugmentedAttitudeMEKF", saturation_help)
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p,
                        py::object a, py::object sensor_bias_psd,
                        std::optional<Eigen::VectorXd> initial_sensor_bias,

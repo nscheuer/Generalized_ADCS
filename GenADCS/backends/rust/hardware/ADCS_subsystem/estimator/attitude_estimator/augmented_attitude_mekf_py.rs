@@ -147,6 +147,7 @@ pub(crate) fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyOb
         .into())
 }
 
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AugmentedAttitudeMEKF", extends = PyAttitudeEstimator)]
 pub struct PyAugmentedAttitudeMEKF {
     pub(crate) inner: AugmentedAttitudeMEKF,

@@ -1,8 +1,9 @@
 #include "base.hpp"
+#include "saturation_py.hpp"
+#include <optional>
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include <optional>
 #include <string>
 #include <vector>
 namespace py = pybind11;
@@ -14,7 +15,7 @@ void bind_estimator_base(py::module_ &m) {
       .def_readwrite("quaternion", &State::quaternion)
       .def_readwrite("rate", &State::rate)
       .def_readwrite("covariance", &State::covariance);
-  py::class_<AttitudeEstimator>(m, "AttitudeEstimator")
+  py::class_<AttitudeEstimator>(m, "AttitudeEstimator", saturation_help)
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p, py::object a,
                        std::set<std::string> record, std::string propagation,
                        std::optional<Eigen::Matrix3d> inertia,
