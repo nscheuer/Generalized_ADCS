@@ -1,6 +1,10 @@
 #![allow(non_local_definitions)]
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
+
 #[path = "../../dynamics/_body_disturbances.rs"]
 mod body_disturbances;
 

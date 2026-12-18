@@ -12,8 +12,9 @@ use super::orbit_goal_base::pointing_reference;
 
 /// Earth rotation rate relative to inertial space, as in the atmosphere model.
 const EARTH_RATE: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
-const WGS84_SEMI_MAJOR_M: f64 = 6378137.0;
-const WGS84_SEMI_MINOR_M: f64 = WGS84_SEMI_MAJOR_M * (1.0 - 1.0 / 298.257223563);
+const WGS84_SEMI_MAJOR_M: f64 = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
+const WGS84_SEMI_MINOR_M: f64 =
+    WGS84_SEMI_MAJOR_M * (1.0 - 1.0 / crate::earth_constants::WGS84_INVERSE_FLATTENING);
 /// Limb margin: the spacecraft is at least 1 degree above the horizon as seen
 /// from the aim point (sin(1 deg)).
 const MIN_SIN_ELEVATION: f64 = 0.01745240643728351;

@@ -91,6 +91,8 @@ def test_invalid_condition_codes_are_rejected(tmp_path: Path, invalid: dict[str,
         ("sensors", 2, "width", 0),
         ("sensors", 1, "width", -1),
         ("sensors", 1, "width", True),
+        ("earth", None, "EARTH_MU_M3_S2", 0.0),
+        ("earth", None, "EARTH_EQUATORIAL_RADIUS_M", 6378137),
         ("sensors", 1, "name", "gyroscope"),
         ("sensors", 1, "cls", "Gyroscope"),
         ("state", None, "POSITION", -3),
@@ -304,3 +306,64 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
         "rust/c.rs:2",
         "rust/c.rs:5",
     ]
+
+
+def test_earth_constants_are_stable():
+    """These values are the ones every backend used before the spec held them."""
+    assert spec.EARTH_MU_M3_S2 == 3.986004415e14
+    assert spec.EARTH_EQUATORIAL_RADIUS_M == 6378137.0
+    assert spec.EARTH_GRAVITY_RADIUS_M == 6378136.3
+    assert spec.WGS84_INVERSE_FLATTENING == 298.257223563
+    assert spec.EARTH_ROTATION_RATE_RAD_S == 7.292115e-5
+
+
+_BACKENDS = Path(__file__).resolve().parents[3] / "backends"
+
+# Earth constants written as literals instead of the generated names.
+_EARTH_LITERAL = re.compile(
+    r"(?<![\w.])(?:6_?378_?137(?:\.0*)?(?![\d_])|6378\.137|6_?378_?136\.3|3\.986004415e14"
+    r"|3\.986004418e14|298\.257223563|7\.292115e-0?5)"
+)
+_EARTH_GENERATED = {
+    "shared/_runtime_spec.py",
+    "cpp/helpers/earth_constants.hpp",
+    "rust/helpers/earth_constants.rs",
+    "cpp/hardware/OBC_subsystem/condition_codes.hpp",
+    "rust/hardware/OBC_subsystem/condition_codes.rs",
+}
+
+
+def _earth_literal_uses(root: Path) -> list[str]:
+    found: list[str] = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if (
+            path.suffix not in {".py", ".cpp", ".hpp", ".rs"}
+            or relative in _EARTH_GENERATED
+            or "viewer" in path.parts
+            or "target" in path.parts
+        ):
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            code = re.sub(r"(#|//).*", "", line)
+            if _EARTH_LITERAL.search(code):
+                found.append(f"{relative}:{number}: {line.strip()}")
+    return found
+
+
+def test_backends_use_generated_earth_constants():
+    """Fail when an Earth constant literal reappears outside the generated tables."""
+    assert _earth_literal_uses(_BACKENDS) == []
+
+
+def test_earth_literal_scan_flags_each_form(tmp_path: Path) -> None:
+    samples = {
+        "python/a.py": "R = 6378137.0\nMU = 3.986004415e14  # comment 6378137.0\n",
+        "cpp/b.cpp": "// 6378137.0 m\nconst double w = 7.292115e-5;\n",
+        "rust/c.rs": "let a = 6_378_137.;\nlet f = 1.0 / 298.257223563;\nlet x = 16378137.0;\n",
+    }
+    for name, text in samples.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    lines = [hit.split(": ", 1)[0] for hit in _earth_literal_uses(tmp_path)]
+    assert lines == ["cpp/b.cpp:2", "python/a.py:1", "python/a.py:2", "rust/c.rs:1", "rust/c.rs:2"]

@@ -3,6 +3,7 @@
 // The parse follows the reference twoline2rv of Vallado et al. (2006,
 // AIAA 2006-6753); formatting, B* from drag geometry and the fixed-point fit
 // follow GenADCS 0.2.2 (Orbital_State.to_TLE and SGP4Orbit), in SI units.
+#include "../../helpers/earth_constants.hpp"
 #include "sgp4_orbit_propagator.hpp"
 
 #include <Eigen/Dense>
@@ -11,7 +12,7 @@
 
 namespace omni::propagation {
 /// TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
-inline constexpr double kTleEarthMu = 3.986004415e14;
+inline constexpr double kTleEarthMu = omni::constants::EARTH_MU_M3_S2;
 
 /// Parsed TLE: SGP4 elements plus catalogue identification.
 struct TleElements {

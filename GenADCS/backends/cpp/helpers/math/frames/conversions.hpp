@@ -3,6 +3,7 @@
 #ifndef ADCS_OMNI_FRAMES_CONVERSIONS_HPP
 #define ADCS_OMNI_FRAMES_CONVERSIONS_HPP
 
+#include "../../earth_constants.hpp"
 #include "frames.hpp"
 
 #include <optional>
@@ -15,7 +16,7 @@ namespace omni::frames {
 /// inertial frame (omega x r). The other WGS 84 rate, 7.2921158553e-5 rad/s
 /// (TR8350.2 eq. 3-10), is measured in a frame that precesses with the
 /// equinox and is not used for that.
-inline constexpr double kEarthRotationRateRadPerS = 7.292115e-5;
+inline constexpr double kEarthRotationRateRadPerS = constants::EARTH_ROTATION_RATE_RAD_S;
 /// @brief Supported reference frames for coordinate transformations.
 enum class Frame { Gcrf, Ecef, Body, Lvlh, Teme };
 

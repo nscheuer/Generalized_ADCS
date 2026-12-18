@@ -1,5 +1,6 @@
 #include "coordinate_goal.hpp"
 
+#include "../../../helpers/earth_constants.hpp"
 #include "_orbit_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 
@@ -85,8 +86,8 @@ Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg,
                                          double alt_km) {
   const double lat = lat_deg * kDegreesToRadians;
   const double lon = lon_deg * kDegreesToRadians;
-  constexpr double semi_major = 6378137.0;
-  constexpr double flattening = 1.0 / 298.257223563;
+  constexpr double semi_major = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
+  constexpr double flattening = 1.0 / omni::constants::WGS84_INVERSE_FLATTENING;
   constexpr double eccentricity_sq = flattening * (2.0 - flattening);
   const double altitude_m = alt_km * 1000.0;
   const double sin_lat = std::sin(lat);
@@ -114,7 +115,7 @@ CoordinateGoal::CoordinateGoal(double lat, double lon, double alt_km,
     throw std::invalid_argument(
         "longitude must be between -180 and 180 degrees");
   }
-  if (alt_km < -6378.137) {
+  if (alt_km < -omni::constants::EARTH_EQUATORIAL_RADIUS_M / 1000.0) {
     throw std::invalid_argument(
         "altitude is below the WGS84 ellipsoid center");
   }

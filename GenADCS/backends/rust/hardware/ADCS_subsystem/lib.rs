@@ -2,6 +2,10 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
+
 mod adcs_subsystem;
 mod adcs_subsystem_py;
 pub mod controllers;

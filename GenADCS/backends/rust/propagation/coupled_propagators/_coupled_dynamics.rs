@@ -587,8 +587,8 @@ mod rw_tests {
 
     fn test_runtime_with_wheel() -> Runtime {
         Runtime {
-            mu: 3.986004415e14,
-            radius: 6_378_137.0,
+            mu: crate::earth_constants::EARTH_MU_M3_S2,
+            radius: crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M,
             mass: 10.0,
             inertia: [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
             inverse_inertia: [[0.5, 0.0, 0.0], [0.0, 1.0 / 3.0, 0.0], [0.0, 0.0, 0.25]],

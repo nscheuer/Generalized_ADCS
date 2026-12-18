@@ -1,5 +1,7 @@
 #include "conversions.hpp"
 
+#include "../../earth_constants.hpp"
+
 #include <Eigen/Geometry>
 
 #include <algorithm>
@@ -15,7 +17,7 @@ constexpr double kDaysPerCentury = 36525.0;
 constexpr double kSecondsPerDay = 86400.0;
 constexpr double kArcsecondsToRadians = kPi / (180.0 * 3600.0);
 constexpr double kDegreesToRadians = kPi / 180.0;
-constexpr double kWgs84SemiMajorAxisM = 6378137.0;
+constexpr double kWgs84SemiMajorAxisM = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
 constexpr double kWgs84EccentricitySquared = 6.6943799901413165e-3;
 
 void require_finite(double value, const char *name) {

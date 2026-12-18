@@ -14,7 +14,7 @@ const XPDOTP: f64 = 1440.0 / TWO_PI;
 const RHO0: f64 = 0.15696615;
 const ALPHA5: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 /// TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
-pub const TLE_EARTH_MU: f64 = 3.986004415e14;
+pub const TLE_EARTH_MU: f64 = crate::earth_constants::EARTH_MU_M3_S2;
 
 /// Parsed TLE: SGP4 elements plus catalogue identification.
 #[derive(Clone, Copy, Debug)]
