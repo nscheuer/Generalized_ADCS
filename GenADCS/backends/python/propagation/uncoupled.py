@@ -262,6 +262,8 @@ def _init_uncoupled_step0(
             seed,
             0,
             sensor_errors,
+            # Split solvers allow nonzero thrust only for its attitude torque.
+            ignore_thruster_force=True,
         )
         orbit = orbit_tick(
             orbit_rt, y, initial_jd, 0.0, reading[0], sensor_config, estimates[0]
@@ -574,6 +576,7 @@ def _simulate_uncoupled_loop(
                 seed,
                 tick,
                 sensor_errors,
+                ignore_thruster_force=True,
             )
             orbit = orbit_tick(
                 orbit_rt,

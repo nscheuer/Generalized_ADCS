@@ -508,6 +508,7 @@ pub(super) fn simulate_constellation_coupled(
             let obc_every = obc_everys[s];
             let sensor_interval = dt * sensor_every as f64;
             let obc_interval = dt * obc_every as f64;
+            rt_vec[s].body_disturbances.refresh(0);
             let on_obc = obc_every > 0;
             let on_sensor = sensor_every > 0;
             if let Some(ctx) = ctrl_ctxs[s].as_mut() {
@@ -577,9 +578,11 @@ pub(super) fn simulate_constellation_coupled(
             // The tf remainder step ends off the dt grid.
             let completed = (step < full).then_some(step + 1);
 
-            m.runtime.body_disturbances.refresh(step as u64);
             rk4_into(&mut m.state, jd_step, h, &m.runtime, &mut m.workspace)?;
             check_integration_state(&m.state, m.runtime.radius, t)?;
+            if let Some(n) = completed {
+                m.runtime.body_disturbances.refresh(n as u64);
+            }
             let on_obc = tick_index(completed, m.obc_every).is_some();
             let sensor_tick = tick_index(completed, m.sensor_every);
             let on_sensor = sensor_tick.is_some();

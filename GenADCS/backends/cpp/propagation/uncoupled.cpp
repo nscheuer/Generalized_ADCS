@@ -225,6 +225,7 @@ SeparateTrajectory integrate_uncoupled(
   trajectory.first.push_back(0.0);
   trajectory.second.row(0) = state.transpose();
   if (sampler) {
+    sampler->set_ignore_thruster_force(ignore_thruster_force);
     sampler->allocate(static_cast<Eigen::Index>(sample_count));
     if (run_control) {
       ctrl_ctx->on_init(state, initial_julian_date, dt, sensor_every, *runtime,
@@ -660,6 +661,7 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
 
   for (std::size_t s = 0; s < n_sats; ++s) {
     auto &m = members[s];
+    refresh_body_disturbances(m.runtime, 0);
     if (m.ctrl_ctx && m.ctrl_ctx->active) {
       m.ctrl_ctx->on_init(states[s], epoch, dt, m.sensor_every, m.runtime, samplers[s]);
       m.ctrl_ctx->record_row(0, states[s], epoch, m.runtime);
@@ -693,9 +695,10 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
     const bool on_step = step < full_steps;
     const std::size_t completed = on_step ? step + 1 : 0;
 
-    refresh_body_disturbances(m.runtime, step);
     rk4_step(states[s], jd_step, h, m.runtime, workspaces[s]);
     check_integration_state(states[s], m.runtime.radius, next_time);
+    if (on_step)
+      refresh_body_disturbances(m.runtime, completed);
 
     long long tick = 0;
     bool is_sensor_grid = false;
