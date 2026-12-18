@@ -4,7 +4,7 @@ using namespace omni::dynamics;
 int main() {
   M I = M::Zero();
   I.diagonal() << 2, 3, 4;
-  Q q(1, 0, 0, 0);
+  QuatVector q(1, 0, 0, 0);
   V p(7e6, 7e6, 0);
   auto t = gravity_gradient(p, q, I, 3.986e14);
   CHECK(t.allFinite() && t.norm() > 0);

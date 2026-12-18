@@ -203,18 +203,20 @@ def test_augmented_mekf_reports_three_axis_magnetic_statistics(
         0.0,
         initial_sensor_bias=bias.copy() if estimate_bias else None,
     )
+    satellite = Satellite(
+        SatelliteGeometry(4.0, np.eye(3)),
+        ADCSSubsystem(sensors=[sensor], estimator=estimator),
+    )
     run = (
         simulate(
-            Satellite(
-                SatelliteGeometry(4.0, np.eye(3)),
-                ADCSSubsystem(sensors=[sensor], estimator=estimator),
-            ),
+            satellite,
             Environment(magnetic_field=IGRF14()),
             DynamicsConfig(forces=[], torques=[]),
             _state(RATE),
             _solver("rk4", 0.25, 0.0),
             backend=backend,
             seed=101,
+            model_satellite=satellite,
             resultsformat=ResultsFormat(
                 magnetometer_reading=True,
                 magnetic_field=True,

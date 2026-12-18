@@ -62,9 +62,11 @@ def _integrate_adaptive_chunk(y, f, t, h, initial_jd, tf, p, rtol, atol,
 class CoupledDOP853Propagator:
     """Adaptive DOP853 for the same coupled dynamics as RK4.
 
-    ``dt`` is the initial proposed step in seconds. ``max_step`` caps later
-    accepted steps. Error is controlled with componentwise absolute tolerance
-    and a common relative tolerance.
+    ``dt`` sets the initial proposed step and the base clock in seconds.
+    ``max_step`` caps every trial. In ``simulate()``, the integrator stops
+    at recording times, so changing ``ResultsFormat.N`` can change the
+    accepted steps and the trajectory. Check convergence at common times
+    with a smaller ``max_step`` and tighter tolerances.
     """
 
     def __init__(self, dt, rtol=1e-9, atol=1e-12, max_step=np.inf, min_step=1e-6):

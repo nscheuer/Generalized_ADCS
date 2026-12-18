@@ -1,4 +1,6 @@
+use super::sensor_py::bind_inputs;
 use super::AutonomousStarTracker;
+use pyo3::types::{PyDict, PyTuple};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn floats(py: Python<'_>, x: &PyAny) -> PyResult<Vec<f64>> {
@@ -192,6 +194,7 @@ impl PyAutonomousStarTracker {
     fn set_estimate_bias(&mut self, x: bool) {
         self.inner.sensor.estimate_bias = x
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) without noise.
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
@@ -203,6 +206,7 @@ impl PyAutonomousStarTracker {
                 .noiseless_biasfree_measurement(arr(py, attitude, "attitude")?),
         )
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) without noise.
     fn noiseless_biased_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -210,6 +214,7 @@ impl PyAutonomousStarTracker {
                 .noiseless_biased_measurement(arr(py, attitude, "attitude")?),
         )
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) with noise.
     fn noisy_biasfree_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -217,6 +222,7 @@ impl PyAutonomousStarTracker {
                 .noisy_biasfree_measurement(arr(py, attitude, "attitude")?),
         )
     }
+    /// Return the inertial-to-tracker quaternion (scalar first) with noise.
     fn noisy_biased_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
         result(
             py,
@@ -224,7 +230,24 @@ impl PyAutonomousStarTracker {
                 .noisy_biased_measurement(arr(py, attitude, "attitude")?),
         )
     }
-    fn residual(&self, py: Python<'_>, measured: &PyAny, estimated: &PyAny) -> PyResult<PyObject> {
+    /// Return the residual of the measured attitude relative to the estimate.
+    ///
+    /// Also accepts `measured` for `measured_attitude`, `estimated` for `estimated_attitude`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, measured_attitude, estimated_attitude)")]
+    fn residual(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [measured, estimated] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("measured_attitude", "measured"),
+                ("estimated_attitude", "estimated"),
+            ],
+        )?;
         result(
             py,
             self.inner.residual(
@@ -233,10 +256,21 @@ impl PyAutonomousStarTracker {
             ),
         )
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
     fn jacobian_relative_quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
         result(py, self.inner.jacobian_relative_quaternion().to_vec())
     }
-    fn jacobian_relative_mrp(&self, py: Python<'_>, d: &PyAny) -> PyResult<PyObject> {
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
+    ///
+    /// Also accepts `d` for `delta_mrp`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, delta_mrp)")]
+    fn jacobian_relative_mrp(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [d] = bind_inputs(args, kwargs, [("delta_mrp", "d")])?;
         result(
             py,
             self.inner
@@ -244,7 +278,17 @@ impl PyAutonomousStarTracker {
                 .to_vec(),
         )
     }
-    fn jacobian_relative_angle_vector(&self, py: Python<'_>, d: &PyAny) -> PyResult<PyObject> {
+    /// Return the measurement Jacobian for a body rotation vector (rad).
+    ///
+    /// Also accepts `d` for `delta_angle`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, delta_angle)")]
+    fn jacobian_relative_angle_vector(
+        &self,
+        py: Python<'_>,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
+    ) -> PyResult<PyObject> {
+        let [d] = bind_inputs(args, kwargs, [("delta_angle", "d")])?;
         result(
             py,
             self.inner
@@ -252,6 +296,7 @@ impl PyAutonomousStarTracker {
                 .to_vec(),
         )
     }
+    /// Check sensor enablement and any applicable visibility limits.
     #[pyo3(signature=(attitude=None,earth_inertial=None,sun_inertial=None,moon_inertial=None,position=None,earth_radius=6378137.0))]
     fn availability(
         &self,
@@ -278,6 +323,7 @@ impl PyAutonomousStarTracker {
             earth_radius,
         ))
     }
+    /// Return the Fisher information matrix for the body attitude error.
     fn fisher_information_matrix(&self, py: Python<'_>) -> PyResult<PyObject> {
         result(py, self.inner.fisher_information_matrix().to_vec())
     }

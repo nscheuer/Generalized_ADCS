@@ -13,8 +13,11 @@ class ResultsFormat:
 
     Each Boolean option selects the field of the same name. By default
     the simulation records attitude, body rate and wheel momenta. The
-    positive integer ``N`` sets the spacing in full solver steps, starting
-    at zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    positive integer ``N`` sets the spacing to ``N * dt`` seconds from time
+    zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    Coupled DOP853 ends steps at recording times. Changing ``N`` can
+    therefore change the numerical trajectory. For identical histories
+    at common times, record once and select rows from that run.
 
     Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
     in newton metres in the body frame, about the centre of mass. Each

@@ -11,6 +11,43 @@ from numba import njit, objmode
 
 from GenADCS.backends.shared.session import _active_session
 
+from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M as _R_EARTH_M
+from GenADCS.backends.shared._runtime_spec import (
+    CONDITION_CODE_MIN,
+    CONDITION_CODE_MAX,
+    FDIR_ANGULAR_RATE as _FDIR_ANGULAR_RATE,
+    FDIR_WHEEL_SAT as _FDIR_WHEEL_SAT,
+    FDIR_ACE as _FDIR_ACE,
+    FDIR_COV as _FDIR_COV,
+    COND_AND as _COND_AND,
+    COND_OR as _COND_OR,
+    COND_NOT as _COND_NOT,
+    COND_RATE_BELOW as _COND_RATE_BELOW,
+    COND_RATE_ABOVE as _COND_RATE_ABOVE,
+    COND_ACE_BELOW as _COND_ACE_BELOW,
+    COND_ACE_ABOVE as _COND_ACE_ABOVE,
+    COND_WHEEL_ABOVE as _COND_WHEEL_ABOVE,
+    COND_WHEEL_BELOW as _COND_WHEEL_BELOW,
+    COND_COV_ABOVE as _COND_COV_ABOVE,
+    COND_COV_BELOW as _COND_COV_BELOW,
+    COND_IN_ECLIPSE as _COND_IN_ECLIPSE,
+    COND_IN_FOV as _COND_IN_FOV,
+    COND_AFTER as _COND_AFTER,
+    COND_HOLD_FOR as _COND_HOLD_FOR,
+    COND_MISSION_TIME_AFTER as _COND_MISSION_TIME_AFTER,
+    COND_GS_ELEV_ABOVE as _COND_GS_ELEV_ABOVE,
+    COND_SUN_ANGLE_BELOW as _COND_SUN_ANGLE_BELOW,
+    COND_SUN_ANGLE_ABOVE as _COND_SUN_ANGLE_ABOVE,
+    COND_ALT_BELOW as _COND_ALT_BELOW,
+    COND_ALT_ABOVE as _COND_ALT_ABOVE,
+    COND_WHEEL_SAT_BELOW as _COND_WHEEL_SAT_BELOW,
+    COND_WHEEL_SAT_ABOVE as _COND_WHEEL_SAT_ABOVE,
+    COND_RATE_ERR_BELOW as _COND_RATE_ERR_BELOW,
+    COND_RATE_ERR_ABOVE as _COND_RATE_ERR_ABOVE,
+    COND_EST_VALID as _COND_EST_VALID,
+    COND_EST_FAILED as _COND_EST_FAILED,
+)
+
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal, Goal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
@@ -71,40 +108,6 @@ from .state_machine import (
     WheelSaturationBelow,
 )
 
-# FDIR monitor kinds.
-_FDIR_ANGULAR_RATE = 1
-_FDIR_WHEEL_SAT = 2
-_FDIR_ACE = 3
-_FDIR_COV = 4
-
-# Condition RPN opcodes.
-_COND_AND = 1
-_COND_OR = 2
-_COND_NOT = 3
-_COND_RATE_BELOW = 4
-_COND_RATE_ABOVE = 5
-_COND_ACE_BELOW = 6
-_COND_ACE_ABOVE = 7
-_COND_WHEEL_ABOVE = 8
-_COND_WHEEL_BELOW = 9
-_COND_COV_ABOVE = 10
-_COND_COV_BELOW = 11
-_COND_IN_ECLIPSE = 12
-_COND_IN_FOV = 13
-_COND_AFTER = 14
-_COND_HOLD_FOR = 15
-_COND_MISSION_TIME_AFTER = 16
-_COND_GS_ELEV_ABOVE = 17
-_COND_SUN_ANGLE_BELOW = 18
-_COND_SUN_ANGLE_ABOVE = 19
-_COND_ALT_BELOW = 20
-_COND_ALT_ABOVE = 21
-_COND_WHEEL_SAT_BELOW = 22
-_COND_WHEEL_SAT_ABOVE = 23
-_COND_RATE_ERR_BELOW = 24
-_COND_RATE_ERR_ABOVE = 25
-_COND_EST_VALID = 26
-_COND_EST_FAILED = 27
 _CONDITION_STACK_SIZE = 32
 
 OBC_EST_FAILED = 5
@@ -112,7 +115,6 @@ _OBC_WORK_BASE = 6
 
 # A timed transition: duration (s), target state, priority, source states.
 _Timer = tuple[float, int, int, list[int]]
-_R_EARTH_M = 6378137.0
 
 
 class OBCRuntime(NamedTuple):
@@ -337,6 +339,8 @@ def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
     depth = 0
     for index in range(start, end):
         kind = ops[index]
+        if not CONDITION_CODE_MIN <= kind <= CONDITION_CODE_MAX:
+            raise ValueError("unknown OBC condition opcode")
         if kind in (_COND_AND, _COND_OR):
             depth -= 1
         elif kind not in (_COND_NOT, _COND_HOLD_FOR):
