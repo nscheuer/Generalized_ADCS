@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
@@ -328,7 +329,62 @@ def test_sensor_width_tables_agree():
         assert residual == expected
 
 
-_BACKENDS = Path(__file__).resolve().parents[3] / "backends"
+_GENERATED = Path(__file__).resolve().parents[3] / "backends"
+_CPP_TABLES = (
+    "cpp/hardware/ADCS_subsystem/runtime_codes.hpp",
+    "cpp/hardware/OBC_subsystem/condition_codes.hpp",
+    "cpp/helpers/earth_constants.hpp",
+)
+_RUST_TABLES = (
+    "rust/hardware/ADCS_subsystem/runtime_codes.rs",
+    "rust/hardware/OBC_subsystem/condition_codes.rs",
+    "rust/helpers/earth_constants.rs",
+)
+
+
+def _native_table(files: tuple[str, ...], pattern: str) -> dict[str, object]:
+    table: dict[str, object] = {}
+    for file in files:
+        for name, value in re.findall(pattern, (_GENERATED / file).read_text()):
+            values = [float(v) for v in value.strip("[]{} ").split(",")]
+            table[name] = values if value.lstrip()[0] in "[{" else values[0]
+    return table
+
+
+def test_backends_export_the_same_tables():
+    """Drift detector: the three backends' tables hold the same names and values."""
+    cpp = _native_table(
+        _CPP_TABLES,
+        r"inline constexpr (?:int|double|std::size_t|std::array<int, \d+>) (\w+) = ([^;]+);",
+    )
+    rust = _native_table(_RUST_TABLES, r"pub const (\w+): [^=]+ = ([^;]+);")
+    python: dict[str, object] = {}
+    for name, value in vars(spec).items():
+        entry = cast(object, value)
+        if not name.isupper() or isinstance(entry, bool):
+            continue
+        if isinstance(entry, (int, float)):
+            python[name] = float(entry)
+        elif isinstance(entry, tuple):
+            items = cast(tuple[object, ...], entry)
+            if all(isinstance(item, int) for item in items):
+                python[name] = [float(cast(int, item)) for item in items]
+    shared = set(cpp) & set(rust)
+    # Every family is exported by every backend.
+    for prefix in ("SENSOR_", "CTRL_", "GOAL_", "EST_", "ATMOSPHERE_", "MAGNETIC_", "COND_"):
+        names = {name for name in python if name.startswith(prefix)}
+        assert names <= shared, sorted(names - shared)
+    for name in ("FDIR_COV", "OBC_WORK_BASE", "ESTIMATOR_FAILED_SLOT", "R_EARTH_M"):
+        assert name in shared
+    for name in [n for n in python if n.startswith(("EARTH_", "WGS84_"))]:
+        assert name in shared
+    for name in sorted(shared):
+        assert cpp[name] == rust[name], name
+        if name in python:
+            assert python[name] == cpp[name], name
+    assert cpp["R_EARTH_M"] == python["EARTH_EQUATORIAL_RADIUS_M"]
+    assert cpp["SENSOR_WIDTHS"] == python["SENSOR_WIDTHS"]
+
 
 # Earth constants written as literals instead of the generated names.
 _EARTH_LITERAL = re.compile(
@@ -364,7 +420,7 @@ def _earth_literal_uses(root: Path) -> list[str]:
 
 def test_backends_use_generated_earth_constants():
     """Fail when an Earth constant literal reappears outside the generated tables."""
-    assert _earth_literal_uses(_BACKENDS) == []
+    assert _earth_literal_uses(_GENERATED) == []
 
 
 def test_earth_literal_scan_flags_each_form(tmp_path: Path) -> None:
