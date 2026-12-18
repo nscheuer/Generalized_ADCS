@@ -70,6 +70,47 @@ def so3_left_jacobian(vector: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
+def so3_left_jacobian_inverse(vector: np.ndarray) -> np.ndarray:
+    r"""Inverse of :func:`so3_left_jacobian`: ``I - [v x] / 2 + c [v x]^2``.
+
+    ``c = 1 / t^2 - (1 + cos t) / (2 t sin t)`` with ``t = |v|``. It is the
+    derivative of ``Log`` under a left perturbation:
+    ``Log(Exp(d) Exp(v)) = v + J_l(v)^-1 d`` to first order. The right
+    form is ``J_r(v)^-1 = J_l(-v)^-1``. Below 1e-2 rad the series
+    ``1/12 + t^2/720 + t^4/30240`` is used (next term under 1e-18); the
+    closed form cancels there. Singular at ``t = 2 pi``; finite up to pi,
+    which is as far as a rotation vector from ``Log`` goes.
+    """
+    angle = np.sqrt(np.dot(vector, vector))
+    cross = skew(vector)
+    if angle < 1e-2:
+        square = angle * angle
+        c = 1.0 / 12.0 + square / 720.0 + square * square / 30240.0
+    else:
+        c = 1.0 / angle**2 - (1.0 + np.cos(angle)) / (2.0 * angle * np.sin(angle))
+    return np.eye(3) - 0.5 * cross + c * (cross @ cross)
+
+
+@njit(cache=True, nogil=True)
+def quaternion_error_jacobian(q: np.ndarray) -> np.ndarray:
+    r"""Left rotation vector of a change in the four raw components of ``q``.
+
+    The 3x4 matrix ``2 [-v | w I + [v x]] / |q|`` of the unit quaternion
+    ``(w, v) = q / |q|``: a change ``dq`` normalises to ``Exp(e) * q / |q|``
+    with ``e`` this matrix times ``dq``, to first order. It annihilates
+    ``q``, so it includes the normalisation. A seven-state Jacobian in the
+    raw components is the left-error Jacobian times this matrix.
+    """
+    norm = np.sqrt(np.dot(q, q))
+    w = q[0] / norm
+    v = q[1:4] / norm
+    result = np.empty((3, 4))
+    result[:, 0] = -2.0 * v / norm
+    result[:, 1:] = 2.0 * (w * np.eye(3) + skew(v)) / norm
+    return result
+
+
+@njit(cache=True, nogil=True)
 def attitude_vector_jacobian_angle(vector: np.ndarray, delta_angle: np.ndarray) -> np.ndarray:
     rotated = quaternion_to_dcm(rotation_vector_to_quaternion(delta_angle)) @ vector
     return -skew(rotated) @ so3_left_jacobian(delta_angle)
