@@ -810,7 +810,14 @@ def simulate_mc(
             cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
     context = _mc_context(
-        environment, base_solver, resultsformat, backend, is_constellation, models, overrides, onboard_inputs
+        environment,
+        base_solver,
+        resultsformat,
+        backend,
+        is_constellation,
+        models,
+        overrides,
+        onboard_inputs,
     )
 
     runs: list[SimulationResult | None] = [None] * n_runs

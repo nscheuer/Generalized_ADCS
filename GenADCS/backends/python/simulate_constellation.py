@@ -434,7 +434,11 @@ def simulate_constellation(
             zip(sat_list, dyn_list, state_list, model_list, strict=True)
         ):
             member_format = with_orbit_record(requested_format, sat)
-            with member_scope(i), fleet_weather_checked(environment, st), fleet_member_biases(sat, member_format):
+            with (
+                member_scope(i),
+                fleet_weather_checked(environment, st),
+                fleet_member_biases(sat, member_format),
+            ):
                 single = simulate(
                     sat,
                     environment,
