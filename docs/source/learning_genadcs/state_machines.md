@@ -109,7 +109,10 @@ and monitors you configure can act on that reading.
 Both visibility triggers use geodetic latitude and longitude in degrees.
 For a station 3,571 metres above the WGS84 ellipsoid, pass `alt_km=3.571`.
 The orbital altitude thresholds `AltitudeAbove` and `AltitudeBelow` instead
-take `alt_m` in metres above the configured spherical radius.
+take `alt_m` in metres. The OBC subtracts
+`environment.planetary_body.reference_radius` (6,378,137 m for default Earth)
+from the magnitude of the onboard position. Changing this spherical radius
+does not change the WGS84 geometry of a ground station.
 
 ### Switching to a backup estimator
 

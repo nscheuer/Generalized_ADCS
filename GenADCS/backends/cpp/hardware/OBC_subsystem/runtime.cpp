@@ -267,11 +267,12 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
     }
   }
   refresh_next_timed(target, obc, work);
-  // A latched fault suspends monitoring, so no ACE window can span it.
-  // Keep uninterrupted windows across normal submode switches.
-  if (work[3] != 0.0 || obc.state_root[prev] != obc.state_root[tgt]) {
-    for (std::size_t i = after_base + n_after; i < work.size(); ++i) {
-      work[i] = -1.0;
+  // Each ACE timer follows its monitor's scope. A latched fault suspends all monitors.
+  for (std::size_t i = 0; i < obc.fdir_monitor_ace_slot.size(); ++i) {
+    const int slot = obc.fdir_monitor_ace_slot[i];
+    if (slot >= 0 &&
+        (work[3] != 0.0 || !obc.fdir_monitor_scope[i][prev] || !obc.fdir_monitor_scope[i][tgt])) {
+      work[static_cast<std::size_t>(slot)] = -1.0;
     }
   }
   const int adcs_m = obc.state_adcs_mode[static_cast<std::size_t>(target)];
@@ -337,6 +338,11 @@ struct ModeTree {
         add_leaf(mode.name, mode, nullptr, root);
       }
       for (const Mode &submode : mode.submodes) {
+        if (!submode.submodes.empty()) {
+          throw std::invalid_argument("OBC supports at most two mode levels. Flatten " + mode.name +
+                                      "." + submode.name + "." + submode.submodes.front().name +
+                                      " before simulation.");
+        }
         add_leaf(mode.name + "." + submode.name, submode, &mode, root);
       }
     }
@@ -911,14 +917,19 @@ void set_command_timeline(const OBCSubsystem &obc, CommandCodes &commands,
 std::vector<bool> states_named(const std::vector<std::string> &names,
                                const ModeTree &tree) {
   std::vector<bool> marked(tree.size(), false);
-  for (std::size_t i = 0; i < tree.size(); ++i) {
-    const Mode &leaf = *tree.modes[i];
-    const Mode *parent = tree.parents[i];
-    const std::string &root = parent != nullptr ? parent->name : leaf.name;
-    marked[i] = std::any_of(
-        names.begin(), names.end(), [&](const std::string &name) {
-          return name == tree.names[i] || name == leaf.name || name == root;
-        });
+  for (const std::string &name : names) {
+    bool found = false;
+    for (std::size_t i = 0; i < tree.size(); ++i) {
+      const Mode *parent = tree.parents[i];
+      if (name == tree.names[i] || name == tree.modes[i]->name ||
+          (parent != nullptr && name == parent->name)) {
+        marked[i] = true;
+        found = true;
+      }
+    }
+    if (!found) {
+      throw std::invalid_argument("ACEMonitor.modes contains unknown mode '" + name + "'");
+    }
   }
   return marked;
 }
@@ -1160,7 +1171,7 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
   }
   const Eigen::Vector3d r_sat = y.segment<3>(7);
   const double r_norm = r_sat.norm();
-  const double alt_m = r_norm - R_EARTH_M;
+  const double alt_m = r_norm - obc.reference_radius_m;
   for (int op_i = op_start; op_i < op_end; ++op_i) {
     const auto idx = static_cast<std::size_t>(op_i);
     const int kind = obc.cond_op_kind[idx];

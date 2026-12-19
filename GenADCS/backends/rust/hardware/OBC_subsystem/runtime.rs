@@ -89,6 +89,7 @@ pub struct PlaceEcef {
 #[derive(Clone, Debug)]
 pub struct OBCRuntime {
     pub enabled: bool,
+    pub reference_radius_m: f64,
     pub initial_state: usize,
     pub n_states: usize,
     pub tc_trans_start: Vec<usize>,
@@ -122,8 +123,7 @@ pub struct OBCRuntime {
     pub state_rw_mask: Vec<Vec<i8>>,
     pub state_mtq_mask: Vec<Vec<i8>>,
     pub state_thruster_mask: Vec<Vec<i8>>,
-    /// Top-level mode index per OBC state; an ACE debounce timer resets when the
-    /// top-level mode changes.
+    /// Top-level mode index per OBC state.
     pub state_root: Vec<usize>,
     pub tc_trans_sensor_mask: Vec<Vec<i8>>,
     pub tc_trans_rw_mask: Vec<Vec<i8>>,
@@ -178,6 +178,7 @@ pub struct OBCRuntime {
 fn disabled_runtime() -> OBCRuntime {
     OBCRuntime {
         enabled: false,
+        reference_radius_m: R_EARTH_M,
         initial_state: 0,
         n_states: 0,
         tc_trans_start: Vec::new(),
@@ -373,7 +374,7 @@ struct ModeTree<'a> {
 }
 
 impl<'a> ModeTree<'a> {
-    fn new(top_modes: &'a [Mode]) -> Self {
+    fn new(top_modes: &'a [Mode]) -> Result<Self, String> {
         let mut tree = Self {
             by_name: top_modes.iter().map(|m| (m.name.clone(), m)).collect(),
             names: Vec::new(),
@@ -388,10 +389,16 @@ impl<'a> ModeTree<'a> {
             }
             for submode in &mode.submodes {
                 let name = format!("{}.{}", mode.name, submode.name);
+                if let Some(child) = submode.submodes.first() {
+                    return Err(format!(
+                        "OBC supports at most two mode levels. Flatten {name}.{} before simulation.",
+                        child.name
+                    ));
+                }
                 tree.add_leaf(name, submode, Some(mode), root);
             }
         }
-        tree
+        Ok(tree)
     }
 
     fn add_leaf(&mut self, name: String, leaf: &'a Mode, parent: Option<&'a Mode>, root: usize) {
@@ -965,16 +972,23 @@ fn set_command_timeline(
 }
 
 /// Marks states whose full name, own name or top-level mode is in `names`.
-fn states_named(names: &[String], tree: &ModeTree) -> Vec<bool> {
-    (0..tree.len())
-        .map(|idx| {
+fn states_named(names: &[String], tree: &ModeTree) -> Result<Vec<bool>, String> {
+    let mut marked = vec![false; tree.len()];
+    for name in names {
+        let mut found = false;
+        for (idx, flag) in marked.iter_mut().enumerate() {
             let leaf = tree.modes[idx];
             let root = tree.parents[idx].unwrap_or(leaf);
-            names
-                .iter()
-                .any(|name| [&tree.names[idx], &leaf.name, &root.name].contains(&name))
-        })
-        .collect()
+            if [&tree.names[idx], &leaf.name, &root.name].contains(&name) {
+                *flag = true;
+                found = true;
+            }
+        }
+        if !found {
+            return Err(format!("ACEMonitor.modes contains unknown mode '{name}'"));
+        }
+    }
+    Ok(marked)
 }
 
 /// Fills the monitor table; ACE clocks start at work slot `ace_timer_base`.
@@ -1006,7 +1020,7 @@ fn set_fdir(
                     next_ace_slot += 1;
                 }
                 if let Some(modes) = &m.modes {
-                    scope = states_named(modes, tree);
+                    scope = states_named(modes, tree)?;
                 }
                 (FDIR_ACE, m.max_ace, &m.target_mode)
             }
@@ -1069,7 +1083,7 @@ pub fn prepare_obc_with_rw_limits(
         mtqs: mtq_names,
         thrusters: thruster_names,
     };
-    let tree = ModeTree::new(&sm.modes);
+    let tree = ModeTree::new(&sm.modes)?;
 
     let mut rt = disabled_runtime();
     rt.enabled = true;
@@ -1228,11 +1242,14 @@ fn enter_state(
         }
     }
     refresh_next_timed(target, obc, work);
-    // A latched fault suspends monitoring, so no ACE window can span it.
-    // Keep uninterrupted windows across normal submode switches.
-    if work[3] != 0.0 || obc.state_root[prev] != obc.state_root[target] {
-        for slot in work.iter_mut().skip(after_base + obc.n_after_timers) {
-            *slot = -1.0;
+    // Each ACE timer follows its monitor's scope. A latched fault suspends all monitors.
+    for (i, &slot) in obc.fdir_monitor_ace_slot.iter().enumerate() {
+        if slot >= 0
+            && (work[3] != 0.0
+                || !obc.fdir_monitor_scope[i][prev]
+                || !obc.fdir_monitor_scope[i][target])
+        {
+            work[slot as usize] = -1.0;
         }
     }
     let adcs_m = obc.state_adcs_mode[target];
@@ -1343,7 +1360,7 @@ fn eval_cond_rpn(
         }
     }
     let r_norm = (y[7] * y[7] + y[8] * y[8] + y[9] * y[9]).sqrt();
-    let alt_m = r_norm - R_EARTH_M;
+    let alt_m = r_norm - obc.reference_radius_m;
     for idx in op_start..op_end {
         let kind = obc.cond_op_kind[idx];
         let param = obc.cond_op_param[idx];

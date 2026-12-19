@@ -155,6 +155,13 @@ pub(super) fn array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<P
         .into())
 }
 
+/// Common three-axis sensor configuration; noise is a 3 x 3 covariance.
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment map
+/// body axes to sensor axes in that order and are normalized. saturation_value must be positive.
+/// bias is a constant 3-vector or a GenADCS Bias model; the sensor keeps a copy of the model in
+/// bias_model, and bias is always the current bias vector. The keyword-only owner names the
+/// sensor in bias-model size errors (default "Sensor").
 #[pyclass(name = "Sensor")]
 pub struct PySensor {
     inner: Sensor,
@@ -163,7 +170,7 @@ pub struct PySensor {
 #[pymethods]
 impl PySensor {
     #[new]
-    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
+    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false, *, owner=None))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -173,6 +180,7 @@ impl PySensor {
         noise: &PyAny,
         bias: &PyAny,
         estimate_bias: bool,
+        owner: Option<&str>,
     ) -> PyResult<Self> {
         let position = vector::<3>(py, position, "position")?;
         let orientation = vector::<4>(py, orientation, "orientation")?;
@@ -194,7 +202,10 @@ impl PySensor {
         .map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
-                .set_bias_model(&model, "Sensor")
+                .set_bias_model(
+                    &model,
+                    owner.filter(|name| !name.is_empty()).unwrap_or("Sensor"),
+                )
                 .map_err(PyValueError::new_err)?;
         }
         inner.estimate_bias = estimate_bias;
@@ -265,6 +276,10 @@ impl PySensor {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
+    ///
+    /// Drift plus a random-walk step of the bias model. Without a draw the model's own Philox stream
+    /// is used.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -296,6 +311,7 @@ impl PySensor {
         self.inner.estimate_bias = value;
     }
 
+    /// Return whether the sensor is enabled; the base sensor has no visibility limits.
     fn availability(&self) -> bool {
         self.inner.availability()
     }

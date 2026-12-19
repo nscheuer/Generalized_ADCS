@@ -42,6 +42,8 @@ class CoarseSunSensor:
 
     ``normal`` is expressed in sensor coordinates. ``noise_variance`` is the
     scalar measurement variance, and ``fov_half_angle`` is in radians.
+    The cone admits direct sunlight and the point Earth reflection separately.
+    Outside both cones the diode still reports electronic bias and noise.
 
     Earthshine (Earth albedo). A photodiode cannot tell direct sunlight from
     sunlight reflected off the Earth. With ``albedo`` :math:`a > 0` the clean
@@ -175,6 +177,7 @@ class CoarseSunSensor:
             self.sensitivity,
             self.albedo,
             self.earth_radius,
+            self.fov_half_angle,
         )
 
     def _earthshine(
@@ -204,6 +207,7 @@ class CoarseSunSensor:
             self.sensitivity,
             parameter,
             kind,
+            self.fov_half_angle,
         )
         if position is None or self.albedo == 0.0:
             return result
@@ -219,6 +223,7 @@ class CoarseSunSensor:
             self.earth_radius,
             parameter,
             kind,
+            self.fov_half_angle,
         )
 
     def advance_bias(
@@ -248,6 +253,7 @@ class CoarseSunSensor:
             False,
             None,
             earthshine,
+            self.fov_half_angle,
         )
 
     def noiseless_biasfree_measurement(
@@ -270,6 +276,7 @@ class CoarseSunSensor:
             False,
             None,
             self._earthshine(sun_inertial, attitude, position),
+            self.fov_half_angle,
         )
 
     def noiseless_biased_measurement(
@@ -293,6 +300,7 @@ class CoarseSunSensor:
             False,
             None,
             earthshine,
+            self.fov_half_angle,
         )
 
     def noisy_biasfree_measurement(
@@ -316,6 +324,7 @@ class CoarseSunSensor:
             True,
             next_draw(self, 1),
             earthshine,
+            self.fov_half_angle,
         )
 
     def noisy_biased_measurement(
@@ -339,6 +348,7 @@ class CoarseSunSensor:
             True,
             next_draw(self, 1),
             earthshine,
+            self.fov_half_angle,
         )
 
     def jacobian_bias(self) -> float:
