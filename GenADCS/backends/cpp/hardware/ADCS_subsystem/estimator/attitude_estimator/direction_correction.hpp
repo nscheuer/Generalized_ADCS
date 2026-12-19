@@ -4,6 +4,7 @@
 #include "attitude_mekf.hpp"
 #include "censored_measurement.hpp"
 #include "innovation.hpp"
+#include "saturation.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -193,6 +194,8 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
                                     attitude.normalized().toRotationMatrix() *
                                     sensor.reference;
   if (sensor.code == SENSOR_MAGNETOMETER) {
+    if (!clipped)
+      return direction + sensor.bias;
     return (direction + sensor.bias)
         .cwiseMax(-sensor.saturation)
         .cwiseMin(sensor.saturation);
@@ -251,7 +254,7 @@ inline Eigen::MatrixXd direction_attitude_jacobian(const Sensor &sensor, const E
   if (sensor.code == SENSOR_MAGNETOMETER) {
     h = rotated;
     for (Eigen::Index row = 0; row < 3; ++row)
-      if (!(std::abs(expected[row]) < sensor.saturation))
+      if (clipped && !(std::abs(expected[row]) < sensor.saturation))
         h.row(row).setZero();
   } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     h = Eigen::MatrixXd::Zero(1, 3);
@@ -392,15 +395,16 @@ inline Eigen::MatrixXd direction_factor(Eigen::MatrixXd p) {
   return l;
 }
 
-inline DirectionCorrection correct_direction(const State &prior,
-                                             const Sensor &sensor,
+inline DirectionCorrection correct_direction(const State &prior, const Sensor &sensor,
                                              const Eigen::VectorXd &observed,
-                                             bool compute_nis = false) {
+                                             bool compute_nis = false,
+                                             SaturationAdjustment *adjustment = nullptr) {
   const bool full = prior.covariance.rows() == 7;
   const int n = full ? 7 : 6;
   const Eigen::Index width = observed.size();
   // The coarse Sun sensor is linearised before its clip; see below.
-  const bool clipped = sensor.code != SENSOR_COARSE_SUN_SENSOR;
+  const bool saturated = saturated_vector(sensor, observed);
+  const bool clipped = sensor.code != SENSOR_COARSE_SUN_SENSOR && !latent_field(sensor);
   Eigen::VectorXd expected =
       direction_prediction(sensor, prior.quaternion, clipped);
   if (!expected.allFinite() || !observed.allFinite())
@@ -430,6 +434,13 @@ inline DirectionCorrection correct_direction(const State &prior,
       sensor.noise_cholesky.topLeftCorner(width, width).transpose();
   if (sensor.code == SENSOR_COARSE_SUN_SENSOR)
     r(0, 0) = coarse_sun_noise;
+  if (saturated) {
+    const auto result = condition_linear(sensor, observed, prior.covariance, h, residual, r);
+    if (adjustment)
+      *adjustment = result;
+    if (!result.any())
+      return {prior, {}, {}, {}, {}, std::numeric_limits<double>::quiet_NaN()};
+  }
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
   Eigen::MatrixXd gain;
   double nis = std::numeric_limits<double>::quiet_NaN();

@@ -156,10 +156,9 @@ Eigen::Matrix4d normalization_jacobian(const Eigen::Vector4d &v) {
   return Eigen::Matrix4d::Identity() / m - v * v.transpose() / (m * m * m);
 }
 
-Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
-                                         const Eigen::Vector4d &q,
-                                         const Eigen::VectorXd &bias_override,
-                                         bool use_override) {
+Eigen::VectorXd direction_prediction_aug(const Sensor &sensor, const Eigen::Vector4d &q,
+                                         const Eigen::VectorXd &bias_override, bool use_override,
+                                         bool clipped) {
   Sensor s = sensor;
   if (use_override) {
     if (sensor.code == SENSOR_MAGNETOMETER) {
@@ -171,7 +170,7 @@ Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
       s.bias[1] = bias_override[1];
     }
   }
-  return direction_prediction(s, q);
+  return direction_prediction(s, q, clipped);
 }
 
 struct AugCorrection {
@@ -677,16 +676,19 @@ AugmentedState step_impl(
         use_override ? Eigen::VectorXd(st.aug_state.segment(b_off, width))
                      : Eigen::VectorXd::Zero(width);
 
+    const bool saturated = saturated_vector(sensor, observed);
+    const bool latent = latent_field(sensor);
     const Eigen::VectorXd expected =
-        direction_prediction_aug(sensor, st.quaternion, b_est, use_override);
+        direction_prediction_aug(sensor, st.quaternion, b_est, use_override, !latent);
     if (!expected.allFinite()) {
       continue;
     }
 
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n_total);
-    h.leftCols(3) = direction_attitude_jacobian(sensor, st.quaternion, expected, true, false);
+    h.leftCols(3) = direction_attitude_jacobian(sensor, st.quaternion, expected, !latent, false);
     if (use_override) {
-      const Eigen::VectorXd columns = direction_bias_jacobian(sensor, expected);
+      const Eigen::VectorXd columns =
+          latent ? Eigen::VectorXd::Ones(3) : direction_bias_jacobian(sensor, expected);
       for (int j = 0; j < width; ++j) {
         h(j, 6 + b_off + j) = columns[j];
       }
@@ -712,8 +714,16 @@ AugmentedState step_impl(
         ? std::nullopt
         : magnetic_projection(sensor, expected, observed);
     try {
+      SaturationAdjustment adjustment;
+      if (saturated) {
+        adjustment = condition_linear(sensor, observed, st.covariance, h, residual, r_cov);
+        if (!adjustment.any())
+          continue;
+      }
       st = correct_sensor(st, residual, h, r_cov, log,
                           projection ? &*projection : nullptr);
+      if (log && saturated)
+        adjustment.mask(log->row, log->innovation, log->covariance, log->residual);
     } catch (const EstimatorFailure &) {
       throw;
     } catch (const std::invalid_argument &e) {
@@ -746,8 +756,7 @@ AugmentedState step_impl(
     const Q mounting_q =
         (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
     const Eigen::Matrix3d mount = mounting_q.toRotationMatrix();
-    const Eigen::Matrix3d noise =
-        sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+    Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, n_total);
     Eigen::Vector3d residual;
     if (kind == SENSOR_GYROSCOPE) {
@@ -768,7 +777,15 @@ AugmentedState step_impl(
     }
 
     try {
+      SaturationAdjustment adjustment;
+      if (saturated_vector(sensor, value)) {
+        adjustment = condition_linear(sensor, value, st.covariance, h, residual, noise);
+        if (!adjustment.any())
+          continue;
+      }
       st = correct_sensor(st, residual, h, noise, log);
+      if (log)
+        adjustment.mask(log->row, log->innovation, log->covariance, log->residual);
       detail::clamp_inertia_augmented(st.aug_state, aug_meta);
     } catch (const EstimatorFailure &) {
       throw;

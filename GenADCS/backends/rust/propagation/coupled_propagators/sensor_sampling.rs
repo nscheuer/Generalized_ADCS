@@ -1,4 +1,7 @@
 //! Batched native sensor evaluation and PyO3 helpers for in-loop SimulationSampler.
+use super::process_model::{
+    ProcessModel, Propagation, PropagationOptions, SaturationSettings, RESIDUAL_DIPOLE, SRP,
+};
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
@@ -9,9 +12,6 @@ use super::{
         SENSOR_MAGNETOMETER, SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
-};
-use super::process_model::{
-    ProcessModel, Propagation, PropagationOptions, RESIDUAL_DIPOLE, SRP,
 };
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
@@ -71,6 +71,20 @@ fn extract_augmented_runtime_state(
         sensor_bias_map,
         nominal_inertia,
     })
+}
+
+pub(super) fn saturation_for(estimator: Option<&PyAny>) -> PyResult<SaturationSettings> {
+    let Some(e) = estimator.filter(|e| !e.is_none()) else {
+        return Ok(SaturationSettings::default());
+    };
+    if !e.hasattr("saturation_policy")? {
+        return Ok(SaturationSettings::default());
+    }
+    SaturationSettings::new(
+        e.getattr("saturation_policy")?.extract()?,
+        e.getattr("saturation_inflation")?.extract()?,
+    )
+    .map_err(PyValueError::new_err)
 }
 
 /// Read the propagation options from an estimator object.
@@ -870,6 +884,7 @@ pub(super) fn build_sampler_and_runtime(
         sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
         sampler.set_estimator_model(Some(model));
     }
+    sampler.set_saturation(saturation_for(estimator)?);
     Ok((sampler, r))
 }
 
@@ -1773,7 +1788,12 @@ pub fn sample_sensors(
             estimate_state_from_py(py, e, set.specs.len(), sensors, inertia)?
         }
     };
-    let estimator = estimate.map(|e| EstimatorRun::new(e, &set.specs, nees, times.len()));
+    let saturation = saturation_for(estimator)?;
+    let estimator = estimate.map(|e| {
+        let mut run = EstimatorRun::new(e, &set.specs, nees, times.len());
+        super::simulation_sampling::set_saturation(&mut run.config, saturation);
+        run
+    });
     let mut r = Runtime::from_py(py, runtime)?;
     if set.needs_sun() {
         load_sun_ephemeris(&mut r, runtime, environment)?;

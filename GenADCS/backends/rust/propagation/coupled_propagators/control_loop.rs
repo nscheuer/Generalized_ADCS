@@ -327,6 +327,7 @@ pub struct ControlLoopContext {
     /// The model satellite of each slot's estimator (each estimator owns its
     /// model; `None` is the plant). A switch loads the slot's model.
     slot_models: Vec<Option<ModelSatellite>>,
+    slot_saturation: Vec<super::process_model::SaturationSettings>,
     /// The slot of each ADCS mode.
     mode_slot: Vec<usize>,
     /// The slot loaded in the sampler (None before the first switch).
@@ -463,6 +464,7 @@ impl ControlLoopContext {
                 .collect(),
             slot_processes: vec![sampler.process.clone()],
             slot_models: vec![sampler.estimator_model.clone()],
+            slot_saturation: vec![sampler.saturation],
             mode_slot,
             active_slot: None,
             blocked_slot: None,
@@ -482,6 +484,14 @@ impl ControlLoopContext {
     /// the subsystem estimator's (`None`: that estimator assumes the plant).
     pub fn with_mode_models(mut self, mode_models: Vec<Option<ModelSatellite>>) -> Self {
         self.slot_models.extend(mode_models);
+        self
+    }
+
+    pub(super) fn with_mode_saturation(
+        mut self,
+        settings: Vec<super::process_model::SaturationSettings>,
+    ) -> Self {
+        self.slot_saturation.extend(settings);
         self
     }
 
@@ -895,6 +905,7 @@ impl ControlLoopContext {
                 }
                 // The estimator brings its own model satellite.
                 sampler.set_estimator_model(self.slot_models.get(slot).cloned().flatten());
+                sampler.set_saturation(self.slot_saturation.get(slot).copied().unwrap_or_default());
                 sampler.switch_estimator(
                     self.estimator_slots[slot].clone(),
                     self.slot_processes.get(slot).cloned().flatten(),

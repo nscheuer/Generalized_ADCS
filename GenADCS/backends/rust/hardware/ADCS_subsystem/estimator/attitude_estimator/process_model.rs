@@ -27,6 +27,9 @@
 
 use super::augmented_attitude_mekf::{build_inertia, AugmentedMeta};
 use super::base::{Mat3, Mat6};
+use crate::runtime_codes::{
+    SATURATION_AS_REPORTED, SATURATION_CENSORED, SATURATION_DISCARD, SATURATION_INFLATE,
+};
 use math_native::matrix_exponential::van_loan_discretize;
 use math_native::{
     cross3, dot3, matmul3, quaternion_derivative_native as quaternion_derivative, skew3 as skew,
@@ -114,9 +117,56 @@ impl Propagation {
     }
 }
 
+/// Gyroscope and magnetometer measurements share one policy per estimator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SaturationSettings {
+    pub name: &'static str,
+    pub code: u8,
+    pub inflation: Option<f64>,
+}
+
+impl Default for SaturationSettings {
+    fn default() -> Self {
+        Self {
+            name: "discard",
+            code: SATURATION_DISCARD,
+            inflation: None,
+        }
+    }
+}
+
+impl SaturationSettings {
+    pub fn new(policy: &str, inflation: Option<f64>) -> Result<Self, &'static str> {
+        let (name, code) = match policy {
+            "as_reported" => ("as_reported", SATURATION_AS_REPORTED),
+            "discard" => ("discard", SATURATION_DISCARD),
+            "censored" => ("censored", SATURATION_CENSORED),
+            "inflate" => ("inflate", SATURATION_INFLATE),
+            _ => {
+                return Err(
+                    "saturation_policy must be one of ('as_reported', 'discard', 'censored', 'inflate')",
+                )
+            }
+        };
+        if policy == "inflate" {
+            if !inflation.is_some_and(|v| v.is_finite() && v > 1.) {
+                return Err("saturation_inflation must be finite and greater than 1 for inflate");
+            }
+        } else if inflation.is_some() {
+            return Err("saturation_inflation requires saturation_policy='inflate'");
+        }
+        Ok(Self {
+            name,
+            code,
+            inflation,
+        })
+    }
+}
+
 /// User options shared by the plain filters.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct PropagationOptions {
+    pub saturation: SaturationSettings,
     pub propagation: Propagation,
     /// Estimator inertia including wheel rotors; `None` uses the satellite's.
     pub inertia: Option<Mat3>,
@@ -150,6 +200,7 @@ impl PropagationOptions {
             }
         }
         Ok(Self {
+            saturation: SaturationSettings::default(),
             propagation,
             inertia,
             disturbance_torques,

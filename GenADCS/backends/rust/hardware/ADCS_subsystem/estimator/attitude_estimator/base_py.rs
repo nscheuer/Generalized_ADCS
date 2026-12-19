@@ -4,6 +4,17 @@ use pyo3::prelude::*;
 use super::base::{AttitudeEstimator, Mat3};
 use super::process_model::PropagationOptions;
 
+macro_rules! saturation_help {
+    () => {
+        "saturation_policy controls gyro and magnetometer axes at their limits.
+'discard' (default) skips clipped axes. 'as_reported' uses the reported values.
+'censored' uses a one-sided observation. 'inflate' multiplies the affected
+noise variances by saturation_inflation, a finite factor greater than one
+required only for 'inflate'. The raw sensor readings stay unchanged."
+    };
+}
+pub(super) use saturation_help;
+
 /// Convert the plain filters' propagation keyword arguments.
 pub(crate) fn propagation_options(
     py: Python<'_>,
@@ -93,6 +104,8 @@ fn as_array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<PyObject>
 /// disturbance_torques names the modelled disturbance torques and control_noise is the one-sigma
 /// command noise per actuator, wheels in N m then magnetorquers in A m^2. record names the
 /// diagnostic fields to record.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeEstimator", subclass)]
 pub struct PyAttitudeEstimator {
     pub(crate) inner: AttitudeEstimator,
@@ -101,7 +114,7 @@ pub struct PyAttitudeEstimator {
 #[pymethods]
 impl PyAttitudeEstimator {
     #[new]
-    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None))]
+    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -114,9 +127,14 @@ impl PyAttitudeEstimator {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<Self> {
-        let options =
+        let mut options =
             propagation_options(py, propagation, inertia, disturbance_torques, control_noise)?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6>(py, covariance, "covariance")?;
@@ -153,6 +171,14 @@ impl PyAttitudeEstimator {
     #[getter]
     fn disturbance_torques(&self, py: Python<'_>) -> PyObject {
         pyo3::types::PyTuple::new(py, self.inner.options.disturbance_torques.clone()).into()
+    }
+    #[getter]
+    fn saturation_policy(&self) -> &'static str {
+        self.inner.options.saturation.name
+    }
+    #[getter]
+    fn saturation_inflation(&self) -> Option<f64> {
+        self.inner.options.saturation.inflation
     }
     #[getter]
     fn control_noise(&self, py: Python<'_>) -> PyResult<PyObject> {

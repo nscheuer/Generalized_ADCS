@@ -591,6 +591,9 @@ def decode_object(entry: dict, ctx: _Context):
         config = {**config, "constrain_roll": True}
     if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
         raise CodecError(f"{name} must be marked for reattachment")
+    # Older saved filters treated clipped measurements as ordinary readings.
+    if "saturation_policy" in known and "saturation_policy" not in config:
+        config = {**config, "saturation_policy": "as_reported"}
     # The first version 1 files predate dynamics propagation. Their plain
     # filters always assumed constant rate, even for asymmetric satellites.
     if (name in {"AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF",

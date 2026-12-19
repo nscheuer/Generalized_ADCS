@@ -17,6 +17,8 @@ use math_native::{
     rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
 };
 
+use super::saturation::{mask_diagnostics, Saturation};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
     pub base: AttitudeEstimator,
@@ -319,12 +321,24 @@ pub fn step_process(
             }
         }
         let res = if kind == SENSOR_GYROSCOPE {
-            let measured = [
-                value[0] - config.bias[i][0],
-                value[1] - config.bias[i][1],
-                value[2] - config.bias[i][2],
-            ];
-            correct_gyro(q, w, p, measured, dcm(mounting_q), covariance)
+            let mount = dcm(mounting_q);
+            let predicted = mul3v(mount, w);
+            let mut h = [[0.0; 6]; 3];
+            let mut residual = [0.0; 3];
+            for a in 0..3 {
+                h[a][3..].copy_from_slice(&mount[a]);
+                residual[a] = value[a] - config.bias[i][a] - predicted[a];
+            }
+            let mut saturation = Saturation::new(config, i, value);
+            if !saturation.linear(
+                p.as_flattened(),
+                h.as_flattened_mut(),
+                &mut residual,
+                covariance.as_flattened_mut(),
+            ) {
+                continue;
+            }
+            correct(q, w, p, residual, h, covariance)
         } else {
             correct_star_tracker(
                 q,
@@ -471,6 +485,7 @@ pub fn step_diagnostics_process(
                     out[60 + a * 3 + b] = if b < m { corr.gain[a][b] } else { f64::NAN };
                 }
             }
+            mask_diagnostics(&mut out, 43, corr.discarded);
             q = corr.quaternion;
             w = corr.rate;
             p = corr.covariance;
@@ -478,7 +493,7 @@ pub fn step_diagnostics_process(
         }
         let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
         let rotation = dcm(mount);
-        let residual = if kind == SENSOR_GYROSCOPE {
+        let mut residual = if kind == SENSOR_GYROSCOPE {
             let predicted = mul3v(rotation, w);
             std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
         } else {
@@ -498,6 +513,15 @@ pub fn step_diagnostics_process(
                     .map(|k| config.noise_cholesky[i][a][k] * config.noise_cholesky[i][b][k])
                     .sum();
             }
+        }
+        let mut saturation = Saturation::new(config, i, value);
+        if !saturation.linear(
+            p.as_flattened(),
+            h.as_flattened_mut(),
+            &mut residual,
+            r.as_flattened_mut(),
+        ) {
+            continue;
         }
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
@@ -522,6 +546,7 @@ pub fn step_diagnostics_process(
                 out[60 + a * 3 + b] = gain[a][b];
             }
         }
+        mask_diagnostics(&mut out, 43, saturation.discarded());
         q = qn;
         w = wn;
         p = pn;
