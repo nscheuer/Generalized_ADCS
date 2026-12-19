@@ -12,6 +12,37 @@ namespace {
 
 using detail::Q;
 
+// Bound the row sums of |L^-1 D| by forward substitution, D^2 = diag(P).
+// Their squared sum bounds the inverse correlation spectral norm. If this
+// cannot certify a minimum eigenvalue above 1e-8, recheck P as usual.
+void retain_factor(Eigen::MatrixXd *live, Eigen::MatrixXd &lower, const Eigen::MatrixXd &p) {
+  if (!live)
+    return;
+  live->resize(0, 0);
+  Eigen::VectorXd bound(lower.rows());
+  double total = 0.0;
+  for (Eigen::Index i = 0; i < lower.rows(); ++i) {
+    if (!(lower(i, i) > 0.0 && p(i, i) > 0.0))
+      return;
+    double row = std::sqrt(p(i, i));
+    for (Eigen::Index j = 0; j < i; ++j)
+      row += std::abs(lower(i, j)) * bound(j);
+    bound(i) = row / lower(i, i);
+    total += bound(i) * bound(i);
+    if (!(total < 1e8))
+      return;
+  }
+  live->swap(lower);
+}
+
+Eigen::MatrixXd take_factor(const Eigen::MatrixXd &p, Eigen::MatrixXd *live) {
+  if (!live || live->rows() != p.rows() || live->cols() != p.cols())
+    return detail::cholesky_psd_dyn(p);
+  Eigen::MatrixXd factor;
+  live->swap(factor);
+  return factor;
+}
+
 Eigen::MatrixXd cholupdate_dyn(const Eigen::MatrixXd &s_mat,
                                const Eigen::VectorXd &vec, double sign,
                                bool innovation = false) {
@@ -339,15 +370,13 @@ AugmentedConfig AugmentedAttitudeSRUKF::build_augmented_config(
 }
 
 AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
-    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
-    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
-    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, double alpha, double beta, std::optional<double> kappa_in,
-    AugmentedProcess *process) {
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen::VectorXd &aug_in,
+    const Eigen::MatrixXd &p_in, const Eigen::Matrix3d &acceleration_psd,
+    const Eigen::VectorXd &aug_psd, const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt,
+    double alpha, double beta, std::optional<double> kappa_in, AugmentedProcess *process,
+    Eigen::MatrixXd *live_factor) {
   require_nonzero_quaternion(q_in);
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
@@ -361,29 +390,28 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
   Q q = detail::quat(q_in);
   Eigen::Vector3d w = w_in;
   Eigen::VectorXd aug_state = aug_in;
-  Eigen::MatrixXd s_mat = detail::cholesky_psd_dyn(p_in);
+  Eigen::MatrixXd s_mat = take_factor(p_in, live_factor);
   predict_sqrt_augmented(q, w, aug_state, s_mat, acceleration_psd, aug_psd,
                          aug_meta, nominal_inertia, applied_torque,
                          wheel_momentum, mag_field_i, dt, alpha, beta, kappa,
                          process);
   const Eigen::MatrixXd p_pred = s_mat * s_mat.transpose();
+  retain_factor(live_factor, s_mat, p_pred);
   return {detail::vec(q), w, std::move(aug_state),
           0.5 * (p_pred + p_pred.transpose())};
 }
 
 namespace {
-AugmentedState step_impl(
-    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
-    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
-    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, double dt,
-    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
-    const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
-    std::optional<double> kappa_in, const detail::AugmentedDiagnostics *log) {
+AugmentedState
+step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen::VectorXd &aug_in,
+          const Eigen::MatrixXd &p_in, const Eigen::Matrix3d &acceleration_psd,
+          const Eigen::VectorXd &aug_psd, const std::array<Eigen::Index, 8> &aug_meta,
+          const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
+          const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+          const Eigen::Vector3d &wheel_momentum, double dt, const Eigen::VectorXd &readings,
+          const std::vector<Sensor> &sensors, const Eigen::Vector3d *mag_field_i_override,
+          double alpha, double beta, std::optional<double> kappa_in,
+          const detail::AugmentedDiagnostics *log, Eigen::MatrixXd *live_factor) {
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
@@ -406,7 +434,7 @@ AugmentedState step_impl(
   Q q = detail::quat(q_in);
   Eigen::Vector3d w = w_in;
   Eigen::VectorXd aug_state = aug_in;
-  Eigen::MatrixXd s_mat = detail::cholesky_psd_dyn(p_in);
+  Eigen::MatrixXd s_mat = take_factor(p_in, live_factor);
 
   predict_sqrt_augmented(q, w, aug_state, s_mat, acceleration_psd, aug_psd,
                          aug_meta, nominal_inertia, applied_torque,
@@ -570,6 +598,7 @@ AugmentedState step_impl(
   }
 
   const Eigen::MatrixXd p_out = s_mat * s_mat.transpose();
+  retain_factor(live_factor, s_mat, p_out);
   return {detail::vec(q), w, std::move(aug_state),
           0.5 * (p_out + p_out.transpose())};
 }
@@ -589,10 +618,9 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
     std::optional<double> kappa) {
   require_nonzero_quaternion(q_in);
-  return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd,
-                   aug_meta, sensor_bias_map, nominal_inertia, applied_torque,
-                   wheel_momentum, dt, readings, sensors, mag_field_i_override,
-                   alpha, beta, kappa, nullptr);
+  return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+                   nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
+                   mag_field_i_override, alpha, beta, kappa, nullptr, nullptr);
 }
 
 std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeSRUKF::allocate_samples(
@@ -602,18 +630,18 @@ std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeSRUKF::allocate_samples(
 }
 
 void AugmentedAttitudeSRUKF::update_sample(
-    AugmentedState &current, const Eigen::Matrix3d &acceleration_psd,
-    const AugmentedConfig &config, const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
-    const std::vector<Sensor> &sensors,
-    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    double alpha, double beta, std::optional<double> kappa) {
+    AugmentedState &current, const Eigen::Matrix3d &acceleration_psd, const AugmentedConfig &config,
+    const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+    const Eigen::Vector3d &mag_field_i, double dt, const Eigen::VectorXd &truth,
+    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row, double alpha, double beta,
+    std::optional<double> kappa, Eigen::MatrixXd *live_factor) {
   const detail::AugmentedDiagnostics log(output, row);
-  current = step_impl(current.quaternion, current.rate, current.aug_state, current.covariance,
-                      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
-                      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
-                      &mag_field_i, alpha, beta, kappa, log.requested() ? &log : nullptr);
+  current =
+      step_impl(current.quaternion, current.rate, current.aug_state, current.covariance,
+                acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
+                config.nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
+                &mag_field_i, alpha, beta, kappa, log.requested() ? &log : nullptr, live_factor);
   detail::store_augmented_sample_diagnostics(current, config, truth, output, row);
 }
 

@@ -297,7 +297,7 @@ def estimator_tick(
             jd,
             dt,
             p,
-            (aug_state, aug_psd, aug_meta, live.previous_wheel_momenta),
+            (aug_state, aug_psd, aug_meta, live.previous_wheel_momenta, live.srukf_factor),
             orbit_state,
         )
         if ok:
@@ -324,6 +324,7 @@ def estimator_tick(
                     flags=estimator_flags,
                     diagnostics=estimates[row, 43:78],
                     skipped=live.skipped,
+                    srukf_factor=live.srukf_factor,
                 )
             except NUMERICAL_FAILURE:
                 ok = False

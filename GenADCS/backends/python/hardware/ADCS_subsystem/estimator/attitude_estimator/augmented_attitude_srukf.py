@@ -90,7 +90,7 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
 
 
 @njit(cache=True, nogil=True)
-def _predict_sqrt_augmented(
+def predict_sqrt_augmented(
     q: np.ndarray,
     w: np.ndarray,
     aug_state: np.ndarray,
@@ -106,7 +106,7 @@ def _predict_sqrt_augmented(
     alpha: float,
     beta: float,
     kappa: float,
-    dynamics=None,
+    dynamics: tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
@@ -184,7 +184,7 @@ def predict_augmented_srukf(
     else:
         kappa_n = kappa
     s_in = _cholesky_psd(p)
-    q_mean, w_mean, aug_mean, s_pred = _predict_sqrt_augmented(
+    q_mean, w_mean, aug_mean, s_pred = predict_sqrt_augmented(
         q,
         w,
         aug_state,
@@ -304,6 +304,42 @@ def step_augmented_srukf(
 
 
 @njit(cache=True, nogil=True)
+def load_srukf_factor(p: np.ndarray, live: np.ndarray | None) -> np.ndarray:
+    """Consume a private factor once. An empty or invalidated slot needs repair checks."""
+    if live is None or live.size < p.size or live[0] == 0.0:
+        return _cholesky_psd(p)
+    lower = live[: p.size].copy().reshape(p.shape)
+    live[0] = 0.0
+    return lower
+
+
+@njit(cache=True, nogil=True)
+def store_srukf_factor(lower: np.ndarray, live: np.ndarray | None) -> np.ndarray:
+    """Keep the square root across simulation ticks if no eigenvalue repair is needed."""
+    p = lower @ lower.T
+    p = 0.5 * (p + p.T)
+    if live is not None and live.size >= p.size:
+        live[0] = 0.0
+        # Bound the absolute row sums of inv(L) D by forward substitution,
+        # where D contains the marginal standard deviations. The squared
+        # norm bounds the largest eigenvalue of the inverse correlation.
+        bound = np.empty(p.shape[0])
+        total = 0.0
+        for i in range(p.shape[0]):
+            if not (lower[i, i] > 0.0 and p[i, i] > 0.0):
+                return p
+            row = np.sqrt(p[i, i])
+            for j in range(i):
+                row += abs(lower[i, j]) * bound[j]
+            bound[i] = row / lower[i, i]
+            total += bound[i] * bound[i]
+            if not total < 1.0e8:
+                return p
+        live[: p.size] = lower.ravel()
+    return p
+
+
+@njit(cache=True, nogil=True)
 def _step_augmented_srukf(
     q: np.ndarray,
     w: np.ndarray,
@@ -326,14 +362,15 @@ def _step_augmented_srukf(
     flags: int,
     diagnostics: np.ndarray | None,
     skipped: np.ndarray | None,
+    live_factor: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if kappa is None:
         kappa_n = 3.0 - p.shape[0]
     else:
         kappa_n = kappa
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
-    s_mat = _cholesky_psd(p)
-    q, w, aug_state, s_mat = _predict_sqrt_augmented(
+    s_mat = load_srukf_factor(p, live_factor)
+    q, w, aug_state, s_mat = predict_sqrt_augmented(
         q,
         w,
         aug_state,
@@ -484,5 +521,4 @@ def _step_augmented_srukf(
                 diagnostics, flags & ~64, meas_width, residual, innovation, post, gain[:6]
             )
 
-    p_out = s_mat @ s_mat.T
-    return q, w, aug_state, 0.5 * (p_out + p_out.T)
+    return q, w, aug_state, store_srukf_factor(s_mat, live_factor)

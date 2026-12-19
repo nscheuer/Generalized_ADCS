@@ -588,9 +588,9 @@ void SimulationSampler::predict_augmented_interval(
         aug_ukf_->alpha, aug_ukf_->beta, aug_ukf_->kappa, &process);
   } else {
     s = est::AugmentedAttitudeSRUKF::predict_augmented_srukf(
-        s.quaternion, s.rate, s.aug_state, s.covariance, psd, cfg.aug_psd,
-        cfg.aug_meta, cfg.nominal_inertia, zero, zero, zero, dt,
-        aug_srukf_->alpha, aug_srukf_->beta, aug_srukf_->kappa, &process);
+        s.quaternion, s.rate, s.aug_state, s.covariance, psd, cfg.aug_psd, cfg.aug_meta,
+        cfg.nominal_inertia, zero, zero, zero, dt, aug_srukf_->alpha, aug_srukf_->beta,
+        aug_srukf_->kappa, &process, &augmented_factor_);
   }
 }
 
@@ -898,7 +898,7 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
       est::AugmentedAttitudeSRUKF::update_sample(
           aug_estimate_, estimator_->acceleration_psd, aug_config_, applied_torque, wheel_momentum,
           field, dt, state, readings_, devices_, scratch_, 0, aug_srukf_->alpha, aug_srukf_->beta,
-          aug_srukf_->kappa);
+          aug_srukf_->kappa, &augmented_factor_);
     }
     estimate_.quaternion = aug_estimate_.quaternion;
     estimate_.rate = aug_estimate_.rate;
@@ -1156,6 +1156,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
   }
   loaded_ = true;
   estimate_ = {target.quaternion, target.rate, target.covariance};
+  augmented_factor_.resize(0, 0);
   aug_estimate_ = target;
   if (!output_widths_.empty())
     allocate_estimator_fields();

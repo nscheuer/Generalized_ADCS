@@ -41,16 +41,13 @@ public:
       std::optional<Eigen::Matrix3d> satellite_inertia = std::nullopt) const;
 
   static AugmentedState predict_augmented_srukf(
-      const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-      const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
-      const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-      const std::array<Eigen::Index, 8> &aug_meta,
-      const Eigen::Matrix3d &nominal_inertia,
-      const Eigen::Vector3d &applied_torque,
-      const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-      double dt, double alpha = 1.0, double beta = 2.0,
-      std::optional<double> kappa = std::nullopt,
-      AugmentedProcess *process = nullptr);
+      const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+      const Eigen::MatrixXd &p, const Eigen::Matrix3d &acceleration_psd,
+      const Eigen::VectorXd &aug_psd, const std::array<Eigen::Index, 8> &aug_meta,
+      const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+      const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt,
+      double alpha = 1.0, double beta = 2.0, std::optional<double> kappa = std::nullopt,
+      AugmentedProcess *process = nullptr, Eigen::MatrixXd *live_factor = nullptr);
 
   static AugmentedState step_augmented_srukf(
       const Eigen::Vector4d &q, const Eigen::Vector3d &w,
@@ -70,15 +67,14 @@ public:
   allocate_samples(Eigen::Index rows, const std::set<std::string> &fields,
                    Eigen::Index n_bias = 0, Eigen::Index cov_size = 36);
 
-  static void update_sample(
-      AugmentedState &current, const Eigen::Matrix3d &acceleration_psd,
-      const AugmentedConfig &config, const Eigen::Vector3d &applied_torque,
-      const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-      double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
-      const std::vector<Sensor> &sensors,
-      std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-      double alpha = 1.0, double beta = 2.0,
-      std::optional<double> kappa = std::nullopt);
+  static void
+  update_sample(AugmentedState &current, const Eigen::Matrix3d &acceleration_psd,
+                const AugmentedConfig &config, const Eigen::Vector3d &applied_torque,
+                const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
+                double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
+                const std::vector<Sensor> &sensors, std::map<std::string, Eigen::MatrixXd> &output,
+                Eigen::Index row, double alpha = 1.0, double beta = 2.0,
+                std::optional<double> kappa = std::nullopt, Eigen::MatrixXd *live_factor = nullptr);
 
   static std::map<std::string, Eigen::MatrixXd> sample_augmented_srukf(
       const AugmentedAttitudeSRUKF &estimator, const Eigen::VectorXd &times,
