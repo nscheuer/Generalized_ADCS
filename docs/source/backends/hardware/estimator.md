@@ -16,7 +16,7 @@ Between sensor samples the plain and augmented filters (`AttitudeEKF`, `Attitude
 
   $$\dot{\boldsymbol{\omega}} = \mathbf{J}_\text{bus}^{-1}\left(\boldsymbol{\tau} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \textstyle\sum_i \mathbf{a}_i h_i)\right), \qquad \dot h_i = -u_i - J_{r,i}\,\mathbf{a}_i \cdot \dot{\boldsymbol{\omega}},$$
 
-  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The EKF and the MEKFs propagate the covariance with the exact derivative of this RK4 step; the UKFs propagate sigma points over the state. Every filter adds the same process noise: Van Loan's discretization of $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$ on the left-error Jacobian $\mathbf{F}$ at the prior mean, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$ with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`). $\boldsymbol{\Gamma} = \partial\mathbf{x}_{k+1}/\partial\mathbf{u}$ is the exact derivative of the RK4 step of the prior mean with respect to the held commands, through every stage and substep.
+  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the selected wheel momentum (encoder speed times assumed rotor inertia or explicit ideal momentum), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The EKF and the MEKFs propagate the covariance with the exact derivative of this RK4 step; the UKFs propagate sigma points over the state. Every filter adds the same process noise: Van Loan's discretization of $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$ on the left-error Jacobian $\mathbf{F}$ at the prior mean, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$ with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`). $\boldsymbol{\Gamma} = \partial\mathbf{x}_{k+1}/\partial\mathbf{u}$ is the exact derivative of the RK4 step of the prior mean with respect to the held commands, through every stage and substep.
 - `"constant_rate"` assumes a constant body rate with white angular acceleration of spectral density `acceleration_psd`, so the nominal state propagates as $\hat{\mathbf{q}}_{k+1} = \operatorname{Exp}(-\hat{\boldsymbol{\omega}}\,\Delta t) \otimes \hat{\mathbf{q}}_k$.
 
 By default the estimator inherits the simulated satellite's inertia. For
@@ -102,6 +102,14 @@ state represents the remaining body torque **after** the selected disturbances.
 The MEKF includes derivatives with respect to these parameters in its transition
 matrix. The UKF and SRUKF use each sigma point's own parameters. The random
 walks add their independent variances at the end of each prediction span.
+
+For dynamics prediction with wheels, `wheel_momentum="measured"` requires
+an enabled [speed sensor](actuators.md) on every wheel. The filter uses
+the sampled momentum as an input. It does not automatically increase its
+covariance to account for encoder errors. When estimating inertia, residual
+dipole or external torque with wheels, choose `wheel_momentum="ideal"`.
+Setup rejects measured inputs for these filters because differencing noisy
+readings would introduce correlated torque errors.
 
 When estimating any of those three quantities, the filter uses the observed
 wheel impulse so a motor at a limit cannot masquerade as an unknown disturbance.

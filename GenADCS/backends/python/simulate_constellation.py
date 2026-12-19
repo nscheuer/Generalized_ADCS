@@ -11,6 +11,7 @@ from typing import Any, cast
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
 
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.shared.onboard_inputs import (
     FleetInputs,
     flight_view,
@@ -348,9 +349,11 @@ def _prepare_members(
         model_sat = None if model_list[i] is sat else model_list[i]
         entry_models = entries_by_satellite[i]
 
+        flight = flight_view(sat, inputs[i], i)
         s_every = (
             sat.adcs.N
             if sat.adcs.sensors
+            or getattr(flight, "_wheel_speed_config", None) is not None
             or sat.adcs.estimator is not None
             or sat.adcs.controller is not None
             or sat.adcs.state_machine is not None
@@ -367,7 +370,6 @@ def _prepare_members(
         wheel_torque_limits = max_torque_limits(sat.adcs.reaction_wheels)
         bus_inertia = model_bus_inertia(rt)
 
-        flight = flight_view(sat, inputs[i], i)
         control = prepare_control_loop(
             flight,
             rt,
@@ -386,6 +388,7 @@ def _prepare_members(
             getattr(flight.adcs, "use_estimated_orbit", True),
             (model_sat if model_sat is not None else sat).adcs.sensors,
             flight,
+            model_sat,
         )
         if synchronous:
             prepared.append((y, s_every, s_cfg, s_err, control, orbit_rt))
@@ -517,6 +520,7 @@ def _initial_tick(
     """Sample, estimate and control at t = 0, as the single-satellite propagators do."""
     last_ff_t, last_ff_q, last_ff_w, last_ref_t = feedforward
     sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
+    sample_wheel_speeds(orbit_rt.wheels, y, sat_seed, 0, 0.0)
     orbit = orbit_tick(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
     est_kind = estimator_tick(
         est_idx,

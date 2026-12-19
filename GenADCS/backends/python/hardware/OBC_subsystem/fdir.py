@@ -30,7 +30,7 @@ class AngularRateMonitor(FDIRMonitor):
 
 @dataclass(frozen=True, slots=True)
 class WheelSaturationMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when the magnitude of any simulated wheel momentum exceeds ``max_fraction`` of its limit."""
+    """Trigger an FDIR fault when the magnitude of any onboard wheel momentum exceeds ``max_fraction`` of its limit."""
 
     max_fraction: float
     name: str = "wheel_saturation"

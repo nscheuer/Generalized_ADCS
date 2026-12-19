@@ -1302,6 +1302,14 @@ fn condition(holds: bool, available: bool) -> Decision {
     }
 }
 
+/// Direct measurements whose first sampling opportunity follows this OBC tick.
+#[derive(Clone, Copy, Default)]
+pub struct PendingReadings {
+    pub wheels: bool,
+    pub gyro: bool,
+    pub rate_error: bool, // Gyro pending, but the reference rate is available.
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_cond_rpn(
     op_start: usize,
@@ -1318,8 +1326,12 @@ fn eval_cond_rpn(
     sun_pos: [f64; 3],
     est_valid: bool,
     body_rate: f64,
-) -> Decision {
+    pending: PendingReadings,
+) -> (Decision, bool) {
     let mut stack = [Decision::False; CONDITION_STACK_SIZE];
+    // Keep the reason for an unknown separate from its three-valued result.
+    // Only unresolved operands contribute to a strict error.
+    let mut missing = [false; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
     let mut wheel_norm = 0.0;
     if y.len() > 13 {
@@ -1352,14 +1364,14 @@ fn eval_cond_rpn(
     for idx in op_start..op_end {
         let kind = obc.cond_op_kind[idx];
         let param = obc.cond_op_param[idx];
+        let previous = sp;
         match kind {
-            COND_AND => {
+            COND_AND | COND_OR => {
                 sp -= 1;
-                stack[sp - 1] = stack[sp - 1].min(stack[sp]);
-            }
-            COND_OR => {
-                sp -= 1;
-                stack[sp - 1] = stack[sp - 1].max(stack[sp]);
+                let (a, b) = (stack[sp - 1], stack[sp]);
+                missing[sp - 1] = (a == Decision::Unknown && missing[sp - 1])
+                    || (b == Decision::Unknown && missing[sp]);
+                stack[sp - 1] = if kind == COND_AND { a.min(b) } else { a.max(b) };
             }
             COND_NOT => {
                 stack[sp - 1] = match stack[sp - 1] {
@@ -1515,8 +1527,17 @@ fn eval_cond_rpn(
                 sp += 1;
             }
         }
+        if sp > previous && stack[previous] == Decision::Unknown {
+            missing[previous] = match kind {
+                COND_WHEEL_ABOVE | COND_WHEEL_BELOW | COND_WHEEL_SAT_ABOVE
+                | COND_WHEEL_SAT_BELOW => !pending.wheels,
+                COND_RATE_ABOVE | COND_RATE_BELOW => !pending.gyro,
+                COND_RATE_ERR_ABOVE | COND_RATE_ERR_BELOW => !pending.rate_error,
+                _ => true,
+            };
+        }
     }
-    stack[0]
+    (stack[0], stack[0] == Decision::Unknown && missing[0])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1557,6 +1578,7 @@ fn eval_entry_conditions(
             sun_pos,
             est_valid,
             body_rate,
+            PendingReadings::default(),
         );
     }
 }
@@ -1638,6 +1660,7 @@ pub fn step_obc_with_matches(
         sun_pos,
         est_valid,
         body_rate,
+        PendingReadings::default(),
         matches,
         |_, _| {},
     )
@@ -1660,6 +1683,7 @@ pub fn step_obc_with_entries(
     sun_pos: [f64; 3],
     est_valid: bool,
     body_rate: f64,
+    pending: PendingReadings,
     mut matches: Option<&mut [bool]>,
     mut on_entry: impl FnMut(usize, Option<usize>),
 ) -> (usize, i64, i64, i64, i64) {
@@ -1677,7 +1701,7 @@ pub fn step_obc_with_entries(
             let mut missing = false;
             let tripped = match mkind {
                 FDIR_ANGULAR_RATE => {
-                    missing = body_rate.is_nan();
+                    missing = body_rate.is_nan() && !pending.gyro;
                     body_rate > limit
                 }
                 FDIR_WHEEL_SAT => {
@@ -1687,7 +1711,7 @@ pub fn step_obc_with_entries(
                         let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
                         for j in 0..n_check {
                             let h_max = obc.rw_max_momentum[j];
-                            if h_max <= 0.0 || y[13 + j].is_nan() {
+                            if h_max <= 0.0 || (y[13 + j].is_nan() && !pending.wheels) {
                                 missing = true;
                             } else if (y[13 + j].abs() / h_max) > limit {
                                 hit = true;
@@ -1893,7 +1917,7 @@ pub fn step_obc_with_entries(
         let c_end = obc.cond_trans_end[state];
         if c_start < c_end {
             for k in c_start..c_end {
-                let decision = eval_cond_rpn(
+                let (decision, missing) = eval_cond_rpn(
                     obc.cond_trans_op_start[k],
                     obc.cond_trans_op_end[k],
                     y,
@@ -1908,11 +1932,9 @@ pub fn step_obc_with_entries(
                     sun_pos,
                     est_valid,
                     body_rate,
+                    pending,
                 );
-                if decision == Decision::Unknown
-                    && entered_state < 0
-                    && work[UNAVAILABLE_SLOT] == 0.0
-                {
+                if missing && entered_state < 0 && work[UNAVAILABLE_SLOT] == 0.0 {
                     work[UNAVAILABLE_SLOT] = (k + 1) as f64;
                 }
                 if decision == Decision::True && entered_state < 0 {

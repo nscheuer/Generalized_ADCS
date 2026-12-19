@@ -1,7 +1,7 @@
 #include "simulation_sampling.hpp"
+#include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.hpp"
-#include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include <algorithm>
@@ -127,14 +127,27 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
                                      std::vector<const est::AttitudeEstimator *> mode_estimators,
                                      const est::orbit::OrbitEstimator *orbit_estimator,
                                      bool use_estimated_orbit, const EstimatorModels *models,
-                                     const GNSSNoiseFactors *gnss_model)
+                                     const GNSSNoiseFactors *gnss_model, double sensor_period)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
-      estimator_(nullptr), scratch_(sensors_.allocate(1)),
-      sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
+      wheel_sensors_(runtime.wheel_speed_sensors), seed_(seed), sensor_period_(sensor_period),
+      estimator_(nullptr), scratch_(sensors_.allocate(1)), sensor_count_(sensors.size()),
+      orbit_estimator_(orbit_estimator),
       use_estimated_orbit_(runtime.onboard_inputs ? !runtime.onboard_inputs->ideal_orbit
                                                   : use_estimated_orbit) {
   if (estimator) {
     fields.insert(estimator->record.begin(), estimator->record.end());
+  }
+  if (!wheel_sensors_.empty()) {
+    const auto count = static_cast<Eigen::Index>(wheel_sensors_.size());
+    if (!runtime_.onboard_inputs || count != runtime_.wheel_inertias.size() ||
+        count != runtime_.requested_wheel().size() || !runtime_.wheel_inertias.allFinite() ||
+        (runtime_.wheel_inertias.array() <= 0.0).any())
+      throw std::invalid_argument(
+          "measured wheel momentum requires matching rotors and onboard inputs");
+    for (const auto &sensor : wheel_sensors_)
+      sensor.validate();
+    wheel_speeds_ = Vector::Constant(count, std::numeric_limits<double>::quiet_NaN());
+    previous_speeds_ = wheel_speeds_;
   }
   skipped_.assign(sensors.size(), 0.0);
   std::map<std::string, int> offsets;
@@ -260,6 +273,10 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
       config = srukf->build_augmented_config(devices_of(e), inertia_of(e));
     if (!config)
       continue;
+    const auto &layout = config->aug_meta;
+    if (!wheel_sensors_.empty() && e->options.propagation == est::Propagation::dynamics &&
+        (layout[1] || layout[3] || layout[5]))
+      throw std::invalid_argument("measured wheel speed cannot supply an exact wheel impulse");
     if (shared && (shared->aug_meta != config->aug_meta ||
                    shared->sensor_bias_map != config->sensor_bias_map)) {
       throw std::invalid_argument(
@@ -269,7 +286,7 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
     shared = config;
   }
   any_augmented_ = shared.has_value();
-  if (any_augmented_)
+  if (any_augmented_ && wheel_sensors_.empty())
     previous_wheel_momenta_.setZero(runtime_.requested_wheel().size());
   if (!all.empty() || !est_fields_.empty()) {
     // Widths: those of a six-state filter, then the widest covariance and
@@ -337,6 +354,9 @@ void SimulationSampler::ensure_process_environment(
   if (!has_process_options(candidate) ||
       candidate->options.propagation != est::Propagation::dynamics)
     return;
+  if (std::any_of(wheel_sensors_.begin(), wheel_sensors_.end(),
+                  [](const auto &sensor) { return !sensor.enabled; }))
+    throw std::invalid_argument("dynamics prediction requires every wheel speed sensor");
   const unsigned flags = candidate->options.flags();
   if (flags & est::kThruster)
     tracks_thrusters_ = true;
@@ -369,8 +389,11 @@ void SimulationSampler::load_process_model(
   // actuator geometry; without one they are the plant's.
   const ModelSatellite *hardware = model_of(candidate);
   auto rotors = hardware ? hardware->wheel_inertias : runtime_.wheel_inertias;
-  if (uses_wheel_impulse())
+  if (uses_wheel_impulse()) {
+    if (!wheel_sensors_.empty())
+      throw std::invalid_argument("measured wheel speed cannot supply an exact wheel impulse");
     rotors.setZero();
+  }
   process_.emplace(
       options.flags(), options.inertia.value_or(inertia_of(candidate)),
       hardware ? hardware->wheel_axes : runtime_.wheel_axes,
@@ -656,11 +679,26 @@ bool SimulationSampler::missing_attitude_orbit(double time) const {
   });
 }
 
+void SimulationSampler::sample_wheels(const Vector &state, double time, std::uint64_t tick) {
+  if (state.size() != 13 + wheel_speeds_.size())
+    throw std::invalid_argument("missing wheel momenta for speed sensors");
+
+  const double dt = sensor_period_ > 0.0 ? sensor_period_ : time - previous_time_;
+  previous_speeds_ = wheel_speeds_;
+  for (Eigen::Index i = 0; i < wheel_speeds_.size(); ++i) {
+    auto &sensor = wheel_sensors_[static_cast<std::size_t>(i)];
+    const double speed = state[13 + i] / runtime_.wheel_inertias[i];
+    wheel_speeds_[i] = sensor.sample(speed, dt, seed_, tick, static_cast<std::uint32_t>(i));
+  }
+}
+
 void SimulationSampler::sample(const Vector &state, double time, std::uint64_t tick, int mode) {
   if (previous_wheel_momenta_.size() > 0 && state.size() < 13 + previous_wheel_momenta_.size())
     throw std::invalid_argument("missing wheel momenta in estimator state");
   for (auto &[name, values] : scratch_)
     values.setConstant(std::numeric_limits<double>::quiet_NaN());
+  if (!wheel_sensors_.empty())
+    sample_wheels(state, time, tick);
   sensors_.sample(state, time, tick, scratch_, 0);
   Eigen::Index offset = 0;
   for (const auto &reading : reading_layout_) {
@@ -834,8 +872,15 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                              const std::vector<bool> &enabled) {
       const auto n_w = runtime_.requested_wheel().size();
       Vector momentum = Vector::Zero(n_w);
-      for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
-        momentum[i] = y[13 + i];
+      if (!wheel_sensors_.empty()) {
+        // Intermediate thruster switches are not sample times. Keep the
+        // earlier reading and use the selected estimator's own rotor model.
+        const auto &speeds = end_time == time ? wheel_speeds_ : previous_speeds_;
+        momentum = process_->wheel_inertias.cwiseProduct(speeds);
+      } else {
+        for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
+          momentum[i] = y[13 + i];
+      }
       // Earlier thruster boundaries carry the orbit available then. A change
       // on this tick uses the new fix with the previous commands.
       const est::orbit::Vector6 nav = end_time == time ? orbit : y.segment<6>(7).eval();

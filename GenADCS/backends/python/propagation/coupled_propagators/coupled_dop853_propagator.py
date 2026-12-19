@@ -13,6 +13,7 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
@@ -822,6 +823,8 @@ def _integrate_adaptive_chunk(
                             sensor_index,
                             sensor_errors,
                         )
+                        assert orbit_rt is not None
+                        sample_wheel_speeds(orbit_rt.wheels, y, seed, sensor_index, sensor_interval)
                         orbit = orbit_tick(
                             orbit_rt,
                             y,

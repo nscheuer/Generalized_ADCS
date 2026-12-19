@@ -2,7 +2,10 @@ use super::estimator_health::Health;
 use obc_subsystem::obc_subsystem::EstimatorFailure;
 use obc_subsystem::runtime::{ESTIMATOR_FAILED_SLOT, OBC_WORK_BASE, UNAVAILABLE_SLOT};
 
-use adcs_subsystem::controllers::controller::{CTRL_BCROSS, CTRL_BDOT, CTRL_MAGSPIN, CTRL_NONE};
+use adcs_subsystem::controllers::controller::{
+    CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
+    CTRL_WISNIEWSKI_PD,
+};
 use adcs_subsystem::controllers::runtime::{
     init_controller_work, step_controller_with_goal_axis, sync_actuator_enable, ControllerRuntime,
 };
@@ -12,10 +15,13 @@ use adcs_subsystem::state_machine::{
 };
 use obc_subsystem::runtime::{
     init_obc_work, merge_adcs_command, rate_norm, step_obc_with_entries, OBCRuntime,
+    PendingReadings,
 };
 
 use super::process_model::{ProcessModel, THRUSTER};
-use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
+use super::simulation_sampling::{
+    EstimateState, ModelSatellite, SimulationSampler, SENSOR_GYROSCOPE,
+};
 use super::Runtime;
 
 /// The OBC sees either an unsampled prior at startup or the last live estimate.
@@ -75,6 +81,7 @@ fn compute_obc_cond_inputs(
     estimate: &ObcEstimate,
     ideal_attitude: bool,
     rate: [f64; 3],
+    pending: &mut PendingReadings,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
 ) -> Result<(f64, f64, bool, f64, [f64; 3]), String> {
@@ -119,6 +126,7 @@ fn compute_obc_cond_inputs(
                 .min(1.0);
             ace_rad = 2.0 * dq.acos();
         }
+        pending.rate_error = pending.gyro && gw.iter().all(|x| x.is_finite());
         if obc_rt.has_rate_err_cond && gw[0].is_finite() {
             let dw0 = rate[0] - gw[0];
             let dw1 = rate[1] - gw[1];
@@ -585,8 +593,17 @@ impl ControlLoopContext {
             }
             _ => [f64::NAN; 3],
         };
+        let mut pending = PendingReadings::default();
         let mut est_valid = estimate.health == Health::Valid;
         let y = if let Some(policy) = sampler.onboard {
+            if t == 0.0 {
+                // A determination has no rate prior. Defer only an installed
+                // gyro, never an absent estimator, orbit or goal.
+                pending.gyro = !policy.ideal_rate
+                    && estimate.health == Health::Acquiring
+                    && sampler.specs.iter().any(|s| s.kind == SENSOR_GYROSCOPE);
+                pending.wheels = sampler.wheel_speeds.is_some() && y.len() > 13;
+            }
             est_valid &= estimate.quaternion.is_some();
             sampler.goal_state_into(y, &mut self.scratch_goal);
             if policy.ideal_attitude {
@@ -612,6 +629,7 @@ impl ControlLoopContext {
             &estimate,
             sampler.onboard.is_some_and(|p| p.ideal_attitude),
             rate,
+            &mut pending,
             runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
             runtime.radius,
         )?;
@@ -630,6 +648,7 @@ impl ControlLoopContext {
             sun_pos,
             est_valid,
             rate_norm(rate[0], rate[1], rate[2]),
+            pending,
             self.live.as_mut().map(|live| live.matched.as_mut_slice()),
             |state, transition| {
                 // Each command overrides only the devices it names. Keep the
@@ -921,6 +940,16 @@ impl ControlLoopContext {
         Ok(())
     }
 
+    fn needs_wheel_momenta(&self, index: usize) -> bool {
+        match self.ctrl_rt.kinds.get(index).copied() {
+            Some(CTRL_ATTITUDE) => true,
+            Some(CTRL_LOVERA | CTRL_WISNIEWSKI | CTRL_WISNIEWSKI_PD) => {
+                self.ctrl_rt.params[index][1] != 0.0
+            }
+            _ => false,
+        }
+    }
+
     pub fn step_control(
         &mut self,
         t: f64,
@@ -1001,6 +1030,7 @@ impl ControlLoopContext {
                 return Ok(());
             }
 
+            let wheel_momenta = sampler.controller_momenta(y);
             let selected_goal = self.has_adcs_sm && self.active_adcs_goal > 0;
             let (q_est, w_est) = if let Some(policy) = sampler.onboard {
                 let q = if policy.ideal_attitude {
@@ -1033,6 +1063,11 @@ impl ControlLoopContext {
                     && goal.is_some_and(|g| g.requires_orbit())
                 {
                     Some("orbit")
+                } else if sampler.wheel_speeds.is_some()
+                    && self.needs_wheel_momenta(ctrl_idx)
+                    && wheel_momenta.iter().any(|h| !h.is_finite())
+                {
+                    Some("wheel_momentum")
                 } else {
                     None
                 };
@@ -1101,7 +1136,9 @@ impl ControlLoopContext {
                 evaluate_goal(
                     self.active_adcs_goal as usize,
                     &self.adcs_sm_rt,
-                    state,
+                    // The goal uses only attitude, rate and orbit. A missing
+                    // encoder belongs to the separate wheel-input check above.
+                    &state[..13],
                     jd,
                     self.mu,
                 )?
@@ -1109,7 +1146,6 @@ impl ControlLoopContext {
                 ([f64::NAN; 4], [f64::NAN; 3])
             };
 
-            let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
             let goal_axis = if self.ctrl_rt.kinds.get(ctrl_idx) == Some(&CTRL_MAGSPIN) {
                 self.adcs_sm_rt
                     .goal_objects

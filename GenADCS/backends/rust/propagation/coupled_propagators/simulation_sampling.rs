@@ -3,6 +3,7 @@
 use std::cell::Cell;
 
 use super::estimator_health::Health;
+use super::wheel_speed::WheelSpeedSampler;
 use obc_subsystem::EstimatorFailure;
 
 use super::augmented_process::AugmentedProcess;
@@ -921,7 +922,7 @@ struct ThrusterInterval {
 }
 
 /// Advance the process model to this tick: commands held since the last
-/// control update, the simulated (true) wheel momentum and the environment.
+/// control update, the selected wheel telemetry and the environment.
 #[allow(clippy::too_many_arguments)]
 fn process_inputs(
     model: &mut ProcessModel,
@@ -933,6 +934,7 @@ fn process_inputs(
     interval: Option<ThrusterInterval>,
     requests: (&[f64], &[f64]),
     navigation: Option<&OrbitSampler>,
+    wheel_speed: Option<&[f64]>,
 ) -> Result<ProcessInputs, String> {
     let pos = super::vec3(&y[POSITION..]);
     let vel = super::vec3(&y[VELOCITY..]);
@@ -949,8 +951,14 @@ fn process_inputs(
     } else {
         held_commands(requests)
     };
-    let n_w = r.wheel_commands.len();
-    let momentum = (0..n_w).map(|i| y[13 + i]).collect();
+    let momentum = match wheel_speed {
+        Some(speed) => speed
+            .iter()
+            .zip(&model.wheel_inertias)
+            .map(|(omega, inertia)| omega * inertia)
+            .collect(),
+        None => y[13..13 + r.wheel_commands.len()].to_vec(),
+    };
     Ok(model.advance(env, commands, momentum))
 }
 
@@ -967,6 +975,7 @@ pub struct SimulationSampler {
     pub(super) ignore_thruster_force: bool,
     pub(super) onboard: Option<OnboardInputs>,
     pub(super) onboard_mode: i64,
+    pub(super) wheel_speeds: Option<WheelSpeedSampler>,
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
     /// Measurement models of the live estimator: its own model satellite's
@@ -1100,6 +1109,7 @@ impl SimulationSampler {
             controller_model: None,
             onboard: None,
             onboard_mode: -1,
+            wheel_speeds: None,
             gyro_valid: false,
             health: if estimate
                 .as_ref()
@@ -1160,9 +1170,26 @@ impl SimulationSampler {
         Ok(())
     }
 
-    /// `y` with [7..13] replaced by the orbit the goal should use.
+    /// The controller and OBC use the same mechanical model. Before the
+    /// first encoder sample wheel conditions are unavailable.
+    pub(super) fn controller_momenta<'a>(&'a self, y: &'a [f64]) -> &'a [f64] {
+        match &self.wheel_speeds {
+            Some(encoders) => &encoders.controller_momentum,
+            None => y.get(13..).unwrap_or_default(),
+        }
+    }
+
+    /// Substitute onboard wheel and orbit inputs in a scratch state only.
     pub fn goal_state_into(&self, y: &[f64], out: &mut Vec<f64>) {
         y.clone_into(out);
+        if let Some(encoders) = &self.wheel_speeds {
+            if encoders.controller_momentum.iter().all(|h| h.is_finite()) {
+                out[13..].copy_from_slice(&encoders.controller_momentum);
+            } else {
+                // No aggregate FDIR or wheel comparison on a partial reading.
+                out[13..].fill(f64::NAN);
+            }
+        }
         if self.missing_orbit() {
             out[POSITION..VELOCITY + 3].fill(f64::NAN);
         } else if let Some(orbit) = self.orbit.as_ref() {
@@ -1293,6 +1320,13 @@ impl SimulationSampler {
         requests: Option<(&[f64], &[f64])>,
     ) -> Result<(), String> {
         let requests = requests.unwrap_or((&r.wheel_commands, &r.dipole_commands));
+        if let Some(encoders) = &mut self.wheel_speeds {
+            let inertia = self
+                .controller_model
+                .as_ref()
+                .map_or(&r.wheel_inertias, |model| &model.wheel_inertias);
+            encoders.sample(&y[13..], inertia, self.seed, tick)?;
+        }
         for k in 0..8 {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
@@ -1628,7 +1662,10 @@ impl SimulationSampler {
             self.scratch_estimate.fill(f64::NAN);
             // A restarted filter must see just the next wheel impulse,
             // including when the failed update stopped between samples.
-            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+            if self.wheel_speeds.is_none()
+                && self.layout.aug_meta.is_some()
+                && !r.wheel_axes.is_empty()
+            {
                 let momenta = y
                     .get(13..13 + r.wheel_axes.len())
                     .ok_or("missing wheel momenta in estimator state")?;
@@ -1667,24 +1704,32 @@ impl SimulationSampler {
         // filter consumes the impulse span by span in predict_interval.
         let uses_impulse = self.process.is_some()
             && augmented.is_some_and(|m| m.n_bias < m.n_aug);
-        let (mut applied_torque, wheel_momentum) =
-            if !uses_impulse && self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
-                let axes = self
-                    .estimator_model
-                    .as_ref()
-                    .map_or(&r.wheel_axes, |m| &m.wheel_axes);
-                let momenta = y
-                    .get(13..13 + axes.len())
-                    .ok_or("missing wheel momenta in estimator state")?;
-                augmented_wheel_inputs(
-                    axes,
-                    momenta,
-                    &mut self.previous_wheel_momenta,
-                    time - start,
-                )
-            } else {
-                ([0.0; 3], [0.0; 3])
-            };
+        // An encoder reading is a speed, not a delivered impulse. Physical
+        // parameter filters need a separate noise model for differencing it.
+        if self.wheel_speeds.is_some() && uses_impulse {
+            return Err("wheel speed measurements cannot supply an augmented wheel impulse".into());
+        }
+        let (mut applied_torque, wheel_momentum) = if !uses_impulse
+            && self.wheel_speeds.is_none()
+            && self.layout.aug_meta.is_some()
+            && !r.wheel_axes.is_empty()
+        {
+            let axes = self
+                .estimator_model
+                .as_ref()
+                .map_or(&r.wheel_axes, |m| &m.wheel_axes);
+            let momenta = y
+                .get(13..13 + axes.len())
+                .ok_or("missing wheel momenta in estimator state")?;
+            augmented_wheel_inputs(
+                axes,
+                momenta,
+                &mut self.previous_wheel_momenta,
+                time - start,
+            )
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
         // Replay after mode selection, so intermediate OBC monitors saw
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
@@ -1712,6 +1757,9 @@ impl SimulationSampler {
                             Some(interval),
                             requests,
                             None,
+                            self.wheel_speeds
+                                .as_ref()
+                                .map(|s| s.previous_speed.as_slice()),
                         )?;
                         est.predict_interval(
                             end - start, model, inputs, &state, &mut self.previous_wheel_momenta,
@@ -1729,6 +1777,7 @@ impl SimulationSampler {
                     last,
                     requests,
                     self.orbit.as_ref(),
+                    self.wheel_speeds.as_ref().map(|s| s.speed.as_slice()),
                 )?;
                 if est.aug_meta().is_some() {
                     // Consume the final span before the single measurement

@@ -949,6 +949,16 @@ pub(super) fn build_control_loop_context(
     ephemerides: &mut ephemeris_native::EphemerisCache,
     member: usize,
 ) -> PyResult<Option<ControlLoopContext>> {
+    if runtime_py.hasattr("wheel_speed_config")? {
+        let config = runtime_py.getattr("wheel_speed_config")?;
+        if !config.is_none() {
+            let rows: Vec<[f64; 10]> = config.call_method0("tolist")?.extract()?;
+            if rows.len() != runtime.wheel_inertias.len() {
+                return Err(PyValueError::new_err("expected one encoder per wheel"));
+            }
+            sampler.wheel_speeds = Some(super::wheel_speed::WheelSpeedSampler::new(rows, dt_ctrl));
+        }
+    }
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
         None => {

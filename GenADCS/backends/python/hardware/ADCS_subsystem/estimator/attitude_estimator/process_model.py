@@ -2,9 +2,9 @@
 
 The plain and augmented attitude filters propagate their
 mean by default using nominal inertia, the commanded
-wheel torques and magnetorquer dipoles held over the step, the simulated
-(true) wheel momentum as the augmented filters use (there is no wheel-speed
-sensor model yet), and the disturbance torques the estimator is configured with.
+wheel torques and magnetorquer dipoles held over the step, the selected
+wheel momentum (measured speed times modeled rotor inertia or explicit
+ideal momentum), and the configured disturbance torques.
 The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance with
 the exact derivative of the RK4 step the mean takes (:func:`propagate_sensitivity`):
 the transition, the held-command columns and the augmented-parameter columns.

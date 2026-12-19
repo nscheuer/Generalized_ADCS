@@ -226,7 +226,7 @@ inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
 | `attitude` | Active estimator's quaternion | `"ideal"` gives the simulated orientation |
 | `angular_rate` | Active rate estimate or an available gyro reading for a determination method | `"ideal"` gives the simulated body rate |
 | `orbit` | Navigation prior or latest solution | `"ideal"` gives the simulated position and velocity |
-| `wheel_momentum` | No telemetry | `"ideal"` supplies simulated rotor momentum |
+| `wheel_momentum` | No telemetry | `"measured"` uses wheel encoders, `"ideal"` supplies simulated rotor momentum |
 
 Each choice is independent. An ideal orbit leaves the attitude and rate
 estimates in use. A fixed quaternion controller can work without an orbit.
@@ -236,9 +236,19 @@ the experiment needs. A passive spacecraft needs none of these choices.
 
 Hardware knowledge is a separate question. Passing `model_satellite=satellite`
 gives the onboard models the spacecraft's hardware parameters. It cannot supply
-a missing orbit, attitude, rate or wheel reading. Wheel users must opt into
-ideal momentum readings at setup, including consumers in later modes.
-A noisy wheel telemetry model is not implemented.
+a missing orbit, attitude, rate or wheel reading. Choose a wheel source
+at setup if a consumer in any mode needs momentum. For `"measured"`, fit
+each physical wheel with a [speed sensor](actuators.md). The OBC reads
+the last completed sample. The controller can use a new reading later
+on the same tick.
+
+At time zero the OBC runs before the first sensor sample. A comparison
+waiting for a wheel encoder or a gyro used by QUEST, TRIAD or REQUEST is
+unknown, even with `on_missing="raise"`. It cannot trip a fault monitor,
+fire a transition or start a `HoldFor` timer by itself. At the next OBC
+tick a missing reading, for example from a disabled sensor, follows
+`on_missing` as usual. This startup rule does not postpone checks for a
+missing attitude, navigation solution, covariance or reference rate.
 
 With `on_missing="raise"`, a required input that is unavailable stops the run.
 For a mission that deliberately waits for acquisition, choose

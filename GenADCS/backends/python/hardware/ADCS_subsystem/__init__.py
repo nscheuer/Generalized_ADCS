@@ -25,6 +25,7 @@ from .estimator import CustomEstimator as CustomEstimator
 from .estimator import EstimatorInput as EstimatorInput
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
+from .actuators import WheelSpeedSensor as WheelSpeedSensor
 from .actuators import Thruster as Thruster
 from .controllers import (
     Allocator as Allocator,

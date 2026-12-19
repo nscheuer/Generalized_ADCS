@@ -7,6 +7,7 @@
 // inertial-to-body DCM of a scalar-first quaternion, coded here by hand.
 #include "propagation/attitude_propagators/simulation_sampling.hpp"
 
+#include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -377,6 +378,99 @@ void wheel_momentum_spans_a_thruster_switch() {
         "propagate each wheel segment and count both impulses once");
 }
 
+void signed_encoder_and_wandering_bias() {
+  Runtime r = runtime();
+  r.onboard_inputs = OnboardInputs{false, false, true, false, 0};
+  r.wheel_inertias.setConstant(1.0 / 1024.0);
+  r.wheel_speed_sensors.resize(3);
+  auto &primary = r.wheel_speed_sensors[0];
+  primary.resolution = 0.5;
+  primary.bias = 0.25;
+  primary.lower = -1.0;
+  primary.upper = 0.625;
+  primary.drift = 1.0;
+  primary.scale_error = 0.5;
+  r.wheel_speed_sensors[1].bias = -0.25;
+  r.wheel_speed_sensors[1].walk = 0.01;
+  r.wheel_speed_sensors[2].enabled = false;
+  Vector state = Vector::Zero(16);
+  state[0] = 1.0;
+  state[7] = 7.0e6;
+  state[13] = -2.0 / 1024.0;
+  SimulationSampler sampler(r, {}, nullptr, 2461000.5, 42, {});
+  check(sampler.wheel_speeds().array().isNaN().all(), "no speed before the initial sample");
+  sampler.sample(state, 0.0, 0);
+  // -2 * 1.5 + 0.25 = -2.75 rad/s, halfway between -2.5 and -3.
+  check(sampler.wheel_speeds()[0] == -3.0 && sampler.wheel_speeds()[1] == -0.25 &&
+            std::isnan(sampler.wheel_speeds()[2]),
+        "signed quantization, initial bias and disabled encoder");
+  auto copy = sampler;
+  sampler.sample(state, 1.0, 1);
+  check(sampler.wheel_speeds()[0] == -2.5, "clamp drift before quantizing");
+  check(sampler.wheel_speeds()[1] != -0.25, "advance the walk after the first sample");
+  check(copy.wheel_speeds()[1] == -0.25, "sampler copies own their bias history");
+  copy.sample(state, 1.0, 1);
+  check(copy.wheel_speeds()[1] == sampler.wheel_speeds()[1], "same seed gives the same walk");
+}
+
+void encoder_count_at_halfway() {
+  Runtime r = runtime();
+  r.onboard_inputs = OnboardInputs{false, false, true, false, 0};
+  r.wheel_inertias.setConstant(1.0 / 1024.0);
+  r.wheel_speed_sensors.resize(3);
+  for (auto &sensor : r.wheel_speed_sensors) {
+    sensor.resolution = 1.0;
+    sensor.bias = -3.0;
+  }
+  r.wheel_speed_sensors[0].scale_error = -0.3;
+  r.wheel_speed_sensors[1].drift = 0.7;
+  SimulationSampler sampler(r, {}, nullptr, 2461000.5, 42, {});
+  Vector state = Vector::Zero(16);
+  state[0] = 1.0;
+  state[7] = 7.0e6;
+  state[13] = 5.0 / 1024.0;
+  sampler.sample(state, 0.0, 0);
+  sampler.sample(state, 5.0, 1);
+  // The separately rounded 0.7 * 5 - 3 is exactly a half count. Fused
+  // multiplication gives slightly less, changing the reported speed by one.
+  check(sampler.wheel_speeds()[1] == 1.0, "round the drift before accumulating bias");
+  check(sampler.wheel_speeds()[0] == 1.0, "round the scaled speed before adding bias");
+}
+
+void dynamics_use_the_measured_speed_and_assumed_rotor() {
+  Runtime r = runtime();
+  r.onboard_inputs = OnboardInputs{false, false, true, false, 0};
+  r.wheel_speed_sensors.resize(3);
+  r.wheel_speed_sensors[2].bias = 100.0;
+  const Eigen::Vector4d q = Eigen::Vector4d::UnitX();
+  const Eigen::Vector3d rate(0.25, 0.0, 0.0);
+  const est::AttitudeMEKF filter(q, rate, Eigen::MatrixXd::Identity(6, 6), Eigen::Matrix3d::Zero(),
+                                 {}, est::PropagationOptions::make("dynamics"));
+  ModelSatellite model;
+  model.wheel_axes = r.wheel_axes;
+  model.wheel_inertias = Eigen::Vector3d::Constant(2e-5);
+  model.mtq_axes = r.mtq_axes;
+  EstimatorModels models{{&filter, model}};
+  SimulationSampler sampler(r, {}, &filter, 2461000.5, 7, {}, {}, nullptr, true, &models);
+  Vector state = Vector::Zero(16);
+  state.head<4>() = q;
+  state[7] = 7e6;
+  state[15] = 0.001;
+  sampler.sample(state, 0.0, 0);
+  state[15] = -0.001;
+  sampler.sample(state, 0.5, 1);
+
+  // The initial encoder reads 100 + 100 rad/s. With three equal rotors,
+  // J_bus is spherical and h + J_rotor * w is constant for zero commands.
+  // The rate therefore rotates about that fixed axis. The end reading
+  // belongs to the next interval and cannot change this prediction.
+  const Eigen::Vector3d axis = 2e-5 * (rate + 200.0 * Eigen::Vector3d::UnitZ());
+  const double phase = axis.norm() * 0.5 / (1.0 - 2e-5);
+  const Eigen::Vector3d expected = Eigen::AngleAxisd(phase, axis.normalized()) * rate;
+  check((sampler.estimate().rate - expected).norm() < 1e-11,
+        "the dynamics estimator must use measured speed and its own rotor inertia");
+}
+
 void bus_inertia_removes_rotor_spin_inertia() {
   ModelSatellite model;
   model.inertia << 0.03, 0.001, 0.0, 0.001, 0.04, 0.0, 0.0, 0.0, 0.05;
@@ -404,6 +498,9 @@ int main() {
   model_must_list_the_same_devices();
   numerical_failure_requires_a_new_prior();
   wheel_momentum_spans_a_thruster_switch();
+  signed_encoder_and_wandering_bias();
+  encoder_count_at_halfway();
+  dynamics_use_the_measured_speed_and_assumed_rotor();
   bus_inertia_removes_rotor_spin_inertia();
   std::cout << "simulation sampling model tests passed\n";
   return 0;
