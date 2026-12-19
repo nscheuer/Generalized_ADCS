@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     AttitudeSolver,
     AttitudeState,
@@ -87,6 +88,7 @@ def test_missing_count_restarts_after_estimator_free_mode(
         _solver(solver),
         backend=backend,
         resultsformat=ResultsFormat(N=every, expected_reading_missing=True, adcs_mode=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
     # Saving every fourth tick hides the entire gap. The counter must
     # still restart at tick 7 and show two consecutive misses at tick 8.

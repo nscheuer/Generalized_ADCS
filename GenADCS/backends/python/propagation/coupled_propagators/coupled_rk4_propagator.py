@@ -146,13 +146,14 @@ def _integrate_chunk(
     for row in range(start, start + count):
         elapsed_s = row * dt
         step_dt = remainder if row == full_steps else dt
-        if p.disturbance_factors.shape[0]:
-            refresh_body_disturbances(p, seed, row)
         epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
         y = _rk4_step(y, epoch_jd, step_dt, stages)
         check_integration_state(y, p.radius)
         goal_y = y
         completed = row + 1
+        # The endpoint sensor and the next step share the new plant draw.
+        if completed <= full_steps and p.disturbance_factors.shape[0]:
+            refresh_body_disturbances(p, seed, completed)
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = (
             adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
@@ -594,6 +595,8 @@ class CoupledRK4Propagator:
         )
         # The estimator of the initial mode starts from its own prior.
         switch_estimator(est_idx, active_adcs_mode, True, est_work, est_rt, live)
+        if runtime.disturbance_factors.shape[0]:
+            refresh_body_disturbances(runtime, seed, 0)
         if sensor_every:
             sample_sensors(
                 y,
@@ -887,10 +890,18 @@ class CoupledRK4Propagator:
         environment: Environment,
         dynamics: DynamicsConfig,
     ) -> State:
-        if self._configuration != (id(satellite), id(environment), id(dynamics)):
-            self._runtime = _prepare(satellite, environment, dynamics)
-            self._stages = _stage_runtime(self._runtime)
-            self._configuration = (id(satellite), id(environment), id(dynamics))
+        # Keep the objects alive. Python can recycle an ID once its owner is released.
+        cached = self._configuration
+        if (
+            cached is None
+            or cached[0] is not satellite
+            or cached[1] is not environment
+            or cached[2] is not dynamics
+        ):
+            runtime = _prepare(satellite, environment, dynamics)
+            self._stages = _stage_runtime(runtime)
+            self._runtime = runtime
+            self._configuration = (satellite, environment, dynamics)
         runtime = self._runtime
         if runtime is None or self._stages is None:
             raise RuntimeError("coupled runtime was not prepared")

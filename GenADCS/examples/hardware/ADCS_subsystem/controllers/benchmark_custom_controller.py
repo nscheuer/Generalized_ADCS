@@ -24,6 +24,7 @@ from GenADCS import (
     CustomController,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -71,6 +72,11 @@ def scenario(controller, n, seconds, estimate):
             commanded_wheel_torque=True, estimated_rate=estimate
         ),
         "backend": "Python",
+        "onboard_inputs": (
+            OnboardInputs(wheel_momentum="ideal")
+            if estimate
+            else OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+        ),
     }
 
 

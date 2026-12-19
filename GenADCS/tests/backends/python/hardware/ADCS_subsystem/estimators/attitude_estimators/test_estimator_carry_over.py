@@ -7,6 +7,7 @@ numerically and from the import rules, never from the code under test.
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeEKF,
     AttitudeMEKF,
@@ -358,18 +359,26 @@ def test_simulate_switches_on_the_mode_tick_and_records_each_size() -> None:
         AttitudeState(Q_HAT, (0.0, 0.0, 0.0)),
         OrbitalState.from_cartesian((radius, 0.0, 0.0), (0.0, 7612.0, 0.0), 2_461_000.5),
     )
-    fields = simulate(
-        satellite,
-        Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
-        DynamicsConfig(forces=[], torques=[]),
-        state,
-        CoupledSolver(CoupledRK4Propagator(1.0), tf=9.0),
-        resultsformat=ResultsFormat(
-            N=1, estimated_attitude=True, estimated_covariance=True,
-            estimated_sensor_biases=True, adcs_mode=True,
-        ),
-        seed=1,
-    ).satellites["sat_000"].fields
+    fields = (
+        simulate(
+            satellite,
+            Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(CoupledRK4Propagator(1.0), tf=9.0),
+            resultsformat=ResultsFormat(
+                N=1,
+                estimated_attitude=True,
+                estimated_covariance=True,
+                estimated_sensor_biases=True,
+                adcs_mode=True,
+            ),
+            seed=1,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
+        )
+        .satellites["sat_000"]
+        .fields
+    )
     modes = fields["adcs_mode"][:, 0].astype(int)
     np.testing.assert_array_equal(modes, [0, 0, 0, 1, 1, 2, 2, 3, 3, 3])
     covariance = fields["estimated_covariance"]
