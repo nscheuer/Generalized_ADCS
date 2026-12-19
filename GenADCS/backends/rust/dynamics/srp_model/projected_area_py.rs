@@ -12,6 +12,14 @@ fn vectors3(rows: Vec<Vec<f64>>, name: &str) -> PyResult<Vec<Vector3>> {
         .collect()
 }
 
+/// Return the solar radiation pressure force in inertial coordinates (N), summed over flat panels.
+/// position_i and sun_position_i are the spacecraft and Sun positions from the same origin in
+/// inertial coordinates (m) and q_b_from_i the scalar-first quaternion from inertial to body axes.
+/// normals_b holds the unit outward panel normals in body axes with shape (n, 3), areas the panel
+/// areas (m^2) and optical_coefficients the (specular, diffuse, absorptive) fractions of every
+/// panel with shape (n, 3). illumination is the lit fraction of the Sun from 0 (eclipse) to 1. The
+/// pressure is 1361 W/m^2 divided by the speed of light at 1 au and scales with the inverse square
+/// of the distance to the Sun.
 #[pyfunction]
 #[pyo3(signature=(position_i,sun_position_i,q_b_from_i,normals_b,areas,optical_coefficients,illumination=1.0))]
 pub fn projected_area_srp_force(
@@ -46,6 +54,9 @@ pub fn projected_area_srp_force(
     Ok(out(py, force))
 }
 
+/// Return the solar radiation pressure torque about the center of mass in body axes (N m), summed
+/// over flat panels. The arguments are those of projected_area_srp_force plus arms_b, the panel
+/// centers of pressure relative to the center of mass in body axes (m) with shape (n, 3).
 #[pyfunction]
 #[pyo3(signature=(position_i,sun_position_i,q_b_from_i,normals_b,arms_b,areas,optical_coefficients,illumination=1.0))]
 pub fn projected_area_srp_torque(

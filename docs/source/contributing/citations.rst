@@ -322,8 +322,8 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AttitudeSequentialSRUKF``
      - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014.
      - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
-   * - Van Loan discretization of the process noise and of the held actuator noise
-     - The plain filters with ``propagation="dynamics"`` (``process_model``, ``van_loan_discretize``, ``zero_order_hold_noise``)
+   * - Van Loan discretization of the process noise
+     - The plain filters with ``propagation="dynamics"`` (``process_model``, ``van_loan_discretize``); the helper ``zero_order_hold_noise`` for an input held over a step
      - C\. F. Van Loan, "Computing Integrals Involving the Matrix Exponential," *IEEE Transactions on Automatic Control*, Vol. 23, No. 3, 1978, pp. 395-404.
      - `doi:10.1109/TAC.1978.1101743 <https://doi.org/10.1109/TAC.1978.1101743>`__
    * - Scaling-and-squaring Pade(13) matrix exponential

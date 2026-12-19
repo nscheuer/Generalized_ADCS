@@ -130,7 +130,11 @@ fn readable(config: &SensorConfig, q: [f64; 4], clipped: bool) -> bool {
     let unit = r.map(|x| x / n);
     let s = math_native::mv3(matmul3(mount, quat_to_mat3(q)), unit);
     match config.code[0] {
-        3 => !clipped || (0..3).map(|k| config.normal[0][k] * s[k]).sum::<f64>() > 0.1,
+        3 => {
+            let cosine = (0..3).map(|k| config.normal[0][k] * s[k]).sum::<f64>();
+            // Keep the finite-difference stencil on one side of the optical edge.
+            (cosine - config.fov[0][0].cos()).abs() > 0.1 && (!clipped || cosine > 0.1)
+        }
         4 | 5 => s[0].atan2(s[2]).abs() < 1.3 && s[1].atan2(s[2]).abs() < 1.3,
         _ => true,
     }
@@ -168,6 +172,11 @@ fn direction_jacobians_match_richardson_differences() {
                             .unwrap();
                     let reference = numerical(&predict, q, full);
                     assert_eq!(width, reference[0].len());
+                    if code == 3 && reference.iter().flatten().all(|&value| value == 0.0) {
+                        // Blocked light has zero response. The relative error is 0/0.
+                        assert!(h[0][..reference.len()].iter().all(|&value| value == 0.0));
+                        continue;
+                    }
                     let error = relative_error(|row, col| h[row][col], &reference);
                     assert!(error < TOLERANCE, "code {code}: relative error {error:e}");
                 }

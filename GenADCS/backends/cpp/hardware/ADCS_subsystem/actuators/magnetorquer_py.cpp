@@ -38,7 +38,9 @@ std::array<double, N> read_fixed(py::handle value, const char *name) {
 } // namespace
 
 void bind_magnetorquer(py::module_ &module) {
-  py::class_<BoundMagnetorquer>(module, "Magnetorquer")
+  py::class_<BoundMagnetorquer>(module, "Magnetorquer",
+                                "Magnetic dipole actuator (magnetorquer) with a dipole axis fixed "
+                                "in the body.")
       .def(py::init([](py::object position, py::object orientation,
                        double max_dipole, py::object misalignment,
                        double noise, double bias, bool enabled,
@@ -55,9 +57,11 @@ void bind_magnetorquer(py::module_ &module) {
                  std::move(name));
            }),
            py::arg("position"), py::arg("orientation"), py::arg("max_dipole"),
-           py::arg("misalignment") = py::none(), py::arg("noise") = 0.0,
-           py::arg("bias") = 0.0, py::arg("enabled") = true,
-           py::arg("name") = std::nullopt)
+           py::arg("misalignment") = py::none(), py::arg("noise") = 0.0, py::arg("bias") = 0.0,
+           py::arg("enabled") = true, py::arg("name") = std::nullopt,
+           "Create a magnetorquer at body-frame position (m). orientation is the positive dipole "
+           "direction in body axes (finite and nonzero). max_dipole bounds the commanded dipole "
+           "magnitude in A m^2.")
       .def_readwrite("name", &BoundMagnetorquer::name)
       .def_property(
           "position",
@@ -145,5 +149,7 @@ void bind_magnetorquer(py::module_ &module) {
         const double *values = array.data();
         return hardware::magnetorquer_axis({{values[0], values[1], values[2]}});
       },
-      py::arg("orientation"));
+      py::arg("orientation"),
+      "Return the unit dipole axis in body axes for a magnetorquer orientation. Raises "
+      "ValueError for a zero or non-finite vector.");
 }

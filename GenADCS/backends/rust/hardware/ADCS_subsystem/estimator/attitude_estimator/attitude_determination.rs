@@ -240,9 +240,9 @@ fn css_check_bounds(
             perpendicular = cross.map(|x| x / length);
         }
     }
-    let allowed = |candidate| {
+    let allowed = |candidate, margin: f64| {
         rows.iter()
-            .all(|row| row.bound <= 0.0 || dot3(row.axis, candidate) >= row.bound)
+            .all(|row| row.bound <= 0.0 || dot3(row.axis, candidate) - row.bound >= -margin)
     };
     let planar = span >= PARALLEL_SINE
         && rows
@@ -252,24 +252,37 @@ fn css_check_bounds(
         let height = dot3(sun, perpendicular);
         let in_plane = std::array::from_fn(|i| sun[i] - height * perpendicular[i]);
         let missing2 = 1.0 - dot3(in_plane, in_plane);
-        if missing2 > CSS_LIT_SIGMAS * CSS_RIDGE {
-            let offset = perpendicular.map(|x| x * missing2.sqrt());
-            let plus = std::array::from_fn(|i| in_plane[i] + offset[i]);
-            let minus = std::array::from_fn(|i| in_plane[i] - offset[i]);
-            // For height h above the clean plane, dh = -p.dp/h.
-            let trace = trace3(noise) - dot3(perpendicular, mat3_vec(noise, perpendicular))
-                + dot3(in_plane, mat3_vec(noise, in_plane)) / missing2;
-            let angular = (0.5 * trace.max(0.0)).sqrt().max(SIGMA_FLOOR);
-            return match (allowed(plus), allowed(minus)) {
-                (true, false) => Some((plus, angular)),
-                (false, true) => Some((minus, angular)),
-                _ => None,
-            };
+        // Enclose the clean three-sigma ellipse in a disk. At the rim
+        // the two signs meet and the sphere derivative is singular.
+        let planar_trace =
+            (trace3(noise) - dot3(perpendicular, mat3_vec(noise, perpendicular))).max(0.0);
+        let radius = CSS_LIT_SIGMAS * planar_trace.sqrt();
+        let outer = norm3(in_plane) + radius;
+        if outer >= 1.0 || missing2 <= CSS_LIT_SIGMAS * CSS_RIDGE {
+            return None;
         }
+        let h = missing2.sqrt();
+        let offset = perpendicular.map(|x| x * h);
+        let plus = std::array::from_fn(|i| in_plane[i] + offset[i]);
+        let minus = std::array::from_fn(|i| in_plane[i] - offset[i]);
+        // The largest change of height is at the outer edge. The
+        // resulting displacement bounds the change along any unit axis.
+        let margin = radius.hypot(h - (1.0 - outer * outer).sqrt());
+        let direction = if allowed(plus, 0.0) && !allowed(minus, margin) {
+            plus
+        } else if allowed(minus, 0.0) && !allowed(plus, margin) {
+            minus
+        } else {
+            return None;
+        };
+        // For height h above the clean plane, dh = -p.dp/h.
+        let trace = planar_trace + dot3(in_plane, mat3_vec(noise, in_plane)) / missing2;
+        let angular = (0.5 * trace.max(0.0)).sqrt().max(SIGMA_FLOOR);
+        return Some((direction, angular));
     } else if span < PARALLEL_SINE && dot3(sun, sun) < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE {
         return None;
     }
-    allowed(unit).then_some((unit, sigma))
+    allowed(unit, 0.0).then_some((unit, sigma))
 }
 
 /// One body-frame Sun direction from all lit coarse Sun sensors; see the

@@ -18,8 +18,8 @@ namespace py = pybind11;
 namespace env = omni::environment;
 
 void bind_gravity_j4(py::module_ &module) {
-  py::class_<env::J4, env::JGravityModel, std::shared_ptr<env::J4>>(module,
-                                                                    "J4")
-      .def(py::init<>());
+  py::class_<env::J4, env::JGravityModel, std::shared_ptr<env::J4>>(
+      module, "J4", "Earth gravity model with the central term and the J4 zonal harmonic.")
+      .def(py::init<>(), "Create the model with the EGM2008 J4 coefficient.");
   module.attr("J4").attr("degree") = 4;
 }

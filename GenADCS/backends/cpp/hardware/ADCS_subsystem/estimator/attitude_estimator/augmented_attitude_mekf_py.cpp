@@ -1,5 +1,10 @@
+#include "attitude_batched_ukf.hpp"
 #include "attitude_ekf.hpp"
+#include "attitude_sequential_srukf.hpp"
+#include "attitude_sequential_ukf.hpp"
 #include "augmented_attitude_mekf.hpp"
+#include "augmented_attitude_srukf.hpp"
+#include "augmented_attitude_ukf.hpp"
 #include "augmented_inputs_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <cmath>
@@ -145,12 +150,15 @@ void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
 } // namespace
 
 void bind_estimator_augmented_mekf(py::module_ &m) {
-  py::class_<AugmentedAttitudeMEKF, AttitudeEstimator>(m, "AugmentedAttitudeMEKF")
-      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p,
-                       py::object a, py::object sensor_bias_psd,
-                       std::optional<Eigen::VectorXd> initial_sensor_bias,
-                       bool estimate_inertia, py::object initial_inertia,
-                       py::object inertia_psd, bool estimate_residual_dipole,
+  py::class_<AugmentedAttitudeMEKF, AttitudeEstimator>(
+      m, "AugmentedAttitudeMEKF",
+      "Multiplicative extended Kalman filter with optional augmented states for sensor biases, "
+      "inertia, residual magnetic dipole and external torque.")
+      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p, py::object a,
+                       py::object sensor_bias_psd,
+                       std::optional<Eigen::VectorXd> initial_sensor_bias, bool estimate_inertia,
+                       py::object initial_inertia, py::object inertia_psd,
+                       bool estimate_residual_dipole,
                        std::optional<Eigen::Vector3d> initial_residual_dipole,
                        py::object residual_dipole_psd,
                        bool estimate_external_torque,
@@ -224,7 +232,17 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
            py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("disturbance_torques") = std::vector<std::string>{},
-           py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
+           "Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) "
+           "from GCRF to body axes, rate the body angular velocity in body axes (rad/s) and "
+           "covariance the N x N error covariance: attitude error (rad^2), rate error "
+           "((rad/s)^2), then the enabled blocks in the order sensor biases, inertia (Jxx, Jyy, "
+           "Jzz, Jxy, Jxz, Jyz in kg m^2), residual dipole (A m^2, body axes) and external torque "
+           "(N m, body axes). acceleration_psd is the white angular-acceleration spectral density "
+           "in rad^2/s^3; each block has an estimate switch, an initial value and a random-walk "
+           "spectral density in its squared unit per second. record names the diagnostic fields "
+           "to record. propagation, inertia, disturbance_torques and control_noise set the "
+           "process model as in AttitudeEstimator.")
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeMEKF &self) -> py::object {
                                if (self.sensor_bias_psd_is_scalar) {
@@ -250,20 +268,25 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       .def_readonly("external_torque_psd",
                     &AugmentedAttitudeMEKF::external_torque_psd)
       .def_readonly("inertia", &AugmentedAttitudeMEKF::inertia)
-      .def("build_augmented_config",
-           [](const AugmentedAttitudeMEKF &self,
-              const std::vector<Sensor> &sensors,
-              std::optional<Eigen::Matrix3d> satellite_inertia) {
-             auto cfg = self.build_augmented_config(sensors, satellite_inertia);
-             Eigen::Matrix<Eigen::Index, 8, 1> meta;
-             for (int i = 0; i < 8; ++i) {
-               meta[i] = cfg.aug_meta[static_cast<std::size_t>(i)];
-             }
-             return py::make_tuple(cfg.aug_state, cfg.aug_psd, meta,
-                                   cfg.sensor_bias_map, cfg.nominal_inertia);
-           },
-           py::arg("sensors") = std::vector<Sensor>{},
-           py::arg("satellite_inertia") = std::nullopt);
+      .def(
+          "build_augmented_config",
+          [](const AugmentedAttitudeMEKF &self, const std::vector<Sensor> &sensors,
+             std::optional<Eigen::Matrix3d> satellite_inertia) {
+            auto cfg = self.build_augmented_config(sensors, satellite_inertia);
+            Eigen::Matrix<Eigen::Index, 8, 1> meta;
+            for (int i = 0; i < 8; ++i) {
+              meta[i] = cfg.aug_meta[static_cast<std::size_t>(i)];
+            }
+            return py::make_tuple(cfg.aug_state, cfg.aug_psd, meta, cfg.sensor_bias_map,
+                                  cfg.nominal_inertia);
+          },
+          py::arg("sensors") = std::vector<Sensor>{}, py::arg("satellite_inertia") = std::nullopt,
+          "Return (aug_state, aug_psd, aug_meta, sensor_bias_map, nominal_inertia) for the given "
+          "sensor list. aug_state holds the initial augmented states and aug_psd their "
+          "random-walk spectral densities, aug_meta the layout of the blocks and sensor_bias_map "
+          "the first bias state and bias width of each sensor (-1 without bias states). "
+          "nominal_inertia in kg m^2 is the inertia of the estimator if set, else "
+          "satellite_inertia, else the identity.");
 
   m.def(
       "predict_augmented",
@@ -279,7 +302,15 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("aug_psd"), py::arg("aug_meta"), py::arg("nominal_inertia"),
-      py::arg("applied_torque"), py::arg("wheel_momentum"), py::arg("mag_field_i"), py::arg("dt"));
+      py::arg("applied_torque"), py::arg("wheel_momentum"), py::arg("mag_field_i"), py::arg("dt"),
+      "Propagate an augmented MEKF state over dt seconds and return (q, w, aug_state, p). q is "
+      "the scalar-first quaternion from GCRF to body axes, w the body rate in body axes "
+      "(rad/s), aug_state the augmented states with random-walk spectral densities aug_psd and "
+      "layout aug_meta, and p the covariance of the attitude error, the rate error and "
+      "aug_state. The rate follows the rigid-body equations with nominal_inertia (kg m^2), "
+      "applied_torque (N m, body axes), wheel_momentum (N m s, body axes) and the inertial "
+      "magnetic field mag_field_i (tesla) when inertia, residual dipole or external torque is "
+      "estimated; otherwise it is held constant.");
 
   m.def(
       "correct_augmented",
@@ -289,14 +320,24 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
         return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
       },
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("residual"),
-      py::arg("h"), py::arg("r_cov"));
+      py::arg("h"), py::arg("r_cov"),
+      "Apply one Kalman correction to an augmented MEKF state and return (q, w, aug_state, p). "
+      "residual is the measurement residual, h its Jacobian with respect to the attitude error, "
+      "the rate error and aug_state, and r_cov the measurement noise covariance. The update "
+      "uses the Joseph form and resets the attitude error into q.");
 
-  m.def("omega_dot", &omega_dot, py::arg("q"), py::arg("w"), py::arg("aug_state"),
-        py::arg("aug_meta"), py::arg("nominal_inertia"), py::arg("applied_torque"),
-        py::arg("wheel_momentum"), py::arg("mag_field_i"));
-  m.def("omega_dot_jacobian", &omega_dot_jacobian, py::arg("q"), py::arg("w"), py::arg("aug_state"),
-        py::arg("aug_meta"), py::arg("nominal_inertia"), py::arg("applied_torque"),
-        py::arg("wheel_momentum"), py::arg("mag_field_i"));
+  m.def("omega_dot", &omega_dot,
+        "Body angular acceleration (rad/s^2) of the standalone augmented MEKF for the scalar-first "
+        "quaternion q (GCRF to body), body rate w (rad/s), augmented state and held inputs.",
+        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+        py::arg("mag_field_i"));
+  m.def("omega_dot_jacobian", &omega_dot_jacobian,
+        "Derivative of omega_dot with respect to the attitude error, body rate and augmented "
+        "parameters, 3 x (6 + n), in the left attitude error convention.",
+        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+        py::arg("mag_field_i"));
 
   // The simulation's process model at the step start with the augmented
   // parameters `state`: (angular acceleration, its Jacobian
@@ -324,6 +365,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
             error_jacobians(q, w, augmented.model(), augmented.inputs()).first.bottomRows<3>();
         return py::make_tuple(rate, jacobian);
       },
+      "Body angular acceleration (rad/s^2) and its derivative with respect to the augmented "
+      "state for the augmented process model at the step start (test hook).",
       py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"), py::arg("wheel_inertias"),
       py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"), py::arg("areas"),
       py::arg("drag_coefficients"), py::arg("optical_coefficients"), py::arg("dipole"),
@@ -336,7 +379,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
   // Phi, Gamma, parameter columns) of error_transition; "ekf_transition" ->
   // (q+, w+, F, Gamma) of AttitudeEKF::dynamics_transition; "predict_mekf",
   // "predict_ekf", "predict_augmented" -> (q+, w+, P+) of the filters'
-  // dynamics predictions with covariance p.
+  // dynamics predictions with covariance p; "predict_ukf", "predict_srukf",
+  // "predict_batched_ukf", "predict_augmented_ukf", "predict_augmented_srukf"
+  // -> the same of the unscented filters (default alpha, beta, kappa).
   m.def(
       "process_jacobians",
       [](const std::string &kind, unsigned flags, const Eigen::Matrix3d &inertia,
@@ -393,8 +438,38 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
               linear.transition * *p * linear.transition.transpose() + linear.noise;
           return py::make_tuple(linear.quaternion, linear.rate, 0.5 * (next + next.transpose()));
         }
+        const State prior{q, w, *p};
+        if (kind == "predict_ukf") {
+          const State s = AttitudeSequentialUKF::predict_dynamics(prior, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_srukf") {
+          const State s =
+              AttitudeSequentialSRUKF::predict_dynamics(prior, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_batched_ukf") {
+          const State s = AttitudeBatchedUKF::predict_dynamics(prior, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        const Eigen::VectorXd walk = aug_psd.value_or(Eigen::VectorXd::Zero(state.size()));
+        const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+        if (kind == "predict_augmented_ukf") {
+          const AugmentedState s = AugmentedAttitudeUKF::predict_augmented_ukf(
+              q, w, state, *p, psd, walk, meta, inertia, zero, zero, zero, dt, 1.0, 2.0,
+              std::nullopt, &augmented);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_augmented_srukf") {
+          const AugmentedState s = AugmentedAttitudeSRUKF::predict_augmented_srukf(
+              q, w, state, *p, psd, walk, meta, inertia, zero, zero, zero, dt, 1.0, 2.0,
+              std::nullopt, &augmented);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
         throw std::invalid_argument("unknown kind");
       },
+      "Test hook: the analytic process Jacobians, transition and noise of the named prediction "
+      "kind for one step of dt seconds, for comparison with finite differences.",
       py::arg("kind"), py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"),
       py::arg("wheel_inertias"), py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"),
       py::arg("areas"), py::arg("drag_coefficients"), py::arg("optical_coefficients"),
@@ -414,6 +489,8 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                                  wheel_momentum, mag_field_i, dt);
         return py::make_tuple(t.quaternion, t.rate, t.phi);
       },
+      "Exact RK4 transition of the standalone augmented MEKF prediction over dt seconds: the "
+      "propagated mean and the derivative of the propagated state with respect to the prior one.",
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
       py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
       py::arg("mag_field_i"), py::arg("dt"));
@@ -439,12 +516,25 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("aug_psd"), py::arg("aug_meta"), py::arg("sensor_bias_map"),
       py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
-      py::arg("dt"), py::arg("readings"), py::arg("sensors"),
-      py::arg("mag_field_i") = std::nullopt);
+      py::arg("dt"), py::arg("readings"), py::arg("sensors"), py::arg("mag_field_i") = std::nullopt,
+      "Predict an augmented MEKF state over dt seconds as predict_augmented, then apply each "
+      "valid reading in sensor order, and return (q, w, aug_state, p). sensor_bias_map gives "
+      "the first bias state and bias width of each sensor, readings is the flat reading vector "
+      "and sensors the list of Sensor entries. mag_field_i is the inertial magnetic field in "
+      "tesla; None uses the reference of the first magnetometer.");
 
   m.def("sample_augmented_mekf", counted_sample(&AugmentedAttitudeMEKF::sample_augmented_mekf),
         py::arg("estimator"), py::arg("times"), py::arg("truth"), py::arg("readings"),
         py::arg("sensors"), py::arg("interval"), py::arg("fields"),
         py::arg("satellite_inertia") = std::nullopt, py::arg("applied_torques") = Eigen::MatrixXd(),
-        py::arg("wheel_momenta") = Eigen::MatrixXd(), py::arg("mag_fields_i") = Eigen::MatrixXd());
+        py::arg("wheel_momenta") = Eigen::MatrixXd(), py::arg("mag_fields_i") = Eigen::MatrixXd(),
+        "Run the augmented MEKF over a recorded trajectory and return a dict of the requested "
+        "diagnostic fields with one row per time. times are elapsed seconds in nondecreasing "
+        "order, truth rows start with the true quaternion and body rate, readings rows hold the "
+        "flat sensor readings and sensors is the list of Sensor entries; the filter updates at "
+        "rows whose time is a multiple of interval (s). satellite_inertia is the nominal inertia "
+        "in kg m^2 when the estimator has none. applied_torques (N m, body axes), wheel_momenta "
+        "(N m s, body axes) and mag_fields_i (tesla, inertial) hold one row per time; without "
+        "them the torque and momentum are zero and the field is the reference of the first "
+        "magnetometer.");
 }

@@ -40,12 +40,17 @@ struct PythonSimulationConfig {
 } // namespace
 
 void bind_simulation_config(py::module_ &module) {
-  py::class_<PythonSimulationConfig>(module, "SimulationConfig")
-      .def(py::init<py::object, py::object, py::object, py::object, py::object,
-                    py::object>(),
-           py::arg("satellite"), py::arg("environment"), py::arg("state"),
-           py::arg("propagator"), py::arg("solver"),
-           py::arg("backend") = "Python")
+  py::class_<PythonSimulationConfig>(module, "SimulationConfig",
+                                     "Top-level configuration of one simulation, holding the "
+                                     "satellite, environment, initial state, propagator and "
+                                     "solver.")
+      .def(py::init<py::object, py::object, py::object, py::object, py::object, py::object>(),
+           py::arg("satellite"), py::arg("environment"), py::arg("state"), py::arg("propagator"),
+           py::arg("solver"), py::arg("backend") = "Python",
+           "Create the configuration. backend is a stored label (Python, C, Rust or JAX); any "
+           "other value raises ValueError. The state is packed with state.to_record for the "
+           "reaction wheel count of satellite.adcs, and state.orbit.julian_date is read as the "
+           "initial Julian date (UTC).")
       .def_readwrite("satellite", &PythonSimulationConfig::satellite)
       .def_readwrite("environment", &PythonSimulationConfig::environment)
       .def_readwrite("state", &PythonSimulationConfig::state)
@@ -53,5 +58,7 @@ void bind_simulation_config(py::module_ &module) {
       .def_readwrite("solver", &PythonSimulationConfig::solver)
       .def_readwrite("backend", &PythonSimulationConfig::backend)
       .def_readonly("state_record", &PythonSimulationConfig::state_record)
-      .def_readonly("julian_date", &PythonSimulationConfig::julian_date);
+      .def_readonly(
+          "julian_date", &PythonSimulationConfig::julian_date,
+          "Initial Julian date (UTC), read from state.orbit.julian_date at construction.");
 }

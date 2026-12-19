@@ -277,7 +277,9 @@ def prepare_control_loop(
 
         # Guards and FDIR use the controller's assumed capacity. Keep the
         # physical wheels for device masks and momentum saturation.
-        obc_runtime = obc_runtime._replace(rw_max_momentum=ctrl_runtime.wheel_max_momentum)
+        obc_runtime = obc_runtime._replace(
+            rw_max_momentum=ctrl_runtime.wheel_max_momentum, reference_radius_m=runtime.radius
+        )
 
         if _claim_session(member) is not None:
             obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
@@ -1101,6 +1103,32 @@ def step_ctrl(
         last_ff_w,
         last_ref_torque,
     )
+
+
+@register_jitable
+def allocate_control_logs(
+    rows: int, wheel_count: int, dipole_count: int, has_sm: bool, ctrl_log_flags: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Mode trace and the requested control logs, ``rows`` long (empty when off)."""
+    sm_trace = (
+        np.full((rows, 4), -1, dtype=np.int64) if has_sm else np.empty((0, 4), dtype=np.int64)
+    )
+    ctrl_log = (
+        np.full((rows, 20), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 31)
+        else np.empty((0, 20), dtype=np.float64)
+    )
+    cmd_wheel_log = (
+        np.full((rows, wheel_count), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 32)
+        else np.empty((0, 0), dtype=np.float64)
+    )
+    cmd_dipole_log = (
+        np.full((rows, dipole_count), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 64)
+        else np.empty((0, 0), dtype=np.float64)
+    )
+    return sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log
 
 
 @njit(cache=True, nogil=True)

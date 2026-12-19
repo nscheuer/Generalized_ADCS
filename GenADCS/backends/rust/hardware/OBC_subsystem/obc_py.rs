@@ -71,9 +71,15 @@ fn parse_timeline(
     Ok((timeline.into_py(py), out))
 }
 
+/// Base class of the FDIR monitors.
 #[pyclass(name = "FDIRMonitor", subclass)]
 pub struct PyFDIRMonitor;
 
+/// FDIR monitor that trips when the onboard body angular rate magnitude exceeds max_rate.
+///
+/// Create the monitor with max_rate in rad/s (finite and positive) and a nonempty name that is
+/// unique in its FDIR. target_mode names the mode entered when the monitor trips; None selects the
+/// FDIR safe_mode.
 #[pyclass(name = "AngularRateMonitor", extends = PyFDIRMonitor)]
 #[derive(Clone)]
 pub struct PyAngularRateMonitor {
@@ -110,6 +116,12 @@ impl PyAngularRateMonitor {
     }
 }
 
+/// FDIR monitor that trips when the momentum magnitude of any reaction wheel exceeds max_fraction
+/// of its momentum limit.
+///
+/// Create the monitor with max_fraction as a ratio of wheel momentum to the wheel momentum limit
+/// (finite and positive) and a nonempty name that is unique in its FDIR. target_mode names the mode
+/// entered when the monitor trips; None selects the FDIR safe_mode.
 #[pyclass(name = "WheelSaturationMonitor", extends = PyFDIRMonitor)]
 #[derive(Clone)]
 pub struct PyWheelSaturationMonitor {
@@ -146,6 +158,12 @@ impl PyWheelSaturationMonitor {
     }
 }
 
+/// FDIR monitor that trips when the attitude control error exceeds max_ace.
+///
+/// Create the monitor with max_ace in rad (finite and positive). duration is the time in seconds
+/// the error must stay above max_ace before the monitor trips; 0 trips on the first tick above it.
+/// modes restricts the monitor to the named OBC modes; None evaluates it in every mode. target_mode
+/// names the mode entered when the monitor trips; None selects the FDIR safe_mode.
 #[pyclass(name = "ACEMonitor", extends = PyFDIRMonitor)]
 #[derive(Clone)]
 pub struct PyACEMonitor {
@@ -197,6 +215,11 @@ impl PyACEMonitor {
     }
 }
 
+/// FDIR monitor that trips when the trace of the estimator covariance exceeds max_trace.
+///
+/// Create the monitor with max_trace, a finite and positive limit on trace(P), and a nonempty name
+/// that is unique in its FDIR. target_mode names the mode entered when the monitor trips; None
+/// selects the FDIR safe_mode.
 #[pyclass(name = "CovarianceMonitor", extends = PyFDIRMonitor)]
 #[derive(Clone)]
 pub struct PyCovarianceMonitor {
@@ -233,6 +256,11 @@ impl PyCovarianceMonitor {
     }
 }
 
+/// Fault detection, isolation and recovery supervisor that evaluates its monitors on the OBC and
+/// commands a recovery mode when one trips.
+///
+/// Create the supervisor from monitors with unique names. safe_mode names the mode entered when a
+/// monitor without target_mode trips.
 #[pyclass(name = "FDIR")]
 #[derive(Clone)]
 pub struct PyFDIR {
@@ -281,6 +309,7 @@ impl PyFDIR {
     }
 }
 
+/// Base class of the triggers of OBC state-machine transitions.
 #[pyclass(name = "Trigger", subclass)]
 pub struct PyTrigger;
 
@@ -367,6 +396,11 @@ impl PyTrigger {
     }
 }
 
+/// Trigger that fires when the named telecommand arrives.
+///
+/// Create the trigger for the telecommand named command (nonempty). goal, when given, is the
+/// pointing goal sent to the ADCS on arrival. sensors and actuators are optional mappings from a
+/// device key to True or False that enable or disable hardware on arrival.
 #[pyclass(name = "Telecommand", extends = PyTrigger)]
 pub struct PyTelecommand {
     pub(crate) inner: NativeTelecommand,
@@ -430,6 +464,13 @@ impl PyTelecommand {
 }
 
 /// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
+///
+/// Create the trigger for a ground target at geodetic lat and lon in degrees and height alt_km
+/// above the WGS84 ellipsoid in km. It holds while the target is within max_off_nadir_deg degrees
+/// of nadir and the spacecraft is at or above the local horizon of the target; negate inverts the
+/// test. goal is the pointing goal sent to the ADCS when the transition fires; without one, a
+/// trigger that is not negated sends a CoordinateGoal for the target. alt is the former name of
+/// alt_km and emits a DeprecationWarning.
 #[pyclass(name = "InFOV", extends = PyTrigger)]
 pub struct PyInFOV {
     pub(crate) inner: NativeInFOV,
@@ -511,6 +552,10 @@ impl PyInFOV {
     }
 }
 
+/// Trigger that fires when the duration of the source mode has elapsed.
+///
+/// Create the trigger. The source mode needs a duration; from a parent mode the duration of the
+/// parent is used, counted from the entry of the parent.
 #[pyclass(name = "Completion", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyCompletion;
@@ -523,6 +568,10 @@ impl PyCompletion {
     }
 }
 
+/// Trigger that fires after the source mode has been active for duration seconds.
+///
+/// Create the trigger with duration in seconds (finite and positive). The clock starts when the
+/// source mode is entered.
 #[pyclass(name = "After", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyAfter {
@@ -543,6 +592,10 @@ impl PyAfter {
     }
 }
 
+/// Trigger that selects the target mode when an FDIR monitor trips in the source mode.
+///
+/// Create the trigger. monitor is the name of the FDIR monitor it applies to; None applies to every
+/// monitor.
 #[pyclass(name = "FDIRTriggered", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyFDIRTriggered {
@@ -577,6 +630,11 @@ fn trigger_items<'py>(first: &'py PyAny, rest: &'py PyTuple) -> PyResult<Vec<&'p
     }
 }
 
+/// Trigger that holds when all of its condition triggers hold.
+///
+/// Create the conjunction of at least two condition triggers, given as one sequence or as separate
+/// arguments. A nested And is flattened. Telecommand, Completion and FDIRTriggered cannot be
+/// combined.
 #[pyclass(name = "And", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyAnd {
@@ -648,6 +706,11 @@ impl PyAnd {
     }
 }
 
+/// Trigger that holds when any of its condition triggers holds.
+///
+/// Create the disjunction of at least two condition triggers, given as one sequence or as separate
+/// arguments. A nested Or is flattened. Telecommand, Completion and FDIRTriggered cannot be
+/// combined.
 #[pyclass(name = "Or", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyOr {
@@ -719,6 +782,10 @@ impl PyOr {
     }
 }
 
+/// Trigger that holds when its condition trigger does not hold.
+///
+/// Create the negation of trigger, a condition trigger. Telecommand, Completion and FDIRTriggered
+/// cannot be negated.
 #[pyclass(name = "Not", extends = PyTrigger)]
 pub struct PyNot {
     pub(crate) inner: NativeNot,
@@ -791,7 +858,8 @@ impl PyUnavailable {
 }
 
 macro_rules! def_threshold_py {
-    ($pyname:ident, $cls_str:literal) => {
+    ($(#[doc = $doc:tt])* $pyname:ident, $cls_str:literal) => {
+        $(#[doc = $doc])*
         #[pyclass(name = $cls_str, extends = PyTrigger)]
         #[derive(Clone)]
         pub struct $pyname {
@@ -815,15 +883,74 @@ macro_rules! def_threshold_py {
     };
 }
 
-def_threshold_py!(PyRateBelow, "RateBelow");
-def_threshold_py!(PyRateAbove, "RateAbove");
-def_threshold_py!(PyACEBelow, "ACEBelow");
-def_threshold_py!(PyACEAbove, "ACEAbove");
-def_threshold_py!(PyWheelAbove, "WheelAbove");
-def_threshold_py!(PyWheelBelow, "WheelBelow");
-def_threshold_py!(PyCovarianceAbove, "CovarianceAbove");
-def_threshold_py!(PyCovarianceBelow, "CovarianceBelow");
+def_threshold_py!(
+    /// Trigger that holds while the onboard body angular rate magnitude is below threshold.
+    ///
+    /// Create the trigger with threshold in rad/s (finite and nonnegative). The comparison is
+    /// strict.
+    PyRateBelow,
+    "RateBelow"
+);
+def_threshold_py!(
+    /// Trigger that holds while the onboard body angular rate magnitude is above threshold.
+    ///
+    /// Create the trigger with threshold in rad/s (finite and nonnegative). The comparison is
+    /// strict.
+    PyRateAbove,
+    "RateAbove"
+);
+def_threshold_py!(
+    /// Trigger that holds while the attitude control error is below threshold.
+    ///
+    /// Create the trigger with threshold in rad (finite and nonnegative). The comparison is strict.
+    PyACEBelow,
+    "ACEBelow"
+);
+def_threshold_py!(
+    /// Trigger that holds while the attitude control error is above threshold.
+    ///
+    /// Create the trigger with threshold in rad (finite and nonnegative). The comparison is strict.
+    PyACEAbove,
+    "ACEAbove"
+);
+def_threshold_py!(
+    /// Trigger that holds while the norm of the reaction-wheel momenta is above threshold. It
+    /// cannot be evaluated, and does not fire, when the state has no wheel momenta.
+    ///
+    /// Create the trigger with threshold in N m s (finite and nonnegative). The comparison is
+    /// strict.
+    PyWheelAbove,
+    "WheelAbove"
+);
+def_threshold_py!(
+    /// Trigger that holds while the norm of the reaction-wheel momenta is below threshold. It
+    /// cannot be evaluated, and does not fire, when the state has no wheel momenta.
+    ///
+    /// Create the trigger with threshold in N m s (finite and nonnegative). The comparison is
+    /// strict.
+    PyWheelBelow,
+    "WheelBelow"
+);
+def_threshold_py!(
+    /// Trigger that holds while the trace of the estimator covariance is above threshold.
+    ///
+    /// Create the trigger with threshold, a finite and nonnegative limit on trace(P). The
+    /// comparison is strict.
+    PyCovarianceAbove,
+    "CovarianceAbove"
+);
+def_threshold_py!(
+    /// Trigger that holds while the trace of the estimator covariance is below threshold.
+    ///
+    /// Create the trigger with threshold, a finite and nonnegative limit on trace(P). The
+    /// comparison is strict.
+    PyCovarianceBelow,
+    "CovarianceBelow"
+);
 
+/// Trigger that holds while the spacecraft is in the shadow of the Earth (umbra or penumbra).
+///
+/// Create the trigger. negate inverts the test.
 #[pyclass(name = "InEclipse", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyInEclipse {
@@ -861,6 +988,11 @@ impl PyInEclipse {
     }
 }
 
+/// Trigger that holds once a condition trigger has stayed true for duration seconds without
+/// interruption.
+///
+/// Create the trigger from trigger, a condition trigger, and duration in seconds (finite and
+/// positive).
 #[pyclass(name = "HoldFor", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyHoldFor {
@@ -894,6 +1026,9 @@ impl PyHoldFor {
     }
 }
 
+/// Trigger that holds once the elapsed simulation time reaches time_s.
+///
+/// Create the trigger with time_s in elapsed seconds (finite and nonnegative).
 #[pyclass(name = "MissionTimeAfter", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyMissionTimeAfter {
@@ -915,6 +1050,11 @@ impl PyMissionTimeAfter {
 }
 
 /// Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.
+///
+/// Create the trigger for a ground station at geodetic lat and lon in degrees and height alt_km
+/// above the WGS84 ellipsoid in km. It holds while the elevation of the spacecraft above the local
+/// tangent plane of the station is at least min_el_deg degrees; negate inverts the test. alt is the
+/// former name of alt_km and emits a DeprecationWarning.
 #[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyGroundStationElevationAbove {
@@ -978,6 +1118,11 @@ impl PyGroundStationElevationAbove {
     }
 }
 
+/// Trigger that holds while the angle between a boresight fixed in the body and the direction from
+/// the spacecraft to the Sun is below max_deg.
+///
+/// Create the trigger with boresight, a nonzero 3-vector in body axes, and max_deg in degrees from
+/// 0 to 180.
 #[pyclass(name = "SunAngleBelow", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PySunAngleBelow {
@@ -1003,6 +1148,11 @@ impl PySunAngleBelow {
     }
 }
 
+/// Trigger that holds while the angle between a boresight fixed in the body and the direction from
+/// the spacecraft to the Sun is above min_deg.
+///
+/// Create the trigger with boresight, a nonzero 3-vector in body axes, and min_deg in degrees from
+/// 0 to 180.
 #[pyclass(name = "SunAngleAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PySunAngleAbove {
@@ -1028,6 +1178,10 @@ impl PySunAngleAbove {
     }
 }
 
+/// Trigger that holds while the spherical altitude, the norm of the position minus the WGS 84
+/// equatorial radius, is below alt_m.
+///
+/// Create the trigger with alt_m in m (finite and nonnegative).
 #[pyclass(name = "AltitudeBelow", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyAltitudeBelow {
@@ -1049,6 +1203,10 @@ impl PyAltitudeBelow {
     }
 }
 
+/// Trigger that holds while the spherical altitude, the norm of the position minus the WGS 84
+/// equatorial radius, is above alt_m.
+///
+/// Create the trigger with alt_m in m (finite and nonnegative).
 #[pyclass(name = "AltitudeAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyAltitudeAbove {
@@ -1070,6 +1228,10 @@ impl PyAltitudeAbove {
     }
 }
 
+/// Trigger that holds while the largest ratio of wheel momentum magnitude to wheel momentum limit
+/// is below fraction.
+///
+/// Create the trigger with fraction as a ratio (finite and nonnegative).
 #[pyclass(name = "WheelSaturationBelow", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyWheelSaturationBelow {
@@ -1091,6 +1253,10 @@ impl PyWheelSaturationBelow {
     }
 }
 
+/// Trigger that holds while the largest ratio of wheel momentum magnitude to wheel momentum limit
+/// is above fraction.
+///
+/// Create the trigger with fraction as a ratio (finite and nonnegative).
 #[pyclass(name = "WheelSaturationAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyWheelSaturationAbove {
@@ -1112,6 +1278,10 @@ impl PyWheelSaturationAbove {
     }
 }
 
+/// Trigger that holds while the norm of the difference between the onboard body angular rate and
+/// the rate of the active goal is below threshold.
+///
+/// Create the trigger with threshold in rad/s (finite and nonnegative).
 #[pyclass(name = "RateErrorBelow", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyRateErrorBelow {
@@ -1133,6 +1303,10 @@ impl PyRateErrorBelow {
     }
 }
 
+/// Trigger that holds while the norm of the difference between the onboard body angular rate and
+/// the rate of the active goal is above threshold.
+///
+/// Create the trigger with threshold in rad/s (finite and nonnegative).
 #[pyclass(name = "RateErrorAbove", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyRateErrorAbove {
@@ -1154,6 +1328,10 @@ impl PyRateErrorAbove {
     }
 }
 
+/// Trigger that holds while the attitude estimate is usable and no estimator failure is
+/// outstanding.
+///
+/// Create the trigger. negate inverts the test.
 #[pyclass(name = "EstimatorValid", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyEstimatorValid {
@@ -1191,6 +1369,10 @@ impl PyEstimatorValid {
     }
 }
 
+/// Trigger that holds while an estimator failure is outstanding: a solution was lost or a filter
+/// failed, and no validated solution has replaced it yet.
+///
+/// Create the trigger. negate inverts the test.
 #[pyclass(name = "EstimatorFailed", extends = PyTrigger)]
 #[derive(Clone)]
 pub struct PyEstimatorFailed {
@@ -1228,6 +1410,12 @@ impl PyEstimatorFailed {
     }
 }
 
+/// Operating mode of the OBC state machine, optionally with nested submodes.
+///
+/// Create the mode called name (no dot and no asterisk). submodes are nested modes; initial_submode
+/// names the one entered first and defaults to the first. With duration in seconds and auto_target,
+/// the mode is left for auto_target after duration. bindings maps adcs to an ADCS mode name, a Goal
+/// or a pair of both, and sensors and actuators to hardware masks.
 #[pyclass(name = "Mode")]
 #[derive(Clone)]
 pub struct PyMode {
@@ -1328,6 +1516,11 @@ impl PyMode {
     }
 }
 
+/// Directed transition between two mode paths of the OBC state machine.
+///
+/// Create the transition from source to target that fires with trigger. source is a mode name, a
+/// parent.child path, a parent followed by a dot and an asterisk for every submode, or an asterisk
+/// for any mode. When several transitions are due on the same tick, the highest priority fires.
 #[pyclass(name = "Transition")]
 pub struct PyTransition {
     pub(crate) inner: NativeTransition,
@@ -1376,6 +1569,11 @@ impl PyTransition {
     }
 }
 
+/// OBC state machine made of modes, transitions and a telecommand timeline.
+///
+/// Create the state machine that starts in the mode named initial. modes are the top-level modes
+/// (at least one, with unique names) and transitions the rules between mode paths. timeline lists
+/// telecommands as (elapsed seconds, name) entries.
 #[pyclass(name = "StateMachine")]
 #[derive(Clone)]
 pub struct PyStateMachine {
@@ -1434,6 +1632,8 @@ impl PyStateMachine {
         self.timeline_py.clone_ref(py)
     }
 
+    /// Return this state machine as the text of a PlantUML state diagram. title is an optional
+    /// diagram title.
     #[pyo3(signature = (title=None))]
     fn to_puml(slf: Py<Self>, py: Python<'_>, title: Option<String>) -> PyResult<String> {
         let mod_puml = py.import("GenADCS.backends.shared.obc_puml")?;
@@ -1443,6 +1643,8 @@ impl PyStateMachine {
             .extract()
     }
 
+    /// Write this state machine as a PlantUML file at path and return the path of the file. title
+    /// is an optional diagram title.
     #[pyo3(signature = (path, title=None))]
     fn export_puml(
         slf: Py<Self>,
@@ -1458,6 +1660,13 @@ impl PyStateMachine {
     }
 }
 
+/// On-board computer that runs the mission state machine and the FDIR every N steps.
+///
+/// Create the on-board computer from an optional state_machine and fdir. N is the number of
+/// integration steps between OBC updates (at least 1) and timeline lists telecommands as (elapsed
+/// seconds, name) entries. estimator_failure is raise, zero or hold and sets the response to an
+/// attitude estimator failure; hold needs a positive estimator_hold_ticks, counted in ADCS updates,
+/// and zero and hold need a state machine.
 #[pyclass(name = "OBCSubsystem")]
 pub struct PyOBCSubsystem {
     pub(crate) inner: NativeOBCSubsystem,
@@ -1578,6 +1787,8 @@ impl PyOBCSubsystem {
         self.timeline_py.clone_ref(py)
     }
 
+    /// Return the state machine of this subsystem as the text of a PlantUML state diagram. title is
+    /// an optional diagram title. Raises ValueError without a state machine.
     #[pyo3(signature = (title=None))]
     fn to_puml(&self, py: Python<'_>, title: Option<String>) -> PyResult<String> {
         let Some(ref sm) = self.sm_py else {
@@ -1592,6 +1803,8 @@ impl PyOBCSubsystem {
             .extract()
     }
 
+    /// Write the state machine of this subsystem as a PlantUML file at path and return the path of
+    /// the file. title is an optional diagram title. Raises ValueError without a state machine.
     #[pyo3(signature = (path, title=None))]
     fn export_puml(
         &self,

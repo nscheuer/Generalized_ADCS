@@ -45,23 +45,23 @@ Eigen::Matrix3d build_inertia(const Eigen::Matrix<double, 6, 1> &j6) {
   return j;
 }
 
-} // namespace
+// The augmented parameters are constant over one RK4 step. Rebuild for
+// each new state so a changed inertia never reuses a previous factor.
+struct InertiaSolve {
+  Eigen::Matrix3d matrix;
+  Eigen::LDLT<Eigen::Matrix3d> factor;
 
-Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                          const Eigen::VectorXd &aug_state,
-                          const std::array<Eigen::Index, 8> &aug_meta,
-                          const Eigen::Matrix3d &nominal_inertia,
-                          const Eigen::Vector3d &applied_torque,
-                          const Eigen::Vector3d &wheel_momentum,
-                          const Eigen::Vector3d &mag_field_i) {
-  Eigen::Matrix3d j;
-  if (aug_meta[1] == 1) {
-    const Eigen::Index idx_j = aug_meta[2];
-    j = build_inertia(aug_state.segment<6>(idx_j));
-  } else {
-    j = nominal_inertia;
-  }
+  InertiaSolve(const Eigen::VectorXd &state, const std::array<Eigen::Index, 8> &meta,
+               const Eigen::Matrix3d &nominal)
+      : matrix(meta[1] == 1 ? build_inertia(state.segment<6>(meta[2])) : nominal), factor(matrix) {}
+};
 
+Eigen::Vector3d
+stage_acceleration(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                   const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
+                   const InertiaSolve &inertia, const Eigen::Vector3d &applied_torque,
+                   const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
+  const auto &j = inertia.matrix;
   Eigen::Vector3d torque = applied_torque;
   if (aug_meta[3] == 1) {
     const Eigen::Index idx_d = aug_meta[4];
@@ -79,16 +79,16 @@ Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
 
   const Eigen::Vector3d h_total = j * w + wheel_momentum;
   const Eigen::Vector3d rhs = torque - w.cross(h_total);
-  return j.ldlt().solve(rhs);
+  return inertia.factor.solve(rhs);
 }
 
-Eigen::MatrixXd
-omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                   const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
-                   const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
-                   const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
-  const Eigen::Matrix3d j =
-      aug_meta[1] == 1 ? build_inertia(aug_state.segment<6>(aug_meta[2])) : nominal_inertia;
+Eigen::MatrixXd stage_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                               const Eigen::VectorXd &aug_state,
+                               const std::array<Eigen::Index, 8> &aug_meta,
+                               const InertiaSolve &inertia, const Eigen::Vector3d &wdot,
+                               const Eigen::Vector3d &wheel_momentum,
+                               const Eigen::Vector3d &mag_field_i) {
+  const auto &j = inertia.matrix;
   Eigen::MatrixXd jacobian = Eigen::MatrixXd::Zero(3, 6 + aug_state.size());
   if (aug_meta[3] == 1 && mag_field_i.allFinite()) {
     const Eigen::Index idx_d = aug_meta[4];
@@ -99,8 +99,6 @@ omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
   }
   jacobian.middleCols<3>(3) = skew(Eigen::Vector3d(j * w + wheel_momentum)) - skew(w) * j;
   if (aug_meta[1] == 1) {
-    const Eigen::Vector3d wdot = omega_dot(q, w, aug_state, aug_meta, nominal_inertia,
-                                           applied_torque, wheel_momentum, mag_field_i);
     for (int k = 0; k < 6; ++k) {
       Eigen::Matrix<double, 6, 1> unit = Eigen::Matrix<double, 6, 1>::Zero();
       unit[k] = 1.0;
@@ -113,7 +111,32 @@ omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
   if (aug_meta[5] == 1) {
     jacobian.middleCols(6 + aug_meta[6], 3) = Eigen::Matrix3d::Identity();
   }
-  return j.ldlt().solve(jacobian);
+  return inertia.factor.solve(jacobian);
+}
+
+} // namespace
+
+Eigen::Vector3d
+omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+          const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+          const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+          const Eigen::Vector3d &mag_field_i) {
+  const InertiaSolve inertia(aug_state, aug_meta, nominal_inertia);
+  return stage_acceleration(q, w, aug_state, aug_meta, inertia, applied_torque, wheel_momentum,
+                            mag_field_i);
+}
+
+Eigen::MatrixXd
+omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                   const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
+                   const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+                   const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
+  const InertiaSolve inertia(aug_state, aug_meta, nominal_inertia);
+  Eigen::Vector3d wdot = Eigen::Vector3d::Zero();
+  if (aug_meta[1] == 1)
+    wdot = stage_acceleration(q, w, aug_state, aug_meta, inertia, applied_torque, wheel_momentum,
+                              mag_field_i);
+  return stage_jacobian(q, w, aug_state, aug_meta, inertia, wdot, wheel_momentum, mag_field_i);
 }
 
 namespace {
@@ -124,18 +147,19 @@ struct StageDerivative {
 };
 
 // Rates of one standalone stage and their derivative along [tq; tw].
-StageDerivative
-standalone_stage(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::MatrixXd &tq,
-                 const Eigen::MatrixXd &tw, const Eigen::VectorXd &aug_state,
-                 const std::array<Eigen::Index, 8> &aug_meta,
-                 const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
-                 const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
+StageDerivative standalone_stage(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                 const Eigen::MatrixXd &tq, const Eigen::MatrixXd &tw,
+                                 const Eigen::VectorXd &aug_state,
+                                 const std::array<Eigen::Index, 8> &aug_meta,
+                                 const InertiaSolve &inertia, const Eigen::Vector3d &applied_torque,
+                                 const Eigen::Vector3d &wheel_momentum,
+                                 const Eigen::Vector3d &mag_field_i) {
   StageDerivative r;
   r.k_q = quaternion_derivative(q, w);
-  r.k_w = omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
-                    mag_field_i);
-  const Eigen::MatrixXd jacobian = omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia,
-                                                      applied_torque, wheel_momentum, mag_field_i);
+  r.k_w = stage_acceleration(q, w, aug_state, aug_meta, inertia, applied_torque, wheel_momentum,
+                             mag_field_i);
+  const Eigen::MatrixXd jacobian =
+      stage_jacobian(q, w, aug_state, aug_meta, inertia, r.k_w, wheel_momentum, mag_field_i);
   Eigen::Matrix4d omega = Eigen::Matrix4d::Zero();
   omega.block<1, 3>(0, 1) = 0.5 * w.transpose();
   omega.block<3, 1>(1, 0) = -0.5 * w;
@@ -192,8 +216,9 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
   detail::validate_augmented_correct_inputs(q, w, aug_state, p, residual, h,
                                             r_cov);
   const Eigen::Index n_total = p.rows();
-  const Eigen::MatrixXd innovation = h * p * h.transpose() + r_cov;
-  const auto solved = innovation_solve(innovation, (h * p).eval());
+  const auto hp = (h * p).eval();
+  const Eigen::MatrixXd innovation = hp * h.transpose() + r_cov;
+  const auto solved = innovation_solve(innovation, hp);
   if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
@@ -469,9 +494,10 @@ StandaloneTransition rk4_transition_state(const Eigen::Vector4d &q, const Eigen:
   Eigen::MatrixXd tq = Eigen::MatrixXd::Zero(4, n), tw = Eigen::MatrixXd::Zero(3, n);
   tq.leftCols<3>() = quaternion_error_basis(q);
   tw.middleCols<3>(3).setIdentity();
+  const InertiaSolve inertia(aug_state, aug_meta, nominal_inertia);
   auto stage = [&](const Eigen::Vector4d &qs, const Eigen::Vector3d &ws, const Eigen::MatrixXd &a,
                    const Eigen::MatrixXd &b) {
-    return standalone_stage(qs, ws, a, b, aug_state, aug_meta, nominal_inertia, applied_torque,
+    return standalone_stage(qs, ws, a, b, aug_state, aug_meta, inertia, applied_torque,
                             wheel_momentum, mag_field_i);
   };
   const StageDerivative s1 = stage(q, w, tq, tw);

@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-adcs-subsystem"
+name = "genadcs-rust-adcs-subsystem"
 version.workspace = true
 edition = "2021"
 
@@ -13,14 +13,14 @@ pyo3 = { version = "0.20" }
 nalgebra = "0.32"
 smallvec = { version = "1", features = ["const_generics"] }
 numpy = { version = "0.20", features = ["nalgebra"] }
-philox_native = { package = "adcs-omni-rust-random", path = "../../helpers/random", default-features = false }
-bias_native = { package = "adcs-omni-rust-bias", path = "../../bias", default-features = false }
-math_native = { package = "adcs-omni-rust-math", path = "../../helpers/math" }
-frames_native = { package = "adcs-omni-rust-frames", path = "../../helpers/math/frames" }
-ephemeris_native = { package = "adcs-omni-rust-ephemeris", path = "../../environment/ephemeris", default-features = false }
-magnetic_native = { package = "adcs-omni-rust-magnetic-field", path = "../../environment/magnetic_field_model", default-features = false }
-star_catalogue_native = { package = "adcs-omni-rust-star-catalogue", path = "../../environment/star_catalogue", default-features = false }
-gravity_native = { package = "adcs-omni-rust-gravity", path = "../../environment/gravity", default-features = false }
+philox_native = { package = "genadcs-rust-random", path = "../../helpers/random", default-features = false }
+bias_native = { package = "genadcs-rust-bias", path = "../../bias", default-features = false }
+math_native = { package = "genadcs-rust-math", path = "../../helpers/math" }
+frames_native = { package = "genadcs-rust-frames", path = "../../helpers/math/frames" }
+ephemeris_native = { package = "genadcs-rust-ephemeris", path = "../../environment/ephemeris", default-features = false }
+magnetic_native = { package = "genadcs-rust-magnetic-field", path = "../../environment/magnetic_field_model", default-features = false }
+star_catalogue_native = { package = "genadcs-rust-star-catalogue", path = "../../environment/star_catalogue", default-features = false }
+gravity_native = { package = "genadcs-rust-gravity", path = "../../environment/gravity", default-features = false }
 
 [features]
 python-extension = ["pyo3/extension-module"]

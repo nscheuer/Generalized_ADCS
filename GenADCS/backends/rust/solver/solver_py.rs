@@ -3,6 +3,14 @@ use pyo3::prelude::*;
 
 use super::solver::SolverConfig;
 
+/// Top-level simulation solver configuration: one coupled solver, or an orbital and an attitude
+/// solver for split propagation.
+///
+/// Create the configuration from coupled, or from orbital and attitude with tf, the final time in
+/// elapsed seconds (split mode needs a finite nonnegative tf). progress turns the progress display
+/// on and progress_chunk_steps is the positive number of steps between its updates.
+/// ignore_thruster_force (split mode only) applies thruster torque to the attitude and leaves the
+/// thruster force out of the two-body orbit. dynamics defaults to a new DynamicsConfig.
 #[pyclass(name = "Solver")]
 pub struct PySolver {
     #[pyo3(get, set)]
