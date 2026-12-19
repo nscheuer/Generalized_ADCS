@@ -4,8 +4,7 @@ use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
     clamp_inertia_augmented, identity_dyn, matmul_nt_dyn, mul, normalize,
     record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedConfig,
-    AugmentedEstimate, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
+    AugmentedEstimate, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, compute_measurement_sigma_points,
@@ -484,9 +483,26 @@ pub fn step_augmented_srukf(
     kappa: f64,
 ) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
-        q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
-        alpha, beta, kappa, None,
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        readings,
+        sensor_config,
+        alpha,
+        beta,
+        kappa,
+        None,
     )
 }
 
@@ -620,18 +636,8 @@ fn step_impl(
         }
 
         if let Some(corr) = srukf_correction(correct_srukf_augmented(
-            q,
-            w,
-            &aug_state,
-            &s_mat,
-            n_total,
-            &dx_pts,
-            &dz_pts,
-            meas_width,
-            &pts.w_c,
-            &s_r,
-            &residual,
-            aug_meta,
+            q, w, &aug_state, &s_mat, n_total, &dx_pts, &dz_pts, meas_width, &pts.w_c, &s_r,
+            &residual, aug_meta,
         ))? {
             if let Some(out) = diagnostics.as_deref_mut() {
                 let mut post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
@@ -653,9 +659,8 @@ fn step_impl(
                     whitened[a] = value / sz[a * m + a];
                     nis += whitened[a] * whitened[a];
                     for b in 0..m {
-                        covariance[a * m + b] = (0..=a.min(b))
-                            .map(|j| sz[a * m + j] * sz[b * m + j])
-                            .sum();
+                        covariance[a * m + b] =
+                            (0..=a.min(b)).map(|j| sz[a * m + j] * sz[b * m + j]).sum();
                     }
                 }
                 record_augmented_measurement(out, &residual, &covariance, nis, &post, &corr.gain);
