@@ -1,4 +1,5 @@
 #pragma once
+#include "augmented_layout.hpp"
 #include "process_model.hpp"
 #include <array>
 
@@ -7,7 +8,7 @@ namespace omni::hardware::estimator {
 /// a sigma point cannot change the next interval's model.
 class AugmentedProcess {
 public:
-  using Layout = std::array<Eigen::Index, 8>;
+  using Layout = AugmentedLayout;
   AugmentedProcess(const ProcessModel &model, const ProcessInputs &inputs,
                    const Layout &layout);
 

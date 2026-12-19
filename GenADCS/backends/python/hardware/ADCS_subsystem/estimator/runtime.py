@@ -103,6 +103,7 @@ from .attitude_estimator.process_model import (
     disturbance_flags,
     process_model,
 )
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
@@ -141,7 +142,7 @@ EST_REQUEST = runtime_codes.EST_REQUEST
 # covariance, innovation, innovation covariance, NIS, NEES, residual and
 # gain. (Bits 1, 2 and 1024 record the estimate and the full covariance per
 # tick; see ``_estimator_tick``.)
-DIAGNOSTICS_MASK = 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512  # 1020
+DIAGNOSTICS_MASK = log_fields.DIAGNOSTICS_MASK
 
 _PROCESS_ESTIMATORS = (
     AttitudeMEKF,
@@ -274,7 +275,7 @@ def estimator_inputs(
         empty = np.zeros(0)
         return (empty, empty, empty, empty)
     flags = model[0][1]
-    orbit = y[7:13] if orbit_state is None else orbit_state
+    orbit = y[runtime_codes.ORBIT] if orbit_state is None else orbit_state
     position = orbit[:3]
     environment = np.zeros(ENVIRONMENT_SIZE)
     environment[0:3] = position
@@ -329,7 +330,12 @@ def estimator_inputs(
     commands = np.empty(n_w + p.requested_dipole.size)
     commands[:n_w] = p.requested_wheel
     commands[n_w:] = p.requested_dipole
-    return advance_inputs(model, environment, commands, y[13 : 13 + n_w].copy())
+    return advance_inputs(
+        model,
+        environment,
+        commands,
+        y[runtime_codes.BASE_SIZE : runtime_codes.BASE_SIZE + n_w].copy(),
+    )
 
 
 def thruster_history(
@@ -492,7 +498,7 @@ def _predict_augmented_span(
         # the RK4 stages follow the ramp from h_start to h_end, applying the
         # delivered impulse exactly once through the estimator's wheel axes.
         for i in range(previous.size):
-            momentum = y[13 + i]
+            momentum = y[runtime_codes.BASE_SIZE + i]
             if dt > 0.0:
                 inputs[0][i] = (previous[i] - momentum) / dt
                 inputs[1][i] = previous[i]
@@ -1013,8 +1019,8 @@ class EstimatorTable:
         """
         p_max = self.max_covariance_size
         if p_max == 6:
-            return 7, 36
-        return 96 + self.max_augmented_size, p_max * p_max
+            return log_fields.SMALL_COV_START, 36
+        return log_fields.AUGMENTED_START + self.max_augmented_size, p_max * p_max
 
 
 def build_estimator_table(
@@ -1316,13 +1322,15 @@ def _store_step_result(q, w, covariance, q_new, w_new, p_new) -> None:
 
 
 @njit(cache=True, nogil=True)
-def _record_determination_diagnostics(flags, covariance, diagnostics) -> None:
+def _record_determination_diagnostics(
+    flags: int, covariance: np.ndarray, diagnostics: np.ndarray | None
+) -> None:
     """The attitude and rate blocks, as the filters record them."""
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = covariance[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = covariance[3:6, 3:6].ravel()
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = covariance[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = covariance[3:6, 3:6].ravel()
 
 
 @njit(cache=True, nogil=True)

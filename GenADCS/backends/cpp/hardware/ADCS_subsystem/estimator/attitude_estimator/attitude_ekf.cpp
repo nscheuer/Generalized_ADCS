@@ -264,19 +264,21 @@ State AttitudeEKF::step(const State &state,
     try {
       if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
           sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "EKF measurement", "non-finite direction prediction");
           continue;
+        }
         current = correct_direction(current, sensor, value).state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
       if (sensor.code == SENSOR_GYROSCOPE) {
-        current = correct_gyro(current, value.head<3>() - sensor.bias,
-                               mount.toRotationMatrix(), noise)
-                      .state;
+        Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+        Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+        if (!condition_gyro(current, sensor, value, gyro_mount, reading, noise).any())
+          continue;
+        current = correct_gyro(current, reading, gyro_mount, noise).state;
       } else {
         current =
             correct_star_tracker(current, value.head<4>(), vec(mount), noise)
@@ -396,11 +398,16 @@ void AttitudeEKF::update_sample(State &current,
     try {
       if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
           sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "EKF measurement", "non-finite direction prediction");
           continue;
+        }
+        SaturationAdjustment adjustment;
         const DirectionCorrection correction =
             correct_direction(current, sensor, value,
-                              output.count("normalized_innovation_squared") != 0);
+                              output.count("normalized_innovation_squared") != 0, &adjustment);
+        if (!adjustment.any())
+          continue;
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -421,17 +428,23 @@ void AttitudeEKF::update_sample(State &current,
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
           scalar("normalized_innovation_squared", correction.nis);
+        adjustment.mask(row, output);
         current = correction.state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      SaturationAdjustment adjustment;
+      Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+      Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+      if (sensor.code == SENSOR_GYROSCOPE) {
+        adjustment = condition_gyro(current, sensor, value, gyro_mount, reading, noise);
+        if (!adjustment.any())
+          continue;
+      }
       const EKFCorrection correction =
           sensor.code == SENSOR_GYROSCOPE
-              ? correct_gyro(current, value.head<3>() - sensor.bias,
-                             mount.toRotationMatrix(), noise)
+              ? correct_gyro(current, reading, gyro_mount, noise)
               : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
       store("measurement_innovation", correction.innovation);
       store("measurement_innovation_covariance",
@@ -444,6 +457,7 @@ void AttitudeEKF::update_sample(State &current,
                innovation_nis(correction.innovation_covariance,
                               correction.innovation));
       }
+      adjustment.mask(row, output);
       current = correction.state;
     } catch (const EstimatorFailure &) {
       throw;

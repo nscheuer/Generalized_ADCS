@@ -4,6 +4,7 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import dcm_to_quaternion
+from GenADCS.backends.shared import _runtime_spec as layout
 from .goal import Goal, shortest_arc_goal_quaternion, validate_reference_state, validate_vector
 
 
@@ -46,7 +47,9 @@ def _vector_boresight_reference(
     state: np.ndarray, inertial_axis: np.ndarray, body_axis: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Align ``body_axis`` to ``inertial_axis`` via shortest-arc rotation (2-DOF)."""
-    return shortest_arc_goal_quaternion(state[:4], inertial_axis, body_axis), np.zeros(3)
+    return shortest_arc_goal_quaternion(
+        state[layout.QUATERNION], inertial_axis, body_axis
+    ), np.zeros(3)
 
 
 class VectorGoal(Goal):

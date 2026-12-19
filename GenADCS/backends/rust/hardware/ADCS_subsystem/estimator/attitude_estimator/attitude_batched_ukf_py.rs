@@ -81,6 +81,8 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
 /// alpha, beta and kappa are the parameters of the scaled unscented transform. record names the
 /// diagnostic fields to record. propagation, inertia, disturbance_torques and control_noise set the
 /// process model as in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeBatchedUKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeBatchedUKF {
     pub(crate) inner: AttitudeBatchedUKF,
@@ -125,7 +127,7 @@ impl PyAttitudeBatchedUKF {
     const COVARIANCE_SIZE: usize = AttitudeBatchedUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -141,14 +143,19 @@ impl PyAttitudeBatchedUKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -222,9 +229,10 @@ fn batched_ukf_predict(
 /// Predict a UKF state over dt seconds at constant body rate, apply the valid gyroscope,
 /// magnetometer, star tracker and coarse Sun sensor readings as one stacked update, then each fine
 /// Sun or fine Earth reading on its own, and return (q, w, p). readings is the flat reading vector,
-/// sensor_config the sensor configuration arrays of the Python backend and references a 3 x 3 array
-/// whose rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the
-/// Earth centre.
+/// sensor_config the sensor configuration arrays of the Python backend and references an array of
+/// shape (3, 3) whose rows are the inertial magnetic field (tesla), the vector to the Sun and the
+/// vector to the Earth centre. A fourth row, as attitude_references of the Python backend returns,
+/// is accepted and not read.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
 #[allow(clippy::too_many_arguments)]

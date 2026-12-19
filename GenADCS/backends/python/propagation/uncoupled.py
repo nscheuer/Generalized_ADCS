@@ -5,6 +5,8 @@ import math
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared import _runtime_spec as layout
+from GenADCS.backends.shared.simulationresult import control_log as ctrl
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.config import DynamicsConfig
@@ -374,7 +376,7 @@ def _orbit_after(
     SGP4 is evaluated at the absolute time, so steps do not accumulate error.
     """
     if sgp4_record.size == 0:
-        return keplerian_step(y[7:10], y[10:13], mu, step_dt)
+        return keplerian_step(y[layout.POSITION], y[layout.VELOCITY], mu, step_dt)
     t = elapsed + step_dt
     code, position, velocity = sgp4_gcrf_tsince(
         sgp4_record,
@@ -495,7 +497,7 @@ def _simulate_uncoupled_loop(
                 (runtime.mu, sgp4_record, initial_jd, orbit_elapsed),
             )
         else:
-            y[7:10], y[10:13] = _orbit_after(
+            y[layout.POSITION], y[layout.VELOCITY] = _orbit_after(
                 y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
             )
         check_integration_state(y, runtime.radius)
@@ -643,7 +645,7 @@ def _simulate_uncoupled_loop(
             if obc_every > 0 or adcs_sm_every > 0:
                 sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
-                if ctrl_log_flags & 1:
+                if ctrl_log_flags & ctrl.GOAL:
                     cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
                     gq, gw = evaluate_goal(
                         active_adcs_goal,
@@ -655,17 +657,21 @@ def _simulate_uncoupled_loop(
                     )
                     ctrl_log[rec_idx, 0:4] = gq
                     ctrl_log[rec_idx, 4:7] = gw
-                if ctrl_log_flags & 2:
+                if ctrl_log_flags & ctrl.FEEDFORWARD_TORQUE:
                     ctrl_log[rec_idx, 7:10] = last_ff_torque
-                if ctrl_log_flags & 4:
+                if ctrl_log_flags & ctrl.FEEDFORWARD_ATTITUDE:
                     ctrl_log[rec_idx, 10:14] = last_ff_q
-                if ctrl_log_flags & 8:
+                if ctrl_log_flags & ctrl.FEEDFORWARD_RATE:
                     ctrl_log[rec_idx, 14:17] = last_ff_w
-                if ctrl_log_flags & 16:
+                if ctrl_log_flags & ctrl.REFERENCE_TORQUE:
                     ctrl_log[rec_idx, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+                if (
+                    ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE
+                ) and runtime.requested_wheel.size > 0:
                     cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
-                if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+                if (
+                    ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE
+                ) and runtime.requested_dipole.size > 0:
                     cmd_dipole_log[rec_idx, :] = runtime.requested_dipole
         elif completed == total_steps:
             output[-1] = y
@@ -677,7 +683,7 @@ def _simulate_uncoupled_loop(
             if obc_every > 0 or adcs_sm_every > 0:
                 sm_trace[-1, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
-                if ctrl_log_flags & 1:
+                if ctrl_log_flags & ctrl.GOAL:
                     cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
                     gq, gw = evaluate_goal(
                         active_adcs_goal,
@@ -689,17 +695,21 @@ def _simulate_uncoupled_loop(
                     )
                     ctrl_log[-1, 0:4] = gq
                     ctrl_log[-1, 4:7] = gw
-                if ctrl_log_flags & 2:
+                if ctrl_log_flags & ctrl.FEEDFORWARD_TORQUE:
                     ctrl_log[-1, 7:10] = last_ff_torque
-                if ctrl_log_flags & 4:
+                if ctrl_log_flags & ctrl.FEEDFORWARD_ATTITUDE:
                     ctrl_log[-1, 10:14] = last_ff_q
-                if ctrl_log_flags & 8:
+                if ctrl_log_flags & ctrl.FEEDFORWARD_RATE:
                     ctrl_log[-1, 14:17] = last_ff_w
-                if ctrl_log_flags & 16:
+                if ctrl_log_flags & ctrl.REFERENCE_TORQUE:
                     ctrl_log[-1, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+                if (
+                    ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE
+                ) and runtime.requested_wheel.size > 0:
                     cmd_wheel_log[-1, :] = runtime.requested_wheel
-                if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+                if (
+                    ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE
+                ) and runtime.requested_dipole.size > 0:
                     cmd_dipole_log[-1, :] = runtime.requested_dipole
     sm_scalars[0] = active_obc_mode
     sm_scalars[1] = active_adcs_mode
@@ -875,7 +885,7 @@ def simulate_uncoupled(
         require_sgp4_orbit(runtime, ignore_thruster_force)
         sgp4_record = np.ascontiguousarray(sgp4_record, dtype=np.float64)
         jd, sgp4_residual_s = start_epoch(state.orbit)
-        code, y[7:10], y[10:13] = sgp4_gcrf_tsince(
+        code, y[layout.POSITION], y[layout.VELOCITY] = sgp4_gcrf_tsince(
             sgp4_record, (jd - sgp4_record[EPOCH_JD]) * 1440.0 + sgp4_residual_s / 60.0, jd
         )
         if code:
@@ -970,17 +980,17 @@ def simulate_uncoupled(
     sm_trace = np.full((elapsed.size, 4), -1, dtype=np.int64)
     ctrl_log = (
         np.full((elapsed.size, 20), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 31)
+        if (ctrl_log_flags & ctrl.FIXED)
         else np.empty((0, 0), dtype=np.float64)
     )
     cmd_wheel_log = (
         np.full((elapsed.size, runtime.wheel_commands.size), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 32)
+        if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE)
         else np.empty((0, 0), dtype=np.float64)
     )
     cmd_dipole_log = (
         np.full((elapsed.size, runtime.dipole_commands.size), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 64)
+        if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE)
         else np.empty((0, 0), dtype=np.float64)
     )
     has_sm = obc_every > 0 or adcs_sm_every > 0

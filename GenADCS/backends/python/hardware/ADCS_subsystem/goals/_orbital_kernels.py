@@ -14,6 +14,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared import _runtime_spec as layout
 from .goal import shortest_arc_goal_quaternion
 
 
@@ -142,7 +143,7 @@ def pointing_reference(
     reference rate is the turn rate of ``z``, ``z x z_dot``, in body axes.
     """
     if not constrain_roll:
-        quaternion = shortest_arc_goal_quaternion(state[:4], z, boresight)
+        quaternion = shortest_arc_goal_quaternion(state[layout.QUATERNION], z, boresight)
         w_inertial = np.cross(z, z_dot)
         rate = quaternion_to_dcm(quaternion) @ w_inertial
         return quaternion, rate
@@ -168,8 +169,8 @@ def _reference(
     cross-track, velocity, Sun. The returned body rate is resolved in body
     coordinates.
     """
-    position = state[7:10]
-    velocity = state[10:13]
+    position = state[layout.POSITION]
+    velocity = state[layout.VELOCITY]
     radial, radial_dot, tangent, tangent_dot, acceleration = orbit_axes(
         position, velocity, runtime.mu
     )

@@ -84,6 +84,7 @@ from GenADCS.backends.python.helpers.math.frames.frames import (
 )
 from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._runtime_spec import (
     ATMOSPHERE_NONE,
     ATMOSPHERE_NRLMSISE00,
@@ -562,7 +563,7 @@ def _internal_derivative(
     """
     applied_wheel = p.wheel_commands
     for wheel in range(applied_wheel.size):
-        dy[13 + wheel] = -applied_wheel[wheel] - p.wheel_inertias[wheel] * np.dot(
+        dy[layout.BASE_SIZE + wheel] = -applied_wheel[wheel] - p.wheel_inertias[wheel] * np.dot(
             p.wheel_axes[wheel], omega_dot
         )
 
@@ -577,13 +578,13 @@ def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     clipped = np.zeros(3)
     for wheel in range(p.wheel_commands.size):
         limit = p.wheel_max_momentum[wheel]
-        momentum = y[13 + wheel]
+        momentum = y[layout.BASE_SIZE + wheel]
         if momentum > limit:
-            y[13 + wheel] = limit
+            y[layout.BASE_SIZE + wheel] = limit
         elif momentum < -limit:
-            y[13 + wheel] = -limit
-        clipped += p.wheel_axes[wheel] * (momentum - y[13 + wheel])
-    y[4:7] += p.inverse_inertia @ clipped
+            y[layout.BASE_SIZE + wheel] = -limit
+        clipped += p.wheel_axes[wheel] * (momentum - y[layout.BASE_SIZE + wheel])
+    y[layout.RATES] += p.inverse_inertia @ clipped
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -606,7 +607,7 @@ def _wheel_derivative(
 
     A wheel at its limit that would be pushed further out is held
     (``hdot = 0``) and none of its command reaches the body, which also
-    replaces the angular acceleration in ``dy[4:7]``. Shared by the coupled
+    replaces the angular acceleration in ``dy[layout.RATES]``. Shared by the coupled
     and the attitude-only derivatives. During RK4, a stage estimate can
     reach a new stop before the accepted state does. Only hold wheels
     already at that stop when the substep began. The angular momentum
@@ -616,7 +617,7 @@ def _wheel_derivative(
     n_wheels = applied_wheel.size
     any_at_limit = False
     for wheel in range(n_wheels):
-        if abs(step_start[13 + wheel]) >= p.wheel_max_momentum[wheel]:
+        if abs(step_start[layout.BASE_SIZE + wheel]) >= p.wheel_max_momentum[wheel]:
             any_at_limit = True
             break
     if any_at_limit:
@@ -625,16 +626,16 @@ def _wheel_derivative(
             p.wheel_inertias,
             p.wheel_max_momentum,
             applied_wheel,
-            y[13:],
-            step_start[13:],
+            y[layout.WHEEL_MOMENTUM],
+            step_start[layout.WHEEL_MOMENTUM],
             p.inertia,
             torque,
             np.cross(omega, angular_momentum),
             angular_acceleration,
         )
-        dy[4:7] = angular_acceleration
+        dy[layout.RATES] = angular_acceleration
         for wheel in range(n_wheels):
-            dy[13 + wheel] = (
+            dy[layout.BASE_SIZE + wheel] = (
                 -applied_wheel[wheel]
                 - p.wheel_inertias[wheel] * np.dot(p.wheel_axes[wheel], angular_acceleration)
                 if active[wheel]
@@ -757,11 +758,11 @@ def _derivative(
     step_start: np.ndarray | None = None,
     ignore_thruster_force: bool = False,
 ) -> np.ndarray:
-    q = y[0:4].copy()
+    q = y[layout.QUATERNION].copy()
     q /= np.sqrt(np.dot(q, q))
-    omega = y[4:7]
-    position = y[7:10]
-    velocity = y[10:13]
+    omega = y[layout.RATES]
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
     conditions = _environment_conditions(position, velocity, epoch_jd, plant)
     rot = quaternion_to_dcm(q)
     acceleration, torque = _force_and_torque(
@@ -775,15 +776,15 @@ def _derivative(
         angular_acceleration = plant.inverse_inertia @ (torque - np.cross(omega, angular_momentum))
     else:
         for wheel in range(plant.wheel_axes.shape[0]):
-            angular_momentum += plant.wheel_axes[wheel] * y[13 + wheel]
+            angular_momentum += plant.wheel_axes[wheel] * y[layout.BASE_SIZE + wheel]
         angular_acceleration = plant.inverse_bus_inertia @ (
             torque - np.cross(omega, angular_momentum)
         )
     dy = np.empty(y.size)
-    dy[0:4] = quaternion_derivative(q, omega)
-    dy[4:7] = angular_acceleration
-    dy[7:10] = velocity
-    dy[10:13] = acceleration
+    dy[layout.QUATERNION] = quaternion_derivative(q, omega)
+    dy[layout.RATES] = angular_acceleration
+    dy[layout.POSITION] = velocity
+    dy[layout.VELOCITY] = acceleration
     if plant.wheel_axes.shape[0] != 0:
         _wheel_derivative(
             dy,
@@ -809,7 +810,7 @@ def _wheel_step_fraction(start: np.ndarray, trial: np.ndarray, p: _Runtime) -> f
     fraction = 1.0
     correction = np.zeros(3)
     for i in range(p.wheel_commands.size):
-        before, after = start[13 + i], trial[13 + i]
+        before, after = start[layout.BASE_SIZE + i], trial[layout.BASE_SIZE + i]
         if not np.isfinite(after):
             raise ValueError("RK4 produced non-finite wheel momentum")
         limit = p.wheel_max_momentum[i]
@@ -824,9 +825,9 @@ def _wheel_step_fraction(start: np.ndarray, trial: np.ndarray, p: _Runtime) -> f
             fraction = min(fraction, (stop - before) / (after - before))
         elif excess > 0.0 or (excess >= -tol and approaching):
             correction += p.wheel_axes[i] * (after - stop)
-            trial[13 + i] = stop
+            trial[layout.BASE_SIZE + i] = stop
     if correction[0] != 0.0 or correction[1] != 0.0 or correction[2] != 0.0:
-        trial[4:7] += p.inverse_inertia @ correction
+        trial[layout.RATES] += p.inverse_inertia @ correction
     return fraction
 
 
@@ -864,19 +865,19 @@ def rk4_with_wheel_events(
         k1 = rates(start, epoch, p, start)
         stage = start + 0.5 * h * k1
         if midpoint is not None:
-            stage[7:10], stage[10:13] = midpoint
+            stage[layout.POSITION], stage[layout.VELOCITY] = midpoint
         k2 = rates(stage, mid_jd, p, start)
         stage = start + 0.5 * h * k2
         if midpoint is not None:
-            stage[7:10], stage[10:13] = midpoint
+            stage[layout.POSITION], stage[layout.VELOCITY] = midpoint
         k3 = rates(stage, mid_jd, p, start)
         stage = start + h * k3
         if endpoint is not None:
-            stage[7:10], stage[10:13] = endpoint
+            stage[layout.POSITION], stage[layout.VELOCITY] = endpoint
         k4 = rates(stage, epoch + h / SECONDS_PER_DAY, p, start)
         trial = start + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
         if endpoint is not None:
-            trial[7:10], trial[10:13] = endpoint
+            trial[layout.POSITION], trial[layout.VELOCITY] = endpoint
 
         # Retry from the same accepted state. Nonconstant wheel rates
         # can take more than one trial to locate the first stop.
@@ -888,7 +889,9 @@ def rk4_with_wheel_events(
                     raise ValueError("RK4 wheel saturation event made no progress")
                 h = shorter
                 continue
-        trial[:4] /= np.sqrt(np.dot(trial[:4], trial[:4]))
+        trial[layout.QUATERNION] /= np.sqrt(
+            np.dot(trial[layout.QUATERNION], trial[layout.QUATERNION])
+        )
         if end == dt:
             return trial
         start = trial
@@ -1417,7 +1420,7 @@ SIGNAL_CHUNK_STEPS = 2000
 def check_integration_state(y: np.ndarray, radius: float) -> None:
     """Raise unless ``y`` is finite and its position is outside the body.
 
-    The coupled layout holds the inertial position at ``y[7:10]``. Both
+    The coupled layout holds the inertial position at ``y[layout.POSITION]``. Both
     failures stop the run instead of returning a meaningless trajectory.
     """
     for k in range(y.size):
@@ -1425,7 +1428,8 @@ def check_integration_state(y: np.ndarray, radius: float) -> None:
             raise ValueError(
                 "non-finite state: the integration diverged (a state component is NaN or infinite)"
             )
-    if y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius:
+    r = y[layout.POSITION]
+    if r[0] * r[0] + r[1] * r[1] + r[2] * r[2] < radius * radius:
         raise ValueError(
             "orbit is inside the central body: the position magnitude is below the body radius"
         )

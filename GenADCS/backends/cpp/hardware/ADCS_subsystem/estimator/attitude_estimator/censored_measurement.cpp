@@ -1,4 +1,6 @@
 #include "censored_measurement.hpp"
+#include "innovation.hpp"
+#include "saturation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -262,6 +264,131 @@ TruncatedMoments non_detection_moments(double mean, double variance,
     variance = widened * widened;
   }
   return truncated_gaussian_moments(mean, variance, lower);
+}
+
+} // namespace omni::hardware::estimator
+
+namespace omni::hardware::estimator {
+namespace {
+
+// Condition each clipped axis on all interior readings, then on the previous
+// bounds in x, y, z order. One bound gives exact Gaussian posterior moments.
+// More than one uses successive Gaussian moment approximations.
+SaturationAdjustment condition_vector(const Sensor &sensor, const Eigen::Vector3d &observed,
+                                      Eigen::Ref<Eigen::VectorXd> residual,
+                                      Eigen::Ref<Eigen::MatrixXd> noise, Eigen::Matrix3d joint,
+                                      bool square_root) {
+  SaturationAdjustment result;
+  if (sensor.saturation_policy == SATURATION_INFLATE) {
+    const double scale = std::sqrt(sensor.saturation_inflation);
+    for (int i = 0; i < 3; ++i) {
+      if (std::abs(observed[i]) >= sensor.saturation) {
+        noise.row(i) *= scale;
+        if (!square_root)
+          noise.col(i) *= scale;
+      }
+    }
+    return result;
+  }
+  for (int i = 0; i < 3; ++i)
+    result.keep[i] = std::abs(observed[i]) < sensor.saturation;
+
+  Eigen::Vector3d extra = Eigen::Vector3d::Zero();
+  if (sensor.saturation_policy == SATURATION_CENSORED) {
+    for (int i = 0; i < 3; ++i) {
+      if (result.keep[i])
+        continue;
+      double offset = 0.0, variance = joint(i, i);
+      std::array<int, 3> axes{};
+      int n = 0;
+      for (int j = 0; j < 3; ++j)
+        if (result.keep[j])
+          axes[n++] = j;
+      if (n > 0) {
+        Eigen::MatrixXd sub(n, n), column(n, 1);
+        for (int j = 0; j < n; ++j) {
+          column(j, 0) = joint(axes[j], i);
+          for (int k = 0; k < n; ++k)
+            sub(j, k) = joint(axes[j], axes[k]);
+        }
+        const auto weights = innovation_solve(sub, column);
+        if (!weights)
+          continue;
+        for (int j = 0; j < n; ++j) {
+          offset += (*weights)(j, 0) * residual[axes[j]];
+          variance -= (*weights)(j, 0) * column(j, 0);
+        }
+      }
+      if (!(variance > 0.0))
+        continue;
+      const double sign = observed[i] > 0.0 ? 1.0 : -1.0;
+      const double bound =
+          sign * (residual[i] - offset) + (sensor.saturation - std::abs(observed[i]));
+      const auto moments = truncated_gaussian_moments(0.0, variance, bound);
+      const double reduction = 1.0 - moments.variance / variance;
+      if (reduction <= 1e-14)
+        continue;
+      // The equivalent point observation has the same conditional shift
+      // and variance reduction when passed through the ordinary update.
+      extra[i] = variance * (1.0 / reduction - 1.0);
+      joint(i, i) += extra[i];
+      const double effective = offset + sign * moments.expected / reduction;
+      result.shift[i] = effective - residual[i];
+      residual[i] = effective;
+      result.keep[i] = true;
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (!result.keep[i]) {
+      residual[i] = 0.0;
+      noise.row(i).setZero();
+      if (!square_root)
+        noise.col(i).setZero();
+      extra[i] = 1.0;
+    }
+  }
+  if (square_root) {
+    // A QR of [L, sqrt(extra)]^T also handles singular and noiseless sensors.
+    Eigen::Matrix<double, 6, 3> factors;
+    factors.topRows<3>() = noise.transpose();
+    factors.bottomRows<3>() = extra.cwiseSqrt().asDiagonal();
+    noise =
+        factors.householderQr().matrixQR().topRows<3>().triangularView<Eigen::Upper>().transpose();
+  } else {
+    noise.diagonal() += extra;
+  }
+  return result;
+}
+} // namespace
+
+SaturationAdjustment condition_linear(const Sensor &sensor, const Eigen::Vector3d &observed,
+                                      const Eigen::Ref<const Eigen::MatrixXd> &prior,
+                                      Eigen::Ref<Eigen::MatrixXd> h,
+                                      Eigen::Ref<Eigen::VectorXd> residual,
+                                      Eigen::Ref<Eigen::MatrixXd> noise) {
+  const auto result =
+      condition_vector(sensor, observed, residual, noise, h * prior * h.transpose() + noise, false);
+  for (int i = 0; i < 3; ++i)
+    if (!result.keep[i])
+      h.row(i).setZero();
+  return result;
+}
+
+SaturationAdjustment condition_sigma(const Sensor &sensor, const Eigen::Vector3d &observed,
+                                     const Eigen::Ref<const Eigen::VectorXd> &weights,
+                                     Eigen::Ref<Eigen::MatrixXd> deviations,
+                                     Eigen::Ref<Eigen::VectorXd> residual,
+                                     Eigen::Ref<Eigen::MatrixXd> noise, bool square_root) {
+  Eigen::Matrix3d joint = deviations.transpose() * weights.asDiagonal() * deviations;
+  if (square_root)
+    joint += noise * noise.transpose();
+  else
+    joint += noise;
+  const auto result = condition_vector(sensor, observed, residual, noise, joint, square_root);
+  for (int i = 0; i < 3; ++i)
+    if (!result.keep[i])
+      deviations.col(i).setZero();
+  return result;
 }
 
 } // namespace omni::hardware::estimator

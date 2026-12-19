@@ -16,11 +16,9 @@
 
 namespace omni::hardware::controllers {
 
-std::tuple<Eigen::Vector3d, Eigen::Vector4d, Eigen::Vector3d, Eigen::Vector3d>
-attitude_controller_step(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
-    const Eigen::Vector4d &q_goal, const Eigen::Vector3d &w_goal,
-    const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,
+ControllerOutput attitude_controller_step(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen::Vector4d &q_goal,
+    const Eigen::Vector3d &w_goal, const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,
     const Eigen::Matrix3d &total_inertia, const Eigen::Matrix3d &bus_inertia,
     const Eigen::Ref<const Eigen::MatrixXd> &wheel_axes,
     const Eigen::Ref<const Eigen::VectorXd> &wheel_max_torque,

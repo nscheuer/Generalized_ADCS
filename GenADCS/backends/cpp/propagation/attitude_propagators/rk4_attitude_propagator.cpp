@@ -1,5 +1,7 @@
-#include "rk4_attitude_propagator.hpp"
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "../../helpers/math/time/time_grid.hpp"
+#include "rk4_attitude_propagator.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +9,7 @@
 #include <utility>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 constexpr double seconds_per_day = 86400.0;
 
@@ -25,12 +28,13 @@ Vector normalized(Vector state, const Runtime &runtime) {
 
 Vector rk4_attitude_step(const Vector &input, double jd, double dt,
                          const Runtime &runtime) {
-  if (input.size() < 13) {
+  if (input.size() < layout::BASE_SIZE) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
-  return rk4_attitude_step_on_orbit(
-      input, jd, dt, runtime, input.segment<3>(7), input.segment<3>(10),
-      input.segment<3>(7), input.segment<3>(10));
+  return rk4_attitude_step_on_orbit(input, jd, dt, runtime, input.segment<3>(layout::POSITION),
+                                    input.segment<3>(layout::VELOCITY),
+                                    input.segment<3>(layout::POSITION),
+                                    input.segment<3>(layout::VELOCITY));
 }
 
 Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt, const Runtime &runtime,
@@ -41,7 +45,7 @@ Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt, con
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
-  if (input.size() != 13 + runtime.wheel_commands.size()) {
+  if (input.size() != layout::BASE_SIZE + runtime.wheel_commands.size()) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
   Vector result = normalized(input, runtime);
@@ -57,7 +61,7 @@ Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt, con
     if (sample)
       return sample(offset);
     const double t = offset / dt;
-    const auto start = input.segment<6>(7);
+    const auto start = input.segment<6>(layout::POSITION);
     return start + 4.0 * t * (1.0 - t) * (mid - start) + t * (2.0 * t - 1.0) * (end - start);
   };
   RK4Workspace workspace;

@@ -54,6 +54,8 @@ from .augmented_attitude_ukf import (
     _ungated_direction_measurement,
 )
 from .innovation import report_skipped_update, whiten_in_place
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, square_root_observation, use_latent_field
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -431,6 +433,8 @@ def _step_augmented_srukf(
         meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         s_r = _sensor_noise_sqrt(kind, meas_width, chol[i], scalars[i])
 
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
         if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
@@ -474,7 +478,7 @@ def _step_augmented_srukf(
                 )
                 # No field-of-view test on sigma points: the finite reading is the gate.
                 z_k = _ungated_direction_measurement(
-                    q_pts[k], i, sensor_config, references, b_k, use_override
+                    q_pts[k], i, sensor_config, references, b_k, use_override, latent_magnetic
                 )
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
@@ -495,6 +499,16 @@ def _step_augmented_srukf(
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
 
+        keep = None
+        effective = observed
+        if on_rail:
+            raw_residual = residual
+            residual, s_r, keep = square_root_observation(
+                observed, scalars[i], residual, s_r, dz_pts, w_c
+            )
+            if not np.any(keep):
+                continue
+            effective = observed + (residual - raw_residual)
         correction = _correct_srukf_augmented(
             q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
         )
@@ -505,20 +519,35 @@ def _step_augmented_srukf(
                 report_skipped_update(i)
             continue
         q, w, aug_state, s_mat, s_z, gain = correction
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual
-            if flags & 256:
+            if flags & log_fields.LOG_RESIDUAL:
                 post = _augmented_post_residual(
-                    q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
+                    q,
+                    w,
+                    aug_state,
+                    i,
+                    effective,
+                    sensor_config,
+                    sensor_bias_map,
+                    references,
+                    latent_magnetic,
                 )
-            if flags & 64:
+            if flags & log_fields.LOG_NIS:
                 # The accepted lower factor already passed the scaled pivot test.
                 whitened = residual.copy()
                 whiten_in_place(s_z, whitened)
-                diagnostics[12] = np.dot(whitened, whitened)
-            innovation = s_z @ s_z.T if flags & 32 else s_z
+                diagnostics[log_fields.NIS] = np.dot(whitened, whitened)
+            innovation = s_z @ s_z.T if flags & log_fields.LOG_INNOVATION_COV else s_z
             _record_measurement_diagnostics(
-                diagnostics, flags & ~64, meas_width, residual, innovation, post, gain[:6]
+                diagnostics,
+                flags & ~log_fields.LOG_NIS,
+                meas_width,
+                residual,
+                innovation,
+                post,
+                gain[:6],
             )
+            mask_discarded(diagnostics, flags, keep)
 
     return q, w, aug_state, store_srukf_factor(s_mat, live_factor)

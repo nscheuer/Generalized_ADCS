@@ -1,4 +1,6 @@
 #![allow(non_local_definitions)]
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
+
 use pyo3::prelude::*;
 
 #[allow(dead_code)]
@@ -51,6 +53,8 @@ mod direction_correction;
 mod process_model;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/innovation.rs"]
 mod innovation;
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/saturation.rs"]
+mod saturation;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.rs"]
 mod attitude_mekf;

@@ -33,9 +33,19 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
+from .saturated_updates import linear_observation, mask_discarded, saturated, use_latent_field
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 from .censored_measurement import censored_measurement_update, non_detection_moments
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+
+
+@njit(cache=True, nogil=True)
+def latent_field(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray, bias: np.ndarray
+) -> np.ndarray:
+    """Magnetometer signal before clipping in instrument coordinates."""
+    return rotate_inertial_to_sensor(references[0], q, config[1][i], config[2][i]) + bias
 
 
 @njit(cache=True, nogil=True)
@@ -160,6 +170,7 @@ def attitude_jacobian(
     references: np.ndarray,
     expected: np.ndarray,
     clipped: bool,
+    latent_magnetic: bool = False,
 ) -> np.ndarray:
     """Jacobian of the prediction of direction sensor ``i`` in the left attitude error.
 
@@ -185,6 +196,8 @@ def attitude_jacobian(
     body = sun_in_body(reference, q)
     rotated = -mount @ skew(body)
     if kind == SENSOR_MAGNETOMETER:
+        if latent_magnetic:
+            return rotated
         for row in range(3):
             if not abs(expected[row]) < config[7][i, 0]:
                 rotated[row, :] = 0.0
@@ -280,7 +293,15 @@ def non_detection_valid(i, config, references, sun_lit):
 
 
 @njit(cache=True, nogil=True)
-def non_detection_sigma_terms(q_pts, w_m, w_c, i, config, references, sun_lit):
+def non_detection_sigma_terms(
+    q_pts: np.ndarray,
+    w_m: np.ndarray,
+    w_c: np.ndarray,
+    i: int,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    sun_lit: bool,
+) -> tuple[np.ndarray, float, float]:
     """Unscented terms ``(dz_pts, shift, spread)`` for a silent fine sensor ``i``.
 
     A negative-information (non-detection) update: ``outside_fov_angle`` is
@@ -341,7 +362,9 @@ def ungated_measurement(q, i, config, references):
 
 
 @njit(cache=True, nogil=True)
-def ungated_latent_measurement(q, i, config, references):
+def ungated_latent_measurement(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
+) -> np.ndarray:
     """``ungated_measurement`` with the coarse Sun sensor left unclipped.
 
     The sequential UKF and SRUKF use this for sigma points: fine Sun/Earth
@@ -403,11 +426,22 @@ def update(
             raise ValueError(
                 "magnetic and optical corrections require inertial references"
             )
-        expected = latent_measurement(q, i, config, references)
+        on_rail = saturated(kind, observed, config[7][i])
+        latent_magnetic = use_latent_field(kind, config[7][i])
+        if latent_magnetic:
+            expected = latent_field(q, i, config, references, config[3][i, :3])
+        else:
+            expected = latent_measurement(q, i, config, references)
         if not np.all(np.isfinite(expected)):
+            # The enabled sensor supplied a finite reading, even if the
+            # estimated direction places its target outside the field of view.
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
         h = np.zeros((width, p.shape[0]))
-        attitude = attitude_jacobian(q, i, config, references, expected, False)
+        attitude = attitude_jacobian(q, i, config, references, expected, False, latent_magnetic)
         if full:
             # Raw quaternion components, through the normalisation.
             h[:, :4] = attitude @ quaternion_error_jacobian(q)
@@ -427,16 +461,21 @@ def update(
         residual = observed - expected
         if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi
+        keep = None
+        if on_rail:
+            residual, r, keep = linear_observation(observed, config[7][i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         innovation = h @ p @ h.T + r
         projection = None
-        if kind == SENSOR_MAGNETOMETER:
+        if kind == SENSOR_MAGNETOMETER and not on_rail:
             projection = magnetic_projection(
                 expected, observed, config[3][i, :3], config[7][i, 0], config[4][i, :3, :3]
             )
         nis = np.nan
         if projection is None:
             solved, ok = innovation_solve(innovation, h @ p)
-            if diagnostics is not None and flags & 64:
+            if diagnostics is not None and flags & log_fields.LOG_NIS:
                 nis = innovation_nis(innovation, residual)
         else:
             basis, transform, noise, u, variance = projection
@@ -445,7 +484,7 @@ def update(
             x2, ok = innovation_solve(s2, h2 @ p)
             # Return the gain in sensor coordinates for diagnostics and Joseph.
             solved = transform.T @ x2
-            if diagnostics is not None and flags & 64 and variance > 0.0:
+            if diagnostics is not None and flags & log_fields.LOG_NIS and variance > 0.0:
                 nis = innovation_nis(s2, transform @ residual) + np.dot(u, residual) ** 2 / variance
         if not ok:
             if skipped is not None:
@@ -467,22 +506,27 @@ def update(
                 transform[:3, 1:4] = 2 * (q[0] * np.eye(3) + cross)
                 transform[3:, 4:] = np.eye(3)
                 reported_gain = transform @ gain
-            if flags & 16:
-                diagnostics[:3] = np.nan
-                diagnostics[:width] = residual
-            if flags & 32:
+            if flags & log_fields.LOG_INNOVATION:
+                diagnostics[log_fields.INNOVATION] = np.nan
+                diagnostics[log_fields.INNOVATION.start : log_fields.INNOVATION.start + width] = (
+                    residual
+                )
+            if flags & log_fields.LOG_INNOVATION_COV:
                 block = np.full((3, 3), np.nan)
                 block[:width, :width] = innovation
-                diagnostics[3:12] = block.ravel()
-            if flags & 64:
-                diagnostics[12] = nis
-            if flags & 256:
-                diagnostics[14:17] = np.nan
-                diagnostics[14 : 14 + width] = residual - h @ delta
-            if flags & 512:
+                diagnostics[log_fields.INNOVATION_COV] = block.ravel()
+            if flags & log_fields.LOG_NIS:
+                diagnostics[log_fields.NIS] = nis
+            if flags & log_fields.LOG_RESIDUAL:
+                diagnostics[log_fields.RESIDUAL] = np.nan
+                diagnostics[log_fields.RESIDUAL.start : log_fields.RESIDUAL.start + width] = (
+                    residual - h @ delta
+                )
+            if flags & log_fields.LOG_GAIN:
                 block = np.full((6, 3), np.nan)
                 block[:, :width] = reported_gain
-                diagnostics[17:35] = block.ravel()
+                diagnostics[log_fields.GAIN] = block.ravel()
+            mask_discarded(diagnostics, flags, keep)
         a = np.eye(p.shape[0]) - gain @ h
         # Avoid amplifying cancellation in A P A.T when R is smaller than
         # sqrt(eps) times the projected variance scale (half the digits lost).

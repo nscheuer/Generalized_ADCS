@@ -44,10 +44,13 @@ from .attitude_sequential_ukf import (
 from .base import AttitudeFilter
 from .direction_updates import (
     coarse_sun_censoring,
+    latent_field,
     latent_measurement,
     ungated_measurement,
 )
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -119,6 +122,8 @@ class AttitudeBatchedUKF(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -130,6 +135,8 @@ class AttitudeBatchedUKF(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -149,7 +156,7 @@ class AttitudeBatchedUKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def _select(matrix, rows, cols):
+def _select(matrix: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     out = np.empty((rows.size, cols.size))
     for a in range(rows.size):
         for b in range(cols.size):
@@ -254,6 +261,7 @@ def step(
     block_width = np.empty(code.size, dtype=np.int64)
     n_blocks = 0
     has_gyro = False
+    active_rows = None
     m_total = 0
     fine_sensor = np.empty(code.size, dtype=np.int64)
     n_fine = 0
@@ -278,6 +286,8 @@ def step(
 
         meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         r_i = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
         if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
@@ -313,7 +323,10 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
+                if latent_magnetic:
+                    z_k = latent_field(q_pts[k], i, sensor_config, references, bias[i, :3])
+                else:
+                    z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
@@ -339,6 +352,19 @@ def step(
             dz_buf[m_total : m_total + meas_width, :] = dz_pts.T
             res_buf[m_total : m_total + meas_width] = observed - z_mean
 
+        if on_rail:
+            # Mask deviations before building cross-covariances and Joseph errors.
+            end = m_total + 3
+            effective, r_i, kept = sigma_observation(
+                observed, scalars[i], res_buf[m_total:end], r_i, dz_buf[m_total:end, :].T, w_c
+            )
+            if not np.any(kept):
+                continue
+            res_buf[m_total:end] = effective
+            if diagnostics is not None and not np.all(kept):
+                if active_rows is None:
+                    active_rows = np.ones(max_meas, dtype=np.bool_)
+                active_rows[m_total:end] = kept
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
         has_gyro = has_gyro or kind == SENSOR_GYROSCOPE
         block_sensor[n_blocks] = i
@@ -366,6 +392,8 @@ def step(
                 p_zz = _select(p_zz, rows, rows)
                 p_xz = _select(p_xz, np.arange(p_xz.shape[0]), rows)
                 res_all = res_all[rows]
+                if active_rows is not None:
+                    active_rows = active_rows[rows]
                 has_gyro = False
                 for j in range(n_blocks):
                     if code[block_sensor[j]] == SENSOR_GYROSCOPE and block_start[j] in rows:
@@ -403,25 +431,30 @@ def step(
 
             if diagnostics is not None:
                 diag_w = min(3, m_total)
-                if flags & 16:
-                    diagnostics[:3] = np.nan
-                    diagnostics[:diag_w] = res_all[:diag_w]
-                if flags & 32:
+                if flags & log_fields.LOG_INNOVATION:
+                    diagnostics[log_fields.INNOVATION] = np.nan
+                    diagnostics[
+                        log_fields.INNOVATION.start : log_fields.INNOVATION.start + diag_w
+                    ] = res_all[:diag_w]
+                if flags & log_fields.LOG_INNOVATION_COV:
                     block = np.full((3, 3), np.nan)
                     block[:diag_w, :diag_w] = p_zz[:diag_w, :diag_w]
-                    diagnostics[3:12] = block.ravel()
-                if flags & 64:
-                    diagnostics[12] = innovation_nis(p_zz, res_all)
-                if flags & 256:
+                    diagnostics[log_fields.INNOVATION_COV] = block.ravel()
+                if flags & log_fields.LOG_NIS:
+                    diagnostics[log_fields.NIS] = innovation_nis(p_zz, res_all)
+                if flags & log_fields.LOG_RESIDUAL:
                     h_eff_t, prior_ok = innovation_solve(p_prior, p_xz)
-                    diagnostics[14:17] = np.nan
+                    diagnostics[log_fields.RESIDUAL] = np.nan
                     if prior_ok:
                         post_res = res_all - h_eff_t.T @ delta
-                        diagnostics[14 : 14 + diag_w] = post_res[:diag_w]
-                if flags & 512:
+                        diagnostics[
+                            log_fields.RESIDUAL.start : log_fields.RESIDUAL.start + diag_w
+                        ] = post_res[:diag_w]
+                if flags & log_fields.LOG_GAIN:
                     block = np.full((6, 3), np.nan)
                     block[:, :diag_w] = gain[:, :diag_w]
-                    diagnostics[17:35] = block.ravel()
+                    diagnostics[log_fields.GAIN] = block.ravel()
+                mask_discarded(diagnostics, flags, active_rows)
 
     # Fine Sun and Earth sensors, one at a time: sigma points are drawn again
     # from the current estimate and carry no field-of-view test (the finite
@@ -473,14 +506,14 @@ def step(
             q, w, p = q_next, w_next, p_next
 
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = p[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = p[3:, 3:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = attitude_nees(p, error)
+            diagnostics[log_fields.NEES] = attitude_nees(p, error)
 
     return q, w, p

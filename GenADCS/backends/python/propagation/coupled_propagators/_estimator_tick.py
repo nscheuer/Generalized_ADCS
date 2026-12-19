@@ -8,6 +8,7 @@ the estimator on the tick it happens (as in the C++ and Rust backends).
 import numpy as np
 from numba import njit, objmode
 
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 
 from GenADCS.backends.shared._runtime_spec import (
@@ -88,6 +89,7 @@ from GenADCS.backends.python.propagation._sensor_history import history_index
 from GenADCS.backends.shared.skipped_updates import warn_first_skip
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 def allocate_estimates(
@@ -103,13 +105,13 @@ def allocate_estimates(
     # there is no estimator, but orbit_tick still receives a row at every tick.
     width = 0
     if any(table.kinds) or orbit_width:
-        width = 96 + table.max_augmented_size
-        if cov_start != 7:
+        width = log_fields.AUGMENTED_START + table.max_augmented_size
+        if cov_start != log_fields.SMALL_COV_START:
             width += cov_width
         if estimator_flags & EXPECTED_READING_FLAG:
             width += expected_reading_width(config)
         if estimator_flags & SKIPPED_MEASUREMENTS_FLAG:
-            width += config[0].size
+            width += config.code.size
         width += orbit_width  # Orbit data always occupies the last columns.
     return cov_start, np.full((rows, width), np.nan)
 
@@ -207,7 +209,7 @@ def estimator_tick(
     states go to columns ``96:96 + aug_len`` and stay NaN while a plain
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
-    the true ``y[7:10]`` otherwise. Pass the full selected ``orbit_state``
+    the true ``y[layout.POSITION]`` otherwise. Pass the full selected ``orbit_state``
     for position and velocity in dynamics prediction. The physical state
     remains the reference for NEES. ``live.skipped`` counts, per sensor, the
     readings whose update was not possible. The last ``orbit_width`` columns hold
@@ -246,7 +248,9 @@ def estimator_tick(
     augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
     if (kind == EST_NONE or est_work[TERMINAL]) and live.previous_wheel_momenta.size:
         # A later switch to an augmented filter predicts over just one tick.
-        live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+        live.previous_wheel_momenta[:] = y[
+            layout.BASE_SIZE : layout.BASE_SIZE + p.wheel_commands.size
+        ]
     if kind == EST_NONE:
         if changes.size:
             changes[0, 0] = 0
@@ -345,7 +349,9 @@ def estimator_tick(
                     changes[0, -n:] = live.previous_wheel_momenta
                 est_work[PREDICTION_GAP] = gap + 1 if gap >= 0 else -1
             if n:
-                live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+                live.previous_wheel_momenta[:] = y[
+                    layout.BASE_SIZE : layout.BASE_SIZE + p.wheel_commands.size
+                ]
             return ZERO_COMMAND
         # Keep time and the recording index on the physical sensor clock.
         # Only the prediction interval starts at the last usable estimate.
@@ -411,20 +417,22 @@ def estimator_tick(
                     estimator_kind=kind,
                     ukf_params=est_rt.ukf_params[est_idx],
                     flags=estimator_flags,
-                    diagnostics=estimates[row, 43:78],
+                    diagnostics=estimates[row, log_fields.MEASUREMENT_COLUMNS],
                     skipped=live.skipped,
                     srukf_factor=live.srukf_factor,
                 )
             except NUMERICAL_FAILURE:
                 ok = False
-        if ok and estimator_flags & 128:
-            estimates[row, 56] = _augmented_nees(live.q, live.w, covariance, y)
-        if estimator_flags & 4:
-            estimates[row, 78:87] = covariance[:3, :3].ravel()
-        if estimator_flags & 8:
-            estimates[row, 87:96] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
+        if ok and estimator_flags & log_fields.LOG_NEES:
+            estimates[row, log_fields.NEES_COLUMN] = _augmented_nees(live.q, live.w, covariance, y)
+        if estimator_flags & log_fields.LOG_ATTITUDE_COV:
+            estimates[row, log_fields.ATTITUDE_COV] = covariance[:3, :3].ravel()
+        if estimator_flags & log_fields.LOG_RATE_COV:
+            estimates[row, log_fields.RATE_COV] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
         if aug_len > 0:
-            estimates[row, 96 : 96 + aug_len] = aug_state
+            estimates[row, log_fields.AUGMENTED_START : log_fields.AUGMENTED_START + aug_len] = (
+                aug_state
+            )
         live.aug[:aug_len] = aug_state
     else:
         # The row's own process model: its propagation mode, inertia,
@@ -464,7 +472,7 @@ def estimator_tick(
                 live.w,
                 covariance,
                 estimator_flags,
-                estimates[row, 43:],
+                estimates[row, log_fields.DIAGNOSTIC_START :],
                 est_work[HOLD_TICKS] >= 0,
             )
         elif ok:
@@ -479,9 +487,9 @@ def estimator_tick(
                     reading_row,
                     sensor_config,
                     estimator_flags,
-                    y[:4],
-                    y[4:7],
-                    estimates[row, 43:],
+                    y[layout.QUATERNION],
+                    y[layout.RATES],
+                    estimates[row, log_fields.DIAGNOSTIC_START :],
                     refs,
                     est_rt.ukf_params[est_idx],
                     None,
@@ -535,7 +543,9 @@ def estimator_tick(
             )
         estimates[row, : estimates.shape[1] - orbit_width] = np.nan
         if live.previous_wheel_momenta.size:
-            live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+            live.previous_wheel_momenta[:] = y[
+                layout.BASE_SIZE : layout.BASE_SIZE + p.wheel_commands.size
+            ]
         est_work[TERMINAL] = est_idx
         return _unavailable(est_work, changes)
     if status > 0:
@@ -548,14 +558,14 @@ def estimator_tick(
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]
     live.p[: n * n] = covariance.ravel()
-    if estimator_flags & 1:
-        estimates[row, :4] = live.q
-    if estimator_flags & 2:
+    if estimator_flags & log_fields.LOG_ATTITUDE:
+        estimates[row, log_fields.ATTITUDE] = live.q
+    if estimator_flags & log_fields.LOG_RATE:
         if determination and not est_work[GYRO_VALID]:
-            estimates[row, 4:7] = np.nan
+            estimates[row, log_fields.RATE] = np.nan
         else:
-            estimates[row, 4:7] = live.w
-    if estimator_flags & 1024:
+            estimates[row, log_fields.RATE] = live.w
+    if estimator_flags & log_fields.LOG_COVARIANCE:
         estimates[row, cov_start : cov_start + n * n] = covariance.ravel()
     # The skip counters follow the missing-reading counters; the orbit
     # estimate keeps the last columns.

@@ -1,5 +1,6 @@
 #include "attitude_mekf.hpp"
 #include "direction_correction.hpp"
+#include "saturation_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -41,39 +42,56 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("noise_std", &Sensor::noise_std);
   py::class_<AttitudeMEKF, AttitudeEstimator>(
       m, "AttitudeMEKF",
-      "Multiplicative extended Kalman filter for attitude and body rate with gyroscope, "
-      "magnetometer, Sun sensor, Earth sensor and star tracker corrections.")
-      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object a,
-                       py::iterable record, std::string propagation,
-                       std::optional<Eigen::Matrix3d> inertia,
-                       std::vector<std::string> disturbance_torques,
-                       std::optional<Eigen::VectorXd> control_noise) {
-             Eigen::Matrix3d psd;
-             if (py::isinstance<py::float_>(a) || py::isinstance<py::int_>(a)) {
-               psd = Eigen::Matrix3d::Identity() * a.cast<double>();
-             } else {
-               psd = a.cast<Eigen::Matrix3d>();
-             }
-             std::set<std::string> fields;
-             for (const auto name : record)
-               fields.insert(py::cast<std::string>(name));
-             return AttitudeMEKF(q, w, p, psd, std::move(fields),
-                 PropagationOptions::make(propagation, inertia,
-                                          disturbance_torques, control_noise));
-           }),
-           py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
-           py::arg("acceleration_psd"), py::kw_only(), py::arg("record") = py::tuple(),
-           py::arg("propagation") = "dynamics",
-           py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
-           py::arg("disturbance_torques") = std::vector<std::string>{},
-           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
-           "Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) "
-           "from GCRF to body axes, rate the body angular velocity in body axes (rad/s), "
-           "covariance the 6 x 6 covariance of the body-frame attitude error (rad^2) and the rate "
-           "error ((rad/s)^2), and acceleration_psd the white angular-acceleration spectral "
-           "density in rad^2/s^3 (a scalar or a 3 x 3 matrix). record names the diagnostic fields "
-           "to record. propagation, inertia, disturbance_torques and control_noise set the "
-           "process model as in AttitudeEstimator.");
+      (std::string(
+           "Multiplicative extended Kalman filter for attitude and body rate with gyroscope, "
+           "magnetometer, Sun sensor, Earth sensor and star tracker corrections."
+           "\n\n") +
+       saturation_help)
+          .c_str())
+      .def(
+          py::init(
+              [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object a, py::iterable record,
+                 std::string propagation, std::optional<Eigen::Matrix3d> inertia,
+                 std::vector<std::string> disturbance_torques,
+                 std::optional<Eigen::VectorXd> control_noise, const std::string &saturation_policy,
+                 std::optional<double> saturation_inflation) {
+                Eigen::Matrix3d psd;
+                if (py::isinstance<py::float_>(a) || py::isinstance<py::int_>(a)) {
+                  psd = Eigen::Matrix3d::Identity() * a.cast<double>();
+                } else {
+                  psd = a.cast<Eigen::Matrix3d>();
+                }
+                std::set<std::string> fields;
+                for (const auto name : record)
+                  fields.insert(py::cast<std::string>(name));
+                auto filter =
+                    AttitudeMEKF(q, w, p, psd, std::move(fields),
+                                 PropagationOptions::make(propagation, inertia, disturbance_torques,
+                                                          control_noise));
+                filter.saturation = SaturationSettings(saturation_policy, saturation_inflation);
+                return filter;
+              }),
+          py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
+          py::arg("acceleration_psd"), py::kw_only(), py::arg("record") = py::tuple(),
+          py::arg("propagation") = "dynamics",
+          py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
+          py::arg("disturbance_torques") = std::vector<std::string>{},
+          py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
+          py::arg("saturation_policy") = "discard",
+          py::arg("saturation_inflation") = std::optional<double>{},
+          (std::string(
+               "Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) "
+               "from GCRF to body axes, rate the body angular velocity in body axes (rad/s), "
+               "covariance the 6 x 6 covariance of the body-frame attitude error (rad^2) and the "
+               "rate "
+               "error ((rad/s)^2), and acceleration_psd the white angular-acceleration spectral "
+               "density in rad^2/s^3 (a scalar or a 3 x 3 matrix). record names the diagnostic "
+               "fields "
+               "to record. propagation, inertia, disturbance_torques and control_noise set the "
+               "process model as in AttitudeEstimator."
+               "\n\n") +
+           saturation_help)
+              .c_str());
   m.def(
       "predict",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, Eigen::Matrix3d a, double dt) {

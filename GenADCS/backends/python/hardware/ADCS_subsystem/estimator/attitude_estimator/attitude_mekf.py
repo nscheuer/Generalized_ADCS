@@ -33,7 +33,9 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import acceleration_noise, error_transition, held_command_noise
+from .saturated_updates import linear_observation, mask_discarded, saturated
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -225,8 +227,9 @@ def step(
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
     Readings are applied one sensor at a time in sensor-list order.
-    References have four rows: the inertial magnetic, Sun and Earth vectors, then
-    the illumination in the first column (see ``attitude_references``).
+    References have three rows: the inertial magnetic field, the vector to the Sun
+    and the vector to the Earth centre. A fourth row, the illumination that
+    ``attitude_references`` appends, is accepted and not read.
     Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
     estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped. Without a
@@ -284,10 +287,18 @@ def step(
                 for k in range(3):
                     noise[row, column] += chol[i, row, k] * chol[i, column, k]
         if kind == SENSOR_GYROSCOPE:
-            try:
-                q, w, p = correct_gyro(
-                    q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
+            mount = quaternion_to_dcm(mounting_q)
+            h = np.zeros((3, 6))
+            h[:, 3:] = mount
+            residual = value - bias[i, :3] - mount @ w
+            if saturated(kind, value, _scalars[i]):
+                residual, noise, keep = linear_observation(
+                    value, _scalars[i], residual, noise, h, p
                 )
+                if not np.any(keep):
+                    continue
+            try:
+                q, w, p = correct(q, w, p, residual, h, noise)
             except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
@@ -316,7 +327,7 @@ def step_with_diagnostics(
     flags: int,
     truth_q: np.ndarray,
     truth_w: np.ndarray,
-    diagnostics: np.ndarray | None,
+    diagnostics: np.ndarray,
     references: np.ndarray | None = None,
     model: tuple[np.ndarray, ...] | None = None,
     inputs: tuple[np.ndarray, ...] | None = None,
@@ -379,6 +390,11 @@ def step_with_diagnostics(
         else:
             residual = tracker_residual(q, value, mount_q)
             h[:, :3] = tracker_jacobian(residual, mount_q)
+        keep = None
+        if saturated(kind, value, _scalars[i]):
+            residual, r, keep = linear_observation(value, _scalars[i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         s = h @ p @ h.T + r
         solved, ok = innovation_solve(s, h @ p)
         if not ok:
@@ -389,16 +405,18 @@ def step_with_diagnostics(
             continue
         gain = solved.T
         delta = gain @ residual
-        if flags & 16:
-            diagnostics[0:3] = residual
-        if flags & 32:
-            diagnostics[3:12] = s.ravel()
-        if flags & 64:
-            diagnostics[12] = innovation_nis(s, residual)
-        if flags & 256:
-            diagnostics[14:17] = residual - h @ delta
-        if flags & 512:
-            diagnostics[17:35] = gain.ravel()
+        if flags & log_fields.LOG_INNOVATION:
+            diagnostics[log_fields.INNOVATION] = residual
+        if flags & log_fields.LOG_INNOVATION_COV:
+            diagnostics[log_fields.INNOVATION_COV] = s.ravel()
+        if flags & log_fields.LOG_NIS:
+            diagnostics[log_fields.NIS] = innovation_nis(s, residual)
+        if flags & log_fields.LOG_RESIDUAL:
+            diagnostics[log_fields.RESIDUAL] = residual - h @ delta
+        if flags & log_fields.LOG_GAIN:
+            diagnostics[log_fields.GAIN] = gain.ravel()
+        if diagnostics is not None:
+            mask_discarded(diagnostics, flags, keep)
         try:
             q, w, p = _apply_correction(q, w, p, h, r, gain, delta)
         except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
@@ -407,14 +425,14 @@ def step_with_diagnostics(
             else:
                 report_skipped_update(i)
             continue
-    if flags & 4:
-        diagnostics[35:44] = p[:3, :3].ravel()
-    if flags & 8:
-        diagnostics[44:53] = p[3:, 3:].ravel()
-    if flags & 128:
+    if flags & log_fields.LOG_ATTITUDE_COV:
+        diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+    if flags & log_fields.LOG_RATE_COV:
+        diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+    if flags & log_fields.LOG_NEES:
         error_q = multiply(truth_q, conjugate(q))
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        diagnostics[13] = attitude_nees(p, error)
+        diagnostics[log_fields.NEES] = attitude_nees(p, error)
     return q, w, p

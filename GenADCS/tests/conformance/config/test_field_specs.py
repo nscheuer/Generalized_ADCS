@@ -30,6 +30,19 @@ def test_all_backends_publish_every_recording_option():
             g.ResultsFormat(**{name: 1})
 
 
+def test_control_log_masks_select_fixed_and_device_columns():
+    from GenADCS.backends.shared.simulationresult import control_log as ctrl
+
+    assert ctrl.GOAL == 1
+    assert ctrl.FEEDFORWARD_TORQUE == 2
+    assert ctrl.FEEDFORWARD_ATTITUDE == 4
+    assert ctrl.FEEDFORWARD_RATE == 8
+    assert ctrl.REFERENCE_TORQUE == 16
+    assert ctrl.FIXED == 31
+    assert ctrl.COMMANDED_WHEEL_TORQUE == 32
+    assert ctrl.COMMANDED_MAGNETIC_DIPOLE == 64
+
+
 def test_held_control_masks_preserve_the_two_native_layouts():
     # Independent bit positions from the receiving compiled kernels.
     controls = [
@@ -51,6 +64,29 @@ def test_held_control_masks_preserve_the_two_native_layouts():
     fmt = g.ResultsFormat(goal_attitude=True, goal_rate=True)
     assert python_log_flags(fmt) == (0, 1)
     assert rust_control_flags(fmt) == 3
+
+
+def test_compiled_estimator_log_uses_the_documented_column_order():
+    from GenADCS.backends.shared.simulationresult import estimator_log as log
+
+    # The kernels receive a view after the quaternion, rate and 6x6 covariance.
+    row = np.arange(96)
+    view = row[log.DIAGNOSTIC_START :]
+    assert view[log.NIS] == 55
+    assert view[log.NEES] == 56
+    for block, start, end in (
+        (log.INNOVATION, 43, 46),
+        (log.INNOVATION_COV, 46, 55),
+        (log.RESIDUAL, 57, 60),
+        (log.GAIN, 60, 78),
+        (log.DIAG_ATTITUDE_COV, 78, 87),
+        (log.DIAG_RATE_COV, 87, 96),
+    ):
+        np.testing.assert_array_equal(view[block], np.arange(start, end))
+    assert log.AUGMENTED_START == row.size
+    assert log.DIAGNOSTICS_MASK == 0x3FC
+    assert log.MEASUREMENT_MASK == 0x370
+    assert log.KALMAN_ONLY == 0x13F0
 
 
 def test_estimator_mask_follows_the_compiled_update():

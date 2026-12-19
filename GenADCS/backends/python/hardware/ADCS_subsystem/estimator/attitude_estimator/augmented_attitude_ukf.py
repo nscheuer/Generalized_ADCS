@@ -57,7 +57,10 @@ from .augmented_attitude_mekf import (
     _to_psd_vector,
 )
 from .base import AttitudeFilter
+from .direction_updates import latent_field
 from .innovation import innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
 
 class _AugmentedUKFBase(AttitudeFilter):
@@ -169,6 +172,8 @@ class _AugmentedUKFBase(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float | None = None,
@@ -184,6 +189,8 @@ class _AugmentedUKFBase(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -392,7 +399,15 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
 
 
 @njit(cache=True, nogil=True)
-def _ungated_direction_measurement(q, i, config, references, bias_override, use_override):
+def _ungated_direction_measurement(
+    q: np.ndarray,
+    i: int,
+    config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    bias_override: np.ndarray,
+    use_override: bool,
+    latent_magnetic: bool = False,
+) -> np.ndarray:
     """``_direction_measurement`` with no field-of-view test on fine Sun/Earth angles.
 
     The augmented UKF and SRUKF use this for sigma points: a sigma point is a
@@ -400,6 +415,9 @@ def _ungated_direction_measurement(q, i, config, references, bias_override, use_
     target. They gate on the reading instead, like the sequential UKF.
     """
     kind = config[0][i]
+    if latent_magnetic:
+        b = bias_override[:3] if use_override else config[3][i, :3]
+        return latent_field(q, i, config, references, b)
     if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
         direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
         b2 = bias_override[:2] if use_override else config[3][i, :2]
@@ -417,7 +435,17 @@ def _ungated_direction_measurement(q, i, config, references, bias_override, use_
 
 
 @njit(cache=True, nogil=True)
-def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_map, references):
+def _augmented_post_residual(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    i: int,
+    observed: np.ndarray,
+    config: tuple[np.ndarray, ...],
+    sensor_bias_map: np.ndarray,
+    references: np.ndarray | None,
+    latent_magnetic: bool = False,
+) -> np.ndarray:
     """Evaluate the accepted sensor model at the updated state, including its fitted bias."""
     kind = config[0][i]
     offset = sensor_bias_map[i, 0]
@@ -433,7 +461,9 @@ def _augmented_post_residual(q, w, aug_state, i, observed, config, sensor_bias_m
     if references is None:
         return np.full(observed.size, np.nan)
     bias = aug_state[offset : offset + observed.size] if offset >= 0 else config[3][i, :observed.size]
-    predicted = _ungated_direction_measurement(q, i, config, references, bias, offset >= 0)
+    predicted = _ungated_direction_measurement(
+        q, i, config, references, bias, offset >= 0, latent_magnetic
+    )
     if not np.all(np.isfinite(predicted)):
         return np.full(observed.size, np.nan)
     residual = observed - predicted
@@ -821,6 +851,8 @@ def _step_augmented_ukf(
         meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         r = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
 
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
         if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
@@ -864,7 +896,7 @@ def _step_augmented_ukf(
                 )
                 # No field-of-view test on sigma points: the finite reading is the gate.
                 z_k = _ungated_direction_measurement(
-                    q_pts[k], i, sensor_config, references, b_k, use_override
+                    q_pts[k], i, sensor_config, references, b_k, use_override, latent_magnetic
                 )
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
@@ -884,6 +916,14 @@ def _step_augmented_ukf(
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
 
+        keep = None
+        effective = observed
+        if on_rail:
+            raw_residual = residual
+            residual, r, keep = sigma_observation(observed, scalars[i], residual, r, dz_pts, w_c)
+            if not np.any(keep):
+                continue
+            effective = observed + (residual - raw_residual)
         try:
             q, w, aug_state, p, s, gain = _correct_unscented_augmented(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
@@ -894,12 +934,21 @@ def _step_augmented_ukf(
             else:
                 report_skipped_update(i)
             continue
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual
-            if flags & 256:
+            if flags & log_fields.LOG_RESIDUAL:
                 post = _augmented_post_residual(
-                    q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
+                    q,
+                    w,
+                    aug_state,
+                    i,
+                    effective,
+                    sensor_config,
+                    sensor_bias_map,
+                    references,
+                    latent_magnetic,
                 )
             _record_measurement_diagnostics(diagnostics, flags, meas_width, residual, s, post, gain[:6])
+            mask_discarded(diagnostics, flags, keep)
 
     return q, w, aug_state, p

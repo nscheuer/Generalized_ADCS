@@ -8,15 +8,19 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
     latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 use math_native::{
-    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, so3_left_jacobian,
 };
+pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+
+use super::direction_correction::raw_magnetic_prediction;
+use super::saturation::{mask_diagnostics, Saturation};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -975,21 +979,26 @@ fn step_impl(
         let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
         let meas_width = sensor_residual_width(kind);
+        let mut saturation = Saturation::new(config, i, observed);
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let mut r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
 
         if kind == SENSOR_GYROSCOPE {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
-            let mount = dcm(mount_q);
+            let mut mount = dcm(mount_q);
             // A fixed bias shifts only the mean. Rotate deviations directly.
             let central = mul3v(mount, w);
             let z_mean: [f64; 3] = std::array::from_fn(|a| central[a] + config.bias[i][a]);
-            let dz_pts = dx_pts.map(|dx| mul3v(mount, [dx[3], dx[4], dx[5]]));
-            let residual = [
+            let mut dz_pts = dx_pts.map(|dx| mul3v(mount, [dx[3], dx[4], dx[5]]));
+            let mut residual = [
                 observed[0] - z_mean[0],
                 observed[1] - z_mean[1],
                 observed[2] - z_mean[2],
             ];
+            if !saturation.unscented(&mut dz_pts, &w_c, &mut residual, r.as_flattened_mut()) {
+                continue;
+            }
+            saturation.mask_mount(&mut mount);
             let corr = match correct_unscented(
                 q,
                 w,
@@ -1010,12 +1019,16 @@ fn step_impl(
             };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_rot = mul3v(mount, corr.w);
-                let post_res = [
+                let mut post_res = [
                     observed[0] - (post_rot[0] + config.bias[i][0]),
                     observed[1] - (post_rot[1] + config.bias[i][1]),
                     observed[2] - (post_rot[2] + config.bias[i][2]),
                 ];
+                for a in 0..3 {
+                    post_res[a] += saturation.shift[a];
+                }
                 record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain);
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             q = corr.q;
             w = corr.w;
@@ -1055,7 +1068,11 @@ fn step_impl(
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
                 // No field-of-view test on sigma points: the finite reading is the gate.
-                let (_, z_k) = latent_prediction_ungated(config, i, q_pts[k])?;
+                let (_, z_k) = if saturation.latent_field {
+                    raw_magnetic_prediction(config, i, q_pts[k], &[])?
+                } else {
+                    latent_prediction_ungated(config, i, q_pts[k])?
+                };
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -1117,6 +1134,9 @@ fn step_impl(
                 }
             }
 
+            if !saturation.unscented(&mut dz_pts, &w_c, &mut residual, r.as_flattened_mut()) {
+                continue;
+            }
             let corr = match correct_unscented(
                 q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width, None,
             ) {
@@ -1127,11 +1147,15 @@ fn step_impl(
                 }
             };
             if let Some(out) = diagnostics.as_deref_mut() {
-                let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
+                let (_, post_pred) = if saturation.latent_field {
+                    raw_magnetic_prediction(config, i, corr.q, &[])?
+                } else {
+                    direction_prediction_ungated(config, i, corr.q)?
+                };
                 let mut post_res = [f64::NAN; 3];
                 if post_pred[..meas_width].iter().all(|x| x.is_finite()) {
                     for a in 0..meas_width {
-                        let diff = observed[a] - post_pred[a];
+                        let diff = observed[a] - post_pred[a] + saturation.shift[a];
                         post_res[a] =
                             if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
                                 wrap_angle(diff)
@@ -1148,6 +1172,7 @@ fn step_impl(
                     post_res,
                     corr.gain,
                 );
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             q = corr.q;
             w = corr.w;

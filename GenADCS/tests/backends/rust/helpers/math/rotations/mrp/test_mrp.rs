@@ -38,13 +38,20 @@ fn class_constructors_rotation_and_group_operations() {
         let m = p.to_dcm(py).unwrap();
         let pq = MRP::from_quaternion(py, q.into_py(py).as_ref(py)).unwrap();
         assert!((pq.p[2] - p.p[2]).abs() < 1e-12);
-        let pd = MRP::from_dcm(py, pymat(py, &m.m).as_ref(py)).unwrap();
+        let pd = MRP::from_dcm(py, m.as_ref(py)).unwrap();
         assert!((pd.p[2] - p.p[2]).abs() < 1e-12);
         let inverse = p.inverse(py).unwrap();
         let product = p.multiply(py, inverse.into_py(py).as_ref(py)).unwrap();
         assert!(product.norm() < 1e-12);
         let shadow = p.switch_shadow_set().unwrap();
-        assert!((shadow.to_dcm(py).unwrap().m - m.m).norm() < 1e-12);
+        let shadow_m = shadow.to_dcm(py).unwrap();
+        let shadow_m = mat3(py, shadow_m.as_ref(py), "shadow").unwrap();
+        assert!((shadow_m - mat3(py, m.as_ref(py), "m").unwrap()).norm() < 1e-12);
+        // The shadow set has a norm above one; normalized() returns the primary set.
+        assert!(shadow.norm() > 1.);
+        assert!((shadow.normalized().p[2] - p.p[2]).abs() < 1e-12);
+        let reflection = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., -1.]].into_py(py);
+        assert!(MRP::from_dcm(py, reflection.as_ref(py)).is_err());
     });
 }
 #[test]

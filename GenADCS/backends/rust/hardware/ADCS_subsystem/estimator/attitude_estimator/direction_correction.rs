@@ -14,6 +14,8 @@ pub(crate) use super::innovation::{innovation_nis, innovation_solve};
 use math_native::{dot3, quat_to_mat3 as dcm, rotvec_to_quat as rotation_to_q, skew3 as skew};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 
+use super::saturation::Saturation;
+
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
 pub struct DirectionCorrection<const N: usize> {
@@ -26,6 +28,7 @@ pub struct DirectionCorrection<const N: usize> {
     pub residual: [f64; 3],
     pub width: usize,
     pub magnetic_nis: Option<f64>,
+    pub(super) discarded: [bool; 3],
 }
 
 // Both estimator crates compile this module. Keep the full-hemisphere
@@ -115,7 +118,14 @@ pub fn latent_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false, true, &[])
+    predict_direction(
+        config,
+        index,
+        q,
+        config.code[index] == SENSOR_MAGNETOMETER,
+        true,
+        &[],
+    )
 }
 
 /// Same as [`direction_prediction`], but fine sensors (codes 4 and 5) return their two angles
@@ -149,7 +159,25 @@ pub fn latent_prediction_ungated(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false, false, &[])
+    predict_direction(
+        config,
+        index,
+        q,
+        config.code[index] == SENSOR_MAGNETOMETER,
+        false,
+        &[],
+    )
+}
+
+/// Pre-limit magnetic field, including the bias of this sigma point or estimate.
+/// The public latent prediction retains its existing coarse-Sun-only semantics.
+pub(super) fn raw_magnetic_prediction(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    bias: &[f64],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, false, false, bias)
 }
 
 /// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
@@ -298,6 +326,9 @@ fn predict_direction(
 
     match code {
         SENSOR_MAGNETOMETER => {
+            if !clipped {
+                return Ok((3, std::array::from_fn(|a| direction[a] + bias[a])));
+            }
             let sat = scalars[0];
             Ok((
                 3,
@@ -369,6 +400,24 @@ pub fn direction_attitude_jacobian(
     clipped: bool,
     full: bool,
 ) -> Result<(usize, [[f64; 4]; 3]), &'static str> {
+    measurement_jacobian(
+        config,
+        index,
+        q,
+        expected,
+        clipped || config.code[index] == SENSOR_MAGNETOMETER,
+        full,
+    )
+}
+
+pub(super) fn measurement_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    expected: &[f64; 3],
+    clipped: bool,
+    full: bool,
+) -> Result<(usize, [[f64; 4]; 3]), &'static str> {
     let reference = config
         .reference
         .get(index)
@@ -389,7 +438,7 @@ pub fn direction_attitude_jacobian(
     let width = match config.code[index] {
         SENSOR_MAGNETOMETER => {
             for row in 0..3 {
-                if expected[row].abs() < scalars[0] {
+                if !clipped || expected[row].abs() < scalars[0] {
                     h[row] = rotated[row];
                 }
             }
@@ -519,9 +568,29 @@ pub fn correct_direction<const N: usize>(
     assert!(N == 6 || N == 7, "state dimension must be 6 or 7");
     let full = N == 7;
     let code = config.code[index];
-    // The coarse Sun sensor is linearised before its clip; see below.
-    let (width, mut expected) = latent_prediction(config, index, q)?;
+    if code == SENSOR_MAGNETOMETER && observed.len() < 3 {
+        return Err("sensor reading offset is out of range");
+    }
+    let mut saturation = Saturation::new(config, index, observed);
+    // The coarse Sun sensor is always linearised before its clip.
+    let (width, mut expected) = if saturation.latent_field {
+        raw_magnetic_prediction(config, index, q, &[])?
+    } else {
+        latent_prediction(config, index, q)?
+    };
     if expected[..width].iter().any(|x| !x.is_finite()) {
+        // The estimate can put a target outside the FOV despite a real detection.
+        if config.enabled.get(index) == Some(&true)
+            && observed
+                .get(..width)
+                .is_some_and(|v| v.iter().all(|x| x.is_finite()))
+        {
+            config.report_skipped(
+                index,
+                "EKF/MEKF direction",
+                "non-finite direction prediction",
+            );
+        }
         return Ok(None);
     }
     if observed.len() < width {
@@ -530,7 +599,14 @@ pub fn correct_direction<const N: usize>(
 
     let mut h = [[0.0; N]; 3];
     let cols = if full { 4 } else { 3 };
-    let (_, attitude) = direction_attitude_jacobian(config, index, q, &expected, false, full)?;
+    let (_, attitude) = measurement_jacobian(
+        config,
+        index,
+        q,
+        &expected,
+        code == SENSOR_MAGNETOMETER && !saturation.latent_field,
+        full,
+    )?;
     for row in 0..width {
         for j in 0..cols {
             if !attitude[row][j].is_finite() {
@@ -574,6 +650,15 @@ pub fn correct_direction<const N: usize>(
                 r_mat[a][b] = (0..width).map(|k| chol[a][k] * chol[b][k]).sum();
             }
         }
+    }
+
+    if !saturation.linear(
+        p.as_flattened(),
+        h.as_flattened_mut(),
+        &mut residual,
+        r_mat.as_flattened_mut(),
+    ) {
+        return Ok(None);
     }
 
     // P * H^T (N x width)
@@ -753,6 +838,7 @@ pub fn correct_direction<const N: usize>(
         gain,
         residual: post_residual,
         magnetic_nis,
+        discarded: saturation.discarded(),
         width,
     }))
 }

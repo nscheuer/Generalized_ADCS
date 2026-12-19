@@ -1,4 +1,5 @@
 #pragma once
+#include "augmented_layout.hpp"
 
 #include <Eigen/Core>
 #include <array>
@@ -16,9 +17,9 @@ inline constexpr double kInertiaFloor = 1e-5;
 
 template <typename Derived>
 inline void clamp_inertia_augmented(Eigen::MatrixBase<Derived> &state,
-                                    const std::array<Eigen::Index, 8> &meta) {
-  if (meta[1] == 1) {
-    for (Eigen::Index i = meta[2]; i < meta[2] + 3; ++i) {
+                                    const AugmentedLayout &meta) {
+  if (meta.estimate_inertia == 1) {
+    for (Eigen::Index i = meta.idx_inertia; i < meta.idx_inertia + 3; ++i) {
       if (state[i] < kInertiaFloor)
         state[i] = kInertiaFloor;
     }

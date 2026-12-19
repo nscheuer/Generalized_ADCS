@@ -4,10 +4,10 @@ use nalgebra::DMatrix;
 
 use super::attitude_controller::{step as attitude_step, AttitudeController};
 use super::bcross::step as bcross_step;
-use super::bdot::step as bdot_step;
+use super::bdot::{step as bdot_step, BDotMemory};
 use super::controller::{
-    Controller, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA,
-    CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
+    Controller, ControllerOutput, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS,
+    CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
 };
 use super::feedback::Mat3;
 use super::lovera::step_with_gyro as lovera_step;
@@ -305,8 +305,10 @@ pub fn validate_desaturation_targets(
     Ok(())
 }
 
-pub fn init_controller_work() -> [f64; 4] {
-    [0.0; 4]
+pub const CONTROLLER_WORK_SIZE: usize = BDotMemory::WIDTH;
+
+pub fn init_controller_work() -> [f64; CONTROLLER_WORK_SIZE] {
+    [0.0; CONTROLLER_WORK_SIZE]
 }
 
 pub fn sync_actuator_enable(
@@ -386,9 +388,6 @@ pub fn sync_actuator_enable(
     }
 }
 
-/// Controller step output: feed-forward torque, goal quaternion and rate, reference torque.
-pub type ControllerStep = ([f64; 3], [f64; 4], [f64; 3], [f64; 3]);
-
 #[allow(clippy::too_many_arguments)]
 pub fn step_controller(
     ctrl_idx: usize,
@@ -404,7 +403,7 @@ pub fn step_controller(
     ctrl_work: &mut [f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
-) -> Result<ControllerStep, String> {
+) -> Result<ControllerOutput, String> {
     step_controller_with_goal_axis(
         ctrl_idx,
         dt_ctrl,
@@ -439,17 +438,17 @@ pub fn step_controller_with_goal_axis(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
     goal_axis: [f64; 3],
-) -> Result<ControllerStep, String> {
+) -> Result<ControllerOutput, String> {
     let nan_q = [f64::NAN; 4];
     let nan_3 = [f64::NAN; 3];
     let Some(&kind) = ctrl_rt.kinds.get(ctrl_idx) else {
-        return Ok((nan_3, nan_q, nan_3, nan_3));
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     };
 
     if kind == CTRL_NONE {
         dipole_commands.fill(0.0);
         wheel_commands.fill(0.0);
-        return Ok((nan_3, nan_q, nan_3, nan_3));
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     }
 
     if kind == CTRL_BDOT {
@@ -466,7 +465,7 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
             );
         }
-        return Ok((nan_3, nan_q, nan_3, nan_3));
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     }
 
     if kind == CTRL_BCROSS {
@@ -481,7 +480,7 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
             );
         }
-        return Ok((nan_3, nan_q, nan_3, nan_3));
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     }
 
     let gyro_torque = if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI | CTRL_WISNIEWSKI_PD)
@@ -516,9 +515,11 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return Ok((nan_3, q_goal, w_goal, tau_des));
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return Ok((nan_3, q_goal, w_goal, nan_3));
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_WISNIEWSKI {
@@ -540,9 +541,11 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return Ok((nan_3, q_goal, w_goal, tau_des));
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return Ok((nan_3, q_goal, w_goal, nan_3));
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_WISNIEWSKI_PD {
@@ -562,9 +565,11 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return Ok((nan_3, q_goal, w_goal, tau_des));
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return Ok((nan_3, q_goal, w_goal, nan_3));
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_MAGSPIN {
@@ -589,9 +594,11 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 goal_axis,
             );
-            return Ok((nan_3, q_goal, w_goal, tau_des));
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return Ok((nan_3, q_goal, w_goal, nan_3));
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_ATTITUDE {

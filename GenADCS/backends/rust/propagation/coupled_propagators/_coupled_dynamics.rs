@@ -38,14 +38,18 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
     if y.len() < 4 {
         return Err("state must contain a quaternion".to_owned());
     }
-    let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
+    let n = y[QUATERNION..RATES]
+        .iter()
+        .map(|x| x * x)
+        .sum::<f64>()
+        .sqrt();
     if n == 0. {
         return Err("quaternion must have nonzero norm".to_owned());
     }
     if !n.is_finite() {
         return Err("non-finite state: quaternion must be finite and have nonzero norm".to_owned());
     }
-    for v in &mut y[..4] {
+    for v in &mut y[QUATERNION..RATES] {
         *v /= n;
     }
     Ok(())
@@ -272,18 +276,21 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
     }
     let mut clipped = [0.; 3];
     for (wheel, &limit) in p.wheel_max_momentum.iter().enumerate() {
-        let momentum = y[13 + wheel];
+        let momentum = y[BASE_SIZE + wheel];
         if momentum > limit {
-            y[13 + wheel] = limit;
+            y[BASE_SIZE + wheel] = limit;
         } else if momentum < -limit {
-            y[13 + wheel] = -limit;
+            y[BASE_SIZE + wheel] = -limit;
         }
         clipped = add3(
             clipped,
-            scale3(p.wheel_axes[wheel], momentum - y[13 + wheel]),
+            scale3(p.wheel_axes[wheel], momentum - y[BASE_SIZE + wheel]),
         );
     }
-    for (rate, delta) in y[4..7].iter_mut().zip(mv3(p.inverse_inertia, clipped)) {
+    for (rate, delta) in y[RATES..POSITION]
+        .iter_mut()
+        .zip(mv3(p.inverse_inertia, clipped))
+    {
         *rate += delta;
     }
     Ok(())
@@ -371,9 +378,9 @@ fn derivative_with_force_policy(
     }
     let mut q = [y[0], y[1], y[2], y[3]];
     normalize_q(&mut q)?;
-    let omega = vec3(&y[4..7]);
-    let pos = vec3(&y[7..10]);
-    let vel = vec3(&y[10..13]);
+    let omega = vec3(&y[RATES..POSITION]);
+    let pos = vec3(&y[POSITION..VELOCITY]);
+    let vel = vec3(&y[VELOCITY..BASE_SIZE]);
     let rot = rotation(&q);
     let rot_t = transpose3(rot);
     let mut force = [0.; 3];
@@ -528,7 +535,7 @@ fn derivative_with_force_policy(
         )
     } else {
         for (wheel, axis) in p.wheel_axes.iter().enumerate() {
-            angular_momentum = add3(angular_momentum, scale3(*axis, y[13 + wheel]));
+            angular_momentum = add3(angular_momentum, scale3(*axis, y[BASE_SIZE + wheel]));
         }
         mv3(
             p.inverse_bus_inertia,
@@ -540,20 +547,20 @@ fn derivative_with_force_policy(
     dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
     dy[2] = -0.5 * (q[0] * omega[1] + omega[2] * q[1] - omega[0] * q[3]);
     dy[3] = -0.5 * (q[0] * omega[2] + omega[0] * q[2] - omega[1] * q[1]);
-    dy[4..7].copy_from_slice(&omegadot);
-    dy[7..10].copy_from_slice(&vel);
-    dy[10..13].copy_from_slice(&accel);
+    dy[RATES..POSITION].copy_from_slice(&omegadot);
+    dy[POSITION..VELOCITY].copy_from_slice(&vel);
+    dy[VELOCITY..BASE_SIZE].copy_from_slice(&accel);
     let n_wheels = p.wheel_commands.len();
-    let any_at_limit = (0..n_wheels).any(|w| y[13 + w].abs() >= p.wheel_max_momentum[w]);
+    let any_at_limit = (0..n_wheels).any(|w| y[BASE_SIZE + w].abs() >= p.wheel_max_momentum[w]);
     if !any_at_limit {
         for wheel in 0..n_wheels {
-            dy[13 + wheel] = -p.wheel_commands[wheel]
+            dy[BASE_SIZE + wheel] = -p.wheel_commands[wheel]
                 - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
         }
     } else {
         // Use dy as scratch: a negative entry marks a held wheel. Otherwise it
         // stores the current feasible inward rate, initially zero at every stop.
-        let inward = &mut dy[13..];
+        let inward = &mut dy[BASE_SIZE..];
         inward.fill(0.0);
         let gyro = cross3(omega, angular_momentum);
         // Bound repeated pivots in degenerate or ill-conditioned configurations.
@@ -567,8 +574,8 @@ fn derivative_with_force_policy(
             let mut release = None;
             for i in 0..n_wheels {
                 let limit = p.wheel_max_momentum[i];
-                let upper = start[13 + i] >= limit && y[13 + i] >= limit;
-                let lower = start[13 + i] <= -limit && y[13 + i] <= -limit;
+                let upper = start[BASE_SIZE + i] >= limit && y[BASE_SIZE + i] >= limit;
+                let lower = start[BASE_SIZE + i] <= -limit && y[BASE_SIZE + i] <= -limit;
                 if !upper && !lower {
                     continue;
                 }
@@ -588,14 +595,14 @@ fn derivative_with_force_policy(
                 for (i, value) in inward.iter_mut().enumerate() {
                     *value = if *value < 0.0 { 0.0 } else { trial_rate(i) };
                 }
-                dy[4..7].copy_from_slice(&omegadot);
+                dy[RATES..POSITION].copy_from_slice(&omegadot);
                 return Ok(());
             }
             // Advance to the first blocking stop, or release a held wheel if
             // all free wheels have feasible rates under this acceleration.
             for i in 0..n_wheels {
-                if inward[i] >= 0.0 && y[13 + i].abs() >= p.wheel_max_momentum[i] {
-                    let trial = if y[13 + i] > 0.0 {
+                if inward[i] >= 0.0 && y[BASE_SIZE + i].abs() >= p.wheel_max_momentum[i] {
+                    let trial = if y[BASE_SIZE + i] > 0.0 {
                         -trial_rate(i)
                     } else {
                         trial_rate(i)

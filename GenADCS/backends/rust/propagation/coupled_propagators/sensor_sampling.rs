@@ -1,4 +1,7 @@
 //! Batched native sensor evaluation and PyO3 helpers for in-loop SimulationSampler.
+use super::process_model::{
+    ProcessModel, Propagation, PropagationOptions, SaturationSettings, RESIDUAL_DIPOLE, SRP,
+};
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
@@ -10,9 +13,7 @@ use super::{
     },
     Runtime,
 };
-use super::process_model::{
-    ProcessModel, Propagation, PropagationOptions, RESIDUAL_DIPOLE, SRP,
-};
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
@@ -71,6 +72,20 @@ fn extract_augmented_runtime_state(
         sensor_bias_map,
         nominal_inertia,
     })
+}
+
+pub(super) fn saturation_for(estimator: Option<&PyAny>) -> PyResult<SaturationSettings> {
+    let Some(e) = estimator.filter(|e| !e.is_none()) else {
+        return Ok(SaturationSettings::default());
+    };
+    if !e.hasattr("saturation_policy")? {
+        return Ok(SaturationSettings::default());
+    }
+    SaturationSettings::new(
+        e.getattr("saturation_policy")?.extract()?,
+        e.getattr("saturation_inflation")?.extract()?,
+    )
+    .map_err(PyValueError::new_err)
 }
 
 /// Read the propagation options from an estimator object.
@@ -870,6 +885,7 @@ pub(super) fn build_sampler_and_runtime(
         sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
         sampler.set_estimator_model(Some(model));
     }
+    sampler.set_saturation(saturation_for(estimator)?);
     Ok((sampler, r))
 }
 
@@ -1085,7 +1101,7 @@ fn read_trajectory(
     if !interval.is_finite()
         || interval <= 0.
         || times.len() != states.len()
-        || states.iter().any(|x| x.len() < 13)
+        || states.iter().any(|x| x.len() < BASE_SIZE)
     {
         return Err(PyValueError::new_err(
             "invalid sensor trajectory or interval",
@@ -1191,7 +1207,7 @@ fn specific_force(y: &[f64], pos: [f64; 3], jd: f64, r: &Runtime) -> Result<[f64
     let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
         .map_err(|e| e.to_string())?;
     Ok(super::sub3(
-        super::vec3(&d[10..]),
+        super::vec3(&d[VELOCITY..]),
         super::add3(g, super::third_body_acceleration(pos, jd, r)?),
     ))
 }
@@ -1205,7 +1221,7 @@ impl<'a> Truth<'a> {
         r: &Runtime,
         magnetic: Option<&magnetic_native::NativeMagneticField>,
     ) -> Result<Self, String> {
-        let pos = super::vec3(&y[7..]);
+        let pos = super::vec3(&y[POSITION..]);
         let (sun, sun_dir, visible) = if sensors.needs_sun() {
             sun_state(pos, jd, r)?
         } else {
@@ -1228,9 +1244,9 @@ impl<'a> Truth<'a> {
         Ok(Self {
             y,
             q: [y[0], y[1], y[2], y[3]],
-            w: super::vec3(&y[4..]),
+            w: super::vec3(&y[RATES..]),
             pos,
-            vel: super::vec3(&y[10..]),
+            vel: super::vec3(&y[VELOCITY..]),
             earth: pos.map(|x| -x),
             sun,
             sun_dir,
@@ -1473,8 +1489,8 @@ fn estimate_columns(state: &EstimateState) -> EstimateColumns {
 
 /// Quaternion, rate and covariance of a single-frame attitude solution.
 fn store_determination(base: &super::base::AttitudeEstimator, out: &mut [f64]) {
-    out[..4].copy_from_slice(&base.quaternion);
-    out[4..7].copy_from_slice(&base.rate);
+    out[QUATERNION..RATES].copy_from_slice(&base.quaternion);
+    out[RATES..POSITION].copy_from_slice(&base.rate);
     for i in 0..6 {
         out[7 + 6 * i..13 + 6 * i].copy_from_slice(&base.covariance[i]);
     }
@@ -1773,7 +1789,12 @@ pub fn sample_sensors(
             estimate_state_from_py(py, e, set.specs.len(), sensors, inertia)?
         }
     };
-    let estimator = estimate.map(|e| EstimatorRun::new(e, &set.specs, nees, times.len()));
+    let saturation = saturation_for(estimator)?;
+    let estimator = estimate.map(|e| {
+        let mut run = EstimatorRun::new(e, &set.specs, nees, times.len());
+        super::simulation_sampling::set_saturation(&mut run.config, saturation);
+        run
+    });
     let mut r = Runtime::from_py(py, runtime)?;
     if set.needs_sun() {
         load_sun_ephemeris(&mut r, runtime, environment)?;

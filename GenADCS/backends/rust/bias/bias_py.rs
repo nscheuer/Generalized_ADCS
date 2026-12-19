@@ -80,25 +80,6 @@ pub struct PyBias {
     pub(super) inner: CoreBias,
 }
 
-impl PyBias {
-    // Named scalar models have always accepted a vector or matrix in Rust.
-    // Read the state updated by advance(), sharing one bias across its entries.
-    pub(super) fn apply_named(&self, py: Python<'_>, value: &PyAny) -> PyResult<PyObject> {
-        let (values, shape) = array_values(py, value)?;
-        if values.is_empty() {
-            return numpy_array(py, &values, &shape);
-        }
-        let result = if values.len() == self.inner.bias.len() {
-            self.inner.apply(&values)
-        } else {
-            self.inner
-                .broadcast_to(values.len(), "measurement")
-                .and_then(|model| model.apply(&values))
-        };
-        numpy_array(py, &result.map_err(core_error)?, &shape)
-    }
-}
-
 #[pymethods]
 impl PyBias {
     #[new]

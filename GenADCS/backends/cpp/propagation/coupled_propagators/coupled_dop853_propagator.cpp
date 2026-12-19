@@ -1,3 +1,5 @@
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "coupled_dop853_propagator.hpp"
 #include "_dop853_coefficients.hpp"
 #include "_dop853_dense_coefficients.hpp"
@@ -7,6 +9,7 @@
 #include <limits>
 #include <utility>
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 std::tuple<Vector, Vector, double>
 dop853_attempt(const Vector &y, const Vector &f, double jd, double h,
                const Runtime &p, double rtol, const Vector &atol) {
@@ -108,14 +111,15 @@ double wheel_saturation_step(Vector &y, Vector &f, double jd,
   while (changed) {
     changed = false;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      const double limit = p.wheel_max_momentum[i], rate = f[13 + i];
-      const double gap = rate > 0 ? limit - y[13 + i] : limit + y[13 + i];
-      if (rate != 0 && gap > 0 && gap <= atol[13 + i] + rtol * limit) {
+      const double limit = p.wheel_max_momentum[i], rate = f[layout::BASE_SIZE + i];
+      const double gap =
+          rate > 0 ? limit - y[layout::BASE_SIZE + i] : limit + y[layout::BASE_SIZE + i];
+      if (rate != 0 && gap > 0 && gap <= atol[layout::BASE_SIZE + i] + rtol * limit) {
         const double held = rate > 0 ? limit : -limit;
         const Eigen::Vector3d moved =
-            p.wheel_axes.row(i).transpose() * (y[13 + i] - held);
-        y.segment<3>(4) += p.inverse_inertia * moved;
-        y[13 + i] = held;
+            p.wheel_axes.row(i).transpose() * (y[layout::BASE_SIZE + i] - held);
+        y.segment<3>(layout::RATES) += p.inverse_inertia * moved;
+        y[layout::BASE_SIZE + i] = held;
         changed = true;
       }
     }
@@ -125,10 +129,11 @@ double wheel_saturation_step(Vector &y, Vector &f, double jd,
   }
   double step = std::numeric_limits<double>::infinity();
   for (Eigen::Index i = 0; i < n_wheels; ++i) {
-    const double limit = p.wheel_max_momentum[i], rate = f[13 + i];
-    const double gap = rate > 0 ? limit - y[13 + i] : limit + y[13 + i];
+    const double limit = p.wheel_max_momentum[i], rate = f[layout::BASE_SIZE + i];
+    const double gap =
+        rate > 0 ? limit - y[layout::BASE_SIZE + i] : limit + y[layout::BASE_SIZE + i];
     if (rate != 0 && gap > 0) {
-      const double band = atol[13 + i] + rtol * limit;
+      const double band = atol[layout::BASE_SIZE + i] + rtol * limit;
       step = std::min(step, (gap - 0.5 * band) / std::abs(rate));
     }
   }

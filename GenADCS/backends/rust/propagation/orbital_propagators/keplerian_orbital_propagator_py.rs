@@ -1,3 +1,5 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -41,7 +43,7 @@ pub(crate) fn integrate_keplerian(
     tf: f64,
     record_every: usize,
 ) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
-    if y.len() < 13
+    if y.len() < BASE_SIZE
         || !mu.is_finite()
         || mu <= 0.0
         || !dt.is_finite()
@@ -62,14 +64,14 @@ pub(crate) fn integrate_keplerian(
     for step in 0..total {
         let step_dt = if step == full { rem } else { dt };
         let (p, v) = keplerian_step_native(
-            state[7..10].try_into().unwrap(),
-            state[10..13].try_into().unwrap(),
+            state[POSITION..VELOCITY].try_into().unwrap(),
+            state[VELOCITY..BASE_SIZE].try_into().unwrap(),
             mu,
             step_dt,
         )
         .map_err(PyValueError::new_err)?;
-        state[7..10].copy_from_slice(&p);
-        state[10..13].copy_from_slice(&v);
+        state[POSITION..VELOCITY].copy_from_slice(&p);
+        state[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         let completed = step + 1;
         if completed % record_every == 0 || completed == total {
             times.push(if completed == total {
