@@ -917,14 +917,19 @@ void set_command_timeline(const OBCSubsystem &obc, CommandCodes &commands,
 std::vector<bool> states_named(const std::vector<std::string> &names,
                                const ModeTree &tree) {
   std::vector<bool> marked(tree.size(), false);
-  for (std::size_t i = 0; i < tree.size(); ++i) {
-    const Mode &leaf = *tree.modes[i];
-    const Mode *parent = tree.parents[i];
-    const std::string &root = parent != nullptr ? parent->name : leaf.name;
-    marked[i] = std::any_of(
-        names.begin(), names.end(), [&](const std::string &name) {
-          return name == tree.names[i] || name == leaf.name || name == root;
-        });
+  for (const std::string &name : names) {
+    bool found = false;
+    for (std::size_t i = 0; i < tree.size(); ++i) {
+      const Mode *parent = tree.parents[i];
+      if (name == tree.names[i] || name == tree.modes[i]->name ||
+          (parent != nullptr && name == parent->name)) {
+        marked[i] = true;
+        found = true;
+      }
+    }
+    if (!found) {
+      throw std::invalid_argument("ACEMonitor.modes contains unknown mode '" + name + "'");
+    }
   }
   return marked;
 }

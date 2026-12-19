@@ -162,12 +162,23 @@ The diagram can display `goal`, but only `adcs` commands that goal.
 
 ## Pointing-error persistence
 
+Leave `modes=None` to monitor every mode. To limit coverage, list exact
+mode names. For example, `mission` covers all its submodes, `mission.track`
+selects one submode, and `track` matches each leaf with that name. Transition
+patterns such as `mission.*` do not expand here. Setup rejects any entry
+that matches no state, even when other entries match.
+
 An `ACEMonitor` measures continuous time above its threshold. A mode change
 preserves that interval if both modes are in the monitor's scope. For example,
 a monitor covering both `acquire` and `track` with a two-second duration
 trips at 2 s if the pointing error stays high from 0 s and the mode changes
 at 1 s. Leaving its scope, a missing reading, a reading at or below the
 threshold or a latched fault clears the interval.
+
+When any fault trips, the OBC enters its recovery mode and suspends all
+FDIR monitors until a transition to a different state clears the latch.
+An overspeed monitor therefore cannot trigger a second fault while the
+spacecraft stays in that recovery mode.
 
 ## Timed transitions
 
