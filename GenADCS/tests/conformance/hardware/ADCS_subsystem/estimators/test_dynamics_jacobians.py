@@ -82,11 +82,11 @@ PARAMETERS: dict[str, tuple[int, bool, bool, bool, str]] = {
 }
 
 
-def _python(name: str) -> Any:
+def python_module(name: str) -> Any:
     return import_module(f"{_ESTIMATOR.format('python')}.{name}")
 
 
-def _native(backend: str) -> Any:
+def native_module(backend: str) -> Any:
     base = _ESTIMATOR.format(backend)
     return import_module(f"{base}._attitude_estimator" if backend == "cpp" else base)
 
@@ -155,7 +155,7 @@ class Case:
 
     def python_model(self) -> Any:
         if self._python_model is None:
-            self._python_model = _python("process_model").process_model(
+            self._python_model = python_module("process_model").process_model(
                 1,
                 self.flags,
                 self.inertia,
@@ -178,7 +178,7 @@ class Case:
 
     def directions(self, q: np.ndarray) -> list[np.ndarray]:
         """Body-frame flow and Sun directions the panels see at ``q``."""
-        dcm = _python("process_model").quaternion_to_dcm(q)
+        dcm = python_module("process_model").quaternion_to_dcm(q)
         result: list[np.ndarray] = []
         if self.flags & DRAG:
             result.append(dcm @ self.start[3:6] / np.linalg.norm(self.start[3:6]))
@@ -188,7 +188,7 @@ class Case:
         return result
 
 
-def _case(disturbance: str, seed: int, parameters: str | None = None) -> Case:
+def random_case(disturbance: str, seed: int, parameters: str | None = None) -> Case:
     """A random model, environment and state; panels away from grazing incidence."""
     rng = np.random.default_rng(seed)
     flags, magnetorquers, wheels = DISTURBANCES[disturbance]
@@ -260,15 +260,17 @@ def process_rate(backend: str, case: Case, q: np.ndarray, w: np.ndarray, state: 
     """(wdot, [d/d dtheta, d/d w, d/d state]) of one backend's process model."""
     if backend == "python":
         model = case.python_model()
-        augmented = _python("augmented_process")
-        process = _python("process_model")
+        augmented = python_module("augmented_process")
+        process = python_module("process_model")
         inputs = case.inputs()
         rate = augmented.acceleration(q, w, state, case.meta, model, inputs)
         local, interval = augmented.at_parameters(state, case.meta, model, inputs)
         f, _ = process.error_jacobians(q, w, local, interval)
         columns = augmented.parameter_jacobian(q, w, state, case.meta, model, inputs)
         return np.asarray(rate), np.hstack([f[3:], columns])
-    rate, matrix = _native(backend).process_rate(**case.native_arguments(), q=q, w=w, state=state)
+    rate, matrix = native_module(backend).process_rate(
+        **case.native_arguments(), q=q, w=w, state=state
+    )
     return np.asarray(rate, dtype=float), np.asarray(matrix, dtype=float)
 
 
@@ -304,7 +306,7 @@ def _check_blocks(actual: np.ndarray, expected: np.ndarray, meta: np.ndarray) ->
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_torque_attitude_and_rate_blocks(backend: str, disturbance: str) -> None:
     for seed in range(CASES):
-        case = _case(disturbance, seed)
+        case = random_case(disturbance, seed)
         analytic = process_rate(backend, case, case.q, case.w, case.state)[1]
         if disturbance in ("wheels", "thruster"):
             # Body-fixed torques: no attitude dependence.
@@ -318,7 +320,7 @@ def test_torque_attitude_and_rate_blocks(backend: str, disturbance: str) -> None
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_parameter_columns(backend: str, parameters: str) -> None:
     for seed in range(CASES):
-        case = _case(PARAMETERS[parameters][4], seed, parameters)
+        case = random_case(PARAMETERS[parameters][4], seed, parameters)
         analytic = process_rate(backend, case, case.q, case.w, case.state)[1]
         n_bias = int(case.meta[0])
         assert np.all(analytic[:, 6 : 6 + n_bias] == 0.0)
@@ -327,7 +329,7 @@ def test_parameter_columns(backend: str, parameters: str) -> None:
 
 def test_gravity_gradient_inertia_columns_include_the_torque_term() -> None:
     """Without the gravity-gradient term the inertia columns would be off."""
-    case = _case("gravity_gradient", 0, "inertia_gravity_gradient")
+    case = random_case("gravity_gradient", 0, "inertia_gravity_gradient")
     with_gg = process_rate("python", case, case.q, case.w, case.state)[1][:, 6:]
     plain = replace(case, flags=0, _python_model=None)
     without = process_rate("python", plain, case.q, case.w, case.state)[1][:, 6:]
@@ -337,7 +339,7 @@ def test_gravity_gradient_inertia_columns_include_the_torque_term() -> None:
 @pytest.mark.parametrize("parameters", [*PARAMETERS, None])
 @pytest.mark.parametrize("disturbance", DISTURBANCES)
 def test_process_backends_agree(disturbance: str, parameters: str | None) -> None:
-    case = _case(disturbance, 11, parameters)
+    case = random_case(disturbance, 11, parameters)
     expected = process_rate("python", case, case.q, case.w, case.state)
     for backend in ("cpp", "rust"):
         rate, matrix = process_rate(backend, case, case.q, case.w, case.state)
@@ -350,7 +352,7 @@ def test_process_backends_agree(disturbance: str, parameters: str | None) -> Non
 
 def _switching_case(kind: str, incidence: float) -> Case:
     """One panel with normal +x at ``n . direction = incidence``, attitude identity."""
-    case = _case("drag" if kind == "drag" else "srp", 3)
+    case = random_case("drag" if kind == "drag" else "srp", 3)
     direction = np.array([incidence, 0.6, 0.8])
     direction[1:] *= np.sqrt(1.0 - incidence**2)
     one = slice(0, 1)
@@ -479,7 +481,7 @@ STANDALONE: dict[str, tuple[int, bool, bool, bool, bool]] = {
 }
 
 
-def _standalone(config: str, seed: int) -> Standalone:
+def random_standalone(config: str, seed: int) -> Standalone:
     rng = np.random.default_rng(100 + seed)
     n_bias, inertia, dipole, torque, defined = STANDALONE[config]
     meta = _meta(n_bias, inertia, dipole, torque)
@@ -506,12 +508,16 @@ def _standalone(config: str, seed: int) -> Standalone:
 def standalone_rate(
     backend: str, case: Standalone, q: np.ndarray, w: np.ndarray, aug: np.ndarray
 ) -> np.ndarray:
-    module = _python("augmented_attitude_mekf") if backend == "python" else _native(backend)
+    module = (
+        python_module("augmented_attitude_mekf") if backend == "python" else native_module(backend)
+    )
     return np.asarray(module.omega_dot(*case.arguments(q, w, aug)), dtype=float)
 
 
 def standalone_jacobian(backend: str, case: Standalone) -> np.ndarray:
-    module = _python("augmented_attitude_mekf") if backend == "python" else _native(backend)
+    module = (
+        python_module("augmented_attitude_mekf") if backend == "python" else native_module(backend)
+    )
     arguments = case.arguments(case.q, case.w, case.aug_state)
     return np.asarray(module.omega_dot_jacobian(*arguments), dtype=float)
 
@@ -520,7 +526,7 @@ def standalone_jacobian(backend: str, case: Standalone) -> np.ndarray:
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_standalone_augmented_jacobian(backend: str, config: str) -> None:
     for seed in range(CASES):
-        case = _standalone(config, seed)
+        case = random_standalone(config, seed)
         analytic = standalone_jacobian(backend, case)
         q, w, aug = case.q, case.w, case.aug_state
         expected = np.hstack(
@@ -542,13 +548,19 @@ def test_standalone_augmented_jacobian(backend: str, config: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_standalone_prediction_uses_the_jacobian(backend: str) -> None:
-    """The predicted covariance is Taylor-3 of ``F`` built from the formulas."""
-    case = _standalone("all", 0)
+    """The predicted covariance is ``Phi P Phi^T`` with the RK4 step's derivative.
+
+    ``Phi``'s rows are those of ``rk4_transition_state`` (issue #882, part 4),
+    which chains the formulas checked above through the four RK4 stages.
+    """
+    case = random_standalone("all", 0)
     n = 6 + case.aug_state.size
     p = np.eye(n) * 1e-4
     dt = 0.5
     psd = np.zeros((3, 3))
-    module = _python("augmented_attitude_mekf") if backend == "python" else _native(backend)
+    module = (
+        python_module("augmented_attitude_mekf") if backend == "python" else native_module(backend)
+    )
     _, _, _, predicted = module.predict_augmented(
         case.q,
         case.w,
@@ -563,20 +575,18 @@ def test_standalone_prediction_uses_the_jacobian(backend: str) -> None:
         case.mag_field_i,
         dt,
     )
-    f = np.zeros((n, n))
-    w = case.w
-    f[:3, :3] = -np.array([[0.0, -w[2], w[1]], [w[2], 0.0, -w[0]], [-w[1], w[0], 0.0]])
-    f[:3, 3:6] = -np.eye(3)
-    f[3:6] = standalone_jacobian("python", case)
-    step = f * dt
-    phi = np.eye(n) + step + step @ step / 2.0 + step @ step @ step / 6.0
+    rows = python_module("augmented_attitude_mekf").rk4_transition_state(
+        *case.arguments(case.q, case.w, case.aug_state), dt
+    )[2]
+    phi = np.eye(n)
+    phi[:6] = rows
     expected = phi @ p @ phi.T
     assert relative_error(np.asarray(predicted), expected) < 1e-12
 
 
 def test_left_error_convention() -> None:
     """The attitude columns are in ``q_true = Exp(dtheta) q``, not the right error."""
-    case = _standalone("dipole", 0)
+    case = random_standalone("dipole", 0)
     analytic = standalone_jacobian("python", case)[:, :3]
     q, w, aug = case.q, case.w, case.aug_state
     right = jacobian(

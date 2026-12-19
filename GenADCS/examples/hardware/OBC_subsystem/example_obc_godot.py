@@ -30,6 +30,7 @@ from GenADCS import (
     IGRF14,
     KeplerianOrbitalPropagator,
     Magnetorquer,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     RK4AttitudePropagator,
@@ -401,6 +402,7 @@ def main(show: bool = True) -> None:
             adcs_mode=True,
             adcs_goal=True,
         ),
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     )
     elapsed = perf_counter() - start
     sat_res = result.satellites["sat_000"]

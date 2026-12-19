@@ -44,6 +44,24 @@ omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
                    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i);
 
+/// The one-step RK4 of the standalone prediction, (q+, w+), and Phi (6 x
+/// (6 + n)) = d[dtheta+, w+] / d[dtheta, w, aug_state] in the left error,
+/// chained through the four stages with the renormalisation of each stage
+/// quaternion: dq = G(q) dtheta at the start, dtheta+ = 4 G(q+)^T dq+ at the
+/// end.
+struct StandaloneTransition {
+  Eigen::Vector4d quaternion;
+  Eigen::Vector3d rate;
+  Eigen::MatrixXd phi;
+};
+StandaloneTransition rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                          const Eigen::VectorXd &aug_state,
+                                          const std::array<Eigen::Index, 8> &aug_meta,
+                                          const Eigen::Matrix3d &nominal_inertia,
+                                          const Eigen::Vector3d &applied_torque,
+                                          const Eigen::Vector3d &wheel_momentum,
+                                          const Eigen::Vector3d &mag_field_i, double dt);
+
 class AugmentedAttitudeMEKF : public AttitudeEstimator {
 public:
   AugmentedAttitudeMEKF(

@@ -12,6 +12,8 @@ from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 BACKENDS = ("Python", "C", "Rust")
 UNIT = np.array([1.0, 0.0, 0.0, 0.0])
 STEP = 0.01
+# The predictor needs the orbit for the magnetic field, even with a fixed zero moment.
+ORBIT = g.OnboardInputs(orbit="ideal")
 MOMENT = np.array([1.0, 0.0, 0.0])
 
 
@@ -95,16 +97,25 @@ def test_filter_override_and_replay_keep_a_zero_moment(backend: str, tmp_path: P
     moment = np.zeros(3)
     fixed = g.with_model_dipole(sat, moment)
     moment[:] = MOMENT
-    run = g.simulate(*args, backend=backend, model_satellite=fixed, resultsformat=_results())
+    run = g.simulate(
+        *args,
+        backend=backend,
+        onboard_inputs=ORBIT,
+        model_satellite=fixed,
+        resultsformat=_results(),
+    )
     replay = g.SimulationResult.load(run.save(tmp_path / "fixed.h5")).rerun()
     overridden = g.simulate(
         *args,
         backend=backend,
         model_satellite=g.with_model_dipole(sat, dyn),
         estimator_models=[(sat.adcs.estimator, fixed)],
+        onboard_inputs=ORBIT,
         resultsformat=_results(),
     )
-    for result in (run, replay, overridden):
+    from_file = g.SimulationResult.load(overridden.save(tmp_path / "overridden.h5"))
+    assert from_file.configuration is not None and from_file.configuration["version"] == 4
+    for result in (run, replay, overridden, from_file.rerun()):
         fields = result.satellites["sat_000"].fields
         np.testing.assert_array_equal(fields["estimated_rate"][-1], np.zeros(3))
         assert abs(fields["satellite_rate"][-1, 1]) > 1e-6
@@ -113,7 +124,9 @@ def test_filter_override_and_replay_keep_a_zero_moment(backend: str, tmp_path: P
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_no_fixed_moment_for_estimated_or_unused_torque(backend: str) -> None:
     for sat in (_satellite(estimate=True), _satellite(propagation="constant_rate")):
-        run = g.simulate(sat, *_inputs(), backend=backend, resultsformat=_results())
+        run = g.simulate(
+            sat, *_inputs(), backend=backend, onboard_inputs=ORBIT, resultsformat=_results()
+        )
         np.testing.assert_allclose(
             run.satellites["sat_000"].fields["estimated_rate"][-1], 0.0, atol=1e-15
         )
@@ -132,6 +145,7 @@ def test_fleet_has_independent_moments(backend: str) -> None:
         solver,
         backend=backend,
         model_satellites=models,
+        onboard_inputs=ORBIT,
         resultsformat=_results(),
     )
     a, b = run.satellites.values()
@@ -147,7 +161,7 @@ def test_invalid_fixed_moment(moment: object) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
+def test_missing_model_cannot_default_to_the_plant_dipole(backend: str) -> None:
     sat = _satellite()
     args = _inputs()
     run = g.simulate(
@@ -155,20 +169,15 @@ def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
         *args,
         backend=backend,
         model_satellite=g.with_model_dipole(sat, args[1]),
+        onboard_inputs=ORBIT,
         resultsformat=_results(),
     )
-    expected = run.satellites["sat_000"].fields["estimated_rate"]
-    # Before explicit moments, version 1 recorded the dynamics alone.
     config = run.configuration
     assert config is not None
-    config["version"] = 1
-    del config["model_satellite"]
-    with pytest.raises(ValueError, match="with_model_dipole"):
+    assert config["version"] == 4
+    config["estimator_models"]["default"] = None
+    with pytest.raises(ValueError, match="estimator model"):
         run.rerun()
-    del config["explicit_dipoles"]
-    with pytest.warns(UserWarning, match="legacy residual_dipole"):
-        replay = run.rerun()
-    np.testing.assert_array_equal(replay.satellites["sat_000"].fields["estimated_rate"], expected)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

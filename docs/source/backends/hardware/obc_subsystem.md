@@ -229,9 +229,10 @@ For a fleet, pass one selection or a list with one per member. The saved run
 configuration records the selection for replay. Physics, sensor generation
 and truth logs continue to use the simulated state.
 
-During migration, omitting `onboard_inputs` preserves the previous implicit
-sources. Pass `OnboardInputs()` to check that a scenario can run without any
-ideal state reads.
+Omitting `onboard_inputs` or passing `None` is equivalent to `OnboardInputs()`.
+To change the sources for a saved run, call `to_inputs()`, replace the
+`onboard_inputs` entry and start a new simulation. This requires
+run configuration version 4.
 
 ## Body rate for transitions and fault monitors
 
@@ -248,8 +249,8 @@ rate before the first attitude solution, starting at the OBC tick after the
 sample. Without a finite gyro reading on the last sample, rate comparisons
 are unavailable. A moving free-roll reference also needs an attitude fix.
 A failed filter leaves these comparisons unavailable. Use `EstimatorFailed()`
-for recovery. With explicit inputs, a mode without a rate estimate needs an ideal
-rate if it uses a rate condition.
+for recovery. A mode without a rate estimate needs an explicit ideal rate
+if it uses a rate condition.
 
 ### When a reading is unavailable
 

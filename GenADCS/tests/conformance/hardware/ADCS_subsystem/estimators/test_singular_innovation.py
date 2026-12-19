@@ -34,6 +34,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -119,6 +120,7 @@ def _simulate(
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=tf, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             N=1,

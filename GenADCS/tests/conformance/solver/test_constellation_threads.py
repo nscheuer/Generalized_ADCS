@@ -111,6 +111,7 @@ def test_results_do_not_depend_on_the_thread_count(backend: str, kind: str, prog
             states,
             _solver(kind, 0.5, 300.0, progress),
             backend=backend,
+            onboard_inputs=g.OnboardInputs(wheel_momentum="ideal"),
             seed=17,
             resultsformat=g.ResultsFormat(
                 N=20,

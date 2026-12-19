@@ -15,6 +15,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -165,7 +166,18 @@ def test_vector_goals_simulate_differential(goal_factory):
 
     results = {}
     for backend in BACKENDS:
-        res = simulate(sat, env, dyn, state, solver, backend=backend, resultsformat=rf).satellites["sat_000"]
+        res = simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=backend,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
+        ).satellites["sat_000"]
         results[backend] = res
 
     py_q = results["Python"].satellite_attitude
@@ -217,7 +229,18 @@ def test_vector_goals_timeline_and_obc_differential():
     rf = _results_format()
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites["sat_000"]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
     py_q = results["Python"].satellite_attitude
@@ -276,5 +299,8 @@ def test_native_backend_vector_goal_objects_in_simulate(backend, mod_name):
         _solver(duration_s=3.0, dt=0.5),
         backend=backend,
         resultsformat=_results_format(),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
     assert res.satellite_attitude.shape[0] > 0

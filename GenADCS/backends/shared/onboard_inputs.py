@@ -48,10 +48,12 @@ class OnboardInputs:
             raise ValueError("on_missing must be 'raise' or 'inhibit'")
 
 
-FleetInputs = OnboardInputs | list[OnboardInputs] | tuple[OnboardInputs, ...] | None
+DEFAULT_INPUTS = OnboardInputs()
+SingleInputs = OnboardInputs | None
+FleetInputs = SingleInputs | list[OnboardInputs] | tuple[OnboardInputs, ...]
 
 
-def member_inputs(inputs: FleetInputs, count: int) -> list[OnboardInputs | None]:
+def member_inputs(inputs: FleetInputs, count: int) -> list[SingleInputs]:
     """Normalize one broadcast value or one explicit selection per member."""
     if inputs is None or isinstance(inputs, OnboardInputs):
         return [inputs] * count
@@ -205,10 +207,10 @@ def member_scope(member: int) -> Iterator[None]:
         _member_number.reset(token)
 
 
-def flight_view(satellite: Any, inputs: OnboardInputs | None, member: int | None = None) -> Any:
+def flight_view(satellite: Any, inputs: SingleInputs, member: int | None = None) -> Any:
     """A per-integration view, created after resolving all calibration identities."""
     if inputs is None:
-        return satellite
+        inputs = DEFAULT_INPUTS
     if not isinstance(inputs, OnboardInputs):
         raise TypeError("onboard_inputs must be OnboardInputs")
     if member is None:

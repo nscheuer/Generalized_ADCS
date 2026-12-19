@@ -3,9 +3,9 @@
 import warnings
 from typing import Any
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 from GenADCS import (
     DE421,
@@ -16,6 +16,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -94,7 +95,15 @@ def _run(
         sensor_biases=record,
     )
     run = simulate if members == 1 else simulate_constellation
-    return run(satellite, *arguments, backend=backend, resultsformat=fields, seed=11)
+    # Isolate sensor errors with a known orbit for magnetic references.
+    return run(
+        satellite,
+        *arguments,
+        backend=backend,
+        resultsformat=fields,
+        seed=11,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
+    )
 
 
 def _check(fields: dict[str, np.ndarray]) -> None:
@@ -137,11 +146,10 @@ def test_the_bias_is_held_between_adcs_ticks() -> None:
 
 
 def _drawn(result: SimulationResult) -> dict[str, np.ndarray]:
-    figure, axes = plt.subplots()
+    axes = Figure().subplots()
     estimated: Any = EstimatedBiasPlot()
     estimated.draw(axes, [result], "single")
     lines = {str(line.get_label()): np.asarray(line.get_ydata()) for line in axes.get_lines()}
-    plt.close(figure)
     return lines
 
 
