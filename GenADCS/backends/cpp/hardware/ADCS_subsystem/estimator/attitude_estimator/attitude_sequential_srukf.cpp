@@ -17,6 +17,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "correlation.hpp"
+
 namespace omni::hardware::estimator {
 namespace {
 
@@ -117,6 +119,13 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
             c_mat(j, i) = val;
           }
         }
+      }
+    }
+    if (correlation_is_well_conditioned(c_mat)) {
+      Eigen::LLT<MatN> direct(c_mat);
+      if (direct.info() == Eigen::Success) {
+        const MatN lower = direct.matrixL();
+        return d.asDiagonal() * lower;
       }
     }
     Eigen::SelfAdjointEigenSolver<MatN> es(c_mat);
@@ -391,15 +400,12 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
     if (!clipped) {
-      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-               sensor.bias[0];
+      out[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return std::isfinite(out[0]);
     }
-    out[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    out[0] = std::clamp(sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) +
+                            sensor.bias[0],
+                        0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
     // No field-of-view test here: a sigma point is a hypothesis about the

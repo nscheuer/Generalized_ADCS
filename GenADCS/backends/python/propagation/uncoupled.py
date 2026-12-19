@@ -6,6 +6,7 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
@@ -175,6 +176,7 @@ def _init_uncoupled_step0(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
         ) = initial_obc_inputs(
             obc_runtime,
             adcs_sm_runtime,
@@ -186,6 +188,7 @@ def _init_uncoupled_step0(
             runtime,
             est_rt,
             est_inherit,
+            sensor_config,
             orbit_rt,
         )
         active_obc_mode, cm, cg, _, _ = _step_obc_core(
@@ -205,6 +208,7 @@ def _init_uncoupled_step0(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
             (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, int(init_state), 0.0, orbit_rt)
@@ -252,6 +256,7 @@ def _init_uncoupled_step0(
             # Split solvers allow nonzero thrust only for its attitude torque.
             ignore_thruster_force=True,
         )
+        sample_wheel_speeds(orbit_rt.wheels, y, seed, 0, 0.0)
         orbit = orbit_tick(
             orbit_rt, y, initial_jd, 0.0, reading[0], sensor_config, estimates[0]
         )
@@ -565,6 +570,7 @@ def _simulate_uncoupled_loop(
                 sensor_errors,
                 ignore_thruster_force=True,
             )
+            sample_wheel_speeds(orbit_rt.wheels, y, seed, tick, dt * sensor_every)
             orbit = orbit_tick(
                 orbit_rt,
                 y,
@@ -918,6 +924,7 @@ def simulate_uncoupled(
         getattr(satellite.adcs, "use_estimated_orbit", True),
         (model_satellite if model_satellite is not None else satellite).adcs.sensors,
         satellite,
+        model_satellite,
     )
     wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
     bus_inertia = np.linalg.inv(runtime.inverse_bus_inertia) if runtime.wheel_axes.shape[0] > 0 else runtime.inertia

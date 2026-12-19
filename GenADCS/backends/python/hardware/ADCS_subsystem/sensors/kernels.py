@@ -103,10 +103,11 @@ def scalar_sun_measurement(
     with_noise: bool,
     noise_draw: np.ndarray | None = None,
     earthshine: float = 0.0,
+    half_angle: float = 0.5 * np.pi,
 ) -> float:
     """Coarse Sun reading; ``earthshine`` adds before bias, noise and clamping."""
     result = coarse_sun_measurement(
-        sun_inertial, attitude, orientation, misalignment, normal, sensitivity
+        sun_inertial, attitude, orientation, misalignment, normal, sensitivity, half_angle
     )
     if earthshine != 0.0:
         result += earthshine
@@ -156,13 +157,14 @@ def earthshine_measurement(
     sensitivity: float,
     albedo: float,
     earth_radius: float,
+    half_angle: float = 0.5 * np.pi,
 ) -> float:
     """Earthshine reading of one photodiode: the factor times its cosine to nadir."""
     factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius)
     if factor == 0.0:
         return 0.0
     return factor * coarse_sun_measurement(
-        -position, attitude, orientation, misalignment, normal, sensitivity
+        -position, attitude, orientation, misalignment, normal, sensitivity, half_angle
     )
 
 
@@ -179,6 +181,7 @@ def earthshine_attitude_jacobian(
     earth_radius: float,
     parameter: np.ndarray,
     kind: int,
+    half_angle: float = 0.5 * np.pi,
 ) -> np.ndarray:
     """Attitude Jacobian of :func:`earthshine_measurement`; zero unless facing the Earth.
 
@@ -196,9 +199,18 @@ def earthshine_attitude_jacobian(
         delta = mrp_to_quaternion(parameter)
     else:
         delta = rotation_vector_to_quaternion(parameter)
-    if coarse_sun_measurement(
-        -position, multiply(delta, attitude), orientation, misalignment, normal, sensitivity
-    ) <= 0.0:
+    if (
+        coarse_sun_measurement(
+            -position,
+            multiply(delta, attitude),
+            orientation,
+            misalignment,
+            normal,
+            sensitivity,
+            half_angle,
+        )
+        <= 0.0
+    ):
         return np.zeros(3)
     return factor * coarse_sun_attitude_jacobian(
         -position,
@@ -209,6 +221,7 @@ def earthshine_attitude_jacobian(
         sensitivity,
         parameter,
         kind,
+        half_angle,
     )
 
 

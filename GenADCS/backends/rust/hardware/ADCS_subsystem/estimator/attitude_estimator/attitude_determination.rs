@@ -240,9 +240,9 @@ fn css_check_bounds(
             perpendicular = cross.map(|x| x / length);
         }
     }
-    let allowed = |candidate| {
+    let allowed = |candidate, margin: f64| {
         rows.iter()
-            .all(|row| row.bound <= 0.0 || dot3(row.axis, candidate) >= row.bound)
+            .all(|row| row.bound <= 0.0 || dot3(row.axis, candidate) - row.bound >= -margin)
     };
     let planar = span >= PARALLEL_SINE
         && rows
@@ -252,24 +252,37 @@ fn css_check_bounds(
         let height = dot3(sun, perpendicular);
         let in_plane = std::array::from_fn(|i| sun[i] - height * perpendicular[i]);
         let missing2 = 1.0 - dot3(in_plane, in_plane);
-        if missing2 > CSS_LIT_SIGMAS * CSS_RIDGE {
-            let offset = perpendicular.map(|x| x * missing2.sqrt());
-            let plus = std::array::from_fn(|i| in_plane[i] + offset[i]);
-            let minus = std::array::from_fn(|i| in_plane[i] - offset[i]);
-            // For height h above the clean plane, dh = -p.dp/h.
-            let trace = trace3(noise) - dot3(perpendicular, mat3_vec(noise, perpendicular))
-                + dot3(in_plane, mat3_vec(noise, in_plane)) / missing2;
-            let angular = (0.5 * trace.max(0.0)).sqrt().max(SIGMA_FLOOR);
-            return match (allowed(plus), allowed(minus)) {
-                (true, false) => Some((plus, angular)),
-                (false, true) => Some((minus, angular)),
-                _ => None,
-            };
+        // Enclose the clean three-sigma ellipse in a disk. At the rim
+        // the two signs meet and the sphere derivative is singular.
+        let planar_trace =
+            (trace3(noise) - dot3(perpendicular, mat3_vec(noise, perpendicular))).max(0.0);
+        let radius = CSS_LIT_SIGMAS * planar_trace.sqrt();
+        let outer = norm3(in_plane) + radius;
+        if outer >= 1.0 || missing2 <= CSS_LIT_SIGMAS * CSS_RIDGE {
+            return None;
         }
+        let h = missing2.sqrt();
+        let offset = perpendicular.map(|x| x * h);
+        let plus = std::array::from_fn(|i| in_plane[i] + offset[i]);
+        let minus = std::array::from_fn(|i| in_plane[i] - offset[i]);
+        // The largest change of height is at the outer edge. The
+        // resulting displacement bounds the change along any unit axis.
+        let margin = radius.hypot(h - (1.0 - outer * outer).sqrt());
+        let direction = if allowed(plus, 0.0) && !allowed(minus, margin) {
+            plus
+        } else if allowed(minus, 0.0) && !allowed(plus, margin) {
+            minus
+        } else {
+            return None;
+        };
+        // For height h above the clean plane, dh = -p.dp/h.
+        let trace = planar_trace + dot3(in_plane, mat3_vec(noise, in_plane)) / missing2;
+        let angular = (0.5 * trace.max(0.0)).sqrt().max(SIGMA_FLOOR);
+        return Some((direction, angular));
     } else if span < PARALLEL_SINE && dot3(sun, sun) < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE {
         return None;
     }
-    allowed(unit).then_some((unit, sigma))
+    allowed(unit, 0.0).then_some((unit, sigma))
 }
 
 /// One body-frame Sun direction from all lit coarse Sun sensors; see the
@@ -357,8 +370,33 @@ struct Observation {
     sigma: f64,
 }
 
+/// Check clipping in sensor axes before subtracting the calibration bias.
+fn determination_gyro(readings: &[f64], config: &SensorConfig) -> Option<usize> {
+    (0..config.code.len()).rev().find(|&i| {
+        if !config.enabled[i] || config.code[i] != SENSOR_GYROSCOPE {
+            return false;
+        }
+        let off = config.offsets[i];
+        let limit = config.scalars[i][0];
+        off + 3 <= readings.len()
+            && (0..3).all(|k| {
+                let raw = readings[off + k];
+                (raw - config.bias[i][k]).is_finite() && !(limit > 0.0 && raw.abs() >= limit)
+            })
+    })
+}
+
+/// Body rate from the last enabled gyro with a complete, unsaturated reading.
+pub(crate) fn determination_rate(readings: &[f64], config: &SensorConfig) -> Option<[f64; 3]> {
+    let i = determination_gyro(readings, config)?;
+    let off = config.offsets[i];
+    let value = std::array::from_fn(|k| readings[off + k] - config.bias[i][k]);
+    let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+    Some(rotate_vector(back, value))
+}
+
 /// Directions and sigmas of one tick, and the body rate of the last enabled
-/// gyroscope with a finite reading; see the Python
+/// gyroscope with a complete, unsaturated reading; see the Python
 /// ``determination_observations``.
 fn determination_observations(
     readings: &[f64],
@@ -369,27 +407,21 @@ fn determination_observations(
     weights: &[f64],
 ) -> (Vec<Observation>, Option<[f64; 3]>) {
     let mut out = Vec::with_capacity(config.code.len() + 1);
-    let mut rate = None;
+    let rate = determination_rate(readings, config);
     for i in 0..config.code.len() {
-        if !config.enabled[i] {
+        if !config.enabled[i]
+            || !matches!(
+                config.code[i],
+                SENSOR_MAGNETOMETER | SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR
+            )
+        {
             continue;
         }
         let kind_i = config.code[i];
         let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
         let off = config.offsets[i];
         let b = config.bias[i];
-        if kind_i == SENSOR_GYROSCOPE {
-            if off + 3 <= readings.len() {
-                let v = [
-                    readings[off] - b[0],
-                    readings[off + 1] - b[1],
-                    readings[off + 2] - b[2],
-                ];
-                if v.iter().all(|x| x.is_finite()) {
-                    rate = Some(rotate_vector(back, v));
-                }
-            }
-        } else if kind_i == SENSOR_MAGNETOMETER {
+        if kind_i == SENSOR_MAGNETOMETER {
             if off + 3 > readings.len() {
                 continue;
             }
@@ -972,29 +1004,18 @@ fn body_turn(rotation: [f64; 3]) -> [[f64; 3]; 3] {
     })
 }
 
-/// Body-frame noise covariance of the gyroscope that sets the rate (the last
-/// enabled one with a finite reading); zeros without one.
+/// Body-frame noise covariance of the gyroscope that sets the rate.
 fn gyro_noise(readings: &[f64], config: &SensorConfig) -> [[f64; 3]; 3] {
-    let mut covariance = [[0.0; 3]; 3];
-    for i in 0..config.code.len() {
-        let off = config.offsets[i];
-        if !config.enabled[i] || config.code[i] != SENSOR_GYROSCOPE || off + 3 > readings.len() {
-            continue;
-        }
-        let b = config.bias[i];
-        if !(0..3).all(|k| (readings[off + k] - b[k]).is_finite()) {
-            continue;
-        }
-        let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
-        let chol = config.noise_cholesky[i];
-        let columns: [[f64; 3]; 3] = std::array::from_fn(|k| {
-            rotate_vector(back, [chol[0][k], chol[1][k], chol[2][k]])
-        });
-        covariance = std::array::from_fn(|r| {
-            std::array::from_fn(|c| (0..3).map(|k| columns[k][r] * columns[k][c]).sum())
-        });
-    }
-    covariance
+    let Some(i) = determination_gyro(readings, config) else {
+        return [[0.0; 3]; 3];
+    };
+    let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+    let chol = config.noise_cholesky[i];
+    let columns: [[f64; 3]; 3] =
+        std::array::from_fn(|k| rotate_vector(back, [chol[0][k], chol[1][k], chol[2][k]]));
+    std::array::from_fn(|r| {
+        std::array::from_fn(|c| (0..3).map(|k| columns[k][r] * columns[k][c]).sum())
+    })
 }
 
 /// Normalize the information by total weight (trace two) to test rank
