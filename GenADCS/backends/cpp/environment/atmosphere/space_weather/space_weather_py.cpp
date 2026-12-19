@@ -63,12 +63,19 @@ void bind_atmosphere_space_weather(py::module_ &module) {
     }
   };
   py::class_<env::SpaceWeather, std::shared_ptr<env::SpaceWeather>>(
-      module, "SpaceWeather")
-      .def(py::init(make), py::arg("start_jd"), py::arg("f107"),
-           py::arg("f107a"), py::arg("ap"), py::arg("estimated") = py::none())
-      .def_static("from_arrays", make, py::arg("start_jd"), py::arg("f107"),
-                  py::arg("f107a"), py::arg("ap"),
-                  py::arg("estimated") = py::none())
+      module, "SpaceWeather",
+      "Daily record of the F10.7, F10.7A and Ap indices used by NRLMSISE00. Row i covers the UTC "
+      "day that starts at start_jd + i.")
+      .def(py::init(make), py::arg("start_jd"), py::arg("f107"), py::arg("f107a"), py::arg("ap"),
+           py::arg("estimated") = py::none(),
+           "Create a record from aligned daily arrays. start_jd is the Julian date (UTC) of 00:00 "
+           "on the first day. f107 is the F10.7 flux of the previous day for each day (sfu), "
+           "f107a the centered 81-day mean F10.7 (sfu) and ap the daily Ap. estimated flags the "
+           "days whose F10.7 was interpolated or predicted; None means all were observed.")
+      .def_static("from_arrays", make, py::arg("start_jd"), py::arg("f107"), py::arg("f107a"),
+                  py::arg("ap"), py::arg("estimated") = py::none(),
+                  "Create a record from aligned daily arrays. The arguments are those of the "
+                  "constructor.")
       .def_static(
           "from_csv",
           [](const std::filesystem::path &path) {
@@ -81,7 +88,9 @@ void bind_atmosphere_space_weather(py::module_ &module) {
               throw py::value_error(error.what());
             }
           },
-          py::arg("path"))
+          py::arg("path"),
+          "Read a record from a CelesTrak SW-All.csv style file. Raises ValueError for a "
+          "file that cannot be read as consecutive daily rows.")
       .def_property_readonly("start_jd", &env::SpaceWeather::start_jd)
       .def_property_readonly("end_jd", &env::SpaceWeather::end_jd)
       .def_property_readonly(
@@ -97,7 +106,8 @@ void bind_atmosphere_space_weather(py::module_ &module) {
                              [](const env::SpaceWeather &self) {
                                return flags_array(self.estimated());
                              })
-      .def("covers", &env::SpaceWeather::covers, py::arg("epoch_jd"))
+      .def("covers", &env::SpaceWeather::covers, py::arg("epoch_jd"),
+           "Return whether the record holds the UTC day that contains the Julian date epoch_jd.")
       .def(
           "indices",
           [](const env::SpaceWeather &self, double jd) {
@@ -108,7 +118,9 @@ void bind_atmosphere_space_weather(py::module_ &module) {
             const auto values = self.indices(jd);
             return py::make_tuple(values.f107, values.f107a, values.ap);
           },
-          py::arg("epoch_jd"))
+          py::arg("epoch_jd"),
+          "Return the recorded values (f107, f107a, ap) of the UTC day that contains the Julian "
+          "date epoch_jd. Raises ValueError outside the record.")
       .def("__repr__", [](const env::SpaceWeather &self) {
         const auto start =
             py::repr(py::float_(self.start_jd())).cast<std::string>();

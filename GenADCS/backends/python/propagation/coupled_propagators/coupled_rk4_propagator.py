@@ -995,10 +995,18 @@ class CoupledRK4Propagator:
         environment: Environment,
         dynamics: DynamicsConfig,
     ) -> State:
-        if self._configuration != (id(satellite), id(environment), id(dynamics)):
-            self._runtime = _prepare(satellite, environment, dynamics)
-            self._stages = _stage_runtime(self._runtime)
-            self._configuration = (id(satellite), id(environment), id(dynamics))
+        # Keep the objects alive. Python can recycle an ID once its owner is released.
+        cached = self._configuration
+        if (
+            cached is None
+            or cached[0] is not satellite
+            or cached[1] is not environment
+            or cached[2] is not dynamics
+        ):
+            runtime = _prepare(satellite, environment, dynamics)
+            self._stages = _stage_runtime(runtime)
+            self._runtime = runtime
+            self._configuration = (satellite, environment, dynamics)
         runtime = self._runtime
         if runtime is None or self._stages is None:
             raise RuntimeError("coupled runtime was not prepared")

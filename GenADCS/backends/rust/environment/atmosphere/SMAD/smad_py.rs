@@ -19,6 +19,11 @@ fn smad_to_numpy(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<Py
         .into())
 }
 
+/// Tabulated atmosphere from Space Mission Analysis and Design: the density is interpolated
+/// log-linearly in altitude between table nodes and decays exponentially above the last node.
+///
+/// Create the model from node altitudes altitude_range (km, strictly increasing) and node densities
+/// rho_range (kg/m^3, positive). Either argument defaults to the SMAD table.
 #[pyclass(name = "SMADAtmosphere")]
 struct SMADAtmosphere {
     table: SmadTable,
@@ -114,6 +119,10 @@ impl SMADAtmosphere {
         smad_to_numpy(py, values, &[values.len()])
     }
 
+    /// Return the velocity of an atmosphere that rotates rigidly with the Earth, in inertial
+    /// coordinates (m/s): the cross product of angular_velocity_inertial_rad_s and the
+    /// Earth-centered inertial position (m). The default angular velocity is the Earth rotation
+    /// rate about the inertial z axis. epoch_jd is not used.
     #[staticmethod]
     #[pyo3(signature = (position_inertial_m, epoch_jd, angular_velocity_inertial_rad_s=None))]
     fn velocity(

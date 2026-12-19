@@ -93,9 +93,15 @@ The fixed hardware follows the filter through copies and estimator prior
 draws. A missing filter or a different estimator class in a custom draw
 fails that trial. A pair ``(filter, None)`` gives that filter the drawn
 hardware. Its assumed fixed magnetic moment still comes from the design.
-The controller and orbit filter keep their own model. Results with
-individual overrides retain the measurements and estimates, but replay
-requires the original inputs. Check ``rerunnable`` before calling ``rerun()``.
+The controller and orbit filter keep their own model.
+
+For a replayable study, ``study.rerun()`` repeats the saved trials with
+their sampled hardware and individual filter calibrations. It does not
+draw new spacecraft or call the original sampling functions. To inspect
+the assignments for the first trial, use
+``study[0].to_inputs()["estimator_models"]`` if you supplied overrides.
+Check ``study.rerunnable`` before replaying the whole study. If a trial
+failed, you can still replay a successful, fully recorded trial on its own.
 
 The physical GNSS receiver generates the observations. With a prior variance
 of 100 m² and a design measurement variance of 1 m², the first direct
@@ -145,7 +151,14 @@ For ``sensor_biases``, a numeric draw sets the initial offset while keeping
 the sensor's drift, random walk, bounds and scale-factor error. Return a
 complete ``Bias`` model to replace those settings too. For example,
 ``FixedBias(0.0)`` removes the drift and scale-factor error as well as the
-initial offset.
+initial offset. A draw replaces only the selected device. ADCS mode masks,
+OBC bindings and telecommands that refer to the device itself follow its
+replacement in that trial, including when running a fleet.
+
+In ``parameters[run_key]["sensor_biases"]``, a numeric draw retains its
+scalar or vector form. A full model records ``bias``, ``std_bias``,
+``bounds``, ``drift_rate`` and ``scale_factor_error`` as lists. Each
+unbounded component of a lower or upper limit is stored as ``None``.
 
 For a constellation, pass a single satellite, dynamics configuration or
 Monte Carlo configuration to share it across the states. A sequence must
@@ -211,9 +224,10 @@ GenADCS version and machine.
     if saved.rerunnable:
         repeated_ensemble = saved.rerun()
 
-A complete replay runs members in order. If any trial failed or lacks its
-inputs, replay the available members individually. Older ensemble files
-without inputs still load for analysis.
+A complete replay runs members in order. Each trial must have a complete
+version 4 run configuration. If a trial failed or has an unsupported
+configuration, replay other available members individually. Earlier
+ensembles with the same file schema still load for analysis.
 
 The two file layouts have independent versions. Single runs use schema 5
 with satellites at the root. Ensembles use schema 6 with

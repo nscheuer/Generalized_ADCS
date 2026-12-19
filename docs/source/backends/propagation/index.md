@@ -26,6 +26,15 @@ Each step of every propagator runs the same closed-loop sequence:
 
 See {doc}`/learning_genadcs/simulation_loop` for the clocks and recording options.
 
+For repeated standalone `step()` calls, pass the returned state to the next
+call. The orbit retains the small fraction of a second lost when rounding
+its UTC Julian date. Near modern dates, two adjacent representable dates are
+about 40 microseconds apart. Shorter steps may display the same date before
+the accumulated time advances it. Changing `julian_date` to a different
+value starts a new sequence. The saved simulation configuration preserves
+the remainder. A bare `State.to_record()` omits time, so `from_record()`
+starts from the date you supply.
+
 ```{toctree}
 :maxdepth: 2
 

@@ -23,7 +23,13 @@ fn bool_vector(py: Python<'_>, values: &PyAny) -> PyResult<Vec<bool>> {
         .extract()
 }
 
-/// Daily F10.7, F10.7A and Ap record used by NRLMSISE00.
+/// Daily record of the F10.7, F10.7A and Ap indices used by NRLMSISE00. Row i covers the UTC day
+/// that starts at start_jd + i.
+///
+/// Create a record from aligned daily arrays. start_jd is the Julian date (UTC) of 00:00 on the
+/// first day. f107 is the F10.7 flux of the previous day for each day (sfu), f107a the centered
+/// 81-day mean F10.7 (sfu) and ap the daily Ap. estimated flags the days whose F10.7 was
+/// interpolated or predicted; None means all were observed.
 #[pyclass(name = "SpaceWeather")]
 pub struct PySpaceWeather {
     inner: std::sync::Arc<SpaceWeather>,
@@ -58,6 +64,7 @@ impl PySpaceWeather {
         })
     }
 
+    /// Create a record from aligned daily arrays. The arguments are those of the constructor.
     #[staticmethod]
     #[pyo3(signature = (start_jd, f107, f107a, ap, estimated=None))]
     fn from_arrays(
@@ -71,6 +78,8 @@ impl PySpaceWeather {
         Self::new(py, start_jd, f107, f107a, ap, estimated)
     }
 
+    /// Read a record from a CelesTrak SW-All.csv style file. Raises ValueError for a file that
+    /// cannot be read as consecutive daily rows.
     #[staticmethod]
     fn from_csv(path: std::path::PathBuf) -> PyResult<Self> {
         let record = SpaceWeather::from_csv(&path).map_err(PyValueError::new_err)?;
@@ -134,10 +143,13 @@ impl PySpaceWeather {
             .into_py(py))
     }
 
+    /// Return whether the record holds the UTC day that contains the Julian date epoch_jd.
     fn covers(&self, epoch_jd: f64) -> bool {
         self.inner.covers(epoch_jd)
     }
 
+    /// Return the recorded values (f107, f107a, ap) of the UTC day that contains the Julian date
+    /// epoch_jd. Raises ValueError outside the record.
     fn indices(&self, epoch_jd: f64) -> PyResult<(f64, f64, f64)> {
         let [f107, f107a, ap] = self
             .inner

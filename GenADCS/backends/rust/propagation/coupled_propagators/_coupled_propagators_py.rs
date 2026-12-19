@@ -52,6 +52,7 @@ fn output(py: Python<'_>, times: Vec<f64>, states: Vec<Vec<f64>>) -> PyResult<Py
     Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py(py))
 }
 
+/// Advance the coupled state by dt seconds from UTC Julian date jd.
 #[pyfunction]
 pub(super) fn rk4_step(
     py: Python<'_>,
@@ -68,6 +69,7 @@ pub(super) fn rk4_step(
     Ok(py_array(py, &result))
 }
 
+/// Try a step of h seconds from UTC Julian date jd. Return state, derivative and error norm.
 #[pyfunction]
 pub(super) fn dop853_attempt(
     py: Python<'_>,
@@ -91,6 +93,7 @@ pub(super) fn dop853_attempt(
     Ok((py_array(py, &next), py_array(py, &next_derivative), error))
 }
 
+/// Integrate by fixed RK4 steps of dt seconds from UTC Julian date jd to elapsed time tf (s).
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,progress=false,progress_chunk_steps=500,record_every=1))]
 pub(super) fn integrate_rk4(
@@ -127,6 +130,7 @@ pub(super) fn integrate_rk4(
     output(py, times, states)
 }
 
+/// Integrate with adaptive steps from UTC Julian date jd. All durations are in seconds.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,rtol,atol,max_step,min_step,progress=false,progress_chunk_steps=500,record_every=0))]
 pub(super) fn integrate_dop853(
@@ -179,6 +183,7 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
+/// Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtime=None,model_adcs=None,estimator_models=None))]
 #[allow(clippy::too_many_arguments)]
@@ -363,6 +368,7 @@ struct ConstellationMember {
     obc_every: usize,
 }
 
+/// Propagate multiple coupled states from the UTC epoch for tf seconds.
 #[pyfunction]
 #[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtimes=None,model_adcss=None,threads=1))]
 #[allow(clippy::too_many_arguments)]

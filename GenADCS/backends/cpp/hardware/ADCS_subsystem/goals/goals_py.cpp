@@ -164,14 +164,24 @@ template <typename Vec> py::array_t<double> to_numpy(const Vec &v) {
 } // namespace
 
 void bind_goals(py::module_ &module) {
-  py::class_<goals::Goal, std::shared_ptr<goals::Goal>>(module, "Goal")
+  py::class_<goals::Goal, std::shared_ptr<goals::Goal>>(
+      module, "Goal",
+      "Base class of the attitude goals. A goal turns the spacecraft state and the time into a "
+      "reference attitude and a reference body rate.")
       .def(
           "reference",
           [](const goals::Goal &self, py::object state, double epoch_jd,
              py::object runtime) {
             return call_reference(self, state, epoch_jd, runtime);
           },
-          py::arg("state"), py::arg("epoch_jd"), py::arg("runtime") = py::none())
+          py::arg("state"), py::arg("epoch_jd"), py::arg("runtime") = py::none(),
+          "Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude "
+          "quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the "
+          "GCRF position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). "
+          "runtime, when given, supplies mu, the gravitational parameter in m^3/s^2; the "
+          "magnetic-field goals also read magnetic_kind from it (1 IGRF14, 2 CHAOS8, 3 WMM). "
+          "q_ref is the scalar-first reference quaternion from GCRF to body axes and w_ref the "
+          "reference body rate in body axes (rad/s); a part that the goal does not set is None.")
       .def(
           "__call__",
           [](const goals::Goal &self, py::object state, double epoch_jd,
@@ -182,11 +192,12 @@ void bind_goals(py::module_ &module) {
           py::arg("runtime") = py::none());
 
   py::class_<goals::NoGoal, goals::Goal, std::shared_ptr<goals::NoGoal>>(
-      module, "NoGoal")
-      .def(py::init<>());
+      module, "NoGoal", "Goal that sets no reference attitude and no reference rate.")
+      .def(py::init<>(), "Create the goal. It takes no arguments.");
 
-  py::class_<goals::QuaternionGoal, goals::Goal,
-             std::shared_ptr<goals::QuaternionGoal>>(module, "QuaternionGoal")
+  py::class_<goals::QuaternionGoal, goals::Goal, std::shared_ptr<goals::QuaternionGoal>>(
+      module, "QuaternionGoal",
+      "Goal that holds a fixed attitude quaternion with an optional body rate.")
       .def(py::init([](py::object quaternion, py::object rate) {
              const Eigen::Vector4d q = to_vec4(
                  quaternion, "quaternion must be a finite 4-element vector");
@@ -196,7 +207,10 @@ void bind_goals(py::module_ &module) {
              }
              return goals::QuaternionGoal(q, r);
            }),
-           py::arg("quaternion"), py::arg("rate") = py::none())
+           py::arg("quaternion"), py::arg("rate") = py::none(),
+           "Create the goal. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from "
+           "GCRF to body axes; it is normalized. rate is the reference body rate in body axes "
+           "(rad/s, default zero).")
       .def_property_readonly(
           "quaternion",
           [](const goals::QuaternionGoal &self) {
@@ -206,22 +220,23 @@ void bind_goals(py::module_ &module) {
         return to_numpy(self.rate());
       });
 
-  py::class_<goals::AngularRateGoal, goals::Goal,
-             std::shared_ptr<goals::AngularRateGoal>>(module, "AngularRateGoal")
+  py::class_<goals::AngularRateGoal, goals::Goal, std::shared_ptr<goals::AngularRateGoal>>(
+      module, "AngularRateGoal",
+      "Goal that tracks a constant body rate and sets no reference attitude.")
       .def(py::init([](py::object rate) {
              return goals::AngularRateGoal(
                  to_vec3(rate, "rate must be a finite 3-element vector"));
            }),
-           py::arg("rate"))
+           py::arg("rate"),
+           "Create the goal. rate is the reference body angular velocity in body axes (rad/s).")
       .def_property_readonly("rate", [](const goals::AngularRateGoal &self) {
         return to_numpy(self.rate());
       });
 
-  py::class_<goals::VectorGoal, goals::Goal,
-             std::shared_ptr<goals::VectorGoal>>(module, "VectorGoal")
-      .def(py::init([](py::object inertial_vector, py::object body_axis,
-                       py::object inertial_roll, py::object body_roll,
-                       bool constrain_roll) {
+  py::class_<goals::VectorGoal, goals::Goal, std::shared_ptr<goals::VectorGoal>>(
+      module, "VectorGoal", "Goal that points a body axis along a fixed inertial direction.")
+      .def(py::init([](py::object inertial_vector, py::object body_axis, py::object inertial_roll,
+                       py::object body_roll, bool constrain_roll) {
              std::optional<goals::Vector3> ir = std::nullopt;
              if (!inertial_roll.is_none()) {
                ir = to_vec3(inertial_roll,
@@ -243,7 +258,12 @@ void bind_goals(py::module_ &module) {
            py::arg("body_axis") = py::make_tuple(0.0, 0.0, 1.0), py::kw_only(),
            py::arg("inertial_roll") = py::none(),
            py::arg("body_roll") = py::none(),
-           py::arg("constrain_roll") = false)
+           py::arg("constrain_roll") = false,
+           "Create the goal. inertial_vector is the target direction in GCRF and body_axis the "
+           "body axis to align with it (default +Z); both are normalized. With constrain_roll "
+           "false (default) the shortest rotation from the current attitude is used and roll is "
+           "free. With constrain_roll true, inertial_roll and body_roll (default +X in each "
+           "frame) fix the roll.")
       .def_property_readonly("inertial_vector",
                              [](const goals::VectorGoal &self) {
                                return to_numpy(self.inertial_vector());
@@ -271,15 +291,20 @@ void bind_goals(py::module_ &module) {
       .def_property_readonly("constrain_roll",
                              &goals::VectorGoal::constrain_roll);
 
-  py::class_<goals::TwoVectorGoal, goals::Goal,
-             std::shared_ptr<goals::TwoVectorGoal>>(module, "TwoVectorGoal")
+  py::class_<goals::TwoVectorGoal, goals::Goal, std::shared_ptr<goals::TwoVectorGoal>>(
+      module, "TwoVectorGoal",
+      "Goal that aligns two body vectors with two inertial directions, which fixes the full "
+      "attitude.")
       .def(py::init([](py::object inertial_vectors, py::object body_vectors) {
              const char *msg =
                  "inertial_vectors and body_vectors must each have shape (2, 3)";
              return goals::TwoVectorGoal(to_mat2x3(inertial_vectors, msg),
                                          to_mat2x3(body_vectors, msg));
            }),
-           py::arg("inertial_vectors"), py::arg("body_vectors"))
+           py::arg("inertial_vectors"), py::arg("body_vectors"),
+           "Create the goal. inertial_vectors (GCRF) and body_vectors (body axes) each have shape "
+           "(2, 3). Row 0 is the primary pair and row 1 fixes the rotation about it. The two "
+           "vectors of a set must not be parallel. The reference rate is zero.")
       .def_property_readonly("inertial_first",
                              [](const goals::TwoVectorGoal &self) {
                                return to_numpy(self.inertial_first());
@@ -298,7 +323,8 @@ void bind_goals(py::module_ &module) {
                              });
 
   py::class_<goals::OrbitGoal, goals::Goal, std::shared_ptr<goals::OrbitGoal>>(
-      module, "OrbitGoal")
+      module, "OrbitGoal",
+      "Base class of the goals that point the boresight along a direction of the orbit geometry.")
       .def_property_readonly("_boresight",
                              [](const goals::OrbitGoal &self) {
                                return to_numpy(self.boresight());
@@ -306,47 +332,82 @@ void bind_goals(py::module_ &module) {
       .def_property_readonly("constrain_roll",
                              &goals::OrbitGoal::constrain_roll);
 
-  py::class_<goals::NadirGoal, goals::OrbitGoal,
-             std::shared_ptr<goals::NadirGoal>>(module, "NadirGoal")
+  py::class_<goals::NadirGoal, goals::OrbitGoal, std::shared_ptr<goals::NadirGoal>>(
+      module, "NadirGoal",
+      "Goal that points the boresight (default body +Z) toward the central body. With "
+      "constrain_roll, body +X follows the along-track direction.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true the roll is fixed by a second orbit "
+           "direction.");
 
-  py::class_<goals::ZenithGoal, goals::OrbitGoal,
-             std::shared_ptr<goals::ZenithGoal>>(module, "ZenithGoal")
+  py::class_<goals::ZenithGoal, goals::OrbitGoal, std::shared_ptr<goals::ZenithGoal>>(
+      module, "ZenithGoal",
+      "Goal that points the boresight (default body +Z) away from the central body. With "
+      "constrain_roll, body +X follows the along-track direction.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true the roll is fixed by a second orbit "
+           "direction.");
 
-  py::class_<goals::AlongTrackGoal, goals::OrbitGoal,
-             std::shared_ptr<goals::AlongTrackGoal>>(module, "AlongTrackGoal")
+  py::class_<goals::AlongTrackGoal, goals::OrbitGoal, std::shared_ptr<goals::AlongTrackGoal>>(
+      module, "AlongTrackGoal",
+      "Goal that points the boresight (default body +Z) along the along-track direction. With "
+      "constrain_roll, body +X follows the radial direction.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true the roll is fixed by a second orbit "
+           "direction.");
 
-  py::class_<goals::CrossTrackGoal, goals::OrbitGoal,
-             std::shared_ptr<goals::CrossTrackGoal>>(module, "CrossTrackGoal")
+  py::class_<goals::CrossTrackGoal, goals::OrbitGoal, std::shared_ptr<goals::CrossTrackGoal>>(
+      module, "CrossTrackGoal",
+      "Goal that points the boresight (default body +Z) along the orbit normal (position x "
+      "velocity). With constrain_roll, body +X follows the radial direction.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true the roll is fixed by a second orbit "
+           "direction.");
 
-  py::class_<goals::VelocityGoal, goals::OrbitGoal,
-             std::shared_ptr<goals::VelocityGoal>>(module, "VelocityGoal")
+  py::class_<goals::VelocityGoal, goals::OrbitGoal, std::shared_ptr<goals::VelocityGoal>>(
+      module, "VelocityGoal",
+      "Goal that points the boresight (default body +Z) along the GCRF velocity. With "
+      "constrain_roll, body +X follows the radial direction.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true the roll is fixed by a second orbit "
+           "direction.");
 
-  py::class_<goals::SunGoal, goals::OrbitGoal,
-             std::shared_ptr<goals::SunGoal>>(module, "SunGoal")
+  py::class_<goals::SunGoal, goals::OrbitGoal, std::shared_ptr<goals::SunGoal>>(
+      module, "SunGoal", "Goal that points the boresight (default body +Z) toward the Sun.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool, std::string_view>(),
            py::arg("boresight") = std::nullopt,
            py::arg("constrain_roll") = false, py::kw_only(),
-           py::arg("roll_reference") = "along_track")
+           py::arg("roll_reference") = "along_track",
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll true, body +X follows roll_reference projected normal to the Sun line: "
+           "along_track (default) or orbit_normal. orbit_normal requires constrain_roll true. "
+           "With constrain_roll false (default) roll is free.")
       .def_property_readonly("roll_reference", &goals::SunGoal::roll_reference);
 
-  py::class_<goals::MagneticFieldGoal, goals::Goal,
-             std::shared_ptr<goals::MagneticFieldGoal>>(module,
-                                                        "MagneticFieldGoal")
+  py::class_<goals::MagneticFieldGoal, goals::Goal, std::shared_ptr<goals::MagneticFieldGoal>>(
+      module, "MagneticFieldGoal",
+      "Base class of the goals that point the boresight along a direction built from the local "
+      "magnetic field.")
       .def_property_readonly("_boresight",
                              [](const goals::MagneticFieldGoal &self) {
                                return to_numpy(self.boresight());
@@ -354,26 +415,48 @@ void bind_goals(py::module_ &module) {
       .def_property_readonly("constrain_roll",
                              &goals::MagneticFieldGoal::constrain_roll);
 
-  py::class_<goals::BFieldGoal, goals::MagneticFieldGoal,
-             std::shared_ptr<goals::BFieldGoal>>(module, "BFieldGoal")
+  py::class_<goals::BFieldGoal, goals::MagneticFieldGoal, std::shared_ptr<goals::BFieldGoal>>(
+      module, "BFieldGoal",
+      "Goal that points the boresight (default body +Z) along the local magnetic field of the "
+      "field model.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true, body +X follows the along-track "
+           "direction projected normal to the pointing direction.");
 
   py::class_<goals::AntiBFieldGoal, goals::MagneticFieldGoal,
-             std::shared_ptr<goals::AntiBFieldGoal>>(module, "AntiBFieldGoal")
+             std::shared_ptr<goals::AntiBFieldGoal>>(
+      module, "AntiBFieldGoal",
+      "Goal that points the boresight (default body +Z) against the local magnetic field of the "
+      "field model.")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true, body +X follows the along-track "
+           "direction projected normal to the pointing direction.");
 
   py::class_<goals::PerpBFieldGoal, goals::MagneticFieldGoal,
-             std::shared_ptr<goals::PerpBFieldGoal>>(module, "PerpBFieldGoal")
+             std::shared_ptr<goals::PerpBFieldGoal>>(
+      module, "PerpBFieldGoal",
+      "Goal that points the boresight (default body +Z) perpendicular to the local magnetic field "
+      "and to the velocity (along B x v).")
       .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false,
+           "Create the goal. boresight is the body axis to point (default +Z; normalized). With "
+           "constrain_roll false (default) the shortest rotation from the current attitude is "
+           "used and roll is free. With constrain_roll true, body +X follows the along-track "
+           "direction projected normal to the pointing direction.");
 
-  py::class_<goals::CoordinateGoal, goals::Goal,
-             std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")
+  py::class_<goals::CoordinateGoal, goals::Goal, std::shared_ptr<goals::CoordinateGoal>>(
+      module, "CoordinateGoal",
+      "Goal that points the boresight at a fixed point given by WGS84 latitude, longitude and "
+      "altitude.")
       .def(py::init([](double lat, double lon, double alt_km,
                        std::optional<Eigen::Vector3d> boresight,
                        py::object constrain_roll) {
@@ -382,8 +465,11 @@ void bind_goals(py::module_ &module) {
            }),
            py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") =
-               goals::CoordinateGoal::kDefaultConstrainRoll)
+           py::arg("constrain_roll") = goals::CoordinateGoal::kDefaultConstrainRoll,
+           "Create the goal. lat and lon are the WGS84 geodetic latitude and longitude in degrees "
+           "and alt_km is the height above the ellipsoid in kilometres. boresight is the body "
+           "axis to point (default +Z; normalized). With constrain_roll false (default) roll is "
+           "free; with true, body +X follows the velocity projected normal to the line of sight.")
       .def(py::init([](double lat, double lon, double alt,
                        std::optional<Eigen::Vector3d> boresight,
                        py::object constrain_roll) {
@@ -393,8 +479,9 @@ void bind_goals(py::module_ &module) {
            }),
            py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") =
-               goals::CoordinateGoal::kDefaultConstrainRoll)
+           py::arg("constrain_roll") = goals::CoordinateGoal::kDefaultConstrainRoll,
+           "Accept the keyword alt, the old name of alt_km (kilometres), with a "
+           "DeprecationWarning.")
       .def_property_readonly("constrain_roll",
                              &goals::CoordinateGoal::constrain_roll)
       .def_property_readonly("_boresight",
@@ -410,8 +497,11 @@ void bind_goals(py::module_ &module) {
                              });
 
   py::class_<goals::CoordinateFMCGoal, goals::CoordinateGoal,
-             std::shared_ptr<goals::CoordinateFMCGoal>>(module,
-                                                        "CoordinateFMCGoal")
+             std::shared_ptr<goals::CoordinateFMCGoal>>(
+      module, "CoordinateFMCGoal",
+      "Goal that tracks a ground point with forward-motion compensation: the footprint follows "
+      "the ground track at 1 / fmc_level of the ground speed and crosses the target at closest "
+      "approach.")
       .def(py::init([](double lat, double lon, double alt_km,
                        py::object fmc_level, py::object max_off_nadir_deg,
                        py::object constrain_roll) {
@@ -420,10 +510,15 @@ void bind_goals(py::module_ &module) {
                  fmc_number(max_off_nadir_deg),
                  to_constrain_roll(constrain_roll));
            }),
-           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
-           py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0,
-           py::arg("constrain_roll") =
-               goals::CoordinateFMCGoal::kDefaultConstrainRoll)
+           py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0, py::arg("fmc_level") = 1.0,
+           py::arg("max_off_nadir_deg") = 45.0,
+           py::arg("constrain_roll") = goals::CoordinateFMCGoal::kDefaultConstrainRoll,
+           "Create the goal. lat and lon are the WGS84 geodetic latitude and longitude in degrees "
+           "and alt_km is the height above the ellipsoid in kilometres. fmc_level is the "
+           "slow-down factor (at least 1) and max_off_nadir_deg the off-nadir limit in degrees "
+           "(above 0 and below 90); outside the pass window the reference is nadir pointing. With "
+           "constrain_roll true (default), body +X follows the velocity projected normal to the "
+           "line of sight.")
       .def(py::init([](double lat, double lon, double alt, py::object fmc_level,
                        py::object max_off_nadir_deg,
                        py::object constrain_roll) {
@@ -434,8 +529,9 @@ void bind_goals(py::module_ &module) {
            }),
            py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
            py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0,
-           py::arg("constrain_roll") =
-               goals::CoordinateFMCGoal::kDefaultConstrainRoll)
+           py::arg("constrain_roll") = goals::CoordinateFMCGoal::kDefaultConstrainRoll,
+           "Accept the keyword alt, the old name of alt_km (kilometres), with a "
+           "DeprecationWarning.")
       .def_property_readonly("fmc_level",
                              &goals::CoordinateFMCGoal::fmc_level)
       .def_property_readonly("max_off_nadir_deg",

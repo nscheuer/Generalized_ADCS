@@ -3,6 +3,11 @@ use pyo3::prelude::*;
 
 use super::coupled_solver::CoupledSolverConfig;
 
+/// Wrapper around a coupled orbit-attitude propagator.
+///
+/// Create the solver from a coupled propagator and tf, the final simulation time in elapsed
+/// seconds. progress turns the progress display on and progress_chunk_steps is the positive number
+/// of steps between its updates.
 #[pyclass(name = "CoupledSolver")]
 pub struct PyCoupledSolver {
     propagator: PyObject,
@@ -77,6 +82,7 @@ impl PyCoupledSolver {
         self.propagator.as_ref(py).getattr("dt")?.extract()
     }
 
+    /// Advance the coupled orbit and attitude by one propagator step and return the updated state.
     fn step(
         &self,
         py: Python<'_>,

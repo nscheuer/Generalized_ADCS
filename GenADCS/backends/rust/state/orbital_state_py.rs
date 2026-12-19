@@ -5,6 +5,12 @@ use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
+/// Orbital state: GCRF position and velocity or Keplerian elements, an epoch and an optional
+/// ephemeris.
+///
+/// Create an orbital state from _position (m) and _velocity (m/s), GCRF 3-vectors or None, at
+/// julian_date (UTC). ephemeris is an optional model for celestial body queries; its
+/// position(body_id, epoch_jd) takes a TDB Julian date and returns km.
 #[pyclass]
 pub struct OrbitalState {
     pub position: Option<Vector3>,
@@ -32,6 +38,8 @@ impl OrbitalState {
     ) -> PyResult<Self> {
         Self::build(py, _position, _velocity, julian_date, ephemeris, None)
     }
+    /// Create an orbital state from GCRF position (m) and velocity (m/s) at julian_date (UTC), with
+    /// an optional ephemeris model.
     #[staticmethod]
     #[pyo3(signature = (position, velocity, julian_date, ephemeris=None))]
     pub fn from_cartesian(
@@ -50,6 +58,9 @@ impl OrbitalState {
             None,
         )
     }
+    /// Create an orbital state from classical elements at julian_date (UTC): semi_major_axis in m,
+    /// eccentricity, and inclination, ascending_node (right ascension), argument_of_periapsis and
+    /// true_anomaly in rad. Position and velocity are derived with Earth's gravitational parameter.
     #[staticmethod]
     #[pyo3(signature = (semi_major_axis, eccentricity, inclination, ascending_node, argument_of_periapsis, true_anomaly, julian_date, ephemeris=None))]
     pub fn from_keplerian(
@@ -79,6 +90,8 @@ impl OrbitalState {
             ]),
         )
     }
+    /// Create an orbital state by evaluating a TLE with SGP4 at julian_date (UTC, default the TLE
+    /// epoch). The TEME output is rotated to GCRF position (m) and velocity (m/s).
     #[staticmethod]
     #[pyo3(signature = (line1, line2, julian_date=None, ephemeris=None))]
     pub fn from_tle(
@@ -102,6 +115,9 @@ impl OrbitalState {
             _sgp4_epoch: None,
         })
     }
+    /// Return (line1, line2), an approximate two-line element set of the osculating state with a
+    /// zero drag term; it is not an SGP4 fit. satellite_number is the catalogue number, 0 to 99999,
+    /// and classification is U, C or S.
     #[pyo3(signature = (*, satellite_number=99999, classification="U"))]
     fn to_tle(&self, satellite_number: i64, classification: &str) -> PyResult<(String, String)> {
         let mut chars = classification.chars();
@@ -143,8 +159,8 @@ impl OrbitalState {
     pub fn velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
         array(py, self.cartesian_vectors()?.1)
     }
-    /// Return `(semi_major_axis, eccentricity, inclination, ascending_node,
-    /// argument_of_periapsis, true_anomaly)` in metres and radians (Vallado's RV2COE).
+    /// Return (semi_major_axis, eccentricity, inclination, ascending_node, argument_of_periapsis,
+    /// true_anomaly) in m and rad (Vallado's RV2COE). mu is the gravitational parameter in m^3/s^2.
     #[pyo3(signature = (*, mu=crate::orbital_state::EARTH_MU))]
     pub fn to_keplerian(&self, mu: f64) -> PyResult<(f64, f64, f64, f64, f64, f64)> {
         let (position, velocity) = self.cartesian_vectors()?;
@@ -175,6 +191,10 @@ impl OrbitalState {
         self.keplerian_elements
             .map_or_else(|| py.None(), |values| values.into_py(py))
     }
+    /// Return the Earth-centered position (m) of a celestial body at the state epoch. body is sun,
+    /// earth, moon or an integer body id. The UTC julian_date is converted to TDB for the ephemeris
+    /// query and the result from km to m. Results are cached until julian_date or ephemeris
+    /// changes.
     fn body_position(&mut self, py: Python<'_>, body: &PyAny) -> PyResult<PyObject> {
         let key = format!(
             "{}:{}",
@@ -235,6 +255,8 @@ impl OrbitalState {
     fn moon_position(&mut self, py: Python<'_>) -> PyResult<PyObject> {
         self.body_position(py, pyo3::types::PyString::new(py, "moon"))
     }
+    /// Create the native state from a Python-backend OrbitalState: its vectors or Keplerian
+    /// elements, epoch and ephemeris.
     #[staticmethod]
     pub fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
         let elements = state.getattr("_keplerian_elements")?;
@@ -266,6 +288,8 @@ impl OrbitalState {
         }
         Ok(orbit)
     }
+    /// Return a Python-backend OrbitalState with the same vectors or Keplerian elements, epoch and
+    /// ephemeris.
     pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
         let cls = py
             .import("GenADCS.backends.python.state")?

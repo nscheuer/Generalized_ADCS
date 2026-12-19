@@ -136,15 +136,28 @@ def small_rotation_noise_quaternion(covariance: np.ndarray, seed: int = 0, tick:
 
 
 @njit(cache=True, nogil=True)
+def outside_coarse_cone(cosine: float, half_angle: float) -> bool:
+    """A zero angle in an unconfigured filter slot means no extra baffle."""
+    return 0.0 < half_angle < 0.5 * np.pi and cosine < np.cos(half_angle)
+
+
+@njit(cache=True, nogil=True)
 def coarse_sun_measurement(
-    sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, normal: np.ndarray, sensitivity: float
+    sun_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    normal: np.ndarray,
+    sensitivity: float,
+    half_angle: float = 0.5 * np.pi,
 ) -> float:
     sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
     if sun_norm <= 0.0:
         return 0.0
     sun_body = sun_in_body(sun_inertial, attitude)
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
-    return sensitivity * max(0.0, np.dot(normal_body, sun_body) / sun_norm)
+    cosine = np.dot(normal_body, sun_body) / sun_norm
+    return 0.0 if outside_coarse_cone(cosine, half_angle) else sensitivity * max(0.0, cosine)
 
 
 @njit(cache=True, nogil=True)
@@ -178,6 +191,7 @@ def coarse_sun_attitude_jacobian(
     sensitivity: float,
     parameter: np.ndarray,
     kind: int,
+    half_angle: float = 0.5 * np.pi,
 ) -> np.ndarray:
     """Scalar sun-angle Jacobian; kind: 0 quaternion, 1 MRP, 2 angle vector."""
     sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
@@ -205,6 +219,11 @@ def coarse_sun_attitude_jacobian(
     else:
         sun = quaternion_to_dcm(rotation_vector_to_quaternion(parameter)) @ sun_body
         right = -skew(sun) @ so3_left_jacobian(parameter)
+    # The direct response is flat behind the sensor. At grazing incidence
+    # retain the one-sided slope from the illuminated side.
+    cosine = np.dot(normal_body, sun)
+    if cosine < 0.0 or outside_coarse_cone(cosine, half_angle):
+        return np.zeros(3)
     return sensitivity * normal_body @ right
 
 

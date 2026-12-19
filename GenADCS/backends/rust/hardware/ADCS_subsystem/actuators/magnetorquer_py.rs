@@ -1,3 +1,7 @@
+/// Magnetic dipole actuator (magnetorquer) with a dipole axis fixed in the body.
+///
+/// Create a magnetorquer at body-frame position (m). orientation is the positive dipole direction
+/// in body axes (finite and nonzero). max_dipole bounds the commanded dipole magnitude in A m^2.
 #[pyclass(name = "Magnetorquer")]
 pub struct Magnetorquer {
     #[pyo3(get, set)]
@@ -95,7 +99,8 @@ impl Magnetorquer {
     }
 }
 
-/// Python entry point for [`magnetorquer_axis`].
+/// Return the unit dipole axis in body axes for a magnetorquer orientation. Raises ValueError for a
+/// zero or non-finite vector.
 #[pyfunction]
 #[pyo3(name = "magnetorquer_axis")]
 fn magnetorquer_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {

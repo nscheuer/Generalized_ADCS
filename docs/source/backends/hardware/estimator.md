@@ -16,7 +16,7 @@ Between sensor samples the plain and augmented filters (`AttitudeEKF`, `Attitude
 
   $$\dot{\boldsymbol{\omega}} = \mathbf{J}_\text{bus}^{-1}\left(\boldsymbol{\tau} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \textstyle\sum_i \mathbf{a}_i h_i)\right), \qquad \dot h_i = -u_i - J_{r,i}\,\mathbf{a}_i \cdot \dot{\boldsymbol{\omega}},$$
 
-  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The covariance uses the left-error Jacobian $\mathbf{F}$ at the prior mean, discretized with Van Loan's method from $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$, $\boldsymbol{\Gamma} = \int_0^{\Delta t} e^{\mathbf{F}s}\mathbf{B}\,ds$, with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`).
+  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The EKF and the MEKFs propagate the covariance with the exact derivative of this RK4 step; the UKFs propagate sigma points over the state. Every filter adds the same process noise: Van Loan's discretization of $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$ on the left-error Jacobian $\mathbf{F}$ at the prior mean, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$ with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`). $\boldsymbol{\Gamma} = \partial\mathbf{x}_{k+1}/\partial\mathbf{u}$ is the exact derivative of the RK4 step of the prior mean with respect to the held commands, through every stage and substep.
 - `"constant_rate"` assumes a constant body rate with white angular acceleration of spectral density `acceleration_psd`, so the nominal state propagates as $\hat{\mathbf{q}}_{k+1} = \operatorname{Exp}(-\hat{\boldsymbol{\omega}}\,\Delta t) \otimes \hat{\mathbf{q}}_k$.
 
 By default the estimator inherits the simulated satellite's inertia. For
@@ -72,10 +72,8 @@ A missing fixed moment raises `ValueError` before integration.
 
 An augmented filter with `estimate_residual_dipole=True` predicts from
 its dipole state. It needs no fixed moment. Constant-rate filters and
-filters that omit this torque also need no fixed moment. Legacy saved
-runs that inherited the simulated moment replay with that recorded
-value and a warning. New runs record the explicit moment with the
-hardware model. Individual per-filter overrides still prevent replay.
+filters that omit this torque also need no fixed moment. Each filter's
+explicit moment is recorded with its hardware model. See {ref}`replaying a model satellite <model-satellite-replay>`.
 
 ## Other prediction settings
 
@@ -112,9 +110,7 @@ relative to the body, it uses full inertia with average reaction torque
 $-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
 This torque includes the effect of body acceleration on relative wheel speed. The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
 
-Saved configurations that predate these options restore bias-only filters
-with constant rate. For earlier physical-parameter estimates, replay warns
-that the updated dynamics and covariance can change the result. Low-level
+Replay restores the predictor settings stored for each filter. Low-level
 standalone helpers continue to accept caller-supplied torque and momentum.
 
 The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual describe the last accepted measurement at that update. Without an accepted measurement these fields remain NaN.

@@ -30,7 +30,9 @@ std::optional<double> optional_time(const py::object &value) {
 } // namespace
 
 void bind_solver(py::module_ &m) {
-  py::class_<PythonSolver>(m, "Solver")
+  py::class_<PythonSolver>(m, "Solver",
+                           "Top-level simulation solver configuration: one coupled solver, or an "
+                           "orbital and an attitude solver for split propagation.")
       .def(py::init([](py::object dynamics, py::object orbital,
                        py::object attitude, py::object coupled, py::object tf,
                        bool progress, long long progress_chunk_steps,
@@ -59,8 +61,13 @@ void bind_solver(py::module_ &m) {
            py::arg("dynamics") = py::none(), py::arg("orbital") = py::none(),
            py::arg("attitude") = py::none(), py::arg("coupled") = py::none(),
            py::arg("tf") = py::none(), py::arg("progress") = true,
-           py::arg("progress_chunk_steps") = 500,
-           py::arg("ignore_thruster_force") = false)
+           py::arg("progress_chunk_steps") = 500, py::arg("ignore_thruster_force") = false,
+           "Create the configuration from coupled, or from orbital and attitude with tf, the "
+           "final time in elapsed seconds (split mode needs a finite nonnegative tf). progress "
+           "turns the progress display on and progress_chunk_steps is the positive number of "
+           "steps between its updates. ignore_thruster_force (split mode only) applies thruster "
+           "torque to the attitude and leaves the thruster force out of the two-body orbit. "
+           "dynamics defaults to a new DynamicsConfig.")
       .def_readwrite("dynamics", &PythonSolver::dynamics)
       .def_readwrite("progress", &PythonSolver::progress)
       .def_readwrite("progress_chunk_steps", &PythonSolver::progress_chunk_steps)

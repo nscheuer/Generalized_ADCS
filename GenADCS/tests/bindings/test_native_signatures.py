@@ -26,21 +26,7 @@ PYBIND_ARGUMENT = re.compile(r"(?:\(|, )\*{0,2}(\w+)(?=: |[,)])")
 
 # Rust bindings that still fail, as (module, name). Fix the binding and delete
 # its entry: the test fails for an entry that passes, so this list only shrinks.
-RUST_KNOWN: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("environment.magnetic_field_model._magnetic_field_model", "MagneticFieldModel.field"),
-        (
-            "environment.magnetic_field_model._magnetic_field_model",
-            "MagneticFieldModel.field_and_rate_inertial_tesla",
-        ),
-        (
-            "environment.magnetic_field_model._magnetic_field_model",
-            "MagneticFieldModel.field_inertial_tesla",
-        ),
-        ("hardware.ADCS_subsystem._subsystem", "AttitudeController.validate_sensors"),
-        ("hardware.ADCS_subsystem._subsystem", "NoController.validate_sensors"),
-    }
-)
+RUST_KNOWN: frozenset[tuple[str, str]] = frozenset()
 
 
 def extension_modules(backend: str) -> list[str]:

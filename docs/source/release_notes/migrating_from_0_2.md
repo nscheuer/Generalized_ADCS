@@ -148,9 +148,16 @@ only. OBC conditions use the selected orbit and can switch at different
 times from older studies. See {doc}`the input choices and recovery behavior
 <../backends/hardware/obc_subsystem>`.
 
-Saved run configurations with version 1 or 2 retain their previous source
-selection on replay. New runs record version 3 with each choice, including
-defaults. The results file format version is independent.
+New runs store their input choices and hardware assignments in run
+configuration version 4, even when every filter inherits the default.
+The HDF5 container versions remain 5 for simulations and 6 for ensembles.
+
+Files in these containers still open for analysis. For an earlier run
+configuration (versions 1–3), `rerunnable` is false and `to_inputs()` and
+`rerun()` raise an unsupported-version error. Use the original build to
+replay those runs, or rerun the original setup with explicit onboard
+sources and save a new result. Changing the version number in a file
+cannot reconstruct the missing inputs.
 
 ## Names
 

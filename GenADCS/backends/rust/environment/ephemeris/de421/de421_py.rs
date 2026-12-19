@@ -1,5 +1,11 @@
 use pyo3::types::PyTuple;
 
+/// Ephemeris model backed by parsed SPK segments. Epochs are Julian dates in TDB. Positions are
+/// Earth-centered in km and velocities in km/s.
+///
+/// Create a model from parsed SPK tables. segments has one row (target, center, type, offset, size)
+/// per segment, times one row (start, end) per segment in TDB seconds past J2000, and data holds
+/// the coefficients.
 #[pyclass(subclass)]
 struct EphemerisModel {
     kernel: Kernel,
@@ -33,6 +39,8 @@ impl EphemerisModel {
         self.kernel.data.to_pyarray(py).into_py(py)
     }
 
+    /// Return the Earth-centered position of a body (km) at a Julian date in TDB. body_id is 0 for
+    /// the Sun, 1 for the Earth (a zero vector) and 2 for the Moon.
     fn position(&self, py: Python<'_>, body_id: i32, epoch_jd: f64) -> PyResult<PyObject> {
         let index = match body_id {
             0 => 10,
@@ -43,6 +51,8 @@ impl EphemerisModel {
         Ok(self.kernel.planetary_state(index, epoch_jd).map_err(PyValueError::new_err)?.position.to_pyarray(py).into_py(py))
     }
 
+    /// Return the Earth-centered velocity of a body (km/s) at a Julian date in TDB. body_id is 0
+    /// for the Sun, 1 for the Earth (a zero vector) and 2 for the Moon.
     fn velocity(&self, py: Python<'_>, body_id: i32, epoch_jd: f64) -> PyResult<PyObject> {
         let index = match body_id {
             0 => 10,
@@ -53,6 +63,10 @@ impl EphemerisModel {
         Ok(self.kernel.planetary_state(index, epoch_jd).map_err(PyValueError::new_err)?.velocity.to_pyarray(py).into_py(py))
     }
 
+    /// Return (illumination, in_umbra, in_penumbra) for a spacecraft that a spherical body can
+    /// shadow from the Sun. spacecraft_position_m and sun_position_m are positions from the center
+    /// of the occulting body in the same axes (m); the two radii are in m. illumination is the
+    /// visible fraction of the solar disc from 0 to 1.
     #[staticmethod]
     fn eclipse_state(
         py: Python<'_>,
@@ -65,6 +79,10 @@ impl EphemerisModel {
     }
 }
 
+/// JPL DE421 planetary ephemeris read from an SPK kernel. Epochs are Julian dates in TDB. Positions
+/// are in km and velocities in km/s, in the inertial axes of the kernel (ICRF).
+///
+/// Open the SPK kernel at filepath. None opens the bundled de421.bsp.
 #[pyclass(extends = EphemerisModel)]
 struct DE421 {
     #[pyo3(get)]
@@ -94,6 +112,9 @@ impl DE421 {
         PyTuple::new(py, BODY_NAMES).into()
     }
 
+    /// Return the geometric position of target relative to observer (km) at a Julian date in TDB.
+    /// target is a body name such as sun, moon or mars, or a body identifier. observer is a body
+    /// name and defaults to earth. An array of epochs returns one row per epoch.
     #[pyo3(signature = (target, epoch_jd_tdb, *, observer="earth"))]
     fn position_eci(
         slf: PyRef<'_, Self>,
@@ -115,6 +136,9 @@ impl DE421 {
         vector_result(py, &values, &shape, scalar)
     }
 
+    /// Return the geometric velocity of target relative to observer (km/s) at a Julian date in TDB.
+    /// target is a body name such as sun, moon or mars, or a body identifier. observer is a body
+    /// name and defaults to earth. An array of epochs returns one row per epoch.
     #[pyo3(signature = (target, epoch_jd_tdb, *, observer="earth"))]
     fn velocity_eci(
         slf: PyRef<'_, Self>,
@@ -136,6 +160,9 @@ impl DE421 {
         vector_result(py, &values, &shape, scalar)
     }
 
+    /// Return the geometric position (km) and velocity (km/s) of target relative to observer at one
+    /// Julian date in TDB. target is a body name such as sun, moon or mars, or a body identifier.
+    /// observer is a body name and defaults to earth.
     #[pyo3(signature = (target, epoch_jd_tdb, *, observer="earth"))]
     fn state_eci(
         slf: PyRef<'_, Self>,
@@ -153,6 +180,7 @@ impl DE421 {
         Ok((sub(t.position, o.position).to_pyarray(py).into_py(py), sub(t.velocity, o.velocity).to_pyarray(py).into_py(py)))
     }
 
+    /// Return the Earth-centered position of the Sun (km) at a Julian date in TDB.
     fn sun_position_eci(slf: PyRef<'_, Self>, py: Python<'_>, epoch_jd_tdb: &PyAny) -> PyResult<PyObject> {
         let target = pyo3::types::PyString::new(py, "sun");
         Self::position_eci(slf, py, target, epoch_jd_tdb, "earth")

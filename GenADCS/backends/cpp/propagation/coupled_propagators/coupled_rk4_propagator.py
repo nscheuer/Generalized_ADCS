@@ -50,9 +50,16 @@ class CoupledRK4Propagator:
                              progress, record_every, progress_chunk_steps=progress_chunk_steps)
 
     def step(self, state, satellite, environment, dynamics):
-        if self._configuration != (id(satellite), id(environment), id(dynamics)):
+        # Keep the objects alive. Python can recycle an ID once its owner is released.
+        cached = self._configuration
+        if (
+            cached is None
+            or cached[0] is not satellite
+            or cached[1] is not environment
+            or cached[2] is not dynamics
+        ):
             self._runtime = _prepare(satellite, environment, dynamics)
-            self._configuration = (id(satellite), id(environment), id(dynamics))
+            self._configuration = (satellite, environment, dynamics)
         y = pack_state(state, self._runtime.wheel_commands.size)
         if self._runtime.wheel_commands.size:
             y[:] = _project_wheel_momentum(y, self._runtime)
