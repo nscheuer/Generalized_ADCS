@@ -6,6 +6,7 @@ use crate::runtime_codes::{
 };
 use std::f64::consts::PI;
 
+use super::attitude_sequential_ukf::correlation_is_well_conditioned;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
     chart_limit_angle, fine_deviations, sensor_noise_matrix, wrap_angle,
@@ -273,27 +274,31 @@ pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static
             }
         }
     }
-    let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut l_c = if min_val > 1.0e-12 {
+    let mut l_c = if correlation_is_well_conditioned(n, |i, j| c_mat[i * n + j]) {
         cholesky_dyn(&c_mat, n)?
     } else {
-        for v in &mut vals {
-            if *v < 0.0 {
-                *v = 0.0;
-            }
-        }
-        let mut reconstructed = vec![0.0; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
-                for k in 0..n {
-                    sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+        let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
+        let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        if min_val > 1.0e-12 {
+            cholesky_dyn(&c_mat, n)?
+        } else {
+            for v in &mut vals {
+                if *v < 0.0 {
+                    *v = 0.0;
                 }
-                reconstructed[i * n + j] = sum;
             }
+            let mut reconstructed = vec![0.0; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                    for k in 0..n {
+                        sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+                    }
+                    reconstructed[i * n + j] = sum;
+                }
+            }
+            cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
         }
-        cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
     };
     for i in 0..n {
         for j in 0..=i {

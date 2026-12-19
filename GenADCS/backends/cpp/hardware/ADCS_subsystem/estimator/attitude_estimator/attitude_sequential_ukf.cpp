@@ -2,6 +2,7 @@
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "ukf_diagnostics.hpp"
 #include "filter_limits.hpp"
+#include "correlation.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
@@ -107,6 +108,13 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
           c_mat(j, i) = val;
         }
       }
+    }
+  }
+  if (correlation_is_well_conditioned(c_mat)) {
+    Eigen::LLT<Matrix6> direct(c_mat);
+    if (direct.info() == Eigen::Success) {
+      const Matrix6 lower = direct.matrixL();
+      return d.asDiagonal() * lower;
     }
   }
   Eigen::SelfAdjointEigenSolver<Matrix6> es(c_mat);
