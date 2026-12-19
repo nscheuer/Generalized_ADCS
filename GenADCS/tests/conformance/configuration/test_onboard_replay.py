@@ -1,4 +1,4 @@
-"""Only a legacy configuration may replay its old implicit input choices."""
+"""A single run format records the exact onboard sources and hardware."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,11 +15,11 @@ IDEAL = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="id
 
 
 @pytest.mark.parametrize("fleet", [False, True])
-@pytest.mark.parametrize("version", [1, 2])
-def test_replay_uses_original_sources_without_leaking_into_new_calls(
-    api: SimpleNamespace, fleet: bool, version: int, tmp_path: Path
+@pytest.mark.parametrize("calibrated", [False, True])
+def test_replay_keeps_explicit_sources_without_changing_new_calls(
+    api: SimpleNamespace, fleet: bool, calibrated: bool, tmp_path: Path
 ) -> None:
-    # The old run used true attitude and rate with no filter or tachometer.
+    # Select ideal attitude and rate without a filter or tachometer.
     satellite, env, dynamics, state, solver, _ = split_run(api)
     hw = api.hardware
     goals = module_of(api, "hardware.ADCS_subsystem.goals")
@@ -32,7 +32,7 @@ def test_replay_uses_original_sources_without_leaking_into_new_calls(
         "backend": api.backend,
         "resultsformat": api.ResultsFormat(commanded_wheel_torque=True),
     }
-    if version == 2:
+    if calibrated:
         model = split_run(api)[0]
         options["model_satellites" if fleet else "model_satellite"] = model
     simulate = api.simulate_constellation if fleet else api.simulate
@@ -45,27 +45,23 @@ def test_replay_uses_original_sources_without_leaking_into_new_calls(
         onboard_inputs=IDEAL,
         **options,
     )
-    # Recreate the original layout without a source policy.
-    saved = original.configuration
-    assert saved["version"] == 3
-    saved["version"] = version
-    del saved["onboard_inputs"], saved["has_model_block"]
-    loaded = SimulationResult.load(original.save(tmp_path / "old.h5"))
+    loaded = SimulationResult.load(original.save(tmp_path / "policy.h5"))
     args = loaded.to_inputs()
+    assert args["onboard_inputs"] == IDEAL
     for replay in (loaded.rerun(), simulate(**args)):
         configuration = replay.configuration
         assert configuration is not None
-        assert configuration["version"] == version
-        assert "onboard_inputs" not in configuration
+        assert configuration["version"] == 4
+        assert configuration["estimator_models"]["members"] == ([[], []] if fleet else [[]])
         assert_identical(original, replay)
 
-    # An undispersed Monte Carlo trial must also honor the replay marker.
+    # A Monte Carlo trial without dispersions must use the same sources.
     if not fleet:
         study = simulate_mc(**args, n_runs=1, max_workers=1)
         assert not study.failures
         assert_identical(original, study[0])
 
-    # Removing the replay marker must request today's strict policy, even
+    # Removing the explicit ideal inputs must request today's strict policy, even
     # while reusing exactly the same reconstructed hardware and solver.
     del args["onboard_inputs"]
     with pytest.raises(ValueError, match="sat_000.*attitude"):
@@ -74,14 +70,29 @@ def test_replay_uses_original_sources_without_leaking_into_new_calls(
         simulate(**args, onboard_inputs=None)
 
 
+@pytest.mark.parametrize("version", (1, 2, 3))
+def test_older_runs_keep_samples_but_reject_replay(
+    api: SimpleNamespace, version: int, tmp_path: Path
+) -> None:
+    original = api.simulate(*split_run(api)[:5], backend=api.backend)
+    saved = original.configuration
+    assert saved["version"] == 4
+    saved["version"] = version
+    del saved["estimator_models"]
+    if version < 3:
+        del saved["onboard_inputs"]
+    loaded = SimulationResult.load(original.save(tmp_path / "previous.h5"))
+    assert_identical(original, loaded)
+    assert not loaded.rerunnable
+    for retry in (loaded.to_inputs, loaded.rerun):
+        with pytest.raises(ValueError, match=f"Unsupported run configuration version {version}"):
+            retry()
+
+
 def test_damaged_policy_cannot_restore_implicit_sources(api: SimpleNamespace) -> None:
     result = api.simulate(*split_run(api)[:5], backend=api.backend)
     saved = result.configuration
     assert saved is not None
-    saved["version"] = 1
-    with pytest.raises(NotStoredError, match="source selection"):
-        result.rerun()
-    saved["version"] = 3
     del saved["onboard_inputs"]
     with pytest.raises(NotStoredError, match="onboard_inputs"):
         result.rerun()
