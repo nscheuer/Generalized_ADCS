@@ -94,8 +94,7 @@ struct OBCRuntime {
   std::vector<std::vector<std::int8_t>> state_rw_mask;
   std::vector<std::vector<std::int8_t>> state_mtq_mask;
   std::vector<std::vector<std::int8_t>> state_thruster_mask;
-  // Top-level mode index per OBC state; an ACE debounce timer resets when the
-  // top-level mode changes:
+  // Top-level mode index per OBC state.
   std::vector<int> state_root;
   std::vector<std::vector<std::int8_t>> tc_trans_sensor_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_rw_mask;
@@ -143,6 +142,7 @@ struct OBCRuntime {
   std::vector<bool> cond_fov_negate;
   std::vector<Eigen::Vector3d> cond_sun_boresights;
   std::vector<double> cond_sun_cos;
+  double reference_radius_m = R_EARTH_M;
   std::vector<double> rw_max_momentum;
   int n_hold_timers = 0;
   // hold_src_mask[i * n_states + s] != 0 when HoldFor timer i belongs to a

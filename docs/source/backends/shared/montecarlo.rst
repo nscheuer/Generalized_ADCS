@@ -151,7 +151,14 @@ For ``sensor_biases``, a numeric draw sets the initial offset while keeping
 the sensor's drift, random walk, bounds and scale-factor error. Return a
 complete ``Bias`` model to replace those settings too. For example,
 ``FixedBias(0.0)`` removes the drift and scale-factor error as well as the
-initial offset.
+initial offset. A draw replaces only the selected device. ADCS mode masks,
+OBC bindings and telecommands that refer to the device itself follow its
+replacement in that trial, including when running a fleet.
+
+In ``parameters[run_key]["sensor_biases"]``, a numeric draw retains its
+scalar or vector form. A full model records ``bias``, ``std_bias``,
+``bounds``, ``drift_rate`` and ``scale_factor_error`` as lists. Each
+unbounded component of a lower or upper limit is stored as ``None``.
 
 For a constellation, pass a single satellite, dynamics configuration or
 Monte Carlo configuration to share it across the states. A sequence must
@@ -163,9 +170,17 @@ runs both satellites for one second at quarter-second intervals.
 For ``S`` satellites, run ``r`` now reserves ``S`` noise seeds starting at slot
 ``r * S`` (counting from zero). This prevents reuse of sensor noise across
 runs and changes the noise after the first run for multi-satellite ensembles.
-Parameter draws, single-satellite runs and standalone constellations are
-unchanged. To replay a constellation run, pass ``result.seeds[run_key]`` as
-the ``seed`` to ``simulate_constellation`` with that run's sampled inputs.
+This noise allocation leaves single-satellite runs and standalone
+constellations unchanged. To replay a constellation run, pass
+``result.seeds[run_key]`` as the ``seed`` to ``simulate_constellation`` with that
+run's sampled inputs.
+
+Parameter draws use a separate stream for each combination of study seed
+and zero-based trial index. Earlier versions could give seed 0, trial 1
+and seed 4294967296, trial 0 identical parameter draws. Both inputs now
+have fixed positions in the stream initializer. Existing draws are unchanged
+when both numbers fit in 32 bits. For larger values, regenerating a study
+can change the draws. Replaying stored trial inputs bypasses the sampler.
 
 A complete ``orbit`` supplies its own epoch. To draw ``julian_date`` separately,
 use Cartesian or Keplerian inputs or retain the initial orbit's coordinates.

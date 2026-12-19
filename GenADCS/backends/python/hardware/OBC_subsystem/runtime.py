@@ -175,8 +175,7 @@ class OBCRuntime(NamedTuple):
     state_rw_mask: np.ndarray
     state_mtq_mask: np.ndarray
     state_thruster_mask: np.ndarray
-    # Top-level mode index per OBC state; an ACE debounce timer resets when the
-    # top-level mode changes:
+    # Top-level mode index per OBC state.
     state_root: np.ndarray
     tc_trans_sensor_mask: np.ndarray
     tc_trans_rw_mask: np.ndarray
@@ -217,6 +216,7 @@ class OBCRuntime(NamedTuple):
     cond_fov_negate: np.ndarray
     cond_sun_boresights: np.ndarray
     cond_sun_cos: np.ndarray
+    reference_radius_m: float
     rw_max_momentum: np.ndarray
     n_hold_timers: int
     # hold_src_mask[i, s] is True when HoldFor timer i belongs to a transition
@@ -340,6 +340,7 @@ def _disabled_runtime() -> OBCRuntime:
         cond_fov_negate=np.zeros(0, dtype=np.bool_),
         cond_sun_boresights=np.zeros((0, 3), dtype=np.float64),
         cond_sun_cos=empty_f,
+        reference_radius_m=_R_EARTH_M,
         rw_max_momentum=empty_f,
         n_hold_timers=0,
         hold_src_mask=np.zeros((0, 0), dtype=np.bool_),
@@ -511,6 +512,11 @@ class _ModeTree:
         self.roots: list[int] = []
         for root, mode in enumerate(modes):
             for leaf in mode.submodes or (mode,):
+                if leaf.submodes:
+                    raise ValueError(
+                        "OBC supports at most two mode levels. Flatten "
+                        f"{mode.name}.{leaf.name}.{leaf.submodes[0].name} before simulation."
+                    )
                 self.names.append(f"{mode.name}.{leaf.name}" if mode.submodes else mode.name)
                 self.modes.append(leaf)
                 self.parents.append(mode if mode.submodes else None)
@@ -862,11 +868,16 @@ def _fdir_arrays(fdir: FDIR | None, tree: _ModeTree, ace_timer_base: int) -> dic
 
 def _states_named(names: Sequence[str], tree: _ModeTree) -> list[bool]:
     """Mark states whose full name, own name or top-level mode is in ``names``."""
-    allowed = set(names)
-    return [
-        bool({full, leaf.name, parent.name if parent is not None else leaf.name} & allowed)
-        for full, leaf, parent in zip(tree.names, tree.modes, tree.parents)
-    ]
+    marked = [False] * len(tree.names)
+    for name in names:
+        found = False
+        for i, (full, leaf, parent) in enumerate(zip(tree.names, tree.modes, tree.parents)):
+            if name == full or name == leaf.name or (parent is not None and name == parent.name):
+                marked[i] = True
+                found = True
+        if not found:
+            raise ValueError(f"ACEMonitor.modes contains unknown mode '{name}'")
+    return marked
 
 
 def _timer_arrays(
@@ -937,6 +948,7 @@ def prepare_obc(
         enabled=True,
         initial_state=initial_state,
         n_states=len(tree.names),
+        reference_radius_m=_R_EARTH_M,
         rw_max_momentum=np.asarray(
             [float(getattr(rw, "max_momentum", 0.0)) for rw in reaction_wheels], dtype=np.float64
         ),
@@ -1050,11 +1062,15 @@ def _enter_state(
         else:
             work[after_base + i] = -1.0
     _refresh_next_timed(target, obc, work)
-    # A latched fault suspends monitoring, so no ACE window can span it.
-    # Keep uninterrupted windows across normal submode switches.
-    if work[3] != 0.0 or obc.state_root[prev] != obc.state_root[target]:
-        for i in range(after_base + obc.n_after_timers, work.size):
-            work[i] = -1.0
+    # Each ACE timer follows its monitor's scope. A latched fault suspends all monitors.
+    for i in range(obc.fdir_monitor_ace_slot.size):
+        slot = obc.fdir_monitor_ace_slot[i]
+        if slot >= 0 and (
+            work[3] != 0.0
+            or not obc.fdir_monitor_scope[i, prev]
+            or not obc.fdir_monitor_scope[i, target]
+        ):
+            work[slot] = -1.0
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
     return target, adcs_m, adcs_g
@@ -1225,7 +1241,7 @@ def _eval_cond_rpn(
                 break
     r_sat = y[7:10]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
-    alt_m = r_norm - _R_EARTH_M
+    alt_m = r_norm - obc.reference_radius_m
     # Reuse the position within this expression only. The initial view avoids
     # a temporary allocation on guards that never need an Earth-fixed frame.
     sat_ecef = r_sat

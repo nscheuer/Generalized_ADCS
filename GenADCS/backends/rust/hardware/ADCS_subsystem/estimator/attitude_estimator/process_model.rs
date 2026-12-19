@@ -624,16 +624,14 @@ pub fn propagate_steps(
     Ok((state.0, state.1))
 }
 
-/// Continuous left-error Jacobians `F` (6x6) and `B` (6 x m, row-major) at
-/// the start of the step, as the Python reference `error_jacobians`.
-pub fn error_jacobians(
+// Diffusion only needs F. Building B also rotates the magnetic field and
+// allocates six rows for every configured actuator.
+fn error_dynamics(
     q: [f64; 4],
     w: [f64; 3],
     model: &ProcessModel,
     inputs: &ProcessInputs,
-) -> Result<(Mat6, Vec<f64>), &'static str> {
-    let n_w = model.wheel_axes.len();
-    let m = n_w + model.mtq_axes.len();
+) -> Result<Mat6, &'static str> {
     let mut f = [[0.0; 6]; 6];
     let sw = skew(w);
     for i in 0..3 {
@@ -672,6 +670,20 @@ pub fn error_jacobians(
             }
         }
     }
+    Ok(f)
+}
+
+/// Continuous left-error Jacobians `F` (6x6) and `B` (6 x m, row-major) at
+/// the start of the step, as the Python reference `error_jacobians`.
+pub fn error_jacobians(
+    q: [f64; 4],
+    w: [f64; 3],
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<(Mat6, Vec<f64>), &'static str> {
+    let n_w = model.wheel_axes.len();
+    let m = n_w + model.mtq_axes.len();
+    let f = error_dynamics(q, w, model, inputs)?;
     let mut b = vec![0.0; 6 * m];
     for (k, axis) in model.wheel_axes.iter().enumerate() {
         let column = mul3v(model.inverse_bus, *axis);
@@ -718,7 +730,14 @@ pub fn acceleration_noise(
     inputs: &ProcessInputs,
     dt: f64,
 ) -> Result<Mat6, &'static str> {
-    let (f, _) = error_jacobians(q, w, model, inputs)?;
+    let f = error_dynamics(q, w, model, inputs)?;
+    if dt >= 0.0
+        && dt.is_finite()
+        && acceleration_psd == [[0.0; 3]; 3]
+        && f.iter().flatten().all(|x| x.is_finite())
+    {
+        return Ok([[0.0; 6]; 6]);
+    }
     let flat_f: Vec<f64> = f.iter().flatten().copied().collect();
     let (_, qd) = van_loan_discretize(&flat_f, &continuous_noise(acceleration_psd), 6, dt)?;
     Ok(mat6(&qd))

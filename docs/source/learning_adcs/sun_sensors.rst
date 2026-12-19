@@ -5,10 +5,11 @@ Coarse Sun Sensor
 
    <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/coarse_sun_sensor.gif" alt="A 3U CubeSat turning slowly in orbit with the Sun beside it, then passing into Earth&#x27;s shadow, in the GenADCS 3-D viewer." style="width:80%;">
 
-A coarse Sun sensor is a photodiode. Its current is proportional to the
-cosine of the angle :math:`\theta` between its normal and the Sun, and it
-reads zero when the Sun is behind it. The output cannot go below zero or
-above the saturation value :math:`y_\text{sat}`:
+A coarse Sun sensor is a photodiode. Inside its field of view, the direct
+sunlight contribution is proportional to the cosine of the angle
+:math:`\theta` between its normal and the Sun. Outside the field of view
+that contribution is zero. For the 90° half-angle in this example, with
+no reflected light, the reading is
 
 .. math::
 
@@ -21,16 +22,18 @@ and combine them into a Sun direction. The GenADCS ``CoarseSunSensor``
 look direction, ``sensitivity`` is :math:`k`, ``saturation_value`` is
 :math:`y_\text{sat}`, ``noise_variance`` the variance of :math:`\eta` and
 ``bias`` is :math:`b` (a scalar, like the reading). ``fov_half_angle`` is the
-angle from the normal beyond which the sensor gives no reading; in 0.3.0 only
-the C backend applies it (see the tips below). In eclipse it has no reading
-(``NaN``). That is a modeling convenience: a physical photodiode reads about
-zero in shadow, and flight software must detect eclipse itself. Penumbra is
-not modeled as dimming: the sensor gives its full reading until the Sun is
-completely hidden.
+angle from the normal beyond which the baffle blocks direct sunlight.
+All three backends still apply bias, noise and clipping to the shaded
+sensor. In eclipse the simulator reports no reading (``NaN``). A physical
+photodiode reads about zero in shadow, and flight software must detect
+eclipse itself. The simulator uses full illumination in penumbra until
+the Sun is completely hidden.
 
 Real coarse Sun sensors also see sunlight reflected by Earth (albedo), which
 can bias the readings of Earth-facing sensors by tens of percent (Bhanderi
-and Bak [1]_). GenADCS does not model albedo.
+and Bak [1]_). Set ``albedo`` to include this effect. GenADCS checks whether
+the direction to Earth's centre falls inside the same cone, independently
+of the Sun direction. This example leaves ``albedo`` at its default of zero.
 
 The example starts a 3U CubeSat on the day side of a 500 km orbit, with one
 sensor on body +z pointed straight at the Sun, and turns the spacecraft about
@@ -91,9 +94,9 @@ true attitude. Shaded periods are eclipse.
      shadow). In eclipse the
      readings are ``NaN``. ``CoarseSunSensorPlot()`` plots the reading.
    - Sun sensors need an ephemeris: ``Environment(ephemeris=DE421())``.
-   - Only the C backend applies ``fov_half_angle`` in 0.3.0. With the 90°
-     used here, its reading is ``NaN`` (no reading) rather than 0 while the
-     Sun is behind the sensor; Python and Rust read 0.
+   - Try reducing ``fov_half_angle`` to 30°. At 60° incidence the direct
+     signal drops from 0.5 to zero even though the Sun is still in front
+     of the sensor.
    - ``FineSunSensor`` measures two angles to the Sun inside its field of view,
      for a full Sun direction from one sensor.
 
