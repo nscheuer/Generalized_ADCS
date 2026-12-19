@@ -51,6 +51,7 @@ from .augmented_attitude_mekf import (
     _check_bias_map,
     clamp_inertia_augmented,
     _direction_measurement,
+    prediction_inertia,
     _rk4_propagate_state,
     _to_inertia_vec6,
     _to_psd_vector,
@@ -523,28 +524,37 @@ def _propagate_sigma_points_augmented(
     aug_prop = aug_pts.copy()
     dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
 
-    for k in range(count):
-        clamp_inertia_augmented(aug_prop[k], aug_meta)
-        if dynamics is not None:
-            q_prop[k], w_prop[k] = augmented_process.propagate_point(
-                q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
-            )
-        elif not dynamic_mode:
-            increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
-            q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
-            w_prop[k] = w_pts[k]
-        else:
+    if dynamics is None and dynamic_mode:
+        # Every point needs the same solve unless inertia is itself a state.
+        # Start with the central point, clamping it before factorization.
+        clamp_inertia_augmented(aug_prop[0], aug_meta)
+        factor = prediction_inertia(aug_prop[0], aug_meta, nominal_inertia)
+        for k in range(count):
+            if k > 0 and aug_meta[1] == 1:
+                clamp_inertia_augmented(aug_prop[k], aug_meta)
+                factor = prediction_inertia(aug_prop[k], aug_meta, nominal_inertia)
             q_prop[k], w_prop[k] = _rk4_propagate_state(
                 q_pts[k],
                 w_pts[k],
                 aug_prop[k],
                 aug_meta,
-                nominal_inertia,
+                factor,
                 applied_torque,
                 wheel_momentum,
                 mag_field_i,
                 dt,
             )
+    elif dynamics is not None:
+        for k in range(count):
+            clamp_inertia_augmented(aug_prop[k], aug_meta)
+            q_prop[k], w_prop[k] = augmented_process.propagate_point(
+                q_pts[k], w_pts[k], aug_prop[k], aug_meta, dynamics[0], dynamics[1], dt
+            )
+    else:
+        for k in range(count):
+            increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
+            q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
+            w_prop[k] = w_pts[k]
 
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
