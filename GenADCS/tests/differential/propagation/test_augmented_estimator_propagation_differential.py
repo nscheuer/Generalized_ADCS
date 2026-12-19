@@ -16,6 +16,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     RK4AttitudePropagator,
@@ -133,6 +134,7 @@ def test_augmented_estimators_full_state_and_covariance_differential(
         backend: simulate(
             sat, env, DynamicsConfig(), state, solver,
             backend=backend, resultsformat=fmt, seed=7,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
         ).satellites["sat_000"].fields
         for backend in BACKENDS
     }

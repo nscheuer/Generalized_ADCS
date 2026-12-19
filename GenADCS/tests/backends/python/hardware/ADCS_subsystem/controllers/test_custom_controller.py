@@ -19,6 +19,7 @@ from GenADCS import (
     CoupledSolver,
     ControllerInput,
     CustomController,
+    OnboardInputs,
     PointingKind,
     PointingReference,
     DynamicsConfig,
@@ -57,9 +58,17 @@ DT = 0.25
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 ORIGIN = (0.0, 0.0, 0.0)
 Z_AXIS = (0.0, 0.0, 1.0)
+IDEAL_BODY_INPUTS = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
 
 
-def _run(adcs, solver=None, backend="Python", *, save_to=None):
+def _run(
+    adcs: ADCSSubsystem,
+    solver: Solver | CoupledSolver | None = None,
+    backend: str = "Python",
+    *,
+    save_to: Path | None = None,
+    onboard_inputs: OnboardInputs = IDEAL_BODY_INPUTS,
+):
     adcs = replace(
         adcs,
         reaction_wheels=[ReactionWheel(ORIGIN, Z_AXIS, 1e-3, 0.025, 1.0)],
@@ -86,6 +95,7 @@ def _run(adcs, solver=None, backend="Python", *, save_to=None):
             estimated_rate=adcs.estimator is not None,
             gyroscope_reading=any(isinstance(s, Gyroscope) for s in adcs.sensors),
         ),
+        onboard_inputs=onboard_inputs,
     )
     if save_to is not None:
         result.save(save_to)
@@ -224,7 +234,8 @@ def test_controller_receives_current_estimate_and_sensor_reading():
             sensors=[gyro],
             estimator=estimator,
             controller=CustomController(_feedback),
-        )
+        ),
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     )
     assert abs(result.estimated_rate[0, 2] - result.satellite_rate[0, 2]) > 1e-4
     np.testing.assert_allclose(
@@ -403,7 +414,13 @@ def test_custom_nadir_reference_matches_orbital_geometry(constrain_roll: bool, s
             tf=1.5,
             progress=False,
         )
-    _run(ADCSSubsystem(N=2, state_machine=sm), solver)
+    _run(
+        ADCSSubsystem(N=2, state_machine=sm),
+        solver,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
     assert len(seen) == 4
     ref = seen[0]
     assert ref.kind == PointingKind.DIRECTION and ref.constrain_roll == constrain_roll

@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     IGRF14,
     ADCSSubsystem,
@@ -156,6 +157,7 @@ def run_magnetic_controller(
                 commanded_magnetic_dipole=True,
                 reference_torque=True,
             ),
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
         )
         .satellites["sat_000"]
         .fields

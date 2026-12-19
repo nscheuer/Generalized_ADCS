@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     AttitudeSolver,
@@ -236,6 +237,7 @@ def _run(
         backend=backend,
         seed=3,
         resultsformat=ResultsFormat(**{field: True for field in requested}),
+        onboard_inputs=OnboardInputs(orbit="estimated" if use_estimated_orbit else "ideal"),
     )
     run = result.satellites["sat_000"]
     out = {field: np.asarray(run.fields[field], dtype=float) for field in fields}

@@ -44,11 +44,22 @@ particular build has 0.050 kg m². The controller and estimator still use
 
 .. code-block:: python
 
+   from GenADCS import OnboardInputs
+
    # Same inertia draw in each comparison. Start both with the same seed.
    config = MCConfig(inertia=lambda rng: design.geometry.inertia * rng.uniform(0.95, 1.05))
    args = (design, environment, dynamics, state, solver, config)
-   uncertain = simulate_mc(*args, seed=42)
-   calibrated = simulate_mc(*args, seed=42, model_satellite="as_built")
+   # Both studies use their estimator for attitude and angular rate.
+   inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
+   uncertain = simulate_mc(*args, seed=42, onboard_inputs=inputs)
+   calibrated = simulate_mc(
+       *args, seed=42, model_satellite="as_built", onboard_inputs=inputs
+   )
+
+The hardware model changes what the flight computer knows about each
+draw. Even an as-built model does not provide an attitude, angular rate,
+orbit or wheel reading. Choose these independently with ``onboard_inputs``.
+For multiple spacecraft, the argument also accepts one selection per member.
 
 Choose the model to match the question.
 
@@ -82,9 +93,15 @@ The fixed hardware follows the filter through copies and estimator prior
 draws. A missing filter or a different estimator class in a custom draw
 fails that trial. A pair ``(filter, None)`` gives that filter the drawn
 hardware. Its assumed fixed magnetic moment still comes from the design.
-The controller and orbit filter keep their own model. Results with
-individual overrides retain the measurements and estimates, but replay
-requires the original inputs. Check ``rerunnable`` before calling ``rerun()``.
+The controller and orbit filter keep their own model.
+
+For a replayable study, ``study.rerun()`` repeats the saved trials with
+their sampled hardware and individual filter calibrations. It does not
+draw new spacecraft or call the original sampling functions. To inspect
+the assignments for the first trial, use
+``study[0].to_inputs()["estimator_models"]`` if you supplied overrides.
+Check ``study.rerunnable`` before replaying the whole study. If a trial
+failed, you can still replay a successful, fully recorded trial on its own.
 
 The physical GNSS receiver generates the observations. With a prior variance
 of 100 m² and a design measurement variance of 1 m², the first direct
@@ -207,9 +224,10 @@ GenADCS version and machine.
     if saved.rerunnable:
         repeated_ensemble = saved.rerun()
 
-A complete replay runs members in order. If any trial failed or lacks its
-inputs, replay the available members individually. Older ensemble files
-without inputs still load for analysis.
+A complete replay runs members in order. Each trial must have a complete
+version 4 run configuration. If a trial failed or has an unsupported
+configuration, replay other available members individually. Earlier
+ensembles with the same file schema still load for analysis.
 
 The two file layouts have independent versions. Single runs use schema 5
 with satellites at the root. Ensembles use schema 6 with

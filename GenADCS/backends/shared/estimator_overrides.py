@@ -17,7 +17,8 @@ class Override(NamedTuple):
     design_moment: Any
 
 
-def _filters(satellite: Any) -> dict[str | None, Any]:
+def estimator_slots(satellite: Any) -> dict[str | None, Any]:
+    """Bind the subsystem (None) and named ADCS modes to their estimator objects."""
     adcs = satellite.adcs
     slots: dict[str | None, Any] = {None: getattr(adcs, "estimator", None)}
     machine = getattr(adcs, "state_machine", None)
@@ -36,7 +37,7 @@ def prepare_overrides(
     plans = []
     for sat, dyn, cfg, pairs in zip(satellites, dynamics, configs, members, strict=True):
         resolve_estimator_models(sat, estimator_models=pairs, backend=backend)
-        slots = _filters(sat)
+        slots = estimator_slots(sat)
         plan = []
         for estimator, model in pairs:
             names = tuple(name for name, entry in slots.items() if entry is estimator)
@@ -53,7 +54,7 @@ def prepare_overrides(
 
 def _member_pairs(plan: tuple[Override, ...], satellite: Any) -> list:
     """Rebind to this draw's objects and reject a changed or ambiguous assignment."""
-    slots = _filters(satellite)
+    slots = estimator_slots(satellite)
     pairs = []
     for entry in plan:
         # A custom draw may replace a filter. Resolve each original slot
