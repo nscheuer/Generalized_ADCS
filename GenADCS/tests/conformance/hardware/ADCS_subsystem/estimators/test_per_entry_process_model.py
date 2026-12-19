@@ -12,9 +12,10 @@ and a hand-built transition matrix, never from GenADCS estimator code:
   (Euler's equations; the symmetry-axis rate stays fixed).
 * With the carried covariance ``P`` and the estimated rate ``w`` at the start of
   a tick, the dynamics filter predicts ``Phi P Phi^T`` for the error
-  ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``, where ``Phi = expm(F dt)`` and
-  ``F = [[-[w]x, -I], [0, J^-1([J w]x - [w]x J)]]`` (the process noise of 1e-20
-  does not show). The constant-rate filter after the second switch must not
+  ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``, where ``Phi`` is the
+  derivative of the filter's RK4 step (issue #882, part 4), here differenced
+  from a hand-written NumPy RK4 of Euler's equations (the process noise of
+  1e-20 does not show). The constant-rate filter after the second switch must not
   apply that model.
 
 If the process model belonged to the run instead of to the table entry, the
@@ -24,7 +25,6 @@ constant-rate mode would turn the rate, and every check below would fail.
 
 import numpy as np
 import pytest
-from scipy.linalg import expm
 
 from GenADCS import (
     ADCSSubsystem,
@@ -52,6 +52,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
     ADCSStateMachine,
 )
+from GenADCS.tests.conformance._numerical_jacobian import (
+    jacobian,
+    left_attitude_jacobian,
+    quaternion_multiply,
+)
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 RUNS = (
@@ -77,13 +82,49 @@ def _skew(v: np.ndarray) -> np.ndarray:
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
 
 
+def _rk4_step(q: np.ndarray, w: np.ndarray, inertia: np.ndarray) -> np.ndarray:
+    """One torque-free RK4 step of ``dt``, stage quaternions normalized: ``[q+, w+]``.
+
+    ``q`` maps inertial to body, so ``dq/dt = [0, -w] q / 2``. The turn is
+    under 0.1 rad, one substep.
+    """
+    inverse = np.linalg.inv(inertia)
+
+    def rate(x: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return 0.5 * quaternion_multiply(np.concatenate([[0.0], -v]), x), inverse @ (
+            -np.cross(v, inertia @ v)
+        )
+
+    def unit(x: np.ndarray) -> np.ndarray:
+        return x / np.linalg.norm(x)
+
+    k1q, k1w = rate(q, w)
+    q2, w2 = unit(q + 0.5 * DT * k1q), w + 0.5 * DT * k1w
+    k2q, k2w = rate(q2, w2)
+    q3, w3 = unit(q + 0.5 * DT * k2q), w + 0.5 * DT * k2w
+    k3q, k3w = rate(q3, w3)
+    q4, w4 = unit(q + DT * k3q), w + DT * k3w
+    k4q, k4w = rate(q4, w4)
+    q_next = unit(q + DT / 6.0 * (k1q + 2.0 * k2q + 2.0 * k3q + k4q))
+    return np.concatenate([q_next, w + DT / 6.0 * (k1w + 2.0 * k2w + 2.0 * k3w + k4w)])
+
+
 def _transition(w: np.ndarray, inertia: np.ndarray) -> np.ndarray:
-    """``expm(F dt)`` of the torque-free left-error dynamics, by hand."""
-    f = np.zeros((6, 6))
-    f[:3, :3] = -_skew(w)
-    f[:3, 3:] = -np.eye(3)
-    f[3:, 3:] = np.linalg.inv(inertia) @ (_skew(inertia @ w) - _skew(w) @ inertia)
-    return expm(f * DT)
+    """The derivative of the RK4 step in the left error ``[dtheta, dw]``, differenced."""
+    assert np.linalg.norm(w) * DT < 0.1
+    reference = _rk4_step(IDENTITY, w, inertia)
+
+    def error(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+        x = _rk4_step(q, v, inertia)
+        relative = quaternion_multiply(x[:4], reference[:4] * np.array([1.0, -1.0, -1.0, -1.0]))
+        return np.concatenate([2.0 * relative[1:] / relative[0], x[4:]])
+
+    return np.hstack(
+        [
+            left_attitude_jacobian(lambda q: error(q, w), IDENTITY),
+            jacobian(lambda v: error(IDENTITY, v), w),
+        ]
+    )
 
 
 def _prior(scale: float, seed: int) -> np.ndarray:
@@ -185,7 +226,7 @@ def test_each_mode_predicts_with_its_own_process_model(backend: str, solver: str
         phi = _transition(rate[tick - 1], FILTER_INERTIA)
         expected = phi @ covariance[tick - 1] @ phi.T
         np.testing.assert_allclose(
-            covariance[tick], expected, rtol=1e-6, atol=1e-6 * np.max(np.abs(expected))
+            covariance[tick], expected, rtol=1e-10, atol=1e-10 * np.max(np.abs(expected))
         )
     # Back in the constant-rate mode the rate error does not couple to the
     # rate through the inertia: the rate block of the covariance is unchanged

@@ -16,6 +16,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -144,9 +145,16 @@ def test_lp_qp_hogan_schaub_preserves_mtq_dump_and_compensates_torque(
     )
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites[
-            "sat_000"
-        ]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
 
@@ -228,9 +236,16 @@ def test_lp_qp_hogan_schaub_nullspace_desaturation_preserves_torque(
     )
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites[
-            "sat_000"
-        ]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
 

@@ -142,7 +142,16 @@ def test_dop853_closed_loop_rw_matches_rk4_differential() -> None:
         N=10, satellite_position=True, satellite_velocity=True
     )
     rk4_ref = GenADCS.simulate(
-        rk4_sat, env, dyn, state, rk4_solver, backend="cpp", resultsformat=rk4_fmt
+        rk4_sat,
+        env,
+        dyn,
+        state,
+        rk4_solver,
+        backend="cpp",
+        resultsformat=rk4_fmt,
+        onboard_inputs=GenADCS.OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
     dop_sat = make_sat(adcs_N=1, obc_n=1)
@@ -159,7 +168,16 @@ def test_dop853_closed_loop_rw_matches_rk4_differential() -> None:
     )
     for backend_arg in ("Python", "cpp", "rust"):
         dop_res = GenADCS.simulate(
-            dop_sat, env, dyn, state, dop_solver, backend=backend_arg, resultsformat=dop_fmt
+            dop_sat,
+            env,
+            dyn,
+            state,
+            dop_solver,
+            backend=backend_arg,
+            resultsformat=dop_fmt,
+            onboard_inputs=GenADCS.OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
         )
         _assert_matches_reference(rk4_ref, dop_res)
 
@@ -183,7 +201,16 @@ def test_dop853_obc_mode_switch_matches_rk4_differential() -> None:
         N=10, satellite_position=True, satellite_velocity=True
     )
     rk4_ref = GenADCS.simulate(
-        rk4_sat, env, dyn, state, rk4_solver, backend="cpp", resultsformat=rk4_fmt
+        rk4_sat,
+        env,
+        dyn,
+        state,
+        rk4_solver,
+        backend="cpp",
+        resultsformat=rk4_fmt,
+        onboard_inputs=GenADCS.OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
     dop_sat = make_sat(adcs_N=1, obc_n=1)
@@ -200,6 +227,15 @@ def test_dop853_obc_mode_switch_matches_rk4_differential() -> None:
     )
     for backend_arg in ("Python", "cpp", "rust"):
         dop_res = GenADCS.simulate(
-            dop_sat, env, dyn, state, dop_solver, backend=backend_arg, resultsformat=dop_fmt
+            dop_sat,
+            env,
+            dyn,
+            state,
+            dop_solver,
+            backend=backend_arg,
+            resultsformat=dop_fmt,
+            onboard_inputs=GenADCS.OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
         )
         _assert_matches_reference(rk4_ref, dop_res)

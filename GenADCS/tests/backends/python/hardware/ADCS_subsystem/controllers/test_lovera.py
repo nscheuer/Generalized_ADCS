@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import (
@@ -71,7 +72,14 @@ def test_lovera_validation_and_requires_magnetometer() -> None:
         adcs=ADCSSubsystem(magnetorquers=_make_mtqs(), sensors=[], controller=Lovera(0.05, 0.2)),
     )
     with pytest.raises(ValueError, match="Magnetometer"):
-        simulate(sat_no_mag, env, DynamicsConfig([], []), state, solver)
+        simulate(
+            sat_no_mag,
+            env,
+            DynamicsConfig([], []),
+            state,
+            solver,
+            onboard_inputs=OnboardInputs(angular_rate="ideal"),
+        )
 
 
 def test_lovera_reduces_attitude_error_in_inclined_orbit() -> None:
@@ -115,6 +123,7 @@ def test_lovera_reduces_attitude_error_in_inclined_orbit() -> None:
         state,
         solver,
         resultsformat=ResultsFormat(N=20, satellite_attitude=True, commanded_magnetic_dipole=True),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
     ).satellites["sat_000"]
     assert np.any(np.abs(res.commanded_magnetic_dipole) > 0.0)
     err0 = 2.0 * np.arccos(np.clip(abs(res.satellite_attitude[0, 0]), 0.0, 1.0))

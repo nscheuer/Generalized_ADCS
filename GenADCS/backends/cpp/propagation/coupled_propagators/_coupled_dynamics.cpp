@@ -91,8 +91,8 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   derivative(y, jd, r, dy);
   return dy;
 }
-void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
-                const Vector *step_start) {
+void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const Vector *step_start,
+                bool ignore_thruster_force) {
   QuatVector q = y.segment<4>(0);
   q.normalize();
   const V omega = y.segment<3>(4), pos = y.segment<3>(7), vel = y.segment<3>(10);
@@ -196,7 +196,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
       force_body += f_i;
       torque += arm_i.cross(f_i);
     }
-    if (!force_body.isZero(0.0)) {
+    if (!ignore_thruster_force && !force_body.isZero(0.0)) {
       force += rot_t * force_body;
     }
   }

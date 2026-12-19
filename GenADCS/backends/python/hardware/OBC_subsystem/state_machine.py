@@ -106,6 +106,7 @@ class Telecommand(Trigger):
     def __post_init__(self) -> None:
         if not self.command:
             raise ValueError("telecommand name must be nonempty")
+        object.__setattr__(self, "command", str.__str__(self.command))
         object.__setattr__(self, "sensors", freeze_mask(self.sensors))
         object.__setattr__(self, "actuators", freeze_mask(self.actuators))
 

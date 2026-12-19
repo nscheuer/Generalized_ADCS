@@ -21,6 +21,7 @@ import pytest
 from GenADCS import (
     ADCSSubsystem,
     Magnetorquer,
+    OnboardInputs,
     ReactionWheel,
     Satellite,
     SatelliteGeometry,
@@ -191,6 +192,9 @@ def _adcs_case(solver: str, obc: bool = False) -> Case:
         state=initial_state(rates=(0.05, -0.04, 0.03), wheel_count=len(dev.wheels)),
         solver=make_solver(solver, DT, TF),
         resultsformat=fmt(N=EVERY, **{n: True for n in (OBC_FIELDS if obc else FIELDS)}),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
     )
 
 

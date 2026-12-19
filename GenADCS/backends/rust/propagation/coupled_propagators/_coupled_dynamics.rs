@@ -354,6 +354,17 @@ fn derivative_from(
     dy: &mut [f64],
     start: &[f64],
 ) -> Result<(), String> {
+    derivative_with_force_policy(y, jd, p, dy, start, false)
+}
+
+fn derivative_with_force_policy(
+    y: &[f64],
+    jd: f64,
+    p: &Runtime,
+    dy: &mut [f64],
+    start: &[f64],
+    ignore_thruster_force: bool,
+) -> Result<(), String> {
     let expected = p.state_len();
     if y.len() != expected || dy.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
@@ -505,7 +516,7 @@ fn derivative_from(
             thruster_force_body = add3(thruster_force_body, f_body);
             torque = add3(torque, cross3(p.thruster_arms[i], f_body));
         }
-        if thruster_force_body != [0.0, 0.0, 0.0] {
+        if !ignore_thruster_force && thruster_force_body != [0.0, 0.0, 0.0] {
             force = add3(force, mv3(rot_t, thruster_force_body));
         }
     }

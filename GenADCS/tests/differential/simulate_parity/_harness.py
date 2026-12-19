@@ -32,6 +32,7 @@ from GenADCS import (
     Earth,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -71,6 +72,7 @@ class Case:
     solver: Any
     resultsformat: Any
     seed: int = 7
+    onboard_inputs: OnboardInputs | None = None
 
 
 _RUNS: dict[tuple[str, str], dict[str, np.ndarray]] = {}
@@ -107,6 +109,7 @@ def run_case(key: str, build: Callable[[], Case], backend: str) -> dict[str, np.
             backend=backend,
             seed=case.seed,
             resultsformat=case.resultsformat,
+            onboard_inputs=case.onboard_inputs,
         )
         sample = result.satellites["sat_000"]
         fields = {name: np.asarray(value) for name, value in sample.fields.items()}
@@ -115,8 +118,8 @@ def run_case(key: str, build: Callable[[], Case], backend: str) -> dict[str, np.
     return _RUNS[(key, backend)]
 
 
-def fmt(**fields: bool) -> ResultsFormat:
-    return ResultsFormat(**fields)
+def fmt(*, N: int = 1, **fields: bool) -> ResultsFormat:
+    return ResultsFormat(N=N, **fields)
 
 
 def initial_state(

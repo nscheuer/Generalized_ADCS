@@ -26,6 +26,7 @@ from GenADCS import (  # noqa: E402
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -100,10 +101,19 @@ def fly(bias_sigma):
         adcs=ADCSSubsystem(sensors=sun_sensors + [magnetometer, gyroscope], estimator=mekf, N=10),
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=1200.0, progress=False)
-    return simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
-                    backend=lesson.backend, seed=17,
-                    resultsformat=ResultsFormat(N=10, estimated_attitude=True, estimated_rate=True,
-                                                estimated_sensor_biases=True))
+    return simulate(
+        satellite,
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        initial,
+        solver,
+        backend=lesson.backend,
+        seed=17,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
+        resultsformat=ResultsFormat(
+            N=10, estimated_attitude=True, estimated_rate=True, estimated_sensor_biases=True
+        ),
+    )
 
 
 ignored = fly(bias_sigma=0.0)
