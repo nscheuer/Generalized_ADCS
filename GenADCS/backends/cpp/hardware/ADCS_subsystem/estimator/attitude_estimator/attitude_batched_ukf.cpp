@@ -251,7 +251,8 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   Matrix6 noise = Matrix6::Zero();
   if (model != nullptr) {
     // Rigid-body process model; additive Van Loan noise at the prior mean
-    // plus the held actuator-noise term.
+    // plus the held actuator-noise term through the exact command columns
+    // of the prior mean's RK4 step.
     for (int k = 0; k < kSigmaCount; ++k) {
       const auto [q_k, w_k] =
           propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);

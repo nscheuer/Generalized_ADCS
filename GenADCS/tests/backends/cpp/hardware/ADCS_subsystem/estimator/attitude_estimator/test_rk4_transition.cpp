@@ -16,9 +16,18 @@
 // down to 1e-4, times about 3 from the extrapolation. The steps are large
 // where the map is nearly linear (commands, dipole, torque: 0.1 of the
 // entry) to keep that floor low.
+//
+// The unscented filters (issue #926) add held command noise through the same
+// command columns: the covariance a prediction gains from control noise is
+// checked against Gamma diag(sigma^2) Gamma^T with the differenced Gamma.
 #include "../../check.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_batched_ukf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_srukf.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_ukf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_process.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/process_model.hpp"
 #include "helpers/math/rotations/attitude_math.hpp"
@@ -105,9 +114,10 @@ struct Case {
   V4 q;
   V3 w;
 
-  ProcessModel model() const {
-    return ProcessModel(flags, inertia, wheel_axes, wheel_inertias, mtq_axes,
-                        Eigen::VectorXd::Zero(6), normals, arms, areas, drag, optical, dipole, kMu);
+  // `noise`: one-sigma command noise, wheels then magnetorquers.
+  ProcessModel model(const Eigen::VectorXd &noise = Eigen::VectorXd::Zero(6)) const {
+    return ProcessModel(flags, inertia, wheel_axes, wheel_inertias, mtq_axes, noise, normals, arms,
+                        areas, drag, optical, dipole, kMu);
   }
   // propagate() with the commands u and the parameters s substituted.
   std::pair<V4, V3> propagate_with(const V4 &x, const V3 &v, const Eigen::VectorXd &u,
@@ -381,6 +391,115 @@ void standalone_transition_matches_the_prediction() {
     }
   }
 }
+
+// The unscented filters' held command noise (issue #926): the covariance a
+// prediction gains from control noise, P+(sigma) - P+(0), is
+// Gamma diag(sigma^2) Gamma^T with Gamma = d x+ / d commands of the step the
+// prior mean takes, differenced here from propagate(). The plain filters
+// predict the model as configured, the augmented ones with their parameters
+// substituted. Each column of the reference is good to kTolerance of its
+// largest entry plus kRounding; the bound carries that through the product
+// and adds the rounding of the predicted covariance. The noise is large
+// against the prior so that the difference keeps its digits.
+void unscented_filters_add_the_exact_command_noise() {
+  const Eigen::Matrix3d psd = V3(2e-9, 3e-9, 4e-9).asDiagonal();
+  const V3 zero = V3::Zero();
+  for (const Config &config : kConfigs) {
+    for (unsigned seed = 0; seed < 2; ++seed) {
+      const double dt = config.dt;
+      const Case augmented = make_case(seed, dt, config.angle, config.panels);
+      Case plain = augmented;
+      plain.meta = Layout{};
+      plain.state.resize(0);
+      Random rng(50 + seed);
+      Eigen::VectorXd sigma(6);
+      for (int k = 0; k < 6; ++k)
+        sigma[k] = (k < 3 ? 1e-4 : 0.5) * rng.uniform(0.5, 1.5);
+      const Eigen::VectorXd variance = sigma.array().square().matrix();
+
+      auto gamma = [&](const Case &c) {
+        const V4 reference = c.propagate_with(c.q, c.w, c.inputs.commands, c.state, dt, 0).first;
+        Eigen::MatrixXd columns(6, 6);
+        for (int j = 0; j < 6; ++j) {
+          columns.col(j) = richardson(
+              [&](double h) -> Eigen::VectorXd {
+                Eigen::VectorXd u = c.inputs.commands;
+                u[j] += h;
+                const auto [qn, wn] = c.propagate_with(c.q, c.w, u, c.state, dt, 0);
+                return error(qn, wn, reference);
+              },
+              0.1 * std::max(1e-3, std::abs(c.inputs.commands[j])));
+        }
+        return columns;
+      };
+      // predict(noise) -> P+ of one filter; n = its covariance size.
+      auto check = [&](const Eigen::MatrixXd &columns, Eigen::Index n,
+                       const std::function<Eigen::MatrixXd(const Eigen::VectorXd &)> &predict) {
+        const Eigen::MatrixXd quiet = predict(Eigen::VectorXd::Zero(6));
+        const Eigen::MatrixXd noisy = predict(sigma);
+        Eigen::MatrixXd expected = Eigen::MatrixXd::Zero(n, n);
+        expected.topLeftCorner(6, 6) = columns * variance.asDiagonal() * columns.transpose();
+        const Eigen::VectorXd b =
+            (kTolerance * columns.cwiseAbs().colwise().maxCoeff().transpose().array() + kRounding)
+                .matrix();
+        Eigen::VectorXd reach = Eigen::VectorXd::Zero(n);
+        reach.head(6) = columns.cwiseAbs() * variance.cwiseProduct(b);
+        const Eigen::VectorXd spread = noisy.diagonal().cwiseSqrt();
+        const double floor = variance.dot(b.cwiseProduct(b));
+        for (Eigen::Index i = 0; i < n; ++i) {
+          for (Eigen::Index j = 0; j < n; ++j) {
+            const double bound = reach[i] + reach[j] + (i < 6 && j < 6 ? floor : 0.0) +
+                                 256.0 * 2.220446049250313e-16 * spread[i] * spread[j];
+            CHECK(std::abs(noisy(i, j) - quiet(i, j) - expected(i, j)) < bound);
+          }
+        }
+        CHECK(expected.diagonal().head(6).minCoeff() > 0.0);
+        return noisy;
+      };
+
+      const Eigen::MatrixXd plain_gamma = gamma(plain);
+      const State prior{plain.q, plain.w, 1e-10 * Eigen::MatrixXd::Identity(6, 6)};
+      const Eigen::MatrixXd full = check(plain_gamma, 6, [&](const Eigen::VectorXd &noise) {
+        return AttitudeSequentialUKF::predict_dynamics(prior, psd, dt, plain.model(noise),
+                                                       plain.inputs)
+            .covariance;
+      });
+      const Eigen::MatrixXd root = check(plain_gamma, 6, [&](const Eigen::VectorXd &noise) {
+        return AttitudeSequentialSRUKF::predict_dynamics(prior, psd, dt, plain.model(noise),
+                                                         plain.inputs)
+            .covariance;
+      });
+      const Eigen::MatrixXd batched = check(plain_gamma, 6, [&](const Eigen::VectorXd &noise) {
+        return AttitudeBatchedUKF::predict_dynamics(prior, psd, dt, plain.model(noise),
+                                                    plain.inputs)
+            .covariance;
+      });
+      // The square-root form folds the same noise into its QR.
+      CHECK((root - full).cwiseAbs().maxCoeff() < 1e-12 * full.cwiseAbs().maxCoeff());
+      CHECK((batched - full).cwiseAbs().maxCoeff() < 1e-12 * full.cwiseAbs().maxCoeff());
+
+      const Eigen::MatrixXd augmented_gamma = gamma(augmented);
+      const Eigen::MatrixXd p = 1e-10 * Eigen::MatrixXd::Identity(20, 20);
+      const Eigen::VectorXd walk = Eigen::VectorXd::Zero(14);
+      const Case &c = augmented;
+      const Eigen::MatrixXd full20 = check(augmented_gamma, 20, [&](const Eigen::VectorXd &noise) {
+        AugmentedProcess process(c.model(noise), c.inputs, c.meta);
+        return AugmentedAttitudeUKF::predict_augmented_ukf(c.q, c.w, c.state, p, psd, walk, c.meta,
+                                                           c.inertia, zero, zero, zero, dt, 1.0,
+                                                           2.0, std::nullopt, &process)
+            .covariance;
+      });
+      const Eigen::MatrixXd root20 = check(augmented_gamma, 20, [&](const Eigen::VectorXd &noise) {
+        AugmentedProcess process(c.model(noise), c.inputs, c.meta);
+        return AugmentedAttitudeSRUKF::predict_augmented_srukf(c.q, c.w, c.state, p, psd, walk,
+                                                               c.meta, c.inertia, zero, zero, zero,
+                                                               dt, 1.0, 2.0, std::nullopt, &process)
+            .covariance;
+      });
+      CHECK((root20 - full20).cwiseAbs().maxCoeff() < 1e-12 * full20.cwiseAbs().maxCoeff());
+    }
+  }
+}
 } // namespace
 
 int main() {
@@ -388,5 +507,6 @@ int main() {
   ekf_dynamics_transition_matches_the_rk4_step();
   ekf_constant_rate_transition_matches_its_step();
   standalone_transition_matches_the_prediction();
+  unscented_filters_add_the_exact_command_noise();
   return 0;
 }
