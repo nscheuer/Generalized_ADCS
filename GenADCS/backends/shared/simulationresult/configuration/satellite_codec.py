@@ -296,7 +296,11 @@ def _is_attitude_estimator(name: str) -> bool:
 
 def encode_value(value, ctx: _Context):
     """Return the tree form of one attribute value."""
-    if value is None or isinstance(value, (bool, str)):
+    # The tree stores plain text. str(member) can produce the enum name
+    # instead of the string used to look up a mode or monitor.
+    if isinstance(value, str):
+        return str.__str__(value)
+    if value is None or isinstance(value, bool):
         return value
     if isinstance(value, np.bool_):
         return {"numpy": "bool", "value": bool(value)}
@@ -1021,6 +1025,10 @@ def _walk(a, b, path: str, depth: int, out: list, first: bool) -> None:
         return
     if a is None or b is None:
         if a is not b:
+            out.append(path)
+        return
+    if isinstance(a, str) and isinstance(b, str):
+        if str.__str__(a) != str.__str__(b):
             out.append(path)
         return
     if isinstance(a, (bool, np.bool_, str)) or isinstance(b, (bool, str)):
