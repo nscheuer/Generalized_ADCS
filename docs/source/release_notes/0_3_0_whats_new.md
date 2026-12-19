@@ -142,6 +142,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 Body-frame error plots, the vector option, eigenvalue plots and the Close All window were fixed (#347). Viewer frames, UTC timestamps, vizlog channels and timeline boresights were fixed (#348). Viewer exports preserve the recorded eclipse fraction when available (#422).
 
 - **OBC mode labels.** `OBCModePlot` names a cause only when one explanation fits (#1008). A telecommand counts if it was scheduled any time since the previous mode change, so a command that acts at a later OBC poll keeps its `TC:` label. An `FDIRTriggered` transition and the FDIR safe mode for the same monitor give one label, `FDIR: <monitor>`, instead of `Switch` (#1033).
+- **Estimated bias plot without a readable configuration.** `EstimatedBiasPlot` takes the estimated sensors from the filter model of the run. When the run configuration cannot be read, it now takes them from the saved satellite. It does this silently when the configuration shows that the filter used the satellite itself as its model. With no configuration at all it warns that the columns assume the satellite's own `estimate_bias` flags. If a different model was used and not saved, it still shows only the estimates (#1040).
 
 ## Not in 3.0
 

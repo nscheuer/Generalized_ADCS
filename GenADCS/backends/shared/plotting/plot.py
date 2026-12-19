@@ -531,7 +531,11 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
 
     The estimator model selects the sensors. The corresponding devices on
     the physical satellite supply the true biases, in each sensor's units.
-    If the saved model does not identify the columns, only estimates are shown.
+    When the run configuration cannot be read, the saved satellite selects
+    them instead: silently if the configuration shows that the filter used
+    the satellite itself as its model, with a warning if it holds no model
+    record. If a different model was used and not saved, only estimates are
+    shown.
     Record ``sensor_biases`` to draw a true bias that changes during the run
     (``LinearDrift`` or ``RandomWalkBias``). Without that field, only constant
     biases are drawn, from the saved satellite.
@@ -547,18 +551,23 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
         from GenADCS.backends.shared.simulationresult.simulationresult import key_index
         from GenADCS.backends.shared.validation import resolve_estimator_models
 
-        # Replay handles shared hardware, plant references and estimator overrides.
-        inputs = run.to_inputs(backend="Python")
         index = key_index(self.satellite)
-        plant = inputs.get("satellites", inputs.get("satellite"))
-        model = inputs.get("model_satellites", inputs.get("model_satellite"))
-        overrides = inputs.get("estimator_models")
-        if isinstance(plant, list):
-            plant = plant[index]
-        if isinstance(model, list):
-            model = model[index]
-        if "satellites" in inputs and overrides is not None:
-            overrides = overrides[index]
+        try:
+            # Replay handles shared hardware, plant references and estimator overrides.
+            inputs = run.to_inputs(backend="Python")
+        except UNREADABLE_CONFIGURATION as exc:
+            plant = self._saved_plant(run, index, exc)
+            model = overrides = None
+        else:
+            plant = inputs.get("satellites", inputs.get("satellite"))
+            model = inputs.get("model_satellites", inputs.get("model_satellite"))
+            overrides = inputs.get("estimator_models")
+            if isinstance(plant, list):
+                plant = plant[index]
+            if isinstance(model, list):
+                model = model[index]
+            if "satellites" in inputs and overrides is not None:
+                overrides = overrides[index]
         layouts = set()
         for estimator, hardware in resolve_estimator_models(plant, model, overrides):
             if not hasattr(estimator, "estimate_inertia"):
@@ -574,6 +583,32 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
         if len(layouts) != 1:
             raise ValueError("no unique augmented sensor layout")
         return layouts.pop(), plant.adcs.sensors
+
+    def _saved_plant(self, run, index, reason):
+        """The saved satellite, when the filter models can be taken from its own flags."""
+        configuration = run.configuration if isinstance(run.configuration, dict) else {}
+        block = configuration.get("estimator_models")
+        if block is None:
+            warnings.warn(
+                f"the run configuration cannot be read ({reason}); the estimated bias columns "
+                "are taken from the saved satellite's estimate_bias flags, which is wrong if "
+                "the filter used a different model satellite",
+                stacklevel=4,
+            )
+        else:
+            # Reference 0 (one satellite) or ``index`` (a fleet) is the member's own plant.
+            own = 0 if configuration.get("one_satellite") else index
+            default = block.get("default")
+            if isinstance(default, list):
+                default = default[index] if index < len(default) else "missing"
+            members = block.get("members") or []
+            rows = members[index if len(members) > 1 else 0] if members else []
+            references = [default] + [row.get("model") for row in rows if not row.get("inherit")]
+            if any(ref is not None and ref != own for ref in references):
+                raise ValueError(f"{reason}; the filter's model satellite was not saved")
+        return decode_satellite(
+            run.satellites[self.satellite].satellite_config, "Python", partial=True
+        )
 
     def _comparison(self, runs, times, width):
         try:

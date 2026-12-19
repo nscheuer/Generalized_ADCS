@@ -93,9 +93,52 @@ def test_default_calibration_after_save_and_load(tmp_path: Path) -> None:
     np.testing.assert_array_equal(lines["Gyroscope x (real)"], 2e-3)
 
 
-def test_missing_model_does_not_guess_from_plant_flags() -> None:
+def test_missing_configuration_falls_back_to_saved_flags() -> None:
     run = _run(_satellite(), None)
     run.configuration = None
-    with pytest.warns(UserWarning, match="cannot identify estimated bias columns"):
+    with pytest.warns(UserWarning, match="taken from the saved satellite's estimate_bias flags"):
+        lines = _drawn(run)
+    assert list(lines) == [
+        f"Gyroscope {axis} ({kind})" for axis in "xyz" for kind in ("est", "real")
+    ]
+    for axis in "xyz":
+        np.testing.assert_array_equal(lines[f"Gyroscope {axis} (real)"], 2e-3)
+
+
+def test_saved_file_without_configuration_group(tmp_path: Path) -> None:
+    import h5py  # pyright: ignore[reportMissingTypeStubs]
+
+    from GenADCS.backends.shared.simulationresult.simulationresult import CONFIGURATION_GROUP
+
+    path = _run(_satellite(), None).save(tmp_path / "no_configuration.h5")
+    with h5py.File(path, "a") as file:
+        del file[CONFIGURATION_GROUP]
+    loaded = g.SimulationResult.load(path)
+    assert loaded.configuration is None
+    with pytest.warns(UserWarning, match="estimate_bias flags"):
+        lines = _drawn(loaded)
+    for axis in "xyz":
+        np.testing.assert_array_equal(lines[f"Gyroscope {axis} (real)"], 2e-3)
+    assert "Magnetometer x (real)" not in lines
+
+
+def test_partial_configuration_without_model_uses_saved_flags() -> None:
+    import warnings
+
+    run = _run(_satellite(), None)
+    assert run.configuration is not None
+    del run.configuration["solver"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        lines = _drawn(run)
+    np.testing.assert_array_equal(lines["Gyroscope x (real)"], 2e-3)
+
+
+def test_partial_configuration_with_other_model_shows_estimates_only() -> None:
+    # The plant estimates the magnetometer bias, the filter model the gyroscope bias.
+    run = _run(_satellite(estimate_gyro=False), _satellite(bias=0.0))
+    assert run.configuration is not None
+    del run.configuration["solver"]
+    with pytest.warns(UserWarning, match="model satellite was not saved"):
         lines = _drawn(run, ylabel="Bias")
     assert list(lines) == [f"estimated_sensor_biases {i} (est)" for i in range(3)]
