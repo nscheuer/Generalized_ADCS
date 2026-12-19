@@ -357,7 +357,7 @@ struct ModeTree<'a> {
 }
 
 impl<'a> ModeTree<'a> {
-    fn new(top_modes: &'a [Mode]) -> Self {
+    fn new(top_modes: &'a [Mode]) -> Result<Self, String> {
         let mut tree = Self {
             by_name: top_modes.iter().map(|m| (m.name.clone(), m)).collect(),
             names: Vec::new(),
@@ -372,10 +372,16 @@ impl<'a> ModeTree<'a> {
             }
             for submode in &mode.submodes {
                 let name = format!("{}.{}", mode.name, submode.name);
+                if let Some(child) = submode.submodes.first() {
+                    return Err(format!(
+                        "OBC supports at most two mode levels. Flatten {name}.{} before simulation.",
+                        child.name
+                    ));
+                }
                 tree.add_leaf(name, submode, Some(mode), root);
             }
         }
-        tree
+        Ok(tree)
     }
 
     fn add_leaf(&mut self, name: String, leaf: &'a Mode, parent: Option<&'a Mode>, root: usize) {
@@ -1059,7 +1065,7 @@ pub fn prepare_obc_with_rw_limits(
         mtqs: mtq_names,
         thrusters: thruster_names,
     };
-    let tree = ModeTree::new(&sm.modes);
+    let tree = ModeTree::new(&sm.modes)?;
 
     let mut rt = disabled_runtime();
     rt.enabled = true;
@@ -1223,11 +1229,14 @@ fn enter_state(
         }
     }
     refresh_next_timed(target, obc, work);
-    // A latched fault suspends monitoring, so no ACE window can span it.
-    // Keep uninterrupted windows across normal submode switches.
-    if work[3] != 0.0 || obc.states.root[prev] != obc.states.root[target] {
-        for slot in work.iter_mut().skip(after_base + obc.timers.count) {
-            *slot = -1.0;
+    // Each ACE timer follows its monitor's scope. A latched fault suspends all monitors.
+    for (i, &slot) in obc.faults.monitor_ace_slot.iter().enumerate() {
+        if slot >= 0
+            && (work[3] != 0.0
+                || !obc.faults.monitor_scope[i][prev]
+                || !obc.faults.monitor_scope[i][target])
+        {
+            work[slot as usize] = -1.0;
         }
     }
     let adcs_m = obc.states.adcs_mode[target];

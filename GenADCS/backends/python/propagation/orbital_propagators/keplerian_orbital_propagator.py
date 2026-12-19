@@ -5,6 +5,7 @@ import math
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
@@ -100,10 +101,11 @@ class KeplerianOrbitalPropagator:
         position, velocity = keplerian_step(
             state.orbit.position, state.orbit.velocity, mu, self.dt
         )
-        orbit = OrbitalState.from_cartesian(
+        orbit = stepped_orbit(
+            OrbitalState.from_cartesian,
+            state.orbit,
+            self.dt,
             position,
             velocity,
-            state.orbit.julian_date + self.dt / 86400.0,
-            state.orbit.ephemeris,
         )
         return State(state.attitude, orbit, state.internal)

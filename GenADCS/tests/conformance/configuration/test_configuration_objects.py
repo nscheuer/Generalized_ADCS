@@ -265,14 +265,26 @@ def test_python_only_propagators_round_trip_and_are_refused_elsewhere(tmp_path) 
 
 
 @pytest.mark.parametrize("target", ("python", "cpp", "rust"))
-def test_initial_states_round_trip(api, target, tmp_path) -> None:
+def test_initial_states_round_trip(api: SimpleNamespace, target: str, tmp_path: Path) -> None:
     other = load_backend(target)
     env = environment(api)
     other_env = codecs.decode_environment(codecs.encode_environment(env), other.backend)
-    for state in (cartesian_state(api), keplerian_state(api)):
+    # Two 15 μs steps straddling a save advance the rounded JD by one tick.
+    dt = 15e-6
+    first = api.propagation.KeplerianOrbitalPropagator(dt)
+    stepped = first.step(cartesian_state(api), env, api.config.DynamicsConfig())
+    # The C++ Kepler wrapper returns a Python State. Restore the native
+    # representation before the test's same-backend field comparisons.
+    if not isinstance(stepped, api.state.State):
+        stepped = api.state.State.from_python(stepped)
+    for state in (cartesian_state(api), keplerian_state(api), stepped):
         block = through_hdf5(codecs.encode_state(state, env), tmp_path)
         rebuilt = codecs.decode_state(block, other_env, other.backend)
         assert rebuilt.orbit.julian_date == EPOCH_JD
+        if state is stepped:
+            second = other.propagation.KeplerianOrbitalPropagator(dt)
+            continued = second.step(rebuilt, other_env, other.config.DynamicsConfig())
+            assert continued.orbit.julian_date == EPOCH_JD + 2 * dt / 86400.0
         for name in ("position", "velocity"):
             ours = np.asarray(getattr(state.orbit, name), dtype=float)
             theirs = np.asarray(getattr(rebuilt.orbit, name), dtype=float)
