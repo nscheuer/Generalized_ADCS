@@ -531,6 +531,20 @@ impl ControlLoopContext {
         deliver(requested_dipole, &self.plant_mtq_max, applied_dipole);
     }
 
+    /// sync_actuator_enable clears disabled requests before the estimator
+    /// samples. An already-zero request does not split the prediction.
+    fn masks_command(&self) -> bool {
+        fn cuts(enabled: &[bool], commands: &[f64]) -> bool {
+            enabled
+                .iter()
+                .zip(commands)
+                .any(|(&on, &u)| !on && u != 0.0)
+        }
+        self.has_ctrl
+            && (cuts(&self.rw_enabled, &self.wheel_commands)
+                || cuts(&self.mtq_enabled, &self.dipole_commands))
+    }
+
     fn sync_hardware(
         &mut self,
         sampler: &mut SimulationSampler,
@@ -881,14 +895,17 @@ impl ControlLoopContext {
         if hw_dirty {
             // The new mask governs the next interval. Save the old commands
             // before sync_hardware clears any disabled wheels or dipoles too.
-            if self.dt_ctrl > 0.0
-                && t > sampler.previous_time
-                && runtime.thruster_enabled != self.thruster_enabled
-                && self.slot_processes.iter().flatten().any(|m| m.flags & THRUSTER != 0)
-            {
-                sampler.end_thruster_interval(
-                    t, y, runtime, &self.thruster_enabled, self.requested_commands(),
-                );
+            if self.dt_ctrl > 0.0 && t > sampler.previous_time {
+                let cutoff = self.masks_command();
+                let thruster_change = runtime.thruster_enabled != self.thruster_enabled;
+                if self
+                    .slot_processes
+                    .iter()
+                    .flatten()
+                    .any(|model| cutoff || (thruster_change && model.flags & THRUSTER != 0))
+                {
+                    sampler.end_command_interval(t, y, runtime, cutoff, self.requested_commands());
+                }
             }
             self.sync_hardware(sampler, runtime);
         }

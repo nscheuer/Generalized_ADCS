@@ -20,6 +20,9 @@ from GenADCS.backends.shared._runtime_spec import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
     THRUSTER,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
+    ORBIT_NONE,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
 )
@@ -47,7 +50,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     UNAVAILABLE,
     HOLD_COMMAND,
     ZERO_COMMAND,
+    PREDICTION_GAP,
+    ATTITUDE_STARTED,
+    held_gap_inputs,
     prediction_interval,
+    select_actuator_changes,
     NUMERICAL_FAILURE,
     EstimatorLive,
     EstimatorRuntime,
@@ -214,6 +221,7 @@ def estimator_tick(
     row = history_index(index, history_every, estimates.shape[0])
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     changes = est_rt.thruster_changes
+    select_actuator_changes(changes, est_rt.models[est_idx])
     if orbit_rt is not None and orbit_rt.wheels.speed.size:
         # A filter can use its own rotor calibration, distinct from the
         # controller's. Keep truth q and w only for error diagnostics.
@@ -221,9 +229,9 @@ def estimator_tick(
         if process[0][0]:
             y = y.copy()
             y[13:] = process[4] * orbit_rt.wheels.speed
-            if changes.size and process[0][1] & THRUSTER:
+            if changes.size:
                 start = (
-                    1 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
+                    2 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
                 )
                 # Boundaries strictly inside the interval use the previous
                 # reading. A change at this tick can use the new sample.
@@ -233,7 +241,7 @@ def estimator_tick(
                     else:
                         changes[j, start + 13 :] *= process[4]
     augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
-    if (not augmented or est_work[TERMINAL]) and live.previous_wheel_momenta.size:
+    if (kind == EST_NONE or est_work[TERMINAL]) and live.previous_wheel_momenta.size:
         # A later switch to an augmented filter predicts over just one tick.
         live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
     if kind == EST_NONE:
@@ -258,11 +266,12 @@ def estimator_tick(
         needs_orbit = process[0][0] != 0 and ((flags & ~THRUSTER) != 0 or p.mtq_axes.shape[0] > 0)
         # Navigation can become available at this tick, after the start of
         # an interval that still needs to be replayed by the process model.
+        gap = est_work[PREDICTION_GAP]
         missing_boundary = False
-        if needs_orbit and changes.size and flags & THRUSTER:
-            start = 1 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
+        if needs_orbit and changes.size:
+            start = 2 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
             for j in range(1, int(changes[0, 0]) + 1):
-                if changes[j, 0] < time and not np.isfinite(changes[j, start + 7]):
+                if not time_reached(changes[j, 0], time) and not np.isfinite(changes[j, start + 7]):
                     missing_boundary = True
                     break
         for i in range(sensor_config.code.size):
@@ -273,8 +282,38 @@ def estimator_tick(
                 SENSOR_FINE_EARTH_SENSOR,
             ):
                 needs_orbit = True
-        if missing_boundary or (missing_orbit and needs_orbit):
-            if orbit_rt.sources.strict:
+        blocked = missing_orbit and needs_orbit
+        if process[0][0] and dt > 0.0 and (blocked or gap > 0):
+            # Without an intermediate fix, only uninterrupted commands
+            # can be propagated over more than one sensor period.
+            if not held_gap_inputs(changes, p, flags, gap == 0):
+                missing_boundary = True
+            if blocked and changes.size and changes[0, 0] and not time_reached(changes[1, 0], time):
+                missing_boundary = True
+        if missing_boundary:
+            gap = -1
+        determination = kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
+        if (
+            gap < 0
+            and not determination
+            and not est_work[ATTITUDE_STARTED]
+            and not est_work[FAULT_AGE]
+            and not missing_orbit
+        ):
+            # First fix after changing commands. The filter still holds its prior.
+            # Apply this tick's measurements at dt=0 without replaying earlier inputs.
+            if changes.size:
+                changes[0, 0] = 0
+            gap = 0
+            est_work[PREDICTION_GAP] = 0
+            dt = 0.0
+        # A fresh absolute solution can replace an unrecoverable prior.
+        if blocked or (gap < 0 and not determination):
+            # A configured receiver can still supply the first fix.
+            waiting = (
+                orbit_rt.kind != ORBIT_NONE and missing_orbit and not est_work[ATTITUDE_STARTED]
+            )
+            if orbit_rt.sources.strict and not waiting:
                 raise ValueError(
                     "Attitude estimator needs orbit. satellite, ADCS mode, t=",
                     orbit_rt.sources.member,
@@ -286,9 +325,27 @@ def estimator_tick(
             est_work[UNAVAILABLE] = 1
             if changes.size:
                 changes[0, 0] = 0
-            if live.previous_wheel_momenta.size:
+            n = live.previous_wheel_momenta.size
+            if dt > 0.0:
+                if gap == 0 and n and changes.size:
+                    # Leave the latest sample live in case another filter
+                    # resets to its own prior before navigation returns.
+                    changes[0, -n:] = live.previous_wheel_momenta
+                est_work[PREDICTION_GAP] = gap + 1 if gap >= 0 else -1
+            if n:
                 live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
             return ZERO_COMMAND
+        # Keep time and the recording index on the physical sensor clock.
+        # Only the prediction interval starts at the last usable estimate.
+        if gap > 0:
+            dt *= gap + 1
+            n = live.previous_wheel_momenta.size
+            if augmented and n and changes.size:
+                live.previous_wheel_momenta[:] = changes[0, -n:]
+            est_work[PREDICTION_GAP] = 0
+    if not augmented and live.previous_wheel_momenta.size:
+        live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+    est_work[ATTITUDE_STARTED] = 1
     skipped_before = np.any(live.skipped > 0.0)
     # Numba only supports catching Exception. Limit the boundary to the
     # built-in numerical kernels, after collecting references, preparing the
@@ -475,6 +532,7 @@ def estimator_tick(
         est_work[TERMINAL] = est_idx
         return _unavailable(est_work, changes)
     if status > 0:
+        est_work[PREDICTION_GAP] = 0
         est_work[ACQUIRED] = 1
         est_work[FAULT_AGE] = 0
         est_work[UNAVAILABLE] = 0

@@ -70,8 +70,8 @@ public:
   void set_sensor_enabled(const std::vector<bool> &enabled);
   void set_ignore_thruster_force(bool ignore) { sensors_.set_ignore_thruster_force(ignore); }
   // Close a held-torque interval before an actuator mask takes effect.
-  void remember_thruster_switch(const Vector &state, double time,
-                                const std::vector<bool> &next_enabled);
+  void remember_actuator_switch(const Vector &state, double time, const std::vector<bool> &wheels,
+                                const std::vector<bool> &rods, const std::vector<bool> &thrusters);
   const Eigen::VectorXd &readings() const { return readings_; }
   /// Latest signed encoder readings (rad/s), unavailable before the first sample.
   const Vector &wheel_speeds() const { return wheel_speeds_; }
@@ -119,6 +119,7 @@ private:
   bool recover_ = false;
   std::size_t satellite_index_ = 0;
   bool missing_attitude_orbit(double time) const;
+  bool prediction_inhibited(double time);
   void update_attitude(const Vector &state, double time);
   void check_solution();
   const char *estimator_name() const;
@@ -151,16 +152,29 @@ private:
   /// Dynamics model of the live filter, built from that estimator's own
   /// options when it is loaded; empty keeps constant-rate prediction.
   std::optional<omni::hardware::estimator::ProcessModel> process_;
-  struct ThrusterBoundary {
+  struct ActuatorBoundary {
     double time;
     Vector state;
     Vector commands;
     std::vector<bool> enabled;
+    bool command_cut;
+    bool applies(bool use_thrusters) const { return command_cut || use_thrusters; }
   };
   // Only changes since the last estimator tick. The filter selected at the
   // next tick decides whether to replay these prediction intervals.
   bool tracks_thrusters_ = false;
-  std::vector<ThrusterBoundary> thruster_boundaries_;
+  std::vector<ActuatorBoundary> actuator_boundaries_;
+  // A navigation gap can be replayed as one continuous hold. Never
+  // reconstruct an interior change of inputs from a later fix.
+  struct PredictionGap {
+    double start;
+    Vector commands;
+    std::vector<bool> thrusters;
+    Vector wheel_momenta;
+    bool history_lost = false;
+  };
+  std::optional<PredictionGap> prediction_gap_;
+  bool attitude_started_ = false; // Run-wide, including across mode switches.
   bool uses_wheel_impulse() const;
   void predict_augmented_interval(
       double dt, const omni::hardware::estimator::ProcessInputs &inputs);

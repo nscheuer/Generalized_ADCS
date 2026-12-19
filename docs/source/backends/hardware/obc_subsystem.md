@@ -241,7 +241,6 @@ at setup if a consumer in any mode needs momentum. For `"measured"`, fit
 each physical wheel with a [speed sensor](actuators.md). The OBC reads
 the last completed sample. The controller can use a new reading later
 on the same tick.
-
 At time zero the OBC runs before the first sensor sample. A comparison
 waiting for a wheel encoder or a gyro used by QUEST, TRIAD or REQUEST is
 unknown, even with `on_missing="raise"`. It cannot trip a fault monitor,
@@ -250,14 +249,23 @@ tick a missing reading, for example from a disabled sensor, follows
 `on_missing` as usual. This startup rule does not postpone checks for a
 missing attitude, navigation solution, covariance or reference rate.
 
-With `on_missing="raise"`, a required input that is unavailable stops the run.
-For a mission that deliberately waits for acquisition, choose
+An attitude estimator can wait for a configured receiver's first fix
+under either policy. This exception applies to the estimator itself.
+With `on_missing="raise"`, a controller or OBC condition that needs the
+missing orbit still stops the run. To inhibit those actions instead, choose
 `on_missing="inhibit"`. Unknown comparisons cannot select a mode, and a
 dependent controller requests zero until it has the inputs it needs.
 Independent telecommands, valid alternative transitions and sensor-only
 controllers can still run. A numerical estimator failure follows the separate
 fault policy below. The OBC uses the prior or the most recent completed
 update. A controller can use a measurement made later on that same tick.
+
+For example, B-cross can change the magnetic dipole while an attitude
+filter waits for its first GNSS fix. If those commands cannot be replayed,
+the filter starts from its prior at the fix and uses the current readings.
+With constant commands it predicts over the full wait. This [startup
+rule](estimator.md) applies only before the first attitude update. It
+cannot reset a running or failed filter.
 
 For a fleet, pass one selection or a list with one per member. The saved run
 configuration records the selection for replay. Physics, sensor generation

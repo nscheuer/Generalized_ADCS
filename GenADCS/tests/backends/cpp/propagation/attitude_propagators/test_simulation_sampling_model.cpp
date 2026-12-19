@@ -366,7 +366,7 @@ void wheel_momentum_spans_a_thruster_switch() {
   // The wheel fills just as the thruster switches off. Its request stays
   // unchanged but its momentum stays at the limit for the next half second.
   state[15] = 0.05;
-  sampler.remember_thruster_switch(state, 0.25, {false});
+  sampler.remember_actuator_switch(state, 0.25, {}, {}, {false});
   r.thruster_enabled = {false};
   sampler.switch_estimator(&filter, true);
   sampler.sample(state, 0.75, 1);

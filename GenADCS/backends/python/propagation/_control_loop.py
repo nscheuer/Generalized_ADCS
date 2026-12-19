@@ -53,7 +53,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     UNAVAILABLE,
     GYRO_VALID,
     build_estimator_table,
-    end_thruster_interval,
+    end_actuator_interval,
     snapshot_thrusters,
     thruster_history,
 )
@@ -864,8 +864,16 @@ def step_obc_and_sm(
             elif orbit_rt.sources.selected:
                 navigation = np.full(6, np.nan)
         measured = orbit_rt.wheels.speed if orbit_rt is not None else None
-        end_thruster_interval(
-            thruster_changes, old_thrusters, elapsed_s, y, runtime, navigation, measured
+        end_actuator_interval(
+            thruster_changes,
+            old_thrusters,
+            rw_enabled,
+            mtq_enabled,
+            elapsed_s,
+            y,
+            runtime,
+            navigation,
+            measured,
         )
         sync_actuator_enable(
             rw_enabled,
