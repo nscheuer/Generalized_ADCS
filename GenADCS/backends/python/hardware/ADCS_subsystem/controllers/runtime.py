@@ -348,7 +348,6 @@ def sync_actuator_enable(
             ctrl_rt.null_basis[r, c] = null_basis_act[j, c]
 
 
-@njit(cache=True, nogil=True)
 def step_controller(
     ctrl_idx: int,
     dt_ctrl: float,

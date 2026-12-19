@@ -9,7 +9,7 @@ import math
 from typing import Any, cast
 
 import numpy as np
-from numba import config, literal_unroll, njit, typed, typeof
+from numba import config, njit, typed, typeof
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.shared.onboard_inputs import (

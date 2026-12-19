@@ -476,7 +476,6 @@ def pointing_roll(index: int, kinds: np.ndarray, params: np.ndarray) -> int:
     return -1
 
 
-@njit(cache=True, nogil=True)
 def evaluate_goal(
     goal_idx: int,
     goal_kinds: np.ndarray,
