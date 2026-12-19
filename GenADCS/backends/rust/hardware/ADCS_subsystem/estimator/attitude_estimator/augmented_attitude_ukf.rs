@@ -506,6 +506,12 @@ pub(crate) fn propagate_sigma_points_augmented(
         || aug_meta.estimate_residual_dipole
         || aug_meta.estimate_external_torque;
 
+    use super::augmented_attitude_mekf::InertiaSolve;
+    let fixed = if dynamic_mode && !aug_meta.estimate_inertia {
+        Some(InertiaSolve::new(&[], aug_meta, nominal_inertia)?)
+    } else {
+        None
+    };
     for k in 0..pts.q_pts.len() {
         clamp_inertia_augmented(&mut pts.aug_pts[k], aug_meta);
         let (q, w) = (pts.q_pts[k], pts.w_pts[k]);
@@ -513,12 +519,19 @@ pub(crate) fn propagate_sigma_points_augmented(
             let increment = rotation_to_q([-w[0] * dt, -w[1] * dt, -w[2] * dt]);
             pts.q_pts[k] = normalize(mul(increment, q));
         } else {
+            let local;
+            let factor = if let Some(factor) = &fixed {
+                factor
+            } else {
+                local = InertiaSolve::new(&pts.aug_pts[k], aug_meta, nominal_inertia)?;
+                &local
+            };
             (pts.q_pts[k], pts.w_pts[k]) = rk4_propagate_state(
                 q,
                 w,
                 &pts.aug_pts[k],
                 aug_meta,
-                nominal_inertia,
+                factor,
                 applied_torque,
                 wheel_momentum,
                 mag_field_i,
