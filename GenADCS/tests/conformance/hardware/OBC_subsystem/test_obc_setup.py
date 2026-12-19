@@ -146,9 +146,10 @@ def _obc(seed: int) -> OBCSubsystem:
             for _ in range(rng.randint(0, 3))
         ]
 
+    pointing_modes = ("a", "x") if any("x" in subs for subs in submodes.values()) else ("a",)
     monitors = (
         AngularRateMonitor(0.2, name="rate"),
-        ACEMonitor(0.15, name="pointing", duration=1.2, modes=("a", "x")),
+        ACEMonitor(0.15, name="pointing", duration=1.2, modes=pointing_modes),
         WheelSaturationMonitor(0.9, name="wheels", target_mode=rng.choice(targets)),
         ACEMonitor(0.3, name="lost", duration=2.1, target_mode=rng.choice(targets)),
     )
