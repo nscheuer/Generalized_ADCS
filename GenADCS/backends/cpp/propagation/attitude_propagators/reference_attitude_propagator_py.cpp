@@ -9,8 +9,9 @@ using omni::propagation::ReferenceAttitudeMode;
 using omni::propagation::ReferenceAttitudePropagator;
 
 void bind_reference_attitude_propagator(py::module_ &module) {
-  py::class_<ReferenceAttitudePropagator>(module,
-                                           "ReferenceAttitudePropagator")
+  py::class_<ReferenceAttitudePropagator>(module, "ReferenceAttitudePropagator",
+                                          "Prescribed nadir, along-track or Sun pointing for a "
+                                          "Keplerian orbit.")
       .def(py::init([](double dt, const std::string &mode) {
              return ReferenceAttitudePropagator(
                  dt, ReferenceAttitudePropagator::parse_mode(mode));

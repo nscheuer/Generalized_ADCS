@@ -4,6 +4,7 @@ use pyo3::prelude::*;
 use super::super::{dynamics_py, Runtime};
 use super::rk4_attitude_propagator::attitude_rk4;
 
+/// Advance attitude by dt seconds from UTC Julian date jd with the orbit held fixed.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,runtime))]
 pub(crate) fn rk4_attitude_step(

@@ -20,6 +20,14 @@ fn covariance_values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<Vec<f64>>> {
         .extract()
 }
 
+/// Gaussian noise with a covariance, an optional mean and optional bounds on the sample. apply
+/// returns value + clip(mean + L z, lower, upper), where L is the Cholesky factor of the covariance
+/// and z a standard normal vector.
+///
+/// Create the model. covariance is a square positive-definite matrix, or None for a model that
+/// cannot sample. mean is a scalar or one value per axis and defaults to zero. bounds is a (lower,
+/// upper) pair that clips the noise sample, each a scalar or one value per axis; None means no
+/// clipping.
 #[pyclass(name = "Noise")]
 pub struct Noise {
     inner: NativeNoise,
@@ -122,6 +130,9 @@ impl Noise {
             None => Ok(py.None()),
         }
     }
+    /// Return value plus one noise sample. value is a vector whose length matches the covariance.
+    /// rng is an optional NumPy generator for the standard normal draw; None uses the seeded
+    /// sequence of the model. dt is not used. Raises NotImplementedError when no covariance is set.
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
         &mut self,

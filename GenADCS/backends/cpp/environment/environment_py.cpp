@@ -14,7 +14,8 @@ std::shared_ptr<const env::StarCatalogue> catalogue(const py::object &value) {
 } // namespace
 
 void bind_environment(py::module_ &module) {
-  py::class_<env::Environment>(module, "Environment")
+  py::class_<env::Environment>(module, "Environment",
+                               "Container of the environment models used by a simulation.")
       .def(py::init([](std::shared_ptr<env::PlanetaryBody> body,
                        std::shared_ptr<env::AtmosphericModel> atmosphere,
                        std::shared_ptr<env::MagneticFieldModel> magnetic,
@@ -26,7 +27,11 @@ void bind_environment(py::module_ &module) {
            }),
            py::arg("planetary_body") = nullptr, py::arg("atmosphere") = nullptr,
            py::arg("magnetic_field") = nullptr, py::arg("j_gravity") = nullptr,
-           py::arg("ephemeris") = nullptr, py::arg("star_catalogue") = py::none())
+           py::arg("ephemeris") = nullptr, py::arg("star_catalogue") = py::none(),
+           "Create the container. planetary_body defaults to Earth. atmosphere, magnetic_field "
+           "and ephemeris are optional models. j_gravity holds zonal coefficients that take "
+           "effect only through a ZonalForceModel in the dynamics. star_catalogue is the default "
+           "sky for star trackers that require a minimum star count.")
       .def_readwrite("planetary_body", &env::Environment::planetary_body)
       .def_readwrite("atmosphere", &env::Environment::atmosphere)
       .def_readwrite("magnetic_field", &env::Environment::magnetic_field)

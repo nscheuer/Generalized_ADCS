@@ -18,10 +18,14 @@ namespace py = pybind11;
 namespace env = omni::environment;
 
 void bind_magnetic_field_model_igrf14_igrf14(py::module_ &module) {
-  py::class_<env::IGRF14, env::MagneticFieldModel,
-             std::shared_ptr<env::IGRF14>>(module, "IGRF14")
-      .def(py::init<>())
-      .def("field", &env::IGRF14::field, py::arg("position_inertial_m"), py::arg("epoch_jd"))
+  py::class_<env::IGRF14, env::MagneticFieldModel, std::shared_ptr<env::IGRF14>>(
+      module, "IGRF14", "IGRF-14 geomagnetic field model with the bundled coefficients.")
+      .def(py::init<>(), "Load the bundled IGRF-14 coefficients.")
+      .def("field", &env::IGRF14::field, py::arg("position_inertial_m"), py::arg("epoch_jd"),
+           "Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian "
+           "date (UTC). Same as field_inertial_tesla.")
       .def("field_inertial_tesla", &env::IGRF14::field_inertial_tesla,
-           py::arg("position_inertial_m"), py::arg("epoch_jd"));
+           py::arg("position_inertial_m"), py::arg("epoch_jd"),
+           "Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian "
+           "date (UTC).");
 }

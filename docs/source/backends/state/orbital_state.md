@@ -66,10 +66,16 @@ Reference: D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
 SGP4 at its epoch (or at the UTC `julian_date`) and returns the GCRF state in
 metres and metres per second (see
 [Orbital Propagators](../propagation/orbital_propagators.md)).
-`to_tle(satellite_number=99999, classification="U")` formats the osculating
-elements of the state as TLE lines with B\* = 0. A TLE holds SGP4 mean
-elements, so these lines are an approximation, not an SGP4 fit; `fit_tle` in
-the propagation package fits one.
+
+`to_tle(satellite_number=99999, classification="U")` rotates the GCRF
+position and velocity into TEME at the state epoch. The frame rotation uses
+Terrestrial Time (TT), while the printed epoch stays in UTC. Export supports
+UTC dates from 1 January 1972 (start of the leap-second table) through 2056
+(the last year representable in the two-digit TLE epoch).
+
+The output uses osculating elements with B\* = 0. Propagating these lines
+with SGP4 can miss the input position by kilometres even at the epoch.
+Use `fit_tle` in the propagation package to fit SGP4 mean elements.
 
 ## Celestial body positions
 

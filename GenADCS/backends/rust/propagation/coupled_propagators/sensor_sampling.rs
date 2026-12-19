@@ -1745,6 +1745,7 @@ fn samples_to_pydict(
     Ok(result.into())
 }
 
+/// Sample states at elapsed times (s) from UTC Julian date epoch with interval in seconds.
 #[pyfunction]
 #[pyo3(signature=(times, states, epoch, interval, runtime, sensors, environment, seed=0, estimator=None, nees=false))]
 #[allow(clippy::too_many_arguments)]

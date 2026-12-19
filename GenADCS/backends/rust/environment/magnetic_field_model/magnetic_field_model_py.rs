@@ -1,5 +1,7 @@
 use super::*;
 
+/// Base class of the geomagnetic field models. A model returns the magnetic field in GCRF axes
+/// (tesla) at a GCRF position (m) and a Julian date (UTC).
 #[pyclass(subclass)]
 pub(super) struct MagneticFieldModel;
 
@@ -10,30 +12,41 @@ impl MagneticFieldModel {
         Self
     }
 
-    fn field_inertial_tesla(&self, _position_inertial_m: &PyAny, _epoch_jd: f64) -> PyResult<()> {
+    /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
+    fn field_inertial_tesla(&self, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<()> {
+        // The arguments carry the Python backend's names. This base class reads none.
+        let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
         ))
     }
 
+    /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
     fn field_and_rate_inertial_tesla(
         &self,
-        _position_inertial_m: &PyAny,
-        _velocity_inertial_m_s: &PyAny,
-        _epoch_jd: f64,
+        position_inertial_m: &PyAny,
+        velocity_inertial_m_s: &PyAny,
+        epoch_jd: f64,
     ) -> PyResult<()> {
+        let _ = (position_inertial_m, velocity_inertial_m_s, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
         ))
     }
 
-    fn field(&self, _position_inertial_m: &PyAny, _epoch_jd: f64) -> PyResult<()> {
+    /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
+    fn field(&self, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<()> {
+        let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
         ))
     }
 }
 
+/// Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian date (UTC)
+/// for one set of internal Gauss coefficients. g and h are 2-D arrays in nT indexed (n, m) with at
+/// least nmax + 1 rows and columns and with the Schmidt factors folded in, as read_shc returns
+/// them.
 #[pyfunction]
 #[pyo3(signature = (position_inertial_m, epoch_jd, g, h, nmax))]
 pub(super) fn magnetic_field_inertial_tesla(

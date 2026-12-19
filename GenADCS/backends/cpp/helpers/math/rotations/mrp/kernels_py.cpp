@@ -24,7 +24,12 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_mrp_kernels(py::module_ &module) {
-  module.def("mrp_to_quaternion", &rotations::mrp_to_quaternion_parameters, py::arg("parameters"));
-  module.def("quaternion_to_mrp", &rotations::quaternion_to_mrp_parameters, py::arg("quaternion"));
-  module.def("mrp_shadow_set", &rotations::mrp_shadow_set, py::arg("parameters"));
+  module.def("mrp_to_quaternion", &rotations::mrp_to_quaternion_parameters, py::arg("parameters"),
+             "Return the unit scalar-first Hamilton quaternion of modified Rodrigues parameters.");
+  module.def("quaternion_to_mrp", &rotations::quaternion_to_mrp_parameters, py::arg("quaternion"),
+             "Return the modified Rodrigues parameters v / (1 + w) of a scalar-first Hamilton "
+             "quaternion (w, v), after normalizing it and making w non-negative.");
+  module.def("mrp_shadow_set", &rotations::mrp_shadow_set, py::arg("parameters"),
+             "Return the shadow set -p / (p . p) of modified Rodrigues parameters p. Raises "
+             "ValueError for the identity.");
 }

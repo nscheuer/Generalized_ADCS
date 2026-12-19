@@ -3,6 +3,9 @@ use pyo3::prelude::*;
 
 use super::orbital_solver::OrbitalSolverConfig;
 
+/// Wrapper around an orbital propagator for split-mode simulation.
+///
+/// Create the solver from an orbital propagator; its dt is the step in seconds.
 #[pyclass(name = "OrbitalSolver")]
 pub struct PyOrbitalSolver {
     propagator: PyObject,
