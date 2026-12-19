@@ -202,7 +202,15 @@ def test_single_import_backend_switch_differential() -> None:
     results = {}
     for key, backend_arg in (("python", "Python"), ("cpp", "cpp"), ("rust", "rust")):
         results[key] = GenADCS.simulate(
-            sat, env, dyn, state, solver, backend=backend_arg, resultsformat=fmt, seed=42
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=backend_arg,
+            resultsformat=fmt,
+            seed=42,
+            onboard_inputs=GenADCS.OnboardInputs(orbit="ideal"),
         )
     _assert_results_match(results)
     ref = results["python"].satellites["sat_000"]

@@ -6,7 +6,7 @@ use nalgebra::{Matrix3, RowVector3};
 use super::bfield_goal_base::GoalFieldModel;
 
 /// Default Earth gravitational parameter (m^3 / s^2).
-pub const DEFAULT_MU: f64 = 3.986004415e14;
+pub const DEFAULT_MU: f64 = crate::earth_constants::EARTH_MU_M3_S2;
 
 /// Result of evaluating an attitude-reference goal: `(quaternion, body_rate)`.
 pub type GoalReference = (Option<[f64; 4]>, Option<[f64; 3]>);
@@ -198,7 +198,12 @@ pub(crate) fn shortest_arc_goal_quaternion(
     }
 
     let c = vec_dot(u_b, body_dir);
-    let dq = if c < -1.0 + 1e-12 {
+    let v = vec_cross(u_b, body_dir);
+    let sin2 = vec_dot(v, v);
+    // Near opposition 1 + cos(theta) can round to zero while the axis
+    // is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.
+    let tol = 4.0 * f64::EPSILON;
+    let dq = if c < 0.0 && sin2 <= tol * tol {
         let e = if body_dir[0].abs() < 0.9 {
             [1.0, 0.0, 0.0]
         } else {
@@ -208,8 +213,8 @@ pub(crate) fn shortest_arc_goal_quaternion(
         let k = vec_scale(k_raw, 1.0 / vec_norm(k_raw));
         [0.0, k[0], k[1], k[2]]
     } else {
-        let v = vec_cross(u_b, body_dir);
-        let raw = [1.0 + c, v[0], v[1], v[2]];
+        let scalar = if c < 0.0 { sin2 / (1.0 - c) } else { 1.0 + c };
+        let raw = [scalar, v[0], v[1], v[2]];
         let n = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]).sqrt();
         [raw[0] / n, raw[1] / n, raw[2] / n, raw[3] / n]
     };

@@ -84,6 +84,7 @@ from .helpers.random.philox import validate_seed
 from .propagation.coupled_propagators._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
     check_integration_state,
+    refresh_body_disturbances,
 )
 from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
@@ -355,7 +356,7 @@ def simulate_constellation(
                 "simulations; give each satellite one subsystem estimator"
             )
 
-    check_fleet_biases(resultsformat, sat_list, model_list)
+    check_fleet_biases(resultsformat, sat_list, entries_by_satellite)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     if synchronous:
@@ -595,6 +596,8 @@ def simulate_constellation(
             else est_inherit
         )
         switch_estimator(est_idx, act_adcs_mode, True, est_work, est_rt, live)
+        if rt.disturbance_factors.shape[0]:
+            refresh_body_disturbances(rt, sat_seed, 0)
         if s_every:
             sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
             orbit = orbit_tick(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])

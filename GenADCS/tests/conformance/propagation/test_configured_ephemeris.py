@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     ADCSSubsystem,
@@ -211,6 +212,7 @@ def test_sun_consumer_without_solar_forces(
         solver,
         backend=backend,
         resultsformat=fields,
+        onboard_inputs=OnboardInputs(attitude="ideal", orbit="ideal"),
     ).satellites["sat_000"]
     if case == "sensor":
         np.testing.assert_allclose(
@@ -276,6 +278,7 @@ def test_python_prediction_uses_native_sun_file(kernel: Path, source: str) -> No
         CoupledSolver(CoupledRK4Propagator(step), tf=step, progress=False),
         backend="Python",
         resultsformat=ResultsFormat(estimated_rate=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
     pressure = 1361.0 / 299_792_458.0 * (149_597_870_700.0 / (SUN_M[0] - POSITION[0])) ** 2
     assert result.estimated_rate is not None
@@ -300,6 +303,7 @@ def _obc_modes(
         CoupledSolver(CoupledRK4Propagator(1.0), tf=2.0, progress=False),
         backend=backend,
         resultsformat=ResultsFormat(obc_mode=True),
+        onboard_inputs=OnboardInputs(attitude="ideal", orbit="ideal"),
     ).satellites["sat_000"]
     return row.obc_mode[:, 0]
 

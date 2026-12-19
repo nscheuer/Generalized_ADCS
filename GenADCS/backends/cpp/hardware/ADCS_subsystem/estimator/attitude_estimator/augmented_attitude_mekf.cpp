@@ -45,6 +45,8 @@ Eigen::Matrix3d build_inertia(const Eigen::Matrix<double, 6, 1> &j6) {
   return j;
 }
 
+} // namespace
+
 Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                           const Eigen::VectorXd &aug_state,
                           const std::array<Eigen::Index, 8> &aug_meta,
@@ -80,45 +82,78 @@ Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
   return j.ldlt().solve(rhs);
 }
 
-std::pair<Eigen::Vector4d, Eigen::Vector3d> rk4_propagate_state(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-    const Eigen::VectorXd &aug_state,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt) {
-  const Eigen::Vector4d k1_q = quaternion_derivative(q, w);
-  const Eigen::Vector3d k1_w =
-      omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-                wheel_momentum, mag_field_i);
+Eigen::MatrixXd
+omega_dot_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                   const Eigen::VectorXd &aug_state, const std::array<Eigen::Index, 8> &aug_meta,
+                   const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+                   const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
+  const Eigen::Matrix3d j =
+      aug_meta[1] == 1 ? build_inertia(aug_state.segment<6>(aug_meta[2])) : nominal_inertia;
+  Eigen::MatrixXd jacobian = Eigen::MatrixXd::Zero(3, 6 + aug_state.size());
+  if (aug_meta[3] == 1 && mag_field_i.allFinite()) {
+    const Eigen::Index idx_d = aug_meta[4];
+    const Eigen::Matrix3d r_bi = quat(q).normalized().toRotationMatrix();
+    const Eigen::Matrix3d field_cross = skew(Eigen::Vector3d(r_bi * mag_field_i));
+    jacobian.leftCols<3>() = -(skew(Eigen::Vector3d(aug_state.segment<3>(idx_d))) * field_cross);
+    jacobian.middleCols(6 + idx_d, 3) = -field_cross;
+  }
+  jacobian.middleCols<3>(3) = skew(Eigen::Vector3d(j * w + wheel_momentum)) - skew(w) * j;
+  if (aug_meta[1] == 1) {
+    const Eigen::Vector3d wdot = omega_dot(q, w, aug_state, aug_meta, nominal_inertia,
+                                           applied_torque, wheel_momentum, mag_field_i);
+    for (int k = 0; k < 6; ++k) {
+      Eigen::Matrix<double, 6, 1> unit = Eigen::Matrix<double, 6, 1>::Zero();
+      unit[k] = 1.0;
+      const Eigen::Matrix3d e = build_inertia(unit);
+      // Fixed-size temporary, as in AugmentedProcess (GCC 15 -Wstringop-overread).
+      const Eigen::Vector3d column = -(e * wdot) - w.cross(e * w);
+      jacobian.block<3, 1>(0, 6 + aug_meta[2] + k) = column;
+    }
+  }
+  if (aug_meta[5] == 1) {
+    jacobian.middleCols(6 + aug_meta[6], 3) = Eigen::Matrix3d::Identity();
+  }
+  return j.ldlt().solve(jacobian);
+}
 
-  const Eigen::Vector4d q2 = normalize_q(q + 0.5 * dt * k1_q);
-  const Eigen::Vector3d w2 = w + 0.5 * dt * k1_w;
-  const Eigen::Vector4d k2_q = quaternion_derivative(q2, w2);
-  const Eigen::Vector3d k2_w =
-      omega_dot(q2, w2, aug_state, aug_meta, nominal_inertia, applied_torque,
-                wheel_momentum, mag_field_i);
+namespace {
+struct StageDerivative {
+  Eigen::Vector4d k_q;
+  Eigen::Vector3d k_w;
+  Eigen::MatrixXd d_q, d_w;
+};
 
-  const Eigen::Vector4d q3 = normalize_q(q + 0.5 * dt * k2_q);
-  const Eigen::Vector3d w3 = w + 0.5 * dt * k2_w;
-  const Eigen::Vector4d k3_q = quaternion_derivative(q3, w3);
-  const Eigen::Vector3d k3_w =
-      omega_dot(q3, w3, aug_state, aug_meta, nominal_inertia, applied_torque,
-                wheel_momentum, mag_field_i);
+// Rates of one standalone stage and their derivative along [tq; tw].
+StageDerivative
+standalone_stage(const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::MatrixXd &tq,
+                 const Eigen::MatrixXd &tw, const Eigen::VectorXd &aug_state,
+                 const std::array<Eigen::Index, 8> &aug_meta,
+                 const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+                 const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i) {
+  StageDerivative r;
+  r.k_q = quaternion_derivative(q, w);
+  r.k_w = omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
+                    mag_field_i);
+  const Eigen::MatrixXd jacobian = omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia,
+                                                      applied_torque, wheel_momentum, mag_field_i);
+  Eigen::Matrix4d omega = Eigen::Matrix4d::Zero();
+  omega.block<1, 3>(0, 1) = 0.5 * w.transpose();
+  omega.block<3, 1>(1, 0) = -0.5 * w;
+  omega.block<3, 3>(1, 1) = -0.5 * skew(w);
+  Eigen::Matrix<double, 4, 3> rate;
+  rate << q[1], q[2], q[3], -q[0], -q[3], q[2], q[3], -q[0], -q[1], -q[2], q[1], -q[0];
+  rate *= 0.5;
+  r.d_q = omega * tq + rate * tw;
+  // The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
+  const Eigen::Matrix<double, 3, 4> error = 4.0 * quaternion_error_basis(q).transpose();
+  r.d_w = jacobian.leftCols<3>() * (error * tq) + jacobian.middleCols<3>(3) * tw;
+  r.d_w.rightCols(aug_state.size()) += jacobian.rightCols(aug_state.size());
+  return r;
+}
 
-  const Eigen::Vector4d q4 = normalize_q(q + dt * k3_q);
-  const Eigen::Vector3d w4 = w + dt * k3_w;
-  const Eigen::Vector4d k4_q = quaternion_derivative(q4, w4);
-  const Eigen::Vector3d k4_w =
-      omega_dot(q4, w4, aug_state, aug_meta, nominal_inertia, applied_torque,
-                wheel_momentum, mag_field_i);
-
-  const Eigen::Vector4d q_next =
-      normalize_q(q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q));
-  const Eigen::Vector3d w_next =
-      w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w);
-  return {q_next, w_next};
+Eigen::Matrix4d normalization_jacobian(const Eigen::Vector4d &v) {
+  const double m = v.norm();
+  return Eigen::Matrix4d::Identity() / m - v * v.transpose() / (m * m * m);
 }
 
 Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
@@ -127,11 +162,11 @@ Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
                                          bool use_override) {
   Sensor s = sensor;
   if (use_override) {
-    if (sensor.code == 1) {
+    if (sensor.code == SENSOR_MAGNETOMETER) {
       s.bias = bias_override.head<3>();
-    } else if (sensor.code == 3) {
+    } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
       s.bias[0] = bias_override[0];
-    } else if (sensor.code == 4 || sensor.code == 5) {
+    } else if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
       s.bias[0] = bias_override[0];
       s.bias[1] = bias_override[1];
     }
@@ -182,14 +217,14 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
 
 int sensor_bias_width(int code) {
   switch (code) {
-  case 0:
+  case SENSOR_GYROSCOPE:
     return 3;
-  case 1:
+  case SENSOR_MAGNETOMETER:
     return 3;
-  case 3:
+  case SENSOR_COARSE_SUN_SENSOR:
     return 1;
-  case 4:
-  case 5:
+  case SENSOR_FINE_SUN_SENSOR:
+  case SENSOR_FINE_EARTH_SENSOR:
     return 2;
   default:
     return 0;
@@ -332,7 +367,7 @@ AugmentedConfig AugmentedAttitudeMEKF::build_augmented_config(
   Eigen::Index n_bias = 0;
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     if (sensors[static_cast<std::size_t>(i)].estimate_bias) {
-      if (sensors[static_cast<std::size_t>(i)].code == 2) {
+      if (sensors[static_cast<std::size_t>(i)].code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
         throw std::invalid_argument(
             "AutonomousStarTracker has no bias states; set estimate_bias=False");
       }
@@ -423,6 +458,50 @@ AugmentedConfig AugmentedAttitudeMEKF::build_augmented_config(
   return cfg;
 }
 
+StandaloneTransition rk4_transition_state(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                          const Eigen::VectorXd &aug_state,
+                                          const std::array<Eigen::Index, 8> &aug_meta,
+                                          const Eigen::Matrix3d &nominal_inertia,
+                                          const Eigen::Vector3d &applied_torque,
+                                          const Eigen::Vector3d &wheel_momentum,
+                                          const Eigen::Vector3d &mag_field_i, double dt) {
+  const Eigen::Index n = 6 + aug_state.size();
+  Eigen::MatrixXd tq = Eigen::MatrixXd::Zero(4, n), tw = Eigen::MatrixXd::Zero(3, n);
+  tq.leftCols<3>() = quaternion_error_basis(q);
+  tw.middleCols<3>(3).setIdentity();
+  auto stage = [&](const Eigen::Vector4d &qs, const Eigen::Vector3d &ws, const Eigen::MatrixXd &a,
+                   const Eigen::MatrixXd &b) {
+    return standalone_stage(qs, ws, a, b, aug_state, aug_meta, nominal_inertia, applied_torque,
+                            wheel_momentum, mag_field_i);
+  };
+  const StageDerivative s1 = stage(q, w, tq, tw);
+  const Eigen::Vector4d v2 = q + 0.5 * dt * s1.k_q;
+  const Eigen::Vector4d q2 = normalize_q(v2);
+  const Eigen::Vector3d w2 = w + 0.5 * dt * s1.k_w;
+  const StageDerivative s2 =
+      stage(q2, w2, normalization_jacobian(v2) * (tq + 0.5 * dt * s1.d_q), tw + 0.5 * dt * s1.d_w);
+  const Eigen::Vector4d v3 = q + 0.5 * dt * s2.k_q;
+  const Eigen::Vector4d q3 = normalize_q(v3);
+  const Eigen::Vector3d w3 = w + 0.5 * dt * s2.k_w;
+  const StageDerivative s3 =
+      stage(q3, w3, normalization_jacobian(v3) * (tq + 0.5 * dt * s2.d_q), tw + 0.5 * dt * s2.d_w);
+  const Eigen::Vector4d v4 = q + dt * s3.k_q;
+  const Eigen::Vector4d q4 = normalize_q(v4);
+  const Eigen::Vector3d w4 = w + dt * s3.k_w;
+  const StageDerivative s4 =
+      stage(q4, w4, normalization_jacobian(v4) * (tq + dt * s3.d_q), tw + dt * s3.d_w);
+  const Eigen::Vector4d v_next = q + (dt / 6.0) * (s1.k_q + 2.0 * s2.k_q + 2.0 * s3.k_q + s4.k_q);
+  const Eigen::Vector4d q_next = normalize_q(v_next);
+  const Eigen::MatrixXd sq = normalization_jacobian(v_next) *
+                             (tq + (dt / 6.0) * (s1.d_q + 2.0 * s2.d_q + 2.0 * s3.d_q + s4.d_q));
+  StandaloneTransition result{q_next,
+                              w + (dt / 6.0) * (s1.k_w + 2.0 * s2.k_w + 2.0 * s3.k_w + s4.k_w),
+                              Eigen::MatrixXd(6, n)};
+  result.phi.topRows<3>() = (4.0 * quaternion_error_basis(q_next).transpose()) * sq;
+  result.phi.bottomRows<3>() = tw + (dt / 6.0) * (s1.d_w + 2.0 * s2.d_w + 2.0 * s3.d_w + s4.d_w);
+  return result;
+}
+
 AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     const Eigen::Vector4d &q, const Eigen::Vector3d &w,
     const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
@@ -446,13 +525,15 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
   const bool dynamic_mode =
       (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
 
+  // The simulation passes its process model: the mean and transition of
+  // AugmentedProcess, as Python augmented_process.predict_mekf and Rust
+  // AugmentedProcess::predict_mekf. Without one this is the standalone
+  // prediction, as Python and Rust predict_augmented.
   if (process) {
-    auto [next_q, next_w] = process->predict(q, w, aug_state, dt);
-    Eigen::MatrixXd transition;
-    const auto noise = process->noise(q, w, aug_state, acceleration_psd,
-                                      aug_psd, dt, &transition);
-    const Eigen::MatrixXd next = transition * p * transition.transpose() + noise;
-    return {next_q, next_w, aug_state, 0.5 * (next + next.transpose())};
+    const auto linear = process->linearise(q, w, aug_state, acceleration_psd, aug_psd, dt);
+    const Eigen::MatrixXd next =
+        linear.transition * p * linear.transition.transpose() + linear.noise;
+    return {linear.quaternion, linear.rate, aug_state, 0.5 * (next + next.transpose())};
   }
 
   Eigen::Vector4d q_next;
@@ -468,65 +549,12 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     phi.topLeftCorner<3, 3>() = increment.toRotationMatrix();
     phi.block<3, 3>(0, 3) = -so3_left_jacobian(rotation) * dt;
   } else {
-    auto propagated = rk4_propagate_state(
-        q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-        wheel_momentum, mag_field_i, dt);
-    q_next = propagated.first;
-    w_next = propagated.second;
-
-    Eigen::MatrixXd f_mat = Eigen::MatrixXd::Zero(n_total, n_total);
-    f_mat.topLeftCorner<3, 3>() = -skew(w);
-    f_mat.block<3, 3>(0, 3) = -Eigen::Matrix3d::Identity();
-
-    const double eps = 1e-6;
-    for (int j = 0; j < 3; ++j) {
-      Eigen::Vector3d d = Eigen::Vector3d::Zero();
-      d[j] = eps;
-      const Eigen::Vector4d qp = vec(expmap(d) * quat(q));
-      const Eigen::Vector4d qm = vec(expmap(-d) * quat(q));
-      const Eigen::Vector3d fp =
-          omega_dot(qp, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      const Eigen::Vector3d fm =
-          omega_dot(qm, w, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      f_mat.block<3, 1>(3, j) = (fp - fm) / (2.0 * eps);
-    }
-
-    for (int j = 0; j < 3; ++j) {
-      Eigen::Vector3d wp = w;
-      Eigen::Vector3d wm = w;
-      wp[j] += eps;
-      wm[j] -= eps;
-      const Eigen::Vector3d fp =
-          omega_dot(q, wp, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      const Eigen::Vector3d fm =
-          omega_dot(q, wm, aug_state, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      f_mat.block<3, 1>(3, 3 + j) = (fp - fm) / (2.0 * eps);
-    }
-
-    for (Eigen::Index j = 0; j < n_aug; ++j) {
-      const double step_j = eps * std::max(1.0, std::abs(aug_state[j]));
-      Eigen::VectorXd ap = aug_state;
-      Eigen::VectorXd am = aug_state;
-      ap[j] += step_j;
-      am[j] -= step_j;
-      const Eigen::Vector3d fp =
-          omega_dot(q, w, ap, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      const Eigen::Vector3d fm =
-          omega_dot(q, w, am, aug_meta, nominal_inertia, applied_torque,
-                    wheel_momentum, mag_field_i);
-      f_mat.block<3, 1>(3, 6 + j) = (fp - fm) / (2.0 * step_j);
-    }
-
-    const Eigen::MatrixXd f_dt = f_mat * dt;
-    const Eigen::MatrixXd f_dt2 = f_dt * f_dt;
-    const Eigen::MatrixXd f_dt3 = f_dt2 * f_dt;
-    phi = Eigen::MatrixXd::Identity(n_total, n_total) + f_dt + 0.5 * f_dt2 +
-          (1.0 / 6.0) * f_dt3;
+    const StandaloneTransition transition =
+        rk4_transition_state(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                             wheel_momentum, mag_field_i, dt);
+    q_next = transition.quaternion;
+    w_next = transition.rate;
+    phi.topRows(6) = transition.phi;
   }
 
   Eigen::MatrixXd noise = Eigen::MatrixXd::Zero(n_total, n_total);
@@ -611,7 +639,7 @@ AugmentedState step_impl(
     mag_field_i = *mag_field_i_override;
   } else {
     for (const auto &s : sensors) {
-      if (s.code == 1) {
+      if (s.code == SENSOR_MAGNETOMETER) {
         mag_field_i = s.reference;
         break;
       }
@@ -629,11 +657,11 @@ AugmentedState step_impl(
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
     const int kind = sensor.code;
-    if (!sensor.enabled ||
-        (kind != 1 && kind != 3 && kind != 4 && kind != 5)) {
+    if (!sensor.enabled || (kind != SENSOR_MAGNETOMETER && kind != SENSOR_COARSE_SUN_SENSOR &&
+                            kind != SENSOR_FINE_SUN_SENSOR && kind != SENSOR_FINE_EARTH_SENSOR)) {
       continue;
     }
-    const int width = kind == 1 ? 3 : (kind == 3 ? 1 : 2);
+    const int width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -670,11 +698,11 @@ AugmentedState step_impl(
     Eigen::MatrixXd r_cov =
         sensor.noise_cholesky.topLeftCorner(width, width) *
         sensor.noise_cholesky.topLeftCorner(width, width).transpose();
-    if (kind == 3) {
+    if (kind == SENSOR_COARSE_SUN_SENSOR) {
       r_cov(0, 0) = sensor.noise_std * sensor.noise_std;
     }
     Eigen::VectorXd residual = observed - expected;
-    if (kind == 4 || kind == 5) {
+    if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) {
       for (int k = 0; k < width; ++k) {
         residual[k] = std::remainder(residual[k], 2.0 * 3.14159265358979323846);
       }
@@ -700,15 +728,15 @@ AugmentedState step_impl(
       continue;
     }
     const int kind = sensor.code;
-    if (kind != 0 && kind != 2) {
+    if (kind != SENSOR_GYROSCOPE && kind != SENSOR_AUTONOMOUS_STAR_TRACKER) {
       continue;
     }
-    const int width = kind == 0 ? 3 : 4;
+    const int width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
@@ -722,7 +750,7 @@ AugmentedState step_impl(
         sensor.noise_cholesky * sensor.noise_cholesky.transpose();
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, n_total);
     Eigen::Vector3d residual;
-    if (kind == 0) {
+    if (kind == SENSOR_GYROSCOPE) {
       h.block<3, 3>(0, 3) = mount;
       const Eigen::Index b_off =
           i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
@@ -922,13 +950,13 @@ AugmentedAttitudeMEKF::sample_augmented_mekf(
     if (mag_fields_i.rows() == times.size() && mag_fields_i.cols() == 3) {
       mag = mag_fields_i.row(row).transpose();
       for (auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           s.reference = mag;
         }
       }
     } else {
       for (const auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           mag = s.reference;
           break;
         }

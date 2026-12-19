@@ -27,6 +27,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -182,6 +183,9 @@ def main(backend: str = BACKEND, show: bool = True):
             satellite_rate=True,
             total_force=True,
             obc_mode=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     )
 

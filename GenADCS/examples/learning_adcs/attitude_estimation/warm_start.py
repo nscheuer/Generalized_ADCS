@@ -29,6 +29,7 @@ from GenADCS import (  # noqa: E402
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -96,11 +97,25 @@ def fly(q0, w0, attitude_sigma):
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=600.0, progress=False)
     # The same seed gives both runs the same sensor noise.
-    return simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
-                    backend=lesson.backend, seed=17,
-                    resultsformat=ResultsFormat(N=10, estimated_attitude=True, coarse_sun_sensor_reading=True,
-                                                magnetometer_reading=True, gyroscope_reading=True,
-                                                relative_sun_vector=True, magnetic_field=True))
+    return simulate(
+        satellite,
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        initial,
+        solver,
+        backend=lesson.backend,
+        seed=17,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
+        resultsformat=ResultsFormat(
+            N=10,
+            estimated_attitude=True,
+            coarse_sun_sensor_reading=True,
+            magnetometer_reading=True,
+            gyroscope_reading=True,
+            relative_sun_vector=True,
+            magnetic_field=True,
+        ),
+    )
 
 
 def quest(body, reference, weights):

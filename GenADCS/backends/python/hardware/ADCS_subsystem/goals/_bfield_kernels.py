@@ -36,6 +36,11 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_and_rate_inertial_tesla,
 )
+from GenADCS.backends.shared._runtime_spec import (
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_WMM,
+)
 
 from ._orbital_kernels import orbit_axes, pointing_reference, unit_rate
 
@@ -94,7 +99,7 @@ def _runtime_field_and_rate(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, runtime: Any
 ) -> tuple[np.ndarray, np.ndarray]:
     """Field [T] and its rate [T/s] in ECI from the simulation's model."""
-    if runtime.magnetic_kind == 1:
+    if runtime.magnetic_kind == MAGNETIC_IGRF14:
         return igrf14_field_and_rate_inertial_tesla(
             position,
             velocity,
@@ -103,7 +108,7 @@ def _runtime_field_and_rate(
             runtime.magnetic_g,
             runtime.magnetic_h,
         )
-    if runtime.magnetic_kind == 2:
+    if runtime.magnetic_kind == MAGNETIC_CHAOS8:
         return chaos8_field_and_rate_inertial_tesla(
             position,
             velocity,
@@ -115,7 +120,7 @@ def _runtime_field_and_rate(
             runtime.magnetic_static_h,
             runtime.magnetic_include_static,
         )
-    if runtime.magnetic_kind == 3:
+    if runtime.magnetic_kind == MAGNETIC_WMM:
         return wmm_field_and_rate_inertial_tesla(
             position,
             velocity,

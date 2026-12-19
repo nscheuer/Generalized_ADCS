@@ -5,6 +5,7 @@ import pytest
 from scipy.linalg import expm
 from scipy.spatial.transform import Rotation
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     ADCSSubsystem,
@@ -44,10 +45,14 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     Transition,
     WheelSaturationMonitor,
 )
+from GenADCS.tests.conformance._numerical_jacobian import jacobian
 from GenADCS.tests.conformance.hardware.ADCS_subsystem.test_mekf_ekf_first_tick import (
     mekf_gyro,
     mekf_predict,
     mekf_tracker,
+    qconj,
+    qexp,
+    qlog,
     qmul,
     skew,
 )
@@ -118,6 +123,7 @@ def test_wheel_limit_trips_obc_then_reverses_on_next_adcs_tick(backend, kind):
             satellite_wheel_momenta=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
     # The commands at steps 0 and 4 both clip. With H = j*w + h = 0 the
@@ -186,6 +192,7 @@ def test_wheel_fills_at_the_physical_time(
         resultsformat=ResultsFormat(
             satellite_rate=True, satellite_attitude=True, satellite_wheel_momenta=True
         ),
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
     ).satellites["sat_000"]
     assert rows.satellite_rate is not None
     assert rows.satellite_wheel_momenta is not None
@@ -209,33 +216,54 @@ def _tracker(mount, noise):
     )
 
 
-def _spherical_predict(q, rate, p, psd, dt):
+def _spin_increment(rate: np.ndarray, dt: float) -> np.ndarray:
+    """The filter's RK4 turn over ``dt`` of a body spinning at constant ``rate``.
+
+    The 0.1 to 0.2 rad turn takes two normalized RK4 substeps (0.1 rad cap).
+    Fixed-axis spin is scalar complex rotation at half the body rate.
+    """
+    speed = float(np.linalg.norm(rate))
+    z = complex(0.0, -0.5 * speed * (dt / 2))
+    b = 1 + z / 2
+    c = 1 + z * (b / abs(b)) / 2
+    d = 1 + z * (c / abs(c))
+    half = 1 + z * (1 + 2 * b / abs(b) + 2 * c / abs(c) + d / abs(d)) / 6
+    spin = (half / abs(half)) ** 2
+    return np.array([spin.real, *(spin.imag * rate / speed)])
+
+
+def _spherical_predict(
+    q: np.ndarray, rate: np.ndarray, p: np.ndarray, psd: np.ndarray, dt: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Independent dynamics prediction for the torque-free sphere below."""
-    # Euler's equations give constant rate here. With left attitude error
-    # the linearized system is de/dt = -rate x e - dw, d(dw)/dt = noise.
+    # Euler's equations give constant rate here. The transition is the
+    # derivative of the RK4 step in the left attitude error (issue #882,
+    # part 4): the turn moves an attitude error with it, and a rate error
+    # changes the turn (differenced). The noise is the linearized system
+    # de/dt = -rate x e - dw, d(dw)/dt = noise.
+    assert 0.1 < np.linalg.norm(rate) * dt < 0.2
+    spin_rate = np.asarray(rate, dtype=float)
+    inc = _spin_increment(spin_rate, dt)
+
+    def carried(e: np.ndarray) -> np.ndarray:
+        return qlog(qmul(qmul(inc, qexp(e)), qconj(inc)))
+
+    def turned(x: np.ndarray) -> np.ndarray:
+        return qlog(qmul(_spin_increment(x, dt), qconj(inc)))
+
+    phi = np.eye(6)
+    phi[:3, :3] = jacobian(carried, np.zeros(3))
+    phi[:3, 3:] = jacobian(turned, spin_rate)
+    predicted = phi @ p @ phi.T
     f = np.zeros((6, 6))
     f[:3, :3] = -skew(rate)
     f[:3, 3:] = -np.eye(3)
-    phi = expm(f * dt)
-    predicted = phi @ p @ phi.T
     # Integrate exp(F t) G Q G.T exp(F.T t) directly, independently of
     # the filter's Van Loan discretization. G selects the rate columns.
     nodes, weights = np.polynomial.legendre.leggauss(9)
     for node, weight in zip(nodes, weights):
         response = expm(f * (0.5 * dt * (node + 1)))[:, 3:]
         predicted += 0.5 * dt * weight * (response @ psd @ response.T)
-
-    # The 0.15 rad turn takes two normalized RK4 substeps (0.1 rad cap).
-    # Fixed-axis spin is scalar complex rotation at half the body rate.
-    speed = np.linalg.norm(rate)
-    assert 0.1 < speed * dt < 0.2
-    z = -0.5j * speed * (dt / 2)
-    b = 1 + z / 2
-    c = 1 + z * (b / abs(b)) / 2
-    d = 1 + z * (c / abs(c))
-    half = 1 + z * (1 + 2 * b / abs(b) + 2 * c / abs(c) + d / abs(d)) / 6
-    spin = (half / abs(half)) ** 2
-    inc = np.array([spin.real, *(spin.imag * rate / speed)])
     return qmul(inc, q), rate, predicted
 
 
@@ -418,6 +446,7 @@ def _run_in_frame(backend, kind, change):
             reference_torque=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     ).satellites["sat_000"]
 
 

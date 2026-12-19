@@ -83,8 +83,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
     _merge_adcs_command,
-    OBC_EST_FAILED,
-    OBC_UNAVAILABLE,
     _rate_norm,
     _step_obc_core,
     init_obc_work,
@@ -92,6 +90,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.shared._runtime_spec import ESTIMATOR_FAILED_SLOT, UNAVAILABLE_SLOT
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
     prepare_runtime,
@@ -407,15 +406,15 @@ def _orbital_goal(goal: int) -> bool:
 def check_obc_inputs(
     rules: OBCRuntime, work: np.ndarray, mode: int, time: float, orbit: OrbitRuntime | None
 ) -> None:
-    if orbit is not None and orbit.sources.strict and work[OBC_UNAVAILABLE] != 0:
+    if orbit is not None and orbit.sources.strict and work[UNAVAILABLE_SLOT] != 0:
         raise ValueError(
             "OBC condition needs "
-            + unavailable_signal(rules, int(work[OBC_UNAVAILABLE]))
+            + unavailable_signal(rules, int(work[UNAVAILABLE_SLOT]))
             + ". satellite, mode, t=, condition",
             orbit.sources.member,
             mode,
             time,
-            int(work[OBC_UNAVAILABLE]),
+            int(work[UNAVAILABLE_SLOT]),
         )
 
 
@@ -654,7 +653,7 @@ def init_control_loop_state(
             est_inherit,
             orbit_rt,
         )
-        active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
+        active_obc_mode, cmd_m_0, cmd_g_0, _, _ = _step_obc_core(
             y,
             0.0,
             initial_jd,
@@ -671,18 +670,9 @@ def init_control_loop_state(
             init_ev,
             init_speed,
             init_onboard,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, init_obc_state, 0.0, orbit_rt)
-        if entered_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.state_thruster_mask[entered_0], runtime.thruster_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
         pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
             pending_cmd_mode, pending_cmd_goal, cmd_m_0, cmd_g_0
         )
@@ -790,11 +780,11 @@ def step_obc_and_sm(
             orbit_rt,
         )
         if est_work is not None:
-            obc_work[OBC_EST_FAILED] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            obc_work[ESTIMATOR_FAILED_SLOT] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
             if est_work[UNAVAILABLE]:
                 cov_trace = np.nan
         previous_obc_mode = active_obc_mode
-        active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
+        active_obc_mode, cmd_m, cmd_g, entered_s, _ = _step_obc_core(
             y,
             elapsed_s,
             cur_jd,
@@ -811,20 +801,10 @@ def step_obc_and_sm(
             est_valid,
             body_rate,
             onboard,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, previous_obc_mode, elapsed_s, orbit_rt)
-        if entered_s >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_s], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_s], mtq_enabled)
-            apply_hw_mask(obc_runtime.state_thruster_mask[entered_s], runtime.thruster_enabled)
-            hw_dirty = True
-        if fired_tc >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
-            hw_dirty = True
+        hw_dirty = entered_s >= 0
         pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
             pending_cmd_mode, pending_cmd_goal, cmd_m, cmd_g
         )

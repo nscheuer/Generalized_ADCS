@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, IGRF14, Earth, Environment
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
@@ -128,6 +129,7 @@ def test_simulate_uses_estimator_ukf_parameters(filter_name: str, solver_name: s
     result = simulate(
         satellite, environment, dynamics, state, SOLVERS[solver_name](),
         backend="Python", resultsformat=fmt, seed=7,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     )
     fields = result.satellites["sat_000"].fields
 

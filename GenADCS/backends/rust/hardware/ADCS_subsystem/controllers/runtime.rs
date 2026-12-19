@@ -15,7 +15,7 @@ use super::magspin::step_with_goal_axis as magspin_step;
 use super::wisniewski::step as wisniewski_step;
 use super::wisniewski_pd::step_with_gyro as wisniewski_pd_step;
 
-pub const CTRL_PARAM_WIDTH: usize = 8;
+pub use crate::runtime_codes::CTRL_PARAM_WIDTH;
 
 // One-sided Jacobi SVD of A^T (only three columns). The dynamic nalgebra
 // SVD can lose the singular vectors of symmetric actuator pyramids with a
@@ -386,6 +386,9 @@ pub fn sync_actuator_enable(
     }
 }
 
+/// Controller step output: feed-forward torque, goal quaternion and rate, reference torque.
+pub type ControllerStep = ([f64; 3], [f64; 4], [f64; 3], [f64; 3]);
+
 #[allow(clippy::too_many_arguments)]
 pub fn step_controller(
     ctrl_idx: usize,
@@ -401,7 +404,7 @@ pub fn step_controller(
     ctrl_work: &mut [f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
-) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+) -> Result<ControllerStep, String> {
     step_controller_with_goal_axis(
         ctrl_idx,
         dt_ctrl,
@@ -436,15 +439,17 @@ pub fn step_controller_with_goal_axis(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
     goal_axis: [f64; 3],
-) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+) -> Result<ControllerStep, String> {
     let nan_q = [f64::NAN; 4];
     let nan_3 = [f64::NAN; 3];
-    let kind = ctrl_rt.kinds.get(ctrl_idx).copied().unwrap_or(-1);
+    let Some(&kind) = ctrl_rt.kinds.get(ctrl_idx) else {
+        return Ok((nan_3, nan_q, nan_3, nan_3));
+    };
 
     if kind == CTRL_NONE {
         dipole_commands.fill(0.0);
         wheel_commands.fill(0.0);
-        return (nan_3, nan_q, nan_3, nan_3);
+        return Ok((nan_3, nan_q, nan_3, nan_3));
     }
 
     if kind == CTRL_BDOT {
@@ -461,7 +466,7 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
             );
         }
-        return (nan_3, nan_q, nan_3, nan_3);
+        return Ok((nan_3, nan_q, nan_3, nan_3));
     }
 
     if kind == CTRL_BCROSS {
@@ -476,7 +481,7 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
             );
         }
-        return (nan_3, nan_q, nan_3, nan_3);
+        return Ok((nan_3, nan_q, nan_3, nan_3));
     }
 
     let gyro_torque = if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI | CTRL_WISNIEWSKI_PD)
@@ -511,9 +516,9 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok((nan_3, q_goal, w_goal, tau_des));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok((nan_3, q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_WISNIEWSKI {
@@ -535,9 +540,9 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok((nan_3, q_goal, w_goal, tau_des));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok((nan_3, q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_WISNIEWSKI_PD {
@@ -557,9 +562,9 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok((nan_3, q_goal, w_goal, tau_des));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok((nan_3, q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_MAGSPIN {
@@ -584,15 +589,15 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 goal_axis,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok((nan_3, q_goal, w_goal, tau_des));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok((nan_3, q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_ATTITUDE {
         let p = &ctrl_rt.params[ctrl_idx];
         let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim);
-        return attitude_step(
+        return Ok(attitude_step(
             q,
             omega,
             q_goal,
@@ -621,8 +626,8 @@ pub fn step_controller_with_goal_axis(
             &ctrl_rt.mtq_max_dipole,
             wheel_commands,
             dipole_commands,
-        );
+        ));
     }
 
-    (nan_3, nan_q, nan_3, nan_3)
+    Err(format!("unknown controller code {kind}"))
 }

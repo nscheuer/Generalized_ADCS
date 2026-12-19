@@ -84,13 +84,19 @@ from GenADCS.backends.python.helpers.math.frames.frames import (
 )
 from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_NONE,
+    ATMOSPHERE_NRLMSISE00,
+    ATMOSPHERE_SMAD,
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
 from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
 SECONDS_PER_DAY = 86400.0
-# Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
-ATMOSPHERE_NRLMSISE00 = 1
-ATMOSPHERE_SMAD = 2
 
 
 def _prepared_array(model: object, attribute: str) -> np.ndarray:
@@ -388,15 +394,15 @@ def _environment_conditions(
             if need_illumination:
                 illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
     if need_field:
-        if p.magnetic_kind == 1:
+        if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 3:
+        elif p.magnetic_kind == MAGNETIC_WMM:
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        elif p.magnetic_kind == 2:
+        elif p.magnetic_kind == MAGNETIC_CHAOS8:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -656,6 +662,7 @@ def _force_and_torque(
     epoch_jd: float,
     p: _Runtime,
     conditions: tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray],
+    ignore_thruster_force: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Sum inertial acceleration and body torque in one pass using a precomputed DCM."""
     density, relative_velocity, sun, moon, illumination, field = conditions
@@ -725,7 +732,8 @@ def _force_and_torque(
                     f_i = mag * p.thruster_axes[i]
                     force_body += f_i
                     torque += np.cross(p.thruster_arms[i], f_i)
-        force += rot.T @ force_body
+        if not ignore_thruster_force:
+            force += rot.T @ force_body
     if p.body_fixed_force:
         force += rot.T @ p.disturbance_force_b
     applied_wheel = p.wheel_commands
@@ -743,7 +751,11 @@ def _force_and_torque(
 
 @njit(cache=True, nogil=True)
 def _derivative(
-    y: np.ndarray, epoch_jd: float, plant: _Runtime, step_start: np.ndarray | None = None
+    y: np.ndarray,
+    epoch_jd: float,
+    plant: _Runtime,
+    step_start: np.ndarray | None = None,
+    ignore_thruster_force: bool = False,
 ) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
@@ -752,7 +764,9 @@ def _derivative(
     velocity = y[10:13]
     conditions = _environment_conditions(position, velocity, epoch_jd, plant)
     rot = quaternion_to_dcm(q)
-    acceleration, torque = _force_and_torque(position, rot, epoch_jd, plant, conditions)
+    acceleration, torque = _force_and_torque(
+        position, rot, epoch_jd, plant, conditions, ignore_thruster_force
+    )
 
     # ADCS/Satellite uses total inertia in H and inertia excluding rotor spin
     # axes in the angular-acceleration solve.
@@ -1124,7 +1138,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
-    atmosphere_kind = 0
+    atmosphere_kind = ATMOSPHERE_NONE
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
     if uses_nrl:
@@ -1143,13 +1157,13 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         zonals[:] = zonal_model.coefficients_for_radius(radius)
     magnetic = environment.magnetic_field
     magnetic_kind = (
-        1
+        MAGNETIC_IGRF14
         if isinstance(magnetic, IGRF14)
-        else 2
+        else MAGNETIC_CHAOS8
         if isinstance(magnetic, CHAOS8)
-        else 3
+        else MAGNETIC_WMM
         if isinstance(magnetic, WMM)
-        else 0
+        else MAGNETIC_NONE
     )
     dipole = residual_dipole_model.dipole_b if residual_dipole else np.zeros(3)
     ephemeris_segments = (

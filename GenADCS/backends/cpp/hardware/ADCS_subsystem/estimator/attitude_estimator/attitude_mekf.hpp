@@ -1,4 +1,5 @@
 #pragma once
+#include "../../runtime_codes.hpp"
 #include "base.hpp"
 #include <iostream>
 #include <map>
@@ -7,8 +8,7 @@
 
 namespace omni::hardware::estimator {
 struct Sensor {
-  int code = -1; // 0 gyro, 1 magnetometer, 2 tracker, 3 coarse Sun, 4 fine Sun,
-                 // 5 fine Earth
+  int code = -1; // a SENSOR_* kind from runtime_codes.hpp
   Eigen::Vector4d orientation = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector4d misalignment = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector3d bias = Eigen::Vector3d::Zero();
@@ -64,8 +64,10 @@ public:
                             const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
-  /// Propagate with the rigid-body process model using an RK4 mean,
-  /// Van Loan Phi and Qd at the prior mean plus the held actuator noise.
+  /// Propagate with the rigid-body process model: an RK4 mean, Phi the exact
+  /// derivative of that step (error_transition), the Van Loan acceleration
+  /// noise at the prior mean and the held actuator noise through the exact
+  /// command columns.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,
                                 double dt, const ProcessModel &model,

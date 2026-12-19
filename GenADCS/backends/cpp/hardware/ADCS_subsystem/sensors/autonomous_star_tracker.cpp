@@ -1,4 +1,5 @@
 #include "autonomous_star_tracker.hpp"
+#include "../../../helpers/earth_constants.hpp"
 #include "philox.hpp"
 #include "sensor_kernels.hpp"
 
@@ -153,7 +154,7 @@ bool AutonomousStarTracker::availability(std::optional<QuatArray> attitude, std:
     return true;
   }
   if (earth) {
-    constexpr double kEarthRadiusM = 6378137.0;
+    constexpr double kEarthRadiusM = omni::constants::EARTH_EQUATORIAL_RADIUS_M;
     const auto &r = *earth;
     const double range = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
     if (!std::isfinite(range) || range <= kEarthRadiusM) {

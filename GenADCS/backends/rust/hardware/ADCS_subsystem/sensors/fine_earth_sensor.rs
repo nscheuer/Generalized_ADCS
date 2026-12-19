@@ -5,10 +5,8 @@ use super::kernels::MeasurementNoise;
 use super::kernels::{self, Mat2, Mat3, Vec2, Vec3};
 use super::noise_stream::NoiseStream;
 use bias_native::bias::Bias;
+use math_native::{matmul3 as matmul, skew3 as skew, so3_left_jacobian as left_jacobian};
 use math_native::{mv3 as mul3v, qnormalize_unchecked as normalize};
-use math_native::{
-    matmul3 as matmul, skew3 as skew, so3_left_jacobian as left_jacobian, transpose3 as transpose,
-};
 
 pub type FineEarthSensor = FineDirectionSensor<{ super::noise_stream::FINE_EARTH_SENSOR }>;
 
@@ -211,7 +209,12 @@ impl<const STREAM: u32> FineDirectionSensor<STREAM> {
             return [[0.; 3]; 3];
         }
         let angles = self.noiseless_biasfree_measurement(earth, attitude);
-        fisher(angles, self.noise, self.orientation, self.misalignment)
+        fisher(
+            angles,
+            self.noise_cholesky,
+            self.orientation,
+            self.misalignment,
+        )
     }
 }
 
@@ -294,7 +297,7 @@ fn fine_attitude_jacobian(
     matmul23(direction_jacobian(sensor), matmul(m, jac))
 }
 
-fn fisher(angles: Vec2, cov: Mat2, orientation: [f64; 4], misalignment: [f64; 4]) -> Mat3 {
+fn fisher(angles: Vec2, lower: Mat2, orientation: [f64; 4], misalignment: [f64; 4]) -> Mat3 {
     let a = angles[0];
     let b = angles[1];
     let u = a.tan();
@@ -303,11 +306,16 @@ fn fisher(angles: Vec2, cov: Mat2, orientation: [f64; 4], misalignment: [f64; 4]
         [-u * v / (1. + u * u), 1., -v / (1. + u * u)],
         [-1., u * v / (1. + v * v), u / (1. + v * v)],
     ];
-    let kt = [[k[0][0], k[1][0]], [k[0][1], k[1][1]], [k[0][2], k[1][2]]];
-    let ci = inverse2(cov);
-    let mid = mul32x23(mul32x22(kt, ci), k);
-    let mount = kernels::mounting(orientation, misalignment);
-    matmul(transpose(mount), matmul(mid, mount))
+    // Whiten both angular rows with the factor used to sample the noise.
+    // If C = L Lᵀ, the Fisher matrix is (L⁻¹ H)ᵀ (L⁻¹ H).
+    let mut rows = matmul23(k, kernels::mounting(orientation, misalignment));
+    for i in 0..3 {
+        rows[0][i] /= lower[0][0];
+        rows[1][i] = (rows[1][i] - lower[1][0] * rows[0][i]) / lower[1][1];
+    }
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| rows[0][i] * rows[0][j] + rows[1][i] * rows[1][j])
+    })
 }
 
 fn direction_jacobian(s: Vec3) -> [[f64; 3]; 2] {
@@ -320,16 +328,6 @@ fn direction_jacobian(s: Vec3) -> [[f64; 3]; 2] {
 }
 fn matmul23(a: [[f64; 3]; 2], b: Mat3) -> [[f64; 3]; 2] {
     std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
-}
-fn mul32x22(a: [[f64; 2]; 3], b: Mat2) -> [[f64; 2]; 3] {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..2).map(|k| a[i][k] * b[k][j]).sum()))
-}
-fn mul32x23(a: [[f64; 2]; 3], b: [[f64; 3]; 2]) -> Mat3 {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..2).map(|k| a[i][k] * b[k][j]).sum()))
-}
-fn inverse2(a: Mat2) -> Mat2 {
-    let d = a[0][0] * a[1][1] - a[0][1] * a[1][0];
-    [[a[1][1] / d, -a[0][1] / d], [-a[1][0] / d, a[0][0] / d]]
 }
 fn dot(a: Vec3, b: Vec3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()

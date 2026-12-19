@@ -258,8 +258,7 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       q_prop[k] = quat(q_k);
       w_prop.row(k) = w_k.transpose();
     }
-    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt)
-                .second;
+    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt);
   } else {
     for (int k = 0; k < kSigmaCount; ++k) {
       const Eigen::Vector3d w_k = w_pts.row(k).transpose();
@@ -352,7 +351,7 @@ bool append_direction_sensor(const Sensor &sensor,
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
     if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
-                                        sensor.code != 3)) {
+                                        sensor.code != SENSOR_COARSE_SUN_SENSOR)) {
       return false;
     }
     z_pts.row(k) = z_k.transpose();
@@ -394,7 +393,8 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   for (std::size_t sensor_index = 0; sensor_index < sensors.size();
        ++sensor_index) {
     const Sensor &sensor = sensors[sensor_index];
-    if (!sensor.enabled || (sensor.code != 4 && sensor.code != 5)) {
+    if (!sensor.enabled ||
+        (sensor.code != SENSOR_FINE_SUN_SENSOR && sensor.code != SENSOR_FINE_EARTH_SENSOR)) {
       continue;
     }
     if (sensor.offset < 0 || sensor.offset + 2 > readings.size()) {
@@ -552,31 +552,28 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   for (std::size_t sensor_index = 0; sensor_index < sensors.size();
        ++sensor_index) {
     const Sensor &sensor = sensors[sensor_index];
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
     const Eigen::Index block_start = m_total;
-    const Eigen::Index obs_width =
-        sensor.code == 2                         ? 4
-        : (sensor.code == 0 || sensor.code == 1) ? 3
-        : sensor.code == 3                       ? 1
-                                                 : 2;
+    const Eigen::Index obs_width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
-    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (observed_seg.array() == 0.0).all()) {
       continue;
     }
     if (!observed_seg.allFinite()) {
       continue;
     }
-    if (sensor.code == 4 || sensor.code == 5) {
+    if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
       // Applied one at a time after the stacked update (fine_sensor_updates).
       continue;
     }
 
-    if (sensor.code == 0) {
+    if (sensor.code == SENSOR_GYROSCOPE) {
       const Eigen::Vector3d observed = observed_seg;
       const Q mount_q =
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -589,7 +586,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       r_buf.template block<3, 3>(m_total, m_total) =
           sensor_noise_matrix<3>(sensor);
       m_total += 3;
-    } else if (sensor.code == 2) {
+    } else if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Eigen::Vector4d observed = observed_seg;
       const Q mount_q =
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -611,7 +608,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       m_total += 3;
     } else {
       bool appended = false;
-      if (sensor.code == 1) {
+      if (sensor.code == SENSOR_MAGNETOMETER) {
         const Eigen::Vector3d observed = observed_seg;
         appended = append_direction_sensor<3>(sensor, observed, q_pts, w_m,
                                               w_c, dz_buf, res_buf, r_buf,
@@ -702,7 +699,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       return rows.empty() || std::binary_search(rows.begin(), rows.end(), block[1]);
     };
     if (std::any_of(blocks.begin(), blocks.end(), [&](const auto &block) {
-          return kept(block) && sensors[block[0]].code == 0;
+          return kept(block) && sensors[block[0]].code == SENSOR_GYROSCOPE;
         })) {
       auto errors = dx_pts.eval();
       Matrix6 noise = Matrix6::Zero();
