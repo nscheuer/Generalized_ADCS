@@ -43,11 +43,11 @@ struct Sensor {
   Eigen::Quaterniond mounting() const {
     if (calibration)
       return calibration->mount;
-    const Eigen::Quaterniond offset(misalignment[0], misalignment[1], misalignment[2],
-                                    misalignment[3]);
+    const Eigen::Quaterniond correction(misalignment[0], misalignment[1], misalignment[2],
+                                        misalignment[3]);
     const Eigen::Quaterniond nominal(orientation[0], orientation[1], orientation[2],
                                      orientation[3]);
-    return (offset * nominal).normalized();
+    return (correction * nominal).normalized();
   }
 
   Eigen::Matrix3d rotation() const {
