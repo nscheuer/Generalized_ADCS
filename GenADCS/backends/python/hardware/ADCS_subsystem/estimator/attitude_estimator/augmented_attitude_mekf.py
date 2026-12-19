@@ -839,7 +839,7 @@ def step_augmented(
     wheel_momentum: np.ndarray,
     dt: float,
     readings: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     references: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF.
@@ -885,7 +885,7 @@ def _step_augmented(
     wheel_momentum: np.ndarray,
     dt: float,
     readings: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     references: np.ndarray | None,
     flags: int,
     diagnostics: np.ndarray | None,
