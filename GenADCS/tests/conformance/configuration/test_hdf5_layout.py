@@ -102,9 +102,20 @@ def test_result_file_holds_groups_not_documents(api, tmp_path) -> None:
         assert file.attrs["schema_version"] == 5
         assert "run_config" not in file.attrs and "satellite_config" not in file["sat_000"].attrs
         run = file["configuration"]
-        assert run.attrs["version"] == 1 and run.attrs["seed"] == 11 and bool(run.attrs["rerunnable"])
+        assert isinstance(run, h5py.Group)
+        assert run.attrs["version"] == 4 and run.attrs["seed"] == 11
+        assert run.attrs["rerunnable"]
         assert run.attrs["backend"] == api.backend and not run.attrs["constellation"]
-        assert set(run) == {"environment", "dynamics", "states", "solver", "resultsformat"}
+        assert set(run) == {
+            "environment",
+            "dynamics",
+            "states",
+            "solver",
+            "resultsformat",
+            "onboard_inputs",
+            "estimator_models",
+        }
+        assert run["onboard_inputs"].attrs["attitude"] == "estimated"
         assert run["environment/magnetic_field"].attrs["name"] == "IGRF14"
         assert run["environment/j_gravity/config/zonal_coefficients"].dtype == np.float64
         propagator = run["solver/config/propagator"]

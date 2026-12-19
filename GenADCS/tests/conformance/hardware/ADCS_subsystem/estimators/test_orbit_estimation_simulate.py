@@ -6,9 +6,9 @@ and truth, and from closed forms, never from another backend:
 
 * the pass-through estimate equals the GNSS reading and its covariance equals
   the sensor noise;
-* with ``use_estimated_orbit=False`` the attitude estimates equal, bit for bit,
-  those of the same run without an orbit estimator; with the default ``True``
-  they change;
+* with ``orbit="ideal"`` the attitude estimates equal, bit for bit,
+  those of the same run without an orbit estimator. With the default
+  ``orbit="estimated"`` they change;
 * the orbit EKF error stays within 5 sigma of its own covariance;
 * the controller's goal uses the estimated orbit: the nadir boresight it is
   driven to points along minus the GNSS position, not minus the true one.
@@ -30,6 +30,7 @@ from GenADCS import (
     Earth,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ReactionWheel,
@@ -104,7 +105,6 @@ def _run(backend, orbit_estimator, use_estimated=True, gnss_noise=GNSS_NOISE):
         estimator=AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-3, 1e-12),
         N=EVERY,
         orbit_estimator=orbit_estimator,
-        use_estimated_orbit=use_estimated,
     )
     result = simulate(
         Satellite(SatelliteGeometry(10.0, np.diag([0.1, 0.1, 0.1]), []), adcs),
@@ -112,6 +112,9 @@ def _run(backend, orbit_estimator, use_estimated=True, gnss_noise=GNSS_NOISE):
         DynamicsConfig(forces=[], torques=[]),
         _state(),
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=TF, progress=False),
+        onboard_inputs=OnboardInputs(
+            orbit="estimated" if use_estimated and orbit_estimator is not None else "ideal"
+        ),
         backend=backend,
         resultsformat=ResultsFormat(
             N=EVERY,
@@ -203,7 +206,6 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
             N=EVERY,
             state_machine=machine,
             orbit_estimator=OrbitGNSS(),
-            use_estimated_orbit=use_estimated,
         )
         state = State(
             AttitudeState(IDENTITY, np.zeros(3)),
@@ -216,6 +218,12 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
             DynamicsConfig(forces=[], torques=[]),
             state,
             CoupledSolver(CoupledRK4Propagator(dt=DT), tf=2.0 * EVERY * DT, progress=False),
+            onboard_inputs=OnboardInputs(
+                attitude="ideal",
+                angular_rate="ideal",
+                orbit="estimated" if use_estimated else "ideal",
+                wheel_momentum="ideal",
+            ),
             backend=backend,
             resultsformat=ResultsFormat(
                 N=EVERY, feedforward_attitude=True, gnss_reading=True, satellite_position=True
@@ -312,7 +320,6 @@ def test_expected_earth_reading_uses_the_selected_orbit(
         ],
         estimator=AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-8, 0.0),
         orbit_estimator=OrbitGNSS(record=("estimated_orbit_covariance",)),
-        use_estimated_orbit=use_estimated,
     )
     state = State(
         AttitudeState(IDENTITY, np.zeros(3)),
@@ -325,6 +332,7 @@ def test_expected_earth_reading_uses_the_selected_orbit(
         DynamicsConfig(forces=[], torques=[]),
         [state, state] if constellation else state,
         CoupledSolver(CoupledRK4Propagator(0.25), tf=1.125, progress=False),
+        onboard_inputs=OnboardInputs(orbit="estimated" if use_estimated else "ideal"),
         backend=backend,
         seed=7,
         resultsformat=ResultsFormat(expected_reading_missing=True),
@@ -380,7 +388,6 @@ def _navigation_run(backend: str, path: str, case: str):
         reaction_wheels=wheels,
         state_machine=ADCSStateMachine(initial=start, modes=modes, timeline=timeline),
         orbit_estimator=estimator,
-        use_estimated_orbit=case != "ideal",
     )
     state = State(
         AttitudeState(IDENTITY, np.zeros(3)),
@@ -416,6 +423,12 @@ def _navigation_run(backend: str, path: str, case: str):
         commanded_wheel_torque=True,
         goal_attitude=True,
     )
+    inputs = OnboardInputs(
+        attitude="ideal",
+        angular_rate="ideal",
+        orbit="ideal" if case == "ideal" else "estimated",
+        wheel_momentum="ideal",
+    )
     if path == "fleet":
         return simulate_constellation(
             sat,
@@ -423,11 +436,19 @@ def _navigation_run(backend: str, path: str, case: str):
             DynamicsConfig(),
             [state, state],
             solver,
+            onboard_inputs=inputs,
             backend=backend,
             resultsformat=fields,
         )
     return simulate(
-        sat, Environment(), DynamicsConfig(), state, solver, backend=backend, resultsformat=fields
+        sat,
+        Environment(),
+        DynamicsConfig(),
+        state,
+        solver,
+        backend=backend,
+        resultsformat=fields,
+        onboard_inputs=inputs,
     )
 
 
@@ -435,7 +456,7 @@ def _navigation_run(backend: str, path: str, case: str):
 @pytest.mark.parametrize("path", ["rk4", "dop853", "split", "fleet"])
 @pytest.mark.parametrize("case", ["missing", "late_missing", "bound_missing"])
 def test_orbit_goal_never_substitutes_truth(backend: str, path: str, case: str) -> None:
-    with pytest.raises(ValueError, match="Controller goal requires an orbit estimate") as error:
+    with pytest.raises(ValueError, match="(?i)controller needs orbit") as error:
         _navigation_run(backend, path, case)
     if case == "late_missing":
         assert "0.25" in str(error.value)

@@ -31,6 +31,7 @@ def run_example(*, multi_sensor: bool = True, show: bool = True, backend: str = 
         Earth,
         Environment,
         IGRF14,
+        OnboardInputs,
         OrbitalState,
         ResultsFormat,
         Satellite,
@@ -111,6 +112,7 @@ def run_example(*, multi_sensor: bool = True, show: bool = True, backend: str = 
             estimated_rate=True,
             estimated_sensor_biases=True,
         ),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     )
     sat_res = result.satellites["sat_000"]
     print(f"[{backend}] Final estimated biases:", sat_res.estimated_sensor_biases[-1])

@@ -24,7 +24,9 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
+    Accelerometer,
     ADCSSubsystem,
     AttitudeSolver,
     AttitudeState,
@@ -532,10 +534,24 @@ def _wheel_run(backend: str, kind: str, *, limit: float = 0.5, momentum=(0.0, 0.
                n_steps: int = 20) -> dict:
     satellite, state = _wheel_case(limit, momentum)
     result = simulate(
-        satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
-        _solver(kind, dt, n_steps * dt), backend=backend,
-        resultsformat=ResultsFormat(N=1, reaction_wheel_torque=True, AOCS_torque=True, total_torque=True,
-                                    environmental_torque=True, commanded_wheel_torque=True))
+        satellite,
+        Environment(planetary_body=Earth()),
+        DynamicsConfig(),
+        state,
+        _solver(kind, dt, n_steps * dt),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1,
+            reaction_wheel_torque=True,
+            AOCS_torque=True,
+            total_torque=True,
+            environmental_torque=True,
+            commanded_wheel_torque=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
     return _fields(result)
 
 
@@ -604,10 +620,26 @@ def _burn_run(backend: str, kind: str, dt: float = 1.0, **options: Any) -> dict:
                           obc=OBCSubsystem(state_machine=obc_sm, N=1))
     state = State(AttitudeState(IDENTITY, (0.0, 0.0, 0.0)), _orbit(), WheelMomentumState(wheel_momentum=np.zeros(3)))
     result = simulate(
-        satellite, Environment(planetary_body=Earth(), ephemeris=DE421()), DynamicsConfig(), state,
-        _solver(kind, dt, 10.0), backend=backend,
-        resultsformat=ResultsFormat(N=1, satellite_position=True, satellite_velocity=True, thruster_force=True,
-                                    AOCS_force=True, total_force=True, gravity_force=True, **options))
+        satellite,
+        Environment(planetary_body=Earth(), ephemeris=DE421()),
+        DynamicsConfig(),
+        state,
+        _solver(kind, dt, 10.0),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1,
+            satellite_position=True,
+            satellite_velocity=True,
+            thruster_force=True,
+            AOCS_force=True,
+            total_force=True,
+            gravity_force=True,
+            **options,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
     return _fields(result)
 
 
@@ -677,11 +709,25 @@ def test_split_initial_mode_enables_thruster_before_first_record(backend: str, e
 def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend: str) -> None:
     """With ``ignore_thruster_force=True`` the thrust turns the body and leaves the orbit alone."""
     dt = 0.5
-    satellite = Satellite(_geometry(False), ADCSSubsystem(thrusters=[_thruster()], N=1))
+    sensor = Accelerometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-30 * np.eye(3), np.zeros(3))
+    satellite = Satellite(
+        _geometry(False), ADCSSubsystem(thrusters=[_thruster()], sensors=[sensor], N=1)
+    )
     state = State(AttitudeState((0.9, 0.1, -0.3, 0.2), (0.02, -0.03, 0.01)), _orbit())
-    names = ("thruster_force", "thruster_torque", "AOCS_force", "AOCS_torque", "total_force", "total_torque",
-             "gravity_force", "environmental_force", "gravity_gradient_torque", "satellite_position",
-             "satellite_velocity")
+    names = (
+        "thruster_force",
+        "thruster_torque",
+        "AOCS_force",
+        "AOCS_torque",
+        "total_force",
+        "total_torque",
+        "gravity_force",
+        "environmental_force",
+        "gravity_gradient_torque",
+        "satellite_position",
+        "satellite_velocity",
+        "accelerometer_clean",
+    )
     with pytest.warns(UserWarning):
         result = simulate(satellite, Environment(planetary_body=Earth()),
                           DynamicsConfig(torques=[StaticGravityGradientModel(satellite.geometry)]), state,
@@ -690,6 +736,9 @@ def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend:
     out = _fields(result)
     position, direction, thrust, bias = THRUSTER
     force_b = (thrust + bias) * direction
+    acceleration = result.satellites["sat_000"].accelerometer_clean
+    assert acceleration is not None
+    np.testing.assert_allclose(acceleration, 0.0, rtol=0, atol=1e-13)
     np.testing.assert_array_equal(out["thruster_force"], 0.0)
     np.testing.assert_array_equal(out["AOCS_force"], 0.0)
     r = out["satellite_position"]
@@ -741,8 +790,17 @@ def test_constellation_total_torque_uses_only_each_members_actuator_logs(
         satellites.reverse()
         states.reverse()
     result = simulate_constellation(
-        satellites, Environment(planetary_body=Earth(), magnetic_field=IGRF14()), DynamicsConfig(), states,
-        _solver("coupled_rk4", 0.5, 1.0), backend=backend, resultsformat=ResultsFormat(N=1, total_torque=True))
+        satellites,
+        Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+        DynamicsConfig(),
+        states,
+        _solver("coupled_rk4", 0.5, 1.0),
+        backend=backend,
+        resultsformat=ResultsFormat(N=1, total_torque=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
     passive = result.satellites["sat_000" if passive_first else "sat_001"]
     controlled = result.satellites["sat_001" if passive_first else "sat_000"]
     np.testing.assert_array_equal(passive.fields["total_torque"], np.zeros((3, 3)))

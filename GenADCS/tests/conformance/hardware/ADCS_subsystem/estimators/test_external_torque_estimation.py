@@ -21,6 +21,7 @@ from GenADCS import (
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -78,6 +79,7 @@ def run_external_torque_estimation(backend: str) -> dict[str, Any]:
         DynamicsConfig(forces=[], torques=[ConstantTorqueModel(TRUE_TORQUE)]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=TF, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             N=EVERY, estimated_external_torque=True, estimated_covariance=True,

@@ -34,8 +34,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     THRUSTER,
     advance_inputs,
     body_torque,
-    discrete_noise,
     error_jacobians,
+    error_transition,
     process_model,
     propagate,
     rk4_step,
@@ -212,21 +212,20 @@ def _numerical_transition(
 
 
 def test_error_transition_matches_the_derivative_of_the_rk4_step():
-    """Van Loan's exp(F dt) against the exact derivative of the RK4 mean.
+    """The filters' Phi is the exact derivative of the RK4 mean.
 
-    The continuous F is exact (checked against numerical derivatives to
-    1e-10 elsewhere); what is left, 3.6e-7 here, is the gap between
-    exp(F dt) with F frozen at the step start and the RK4 step's own
-    derivative. The reference is accurate to about 1e-10.
+    Issue #882, part 4: Phi is chained through the RK4 stages, so it
+    matches the reference to its accuracy, about 1e-12 here. Van Loan's
+    exp(F dt) with F frozen at the step start differed by 3.6e-7.
     """
     model = _model(np.diag([0.12, 0.09, 0.05]))
     inputs = _inputs(np.array([1e-5, -2e-5, 3e-5]))
     q = np.array([0.9, 0.3, -0.2, 0.1])
     q /= np.linalg.norm(q)
     w = np.array([0.04, -0.03, 0.05])
-    phi, _ = discrete_noise(q, w, np.zeros((3, 3)), model, inputs, 0.02)
+    phi = error_transition(q, w, model, inputs, 0.02, np.zeros(8, dtype=np.int64), 0)[2]
     expected = _numerical_transition(q, w, model, inputs, 0.02)
-    np.testing.assert_allclose(phi, expected, rtol=0, atol=5e-7)
+    np.testing.assert_allclose(phi, expected, rtol=0, atol=1e-10)
 
 
 def test_gravity_gradient_requires_a_nonzero_sampled_position():
@@ -442,9 +441,9 @@ def test_attitude_dependent_torque_block_of_the_transition_matches_the_rk4_step(
     field, so the step-start torque is only the 1e-7 N m gravity gradient and
     the start-of-step Jacobian holds over the step, while d(m x R B)/dtheta
     is still |m| |B| / J ~ 5e-4 s^-2. With dt = 2 s the block is ~1e-3: a
-    wrong sign would be off by ~2e-3. exp(F dt) differs from the RK4 step's
-    own derivative by 8.9e-6 here, the linearization over the step; part of
-    issue #882 replaces it with the exact RK4 transition.
+    wrong sign would be off by ~2e-3. Phi is the exact derivative of the RK4
+    step (issue #882, part 4); exp(F dt) differed from it by 8.9e-6 here,
+    the linearization over the step.
     """
     model = _torque_model(RESIDUAL_DIPOLE | GRAVITY_GRADIENT)
     start = np.zeros(ENVIRONMENT_SIZE)
@@ -454,10 +453,10 @@ def test_attitude_dependent_torque_block_of_the_transition_matches_the_rk4_step(
     command = _MTQ_AXES @ (1.5 * field_b / np.linalg.norm(field_b) - _DIPOLE)
     inputs = (command, EMPTY.copy(), start, start.copy())
     w, dt = np.array([0.002, -0.0015, 0.0025]), 2.0
-    phi, _ = discrete_noise(_Q, w, np.zeros((3, 3)), model, inputs, dt)
+    phi = error_transition(_Q, w, model, inputs, dt, np.zeros(8, dtype=np.int64), 0)[2]
     expected = _numerical_transition(_Q, w, model, inputs, dt)
     assert np.abs(expected[3:, :3]).max() > 8e-4
-    np.testing.assert_allclose(phi, expected, rtol=0, atol=1.2e-5)
+    np.testing.assert_allclose(phi, expected, rtol=0, atol=1e-10)
 
 
 def test_continuous_torque_and_rate_blocks_match_numerical_derivatives():

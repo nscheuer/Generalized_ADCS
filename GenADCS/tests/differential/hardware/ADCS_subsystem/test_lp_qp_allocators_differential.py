@@ -18,6 +18,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -171,7 +172,16 @@ def test_lp_qp_allocator_simulate_4rw_pyramid_differential(alloc_cls: type) -> N
     )
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites["sat_000"]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
 
