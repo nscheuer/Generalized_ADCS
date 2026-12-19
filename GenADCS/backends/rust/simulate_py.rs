@@ -252,9 +252,12 @@ fn bind_sgp4(
     inputs: &RunInputs<'_>,
 ) -> PyResult<(PyObject, f64)> {
     let prepared = inputs.prepared;
-    let has_drag =
-        prepared.getattr("drag_force")?.is_true()? || prepared.getattr("drag_torque")?.is_true()?;
-    let bstar: PyObject = if has_drag {
+    // Sentman does not use the panel drag coefficients in the B* fit.
+    let projected_force = prepared.getattr("drag_force")?.is_true()?
+        && !prepared.getattr("sentman_force")?.is_true()?;
+    let projected_torque = prepared.getattr("drag_torque")?.is_true()?
+        && !prepared.getattr("sentman_torque")?.is_true()?;
+    let bstar: PyObject = if projected_force || projected_torque {
         inputs
             .coupled_mod
             .getattr("average_bstar")?
