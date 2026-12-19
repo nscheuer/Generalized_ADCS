@@ -1723,7 +1723,13 @@ def _matches_target(target: str, mode_name: str, obc) -> bool:
 def _obc_transition_reason(
     obc, prev_name: str, next_name: str, previous_s: float, t_s: float
 ) -> str:
-    """Determine a concise justification label for an OBC mode switch."""
+    """Determine a concise justification label for an OBC mode switch.
+
+    ``previous_s`` is the time of the previous mode change (``-inf`` for the
+    first). A command only acts at the next OBC poll, which can be several
+    samples after it was scheduled, so any matching command since the previous
+    change can explain this one.
+    """
     if obc is None or obc.state_machine is None:
         return "Switch"
     sm = obc.state_machine
@@ -1736,8 +1742,15 @@ def _obc_transition_reason(
     )
 
     # Mode history records the destination, not the winning trigger. Only
-    # name a cause if one explanation fits the interval between samples.
+    # name a cause if one explanation fits the interval since the last change.
     reasons: set[str] = set()
+    # A transition on a monitor's trip and the FDIR safe mode both describe the
+    # same fault, so collect the monitors that could have tripped and label
+    # them once.
+    monitor_names = [mon.name for mon in obc.fdir.monitors] if obc.fdir is not None else []
+    fdir_monitors: set[str] = set()
+    fdir_named = False
+    fdir_any = False
     for tr in sm.transitions:
         if not _matches_source(tr.source, prev_name) or not _matches_target(
             tr.target, next_name, obc
@@ -1755,7 +1768,9 @@ def _obc_transition_reason(
         elif isinstance(trig, InFOV):
             reasons.add("Swath: ~InFOV" if trig.negate else "Swath: InFOV")
         elif isinstance(trig, FDIRTriggered):
-            reasons.add(f"FDIR: {trig.monitor}" if trig.monitor else "FDIR")
+            fdir_any = True
+            fdir_named |= bool(trig.monitor)
+            fdir_monitors.update([trig.monitor] if trig.monitor else monitor_names)
         else:
             reasons.add("Switch")
 
@@ -1774,7 +1789,12 @@ def _obc_transition_reason(
     if obc.fdir is not None:
         for mon in obc.fdir.monitors:
             if _matches_target(mon.target_mode or obc.fdir.safe_mode, next_name, obc):
-                reasons.add(f"FDIR: {mon.name}" if mon.target_mode else "FDIR")
+                fdir_any = True
+                fdir_named |= bool(mon.target_mode)
+                fdir_monitors.add(mon.name)
+    if fdir_any:
+        named = fdir_named and len(fdir_monitors) == 1
+        reasons.add(f"FDIR: {next(iter(fdir_monitors))}" if named else "FDIR")
     return reasons.pop() if len(reasons) == 1 else "Switch"
 
 
@@ -1782,7 +1802,7 @@ class OBCModePlot(Subplot):
     """Plot OBC mode history with inferred transition labels.
 
     The samples do not record which trigger won. A command label requires a
-    matching schedule entry between the samples. Ambiguous changes and those
+    matching schedule entry since the previous mode change. Ambiguous changes and those
     without a matching explanation are labelled "Switch".
     """
 
@@ -1852,7 +1872,8 @@ class OBCModePlot(Subplot):
             if seg_idx > 0:
                 prev_id = int(ids[starts[seg_idx - 1]])
                 prev_name = obc_names[prev_id] if 0 <= prev_id < n_modes else f"Mode {prev_id}"
-                reason = _obc_transition_reason(obc, prev_name, m_name, float(times[s - 1]), t0)
+                since = float(times[starts[seg_idx - 1]]) if seg_idx > 1 else -np.inf
+                reason = _obc_transition_reason(obc, prev_name, m_name, since, t0)
                 ax.plot([t0, t0], [prev_id, m_id], color="0.35", linestyle=":",
                         linewidth=1.1, zorder=2)
                 transitions.append((t0, prev_id, m_id, reason))

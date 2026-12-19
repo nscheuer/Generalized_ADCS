@@ -120,6 +120,8 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 Body-frame error plots, the vector option, eigenvalue plots and the Close All window were fixed (#347). Viewer frames, UTC timestamps, vizlog channels and timeline boresights were fixed (#348). Viewer exports preserve the recorded eclipse fraction when available (#422).
 
+- **OBC mode labels.** `OBCModePlot` names a cause only when one explanation fits (#1008). A telecommand counts if it was scheduled any time since the previous mode change, so a command that acts at a later OBC poll keeps its `TC:` label. An `FDIRTriggered` transition and the FDIR safe mode for the same monitor give one label, `FDIR: <monitor>`, instead of `Switch` (#1033).
+
 ## Not in 3.0
 
 [Migrating from 0.2.x](migrating_from_0_2.md) lists the 0.2.x features that 3.0 does not provide.
