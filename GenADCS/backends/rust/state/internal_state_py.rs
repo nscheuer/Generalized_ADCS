@@ -1,6 +1,10 @@
 use crate::attitude_state_py::{array, values};
 use pyo3::prelude::*;
 
+/// Internal actuator state: the angular momentum of each reaction wheel.
+///
+/// Create the state from wheel_momentum, a finite 1D array with one reaction-wheel angular momentum
+/// per wheel in N m s. The default is no wheels.
 #[pyclass(subclass)]
 pub struct InternalState {
     pub wheel_momentum: Vec<f64>,
@@ -30,10 +34,12 @@ impl InternalState {
         self.wheel_momentum = values(py, value, "wheel_momentum", None)?;
         Ok(())
     }
+    /// Create the native state from the wheel_momentum (N m s) of a Python-backend InternalState.
     #[staticmethod]
     pub fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
         Self::new(py, Some(state.getattr("wheel_momentum")?))
     }
+    /// Return a Python-backend InternalState with the same wheel momenta (N m s).
     pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
         let cls = py
             .import("GenADCS.backends.python.state")?
@@ -44,6 +50,12 @@ impl InternalState {
     }
 }
 
+/// Internal state initialized with one angular momentum per reaction wheel.
+///
+/// Create the state from a subsystem or from wheel_momentum in N m s, not both. With a subsystem,
+/// each wheel's stored h is copied if present and the wheel starts at rest otherwise. wheel_speed
+/// (rad/s, one value per wheel, needs a subsystem) takes precedence and gives rotational_inertia
+/// times speed for each wheel.
 #[pyclass(extends=InternalState)]
 pub struct WheelMomentumState;
 
@@ -105,6 +117,7 @@ impl WheelMomentumState {
         })
         .add_subclass(Self))
     }
+    /// Create the native state from the wheel_momentum (N m s) of a Python-backend state.
     #[staticmethod]
     fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Py<Self>> {
         let state = crate::internal_state::InternalState::new(values(
@@ -122,6 +135,7 @@ impl WheelMomentumState {
             .add_subclass(Self),
         )
     }
+    /// Return a Python-backend WheelMomentumState with the same wheel momenta (N m s).
     fn to_python(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<PyObject> {
         let base = slf.into_super();
         let cls = py

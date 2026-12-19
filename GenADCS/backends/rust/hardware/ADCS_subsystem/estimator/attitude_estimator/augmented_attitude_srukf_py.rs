@@ -15,6 +15,20 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
 
+/// Square-root unscented Kalman filter with optional augmented states for sensor biases, inertia,
+/// residual magnetic dipole and external torque.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s) and covariance the N x N error
+/// covariance: attitude error (rad^2), rate error ((rad/s)^2), then the enabled blocks in the order
+/// sensor biases, inertia (Jxx, Jyy, Jzz, Jxy, Jxz, Jyz in kg m^2), residual dipole (A m^2, body
+/// axes) and external torque (N m, body axes). acceleration_psd is the white angular-acceleration
+/// spectral density in rad^2/s^3; each block has an estimate switch, an initial value and a
+/// random-walk spectral density in its squared unit per second. alpha, beta and kappa are the
+/// parameters of the scaled unscented transform; kappa None means 3 minus the size of the error
+/// state. record names the diagnostic fields to record. propagation, inertia, disturbance_torques
+/// and control_noise set the process model as in AttitudeEstimator.
+///
 #[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AugmentedAttitudeSRUKF", extends = PyAttitudeEstimator)]
 pub struct PyAugmentedAttitudeSRUKF {
@@ -331,6 +345,8 @@ impl PyAugmentedAttitudeSRUKF {
         }
     }
 
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
+    /// with the N x N covariance, for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let values = [
             out(py, self.inner.base.quaternion.to_vec())?,
@@ -341,6 +357,11 @@ impl PyAugmentedAttitudeSRUKF {
         Ok(pyo3::types::PyTuple::new(py, values).into())
     }
 
+    /// Return (aug_state, aug_psd, aug_meta, sensor_bias_map, nominal_inertia) for the given sensor
+    /// list. aug_state holds the initial augmented states and aug_psd their random-walk spectral
+    /// densities, aug_meta the layout of the blocks and sensor_bias_map the first bias state and
+    /// bias width of each sensor (-1 without bias states). nominal_inertia in kg m^2 is the inertia
+    /// of the estimator if set, else satellite_inertia, else the identity.
     #[pyo3(signature=(sensors=None, satellite_inertia=None))]
     fn build_augmented_config(
         &self,
@@ -402,6 +423,15 @@ impl PyAugmentedAttitudeSRUKF {
     }
 }
 
+/// Propagate an augmented UKF state over dt seconds through its sigma points in square-root form
+/// and return (q, w, aug_state, p) with the full covariance p. q is the scalar-first quaternion
+/// from GCRF to body axes, w the body rate in body axes (rad/s), aug_state the augmented states
+/// with random-walk spectral densities aug_psd and layout aug_meta, and p the covariance of the
+/// attitude error, the rate error and aug_state. The rate follows the rigid-body equations with
+/// nominal_inertia (kg m^2), applied_torque (N m, body axes), wheel_momentum (N m s, body axes) and
+/// the inertial magnetic field mag_field_i (tesla) when inertia, residual dipole or external torque
+/// is estimated; otherwise it is held constant. kappa None means 3 minus the size of the error
+/// state.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, alpha=1.0, beta=2.0, kappa=None))]
@@ -452,6 +482,12 @@ fn predict_augmented_srukf(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Predict an augmented UKF state over dt seconds as predict_augmented_srukf, then apply each valid
+/// reading in sensor order in square-root form, and return (q, w, aug_state, p). sensor_bias_map
+/// gives the first bias state and bias width of each sensor, readings is the flat reading vector,
+/// sensor_config the sensor configuration arrays of the Python backend and references a 3 x 3 array
+/// whose rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the
+/// Earth centre. kappa None means 3 minus the size of the error state.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]

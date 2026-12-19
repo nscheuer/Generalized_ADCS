@@ -1,6 +1,12 @@
 
 use crate::simulation_config::SimulationConfig as SimulationConfigCore;
 
+/// Top-level configuration of one simulation, holding the satellite, environment, initial state,
+/// propagator and solver.
+///
+/// Create the configuration. backend is a stored label (Python, C, Rust or JAX); any other value
+/// raises ValueError. The state is packed with state.to_record for the reaction wheel count of
+/// satellite.adcs, and state.orbit.julian_date is read as the initial Julian date (UTC).
 #[pyclass]
 pub struct SimulationConfig {
     inner: SimulationConfigCore,
@@ -90,6 +96,7 @@ impl SimulationConfig {
     #[getter]
     fn state_record(&self, py: Python<'_>) -> PyObject { self.state_record.clone_ref(py) }
 
+    /// Initial Julian date (UTC), read from state.orbit.julian_date at construction.
     #[getter]
     fn julian_date(&self) -> f64 { self.inner.julian_date }
 }

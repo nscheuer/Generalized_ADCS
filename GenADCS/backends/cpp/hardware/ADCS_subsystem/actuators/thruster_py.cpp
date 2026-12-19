@@ -38,7 +38,8 @@ std::array<double, N> read_fixed(py::handle value, const char *name) {
 } // namespace
 
 void bind_thruster(py::module_ &module) {
-  py::class_<BoundThruster>(module, "Thruster")
+  py::class_<BoundThruster>(module, "Thruster",
+                            "Thruster that applies a force along a direction fixed in the body.")
       .def(py::init([](py::object position, py::object orientation,
                        double thrust, double isp, py::object misalignment,
                        double noise, double bias, bool enabled,
@@ -57,7 +58,11 @@ void bind_thruster(py::module_ &module) {
            py::arg("position"), py::arg("orientation"), py::arg("thrust"),
            py::arg("isp"), py::arg("misalignment") = py::none(),
            py::arg("noise") = 0.0, py::arg("bias") = 0.0,
-           py::arg("enabled") = true, py::arg("name") = std::nullopt)
+           py::arg("enabled") = true, py::arg("name") = std::nullopt,
+           "Create a thruster at body-frame position (m). orientation is the nominal thrust "
+           "direction in body axes. thrust is the magnitude in N and isp the specific impulse in "
+           "s. misalignment holds small Euler angles (rx, ry, rz) in rad. bias is a constant "
+           "thrust offset in N and noise a thrust noise level in N.")
       .def_readwrite("name", &BoundThruster::name)
       .def_property(
           "position",

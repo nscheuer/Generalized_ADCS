@@ -151,7 +151,14 @@ For ``sensor_biases``, a numeric draw sets the initial offset while keeping
 the sensor's drift, random walk, bounds and scale-factor error. Return a
 complete ``Bias`` model to replace those settings too. For example,
 ``FixedBias(0.0)`` removes the drift and scale-factor error as well as the
-initial offset.
+initial offset. A draw replaces only the selected device. ADCS mode masks,
+OBC bindings and telecommands that refer to the device itself follow its
+replacement in that trial, including when running a fleet.
+
+In ``parameters[run_key]["sensor_biases"]``, a numeric draw retains its
+scalar or vector form. A full model records ``bias``, ``std_bias``,
+``bounds``, ``drift_rate`` and ``scale_factor_error`` as lists. Each
+unbounded component of a lower or upper limit is stored as ``None``.
 
 For a constellation, pass a single satellite, dynamics configuration or
 Monte Carlo configuration to share it across the states. A sequence must

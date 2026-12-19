@@ -71,9 +71,10 @@ std::vector<std::int64_t> optional_ids(const py::object &ids) {
 void bind_star_catalogue_star_catalogue(py::module_ &module) {
   module.attr("MOON_RADIUS_M") = env::MOON_RADIUS_M;
   py::class_<env::StarCatalogue, std::shared_ptr<env::StarCatalogue>>(
-      module, "StarCatalogue")
-      .def(py::init([](const py::object &directions, const py::object &vmag,
-                       const py::object &ids, const py::object &names) {
+      module, "StarCatalogue",
+      "Catalogue of fixed inertial star directions with visual magnitudes, sorted brightest first.")
+      .def(py::init([](const py::object &directions, const py::object &vmag, const py::object &ids,
+                       const py::object &names) {
              const auto raw = py::module_::import("numpy")
                                   .attr("asarray")(directions, "float64")
                                   .attr("reshape")(-1, 3)
@@ -88,7 +89,10 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
                  optional_names(names));
            }),
            py::arg("directions"), py::arg("vmag"), py::arg("ids") = py::none(),
-           py::arg("names") = py::none())
+           py::arg("names") = py::none(),
+           "Create a catalogue from directions of shape (n, 3) in inertial axes (each row is "
+           "normalized) and n apparent visual magnitudes vmag. ids are optional integer "
+           "identifiers (0 to n - 1 by default) and names optional star names.")
       .def_static(
           "from_ra_dec",
           [](const py::object &ra, const py::object &dec, const py::object &vmag,
@@ -98,13 +102,16 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
                                                 doubles(vmag), optional_ids(ids),
                                                 optional_names(names)));
           },
-          py::arg("ra"), py::arg("dec"), py::arg("vmag"),
-          py::arg("ids") = py::none(), py::arg("names") = py::none())
-      .def_static("default",
-                  []() {
-                    return std::make_shared<env::StarCatalogue>(
-                        env::StarCatalogue::default_catalogue());
-                  })
+          py::arg("ra"), py::arg("dec"), py::arg("vmag"), py::arg("ids") = py::none(),
+          py::arg("names") = py::none(),
+          "Create a catalogue from right ascension and declination arrays (rad) with "
+          "visual magnitudes, optional identifiers and optional names.")
+      .def_static(
+          "default",
+          []() {
+            return std::make_shared<env::StarCatalogue>(env::StarCatalogue::default_catalogue());
+          },
+          "Return the catalogue of 30 bright navigation stars (HIP identifiers).")
       .def_static(
           "bright_star",
           [](const py::object &max_vmag, const py::object &path) {
@@ -114,8 +121,12 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
                     path.is_none() ? std::filesystem::path{}
                                    : py::cast<std::filesystem::path>(path)));
           },
-          py::arg("max_vmag") = 6.5, py::arg("path") = py::none())
-      .def_static("bright_star_path", &env::StarCatalogue::bright_star_path)
+          py::arg("max_vmag") = 6.5, py::arg("path") = py::none(),
+          "Return the Yale Bright Star Catalogue (HR identifiers), limited to stars with "
+          "a visual magnitude up to max_vmag; None keeps all stars. path selects a "
+          "catalogue file in the CDS V/50 format instead of the bundled one.")
+      .def_static("bright_star_path", &env::StarCatalogue::bright_star_path,
+                  "Return the path of the bundled Bright Star Catalogue file.")
       .def("__len__", &env::StarCatalogue::size)
       .def_property_readonly(
           "directions",
@@ -177,8 +188,9 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
             return indices(c.stars_in_cone(vector3(direction, "direction"),
                                            radius, optional_double(max_vmag)));
           },
-          py::arg("direction"), py::arg("radius"),
-          py::arg("max_vmag") = py::none())
+          py::arg("direction"), py::arg("radius"), py::arg("max_vmag") = py::none(),
+          "Return the indices of the stars within radius (rad) of direction, an inertial vector, "
+          "brightest first. max_vmag limits the visual magnitude.")
       .def(
           "stars_in_region",
           [](const env::StarCatalogue &c, double ra_min, double ra_max,
@@ -186,8 +198,11 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
             return indices(c.stars_in_region(ra_min, ra_max, dec_min, dec_max,
                                              optional_double(max_vmag)));
           },
-          py::arg("ra_min"), py::arg("ra_max"), py::arg("dec_min"),
-          py::arg("dec_max"), py::arg("max_vmag") = py::none())
+          py::arg("ra_min"), py::arg("ra_max"), py::arg("dec_min"), py::arg("dec_max"),
+          py::arg("max_vmag") = py::none(),
+          "Return the indices of the stars inside a box of right ascension and declination "
+          "(rad). The box wraps in right ascension when ra_min is greater than ra_max. max_vmag "
+          "limits the visual magnitude.")
       .def(
           "load_sky_swath",
           [](const env::StarCatalogue &c, double ra_min, double ra_max,
@@ -195,8 +210,10 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
             return indices(c.stars_in_region(ra_min, ra_max, dec_min, dec_max,
                                              optional_double(max_vmag)));
           },
-          py::arg("ra_min"), py::arg("ra_max"), py::arg("dec_min"),
-          py::arg("dec_max"), py::arg("max_vmag") = py::none())
+          py::arg("ra_min"), py::arg("ra_max"), py::arg("dec_min"), py::arg("dec_max"),
+          py::arg("max_vmag") = py::none(),
+          "Return the indices of the stars inside a box of right ascension and declination "
+          "(rad). Same as stars_in_region.")
       .def(
           "visible_stars",
           [](const env::StarCatalogue &c, const py::object &boresight,
@@ -207,9 +224,12 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
                 optional_vector(position, "position"), earth_radius,
                 optional_vector(moon, "moon")));
           },
-          py::arg("boresight"), py::arg("fov_half_angle"),
-          py::arg("position") = py::none(), py::arg("moon") = py::none(),
-          py::arg("earth_radius") = env::STAR_EARTH_RADIUS_M)
+          py::arg("boresight"), py::arg("fov_half_angle"), py::arg("position") = py::none(),
+          py::arg("moon") = py::none(), py::arg("earth_radius") = env::STAR_EARTH_RADIUS_M,
+          "Return the indices of the stars within fov_half_angle (rad) of boresight, an inertial "
+          "vector, that are not behind the Earth or the Moon. position is the Earth-centered "
+          "spacecraft position (m); None skips the Earth test. moon is the Moon position "
+          "relative to the spacecraft (m); None skips the Moon test. earth_radius is in m.")
       .def(
           "count_visible_stars",
           [](const env::StarCatalogue &c, const py::object &boresight,
@@ -221,7 +241,7 @@ void bind_star_catalogue_star_catalogue(py::module_ &module) {
                                earth_radius, optional_vector(moon, "moon"))
                 .size();
           },
-          py::arg("boresight"), py::arg("fov_half_angle"),
-          py::arg("position") = py::none(), py::arg("moon") = py::none(),
-          py::arg("earth_radius") = env::STAR_EARTH_RADIUS_M);
+          py::arg("boresight"), py::arg("fov_half_angle"), py::arg("position") = py::none(),
+          py::arg("moon") = py::none(), py::arg("earth_radius") = env::STAR_EARTH_RADIUS_M,
+          "Return the number of stars that visible_stars returns for the same arguments.");
 }

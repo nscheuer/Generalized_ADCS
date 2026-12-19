@@ -60,23 +60,24 @@ void bias_saturation_and_noise() {
 
 void jacobians_availability_and_information() {
   auto s = make_sensor({{0, 1, 0}});
-  const CoarseSunSensor::V sun{{0, 0, 1}};
+  // At 45 degrees, the angle derivative is k (sun x normal).
+  const double h = std::sqrt(.5);
+  const CoarseSunSensor::V sun{{0, h, h}};
   const auto jq = s.jacobian_relative_quaternion(sun, identity, identity);
   const auto jm = s.jacobian_relative_mrp(sun, identity, {{0, 0, 0}});
   const auto ja = s.jacobian_relative_angle_vector(sun, identity, {{0, 0, 0}});
-  const double expected_q[] = {-4, 0, 0};
+  const double expected_q[] = {-4 * h, 0, 0};
   for (int i = 0; i < 3; ++i) {
     CHECK(std::isfinite(jq[i]) && std::isfinite(jm[i]) && std::isfinite(ja[i]));
     CHECK(std::abs(jq[i] - expected_q[i]) < 1e-12);
     CHECK(std::abs(jm[i] - 2 * expected_q[i]) < 1e-12);
     CHECK(std::abs(ja[i] - .5 * expected_q[i]) < 1e-12);
   }
-  const auto nonzero_q = s.jacobian_relative_quaternion(
-      {{.2, -.1, .97}}, identity, {{std::cos(.05), std::sin(.05), 0, 0}});
-  const auto nonzero_m =
-      s.jacobian_relative_mrp({{.2, -.1, .97}}, identity, {{.02, -.03, .01}});
-  const auto nonzero_a = s.jacobian_relative_angle_vector(
-      {{.2, -.1, .97}}, identity, {{.02, -.03, .01}});
+  const auto nonzero_q =
+      s.jacobian_relative_quaternion(sun, identity, {{std::cos(.05), std::sin(.05), 0, 0}});
+  const auto nonzero_m = s.jacobian_relative_mrp(sun, identity, {{.02, -.03, .01}});
+  const auto nonzero_a = s.jacobian_relative_angle_vector(sun, identity, {{.02, -.03, .01}});
+  CHECK(nonzero_q[0] != 0. && nonzero_m[0] != 0. && nonzero_a[0] != 0.);
   for (int i = 0; i < 3; ++i)
     CHECK(std::isfinite(nonzero_q[i]) && std::isfinite(nonzero_m[i]) &&
           std::isfinite(nonzero_a[i]));
@@ -100,6 +101,17 @@ void jacobians_availability_and_information() {
   for (const auto &row : zero)
     for (double value : row)
       CHECK(value == 0.);
+}
+
+void blocked_sun_has_zero_jacobians() {
+  auto s = make_sensor({{0, 1, 0}}, 2, 10, .01, 0, .3);
+  const double h = std::sqrt(.5);
+  const CoarseSunSensor::V sun{{0, h, h}}, zero{};
+  CHECK(!s.availability(sun, identity));
+  CHECK(s.noiseless_biasfree_measurement(sun, identity) == 0.);
+  CHECK(s.jacobian_relative_quaternion(sun, identity, identity) == zero);
+  CHECK(s.jacobian_relative_mrp(sun, identity, zero) == zero);
+  CHECK(s.jacobian_relative_angle_vector(sun, identity, zero) == zero);
 }
 
 void rejects_invalid_configuration() {
@@ -248,6 +260,7 @@ int main() {
   cosine_projection_and_frontside();
   bias_saturation_and_noise();
   jacobians_availability_and_information();
+  blocked_sun_has_zero_jacobians();
   rejects_invalid_configuration();
   unnormalized_sun_vector_does_not_saturate();
   earthshine_closed_form_cases();

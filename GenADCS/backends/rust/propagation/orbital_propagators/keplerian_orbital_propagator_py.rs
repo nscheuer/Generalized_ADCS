@@ -3,6 +3,8 @@ use pyo3::prelude::*;
 
 use super::keplerian_orbital_propagator::keplerian_step_native;
 
+/// Advance a two-body orbit by dt seconds and return position (m) and velocity (m/s). mu is the
+/// gravitational parameter in m^3/s^2.
 #[pyfunction]
 pub(crate) fn keplerian_step(
     position: Vec<f64>,
@@ -28,6 +30,9 @@ pub(crate) fn keplerian_step(
     Ok((p.to_vec(), v.to_vec()))
 }
 
+/// Propagate the position (m) and velocity (m/s) in elements 7 to 12 of the packed state y on a
+/// two-body orbit for tf seconds in steps of dt seconds. Return elapsed times (s) and the states
+/// recorded every record_every steps and at tf.
 #[pyfunction]
 pub(crate) fn integrate_keplerian(
     y: Vec<f64>,

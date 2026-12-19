@@ -1,7 +1,13 @@
 #ifndef GENADCS_HARDWARE_SENSORS_KERNELS_HPP
 #define GENADCS_HARDWARE_SENSORS_KERNELS_HPP
 #include "../../../helpers/math/rotations/sensor_kernels.hpp"
+#include <cmath>
 namespace omni::hardware::sensors::kernels {
+// A zero half-angle is an unset low-level estimator slot. A hemisphere
+// keeps the signed latent cosine for the existing censored update.
+inline bool outside_coarse_cone(double cosine, double half_angle) {
+  return half_angle > 0.0 && half_angle < 1.5707963267948966 && cosine < std::cos(half_angle);
+}
 V rate_measurement(const V &angular_velocity_body, const QuatArray &orientation,
                    const QuatArray &misalignment, const V &bias, const M &noise_cholesky,
                    double saturation, bool with_bias, bool with_noise, const V *noise_draw);
@@ -26,7 +32,8 @@ double scalar_sun_measurement(const V &sun, const QuatArray &attitude, const Qua
 double scalar_sun_measurement(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
                               const QuatArray &misalignment, const V &normal, double sensitivity,
                               double bias, double noise_std, double saturation, bool with_bias,
-                              bool with_noise, double noise_draw, double earthshine);
+                              bool with_noise, double noise_draw, double earthshine,
+                              double half_angle = 0.0);
 /// Attitude-free earthshine factor a (R/|r|)^2 max(r_hat . s_hat_earth, 0):
 /// Lambertian Earth seen as a point at the sub-satellite point (GenADCS
 /// 0.2.2; full model in Bhanderi and Bak 2005, doi:10.2514/6.2005-6465).
@@ -38,29 +45,30 @@ double earthshine_scale(const V &sun_from_earth, const V &position,
 double earthshine_measurement(const V &sun_from_earth, const V &position, const QuatArray &attitude,
                               const QuatArray &orientation, const QuatArray &misalignment,
                               const V &normal, double sensitivity, double albedo,
-                              double earth_radius);
+                              double earth_radius, double half_angle = 0.0);
 /// Attitude Jacobian of earthshine_measurement (zero unless facing the
 /// Earth); kind as for coarse_sun_attitude_jacobian.
 V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
                                const QuatArray &attitude, const QuatArray &orientation,
                                const QuatArray &misalignment, const V &normal, double sensitivity,
-                               double albedo, double earth_radius, const QuatArray &delta,
-                               int kind);
+                               double albedo, double earth_radius, const QuatArray &delta, int kind,
+                               double half_angle = 0.0);
 V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
                                const QuatArray &attitude, const QuatArray &orientation,
                                const QuatArray &misalignment, const V &normal, double sensitivity,
-                               double albedo, double earth_radius, const V &delta, int kind);
+                               double albedo, double earth_radius, const V &delta, int kind,
+                               double half_angle = 0.0);
 bool coarse_sun_available(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
                           const QuatArray &misalignment, const V &normal, double fov, bool enabled,
                           bool visible);
 V coarse_sun_attitude_jacobian(const V &sun, const QuatArray &attitude,
                                const QuatArray &orientation, const QuatArray &misalignment,
                                const V &normal, double sensitivity, const QuatArray &delta,
-                               int kind);
+                               int kind, double half_angle = 0.0);
 V coarse_sun_attitude_jacobian(const V &sun, const QuatArray &attitude,
                                const QuatArray &orientation, const QuatArray &misalignment,
-                               const V &normal, double sensitivity,
-                               const V &delta, int kind);
+                               const V &normal, double sensitivity, const V &delta, int kind,
+                               double half_angle = 0.0);
 M coarse_sun_information(const V &sun, const QuatArray &attitude, const QuatArray &orientation,
                          const QuatArray &misalignment, const V &normal, double sensitivity,
                          double variance);

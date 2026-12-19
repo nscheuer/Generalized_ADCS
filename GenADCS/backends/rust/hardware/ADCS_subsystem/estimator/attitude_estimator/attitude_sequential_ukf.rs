@@ -534,7 +534,9 @@ pub fn predict(
 /// Propagate sigma points through the rigid-body process model.
 ///
 /// The additive noise is the Van Loan `Qd` of the error-state Jacobian at the
-/// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`.
+/// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`, with
+/// `Gamma` the exact derivative of the prior mean's RK4 step with respect to
+/// the held commands ([`process_model::discrete_noise`]).
 #[allow(clippy::too_many_arguments)]
 pub fn predict_dynamics(
     q: [f64; 4],

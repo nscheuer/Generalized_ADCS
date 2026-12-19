@@ -18,6 +18,11 @@ fn vector3(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<[f64; 3]> {
     Ok([values[0], values[1], values[2]])
 }
 
+/// Return the central plus zonal (J2 to J6) gravitational acceleration in inertial coordinates
+/// (m/s^2). position_inertial_m is the position from the center of the body (m), with the inertial
+/// z axis as the symmetry axis. gravitational_parameter_m3_s2 is in m^3/s^2 and reference_radius_m
+/// in m. zonal_coefficients holds the five values J2, J3, J4, J5, J6; a zero omits that term.
+/// epoch_jd is not used.
 #[pyfunction]
 fn gravity_acceleration_inertial_m_s2(
     py: Python<'_>,
@@ -45,6 +50,11 @@ fn gravity_acceleration_inertial_m_s2(
     Ok(acceleration.to_pyarray(py).into_py(py))
 }
 
+/// Earth gravity model: the central term plus a selectable subset of the zonal harmonics J2 to J6.
+///
+/// Create a model with the listed degrees (2 to 6; all five by default). coefficients, when given,
+/// holds five values ordered J2, J3, J4, J5, J6; otherwise the EGM2008 values are used. The model
+/// evaluates with the EGM2008 gravitational parameter and reference radius.
 #[pyclass(name = "JGravityModel", subclass)]
 struct JGravityModelPy {
     inner: JGravityModel,
@@ -90,6 +100,8 @@ impl JGravityModelPy {
         None
     }
 
+    /// Return the central plus zonal gravitational acceleration in inertial coordinates (m/s^2) at
+    /// an Earth-centered inertial position (m). epoch_jd is not used.
     #[pyo3(signature = (position_inertial_m, epoch_jd=0.0))]
     fn evaluate(
         &self,
@@ -103,6 +115,8 @@ impl JGravityModelPy {
         Ok(acceleration.to_pyarray(py).into_py(py))
     }
 
+    /// Return the central plus zonal gravitational acceleration in inertial coordinates (m/s^2) at
+    /// an Earth-centered inertial position (m). Same as evaluate.
     #[pyo3(signature = (position_inertial_m, epoch_jd=0.0))]
     fn acceleration(
         &self,
@@ -113,6 +127,11 @@ impl JGravityModelPy {
         self.evaluate(py, position_inertial_m, epoch_jd)
     }
 
+    /// Return the central plus zonal (J2 to J6) gravitational acceleration in inertial coordinates
+    /// (m/s^2). position_inertial_m is the position from the center of the body (m), with the
+    /// inertial z axis as the symmetry axis. gravitational_parameter_m3_s2 is in m^3/s^2 and
+    /// reference_radius_m in m. zonal_coefficients holds the five values J2, J3, J4, J5, J6; a zero
+    /// omits that term. epoch_jd is not used.
     #[staticmethod]
     fn acceleration_inertial_m_s2(
         py: Python<'_>,

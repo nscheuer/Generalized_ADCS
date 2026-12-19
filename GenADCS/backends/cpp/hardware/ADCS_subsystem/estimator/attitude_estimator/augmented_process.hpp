@@ -15,7 +15,9 @@ public:
   predict(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
           const Eigen::VectorXd &state, double dt);
   /// Noise of the sigma-point filters: discrete_noise of the six-state
-  /// error, then a random walk per parameter.
+  /// error (Van Loan acceleration noise plus the held command noise through
+  /// the exact command columns of the prior mean's RK4 step, with the
+  /// parameters `state`), then a random walk per parameter.
   Eigen::MatrixXd noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                         const Eigen::VectorXd &state,
                         const Eigen::Matrix3d &acceleration_psd,

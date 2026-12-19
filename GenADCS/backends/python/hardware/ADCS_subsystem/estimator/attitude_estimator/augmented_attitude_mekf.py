@@ -1,6 +1,7 @@
 """Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from numpy.typing import NDArray
 from GenADCS.backends.shared._runtime_spec import (
     SENSOR_WIDTHS,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
@@ -34,6 +35,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from GenADCS.backends.shared.sensor_records import sensor_bias_width
 
+from ...sensors.sensor_config import SensorConfig
 from ...sensors.kernels import (
     fine_direction_available,
     fine_direction_measurement,
@@ -43,6 +45,7 @@ from ...sensors.kernels import (
 from .attitude_mekf import tracker_jacobian, tracker_residual
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
+from .augmented_process import propagate_covariance
 from .base import AttitudeFilter
 from .direction_updates import attitude_jacobian, bias_jacobian, latent_field
 from .process_model import quaternion_derivative_jacobian, quaternion_error_basis
@@ -690,26 +693,23 @@ def predict_augmented(
         increment = rotation_vector_to_quaternion(rotation)
         q_next = normalize_quaternion(multiply(increment, q))
         w_next = w.copy()
-        phi = np.eye(n_total)
-        phi[:3, :3] = quaternion_to_dcm(increment)
-        phi[:3, 3:6] = -so3_left_jacobian(rotation) * dt
+        top = np.zeros((6, n_total))
+        top[:3, :3] = quaternion_to_dcm(increment)
+        top[:3, 3:6] = -so3_left_jacobian(rotation) * dt
+        for i in range(3, 6):
+            top[i, i] = 1.0
     else:
-        q_next, w_next, rows = rk4_transition_state(
+        q_next, w_next, top = rk4_transition_state(
             q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt
         )
-        phi = np.eye(n_total)
-        phi[:6] = rows
 
-    noise = np.zeros((n_total, n_total))
+    noise = np.empty((6, 6))
     noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
-    noise[:3, 3:6] = -acceleration_psd * (dt**2 / 2.0)
-    noise[3:6, :3] = noise[:3, 3:6]
-    noise[3:6, 3:6] = acceleration_psd * dt
-    for j in range(n_aug):
-        noise[6 + j, 6 + j] = aug_psd[j] * dt
+    noise[:3, 3:] = -acceleration_psd * (dt**2 / 2.0)
+    noise[3:, :3] = noise[:3, 3:]
+    noise[3:, 3:] = acceleration_psd * dt
 
-    p_next = phi @ p @ phi.T + noise
-    return q_next, w_next, aug_state.copy(), 0.5 * (p_next + p_next.T)
+    return q_next, w_next, aug_state.copy(), propagate_covariance(top, p, noise, aug_psd * dt)
 
 
 @njit(cache=True, nogil=True)
@@ -759,7 +759,14 @@ def _correct_augmented_detail(
 
 
 @njit(cache=True, nogil=True)
-def _direction_measurement(q, i, config, references, bias_override, use_override):
+def _direction_measurement(
+    q: NDArray[np.float64],
+    i: int,
+    config: SensorConfig,
+    references: NDArray[np.float64],
+    bias_override: NDArray[np.float64],
+    use_override: bool,
+):
     (
         code,
         ori,
@@ -804,6 +811,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
                     scalars[i, 0],
                     True,
                     False,
+                    half_angle=fov[i, 0],
                 )
             ]
         )
