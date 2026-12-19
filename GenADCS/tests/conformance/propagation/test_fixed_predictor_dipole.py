@@ -113,7 +113,9 @@ def test_filter_override_and_replay_keep_a_zero_moment(backend: str, tmp_path: P
         onboard_inputs=ORBIT,
         resultsformat=_results(),
     )
-    for result in (run, replay, overridden):
+    from_file = g.SimulationResult.load(overridden.save(tmp_path / "overridden.h5"))
+    assert from_file.configuration is not None and from_file.configuration["version"] == 4
+    for result in (run, replay, overridden, from_file.rerun()):
         fields = result.satellites["sat_000"].fields
         np.testing.assert_array_equal(fields["estimated_rate"][-1], np.zeros(3))
         assert abs(fields["satellite_rate"][-1, 1]) > 1e-6
@@ -159,7 +161,7 @@ def test_invalid_fixed_moment(moment: object) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
+def test_missing_model_cannot_default_to_the_plant_dipole(backend: str) -> None:
     sat = _satellite()
     args = _inputs()
     run = g.simulate(
@@ -170,18 +172,12 @@ def test_old_run_preserves_its_recorded_prediction(backend: str) -> None:
         onboard_inputs=ORBIT,
         resultsformat=_results(),
     )
-    expected = run.satellites["sat_000"].fields["estimated_rate"]
-    # Before explicit moments, version 1 recorded the dynamics alone.
     config = run.configuration
     assert config is not None
-    config["version"] = 1
-    del config["model_satellite"], config["onboard_inputs"], config["has_model_block"]
-    with pytest.raises(ValueError, match="with_model_dipole"):
+    assert config["version"] == 4
+    config["estimator_models"]["default"] = None
+    with pytest.raises(ValueError, match="estimator model"):
         run.rerun()
-    del config["explicit_dipoles"]
-    with pytest.warns(UserWarning, match="legacy residual_dipole"):
-        replay = run.rerun()
-    np.testing.assert_array_equal(replay.satellites["sat_000"].fields["estimated_rate"], expected)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

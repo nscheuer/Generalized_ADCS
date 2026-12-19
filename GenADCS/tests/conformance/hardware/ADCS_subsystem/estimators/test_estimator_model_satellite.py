@@ -293,8 +293,10 @@ def test_saved_run_repeats_what_the_filter_knew(backend: str, tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("fleet", [False, True])
-def test_v1_before_the_calibration_flag_keeps_known_bias(fleet: bool, tmp_path: Path) -> None:
-    """These runs predate the nominal sensor default and knew the true gyro bias."""
+def test_replay_uses_nominal_calibration_in_the_absence_of_a_model(
+    fleet: bool, tmp_path: Path
+) -> None:
+    """Calibration must remain nominal, even with no per-filter hardware overrides."""
     satellite = _satellite(TRUTH, estimator=_mekf())
     env = Environment(planetary_body=Earth())
     dyn = DynamicsConfig(forces=[], torques=[])
@@ -305,21 +307,15 @@ def test_v1_before_the_calibration_flag_keeps_known_bias(fleet: bool, tmp_path: 
         )
     else:
         run = simulate(satellite, env, dyn, _state(), _solver("rk4"), resultsformat=fmt)
-    import h5py  # pyright: ignore[reportMissingTypeStubs]
-
-    path = run.save(tmp_path / "legacy.h5")
-    with h5py.File(path, "r+") as file:
-        configuration = file["configuration"]
-        assert isinstance(configuration, h5py.Group)
-        configuration.attrs["version"] = 1
-        del configuration["onboard_inputs"]
-        del configuration.attrs["has_model_block"]
-        del configuration.attrs["model_is_satellite"]
-    saved = SimulationResult.load(path)
-    for member in saved.rerun().satellites.values():
-        np.testing.assert_allclose(
-            member.fields["estimated_rate"], np.tile(W0, (TICKS + 1, 1)), rtol=0, atol=ATOL
+    saved = SimulationResult.load(run.save(tmp_path / "nominal.h5"))
+    assert saved.configuration is not None
+    assert saved.configuration["version"] == 4
+    assert saved.configuration["estimator_models"]["default"] is None
+    for key, member in saved.rerun().satellites.items():
+        np.testing.assert_array_equal(
+            member.fields["estimated_rate"], run.satellites[key].estimated_rate
         )
+        assert not np.allclose(member.fields["estimated_rate"][0], W0, atol=ATOL)
 
 
 @pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
@@ -544,9 +540,11 @@ def test_independent_overrides_for_broadcast_satellite(backend: str, solver: str
         result.satellites.values(), (MODEL_A, TRUTH, MODEL_C, MODEL_B), strict=True
     ):
         _check_member(member, model)
-    assert not result.rerunnable
-    with pytest.raises(NotStoredError, match="per-estimator"):
-        result.rerun()
+    assert result.rerunnable
+    for member, model in zip(
+        result.rerun().satellites.values(), (MODEL_A, TRUTH, MODEL_C, MODEL_B), strict=True
+    ):
+        _check_member(member, model)
 
 
 @pytest.mark.parametrize("backend", ("C", "Rust"))

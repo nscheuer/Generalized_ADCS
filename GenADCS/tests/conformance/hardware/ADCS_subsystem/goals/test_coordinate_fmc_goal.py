@@ -447,6 +447,55 @@ def test_line_of_sight_never_leaves_the_earth(
         assert limb_deg - 0.6 < largest < limb_deg - 0.4
 
 
+@pytest.mark.parametrize("fixed_roll", [True, False])
+@pytest.mark.parametrize(
+    ("radius", "phase_deg", "limit_deg", "tracking"),
+    [
+        (26_560_000.0, 65.0, 45.0, True),
+        (26_560_000.0, -72.0, 45.0, True),
+        (26_560_000.0, 72.0, 45.0, True),
+        (26_560_000.0, 75.9, 45.0, True),
+        (26_560_000.0, 72.0, 10.0, False),
+        (26_560_000.0, 80.0, 45.0, False),
+        (41_000_000.0, 72.0, 45.0, True),
+        (43_000_000.0, 72.0, 45.0, True),
+    ],
+)
+def test_long_equatorial_pass(
+    goals_api: Any,
+    earth_orientation: np.ndarray,
+    fixed_roll: bool,
+    radius: float,
+    phase_deg: float,
+    limit_deg: float,
+    tracking: bool,
+) -> None:
+    """Check the analytic boresight and its rate on both sides of synchronous altitude."""
+    motion = np.sqrt(geo.MU / radius**3)
+    phase = np.deg2rad(phase_deg)
+    pole = earth_orientation[:, 2]
+    position = earth_orientation @ (radius * np.array([np.cos(phase), np.sin(phase), 0.0]))
+    velocity = motion * np.cross(pole, position)
+    goal = goals_api.CoordinateFMCGoal(
+        0.0, 0.0, fmc_level=5.0, max_off_nadir_deg=limit_deg, constrain_roll=fixed_roll
+    )
+    geometry: Any = geo  # the closed-form geometry module is not annotated
+    q, rate = goal.reference(geometry.spacecraft_state(position, velocity), geo.EPOCH_JD, RUNTIME)
+    frame = np.asarray(geometry.dcm_of_quaternion(q), dtype=float)
+
+    # The target is at longitude zero. During tracking the footprint's
+    # longitude and Earth-relative angular speed are both divided by five.
+    divisor = 5.0 if tracking else 1.0
+    angle = phase / divisor
+    aim = earth_orientation @ (geo.WGS84_A * np.array([np.cos(angle), np.sin(angle), 0.0]))
+    aim_rate = geo.EARTH_RATE + (motion - geo.EARTH_RATE) / divisor
+    ray = aim - position
+    ray_rate = aim_rate * np.cross(pole, aim) - velocity
+    omega = np.cross(ray, ray_rate) / (ray @ ray)
+    np.testing.assert_allclose(frame[2], ray / np.linalg.norm(ray), rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(rate, frame @ omega, rtol=0.0, atol=1e-12)
+
+
 def test_target_on_the_far_side_gives_nadir_pointing(
     goals_api, earth_orientation
 ) -> None:
