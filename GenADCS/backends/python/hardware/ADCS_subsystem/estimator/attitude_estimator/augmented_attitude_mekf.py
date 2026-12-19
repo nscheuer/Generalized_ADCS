@@ -1,6 +1,7 @@
 """Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from numpy.typing import NDArray
 from GenADCS.backends.shared._runtime_spec import (
     SENSOR_WIDTHS,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
@@ -34,6 +35,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from GenADCS.backends.shared.sensor_records import sensor_bias_width
 
+from ...sensors.sensor_config import SensorConfig
 from ...sensors.kernels import (
     fine_direction_available,
     fine_direction_measurement,
@@ -754,7 +756,14 @@ def _correct_augmented_detail(
 
 
 @njit(cache=True, nogil=True)
-def _direction_measurement(q, i, config, references, bias_override, use_override):
+def _direction_measurement(
+    q: NDArray[np.float64],
+    i: int,
+    config: SensorConfig,
+    references: NDArray[np.float64],
+    bias_override: NDArray[np.float64],
+    use_override: bool,
+):
     (
         code,
         ori,
@@ -799,6 +808,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
                     scalars[i, 0],
                     True,
                     False,
+                    half_angle=fov[i, 0],
                 )
             ]
         )

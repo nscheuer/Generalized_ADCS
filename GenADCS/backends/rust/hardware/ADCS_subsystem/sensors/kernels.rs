@@ -140,6 +140,39 @@ pub fn scalar_sun_measurement_with_earthshine(
     noise: MeasurementNoise<f64>,
     earthshine: f64,
 ) -> f64 {
+    scalar_sun_measurement_with_earthshine_in_cone(
+        sun,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        bias,
+        noise_std,
+        saturation,
+        with_bias,
+        noise,
+        earthshine,
+        0.,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scalar_sun_measurement_with_earthshine_in_cone(
+    sun: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    bias: f64,
+    noise_std: f64,
+    saturation: f64,
+    with_bias: bool,
+    noise: MeasurementNoise<f64>,
+    earthshine: f64,
+    half_angle: f64,
+) -> f64 {
     let sun_norm = dot(sun, sun).sqrt();
     let projection = if sun_norm > 0. {
         let body = rotate(attitude, sun);
@@ -148,7 +181,11 @@ pub fn scalar_sun_measurement_with_earthshine(
     } else {
         0.
     };
-    let mut out = sensitivity * projection;
+    let mut out = if outside_coarse_cone(projection, half_angle) {
+        0.
+    } else {
+        sensitivity * projection
+    };
     if earthshine != 0. {
         out += earthshine
     }
@@ -337,12 +374,39 @@ pub fn earthshine_measurement(
     albedo: f64,
     earth_radius: f64,
 ) -> f64 {
+    earthshine_measurement_in_cone(
+        sun_from_earth,
+        position,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        albedo,
+        earth_radius,
+        0.,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn earthshine_measurement_in_cone(
+    sun_from_earth: Vec3,
+    position: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    albedo: f64,
+    earth_radius: f64,
+    half_angle: f64,
+) -> f64 {
     let factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius);
     if factor == 0. {
         return 0.;
     }
     factor
-        * scalar_sun_measurement(
+        * scalar_sun_measurement_with_earthshine_in_cone(
             position.map(|x| -x),
             attitude,
             orientation,
@@ -354,8 +418,17 @@ pub fn earthshine_measurement(
             f64::INFINITY,
             false,
             MeasurementNoise::Off,
+            0.,
+            half_angle,
         )
 }
+
+// A zero angle is an unconfigured low-level slot. A full hemisphere
+// retains the signed latent cosine in the censored prediction.
+pub fn outside_coarse_cone(cosine: f64, half_angle: f64) -> bool {
+    half_angle > 0. && half_angle < std::f64::consts::FRAC_PI_2 && cosine < half_angle.cos()
+}
+
 pub fn coarse_sun_available(
     sun: Vec3,
     attitude: [f64; 4],
