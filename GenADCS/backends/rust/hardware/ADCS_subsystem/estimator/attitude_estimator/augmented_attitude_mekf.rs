@@ -440,12 +440,31 @@ pub fn omega_dot(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<[f64; 3], &'static str> {
-    let j = if aug_meta.estimate_inertia {
-        build_inertia(&aug_state[aug_meta.idx_inertia..aug_meta.idx_inertia + 6])
-    } else {
-        nominal_inertia
-    };
+    let factor = InertiaSolve::new(aug_state, aug_meta, nominal_inertia)?;
+    Ok(stage_acceleration(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        &factor,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    ))
+}
 
+#[allow(clippy::too_many_arguments)]
+fn stage_acceleration(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    factor: &InertiaSolve,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> [f64; 3] {
+    let j = factor.matrix;
     let mut torque = applied_torque;
     if aug_meta.estimate_residual_dipole && mag_field_i.iter().all(|x| x.is_finite()) {
         let idx_d = aug_meta.idx_dipole;
@@ -476,7 +495,7 @@ pub fn omega_dot(
         torque[1] - wx_h[1],
         torque[2] - wx_h[2],
     ];
-    solve3(j, rhs).ok_or("inertia matrix is singular")
+    factor.solve(rhs)
 }
 
 /// `d omega_dot / d [dtheta, w, aug_state]`, 3 x (6 + n) row-major, in the
@@ -494,11 +513,45 @@ pub fn omega_dot_jacobian(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<Vec<f64>, &'static str> {
-    let j = if aug_meta.estimate_inertia {
-        build_inertia(&aug_state[aug_meta.idx_inertia..aug_meta.idx_inertia + 6])
+    let factor = InertiaSolve::new(aug_state, aug_meta, nominal_inertia)?;
+    let wdot = if aug_meta.estimate_inertia {
+        stage_acceleration(
+            q,
+            w,
+            aug_state,
+            aug_meta,
+            &factor,
+            applied_torque,
+            wheel_momentum,
+            mag_field_i,
+        )
     } else {
-        nominal_inertia
+        [0.0; 3]
     };
+    Ok(stage_jacobian(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        &factor,
+        wdot,
+        wheel_momentum,
+        mag_field_i,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_jacobian(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    factor: &InertiaSolve,
+    wdot: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Vec<f64> {
+    let j = factor.matrix;
     let cols = 6 + aug_state.len();
     // Columns of the right-hand side, solved against J below.
     let mut rhs = vec![[0.0; 3]; cols];
@@ -523,16 +576,6 @@ pub fn omega_dot_jacobian(
         rhs[3 + k] = std::array::from_fn(|i| momentum[i][k] - gyro[i][k]);
     }
     if aug_meta.estimate_inertia {
-        let wdot = omega_dot(
-            q,
-            w,
-            aug_state,
-            aug_meta,
-            nominal_inertia,
-            applied_torque,
-            wheel_momentum,
-            mag_field_i,
-        )?;
         for k in 0..6 {
             let mut unit = [0.0; 6];
             unit[k] = 1.0;
@@ -549,12 +592,12 @@ pub fn omega_dot_jacobian(
     }
     let mut jacobian = vec![0.0; 3 * cols];
     for (c, column) in rhs.iter().enumerate() {
-        let solved = solve3(j, *column).ok_or("inertia matrix is singular")?;
+        let solved = factor.solve(*column);
         for i in 0..3 {
             jacobian[i * cols + c] = solved[i];
         }
     }
-    Ok(jacobian)
+    jacobian
 }
 
 pub(crate) fn rk4_propagate_state(
@@ -562,23 +605,23 @@ pub(crate) fn rk4_propagate_state(
     w: [f64; 3],
     aug_state: &[f64],
     aug_meta: &AugmentedMeta,
-    nominal_inertia: Mat3,
+    factor: &InertiaSolve,
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
     dt: f64,
 ) -> Result<([f64; 4], [f64; 3]), &'static str> {
     let k1_q = quaternion_derivative(q, w);
-    let k1_w = omega_dot(
+    let k1_w = stage_acceleration(
         q,
         w,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q2 = normalize([
         q[0] + 0.5 * dt * k1_q[0],
@@ -592,16 +635,16 @@ pub(crate) fn rk4_propagate_state(
         w[2] + 0.5 * dt * k1_w[2],
     ];
     let k2_q = quaternion_derivative(q2, w2);
-    let k2_w = omega_dot(
+    let k2_w = stage_acceleration(
         q2,
         w2,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q3 = normalize([
         q[0] + 0.5 * dt * k2_q[0],
@@ -615,16 +658,16 @@ pub(crate) fn rk4_propagate_state(
         w[2] + 0.5 * dt * k2_w[2],
     ];
     let k3_q = quaternion_derivative(q3, w3);
-    let k3_w = omega_dot(
+    let k3_w = stage_acceleration(
         q3,
         w3,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q4 = normalize([
         q[0] + dt * k3_q[0],
@@ -638,16 +681,16 @@ pub(crate) fn rk4_propagate_state(
         w[2] + dt * k3_w[2],
     ];
     let k4_q = quaternion_derivative(q4, w4);
-    let k4_w = omega_dot(
+    let k4_w = stage_acceleration(
         q4,
         w4,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q_next = normalize([
         q[0] + (dt / 6.0) * (k1_q[0] + 2.0 * k2_q[0] + 2.0 * k3_q[0] + k4_q[0]),
@@ -673,32 +716,32 @@ fn standalone_stage(
     tw: &[[f64; 3]],
     aug_state: &[f64],
     aug_meta: &AugmentedMeta,
-    nominal_inertia: Mat3,
+    factor: &InertiaSolve,
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<([f64; 4], [f64; 3], Vec<[f64; 4]>, Vec<[f64; 3]>), &'static str> {
     let k_q = quaternion_derivative(q, w);
-    let k_w = omega_dot(
+    let k_w = stage_acceleration(
         q,
         w,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
-    let jacobian = omega_dot_jacobian(
+    );
+    let jacobian = stage_jacobian(
         q,
         w,
         aug_state,
         aug_meta,
-        nominal_inertia,
-        applied_torque,
+        factor,
+        k_w,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
     let cols = tq.len();
     let basis = super::process_model::quaternion_error_basis(q);
     let mut d_q = Vec::with_capacity(cols);
@@ -756,6 +799,7 @@ pub fn rk4_transition_state(
     let tw: Vec<[f64; 3]> = (0..n)
         .map(|c| std::array::from_fn(|r| if c == 3 + r { 1.0 } else { 0.0 }))
         .collect();
+    let factor = InertiaSolve::new(aug_state, aug_meta, nominal_inertia)?;
     let stage = |q: [f64; 4], w: [f64; 3], a: &[[f64; 4]], b: &[[f64; 3]]| {
         standalone_stage(
             q,
@@ -764,7 +808,7 @@ pub fn rk4_transition_state(
             b,
             aug_state,
             aug_meta,
-            nominal_inertia,
+            &factor,
             applied_torque,
             wheel_momentum,
             mag_field_i,
@@ -1459,44 +1503,65 @@ pub fn step_diagnostics(
 
 // --- Math helpers ---
 
-fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
-    let mut mat = [
-        [a[0][0], a[0][1], a[0][2], b[0]],
-        [a[1][0], a[1][1], a[1][2], b[1]],
-        [a[2][0], a[2][1], a[2][2], b[2]],
-    ];
-    for col in 0..3 {
-        let mut pivot = col;
-        let mut max_val = mat[col][col].abs();
-        for row in (col + 1)..3 {
-            if mat[row][col].abs() > max_val {
-                max_val = mat[row][col].abs();
-                pivot = row;
+// Keep the same partial pivoting and singularity threshold as the standalone
+// solve. The parameters do not evolve between RK stages.
+pub(crate) struct InertiaSolve {
+    matrix: Mat3,
+    lu: Mat3,
+    rows: [usize; 3],
+}
+
+impl InertiaSolve {
+    pub(crate) fn new(
+        state: &[f64],
+        meta: &AugmentedMeta,
+        nominal: Mat3,
+    ) -> Result<Self, &'static str> {
+        let matrix = if meta.estimate_inertia {
+            build_inertia(&state[meta.idx_inertia..meta.idx_inertia + 6])
+        } else {
+            nominal
+        };
+        let mut lu = matrix;
+        let mut rows = [0, 1, 2];
+        for col in 0..3 {
+            let mut pivot = col;
+            for row in (col + 1)..3 {
+                if lu[row][col].abs() > lu[pivot][col].abs() {
+                    pivot = row;
+                }
+            }
+            if lu[pivot][col].abs() < 1e-18 || !lu[pivot][col].is_finite() {
+                return Err("inertia matrix is singular");
+            }
+            lu.swap(col, pivot);
+            rows.swap(col, pivot);
+            let diagonal = lu[col];
+            for row in lu.iter_mut().skip(col + 1) {
+                row[col] /= diagonal[col];
+                for k in (col + 1)..3 {
+                    row[k] -= row[col] * diagonal[k];
+                }
             }
         }
-        if max_val < 1e-18 || !max_val.is_finite() {
-            return None;
-        }
-        if pivot != col {
-            mat.swap(col, pivot);
-        }
-        let diag = mat[col][col];
-        for row in (col + 1)..3 {
-            let factor = mat[row][col] / diag;
-            for c in col..4 {
-                mat[row][c] -= factor * mat[col][c];
+        Ok(Self { matrix, lu, rows })
+    }
+
+    fn solve(&self, rhs: [f64; 3]) -> [f64; 3] {
+        let mut x = self.rows.map(|row| rhs[row]);
+        for i in 0..3 {
+            for j in 0..i {
+                x[i] -= self.lu[i][j] * x[j];
             }
         }
-    }
-    let mut x = [0.0; 3];
-    for i in (0..3).rev() {
-        let mut sum = mat[i][3];
-        for j in (i + 1)..3 {
-            sum -= mat[i][j] * x[j];
+        for i in (0..3).rev() {
+            for j in (i + 1)..3 {
+                x[i] -= self.lu[i][j] * x[j];
+            }
+            x[i] /= self.lu[i][i];
         }
-        x[i] = sum / mat[i][i];
+        x
     }
-    Some(x)
 }
 
 pub(crate) fn identity_dyn(n: usize) -> Vec<f64> {

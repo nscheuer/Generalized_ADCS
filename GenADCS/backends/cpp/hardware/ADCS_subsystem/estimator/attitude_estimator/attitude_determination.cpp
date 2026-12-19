@@ -202,9 +202,9 @@ bool css_check_bounds(const std::vector<CssRow> &rows, const Eigen::Vector3d &su
       perpendicular = cross / length;
     }
   }
-  const auto allowed = [&](const Eigen::Vector3d &candidate) {
+  const auto allowed = [&](const Eigen::Vector3d &candidate, double margin) {
     return std::all_of(rows.begin(), rows.end(), [&](const CssRow &row) {
-      return row.bound <= 0.0 || row.axis.dot(candidate) >= row.bound;
+      return row.bound <= 0.0 || row.axis.dot(candidate) - row.bound >= -margin;
     });
   };
   const bool planar =
@@ -214,23 +214,34 @@ bool css_check_bounds(const std::vector<CssRow> &rows, const Eigen::Vector3d &su
   if (planar) {
     const Eigen::Vector3d in_plane = sun - sun.dot(perpendicular) * perpendicular;
     const double missing2 = 1.0 - in_plane.squaredNorm();
-    if (missing2 > CSS_LIT_SIGMAS * CSS_RIDGE) {
-      const Eigen::Vector3d offset = std::sqrt(missing2) * perpendicular;
-      const Eigen::Vector3d plus = in_plane + offset, minus = in_plane - offset;
-      const bool allow_plus = allowed(plus);
-      if (allow_plus == allowed(minus))
-        return false;
-      unit = allow_plus ? plus : minus;
-      // For height h above the clean plane, dh = -p.dp/h.
-      const double trace = noise.trace() - perpendicular.dot(noise * perpendicular) +
-                           in_plane.dot(noise * in_plane) / missing2;
-      sigma = std::max(SIGMA_FLOOR, std::sqrt(0.5 * std::max(0.0, trace)));
-      return true;
-    }
+    // Enclose the clean three-sigma ellipse in a disk. At the rim
+    // the two signs meet and the sphere derivative is singular.
+    const double planar_trace =
+        std::max(0.0, noise.trace() - perpendicular.dot(noise * perpendicular));
+    const double radius = CSS_LIT_SIGMAS * std::sqrt(planar_trace);
+    const double outer = in_plane.norm() + radius;
+    if (outer >= 1.0 || missing2 <= CSS_LIT_SIGMAS * CSS_RIDGE)
+      return false;
+    const double h = std::sqrt(missing2);
+    const Eigen::Vector3d offset = h * perpendicular;
+    const Eigen::Vector3d plus = in_plane + offset, minus = in_plane - offset;
+    // The largest change of height is at the outer edge. The
+    // resulting displacement bounds the change along any unit axis.
+    const double margin = std::hypot(radius, h - std::sqrt(1.0 - outer * outer));
+    if (allowed(plus, 0.0) && !allowed(minus, margin))
+      unit = plus;
+    else if (allowed(minus, 0.0) && !allowed(plus, margin))
+      unit = minus;
+    else
+      return false;
+    // For height h above the clean plane, dh = -p.dp/h.
+    const double trace = planar_trace + in_plane.dot(noise * in_plane) / missing2;
+    sigma = std::max(SIGMA_FLOOR, std::sqrt(0.5 * std::max(0.0, trace)));
+    return true;
   } else if (span < PARALLEL_SINE && sun.squaredNorm() < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE) {
     return false;
   }
-  return allowed(unit);
+  return allowed(unit, 0.0);
 }
 
 // One body-frame Sun direction from all lit coarse Sun sensors; see the

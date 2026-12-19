@@ -184,6 +184,42 @@ def test_constellation_stride_only_affects_noise_seeds(setup_mc: _Setup) -> None
         assert pair.parameters[key]["sat_001"] == {"mass": rng.uniform(9.0, 11.0)}
 
 
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_parameter_draws_separate_the_seed_from_the_trial(setup_mc: _Setup, backend: str) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    config = g.MCConfig(mass=lambda rng: rng.uniform(9.0, 11.0))
+
+    def draw(seed: int) -> g.MonteCarloResult:
+        return g.simulate_mc(
+            sat,
+            env,
+            dyn,
+            [state, state],
+            solver,
+            config,
+            n_runs=2,
+            backend=backend,
+            seed=seed,
+            max_workers=1,
+        )
+
+    low = draw(0)
+    high = draw(2**32)
+    repeat = draw(2**32)
+    top = draw(2**64 - 1)
+    assert not any(study.failures for study in (low, high, repeat, top))
+    assert top.parameters is not None and top.parameters != high.parameters
+    assert low.parameters is not None and high.parameters is not None
+    assert high.parameters == repeat.parameters
+    assert low.parameters["run_001"] != high.parameters["run_000"]
+    assert high.seeds == {"run_000": 2**32, "run_001": (2**32 + 2 * 0x9E3779B97F4A7C15) % 2**64}
+    # These inputs used to share the two 32-bit entropy words [0, 1].
+    # The small seed and trial must still reproduce the original draws.
+    rng = np.random.default_rng(np.random.SeedSequence([0, 1]))
+    for member in ("sat_000", "sat_001"):
+        assert low.parameters["run_001"][member] == {"mass": rng.uniform(9.0, 11.0)}
+
+
 def test_rejects_noise_seed_exhaustion_before_sampling(setup_mc: _Setup) -> None:
     sat, env, dyn, state, solver = setup_mc
     config = g.MCConfig(mass=lambda rng: pytest.fail("unexpected parameter draw"))

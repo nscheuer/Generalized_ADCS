@@ -90,8 +90,11 @@ bool readable(const Sensor &sensor, const Eigen::Vector4d &q, bool clipped) {
           .normalized()
           .toRotationMatrix() *
       omni::math::quat(q).normalized().toRotationMatrix() * sensor.reference.normalized();
-  if (sensor.code == 3)
-    return !clipped || sensor.normal.dot(s) > 0.1;
+  if (sensor.code == 3) {
+    const double cosine = sensor.normal.dot(s);
+    // Keep the finite-difference stencil on one side of the optical edge.
+    return std::abs(cosine - std::cos(sensor.fov[0])) > 0.1 && (!clipped || cosine > 0.1);
+  }
   if (sensor.code == 4 || sensor.code == 5)
     return std::abs(std::atan2(s[0], s[2])) < sensor.fov[0] - 0.1 &&
            std::abs(std::atan2(s[1], s[2])) < sensor.fov[1] - 0.1;
@@ -116,7 +119,12 @@ void check_direction_jacobians() {
               full);
           CHECK(analytic.rows() == expected.size());
           CHECK(analytic.cols() == (full ? 4 : 3));
-          CHECK(relative_error(analytic, reference) < kTolerance);
+          if (code == 3 && reference.isZero(0.0)) {
+            // Blocked light has zero response. The relative error is 0/0.
+            CHECK(analytic.isZero(0.0));
+          } else {
+            CHECK(relative_error(analytic, reference) < kTolerance);
+          }
         }
       }
     }

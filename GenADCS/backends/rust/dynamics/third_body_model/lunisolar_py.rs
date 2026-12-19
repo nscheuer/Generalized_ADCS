@@ -1,3 +1,7 @@
+/// Return the combined third-body acceleration of the Sun and the Moon in inertial coordinates
+/// (m/s^2), including the indirect term for the acceleration of the Earth-centered origin.
+/// position_i, sun_position_i and moon_position_i are Earth-centered inertial positions (m). sun_mu
+/// and moon_mu are gravitational parameters (m^3/s^2).
 #[pyfunction]
 fn lunisolar_acceleration(
     py: Python<'_>,

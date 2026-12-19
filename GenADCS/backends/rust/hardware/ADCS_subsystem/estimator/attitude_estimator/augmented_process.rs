@@ -71,7 +71,10 @@ impl<'a> AugmentedProcess<'a> {
     }
 
     /// Noise of the sigma-point filters: `discrete_noise` of the six-state
-    /// error at the prior mean, then an independent random walk per parameter.
+    /// error at the prior mean (Van Loan acceleration noise plus the held
+    /// command noise through the exact command columns of the prior mean's
+    /// RK4 step, with its parameters), then an independent random walk per
+    /// parameter.
     fn noise(&mut self, s: &AugmentedRuntimeState, dt: f64) -> Result<Vec<f64>, &'static str> {
         self.set_parameters(&s.aug_state)?;
         let qd = discrete_noise(

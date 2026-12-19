@@ -1,5 +1,8 @@
 use super::*;
 
+/// IGRF-14 geomagnetic field model with the bundled coefficients.
+///
+/// Load the bundled IGRF-14 coefficients.
 #[pyclass(extends = MagneticFieldModel)]
 pub(super) struct IGRF14 {
     model: Igrf14,
@@ -13,6 +16,8 @@ impl IGRF14 {
         Ok((Self { model }, MagneticFieldModel))
     }
 
+    /// Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian date
+    /// (UTC).
     fn field_inertial_tesla(
         &self,
         py: Python<'_>,
@@ -27,6 +32,10 @@ impl IGRF14 {
         Ok(py_vec3(py, field))
     }
 
+    /// Return the magnetic field in GCRF axes (tesla) and its time derivative (tesla/s) for a
+    /// spacecraft at a GCRF position (m) with a GCRF velocity (m/s) at a Julian date (UTC). The
+    /// rate combines the field gradient along the Earth-fixed velocity, the Earth rotation and the
+    /// secular variation.
     fn field_and_rate_inertial_tesla(
         &self,
         py: Python<'_>,
@@ -44,6 +53,8 @@ impl IGRF14 {
         Ok((py_vec3(py, field), py_vec3(py, rate)))
     }
 
+    /// Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian date
+    /// (UTC). Same as field_inertial_tesla.
     fn field(
         &self,
         py: Python<'_>,

@@ -149,7 +149,7 @@ its own final state. The GenADCS 2.x position error in this run is about
 | **Propagation** | coupled RK4 and DOP853, Keplerian and SGP4 orbits | ✅ |
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
 | **Noise** | Gaussian white noise on sensors, specified by variance or covariance. The sensor sampler does not simulate flicker, Gauss-Markov, quantization or uniform noise. | ✅ |
-| **Control** | B-dot, B-cross, MagSpin, Lovera, Wisniewski, WisniewskiPD, QuaternionPD and MRPFeedbackLinearized feedback, feedforward, L2, L∞, LP and QP allocation, Hogan–Schaub momentum desaturation | ✅ |
+| **Control** | B-dot, B-cross, MagSpin, Lovera, Wisniewski, WisniewskiPD, AttitudeController with QuaternionPD and MRPFeedbackLinearized feedback, feedforward, L2, L∞, LP and QP allocation, Hogan–Schaub momentum desaturation | ✅ |
 | **Custom control** | User-defined Numba laws and ordinary Python callbacks | Python backend only |
 | **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, parallel, antiparallel or perpendicular to the magnetic field, ground coordinate with or without forward motion compensation, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |

@@ -150,11 +150,35 @@ The simulator reads three case-sensitive keys in `Mode.bindings`.
 - `adcs` selects a mode by name, a goal object, or a pair `(mode_name, goal)`.
 - `sensors` and `actuators` each take a device mask, for example `{"actuators": {"main": False}}`.
 
+An OBC state machine supports top-level modes and one level of submodes.
 A submode inherits each omitted key separately from its parent.
+If a submode contains another mode, simulation preparation reports the
+unsupported path. Move the inner modes up one level and update their
+transition targets and bindings.
 The simulator warns about `sensor`, `actuator`, `goal` and capitalization mistakes.
 It ignores these keys during simulation and leaves other metadata alone.
 For example, `{"actuator": {"main": False}}` leaves the thruster enabled if it was already on.
 The diagram can display `goal`, but only `adcs` commands that goal.
+
+## Pointing-error persistence
+
+Leave `modes=None` to monitor every mode. To limit coverage, list exact
+mode names. For example, `mission` covers all its submodes, `mission.track`
+selects one submode, and `track` matches each leaf with that name. Transition
+patterns such as `mission.*` do not expand here. Setup rejects any entry
+that matches no state, even when other entries match.
+
+An `ACEMonitor` measures continuous time above its threshold. A mode change
+preserves that interval if both modes are in the monitor's scope. For example,
+a monitor covering both `acquire` and `track` with a two-second duration
+trips at 2 s if the pointing error stays high from 0 s and the mode changes
+at 1 s. Leaving its scope, a missing reading, a reading at or below the
+threshold or a latched fault clears the interval.
+
+When any fault trips, the OBC enters its recovery mode and suspends all
+FDIR monitors until a transition to a different state clears the latch.
+An overspeed monitor therefore cannot trigger a second fault while the
+spacecraft stays in that recovery mode.
 
 ## Timed transitions
 
@@ -217,7 +241,6 @@ at setup if a consumer in any mode needs momentum. For `"measured"`, fit
 each physical wheel with a [speed sensor](actuators.md). The OBC reads
 the last completed sample. The controller can use a new reading later
 on the same tick.
-
 At time zero the OBC runs before the first sensor sample. A comparison
 waiting for a wheel encoder or a gyro used by QUEST, TRIAD or REQUEST is
 unknown, even with `on_missing="raise"`. It cannot trip a fault monitor,

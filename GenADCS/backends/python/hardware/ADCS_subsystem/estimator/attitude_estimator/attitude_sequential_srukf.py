@@ -310,8 +310,9 @@ def _predict_sqrt_dynamics(
     """Square-root prediction through the rigid-body process model.
 
     The additive noise is the Van Loan ``Qd`` at the prior mean plus the held
-    actuator-noise term, folded in through the same QR as the constant-rate
-    noise.
+    actuator-noise term through the exact command columns of the prior mean's
+    RK4 step (``process_model.discrete_noise``). The Cholesky factor of their
+    sum is folded in through the same QR as the constant-rate noise.
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")

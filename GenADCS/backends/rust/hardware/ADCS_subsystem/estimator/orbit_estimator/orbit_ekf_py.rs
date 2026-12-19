@@ -4,6 +4,13 @@ use pyo3::prelude::*;
 use super::base_py::{matrix, record_list, vector, PyOrbitEstimator};
 use super::orbit_ekf::orbit_ekf;
 
+/// Extended Kalman filter on GCRF position (m) and velocity (m/s) with GNSS readings.
+///
+/// Create the filter from the initial GCRF position (m), GCRF velocity (m/s) and their 6 x 6
+/// covariance. process_noise is the discrete 6 x 6 process noise added once per prediction.
+/// gravity_degree is 0 for point-mass gravity or 2 to add J2. measurement_noise_frame is sensor
+/// (the 6 x 6 inertial covariance of the GNSS sensor) or ecef (per-axis variances in ECEF axes,
+/// rotated into GCRF). record names the diagnostic fields to record.
 #[pyclass(name = "OrbitEKF", extends = PyOrbitEstimator)]
 pub struct PyOrbitEKF;
 

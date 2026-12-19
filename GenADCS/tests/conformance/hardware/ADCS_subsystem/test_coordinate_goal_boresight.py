@@ -247,3 +247,22 @@ def test_free_roll_unresolved_opposition_keeps_the_fallback_axis(
         goal = goals.VectorGoal(target, body_axis=axis)
         q, _ = goal.reference(STATE, EPOCH_JD, runtime)
         np.testing.assert_array_equal(q, expected)
+
+
+@pytest.mark.parametrize("offset", [1e-15, 3e-15, 1e-14, 1e-12, 1e-9, 1e-7])
+def test_free_roll_near_opposition_points_a_general_boresight_at_the_target(
+    goals: Any, runtime: Any, offset: float
+) -> None:
+    """Off the axes the cross product carries rounding along the boresight."""
+    rng = np.random.default_rng(946)
+    worst = 0.0
+    for _ in range(200):
+        boresight = rng.normal(size=3)
+        boresight /= np.linalg.norm(boresight)
+        side = np.cross(boresight, rng.normal(size=3))
+        side /= np.linalg.norm(side)
+        target = -math.cos(offset) * boresight + math.sin(offset) * side
+        goal = goals.VectorGoal(target.tolist(), body_axis=boresight.tolist())
+        q, _ = goal.reference(STATE, EPOCH_JD, runtime)
+        worst = max(worst, float(np.linalg.norm(_hamilton_dcm(q) @ target - boresight)))
+    assert worst < 1e-14

@@ -477,3 +477,18 @@ def test_continuous_torque_and_rate_blocks_match_numerical_derivatives():
     rate = jacobian(lambda x: acceleration(_Q, x), w)
     assert relative_error(f[3:, :3], attitude) < 1e-10
     assert relative_error(f[3:, 3:], rate) < 1e-10
+
+
+def test_zero_diffusion_and_positive_diffusion_do_not_share_a_tolerance() -> None:
+    model = _torque_model(0)
+    inputs = _torque_inputs()
+    inputs[0][:] = 0.0
+    rate = np.zeros(3)
+    for strength in (0.0, 1e-24, 0.1):
+        psd = np.eye(3) * strength
+        dt = 0.25
+        # At rest with zero torque the rate is an integrated white noise
+        # process and the left attitude error integrates minus the rate.
+        qd = _PROCESS.acceleration_noise(_Q, rate, psd, model, inputs, dt)
+        expected = np.kron(np.array([[dt**3 / 3, -(dt**2) / 2], [-(dt**2) / 2, dt]]), psd)
+        np.testing.assert_allclose(qd, expected, rtol=2e-13, atol=0)

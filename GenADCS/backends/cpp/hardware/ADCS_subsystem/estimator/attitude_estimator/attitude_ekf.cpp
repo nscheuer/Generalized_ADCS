@@ -194,8 +194,9 @@ EKFCorrection AttitudeEKF::correct(const State &state,
                                    const Matrix3x7 &h,
                                    const Eigen::Matrix3d &r) {
   require_seven_state(state);
-  const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  const auto hp = (h * state.covariance).eval();
+  const Eigen::Matrix3d s = hp * h.transpose() + r;
+  const auto solved = innovation_solve(s, hp);
   if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
