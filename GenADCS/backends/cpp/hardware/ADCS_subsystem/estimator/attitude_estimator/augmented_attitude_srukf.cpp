@@ -461,10 +461,7 @@ AugmentedState step_impl(
     Eigen::VectorXd residual(meas_width);
 
     if (kind == SENSOR_GYROSCOPE) {
-      const Q mount_q = (detail::quat(sensor.misalignment) *
-                         detail::quat(sensor.orientation))
-                            .normalized();
-      const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+      const Eigen::Matrix3d mount = sensor.rotation();
       const Eigen::Index b_off =
           i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
       Eigen::MatrixXd z_pts(count, 3);
@@ -480,9 +477,7 @@ AugmentedState step_impl(
         residual[j] = observed[j] - z_mean[j];
       }
     } else if (kind == SENSOR_AUTONOMOUS_STAR_TRACKER) {
-      const Q mount_q = (detail::quat(sensor.misalignment) *
-                         detail::quat(sensor.orientation))
-                            .normalized();
+      const Q mount_q = sensor.mounting();
       std::vector<Q> z_pts(static_cast<std::size_t>(count));
       for (Eigen::Index k = 0; k < count; ++k) {
         z_pts[static_cast<std::size_t>(k)] =

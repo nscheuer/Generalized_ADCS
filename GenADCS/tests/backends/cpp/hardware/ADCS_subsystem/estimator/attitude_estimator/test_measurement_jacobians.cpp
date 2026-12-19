@@ -282,7 +282,31 @@ void check_left_jacobian_inverse() {
 }
 } // namespace
 
+static void check_prepared_calibration() {
+  Sensor direct;
+  direct.orientation = Eigen::Vector4d(1, 0, 1, 0).normalized();
+  direct.misalignment = Eigen::Vector4d(1, 0, 0, 1).normalized();
+  direct.noise_cholesky << 1, 0, 0, 2, 3, 0, 0, 0, 0;
+  Sensor prepared = direct;
+  prepared.prepare_calibration();
+  CHECK(prepared.rotation().isApprox(direct.rotation()));
+  CHECK(prepared.mounting().coeffs().isApprox(direct.mounting().coeffs()));
+  CHECK(prepared.noise_covariance().isApprox(direct.noise_covariance()));
+  CHECK(prepared.noise_covariance(2).isApprox(direct.noise_covariance<2>()));
+  CHECK(prepared.noise_covariance<2>()(1, 1) == 13.0);
+  Sensor other = prepared;
+  other.misalignment = Eigen::Vector4d(1, 0, 0, 0);
+  other.noise_cholesky *= 2;
+  other.prepare_calibration();
+  CHECK(!other.rotation().isApprox(prepared.rotation()));
+  CHECK(other.noise_covariance()(1, 1) == 52.0);
+  CHECK(prepared.noise_covariance()(1, 1) == 13.0);
+  direct.noise_cholesky.setZero();
+  CHECK(direct.noise_covariance().isZero());
+}
+
 int main() {
+  check_prepared_calibration();
   check_direction_jacobians();
   check_saturated_rows_are_zero();
   check_bias_jacobians();

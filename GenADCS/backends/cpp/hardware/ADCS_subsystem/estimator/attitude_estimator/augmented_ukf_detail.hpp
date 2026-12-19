@@ -628,9 +628,7 @@ inline Eigen::MatrixXd sensor_noise_matrix_dyn(const Sensor &sensor,
     r(0, 0) = sensor.noise_std * sensor.noise_std;
     return r;
   }
-  const Eigen::MatrixXd L =
-      sensor.noise_cholesky.topLeftCorner(meas_width, meas_width);
-  return L * L.transpose();
+  return sensor.noise_covariance(meas_width);
 }
 
 inline AugmentedConfig build_augmented_config_impl(

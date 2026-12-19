@@ -1,13 +1,20 @@
 #pragma once
 #include "../../runtime_codes.hpp"
 #include "base.hpp"
+#include <Eigen/Geometry>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace omni::hardware::estimator {
 struct Sensor {
+  struct Calibration {
+    Eigen::Quaterniond mount;
+    Eigen::Matrix3d rotation;
+    Eigen::Matrix3d covariance;
+  };
   int code = -1; // a SENSOR_* kind from runtime_codes.hpp
   Eigen::Vector4d orientation = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector4d misalignment = Eigen::Vector4d(1, 0, 0, 0);
@@ -28,6 +35,53 @@ struct Sensor {
   // Python and Rust sensor tables. Simulation installs the active policy.
   int saturation_policy = SATURATION_AS_REPORTED;
   double saturation_inflation = 1.0;
+
+  // Only simulation snapshots have immutable calibration. Direct filter
+  // calls can change the supplied sensor between measurements.
+  std::shared_ptr<const Calibration> calibration;
+
+  Eigen::Quaterniond mounting() const {
+    if (calibration)
+      return calibration->mount;
+    const Eigen::Quaterniond offset(misalignment[0], misalignment[1], misalignment[2],
+                                    misalignment[3]);
+    const Eigen::Quaterniond nominal(orientation[0], orientation[1], orientation[2],
+                                     orientation[3]);
+    return (offset * nominal).normalized();
+  }
+
+  Eigen::Matrix3d rotation() const {
+    return calibration ? calibration->rotation : mounting().toRotationMatrix();
+  }
+
+  Eigen::Matrix3d noise_covariance() const {
+    if (calibration)
+      return calibration->covariance;
+    return noise_cholesky * noise_cholesky.transpose();
+  }
+
+  template <int Width> Eigen::Matrix<double, Width, Width> noise_covariance() const {
+    if (calibration)
+      return calibration->covariance.topLeftCorner<Width, Width>();
+    const auto factor = noise_cholesky.topLeftCorner<Width, Width>();
+    return factor * factor.transpose();
+  }
+
+  Eigen::MatrixXd noise_covariance(Eigen::Index width) const {
+    if (calibration)
+      return calibration->covariance.topLeftCorner(width, width);
+    const auto factor = noise_cholesky.topLeftCorner(width, width);
+    return factor * factor.transpose();
+  }
+
+  void prepare_calibration() {
+    calibration.reset();
+    const auto q = mounting();
+    // Simulation copies only the active block into a zero-filled 3x3
+    // matrix. Coarse-Sun noise remains signal dependent in the filter.
+    calibration = std::make_shared<const Calibration>(
+        Calibration{q, q.toRotationMatrix(), noise_covariance()});
+  }
 };
 /// Count a finite reading that a filter could not use. The update and the
 /// reason only document the call site: every backend reports the same text.
