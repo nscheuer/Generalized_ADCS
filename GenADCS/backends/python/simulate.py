@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
-from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
+from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
@@ -193,7 +193,7 @@ def simulate(
     | Iterable[tuple[object, Satellite | SatelliteWithDipole | None]]
     | None = None,
     *,
-    onboard_inputs: OnboardInputs | None = None,
+    onboard_inputs: SingleInputs = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude on the selected backend.
 
@@ -227,7 +227,8 @@ def simulate(
 
     Pass ``onboard_inputs=OnboardInputs(...)`` to select onboard state
     sources independently of hardware calibration. Omitting the argument
-    retains the legacy state sources for compatibility.
+    or passing None requests estimated attitude, rate and orbit. Select
+    each ideal signal explicitly, including wheel momentum when required.
 
     With neither argument every estimator assumes ``satellite`` with zero
     sensor misalignment and zero sensor bias. Pass

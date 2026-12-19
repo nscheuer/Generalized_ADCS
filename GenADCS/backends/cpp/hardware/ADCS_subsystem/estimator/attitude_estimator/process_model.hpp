@@ -6,10 +6,16 @@
 // torques and magnetorquer dipoles held over the step, the simulated (true)
 // wheel momentum, as the augmented filters use (there is no wheel-speed sensor
 // model yet), and the disturbance torques the estimator is configured with.
-// Covariance uses the continuous left-error Jacobian, Van Loan discretization
-// of the angular-acceleration PSD and the held actuator-noise term
-// (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
-// Van Loan 1978, doi:10.1109/TAC.1978.1101743).
+// The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance with
+// the exact derivative of the RK4 step the mean takes (propagate_sensitivity):
+// the transition, the held-command columns and the augmented-parameter
+// columns. The angular-acceleration noise is the Van Loan discretization of the
+// continuous left-error Jacobian at the prior mean (analytic in every block,
+// including the attitude derivative of the disturbance torques); the held
+// actuator noise enters through the exact command columns. The UKFs propagate
+// sigma points and use the Van Loan noise with the zero-order-hold actuator
+// term (discrete_noise) (Markley and Crassidis 2014,
+// doi:10.1007/978-1-4939-0802-8; Van Loan 1978, doi:10.1109/TAC.1978.1101743).
 //
 // Environment layout (kEnvironmentSize entries, inertial frame): [0,3)
 // position [m], [3,6) velocity relative to the atmosphere [m/s], [6,9)
@@ -20,6 +26,7 @@
 #include "../../../../helpers/earth_constants.hpp"
 
 #include <Eigen/Dense>
+#include <array>
 #include <optional>
 #include <string>
 #include <utility>
@@ -99,9 +106,21 @@ private:
   Eigen::VectorXd memory_momentum_;
 };
 
+/// Environment entries [k, k+3) at t0 + fraction dt, linear between the ends.
+Eigen::Vector3d interpolate(const ProcessEnvironment &start, const ProcessEnvironment &end, int k,
+                            double fraction);
 /// Actuator plus modelled disturbance torque [N m] at t0 + fraction dt.
 Eigen::Vector3d body_torque(const Eigen::Vector4d &q, const ProcessModel &model,
                             const ProcessInputs &inputs, double fraction);
+/// d body_torque / d dtheta (3x3) in the left error q_true = Exp(dtheta) q,
+/// from d(R(q) v)/d dtheta = -[R(q) v]x: magnetic -[m]x[B_b]x; gravity
+/// gradient k([r_b]x J - [J r_b]x)(-[r_b]x); per drag panel with n.v_b > 0,
+/// d f/d v_b = -c (v_b n^T + (n.v_b) I); per SRP panel with n.s_b > 0,
+/// d f/d s_b = -P A ((a+d)(s_b n^T + cos I) + (4 s cos + 2d/3) n n^T); each
+/// panel torque arm x f. A panel exactly at zero incidence is off, as in
+/// body_torque.
+Eigen::Matrix3d body_torque_attitude_jacobian(const Eigen::Vector4d &q, const ProcessModel &model,
+                                              const ProcessInputs &inputs, double fraction);
 /// (wdot, hdot) with wdot = J_bus^-1 (tau - w x (J w + sum a_i h_i)) and
 /// hdot_i = -u_i - J_r,i a_i . wdot, as the truth dynamics.
 std::pair<Eigen::Vector3d, Eigen::VectorXd>
@@ -132,11 +151,74 @@ propagate(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
 std::pair<Eigen::Matrix<double, 6, 6>, Eigen::MatrixXd>
 error_jacobians(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                 const ProcessModel &model, const ProcessInputs &inputs);
-/// (Phi, Qd) for the 6-state left error: Van Loan of blkdiag(0, psd) plus the
-/// held actuator-noise term.
-std::pair<Eigen::Matrix<double, 6, 6>, Eigen::Matrix<double, 6, 6>>
-discrete_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-               const Eigen::Matrix3d &acceleration_psd,
-               const ProcessModel &model, const ProcessInputs &inputs,
-               double dt);
+/// Van Loan Qd (6x6) of Qc = blkdiag(0, acceleration_psd) over dt, with the
+/// continuous left-error Jacobian at the prior mean.
+Eigen::Matrix<double, 6, 6> acceleration_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                               const Eigen::Matrix3d &acceleration_psd,
+                                               const ProcessModel &model,
+                                               const ProcessInputs &inputs, double dt);
+/// Qd (6x6) of the sigma-point filters, which propagate the mean only:
+/// acceleration_noise plus the held actuator-noise term Gamma Q_u Gamma^T
+/// with Gamma = int_0^dt exp(F s) B ds.
+Eigen::Matrix<double, 6, 6> discrete_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                           const Eigen::Matrix3d &acceleration_psd,
+                                           const ProcessModel &model, const ProcessInputs &inputs,
+                                           double dt);
+/// Gamma diag(control variance) Gamma^T: command noise held over the step;
+/// gamma holds d(propagated state)/d(command), one column per wheel then per
+/// magnetorquer.
+Eigen::MatrixXd held_command_noise(const Eigen::MatrixXd &gamma, const ProcessModel &model);
+
+/// Augmented-parameter layout: [biases, inertia?, index, dipole?, index,
+/// torque?, index, count], as AugmentedProcess and the augmented filters.
+using ParameterLayout = std::array<Eigen::Index, 8>;
+/// G(q) (4x3) with Exp(dtheta) q = q + G(q) dtheta to first order,
+/// G = 0.5 [-q_v^T; q_0 I - [q_v]x]. For a unit q, 4 G^T G = I and
+/// dtheta = 4 G(q)^T dq for a change dq tangent to the unit sphere.
+Eigen::Matrix<double, 4, 3> quaternion_error_basis(const Eigen::Vector4d &q);
+/// d wdot / d p (3 x count) at t0 + fraction dt, for a model and inputs that
+/// already hold the parameters (AugmentedProcess) and the acceleration wdot
+/// there. With wdot = M (tau - w x (J w + sum a_i h_i)), M the inverse of the
+/// bus inertia J - sum J_i a_i a_i^T (rebuilt from the estimated J, so
+/// dM^-1/dp_k = E_k), E_k = dJ/dp_k: inertia M(-E_k wdot - w x E_k w +
+/// k r_b x E_k r_b), the last term only with gravity gradient (k = 3 mu /
+/// r^3); residual dipole -M [B_b]x when the field is defined; external
+/// torque M; sensor biases zero.
+Eigen::MatrixXd parameter_rate_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                        const Eigen::Vector3d &wdot, const ProcessModel &model,
+                                        const ProcessInputs &inputs, double fraction,
+                                        const ParameterLayout &layout, Eigen::Index count);
+/// propagate() and the exact derivative of its result.
+struct Sensitivity {
+  Eigen::Vector4d quaternion;
+  Eigen::Vector3d rate;
+  /// d[q+, w+] / d[seed directions, commands, parameters] (7 x c).
+  Eigen::MatrixXd jacobian;
+};
+/// The columns are the `seed` directions of the raw [q, w] (7 x s), then the
+/// held commands (wheels, then magnetorquers), then the `count` parameters of
+/// `layout`. The derivative follows every RK4 stage of every substep (the
+/// count chosen from w unless `steps` is positive), with the stage fractions
+/// of the interpolated inputs, the renormalisation of each stage quaternion
+/// and the internal wheel momentum h, which is not a filter state but feeds
+/// wdot. The mean is bit-for-bit propagate().
+Sensitivity propagate_sensitivity(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                  const Eigen::MatrixXd &seed, const ProcessModel &model,
+                                  const ProcessInputs &inputs, double dt, int steps = 0,
+                                  const ParameterLayout &layout = {}, Eigen::Index count = 0);
+/// propagate() and its exact derivative in the left error [dtheta, dw],
+/// q_true = Exp(dtheta) q: dq = G(q) dtheta at the start,
+/// dtheta+ = 4 G(q+)^T dq+ at the end.
+struct ErrorTransition {
+  Eigen::Vector4d quaternion;
+  Eigen::Vector3d rate;
+  Eigen::Matrix<double, 6, 6> phi;
+  /// d x+ / d commands (6 x m).
+  Eigen::MatrixXd gamma;
+  /// d x+ / d parameters (6 x count), zero for sensor biases.
+  Eigen::MatrixXd parameters;
+};
+ErrorTransition error_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                 const ProcessModel &model, const ProcessInputs &inputs, double dt,
+                                 const ParameterLayout &layout = {}, Eigen::Index count = 0);
 } // namespace omni::hardware::estimator

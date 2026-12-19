@@ -11,6 +11,7 @@ from GenADCS import (
     DE421,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     Satellite,
     SatelliteGeometry,
@@ -112,6 +113,11 @@ def _run(backend: SimpleNamespace, estimator):
         state,
         solver,
         resultsformat=fmt,
+        onboard_inputs=(
+            OnboardInputs(wheel_momentum="ideal")
+            if has_est
+            else OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+        ),
         seed=1,
     )
     return result.satellites["sat_000"]
@@ -132,8 +138,10 @@ def test_failing_estimator_does_not_reproduce_truth_feedback(
     p0 = np.diag([1e300] * 3 + [1e-6] * 3)
     try:
         run = _run(solver_backend, AttitudeMEKF(Q0, np.zeros(3), p0, 1e-8))
-    except ValueError:
-        return  # the run stopped on the failed estimate instead of hiding it
+    except ValueError as exc:
+        # A missing telemetry selection must not count as an estimator fault.
+        assert "estimator failure" in str(exc).lower()
+        return
 
     attitude = np.asarray(run.satellite_attitude)
     assert not np.array_equal(

@@ -26,6 +26,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -114,6 +115,7 @@ def _run(backend: str, cls, propagation: str, psd: float):
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=TF, progress=False),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             N=EVERY,

@@ -10,6 +10,7 @@ then answered with a zero command, and the run finished without a sign of it.
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -92,6 +93,9 @@ def _run(backend: str, propagator: str, velocity: tuple[float, float, float]):
         CoupledSolver(PROPAGATORS[propagator](dt=DT), tf=TF, progress=False),
         backend=backend,
         resultsformat=ResultsFormat(N=1, goal_attitude=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
     )
 
 

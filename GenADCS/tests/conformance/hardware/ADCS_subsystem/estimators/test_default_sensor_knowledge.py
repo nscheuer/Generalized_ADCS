@@ -21,6 +21,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -94,6 +95,7 @@ def _run(satellite: Satellite, backend: str, name: str, model: Any) -> dict[str,
             OrbitalState.from_cartesian(POSITION, np.array([0.0, 7500.0, 0.0]), EPOCH),
         ),
         CoupledSolver(CoupledRK4Propagator(0.5), tf=2.0, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             estimated_attitude=True, estimated_rate=True, **{READINGS[name]: True}
