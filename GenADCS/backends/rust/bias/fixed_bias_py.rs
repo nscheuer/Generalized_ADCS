@@ -3,6 +3,9 @@ use pyo3::prelude::*;
 
 use super::{bias_py::PyBias, fixed_bias::FixedBias as NativeFixedBias};
 
+/// Constant additive sensor bias.
+///
+/// Create a constant bias of value, in sensor output units. A sensor repeats it on every axis.
 #[pyclass(name = "FixedBias", extends = PyBias)]
 pub struct FixedBias {
     inner: NativeFixedBias,
@@ -32,6 +35,9 @@ impl FixedBias {
         Ok(())
     }
 
+    /// Return the biased measurement (1 + scale_factor_error) times value plus the current bias.
+    /// The single bias of this model is shared by all entries of value, which may have any shape.
+    /// dt and rng are not used.
     #[pyo3(signature = (value, dt, rng=None))]
     fn apply(
         slf: PyRef<'_, Self>,

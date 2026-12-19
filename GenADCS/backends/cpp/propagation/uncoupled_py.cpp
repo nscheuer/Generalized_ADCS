@@ -1087,6 +1087,7 @@ omni::propagation::ControlLoopContext build_control_context(
   if (has_obc) {
     const auto native_obc = extract_obc_subsystem(obc_obj, masks);
     set_obc(*native_obc, devices, rw_max_momentum, member, goal_table, ctx);
+    ctx.obc_rt.reference_radius_m = runtime.radius;
   }
   set_controllers(adcs_ctrl_obj, sensor_names, runtime, model, ctrl_table, ctx);
   set_goal_runtime(mu, runtime, ctx);

@@ -59,13 +59,59 @@ fn unit(vector: [f64; 3]) -> [f64; 3] {
     vec_scale(vector, 1.0 / vec_norm(vector))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct LineOfSight {
     valid: bool,
     direction: [f64; 3],
     rate: [f64; 3],
     cos_off_nadir: f64,
     sin_elevation: f64,
+}
+
+/// Convert a moving Earth-fixed aim direction into a sightline and its inertial rate.
+fn fmc_aim(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    aim_unit: [f64; 3],
+    aim_unit_dot: [f64; 3],
+    height_m: f64,
+) -> Result<LineOfSight, String> {
+    let earth_rate = [0.0, 0.0, EARTH_RATE];
+    let mut result = LineOfSight::default();
+    // Add geodetic height along the local vertical at the new surface point.
+    let gradient = wgs84_metric(aim_unit);
+    let gradient_dot = wgs84_metric(aim_unit_dot);
+    let quadric = vec_dot(aim_unit, gradient);
+    let radius = WGS84_SEMI_MAJOR_M / quadric.sqrt();
+    let radius_dot = -radius * vec_dot(aim_unit_dot, gradient) / quadric;
+    let (normal, normal_dot) = unit_rate(gradient, gradient_dot)?;
+    let aim = vec_add(vec_scale(aim_unit, radius), vec_scale(normal, height_m));
+    let aim_dot = vec_add(
+        vec_add(
+            vec_scale(aim_unit, radius_dot),
+            vec_scale(aim_unit_dot, radius),
+        ),
+        vec_scale(normal_dot, height_m),
+    );
+
+    // Line of sight, off-nadir angle and elevation at the aim point. The
+    //    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
+    //    line of sight turns with the Earth in the inertial frame.
+    let relative = vec_sub(aim, position);
+    let distance = vec_norm(relative);
+    if distance == 0.0 {
+        return Ok(result);
+    }
+    result.cos_off_nadir = -vec_dot(relative, position) / (distance * vec_norm(position));
+    result.sin_elevation = -vec_dot(relative, normal) / distance;
+    let (direction, fixed_rate) = unit_rate(
+        relative,
+        vec_add(vec_sub(aim_dot, velocity), vec_cross(earth_rate, position)),
+    )?;
+    result.direction = direction;
+    result.rate = vec_add(fixed_rate, vec_cross(earth_rate, direction));
+    result.valid = true;
+    Ok(result)
 }
 
 /// Forward-motion-compensation line of sight and its rate for one state.
@@ -89,13 +135,29 @@ fn fmc_line_of_sight(
     fmc_level: f64,
     offset_guess: f64,
 ) -> Result<LineOfSight, String> {
-    let mut result = LineOfSight {
-        valid: false,
-        direction: [0.0; 3],
-        rate: [0.0; 3],
-        cos_off_nadir: 0.0,
-        sin_elevation: 0.0,
-    };
+    let result = LineOfSight::default();
+    // The ground longitude of a circular equatorial orbit drifts uniformly.
+    // Avoid subtracting two large phase advances near synchronous motion.
+    let radius = vec_norm(position);
+    let tol = 32.0 * f64::EPSILON;
+    if position[2].abs() <= tol * radius {
+        let motion = (mu / radius.powi(3))
+            .sqrt()
+            .copysign(vec_cross(position, velocity)[2]);
+        let circular = vec_scale([-position[1], position[0], 0.0], motion);
+        if vec_norm(vec_sub(velocity, circular)) <= tol * motion.abs() * radius {
+            let drift = motion - EARTH_RATE;
+            if drift.abs() <= tol * EARTH_RATE {
+                return Ok(result); // A stationary ground track has no unique closest pass.
+            }
+            let phase = (target_ground[0] * position[1] - target_ground[1] * position[0])
+                .atan2(target_ground[0] * position[0] + target_ground[1] * position[1]);
+            let aim = rotate_about_z(unit(target_ground), phase / fmc_level);
+            let aim_dot = vec_scale([-aim[1], aim[0], 0.0], drift / fmc_level);
+            return fmc_aim(position, velocity, aim, aim_dot, height_m);
+        }
+    }
+
     // 1. Newton on the squared chord between two WGS84 surface points.
     let mut offset = offset_guess;
     let mut converged = false;
@@ -191,40 +253,7 @@ fn fmc_line_of_sight(
             vec_add(vec_scale(axis_dot, along), vec_scale(axis, along_dot)),
         ),
     )?;
-    // Add geodetic height along the local vertical at the new surface point.
-    let gradient = wgs84_metric(aim_unit);
-    let gradient_dot = wgs84_metric(aim_unit_dot);
-    let quadric = vec_dot(aim_unit, gradient);
-    let radius = WGS84_SEMI_MAJOR_M / quadric.sqrt();
-    let radius_dot = -radius * vec_dot(aim_unit_dot, gradient) / quadric;
-    let (normal, normal_dot) = unit_rate(gradient, gradient_dot)?;
-    let aim = vec_add(vec_scale(aim_unit, radius), vec_scale(normal, height_m));
-    let aim_dot = vec_add(
-        vec_add(
-            vec_scale(aim_unit, radius_dot),
-            vec_scale(aim_unit_dot, radius),
-        ),
-        vec_scale(normal_dot, height_m),
-    );
-
-    // 4. Line of sight, off-nadir angle and elevation at the aim point. The
-    //    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
-    //    line of sight turns with the Earth in the inertial frame.
-    let relative = vec_sub(aim, position);
-    let distance = vec_norm(relative);
-    if distance == 0.0 {
-        return Ok(result);
-    }
-    result.cos_off_nadir = -vec_dot(relative, position) / (distance * vec_norm(position));
-    result.sin_elevation = -vec_dot(relative, normal) / distance;
-    let (direction, fixed_rate) = unit_rate(
-        relative,
-        vec_add(vec_sub(aim_dot, velocity), vec_cross(earth_rate, position)),
-    )?;
-    result.direction = direction;
-    result.rate = vec_add(fixed_rate, vec_cross(earth_rate, direction));
-    result.valid = true;
-    Ok(result)
+    fmc_aim(position, velocity, aim_unit, aim_unit_dot, height_m)
 }
 
 /// Forward-motion compensation over a geodetic coordinate.

@@ -3,6 +3,7 @@
 import numpy as np
 from numpy.typing import NDArray
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.shared._runtime_spec import (
     QUATERNION,
     RATES,
@@ -40,11 +41,12 @@ def pack_state(state: State, wheel_count: int) -> NDArray[np.float64]:
 def unpack_state(values: np.ndarray, initial_state: State, elapsed_s: float) -> State:
     return State(
         AttitudeState(values[QUATERNION].copy(), values[RATES].copy()),
-        OrbitalState.from_cartesian(
+        stepped_orbit(
+            OrbitalState.from_cartesian,
+            initial_state.orbit,
+            elapsed_s,
             values[POSITION].copy(),
             values[VELOCITY].copy(),
-            initial_state.orbit.julian_date + elapsed_s / 86400.0,
-            initial_state.orbit.ephemeris,
         ),
         WheelMomentumState(wheel_momentum=values[WHEEL_MOMENTUM].copy()),
     )

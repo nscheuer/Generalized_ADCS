@@ -133,9 +133,14 @@ fn extract_sensor_names(sensors: &PyAny) -> PyResult<Vec<String>> {
     Ok(names)
 }
 
+/// Base class of the feedforward stage of AttitudeController.
 #[pyclass(name = "Feedforward", subclass)]
 pub struct PyFeedforward;
 
+/// Feedforward stage that passes the goal attitude and rate on as the desired trajectory, with no
+/// slew shaping and no feedforward torque.
+///
+/// Create the stage. It takes no arguments.
 #[pyclass(name = "Passthrough", extends = PyFeedforward)]
 #[derive(Clone)]
 pub struct PyPassthrough;
@@ -152,14 +157,21 @@ impl PyPassthrough {
         FF_PASSTHROUGH
     }
 
+    /// Return the fixed-width float64 parameter vector of this stage for the compiled control loop.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         NativePassthrough.to_params().to_pyarray(py)
     }
 }
 
+/// Base class of the feedback law of AttitudeController.
 #[pyclass(name = "Feedback", subclass)]
 pub struct PyFeedback;
 
+/// Feedback-linearized attitude tracking law on the modified Rodrigues parameter error e, with
+/// closed-loop error dynamics e_ddot + kd e_dot + kp e = 0.
+///
+/// Create the law from the gains kp (1/s^2) and kd (1/s). Each is a finite scalar, a 3-vector
+/// (placed on the diagonal) or a 3 x 3 matrix that is used as given.
 #[pyclass(name = "MRPFeedbackLinearized", extends = PyFeedback)]
 #[derive(Clone)]
 pub struct PyMRPFeedbackLinearized {
@@ -192,6 +204,7 @@ impl PyMRPFeedbackLinearized {
         mat3_to_py(py, &self.inner.kd)
     }
 
+    /// Return the gains (kp, kd) as two 3 x 3 matrices.
     fn to_matrices<'py>(
         &self,
         py: Python<'py>,
@@ -200,6 +213,11 @@ impl PyMRPFeedbackLinearized {
     }
 }
 
+/// Quaternion PD feedback law with gyroscopic compensation: tau = -kp q_e - kd omega_e + omega x H,
+/// with q_e the vector part of the error quaternion and omega_e the body rate error.
+///
+/// Create the law from the gains kp (N m) and kd (N m per rad/s). Each is a finite scalar, a
+/// 3-vector (placed on the diagonal) or a 3 x 3 matrix that is used as given.
 #[pyclass(name = "QuaternionPD", extends = PyFeedback)]
 #[derive(Clone)]
 pub struct PyQuaternionPD {
@@ -231,6 +249,7 @@ impl PyQuaternionPD {
         mat3_to_py(py, &self.inner.kd)
     }
 
+    /// Return the gains (kp, kd) as two 3 x 3 matrices.
     fn to_matrices<'py>(
         &self,
         py: Python<'py>,
@@ -239,9 +258,13 @@ impl PyQuaternionPD {
     }
 }
 
+/// Base class of the reaction-wheel momentum management stage of AttitudeController.
 #[pyclass(name = "Desaturation", subclass)]
 pub struct PyDesaturation;
 
+/// Momentum management stage that does nothing: the null-space wheel command is zero.
+///
+/// Create the stage. It takes no arguments.
 #[pyclass(name = "NoDesaturation", extends = PyDesaturation)]
 #[derive(Clone)]
 pub struct PyNoDesaturation;
@@ -258,10 +281,15 @@ impl PyNoDesaturation {
         DESAT_NONE
     }
 
+    /// Return (gain, target_momentum, mtq_gain) as a float64 vector. The target entry is NaN when
+    /// there is one target per wheel.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         NativeNoDesaturation.to_params().to_pyarray(py)
     }
 
+    /// Return the wheel momentum target in N m s for each of n_wheels wheels. A scalar target is
+    /// repeated for every wheel, and a per-wheel target of another length raises ValueError.
+    /// Without momentum management the targets are zero.
     fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<&'py PyArray1<f64>> {
         Ok(NativeNoDesaturation
             .target_vector(n_wheels)
@@ -270,6 +298,14 @@ impl PyNoDesaturation {
     }
 }
 
+/// Continuous reaction-wheel momentum management in the null space of the wheel axes (Hogan and
+/// Schaub), with optional momentum dumping through the magnetorquers.
+///
+/// Create the stage with the null-space wheel command u_0 = gain (h - target_momentum), where h is
+/// the wheel momentum. gain is finite and positive. target_momentum is the wheel momentum target in
+/// N m s: one scalar for every wheel (default 0) or one entry per wheel. mtq_gain (default 0, which
+/// turns dumping off) scales the dipole mtq_gain (H_err x B) / B^2 that dumps the net wheel
+/// momentum error H_err, with B the measured body field.
 #[pyclass(name = "HoganSchaubManagement", extends = PyDesaturation)]
 #[derive(Clone)]
 pub struct PyHoganSchaubManagement {
@@ -327,10 +363,15 @@ impl PyHoganSchaubManagement {
         self.inner.mtq_gain
     }
 
+    /// Return (gain, target_momentum, mtq_gain) as a float64 vector. The target entry is NaN when
+    /// there is one target per wheel.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 
+    /// Return the wheel momentum target in N m s for each of n_wheels wheels. A scalar target is
+    /// repeated for every wheel, and a per-wheel target of another length raises ValueError.
+    /// Without momentum management the targets are zero.
     fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<&'py PyArray1<f64>> {
         Ok(self
             .inner
@@ -357,9 +398,14 @@ pub(crate) fn parse_desat_target(py: Python<'_>, obj: &PyAny) -> PyResult<Native
     }
 }
 
+/// Base class of the torque allocation stage of AttitudeController.
 #[pyclass(name = "Allocator", subclass)]
 pub struct PyAllocator;
 
+/// Reaction-wheel torque allocator with the smallest 2-norm of the wheel torques (Moore-Penrose
+/// pseudoinverse).
+///
+/// Create the stage. It takes no arguments.
 #[pyclass(name = "L2Allocator", extends = PyAllocator)]
 #[derive(Clone)]
 pub struct PyL2Allocator;
@@ -377,6 +423,10 @@ impl PyL2Allocator {
     }
 }
 
+/// Reaction-wheel torque allocator that minimizes the largest wheel torque (smallest infinity
+/// norm).
+///
+/// Create the stage. It takes no arguments.
 #[pyclass(name = "LInfinityAllocator", extends = PyAllocator)]
 #[derive(Clone)]
 pub struct PyLInfinityAllocator;
@@ -394,6 +444,9 @@ impl PyLInfinityAllocator {
     }
 }
 
+/// Combined reaction-wheel and magnetorquer torque allocator that solves a linear program.
+///
+/// Create the stage. It takes no arguments.
 #[pyclass(name = "LPAllocator", extends = PyAllocator)]
 #[derive(Clone)]
 pub struct PyLPAllocator;
@@ -411,6 +464,10 @@ impl PyLPAllocator {
     }
 }
 
+/// Combined reaction-wheel and magnetorquer torque allocator that solves a box-constrained
+/// quadratic program.
+///
+/// Create the stage. It takes no arguments.
 #[pyclass(name = "QPAllocator", extends = PyAllocator)]
 #[derive(Clone)]
 pub struct PyQPAllocator;
@@ -428,9 +485,13 @@ impl PyQPAllocator {
     }
 }
 
+/// Base class of the ADCS control laws.
 #[pyclass(name = "Controller", subclass)]
 pub struct PyController;
 
+/// Controller that commands no actuator.
+///
+/// Create the controller. It takes no arguments.
 #[pyclass(name = "NoController", extends = PyController)]
 #[derive(Clone)]
 pub struct PyNoController;
@@ -447,15 +508,23 @@ impl PyNoController {
         CTRL_NONE
     }
 
-    fn validate_sensors(&self, _sensors: &PyAny) -> PyResult<()> {
+    /// Accept any sequence of onboard sensors: this controller requires no particular sensor.
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let _ = sensors;
         Ok(())
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         NativeNoController.to_params().to_pyarray(py)
     }
 }
 
+/// B-dot detumbling law for magnetorquers: dipole m = -gain dB/dt, with B the magnetometer reading
+/// in body axes (tesla). It requires a Magnetometer.
+///
+/// Create the law. gain is finite and positive, in A m^2 s/tesla.
 #[pyclass(name = "BDot", extends = PyController)]
 #[derive(Clone)]
 pub struct PyBDot {
@@ -480,6 +549,8 @@ impl PyBDot {
         self.inner.gain
     }
 
+    /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
+    /// Magnetometer. Sensors are matched by class name.
     fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -488,11 +559,18 @@ impl PyBDot {
             .map_err(PyValueError::new_err)
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// B-cross rate-damping law for magnetorquers: dipole m = gain (omega x B) / B^2, with omega the
+/// gyroscope reading (rad/s) and B the magnetometer reading (tesla), both in body axes. It requires
+/// a Magnetometer and a Gyroscope.
+///
+/// Create the law. gain is finite and positive.
 #[pyclass(name = "BCross", extends = PyController)]
 #[derive(Clone)]
 pub struct PyBCross {
@@ -517,6 +595,8 @@ impl PyBCross {
         self.inner.gain
     }
 
+    /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
+    /// Magnetometer and a Gyroscope. Sensors are matched by class name.
     fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -525,11 +605,21 @@ impl PyBCross {
             .map_err(PyValueError::new_err)
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// Lovera-Astolfi attitude controller for magnetorquers only: dipole m = (B x tau) / B^2 with the
+/// torque request tau = -(epsilon^2 kp e_q + epsilon kd w_e), where e_q is the quaternion vector
+/// error, w_e the body rate error and B the measured body field. It requires a Magnetometer.
+///
+/// Create the law from the gains kp (N m) and kd (N m per rad/s), each a finite scalar, a 3-vector
+/// (placed on the diagonal) or a 3 x 3 matrix. epsilon is the finite, positive time-scale factor
+/// (default 1). gyro_compensation (default false) adds the gyroscopic torque from the controller
+/// inertia and the wheel momenta to tau before the magnetic projection.
 #[pyclass(name = "Lovera", extends = PyController)]
 #[derive(Clone)]
 pub struct PyLovera {
@@ -579,6 +669,8 @@ impl PyLovera {
         self.inner.epsilon
     }
 
+    /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
+    /// Magnetometer. Sensors are matched by class name.
     fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -587,11 +679,25 @@ impl PyLovera {
             .map_err(PyValueError::new_err)
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// Wisniewski sliding-mode attitude controller for magnetorquers only. With the sliding surface s =
+/// J w_e + lambda_q e_q, the torque request is tau = J (w x w_e) - lambda_q de_q/dt - lambda_s s
+/// and the dipole is m = (B x tau) / B^2. J is the controller inertia, e_q the quaternion vector
+/// error, w_e the body rate error and B the measured body field. It requires a Magnetometer.
+///
+/// Create the law from the sliding-surface gain lambda_s (1/s) and the attitude gain lambda_q (N m
+/// s), each a finite scalar, a 3-vector (placed on the diagonal) or a 3 x 3 matrix.
+/// gyro_compensation (default false) adds the gyroscopic torque from the controller inertia and the
+/// wheel momenta to tau before the magnetic projection.
+///
+/// Reject any other call with a TypeError that names the gains lambda_s and lambda_q. The gains kp
+/// and kd belong to WisniewskiPD.
 #[pyclass(name = "Wisniewski", extends = PyController)]
 #[derive(Clone)]
 pub struct PyWisniewski {
@@ -660,6 +766,8 @@ impl PyWisniewski {
         mat3_to_py(py, &self.inner.lambda_q)
     }
 
+    /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
+    /// Magnetometer. Sensors are matched by class name.
     fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -668,11 +776,21 @@ impl PyWisniewski {
             .map_err(PyValueError::new_err)
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// Constant-gain PD attitude controller for magnetorquers only, on the unit field direction: dipole
+/// m = (B / norm(B)) x u with u = -(kp e_q + kd w_e), where e_q is the quaternion vector error, w_e
+/// the body rate error and B the measured body field. It requires a Magnetometer.
+///
+/// Create the law from the gains kp (A m^2) and kd (A m^2 per rad/s), each a finite scalar, a
+/// 3-vector (placed on the diagonal) or a 3 x 3 matrix. gyro_compensation (default false) adds the
+/// gyroscopic torque from the controller inertia and the wheel momenta before the magnetic
+/// projection.
 #[pyclass(name = "WisniewskiPD", extends = PyController)]
 #[derive(Clone)]
 pub struct PyWisniewskiPD {
@@ -716,6 +834,8 @@ impl PyWisniewskiPD {
         mat3_to_py(py, &self.inner.kd)
     }
 
+    /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
+    /// Magnetometer. Sensors are matched by class name.
     fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -724,11 +844,23 @@ impl PyWisniewskiPD {
             .map_err(PyValueError::new_err)
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// Spin-stabilized vector-pointing controller for magnetorquers only. It first drives the body
+/// angular momentum H = J omega to target_momentum along axis, then steers its direction to the
+/// target of a vector goal. It requires a Magnetometer and does not accept a QuaternionGoal.
+///
+/// Create the controller. axis is the body spin axis (finite and nonzero, normalized; default +Z)
+/// and target_momentum the momentum magnitude in N m s. tol_ss and tol_p are dimensionless
+/// thresholds: the controller corrects the spin error norm(axis - H / target_momentum) while it
+/// exceeds tol_ss, then the pointing error while it exceeds tol_p, and otherwise commands zero. k
+/// is the gain of the tanh saturation (positive; infinity gives full dipole). max_dipole is the
+/// commanded dipole magnitude in A m^2; None uses the largest magnetorquer limit.
 #[pyclass(name = "MagSpin", extends = PyController)]
 #[derive(Clone)]
 pub struct PyMagSpin {
@@ -808,6 +940,8 @@ impl PyMagSpin {
         self.inner.max_dipole
     }
 
+    /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
+    /// Magnetometer. Sensors are matched by class name.
     fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -816,11 +950,18 @@ impl PyMagSpin {
             .map_err(PyValueError::new_err)
     }
 
+    /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
+    /// this controller.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// Reaction-wheel attitude controller in four stages: feedforward, feedback, torque allocation and
+/// momentum management.
+///
+/// Create the controller from a Feedback law. feedforward defaults to Passthrough, allocator to
+/// L2Allocator and desaturation to NoDesaturation.
 #[pyclass(name = "AttitudeController", extends = PyController)]
 pub struct PyAttitudeController {
     inner: NativeAttitudeController,
@@ -940,15 +1081,22 @@ impl PyAttitudeController {
         self.desaturation_py.clone_ref(py)
     }
 
-    fn validate_sensors(&self, _sensors: &PyAny) -> PyResult<()> {
+    /// Accept any sequence of onboard sensors: this controller requires no particular sensor.
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let _ = sensors;
         Ok(())
     }
 
+    /// Return (feedforward kind, feedback kind, allocator kind, desaturation kind, desaturation
+    /// gain, desaturation target, magnetorquer dump gain) as a float64 vector.
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
+/// Return (q_d, w_d, w_d_dot, ff_torque): the goal attitude q_goal and body rate w_goal (rad/s) as
+/// the desired trajectory, with zero desired angular acceleration and zero feedforward torque. A
+/// NaN q_goal is replaced by q_current and a NaN w_goal by zero.
 #[pyfunction]
 fn passthrough_step<'py>(
     py: Python<'py>,
@@ -973,6 +1121,12 @@ fn passthrough_step<'py>(
     ))
 }
 
+/// Return the body torque command (N m) of the feedback-linearized MRP law: omega x H + bus_inertia
+/// nu + ff_torque, where H is total_inertia omega plus the wheel momenta along wheel_axes and nu
+/// the commanded angular acceleration. q and q_d are the current and desired scalar-first
+/// quaternions from inertial to body axes. omega, omega_d (rad/s) and omega_d_dot (rad/s^2) are in
+/// body axes, wheel_momenta is in N m s, the inertias are in kg m^2 and wheel_axes holds one unit
+/// axis per row.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn mrp_feedback_linearized_step<'py>(
@@ -1030,6 +1184,12 @@ fn mrp_feedback_linearized_step<'py>(
     Ok(out.to_pyarray(py))
 }
 
+/// Return the body torque command (N m) of the quaternion PD law: -kp q_e - kd (omega - omega_d) +
+/// omega x H + ff_torque, where q_e is the vector part of the error quaternion q_d conj(q) with a
+/// non-negative scalar part and H is total_inertia omega plus the wheel momenta along wheel_axes. q
+/// and q_d are scalar-first quaternions from inertial to body axes, the rates are in body axes
+/// (rad/s), wheel_momenta is in N m s, total_inertia in kg m^2 and wheel_axes holds one unit axis
+/// per row.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 fn quaternion_pd_step<'py>(
@@ -1085,6 +1245,8 @@ fn quaternion_pd_step<'py>(
     Ok(out.to_pyarray(py))
 }
 
+/// Return the null-space wheel command u_0 = gain (wheel_momenta - target_momentum), one entry per
+/// wheel. wheel_momenta is in N m s. target_momentum is a scalar or has one entry per wheel.
 #[pyfunction]
 fn hogan_schaub_u0<'py>(
     py: Python<'py>,
@@ -1109,6 +1271,11 @@ fn hogan_schaub_u0<'py>(
     Ok(native_hogan_schaub_u0(h, gain, &target).to_pyarray(py))
 }
 
+/// Return the wheel torque commands (N m) for the body torque tau_c (N m): a_pinv tau_c plus the
+/// largest fraction between 0 and 1 of the null-space term null_proj u_0 that keeps every wheel
+/// within max_torque. a_pinv is the pseudoinverse of the wheel axis matrix (one row per wheel, 3
+/// columns). If a_pinv tau_c alone exceeds a limit, it is clipped and the null-space term is
+/// dropped.
 #[pyfunction]
 fn allocate_l2<'py>(
     py: Python<'py>,
@@ -1134,6 +1301,10 @@ fn allocate_l2<'py>(
     Ok(native_allocate_l2(tc, &ap, &np_m, u0_ro.as_slice()?, mt_ro.as_slice()?).to_pyarray(py))
 }
 
+/// Return the wheel torque commands (N m) for the body torque tau_c (N m) with the smallest peak
+/// wheel torque, plus the null-space term null_proj u_0 within max_torque. a_pinv is the
+/// pseudoinverse of the wheel axis matrix (one row per wheel, 3 columns) and null_basis spans its
+/// null space (one row per wheel).
 #[pyfunction]
 fn allocate_linfinity<'py>(
     py: Python<'py>,
@@ -1164,6 +1335,11 @@ fn allocate_linfinity<'py>(
     )
 }
 
+/// Return (u_rw, u_mtq): wheel torques (N m) and magnetorquer dipoles (A m^2) that produce the
+/// largest feasible part of the body torque tau_ref (N m) along its direction, with the least
+/// normalized effort at that torque. a_rw and a_mtq hold the wheel and magnetorquer axes as columns
+/// (3 rows), b_body is the magnetic field in body axes (tesla), and rw_max_torque (N m) and
+/// mtq_max_dipole (A m^2) are the limits. The result is zero for a zero tau_ref.
 #[pyfunction]
 fn allocate_lp<'py>(
     py: Python<'py>,
@@ -1199,6 +1375,10 @@ fn allocate_lp<'py>(
     Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
 }
 
+/// Return (u_rw, u_mtq): wheel torques (N m) and magnetorquer dipoles (A m^2) within their limits
+/// that minimize the squared error between the produced body torque and tau_ref (N m). a_rw and
+/// a_mtq hold the wheel and magnetorquer axes as columns (3 rows), b_body is the magnetic field in
+/// body axes (tesla), and rw_max_torque (N m) and mtq_max_dipole (A m^2) are the limits.
 #[pyfunction]
 fn allocate_qp<'py>(
     py: Python<'py>,

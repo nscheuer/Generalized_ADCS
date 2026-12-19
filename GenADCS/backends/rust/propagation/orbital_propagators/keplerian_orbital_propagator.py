@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.rust.propagation.coupled_propagators._coupled import (
     integrate_keplerian,
     keplerian_step,
@@ -57,10 +58,11 @@ class KeplerianOrbitalPropagator:
             self._mu(environment),
             self.dt,
         )
-        orbit = OrbitalState.from_cartesian(
+        orbit = stepped_orbit(
+            OrbitalState.from_cartesian,
+            state.orbit,
+            self.dt,
             np.asarray(position),
             np.asarray(velocity),
-            state.orbit.julian_date + self.dt / 86400.0,
-            state.orbit.ephemeris,
         )
         return State(state.attitude, orbit, state.internal)

@@ -98,7 +98,9 @@ def process_noise(
     """Discretize acceleration and held command noise once, at the prior mean.
 
     The sigma-point filters' noise: ``process_model.discrete_noise`` of the
-    six-state error, then a random walk per parameter.
+    six-state error (Van Loan acceleration noise plus the held command noise
+    through the exact command columns of the prior mean's RK4 step, with the
+    parameters ``state``), then a random walk per parameter.
     """
     local, interval = at_parameters(state, meta, model, inputs)
     qd = discrete_noise(q, w, psd, local, interval, dt)
@@ -163,15 +165,73 @@ def predict_mekf(
     q_next, w_next, phi6, gamma, columns = error_transition(
         q, w, local, interval, dt, meta, state.size
     )
-    n = 6 + state.size
-    phi = np.eye(n)
-    phi[:6, :6] = phi6
-    phi[:6, 6:] = columns
-    noise = np.zeros((n, n))
-    noise[:6, :6] = acceleration_noise(q, w, psd, local, interval, dt) + held_command_noise(
-        gamma, local
-    )
-    for j in range(state.size):
-        noise[6 + j, 6 + j] = aug_psd[j] * dt
-    predicted = phi @ p @ phi.T + noise
-    return q_next, w_next, state.copy(), 0.5 * (predicted + predicted.T)
+    top = np.empty((6, 6 + state.size))
+    top[:, :6] = phi6
+    top[:, 6:] = columns
+    noise = acceleration_noise(q, w, psd, local, interval, dt) + held_command_noise(gamma, local)
+    return q_next, w_next, state.copy(), propagate_covariance(top, p, noise, aug_psd * dt)
+
+
+@njit(cache=True, nogil=True)
+def propagate_covariance(
+    top: np.ndarray, p: np.ndarray, noise: np.ndarray, parameter_noise: np.ndarray
+) -> np.ndarray:
+    """Covariance after a six-state transition with random-walk parameters.
+
+    The parameters behind the six attitude and rate errors do not move in a
+    prediction and their noise is independent of everything else. The
+    function takes only what that model has, so no other transition or noise
+    can be passed to it:
+
+    - ``top`` (6 x n): the first six rows of the transition. The other rows
+      are identity rows and are not an argument.
+    - ``p`` (n x n): the prior covariance.
+    - ``noise`` (6 x 6): the process noise of the attitude and rate errors.
+    - ``parameter_noise`` (n - 6): the variance added to each parameter.
+
+    The result is ``Phi p Phi^T + Q`` made symmetric, with
+    ``Phi = [[top], [0, I]]`` and ``Q = blkdiag(noise, diag(parameter_noise))``.
+    Only the first six rows and columns change, plus the parameter diagonal.
+    A parameter with its own dynamics or with noise correlated with another
+    state needs the dense product, not this function.
+    """
+    n = p.shape[0]
+    if p.ndim != 2 or p.shape[1] != n or n < 6:
+        raise ValueError("covariance must be n x n with n >= 6")
+    if top.ndim != 2 or top.shape[0] != 6 or top.shape[1] != n:
+        raise ValueError("transition must be the six attitude and rate rows, 6 x n")
+    if noise.ndim != 2 or noise.shape[0] != 6 or noise.shape[1] != 6:
+        raise ValueError("noise must be the 6 x 6 attitude and rate block")
+    if parameter_noise.ndim != 1 or parameter_noise.shape[0] != n - 6:
+        raise ValueError("parameter_noise must hold one variance per parameter")
+
+    for i in range(6, n):
+        for j in range(i):
+            if p[i, j] != p[j, i]:
+                # Keep the dense calculation for an asymmetric incoming
+                # matrix. The identity rows are written here, not passed in.
+                phi = np.eye(n)
+                phi[:6] = top
+                added = np.zeros((n, n))
+                added[:6, :6] = noise
+                for k in range(6, n):
+                    added[k, k] = parameter_noise[k - 6]
+                full = phi @ p @ phi.T + added
+                return 0.5 * (full + full.T)
+
+    # The top rows of Phi @ p hold both the new cross covariance and
+    # everything needed for the attitude and rate block.
+    rows = top @ p
+    attitude_rate = rows @ top.T
+    predicted = p.copy()
+    for i in range(6):
+        for j in range(i + 1):
+            value = 0.5 * (
+                (attitude_rate[i, j] + noise[i, j]) + (attitude_rate[j, i] + noise[j, i])
+            )
+            predicted[i, j] = predicted[j, i] = value
+        for j in range(6, n):
+            predicted[i, j] = predicted[j, i] = rows[i, j]
+    for i in range(6, n):
+        predicted[i, i] += parameter_noise[i - 6]
+    return predicted

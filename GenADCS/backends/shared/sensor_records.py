@@ -281,13 +281,16 @@ def lower_sensors(sensors: Iterable[object]) -> list[SensorRecord]:
     return [lower_sensor(sensor, index) for index, sensor in enumerate(sensors)]
 
 
-def build_sensor(cls: Any, record: SensorRecord) -> Any:
+def build_sensor(cls: Any, record: SensorRecord, *, bias: Any = None) -> Any:
     """Construct a sensor of one backend's class ``cls`` from its record."""
-    if isinstance(record, StarTracker) or record.bias_model.is_constant:
-        # A tracker applies no bias; the constructor only stores it.
-        bias: Any = np.array(record.bias)
-    else:
-        bias = record.bias_model
+    if bias is None:
+        # A tracker only stores its bias. Constant coarse readings use a scalar.
+        if isinstance(record, CoarseSun) and record.bias_model.is_constant:
+            bias = record.bias[0]
+        elif isinstance(record, StarTracker) or record.bias_model.is_constant:
+            bias = np.array(record.bias)
+        else:
+            bias = record.bias_model
     if isinstance(record, Receiver):
         built = cls(np.array(record.noise), bias, estimate_bias=record.estimate_bias)
     else:
@@ -317,7 +320,7 @@ def build_sensor(cls: Any, record: SensorRecord) -> Any:
                 record.sensitivity,
                 record.saturation_value,
                 record.noise_variance,
-                record.bias[0] if record.bias_model.is_constant else bias,
+                bias,
                 record.fov_half_angle,
                 estimate_bias=record.estimate_bias,
                 albedo=record.albedo,

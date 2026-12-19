@@ -1,6 +1,7 @@
 """Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from numpy.typing import NDArray
 from GenADCS.backends.shared._runtime_spec import (
     SENSOR_WIDTHS,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
@@ -34,6 +35,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from GenADCS.backends.shared.sensor_records import sensor_bias_width
 
+from ...sensors.sensor_config import SensorConfig
 from ...sensors.kernels import (
     fine_direction_available,
     fine_direction_measurement,
@@ -43,6 +45,7 @@ from ...sensors.kernels import (
 from .attitude_mekf import tracker_jacobian, tracker_residual
 from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
+from .augmented_process import propagate_covariance
 from .base import AttitudeFilter
 from .direction_updates import attitude_jacobian, bias_jacobian
 from .process_model import quaternion_derivative_jacobian, quaternion_error_basis
@@ -346,22 +349,70 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def omega_dot(
-    q: np.ndarray,
-    w: np.ndarray,
-    aug_state: np.ndarray,
-    aug_meta: np.ndarray,
-    nominal_inertia: np.ndarray,
-    applied_torque: np.ndarray,
-    wheel_momentum: np.ndarray,
-    mag_field_i: np.ndarray,
+def _factor_inertia(j: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pivoted LU for the same three torque equations throughout a prediction."""
+    lu = j.copy()
+    rows = np.arange(3)
+    for col in range(3):
+        pivot = col
+        for i in range(col + 1, 3):
+            if abs(lu[i, col]) > abs(lu[pivot, col]):
+                pivot = i
+        if lu[pivot, col] == 0.0 or not np.isfinite(lu[pivot, col]):
+            raise np.linalg.LinAlgError("inertia matrix is singular")
+        if pivot != col:
+            rows[col], rows[pivot] = rows[pivot], rows[col]
+            for k in range(3):
+                lu[col, k], lu[pivot, k] = lu[pivot, k], lu[col, k]
+        for i in range(col + 1, 3):
+            lu[i, col] /= lu[col, col]
+            for k in range(col + 1, 3):
+                lu[i, k] -= lu[i, col] * lu[col, k]
+    return j, lu, rows
+
+
+@njit(cache=True, nogil=True)
+def _solve_inertia(
+    factor: tuple[np.ndarray, np.ndarray, np.ndarray], rhs: np.ndarray
 ) -> np.ndarray:
+    _, lu, rows = factor
+    out = np.empty_like(rhs)
+    for i in range(3):
+        out[i] = rhs[rows[i]]
+        for k in range(i):
+            out[i] -= lu[i, k] * out[k]
+    for i in range(2, -1, -1):
+        for k in range(i + 1, 3):
+            out[i] -= lu[i, k] * out[k]
+        out[i] /= lu[i, i]
+    return out
+
+
+@njit(cache=True, nogil=True)
+def prediction_inertia(
+    aug_state: np.ndarray, aug_meta: np.ndarray, nominal_inertia: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if aug_meta[1] == 1:
         idx_j = aug_meta[2]
         j = _build_inertia(aug_state[idx_j : idx_j + 6])
     else:
         j = nominal_inertia
 
+    return _factor_inertia(j)
+
+
+@njit(cache=True, nogil=True)
+def _stage_acceleration(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    factor: tuple[np.ndarray, np.ndarray, np.ndarray],
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+) -> np.ndarray:
+    j = factor[0]
     torque = applied_torque.copy()
     if aug_meta[3] == 1:
         idx_d = aug_meta[4]
@@ -376,7 +427,55 @@ def omega_dot(
 
     h_total = j @ w + wheel_momentum
     rhs = torque - np.cross(w, h_total)
-    return np.linalg.solve(j, rhs)
+    return _solve_inertia(factor, rhs)
+
+
+@njit(cache=True, nogil=True)
+def _stage_jacobian(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    factor: tuple[np.ndarray, np.ndarray, np.ndarray],
+    wdot: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+) -> np.ndarray:
+    j = factor[0]
+    jacobian = np.zeros((3, 6 + aug_state.size))
+    if aug_meta[3] == 1 and np.all(np.isfinite(mag_field_i)):
+        idx_d = aug_meta[4]
+        b_body = quaternion_to_dcm(q) @ mag_field_i
+        field_cross = skew(b_body)
+        jacobian[:, 0:3] = -(skew(aug_state[idx_d : idx_d + 3]) @ field_cross)
+        jacobian[:, 6 + idx_d : 9 + idx_d] = -field_cross
+    jacobian[:, 3:6] = skew(j @ w + wheel_momentum) - skew(w) @ j
+    if aug_meta[1] == 1:
+        for k in range(6):
+            basis = np.zeros(6)
+            basis[k] = 1.0
+            e = _build_inertia(basis)
+            jacobian[:, 6 + aug_meta[2] + k] = -(e @ wdot) - np.cross(w, e @ w)
+    if aug_meta[5] == 1:
+        jacobian[:, 6 + aug_meta[6] : 9 + aug_meta[6]] = np.eye(3)
+    return _solve_inertia(factor, jacobian)
+
+
+@njit(cache=True, nogil=True)
+def omega_dot(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+) -> np.ndarray:
+    factor = prediction_inertia(aug_state, aug_meta, nominal_inertia)
+    return _stage_acceleration(
+        q, w, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
+    )
 
 
 @njit(cache=True, nogil=True)
@@ -402,31 +501,13 @@ def omega_dot_jacobian(
     * residual dipole: ``-J^-1 [B_b]x``; external torque: ``J^-1``;
     * sensor biases: zero.
     """
+    factor = prediction_inertia(aug_state, aug_meta, nominal_inertia)
+    wdot = np.zeros(3)
     if aug_meta[1] == 1:
-        idx_j = aug_meta[2]
-        j = _build_inertia(aug_state[idx_j : idx_j + 6])
-    else:
-        j = nominal_inertia
-    jacobian = np.zeros((3, 6 + aug_state.size))
-    if aug_meta[3] == 1 and np.all(np.isfinite(mag_field_i)):
-        idx_d = aug_meta[4]
-        b_body = quaternion_to_dcm(q) @ mag_field_i
-        field_cross = skew(b_body)
-        jacobian[:, 0:3] = -(skew(aug_state[idx_d : idx_d + 3]) @ field_cross)
-        jacobian[:, 6 + idx_d : 9 + idx_d] = -field_cross
-    jacobian[:, 3:6] = skew(j @ w + wheel_momentum) - skew(w) @ j
-    if aug_meta[1] == 1:
-        wdot = omega_dot(
-            q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+        wdot = _stage_acceleration(
+            q, w, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
         )
-        for k in range(6):
-            basis = np.zeros(6)
-            basis[k] = 1.0
-            e = _build_inertia(basis)
-            jacobian[:, 6 + aug_meta[2] + k] = -(e @ wdot) - np.cross(w, e @ w)
-    if aug_meta[5] == 1:
-        jacobian[:, 6 + aug_meta[6] : 9 + aug_meta[6]] = np.eye(3)
-    return np.linalg.solve(j, jacobian)
+    return _stage_jacobian(q, w, aug_state, aug_meta, factor, wdot, wheel_momentum, mag_field_i)
 
 
 @njit(cache=True, nogil=True)
@@ -435,36 +516,36 @@ def _rk4_propagate_state(
     w: np.ndarray,
     aug_state: np.ndarray,
     aug_meta: np.ndarray,
-    nominal_inertia: np.ndarray,
+    factor: tuple[np.ndarray, np.ndarray, np.ndarray],
     applied_torque: np.ndarray,
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     k1_q = quaternion_derivative(q, w)
-    k1_w = omega_dot(
-        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    k1_w = _stage_acceleration(
+        q, w, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
     )
 
     q2 = normalize_quaternion(q + 0.5 * dt * k1_q)
     w2 = w + 0.5 * dt * k1_w
     k2_q = quaternion_derivative(q2, w2)
-    k2_w = omega_dot(
-        q2, w2, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    k2_w = _stage_acceleration(
+        q2, w2, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
     )
 
     q3 = normalize_quaternion(q + 0.5 * dt * k2_q)
     w3 = w + 0.5 * dt * k2_w
     k3_q = quaternion_derivative(q3, w3)
-    k3_w = omega_dot(
-        q3, w3, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    k3_w = _stage_acceleration(
+        q3, w3, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
     )
 
     q4 = normalize_quaternion(q + dt * k3_q)
     w4 = w + dt * k3_w
     k4_q = quaternion_derivative(q4, w4)
-    k4_w = omega_dot(
-        q4, w4, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    k4_w = _stage_acceleration(
+        q4, w4, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
     )
 
     q_next = normalize_quaternion(q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q))
@@ -480,19 +561,17 @@ def _standalone_stage(
     tw: np.ndarray,
     aug_state: np.ndarray,
     aug_meta: np.ndarray,
-    nominal_inertia: np.ndarray,
+    factor: tuple[np.ndarray, np.ndarray, np.ndarray],
     applied_torque: np.ndarray,
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Rates of one stage and their derivative along the sensitivity ``[tq; tw]``."""
     k_q = quaternion_derivative(q, w)
-    k_w = omega_dot(
-        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    k_w = _stage_acceleration(
+        q, w, aug_state, aug_meta, factor, applied_torque, wheel_momentum, mag_field_i
     )
-    jacobian = omega_dot_jacobian(
-        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
-    )
+    jacobian = _stage_jacobian(q, w, aug_state, aug_meta, factor, k_w, wheel_momentum, mag_field_i)
     d_q = quaternion_derivative_jacobian(w) @ tq + quaternion_rate_matrix(q) @ tw
     # The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
     d_w = jacobian[:, 0:3] @ (4.0 * quaternion_error_basis(q).T @ tq) + jacobian[:, 3:6] @ tw
@@ -520,6 +599,7 @@ def rk4_transition_state(
     start, ``dtheta+ = 4 G(q+)^T dq+`` at the end. The mean is bit-for-bit
     ``_rk4_propagate_state``.
     """
+    factor = prediction_inertia(aug_state, aug_meta, nominal_inertia)
     n = 6 + aug_state.size
     tq = np.zeros((4, n))
     tq[:, :3] = quaternion_error_basis(q)
@@ -532,7 +612,7 @@ def rk4_transition_state(
         tw,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
@@ -547,7 +627,7 @@ def rk4_transition_state(
         tw + 0.5 * dt * d1_w,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
@@ -562,7 +642,7 @@ def rk4_transition_state(
         tw + 0.5 * dt * d2_w,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
@@ -577,7 +657,7 @@ def rk4_transition_state(
         tw + dt * d3_w,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
@@ -685,26 +765,23 @@ def predict_augmented(
         increment = rotation_vector_to_quaternion(rotation)
         q_next = normalize_quaternion(multiply(increment, q))
         w_next = w.copy()
-        phi = np.eye(n_total)
-        phi[:3, :3] = quaternion_to_dcm(increment)
-        phi[:3, 3:6] = -so3_left_jacobian(rotation) * dt
+        top = np.zeros((6, n_total))
+        top[:3, :3] = quaternion_to_dcm(increment)
+        top[:3, 3:6] = -so3_left_jacobian(rotation) * dt
+        for i in range(3, 6):
+            top[i, i] = 1.0
     else:
-        q_next, w_next, rows = rk4_transition_state(
+        q_next, w_next, top = rk4_transition_state(
             q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt
         )
-        phi = np.eye(n_total)
-        phi[:6] = rows
 
-    noise = np.zeros((n_total, n_total))
+    noise = np.empty((6, 6))
     noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
-    noise[:3, 3:6] = -acceleration_psd * (dt**2 / 2.0)
-    noise[3:6, :3] = noise[:3, 3:6]
-    noise[3:6, 3:6] = acceleration_psd * dt
-    for j in range(n_aug):
-        noise[6 + j, 6 + j] = aug_psd[j] * dt
+    noise[:3, 3:] = -acceleration_psd * (dt**2 / 2.0)
+    noise[3:, :3] = noise[:3, 3:]
+    noise[3:, 3:] = acceleration_psd * dt
 
-    p_next = phi @ p @ phi.T + noise
-    return q_next, w_next, aug_state.copy(), 0.5 * (p_next + p_next.T)
+    return q_next, w_next, aug_state.copy(), propagate_covariance(top, p, noise, aug_psd * dt)
 
 
 @njit(cache=True, nogil=True)
@@ -754,7 +831,14 @@ def _correct_augmented_detail(
 
 
 @njit(cache=True, nogil=True)
-def _direction_measurement(q, i, config, references, bias_override, use_override):
+def _direction_measurement(
+    q: NDArray[np.float64],
+    i: int,
+    config: SensorConfig,
+    references: NDArray[np.float64],
+    bias_override: NDArray[np.float64],
+    use_override: bool,
+):
     (
         code,
         ori,
@@ -799,6 +883,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
                     scalars[i, 0],
                     True,
                     False,
+                    half_angle=fov[i, 0],
                 )
             ]
         )

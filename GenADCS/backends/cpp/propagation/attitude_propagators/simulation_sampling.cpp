@@ -52,6 +52,7 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
           field = "coarse_sun_sensor_reading";
           for (int i = 0; i < 3; ++i)
             entry.normal[i] = device.normal[i];
+          entry.fov[0] = device.fov_half_angle;
           entry.sensitivity = device.sensitivity;
           entry.saturation = device.saturation_value;
           entry.noise_std = device.noise_std;

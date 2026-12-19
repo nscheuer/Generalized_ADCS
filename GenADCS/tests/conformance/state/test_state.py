@@ -60,3 +60,16 @@ def test_default_internal_and_keplerian_record(state_backend: Any) -> None:
     np.testing.assert_allclose(
         np.ravel(record["velocity"]), [0, (3.986004415e14 / 7e6) ** 0.5, 0], rtol=0.0, atol=1e-9
     )
+
+
+@pytest.mark.parametrize("wheel_count", [0, 1, 3])
+def test_scalar_and_array_records_preserve_fields(state_backend: Any, wheel_count: int) -> None:
+    base = make_state(state_backend)
+    momenta = np.array([0.002, -0.004, 0.001])[:wheel_count]
+    state = state_backend.State(base.attitude, base.orbit, state_backend.InternalState(momenta))
+    records = state.to_record(wheel_count=wheel_count)
+    for record in (records, records[0]):
+        rebuilt = state_backend.State.from_record(record, 2451545.0)
+        assert rebuilt.orbit.julian_date == 2451545.0
+        np.testing.assert_array_equal(rebuilt.internal.wheel_momentum, momenta)
+        np.testing.assert_array_equal(rebuilt.to_record(), records)

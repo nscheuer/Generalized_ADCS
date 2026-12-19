@@ -67,7 +67,10 @@ Vector widen(Vector value, std::size_t size) {
 
 PYBIND11_MODULE(_bias, module) {
   module.doc() = "Native C++ bias model bindings";
-  py::class_<Bias>(module, "Bias")
+  py::class_<Bias>(module, "Bias",
+                   "Sensor bias model with an initial value, a linear drift, a bounded random "
+                   "walk and a scale-factor error. A sensor that owns the model reads (1 + "
+                   "scale_factor_error) times the ideal value plus the current bias.")
       .def(py::init([](py::object bias, py::object std_bias, py::object bounds,
                        py::object drift_rate, py::object scale_factor_error) {
              auto pair = py::cast<py::tuple>(bounds);
@@ -89,7 +92,12 @@ PYBIND11_MODULE(_bias, module) {
            py::arg("bias") = 0.0, py::arg("std_bias") = 0.0,
            py::arg("bounds") = py::make_tuple(-std::numeric_limits<double>::infinity(),
                                               std::numeric_limits<double>::infinity()),
-           py::kw_only(), py::arg("drift_rate") = 0.0, py::arg("scale_factor_error") = 0.0)
+           py::kw_only(), py::arg("drift_rate") = 0.0, py::arg("scale_factor_error") = 0.0,
+           "Create a bias model; every parameter is a scalar or a vector in sensor output units. "
+           "bias is the initial value, std_bias the random-walk diffusion rate per square root of "
+           "a second, bounds the (lower, upper) clip limits of the bias and drift_rate the linear "
+           "drift per second. scale_factor_error is the fractional gain error and must be greater "
+           "than -1.")
       .def_property(
           "bias", [](const Bias &self) { return to_python(self.bias()); },
           [](Bias &self, py::object value) { self.set_bias(to_vector(value)); })
@@ -129,17 +137,23 @@ PYBIND11_MODULE(_bias, module) {
       .def_property("last_bias_time", &Bias::last_bias_time,
                     &Bias::set_last_bias_time)
       .def("__bool__", [](const Bias &self) { return static_cast<bool>(self); })
-      .def("copy", &Bias::copy)
-      .def("broadcast_to", &Bias::broadcast_to, py::arg("length"),
-           py::kw_only(), py::arg("owner") = "sensor")
+      .def("copy", &Bias::copy, "Return an independent copy of this bias model.")
+      .def("broadcast_to", &Bias::broadcast_to, py::arg("length"), py::kw_only(),
+           py::arg("owner") = "sensor",
+           "Return a copy with length components. A one-component model is repeated; any other "
+           "length mismatch raises ValueError, and owner names the sensor in that message.")
       .def(
           "process_covariance",
           [](const Bias &self, double dt) {
             return matrix_array(self.process_covariance(dt));
           },
-          py::arg("dt") = 1.0)
-      .def("process_psd",
-           [](const Bias &self) { return matrix_array(self.process_psd()); })
+          py::arg("dt") = 1.0,
+          "Return the diagonal process noise covariance of the random walk over dt seconds: "
+          "std_bias squared times dt.")
+      .def(
+          "process_psd", [](const Bias &self) { return matrix_array(self.process_psd()); },
+          "Return the diagonal continuous-time process noise power spectral density of the "
+          "random walk, with entries std_bias squared.")
       .def(
           "advance",
           [](Bias &self, double elapsed_seconds, py::object draw,
@@ -150,9 +164,12 @@ PYBIND11_MODULE(_bias, module) {
               self.advance(elapsed_seconds, to_vector(draw));
             }
           },
-          py::arg("elapsed_seconds"),
-          py::arg("standard_normal_draw") = py::none(), py::arg("seed") = 0,
-          py::arg("stream") = omni::bias::BIAS_STREAM)
+          py::arg("elapsed_seconds"), py::arg("standard_normal_draw") = py::none(),
+          py::arg("seed") = 0, py::arg("stream") = omni::bias::BIAS_STREAM,
+          "Advance the bias by elapsed_seconds of drift and random walk and clip it to the "
+          "bounds. standard_normal_draw gives one standard normal per component; when it is None "
+          "the draw comes from the Philox stream selected by seed and stream. Nothing happens "
+          "for elapsed_seconds of zero or less.")
       .def(
           "_update_bias",
           [](Bias &self, double j2000, py::object rng, std::uint64_t seed,
@@ -175,36 +192,52 @@ PYBIND11_MODULE(_bias, module) {
             self.set_last_bias_time(j2000);
           },
           py::arg("j2000"), py::arg("rng") = py::none(), py::arg("seed") = 0,
-          py::arg("stream") = omni::bias::BIAS_STREAM)
+          py::arg("stream") = omni::bias::BIAS_STREAM,
+          "Advance the bias to the time j2000 in Julian centuries past J2000; the first call "
+          "only stores the time.")
       .def(
           "get_bias",
           [](const Bias &self, double) { return to_python(self.get_bias()); },
-          py::arg("j2000"))
+          py::arg("j2000"),
+          "Return the current bias: a float for a one-component model, otherwise an array. j2000 "
+          "is not used.")
       .def(
           "apply",
           [](const Bias &self, py::object value, double, py::object) {
             return vector_array(self.apply(to_vector(value, InputShape::Measurement)));
           },
-          py::arg("value"), py::arg("dt"), py::arg("rng") = py::none());
+          py::arg("value"), py::arg("dt"), py::arg("rng") = py::none(),
+          "Return the biased measurement (1 + scale_factor_error) times value plus the current "
+          "bias. value is a 1-D vector with one entry per bias component. dt and rng are not "
+          "used.");
 
   using omni::bias::FixedBias;
   using omni::bias::LinearDrift;
   using omni::bias::RandomWalkBias;
   using omni::bias::ScaleFactorError;
-  py::class_<FixedBias, Bias>(module, "FixedBias")
-      .def(py::init<double>(), py::arg("value"))
+  py::class_<FixedBias, Bias>(module, "FixedBias", "Constant additive sensor bias.")
+      .def(py::init<double>(), py::arg("value"),
+           "Create a constant bias of value, in sensor output units. A sensor repeats it on every "
+           "axis.")
       .def_readonly("value", &FixedBias::value);
-  py::class_<LinearDrift, Bias>(module, "LinearDrift")
-      .def(py::init<double, double>(), py::arg("rate"),
-           py::arg("initial_value") = 0.0)
+  py::class_<LinearDrift, Bias>(module, "LinearDrift",
+                                "Additive sensor bias that grows linearly with time.")
+      .def(py::init<double, double>(), py::arg("rate"), py::arg("initial_value") = 0.0,
+           "Create a bias that starts at initial_value and grows by rate per second, in sensor "
+           "output units. A sensor repeats it on every axis.")
       .def_readonly("rate", &LinearDrift::rate)
       .def_readonly("initial_value", &LinearDrift::initial_value);
-  py::class_<RandomWalkBias, Bias>(module, "RandomWalkBias")
+  py::class_<RandomWalkBias, Bias>(module, "RandomWalkBias", "Additive random-walk sensor bias.")
       .def(py::init<double, double>(), py::arg("standard_deviation"),
-           py::arg("initial_value") = 0.0)
+           py::arg("initial_value") = 0.0,
+           "Create a bias that starts at initial_value and diffuses with standard_deviation per "
+           "square root of a second, in sensor output units. A sensor repeats it on every axis.")
       .def_readonly("standard_deviation", &RandomWalkBias::standard_deviation)
       .def_readonly("initial_value", &RandomWalkBias::initial_value);
-  py::class_<ScaleFactorError, Bias>(module, "ScaleFactorError")
-      .def(py::init<double>(), py::arg("fraction"))
+  py::class_<ScaleFactorError, Bias>(module, "ScaleFactorError",
+                                     "Fractional gain error of a sensor: the sensor reads (1 + "
+                                     "fraction) times the ideal value.")
+      .def(py::init<double>(), py::arg("fraction"),
+           "Create the gain error. A fraction of 0.01 is a gain error of 1 percent.")
       .def_readonly("fraction", &ScaleFactorError::fraction);
 }

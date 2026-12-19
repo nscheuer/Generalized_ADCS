@@ -3,7 +3,7 @@ requires = ["maturin>=1.5,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "adcs-omni-rust-planetary-body"
+name = "genadcs-rust-planetary-body"
 dynamic = ["version"]
 requires-python = ">=3.10"
 

@@ -17,15 +17,23 @@
 //! down to 1e-4, times about 3 from the extrapolation. The steps are large
 //! where the map is nearly linear (commands, dipole, torque: 0.1 of the
 //! entry) to keep that floor low.
+//!
+//! The unscented filters (issue #926) add held command noise through the
+//! same command columns: the covariance a prediction gains from control
+//! noise is checked against `Gamma diag(sigma^2) Gamma^T` with the
+//! differenced `Gamma`.
 
 use super::attitude_ekf::{constant_rate_transition, dynamics_transition};
-use super::augmented_attitude_mekf::{predict_augmented, rk4_transition_state, AugmentedMeta};
+use super::augmented_attitude_mekf::{
+    predict_augmented, rk4_transition_state, AugmentedMeta, AugmentedRuntimeState,
+};
 use super::augmented_process::AugmentedProcess;
-use super::base::Mat3;
+use super::base::{Mat3, Mat6};
 use super::process_model::{
     propagate_steps, substeps, ProcessInputs, ProcessModel, DRAG, ENVIRONMENT_SIZE,
     GRAVITY_GRADIENT, RESIDUAL_DIPOLE, SRP, THRUSTER,
 };
+use super::{attitude_sequential_srukf, attitude_sequential_ukf};
 use math_native::{
     qconj, qmul, qnormalize_unchecked, quat_to_mat3, quat_to_rotvec, rotvec_to_quat,
 };
@@ -577,6 +585,192 @@ fn standalone_transition_matches_the_prediction() {
                 6,
                 &[(0, 3), (3, 3), (8, 6), (14, 3), (17, 3)],
             );
+        }
+    }
+}
+
+/// The unscented filters' held command noise (issue #926): the covariance a
+/// prediction gains from control noise, `P+(sigma) - P+(0)`, is
+/// `Gamma diag(sigma^2) Gamma^T` with `Gamma = d x+ / d commands` of the step
+/// the prior mean takes, differenced here from `propagate`. The plain filters
+/// predict the model as configured, the augmented ones with their parameters
+/// substituted (the batched UKF predicts with the sequential UKF's
+/// prediction). Each column of the reference is good to `TOLERANCE` of its
+/// largest entry plus `ROUNDING`; the bound carries that through the product
+/// and adds the rounding of the predicted covariance. The noise is large
+/// against the prior so that the difference keeps its digits.
+#[test]
+fn unscented_filters_add_the_exact_command_noise() {
+    /// `(q+, w+)` of a step with the commands `u`.
+    type Step<'a> = &'a dyn Fn(&[f64]) -> ([f64; 4], [f64; 3]);
+    const N: usize = 20;
+    let psd: Mat3 = [[2e-9, 0.0, 0.0], [0.0, 3e-9, 0.0], [0.0, 0.0, 4e-9]];
+    for (dt, angle, panels) in CONFIGS {
+        for seed in 0..2 {
+            let c = make_case(seed, dt, angle, panels);
+            let u0 = c.inputs.commands.clone();
+            let mut rng = Random::new(50 + seed);
+            let sigma: Vec<f64> = (0..6)
+                .map(|k| if k < 3 { 1e-4 } else { 0.5 } * rng.uniform(0.5, 1.5))
+                .collect();
+            let variance: Vec<f64> = sigma.iter().map(|s| s * s).collect();
+            let model = |noisy: bool| -> ProcessModel {
+                let mut model = c.model.clone();
+                if noisy {
+                    model.control_variance.clone_from(&variance);
+                }
+                model
+            };
+            // Gamma (6 x 6, row-major) of a step: `step(u) -> (q+, w+)`.
+            let gamma = |step: Step| -> Vec<f64> {
+                let reference = step(&u0).0;
+                let columns: Vec<Vec<f64>> = (0..6)
+                    .map(|j| {
+                        richardson(
+                            |h| {
+                                let mut u = u0.clone();
+                                u[j] += h;
+                                let (qn, wn) = step(&u);
+                                error(qn, wn, reference)
+                            },
+                            0.1 * u0[j].abs().max(1e-3),
+                        )
+                    })
+                    .collect();
+                from_columns(&columns, 6)
+            };
+            // `quiet`, `noisy`: P+ (n x n, row-major) without and with the noise.
+            let check = |columns: &[f64], n: usize, quiet: &[f64], noisy: &[f64]| {
+                let b: Vec<f64> = (0..6)
+                    .map(|k| {
+                        let scale = (0..6).map(|i| columns[i * 6 + k].abs()).fold(0.0, f64::max);
+                        TOLERANCE * scale + ROUNDING
+                    })
+                    .collect();
+                let reach: Vec<f64> = (0..n)
+                    .map(|i| {
+                        if i < 6 {
+                            (0..6)
+                                .map(|k| columns[i * 6 + k].abs() * variance[k] * b[k])
+                                .sum()
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                let floor: f64 = (0..6).map(|k| variance[k] * b[k] * b[k]).sum();
+                for i in 0..n {
+                    for j in 0..n {
+                        let expected: f64 = if i < 6 && j < 6 {
+                            (0..6)
+                                .map(|k| columns[i * 6 + k] * variance[k] * columns[j * 6 + k])
+                                .sum()
+                        } else {
+                            0.0
+                        };
+                        let spread = (noisy[i * n + i] * noisy[j * n + j]).sqrt();
+                        let bound = reach[i]
+                            + reach[j]
+                            + if i < 6 && j < 6 { floor } else { 0.0 }
+                            + 256.0 * f64::EPSILON * spread;
+                        let held = noisy[i * n + j] - quiet[i * n + j];
+                        assert!(
+                            (held - expected).abs() < bound,
+                            "({i}, {j}): {held:e} against {expected:e}, bound {bound:e}"
+                        );
+                        if i == j && i < 6 {
+                            assert!(expected > 0.0);
+                        }
+                    }
+                }
+            };
+            let agree = |a: &[f64], b: &[f64]| {
+                let scale = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                let diff = a
+                    .iter()
+                    .zip(b)
+                    .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()));
+                assert!(diff < 1e-12 * scale, "difference {diff:e}, scale {scale:e}");
+            };
+
+            // Plain filters: the model as configured.
+            let plain = gamma(&|u| {
+                let mut inputs = c.inputs.clone();
+                inputs.commands = u.to_vec();
+                propagate_steps(c.q, c.w, &c.model, &inputs, dt, substeps(c.w, dt)).unwrap()
+            });
+            let mut prior: Mat6 = [[0.0; 6]; 6];
+            for (i, row) in prior.iter_mut().enumerate() {
+                row[i] = 1e-10;
+            }
+            let flat = |p: Mat6| -> Vec<f64> { p.iter().flatten().copied().collect() };
+            let ukf = |noisy: bool| {
+                let (_, _, p) = attitude_sequential_ukf::predict_dynamics(
+                    c.q,
+                    c.w,
+                    prior,
+                    psd,
+                    dt,
+                    1.0,
+                    2.0,
+                    0.0,
+                    &model(noisy),
+                    &c.inputs,
+                )
+                .unwrap();
+                flat(p)
+            };
+            let srukf = |noisy: bool| {
+                let (_, _, p) = attitude_sequential_srukf::predict_dynamics(
+                    c.q,
+                    c.w,
+                    prior,
+                    psd,
+                    dt,
+                    1.0,
+                    2.0,
+                    0.0,
+                    &model(noisy),
+                    &c.inputs,
+                )
+                .unwrap();
+                flat(p)
+            };
+            let (full, root) = (ukf(true), srukf(true));
+            check(&plain, 6, &ukf(false), &full);
+            check(&plain, 6, &srukf(false), &root);
+            // The square-root form folds the same noise into its QR.
+            agree(&root, &full);
+
+            // Augmented filters: the parameters at their mean.
+            let augmented = gamma(&|u| c.propagate_with(c.q, c.w, u, &c.state, dt, 0));
+            let predict = |noisy: bool, square_root: bool| -> Vec<f64> {
+                let mut covariance = vec![0.0; N * N];
+                for i in 0..N {
+                    covariance[i * N + i] = 1e-10;
+                }
+                let mut runtime = AugmentedRuntimeState {
+                    quaternion: c.q,
+                    rate: c.w,
+                    aug_state: c.state.clone(),
+                    covariance,
+                    n_total: N,
+                    acceleration_psd: psd,
+                    aug_psd: vec![0.0; 14],
+                    aug_meta: META,
+                    sensor_bias_map: Vec::new(),
+                    nominal_inertia: c.model.inertia,
+                };
+                let model = model(noisy);
+                AugmentedProcess::new(&model, c.inputs.clone(), META)
+                    .predict_ukf(&mut runtime, dt, [1.0, 2.0, 3.0 - N as f64], square_root)
+                    .unwrap();
+                runtime.covariance
+            };
+            let (full, root) = (predict(true, false), predict(true, true));
+            check(&augmented, N, &predict(false, false), &full);
+            check(&augmented, N, &predict(false, true), &root);
+            agree(&root, &full);
         }
     }
 }

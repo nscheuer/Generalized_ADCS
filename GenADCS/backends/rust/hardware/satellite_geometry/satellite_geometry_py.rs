@@ -40,6 +40,12 @@ fn matrix3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
     ])
 }
 
+/// Mass properties and surface panels of a satellite.
+///
+/// Create the geometry from mass (kg) and inertia, the 3 x 3 inertia about the center of mass in
+/// body axes (kg m^2). panels is a list of SatellitePanel objects for the drag and solar radiation
+/// pressure models, and center_of_mass is the offset of the center of mass in the body frame (m,
+/// zero by default).
 #[pyclass(name = "SatelliteGeometry")]
 pub struct SatelliteGeometry {
     inner: NativeSatelliteGeometry,

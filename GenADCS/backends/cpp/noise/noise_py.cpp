@@ -13,7 +13,10 @@ PYBIND11_MODULE(_noise, m) {
         .attr("ravel")()
         .cast<Eigen::VectorXd>();
   };
-  py::class_<Noise>(m, "Noise")
+  py::class_<Noise>(m, "Noise",
+                    "Gaussian noise with a covariance, an optional mean and optional bounds on "
+                    "the sample. apply returns value + clip(mean + L z, lower, upper), where L is "
+                    "the Cholesky factor of the covariance and z a standard normal vector.")
       .def(py::init([vector](std::optional<Eigen::MatrixXd> covariance,
                              py::object mean, py::object bounds) {
              std::optional<Eigen::VectorXd> mean_value;
@@ -33,7 +36,11 @@ PYBIND11_MODULE(_noise, m) {
                           std::move(bounds_value));
            }),
            py::arg("covariance") = py::none(), py::arg("mean") = py::none(),
-           py::arg("bounds") = py::none())
+           py::arg("bounds") = py::none(),
+           "Create the model. covariance is a square positive-definite matrix, or None for a "
+           "model that cannot sample. mean is a scalar or one value per axis and defaults to "
+           "zero. bounds is a (lower, upper) pair that clips the noise sample, each a scalar or "
+           "one value per axis; None means no clipping.")
       .def_readonly("covariance", &Noise::covariance)
       .def_readonly("cholesky_factor", &Noise::cholesky_factor)
       .def_readonly("mean", &Noise::mean)
@@ -77,5 +84,9 @@ PYBIND11_MODULE(_noise, m) {
             return Eigen::VectorXd(value +
                                    self.shape(*self.cholesky_factor * z));
           },
-          py::arg("value"), py::arg("dt"), py::arg("rng") = py::none());
+          py::arg("value"), py::arg("dt"), py::arg("rng") = py::none(),
+          "Return value plus one noise sample. value is a vector whose length matches the "
+          "covariance. rng is an optional NumPy generator for the standard normal draw; None "
+          "uses the seeded sequence of the model. dt is not used. Raises NotImplementedError "
+          "when no covariance is set.");
 }

@@ -17,6 +17,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "correlation.hpp"
+
 namespace omni::hardware::estimator {
 namespace {
 
@@ -117,6 +119,13 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
             c_mat(j, i) = val;
           }
         }
+      }
+    }
+    if (correlation_is_well_conditioned(c_mat)) {
+      Eigen::LLT<MatN> direct(c_mat);
+      if (direct.info() == Eigen::Success) {
+        const MatN lower = direct.matrixL();
+        return d.asDiagonal() * lower;
       }
     }
     Eigen::SelfAdjointEigenSolver<MatN> es(c_mat);
@@ -309,7 +318,8 @@ void predict_sqrt(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   Matrix6 noise = Matrix6::Zero();
   if (model != nullptr) {
     // Rigid-body process model; the Van Loan noise at the prior mean plus the
-    // held actuator-noise term enters through the same QR.
+    // held actuator-noise term (exact command columns of the prior mean's RK4
+    // step) enters through the same QR, as one Cholesky factor of their sum.
     for (int k = 0; k < kSigmaCount; ++k) {
       const auto [q_k, w_k] =
           propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);
@@ -390,15 +400,12 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
     if (!clipped) {
-      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-               sensor.bias[0];
+      out[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return std::isfinite(out[0]);
     }
-    out[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    out[0] = std::clamp(sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) +
+                            sensor.bias[0],
+                        0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
     // No field-of-view test here: a sigma point is a hypothesis about the
