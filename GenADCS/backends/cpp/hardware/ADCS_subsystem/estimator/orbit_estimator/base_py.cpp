@@ -23,7 +23,9 @@ orbit_measurements_from_python(const std::vector<Vector6> &values,
 }
 
 void bind_orbit_estimator_base(py::module_ &m) {
-  py::class_<OrbitEstimate>(m, "OrbitEstimate")
+  py::class_<OrbitEstimate>(m, "OrbitEstimate",
+                            "Run-time orbit estimate: GCRF position (m), GCRF velocity (m/s) and "
+                            "their 6 x 6 covariance.")
       .def(py::init([](Eigen::Vector3d position, Eigen::Vector3d velocity,
                        Matrix6 covariance, double julian_date, bool valid,
                        bool predicted) {
@@ -38,22 +40,32 @@ void bind_orbit_estimator_base(py::module_ &m) {
            }),
            py::arg("position"), py::arg("velocity"), py::arg("covariance"),
            py::arg("julian_date") = std::numeric_limits<double>::quiet_NaN(),
-           py::arg("valid") = true, py::arg("predicted") = false)
+           py::arg("valid") = true, py::arg("predicted") = false,
+           "Create an estimate from GCRF position (m), GCRF velocity (m/s) and the 6 x 6 "
+           "covariance of position and velocity. julian_date is the epoch of the estimate. valid "
+           "is false before the first estimate exists, and predicted records whether the estimate "
+           "has been used once, after which an update first predicts over dt.")
       .def_readwrite("position", &OrbitEstimate::position)
       .def_readwrite("velocity", &OrbitEstimate::velocity)
       .def_readwrite("covariance", &OrbitEstimate::covariance)
       .def_readwrite("julian_date", &OrbitEstimate::julian_date)
       .def_readwrite("valid", &OrbitEstimate::valid)
       .def_readwrite("predicted", &OrbitEstimate::predicted)
-      .def("to_dict", [](const OrbitEstimate &self) {
-        py::dict out;
-        out["position"] = self.position;
-        out["velocity"] = self.velocity;
-        out["covariance"] = self.covariance;
-        out["julian_date"] = self.julian_date;
-        return out;
-      });
-  py::class_<OrbitEstimator>(m, "OrbitEstimator")
+      .def(
+          "to_dict",
+          [](const OrbitEstimate &self) {
+            py::dict out;
+            out["position"] = self.position;
+            out["velocity"] = self.velocity;
+            out["covariance"] = self.covariance;
+            out["julian_date"] = self.julian_date;
+            return out;
+          },
+          "Return the orbit block of an estimate hand-off: position, velocity, covariance and "
+          "julian_date.");
+  py::class_<OrbitEstimator>(m, "OrbitEstimator",
+                             "Validated configuration shared by the GNSS pass-through and the "
+                             "orbit EKF.")
       .def_readonly("position", &OrbitEstimator::position)
       .def_readonly("velocity", &OrbitEstimator::velocity)
       .def_readonly("covariance", &OrbitEstimator::covariance)
@@ -62,7 +74,8 @@ void bind_orbit_estimator_base(py::module_ &m) {
       .def_readonly("measurement_noise_frame",
                     &OrbitEstimator::measurement_noise_frame)
       .def_readonly("record", &OrbitEstimator::record)
-      .def("prepare", &OrbitEstimator::prepare)
+      .def("prepare", &OrbitEstimator::prepare,
+           "Return an independent run-time OrbitEstimate for one simulation run.")
       .def(
           "update",
           [](const OrbitEstimator &self, const OrbitEstimate &estimate,
@@ -73,14 +86,27 @@ void bind_orbit_estimator_base(py::module_ &m) {
                 estimate, orbit_measurements_from_python(measurements, noises),
                 dt, julian_date);
           },
-          py::arg("estimate"), py::arg("measurements"),
-          py::arg("measurement_noises"), py::arg("dt"), py::arg("julian_date"));
-  m.def("two_body_derivative", &two_body_derivative, py::arg("x"),
-        py::arg("gravity_degree"));
-  m.def("two_body_gradient", &two_body_gradient, py::arg("position"),
-        py::arg("gravity_degree"));
+          py::arg("estimate"), py::arg("measurements"), py::arg("measurement_noises"),
+          py::arg("dt"), py::arg("julian_date"),
+          "Advance estimate over dt seconds, consume the GNSS readings and return the new "
+          "OrbitEstimate. measurements are GCRF 6-vectors of position (m) and velocity (m/s); a "
+          "reading with a non-finite entry is skipped. measurement_noises are the matching 6 x 6 "
+          "covariances in the frame selected by measurement_noise_frame, and julian_date is the "
+          "epoch of the readings.");
+  m.def("two_body_derivative", &two_body_derivative, py::arg("x"), py::arg("gravity_degree"),
+        "Return the time derivative of x, the GCRF position (m) and velocity (m/s), as velocity "
+        "(m/s) and acceleration (m/s^2) for point-mass Earth gravity, plus J2 when gravity_degree "
+        "is 2 or more.");
+  m.def("two_body_gradient", &two_body_gradient, py::arg("position"), py::arg("gravity_degree"),
+        "Return the 3 x 3 gravity gradient, the derivative of the acceleration of "
+        "two_body_derivative with respect to the GCRF position (m), in 1/s^2.");
   m.def("rk4_state_and_stm", &rk4_state_and_stm, py::arg("x"), py::arg("dt"),
-        py::arg("gravity_degree"));
-  m.def("measurement_covariance", &measurement_covariance, py::arg("noise"),
-        py::arg("ecef_axes"), py::arg("julian_date"));
+        py::arg("gravity_degree"),
+        "Return the state after one RK4 step of two_body_derivative over dt seconds and the exact "
+        "6 x 6 Jacobian of that step with respect to x, the GCRF position (m) and velocity (m/s).");
+  m.def("measurement_covariance", &measurement_covariance, py::arg("noise"), py::arg("ecef_axes"),
+        py::arg("julian_date"),
+        "Return the 6 x 6 GCRF measurement covariance of one GNSS reading. With ecef_axes the "
+        "diagonals of the position and velocity blocks of noise are per-axis ECEF variances and "
+        "each block is rotated into GCRF at julian_date; otherwise noise is returned unchanged.");
 }

@@ -18,8 +18,8 @@ namespace py = pybind11;
 namespace env = omni::environment;
 
 void bind_gravity_j5(py::module_ &module) {
-  py::class_<env::J5, env::JGravityModel, std::shared_ptr<env::J5>>(module,
-                                                                    "J5")
-      .def(py::init<>());
+  py::class_<env::J5, env::JGravityModel, std::shared_ptr<env::J5>>(
+      module, "J5", "Earth gravity model with the central term and the J5 zonal harmonic.")
+      .def(py::init<>(), "Create the model with the EGM2008 J5 coefficient.");
   module.attr("J5").attr("degree") = 5;
 }

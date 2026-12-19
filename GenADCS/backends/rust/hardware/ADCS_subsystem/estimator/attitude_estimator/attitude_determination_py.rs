@@ -39,6 +39,12 @@ fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
         .into())
 }
 
+/// Non-recursive QUEST attitude determination from pairs of body-frame and reference-frame
+/// directions.
+///
+/// Create the estimator. weights holds one positive weight per direction pair for resolve, or one
+/// per sensor of the ADCS subsystem in a simulation; None weights all equally. record names the
+/// diagnostic fields to record.
 #[pyclass(name = "AttitudeQUEST", extends = PyAttitudeEstimator, subclass)]
 #[derive(Clone, Debug)]
 pub struct PyAttitudeQUEST {
@@ -86,6 +92,9 @@ impl PyAttitudeQUEST {
         }
     }
 
+    /// Return the unit scalar-first Hamilton quaternion that maps references onto bodies. bodies
+    /// and references are (n, 3) arrays with n of 2 or more; each row is a finite nonzero direction
+    /// in body or reference axes and need not have unit length.
     fn resolve(&self, py: Python<'_>, bodies: &PyAny, references: &PyAny) -> PyResult<PyObject> {
         let b = vec_n3(py, bodies, "bodies")?;
         let r = vec_n3(py, references, "references")?;
@@ -97,6 +106,12 @@ impl PyAttitudeQUEST {
     }
 }
 
+/// Recursive QUEST (REQUEST) attitude determination that keeps the directions of earlier ticks,
+/// turned with the gyroscope rate and faded by rho.
+///
+/// Create the estimator. rho is the fading factor of the memory per update, greater than 0 and at
+/// most 1. weights holds one positive weight per sensor of the ADCS subsystem; None weights all
+/// equally. record names the diagnostic fields to record.
 #[pyclass(name = "AttitudeREQUEST", extends = PyAttitudeEstimator, subclass)]
 #[derive(Clone, Debug)]
 pub struct PyAttitudeREQUEST {
@@ -151,6 +166,10 @@ impl PyAttitudeREQUEST {
     }
 }
 
+/// Non-recursive TRIAD attitude determination from two pairs of body-frame and reference-frame
+/// directions.
+///
+/// Create the estimator. record names the diagnostic fields to record.
 #[pyclass(name = "AttitudeTRIAD", extends = PyAttitudeEstimator, subclass)]
 #[derive(Clone, Debug)]
 pub struct PyAttitudeTRIAD {
@@ -169,6 +188,9 @@ impl PyAttitudeTRIAD {
         Ok(PyClassInitializer::from(base).add_subclass(Self { inner }))
     }
 
+    /// Return the unit scalar-first Hamilton quaternion that maps references onto bodies. b1 and b2
+    /// are finite nonzero directions in body axes and r1 and r2 the same directions in reference
+    /// axes. Raises ValueError when either pair is parallel.
     fn resolve(
         &self,
         py: Python<'_>,
@@ -189,6 +211,10 @@ impl PyAttitudeTRIAD {
     }
 }
 
+/// Return the QUEST attitude from weighted direction pairs as the scalar-first Hamilton quaternion
+/// q with body = R(q) reference. bodies and references are (n, 3) arrays of directions in body and
+/// reference axes (normalized per pair) and weights holds n positive weights. Raises ValueError
+/// when no two pairs are non-parallel in both frames.
 #[pyfunction]
 fn quest(
     py: Python<'_>,
@@ -206,6 +232,9 @@ fn quest(
     out(py, q)
 }
 
+/// Return the TRIAD rotation matrix A with b = A r from two direction pairs. b1 and b2 are
+/// directions in body axes and r1 and r2 the same directions in reference axes; the first pair is
+/// reproduced exactly. Raises ValueError when either pair is parallel.
 #[pyfunction]
 fn triad(
     py: Python<'_>,

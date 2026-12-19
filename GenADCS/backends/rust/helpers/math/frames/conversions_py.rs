@@ -29,6 +29,11 @@ fn optional_q(py: Python<'_>, value: Option<&PyAny>) -> PyResult<Option<[f64; 4]
         .transpose()
 }
 
+/// Return the 3 x 3 rotation from the source frame to the target frame. The frame names are GCRF,
+/// ECEF, TEME, LVLH and BODY in any letter case. ECEF needs jd_ut1 and jd_tt, TEME needs jd_tt
+/// (Julian dates in UT1 and TT), LVLH needs position_gcrf and velocity_gcrf, and BODY needs
+/// q_body_from_gcrf, the scalar-first attitude quaternion. xp and yp are the polar motion angles in
+/// rad.
 #[pyfunction]
 #[pyo3(signature=(source,target,*,jd_ut1=None,jd_tt=None,xp=0.0,yp=0.0,position_gcrf=None,velocity_gcrf=None,q_body_from_gcrf=None))]
 pub(super) fn frame_rotation(
@@ -61,6 +66,8 @@ pub(super) fn frame_rotation(
     Ok(pymat(py, &matrix))
 }
 
+/// Rotate a 3-vector from the source frame to the target frame. The frame names and the keyword
+/// arguments are those of frame_rotation.
 #[pyfunction]
 #[pyo3(signature=(vector,source,target,*,jd_ut1=None,jd_tt=None,xp=0.0,yp=0.0,position_gcrf=None,velocity_gcrf=None,q_body_from_gcrf=None))]
 pub(super) fn convert_vector(
@@ -94,6 +101,8 @@ pub(super) fn convert_vector(
     pyarr(py, mv(matrix, vec3(py, vector, "vector")?))
 }
 
+/// Convert an ECEF position (m) to WGS84 geodetic latitude (deg), longitude (deg) and height above
+/// the ellipsoid (km).
 #[pyfunction]
 pub(super) fn ecef_to_geodetic(py: Python<'_>, position_ecef_m: &PyAny) -> PyResult<PyObject> {
     let position = vec3(py, position_ecef_m, "position_ecef_m")?;
@@ -103,6 +112,9 @@ pub(super) fn ecef_to_geodetic(py: Python<'_>, position_ecef_m: &PyAny) -> PyRes
     )
 }
 
+/// Convert a GCRF position (m) to WGS84 geodetic latitude (deg), longitude (deg) and height above
+/// the ellipsoid (km). jd_ut1 and jd_tt are the Julian dates in UT1 and TT, and xp and yp are the
+/// polar motion angles in rad.
 #[pyfunction]
 #[pyo3(signature=(position_gcrf_m,jd_ut1,jd_tt,xp=0.0,yp=0.0))]
 pub(super) fn gcrf_position_to_geodetic(

@@ -21,7 +21,8 @@ char classification_char(const std::string &value) {
 } // namespace
 
 void bind_sgp4_orbit_propagator(py::module_ &m) {
-  py::class_<SGP4OrbitPropagator>(m, "SGP4OrbitPropagator")
+  py::class_<SGP4OrbitPropagator>(m, "SGP4OrbitPropagator",
+                                  "Native SGP4 propagator holding an initialised record.")
       .def(py::init([](double dt, const std::string &line1, const std::string &line2) {
              return SGP4OrbitPropagator(dt, omni::propagation::tle_record(line1, line2));
            }),

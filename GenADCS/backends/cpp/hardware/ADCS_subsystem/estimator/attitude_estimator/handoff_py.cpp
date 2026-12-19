@@ -168,9 +168,14 @@ template <class T> void add_augmented_methods() {
 // Registered after the estimator classes; adds export_estimate and
 // import_estimate to each of them.
 void bind_estimator_handoff(py::module_ &m) {
-  py::class_<AttitudeEstimate>(m, "AttitudeEstimate")
-      .def(py::init(&make_estimate), py::arg("quaternion"), py::arg("blocks"),
-           py::arg("mean"), py::arg("covariance"))
+  py::class_<AttitudeEstimate>(m, "AttitudeEstimate",
+                               "Quaternion, named blocks, block means and one joint covariance.")
+      .def(py::init(&make_estimate), py::arg("quaternion"), py::arg("blocks"), py::arg("mean"),
+           py::arg("covariance"),
+           "Create an estimate. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) "
+           "from GCRF to body axes and is normalized. blocks is a sequence of (name, size) pairs "
+           "in state order and must include attitude and rate. mean and covariance cover all "
+           "blocks; the attitude mean must be zero because quaternion carries the attitude.")
       .def_property_readonly("quaternion",
                              [](const AttitudeEstimate &e) { return e.quaternion; })
       .def_property_readonly("blocks", &blocks_tuple)
@@ -185,22 +190,25 @@ void bind_estimator_handoff(py::module_ &m) {
       .def_property_readonly("sizes", [](const AttitudeEstimate &e) { return block_column(e, 2); })
       .def_property_readonly("offsets", [](const AttitudeEstimate &e) { return block_column(e, 3); })
       .def_property_readonly("dimension", &AttitudeEstimate::dimension)
-      .def("slice",
-           [](const AttitudeEstimate &e, const std::string &name) {
-             const auto i = block_index(e, name);
-             const auto start = static_cast<py::ssize_t>(e.offset(i));
-             return py::slice(start, start + static_cast<py::ssize_t>(e.blocks[i].size), 1);
-           },
-           py::arg("name"))
-      .def("block",
-           [](const AttitudeEstimate &e, const std::string &name) {
-             const auto i = block_index(e, name);
-             const auto start = e.offset(i);
-             const auto size = e.blocks[i].size;
-             return py::make_tuple(Eigen::VectorXd(e.mean.segment(start, size)),
-                                   Eigen::MatrixXd(e.covariance.block(start, start, size, size)));
-           },
-           py::arg("name"))
+      .def(
+          "slice",
+          [](const AttitudeEstimate &e, const std::string &name) {
+            const auto i = block_index(e, name);
+            const auto start = static_cast<py::ssize_t>(e.offset(i));
+            return py::slice(start, start + static_cast<py::ssize_t>(e.blocks[i].size), 1);
+          },
+          py::arg("name"),
+          "Return the index range of the block called name in mean and covariance.")
+      .def(
+          "block",
+          [](const AttitudeEstimate &e, const std::string &name) {
+            const auto i = block_index(e, name);
+            const auto start = e.offset(i);
+            const auto size = e.blocks[i].size;
+            return py::make_tuple(Eigen::VectorXd(e.mean.segment(start, size)),
+                                  Eigen::MatrixXd(e.covariance.block(start, start, size, size)));
+          },
+          py::arg("name"), "Return the mean and covariance of the block called name.")
       .def(py::pickle(
           [](const AttitudeEstimate &e) {
             return py::make_tuple(e.quaternion, blocks_tuple(e), e.mean, e.covariance);
@@ -213,7 +221,9 @@ void bind_estimator_handoff(py::module_ &m) {
       .def("__repr__", [](const AttitudeEstimate &e) {
         return "AttitudeEstimate(blocks=" + py::repr(string_tuple(e.names())).cast<std::string>() + ")";
       });
-  py::class_<EstimateHandoffReport>(m, "EstimateHandoffReport")
+  py::class_<EstimateHandoffReport>(m, "EstimateHandoffReport",
+                                    "Block names copied from the estimate, kept from the target, "
+                                    "and dropped.")
       .def_property_readonly("copied", [](const EstimateHandoffReport &r) { return string_tuple(r.copied); })
       .def_property_readonly("kept", [](const EstimateHandoffReport &r) { return string_tuple(r.kept); })
       .def_property_readonly("dropped", [](const EstimateHandoffReport &r) { return string_tuple(r.dropped); })

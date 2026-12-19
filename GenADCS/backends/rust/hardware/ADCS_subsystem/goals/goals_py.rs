@@ -136,9 +136,14 @@ fn eval_goal_py(
     Ok((q_py, r_py))
 }
 
+/// Base class of the attitude goals. A goal turns the spacecraft state and the time into a
+/// reference attitude and a reference body rate.
 #[pyclass(name = "Goal", subclass)]
 pub struct PyGoal;
 
+/// Goal that sets no reference attitude and no reference rate.
+///
+/// Create the goal. It takes no arguments.
 #[pyclass(name = "NoGoal", extends = PyGoal)]
 pub struct PyNoGoal {
     inner: NativeNoGoal,
@@ -156,6 +161,12 @@ impl PyNoGoal {
         )
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -179,6 +190,10 @@ impl PyNoGoal {
     }
 }
 
+/// Goal that holds a fixed attitude quaternion with an optional body rate.
+///
+/// Create the goal. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes; it is normalized. rate is the reference body rate in body axes (rad/s, default zero).
 #[pyclass(name = "QuaternionGoal", extends = PyGoal)]
 pub struct PyQuaternionGoal {
     inner: NativeQuaternionGoal,
@@ -216,6 +231,12 @@ impl PyQuaternionGoal {
         self.inner.rate.to_pyarray(py).into_py(py)
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -239,6 +260,9 @@ impl PyQuaternionGoal {
     }
 }
 
+/// Goal that tracks a constant body rate and sets no reference attitude.
+///
+/// Create the goal. rate is the reference body angular velocity in body axes (rad/s).
 #[pyclass(name = "AngularRateGoal", extends = PyGoal)]
 pub struct PyAngularRateGoal {
     inner: NativeAngularRateGoal,
@@ -258,6 +282,12 @@ impl PyAngularRateGoal {
         self.inner.rate.to_pyarray(py).into_py(py)
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -281,6 +311,12 @@ impl PyAngularRateGoal {
     }
 }
 
+/// Goal that points a body axis along a fixed inertial direction.
+///
+/// Create the goal. inertial_vector is the target direction in GCRF and body_axis the body axis to
+/// align with it (default +Z); both are normalized. With constrain_roll false (default) the
+/// shortest rotation from the current attitude is used and roll is free. With constrain_roll true,
+/// inertial_roll and body_roll (default +X in each frame) fix the roll.
 #[pyclass(name = "VectorGoal", extends = PyGoal)]
 pub struct PyVectorGoal {
     inner: NativeVectorGoal,
@@ -344,6 +380,12 @@ impl PyVectorGoal {
         self.inner.constrain_roll
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -367,6 +409,11 @@ impl PyVectorGoal {
     }
 }
 
+/// Goal that aligns two body vectors with two inertial directions, which fixes the full attitude.
+///
+/// Create the goal. inertial_vectors (GCRF) and body_vectors (body axes) each have shape (2, 3).
+/// Row 0 is the primary pair and row 1 fixes the rotation about it. The two vectors of a set must
+/// not be parallel. The reference rate is zero.
 #[pyclass(name = "TwoVectorGoal", extends = PyGoal)]
 pub struct PyTwoVectorGoal {
     inner: NativeTwoVectorGoal,
@@ -406,6 +453,12 @@ impl PyTwoVectorGoal {
         self.inner.body_second.to_pyarray(py).into_py(py)
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -430,7 +483,13 @@ impl PyTwoVectorGoal {
 }
 
 macro_rules! define_py_simple_orbit_goal {
-    ($py_name:ident, $native_name:ident, $py_str_name:literal) => {
+    ($py_name:ident, $native_name:ident, $py_str_name:literal, $($doc:literal),+) => {
+        $(#[doc = $doc])+
+        ///
+        /// Create the goal. boresight is the body axis to point (default +Z; normalized). With
+        /// constrain_roll false (default) the shortest rotation from the current attitude is used
+        /// and roll is free. With constrain_roll true the roll is fixed by a second orbit
+        /// direction.
         #[pyclass(name = $py_str_name, extends = PyGoal)]
         pub struct $py_name {
             inner: $native_name,
@@ -468,6 +527,13 @@ macro_rules! define_py_simple_orbit_goal {
                 self.inner.constrain_roll()
             }
 
+            /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the
+            /// attitude quaternion (scalar-first, GCRF to body axes), the body angular velocity
+            /// (rad/s), the GCRF position (m) and the GCRF velocity (m/s). epoch_jd is the Julian
+            /// date (UTC). runtime, when given, supplies mu, the gravitational parameter in
+            /// m^3/s^2. q_ref is the scalar-first reference quaternion from GCRF to body axes and
+            /// w_ref the reference body rate in body axes (rad/s); a part that the goal does not
+            /// set is None.
             #[pyo3(signature = (state, epoch_jd, runtime=None))]
             fn reference(
                 &self,
@@ -493,12 +559,48 @@ macro_rules! define_py_simple_orbit_goal {
     };
 }
 
-define_py_simple_orbit_goal!(PyNadirGoal, NativeNadirGoal, "NadirGoal");
-define_py_simple_orbit_goal!(PyZenithGoal, NativeZenithGoal, "ZenithGoal");
-define_py_simple_orbit_goal!(PyAlongTrackGoal, NativeAlongTrackGoal, "AlongTrackGoal");
-define_py_simple_orbit_goal!(PyCrossTrackGoal, NativeCrossTrackGoal, "CrossTrackGoal");
-define_py_simple_orbit_goal!(PyVelocityGoal, NativeVelocityGoal, "VelocityGoal");
+define_py_simple_orbit_goal!(
+    PyNadirGoal,
+    NativeNadirGoal,
+    "NadirGoal",
+    "Goal that points the boresight (default body +Z) toward the central body.",
+    "With constrain_roll, body +X follows the along-track direction."
+);
+define_py_simple_orbit_goal!(
+    PyZenithGoal,
+    NativeZenithGoal,
+    "ZenithGoal",
+    "Goal that points the boresight (default body +Z) away from the central body.",
+    "With constrain_roll, body +X follows the along-track direction."
+);
+define_py_simple_orbit_goal!(
+    PyAlongTrackGoal,
+    NativeAlongTrackGoal,
+    "AlongTrackGoal",
+    "Goal that points the boresight (default body +Z) along the along-track direction.",
+    "With constrain_roll, body +X follows the radial direction."
+);
+define_py_simple_orbit_goal!(
+    PyCrossTrackGoal,
+    NativeCrossTrackGoal,
+    "CrossTrackGoal",
+    "Goal that points the boresight (default body +Z) along the orbit normal (position x",
+    "velocity). With constrain_roll, body +X follows the radial direction."
+);
+define_py_simple_orbit_goal!(
+    PyVelocityGoal,
+    NativeVelocityGoal,
+    "VelocityGoal",
+    "Goal that points the boresight (default body +Z) along the GCRF velocity.",
+    "With constrain_roll, body +X follows the radial direction."
+);
 
+/// Goal that points the boresight (default body +Z) toward the Sun.
+///
+/// Create the goal. boresight is the body axis to point (default +Z; normalized). With
+/// constrain_roll true, body +X follows roll_reference projected normal to the Sun line:
+/// along_track (default) or orbit_normal. orbit_normal requires constrain_roll true. With
+/// constrain_roll false (default) roll is free.
 #[pyclass(name = "SunGoal", extends = PyGoal)]
 pub struct PySunGoal {
     inner: NativeSunGoal,
@@ -544,6 +646,12 @@ impl PySunGoal {
         self.inner.constrain_roll()
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -604,7 +712,13 @@ fn eval_field_goal_py(
 }
 
 macro_rules! define_py_magnetic_field_goal {
-    ($py_name:ident, $native_name:ident, $py_str_name:literal) => {
+    ($py_name:ident, $native_name:ident, $py_str_name:literal, $($doc:literal),+) => {
+        $(#[doc = $doc])+
+        ///
+        /// Create the goal. boresight is the body axis to point (default +Z; normalized). With
+        /// constrain_roll false (default) the shortest rotation from the current attitude is used
+        /// and roll is free. With constrain_roll true, body +X follows the along-track direction
+        /// projected normal to the pointing direction.
         #[pyclass(name = $py_str_name, extends = PyGoal)]
         pub struct $py_name {
             inner: $native_name,
@@ -669,9 +783,27 @@ macro_rules! define_py_magnetic_field_goal {
     };
 }
 
-define_py_magnetic_field_goal!(PyBFieldGoal, NativeBFieldGoal, "BFieldGoal");
-define_py_magnetic_field_goal!(PyAntiBFieldGoal, NativeAntiBFieldGoal, "AntiBFieldGoal");
-define_py_magnetic_field_goal!(PyPerpBFieldGoal, NativePerpBFieldGoal, "PerpBFieldGoal");
+define_py_magnetic_field_goal!(
+    PyBFieldGoal,
+    NativeBFieldGoal,
+    "BFieldGoal",
+    "Goal that points the boresight (default body +Z) along the local magnetic field of the",
+    "field model."
+);
+define_py_magnetic_field_goal!(
+    PyAntiBFieldGoal,
+    NativeAntiBFieldGoal,
+    "AntiBFieldGoal",
+    "Goal that points the boresight (default body +Z) against the local magnetic field of the",
+    "field model."
+);
+define_py_magnetic_field_goal!(
+    PyPerpBFieldGoal,
+    NativePerpBFieldGoal,
+    "PerpBFieldGoal",
+    "Goal that points the boresight (default body +Z) perpendicular to the local magnetic",
+    "field and to the velocity (along B x v)."
+);
 
 fn constrain_roll_flag(value: &PyAny) -> PyResult<bool> {
     if !value.is_instance_of::<PyBool>() {
@@ -680,6 +812,14 @@ fn constrain_roll_flag(value: &PyAny) -> PyResult<bool> {
     value.extract()
 }
 
+/// Goal that points the boresight at a fixed point given by WGS84 latitude, longitude and altitude.
+///
+/// Create the goal. lat and lon are the WGS84 geodetic latitude and longitude in degrees and alt_km
+/// is the height above the ellipsoid in kilometres. boresight is the body axis to point (default
+/// +Z; normalized). With constrain_roll false (default) roll is free; with true, body +X follows
+/// the velocity projected normal to the line of sight.
+///
+/// Accept the keyword alt, the old name of alt_km (kilometres), with a DeprecationWarning.
 #[pyclass(name = "CoordinateGoal", extends = PyGoal, subclass)]
 pub struct PyCoordinateGoal {
     inner: NativeCoordinateGoal,
@@ -744,6 +884,12 @@ impl PyCoordinateGoal {
         self.inner.target_ecef_m.to_pyarray(py).into_py(py)
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -767,6 +913,16 @@ impl PyCoordinateGoal {
     }
 }
 
+/// Goal that tracks a ground point with forward-motion compensation: the footprint follows the
+/// ground track at 1 / fmc_level of the ground speed and crosses the target at closest approach.
+///
+/// Create the goal. lat and lon are the WGS84 geodetic latitude and longitude in degrees and alt_km
+/// is the height above the ellipsoid in kilometres. fmc_level is the slow-down factor (at least 1)
+/// and max_off_nadir_deg the off-nadir limit in degrees (above 0 and below 90); outside the pass
+/// window the reference is nadir pointing. With constrain_roll true (default), body +X follows the
+/// velocity projected normal to the line of sight.
+///
+/// Accept the keyword alt, the old name of alt_km (kilometres), with a DeprecationWarning.
 #[pyclass(name = "CoordinateFMCGoal", extends = PyGoal)]
 pub struct PyCoordinateFMCGoal {
     inner: NativeCoordinateFMCGoal,
@@ -840,6 +996,12 @@ impl PyCoordinateFMCGoal {
         self.inner.constrain_roll()
     }
 
+    /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
+    /// quaternion (scalar-first, GCRF to body axes), the body angular velocity (rad/s), the GCRF
+    /// position (m) and the GCRF velocity (m/s). epoch_jd is the Julian date (UTC). runtime, when
+    /// given, supplies mu, the gravitational parameter in m^3/s^2. q_ref is the scalar-first
+    /// reference quaternion from GCRF to body axes and w_ref the reference body rate in body axes
+    /// (rad/s); a part that the goal does not set is None.
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,

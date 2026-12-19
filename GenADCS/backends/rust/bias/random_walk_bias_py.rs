@@ -3,6 +3,10 @@ use pyo3::prelude::*;
 
 use super::{bias_py::PyBias, random_walk_bias::RandomWalkBias as NativeRandomWalkBias};
 
+/// Additive random-walk sensor bias.
+///
+/// Create a bias that starts at initial_value and diffuses with standard_deviation per square root
+/// of a second, in sensor output units. A sensor repeats it on every axis.
 #[pyclass(name = "RandomWalkBias", extends = PyBias)]
 pub struct RandomWalkBias {
     inner: NativeRandomWalkBias,
@@ -47,6 +51,9 @@ impl RandomWalkBias {
         Ok(())
     }
 
+    /// Return the biased measurement (1 + scale_factor_error) times value plus the current bias.
+    /// The single bias of this model is shared by all entries of value, which may have any shape.
+    /// dt and rng are not used.
     #[pyo3(signature = (value, dt, rng=None))]
     fn apply(
         slf: PyRef<'_, Self>,

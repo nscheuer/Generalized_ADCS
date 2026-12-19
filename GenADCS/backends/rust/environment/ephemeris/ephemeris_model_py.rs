@@ -74,11 +74,18 @@ fn vec3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; 3]> {
     Ok([values[0], values[1], values[2]])
 }
 
+/// Return (illumination, in_umbra, in_penumbra) for a spacecraft that a spherical body can shadow
+/// from the Sun. spacecraft_position_m and sun_position_m are positions from the center of the
+/// occulting body in the same axes (m); the two radii are in m. illumination is the visible
+/// fraction of the solar disc from 0 to 1.
 #[pyfunction(name = "eclipse_state")]
 fn eclipse_state_py(py: Python<'_>, spacecraft_position_m: &PyAny, sun_position_m: &PyAny, occulting_body_radius_m: f64, sun_radius_m: f64) -> PyResult<(f64, bool, bool)> {
     Ok(eclipse_calc(vec3(py, spacecraft_position_m, "spacecraft_position_m")?, vec3(py, sun_position_m, "sun_position_m")?, occulting_body_radius_m, sun_radius_m))
 }
 
+/// Return the Earth-centered DE421 position of a body (km) at a Julian date in TDB. body_id is 0
+/// for the Sun, 1 for the Earth (a zero vector) and 2 for the Moon. segments, times and data are
+/// parsed SPK tables; without them the bundled kernel is used.
 #[pyfunction]
 #[pyo3(signature = (body_id, epoch_jd, segments=None, times=None, data=None))]
 fn ephemeris_position(py: Python<'_>, body_id: i32, epoch_jd: f64, segments: Option<&PyAny>, times: Option<&PyAny>, data: Option<&PyAny>) -> PyResult<PyObject> {
@@ -86,6 +93,9 @@ fn ephemeris_position(py: Python<'_>, body_id: i32, epoch_jd: f64, segments: Opt
     let kernel = kernel_from_optional_arrays(py, segments, times, data)?;
     Ok(kernel.planetary_state(index, epoch_jd).map_err(PyValueError::new_err)?.position.to_pyarray(py).into_py(py))
 }
+/// Return the Earth-centered DE421 velocity of a body (km/s) at a Julian date in TDB. body_id is 0
+/// for the Sun, 1 for the Earth (a zero vector) and 2 for the Moon. segments, times and data are
+/// parsed SPK tables; without them the bundled kernel is used.
 #[pyfunction]
 #[pyo3(signature = (body_id, epoch_jd, segments=None, times=None, data=None))]
 fn ephemeris_velocity(py: Python<'_>, body_id: i32, epoch_jd: f64, segments: Option<&PyAny>, times: Option<&PyAny>, data: Option<&PyAny>) -> PyResult<PyObject> {
@@ -94,18 +104,30 @@ fn ephemeris_velocity(py: Python<'_>, body_id: i32, epoch_jd: f64, segments: Opt
     Ok(kernel.planetary_state(index, epoch_jd).map_err(PyValueError::new_err)?.velocity.to_pyarray(py).into_py(py))
 }
 
+/// Return the Earth-centered position (km) of a DE421 table body at a Julian date in TDB.
+/// body_index runs from 0 to 11 in the order mercury, venus, earth-moon barycenter, mars, jupiter,
+/// saturn, uranus, neptune, pluto, moon, sun, earth. segments, times and data are parsed SPK
+/// tables; without them the bundled kernel is used.
 #[pyfunction]
 #[pyo3(signature = (body_index, epoch_jd, segments=None, times=None, data=None))]
 fn planetary_position(py: Python<'_>, body_index: usize, epoch_jd: f64, segments: Option<&PyAny>, times: Option<&PyAny>, data: Option<&PyAny>) -> PyResult<PyObject> {
     let kernel = kernel_from_optional_arrays(py, segments, times, data)?;
     Ok(kernel.planetary_state(body_index, epoch_jd).map_err(PyValueError::new_err)?.position.to_pyarray(py).into_py(py))
 }
+/// Return the Earth-centered velocity (km/s) of a DE421 table body at a Julian date in TDB.
+/// body_index runs from 0 to 11 in the order mercury, venus, earth-moon barycenter, mars, jupiter,
+/// saturn, uranus, neptune, pluto, moon, sun, earth. segments, times and data are parsed SPK
+/// tables; without them the bundled kernel is used.
 #[pyfunction]
 #[pyo3(signature = (body_index, epoch_jd, segments=None, times=None, data=None))]
 fn planetary_velocity(py: Python<'_>, body_index: usize, epoch_jd: f64, segments: Option<&PyAny>, times: Option<&PyAny>, data: Option<&PyAny>) -> PyResult<PyObject> {
     let kernel = kernel_from_optional_arrays(py, segments, times, data)?;
     Ok(kernel.planetary_state(body_index, epoch_jd).map_err(PyValueError::new_err)?.velocity.to_pyarray(py).into_py(py))
 }
+/// Return the Earth-centered position (km) and velocity (km/s) of a DE421 table body at a Julian
+/// date in TDB. body_index runs from 0 to 11 in the order mercury, venus, earth-moon barycenter,
+/// mars, jupiter, saturn, uranus, neptune, pluto, moon, sun, earth. segments, times and data are
+/// parsed SPK tables; without them the bundled kernel is used.
 #[pyfunction]
 #[pyo3(signature = (body_index, epoch_jd, segments=None, times=None, data=None))]
 fn planetary_state(py: Python<'_>, body_index: usize, epoch_jd: f64, segments: Option<&PyAny>, times: Option<&PyAny>, data: Option<&PyAny>) -> PyResult<(PyObject, PyObject)> {
