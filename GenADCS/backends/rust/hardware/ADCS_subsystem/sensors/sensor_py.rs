@@ -160,7 +160,8 @@ pub(super) fn array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<P
 /// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment map
 /// body axes to sensor axes in that order and are normalized. saturation_value must be positive.
 /// bias is a constant 3-vector or a GenADCS Bias model; the sensor keeps a copy of the model in
-/// bias_model, and bias is always the current bias vector.
+/// bias_model, and bias is always the current bias vector. The keyword-only owner names the
+/// sensor in bias-model size errors (default "Sensor").
 #[pyclass(name = "Sensor")]
 pub struct PySensor {
     inner: Sensor,
@@ -169,7 +170,7 @@ pub struct PySensor {
 #[pymethods]
 impl PySensor {
     #[new]
-    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
+    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false, *, owner=None))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -179,6 +180,7 @@ impl PySensor {
         noise: &PyAny,
         bias: &PyAny,
         estimate_bias: bool,
+        owner: Option<&str>,
     ) -> PyResult<Self> {
         let position = vector::<3>(py, position, "position")?;
         let orientation = vector::<4>(py, orientation, "orientation")?;
@@ -200,7 +202,10 @@ impl PySensor {
         .map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
-                .set_bias_model(&model, "Sensor")
+                .set_bias_model(
+                    &model,
+                    owner.filter(|name| !name.is_empty()).unwrap_or("Sensor"),
+                )
                 .map_err(PyValueError::new_err)?;
         }
         inner.estimate_bias = estimate_bias;

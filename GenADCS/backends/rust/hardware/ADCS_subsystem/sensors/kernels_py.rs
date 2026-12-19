@@ -191,12 +191,12 @@ fn earthshine_measurement(
 ///
 /// sun_inertial is the inertial (GCRF) Sun direction of any length and attitude the scalar-first
 /// GCRF-to-body quaternion. normal is in sensor axes; orientation then misalignment map body axes
-/// to sensor axes. The cosine is floored at zero. bias is added when with_bias and
-/// noise_std * noise_draw when with_noise (one standard normal, required then); the result is
-/// clamped to [0, saturation]. There is no earthshine argument: earthshine_measurement gives
-/// that term.
+/// to sensor axes. The cosine is floored at zero. earthshine (from earthshine_measurement) is
+/// added first, then bias when with_bias and noise_std * noise_draw when with_noise; the result
+/// is clamped to [0, saturation]. noise_draw is one standard normal, a number or a one-element
+/// array as in the Python kernel, and is required when with_noise.
 #[pyfunction]
-#[pyo3(signature=(sun_inertial,attitude,orientation,misalignment,normal,sensitivity,bias,noise_std,saturation,with_bias,with_noise,noise_draw=None))]
+#[pyo3(signature=(sun_inertial,attitude,orientation,misalignment,normal,sensitivity,bias,noise_std,saturation,with_bias,with_noise,noise_draw=None,earthshine=0.0))]
 fn scalar_sun_measurement(
     py: Python<'_>,
     sun_inertial: &PyAny,
@@ -211,9 +211,14 @@ fn scalar_sun_measurement(
     with_bias: bool,
     with_noise: bool,
     noise_draw: Option<&PyAny>,
+    earthshine: f64,
 ) -> PyResult<f64> {
-    let noise = measurement_noise(with_noise, noise_draw, "CoarseSunSensor", |x| x.extract())?;
-    Ok(k::scalar_sun_measurement(
+    let noise = measurement_noise(with_noise, noise_draw, "CoarseSunSensor", |x| {
+        arr::<1>(py, x).map(|[draw]| draw).map_err(|_| {
+            PyValueError::new_err("CoarseSunSensor noise_draw must hold one standard normal")
+        })
+    })?;
+    Ok(k::scalar_sun_measurement_with_earthshine(
         arr(py, sun_inertial)?,
         arr(py, attitude)?,
         arr(py, orientation)?,
@@ -225,6 +230,7 @@ fn scalar_sun_measurement(
         saturation,
         with_bias,
         noise,
+        earthshine,
     ))
 }
 
