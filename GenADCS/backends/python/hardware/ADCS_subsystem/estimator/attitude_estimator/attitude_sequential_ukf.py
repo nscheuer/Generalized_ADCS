@@ -370,7 +370,9 @@ def predict_dynamics(
     """Propagate sigma points through the rigid-body process model.
 
     The additive noise is the Van Loan ``Qd`` of the error-state Jacobian at
-    the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``.
+    the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``,
+    with ``Gamma`` the exact derivative of the prior mean's RK4 step with
+    respect to the held commands (``process_model.discrete_noise``).
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")

@@ -10,6 +10,7 @@ from GenADCS.backends.shared._runtime_spec import (
 )
 from numba import njit
 from numpy.typing import NDArray
+from ...sensors.sensor_config import SensorConfig
 from ...sensors.kernels import (
     vector_measurement,
     scalar_sun_measurement,
@@ -22,6 +23,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     quaternion_error_jacobian,
     rotate_inertial_to_sensor,
     sun_in_body,
+    outside_coarse_cone,
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -81,6 +83,7 @@ def measurement(q, i, config, references):
                     scalars[i, 0],
                     True,
                     False,
+                    half_angle=fov[i, 0],  # pyright: ignore[reportUnknownArgumentType] -- untyped kernel inputs
                 )
             ]
         )
@@ -93,7 +96,9 @@ def measurement(q, i, config, references):
 
 
 @njit(cache=True, nogil=True)
-def coarse_sun_latent(q, i, config, references):
+def coarse_sun_latent(
+    q: NDArray[np.float64], i: int, config: SensorConfig, references: NDArray[np.float64]
+):
     """Coarse Sun sensor ``i`` before the cosine cut-off and the output clip.
 
     ``sensitivity * cos(incidence) + bias``: negative when the Sun is behind
@@ -105,6 +110,10 @@ def coarse_sun_latent(q, i, config, references):
         return config[3][i, 0]
     normal_body = mounting_dcm(config[1][i], config[2][i]).T @ config[5][i]
     cosine = np.dot(normal_body, sun_in_body(sun, q)) / sun_norm
+    # Keep the signed latent cosine for a full hemisphere. A narrower
+    # optical stop blocks the signal before electronics and output clipping.
+    if outside_coarse_cone(cosine, config[6][i, 0]):
+        return config[3][i, 0]
     return config[7][i, 1] * cosine + config[3][i, 0]
 
 
@@ -187,8 +196,11 @@ def attitude_jacobian(
         if norm <= 0.0:
             return h
         normal = config[5][i]
+        cosine = np.dot(normal, mount @ body) / norm
+        if outside_coarse_cone(cosine, config[6][i, 0]):
+            return h
         if clipped:
-            lit = np.dot(normal, mount @ body) > 0.0
+            lit = cosine > 0.0
             if not (lit and 0.0 < expected[0] < config[7][i, 0]):
                 return h
         h[0] = config[7][i, 1] * (normal @ rotated) / norm

@@ -4,6 +4,11 @@ use pyo3::prelude::*;
 
 use super::uniform_noise::UniformNoise as NativeUniformNoise;
 
+/// Parameters of uniform noise on the closed interval from lower to upper. This is a parameter
+/// object: apply raises NotImplementedError.
+///
+/// Create the parameters. Raises ValueError when a bound is not finite or lower is greater than
+/// upper.
 #[pyclass(name = "UniformNoise")]
 pub struct UniformNoise {
     inner: NativeUniformNoise,

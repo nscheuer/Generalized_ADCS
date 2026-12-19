@@ -1,6 +1,6 @@
 # Matrix Exponential & Van Loan Discretization (`helpers.math.matrix_exponential`)
 
-Native matrix exponential and the two Van Loan integrals the plain attitude filters use to discretize their process noise. Each backend implements the same algorithm in its own language, so the native simulation loops never call Python. The Python functions are exported from `GenADCS.backends.python.helpers.math`; the C++ and Rust versions are native internals without Python bindings.
+Native matrix exponential and two Van Loan integrals. The attitude filters discretize their acceleration noise with `van_loan_discretize`; `zero_order_hold_noise` is a helper for an input held over a step with frozen dynamics (the filters take held command noise through the exact derivative of their RK4 step instead). Each backend implements the same algorithm in its own language, so the native simulation loops never call Python. The Python functions are exported from `GenADCS.backends.python.helpers.math`; the C++ and Rust versions are native internals without Python bindings.
 
 ## Mathematical Model
 

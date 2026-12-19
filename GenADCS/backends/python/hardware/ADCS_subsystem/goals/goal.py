@@ -93,6 +93,9 @@ def shortest_arc_goal_quaternion(
 
     c = np.dot(u_b, body_dir)
     v = np.cross(u_b, body_dir)
+    # Near opposition the cross product is mostly rounding error; its part
+    # along the boresight tilts the slew. Keep only the perpendicular part.
+    v = v - np.dot(v, body_dir) * body_dir
     sin2 = np.dot(v, v)
     # Near opposition 1 + cos(theta) can round to zero while the axis
     # is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.

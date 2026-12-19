@@ -10,7 +10,9 @@ from __future__ import annotations
 import importlib
 import inspect
 from dataclasses import fields
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -47,11 +49,19 @@ def _weather(api):
         STORM_START, [233.2, 223.4], [176.2, 177.1], [105.0, 271.0], estimated=[True, False])
 
 
-def _models(api) -> dict[str, list]:
+def _models(api: SimpleNamespace) -> dict[str, list[Any]]:
     env, gravity = api.env, api.gravity
     stars = env.StarCatalogue
+    edited = env.Earth()
+    edited.name = "Test Earth"
+    edited.gravitational_parameter *= 1.01
+    edited.reference_radius += 1000.0
     return {
-        "planetary_body": [env.Earth(), env.PlanetaryBody("Mars", 4.282837e13, 3396200.0)],
+        "planetary_body": [
+            env.Earth(),
+            edited,
+            env.PlanetaryBody("Mars", 4.282837e13, 3396200.0),
+        ],
         "atmosphere": [
             env.NRLMSISE00(), env.NRLMSISE00(f107=223.4, f107a=177.1, ap=0.0),
             env.NRLMSISE00(space_weather=_weather(api)), env.NRLMSISE00(space_weather=_weather(api), ap=7.0),
@@ -105,6 +115,44 @@ def test_storm_indices_are_not_replaced_by_the_defaults(api, tmp_path) -> None:
     assert tuple(rebuilt.indices(STORM_START + 1.0)) == (223.4, 177.1, 271.0)
     assert tuple(rebuilt.indices(STORM_START + 0.5)) == (233.2, 176.2, 105.0)
     np.testing.assert_array_equal(rebuilt.space_weather.estimated, [True, False])
+
+
+@pytest.mark.parametrize("edited", (False, True))
+def test_earth_replay(api: SimpleNamespace, tmp_path: Path, edited: bool) -> None:
+    from GenADCS.backends.shared.simulationresult import SimulationResult
+
+    from .conftest import assert_identical
+
+    earth = api.env.Earth()
+    if edited:
+        earth.gravitational_parameter *= 1.01
+        earth.reference_radius += 1000.0
+    env = api.env.Environment(planetary_body=earth, magnetic_field=api.env.IGRF14())
+    solver = api.solver.Solver(
+        orbital=api.solver.OrbitalSolver(api.propagation.KeplerianOrbitalPropagator(0.5)),
+        attitude=api.solver.AttitudeSolver(api.propagation.RK4AttitudePropagator(0.5)),
+        tf=3.0,
+        progress=False,
+    )
+    run = api.simulate(
+        satellite(api, sensors=False),
+        env,
+        api.config.DynamicsConfig(forces=[], torques=[]),
+        cartesian_state(api),
+        solver,
+        backend=api.backend,
+        resultsformat=api.ResultsFormat(satellite_position=True, satellite_velocity=True),
+    )
+    loaded = SimulationResult.load(run.save(tmp_path / "earth.h5"))
+    if not edited and api.name == "python":
+        # Existing files store an unmodified Earth with no constructor arguments.
+        assert loaded.configuration is not None
+        assert loaded.configuration["environment"]["planetary_body"]["config"] == {}
+    for result in (run, loaded):
+        body = result.to_inputs()["environment"].planetary_body
+        assert body.gravitational_parameter == earth.gravitational_parameter
+        assert body.reference_radius == earth.reference_radius
+        assert_identical(run, result.rerun())
 
 
 def test_whole_environment_round_trips(api, tmp_path) -> None:

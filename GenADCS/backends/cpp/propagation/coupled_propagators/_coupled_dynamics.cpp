@@ -1,6 +1,5 @@
 #include "../../hardware/ADCS_subsystem/state_layout.hpp"
 
-#include "_coupled_dynamics.hpp"
 #include "../../dynamics/body_fixed_force_model/body_fixed.hpp"
 #include "../../dynamics/constant_torque_model/constant.hpp"
 #include "../../dynamics/drag_model/projected_area.hpp"
@@ -12,6 +11,7 @@
 #include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include "_coupled_dynamics.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -238,47 +238,70 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
     return;
   }
   const Eigen::Index n_wheels = applied_wheel.size();
-  // Until the rates are known, the wheel slots of dy mark the wheels that are
-  // still free (1) or held at their limit (0).
-  dy.segment(layout::BASE_SIZE, n_wheels).setOnes();
-  V eff_torque = torque;
+  // Use dy as scratch: a negative entry marks a held wheel. Otherwise it
+  // stores the current feasible inward rate, initially zero at every stop.
+  auto inward = dy.segment(layout::BASE_SIZE, n_wheels);
+  inward.setZero();
   const V gyro = omega.cross(h);
-  while (true) {
-    bool changed = false;
+  auto trial_rate = [&](Eigen::Index i) {
+    return -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+  };
+  // Bound repeated pivots in degenerate or ill-conditioned configurations.
+  for (Eigen::Index pass = 0; pass <= 8 * n_wheels * n_wheels; ++pass) {
+    double fraction = 1.0, largest = 0.0;
+    Eigen::Index block = -1, release = -1;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (dy[layout::BASE_SIZE + i] == 0.0) {
+      const double limit = r.wheel_max_momentum[i];
+      const bool upper = start[layout::BASE_SIZE + i] >= limit && y[layout::BASE_SIZE + i] >= limit;
+      const bool lower =
+          start[layout::BASE_SIZE + i] <= -limit && y[layout::BASE_SIZE + i] <= -limit;
+      if (!upper && !lower) {
         continue;
       }
-      const double rate =
-          -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
-      const double limit = r.wheel_max_momentum[i];
-      if ((start[layout::BASE_SIZE + i] >= limit && y[layout::BASE_SIZE + i] >= limit &&
-           rate > 0.0) ||
-          (start[layout::BASE_SIZE + i] <= -limit && y[layout::BASE_SIZE + i] <= -limit &&
-           rate < 0.0)) {
-        dy[layout::BASE_SIZE + i] = 0.0;
-        eff_torque -= r.wheel_axes.row(i).transpose() * applied_wheel[i];
-        changed = true;
+      const double trial = upper ? -trial_rate(i) : trial_rate(i);
+      if (inward[i] >= 0.0 && trial < 0.0) {
+        const double hit = inward[i] / (inward[i] - trial);
+        if (block < 0 || hit < fraction) {
+          fraction = hit;
+          block = i;
+        }
+      } else if (inward[i] < 0.0 && trial > largest) {
+        largest = trial;
+        release = i;
       }
     }
-    if (!changed) {
-      break;
+    if (block < 0 && release < 0) {
+      dy.segment<3>(layout::RATES) = omegadot;
+      for (Eigen::Index i = 0; i < n_wheels; ++i) {
+        inward[i] = inward[i] < 0.0 ? 0.0 : trial_rate(i);
+      }
+      return;
+    }
+    // Advance to the first blocking stop, or release a held wheel if
+    // all free wheels have feasible rates under this acceleration.
+    for (Eigen::Index i = 0; i < n_wheels; ++i) {
+      if (inward[i] >= 0.0 && std::abs(y[layout::BASE_SIZE + i]) >= r.wheel_max_momentum[i]) {
+        const double trial = y[layout::BASE_SIZE + i] > 0.0 ? -trial_rate(i) : trial_rate(i);
+        inward[i] = std::max(0.0, inward[i] + fraction * (trial - inward[i]));
+      }
+    }
+    if (block >= 0) {
+      inward[block] = -1.0;
+    } else {
+      inward[release] = 0.0;
     }
     M eff_inertia = r.inertia;
+    V eff_torque = torque;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (dy[layout::BASE_SIZE + i] != 0.0) {
-        const V axis = r.wheel_axes.row(i).transpose();
+      const V axis = r.wheel_axes.row(i).transpose();
+      if (inward[i] >= 0.0) {
         eff_inertia -= r.wheel_inertias[i] * (axis * axis.transpose());
+      } else {
+        eff_torque -= axis * applied_wheel[i];
       }
     }
     omegadot = eff_inertia.ldlt().solve(eff_torque - gyro);
   }
-  dy.segment<3>(layout::RATES) = omegadot;
-  for (Eigen::Index i = 0; i < n_wheels; ++i) {
-    dy[layout::BASE_SIZE + i] =
-        dy[layout::BASE_SIZE + i] != 0.0
-            ? (-applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
-            : 0.0;
-  }
+  throw std::runtime_error("reaction wheel stop solve did not converge");
 }
 } // namespace omni::propagation

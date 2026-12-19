@@ -79,6 +79,11 @@ pub fn star_catalogue_from_py(py: Python<'_>, value: &PyAny) -> PyResult<StarCat
     Ok(catalogue)
 }
 
+/// Catalogue of fixed inertial star directions with visual magnitudes, sorted brightest first.
+///
+/// Create a catalogue from directions of shape (n, 3) in inertial axes (each row is normalized) and
+/// n apparent visual magnitudes vmag. ids are optional integer identifiers (0 to n - 1 by default)
+/// and names optional star names.
 #[pyclass(name = "StarCatalogue")]
 #[derive(Clone)]
 pub struct PyStarCatalogue {
@@ -107,6 +112,8 @@ impl PyStarCatalogue {
             ),
         })
     }
+    /// Create a catalogue from right ascension and declination arrays (rad) with visual magnitudes,
+    /// optional identifiers and optional names.
     #[staticmethod]
     #[pyo3(signature=(ra, dec, vmag, ids=None, names=None))]
     fn from_ra_dec(
@@ -134,12 +141,16 @@ impl PyStarCatalogue {
             ),
         })
     }
+    /// Return the catalogue of 30 bright navigation stars (HIP identifiers).
     #[staticmethod]
     fn default() -> Self {
         Self {
             inner: Arc::new(StarCatalogue::default_catalogue()),
         }
     }
+    /// Return the Yale Bright Star Catalogue (HR identifiers), limited to stars with a visual
+    /// magnitude up to max_vmag; None keeps all stars. path selects a catalogue file in the CDS
+    /// V/50 format instead of the bundled one.
     #[staticmethod]
     #[pyo3(signature=(max_vmag=Some(6.5), path=None))]
     fn bright_star(py: Python<'_>, max_vmag: Option<f64>, path: Option<PathBuf>) -> PyResult<Self> {
@@ -157,6 +168,7 @@ impl PyStarCatalogue {
             inner: Arc::new(catalogue),
         })
     }
+    /// Return the path of the bundled Bright Star Catalogue file.
     #[staticmethod]
     fn bright_star_path(py: Python<'_>) -> PyResult<PathBuf> {
         package_bright_star_path(py)
@@ -206,6 +218,8 @@ impl PyStarCatalogue {
         }
         Ok(source.into_py(py))
     }
+    /// Return the indices of the stars within radius (rad) of direction, an inertial vector,
+    /// brightest first. max_vmag limits the visual magnitude.
     #[pyo3(signature=(direction, radius, max_vmag=None))]
     fn stars_in_cone(
         &self,
@@ -220,6 +234,9 @@ impl PyStarCatalogue {
             .map_err(PyValueError::new_err)?;
         Ok(indices(py, found))
     }
+    /// Return the indices of the stars inside a box of right ascension and declination (rad). The
+    /// box wraps in right ascension when ra_min is greater than ra_max. max_vmag limits the visual
+    /// magnitude.
     #[pyo3(signature=(ra_min, ra_max, dec_min, dec_max, max_vmag=None))]
     fn stars_in_region(
         &self,
@@ -236,6 +253,8 @@ impl PyStarCatalogue {
             .map_err(PyValueError::new_err)?;
         Ok(indices(py, found))
     }
+    /// Return the indices of the stars inside a box of right ascension and declination (rad). Same
+    /// as stars_in_region.
     #[pyo3(signature=(ra_min, ra_max, dec_min, dec_max, max_vmag=None))]
     fn load_sky_swath(
         &self,
@@ -248,6 +267,10 @@ impl PyStarCatalogue {
     ) -> PyResult<PyObject> {
         self.stars_in_region(py, ra_min, ra_max, dec_min, dec_max, max_vmag)
     }
+    /// Return the indices of the stars within fov_half_angle (rad) of boresight, an inertial
+    /// vector, that are not behind the Earth or the Moon. position is the Earth-centered spacecraft
+    /// position (m); None skips the Earth test. moon is the Moon position relative to the
+    /// spacecraft (m); None skips the Moon test. earth_radius is in m.
     #[pyo3(signature=(boresight, fov_half_angle, position=None, moon=None, earth_radius=STAR_EARTH_RADIUS_M))]
     fn visible_stars(
         &self,
@@ -270,6 +293,7 @@ impl PyStarCatalogue {
             .map_err(PyValueError::new_err)?;
         Ok(indices(py, found))
     }
+    /// Return the number of stars that visible_stars returns for the same arguments.
     #[pyo3(signature=(boresight, fov_half_angle, position=None, moon=None, earth_radius=STAR_EARTH_RADIUS_M))]
     fn count_visible_stars(
         &self,

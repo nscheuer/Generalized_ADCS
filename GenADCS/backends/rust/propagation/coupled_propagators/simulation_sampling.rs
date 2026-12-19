@@ -124,7 +124,7 @@ pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 
     if s.kind != SENSOR_COARSE_SUN_SENSOR || s.albedo <= 0.0 {
         return 0.0;
     }
-    k::earthshine_measurement(
+    k::earthshine_measurement_in_cone(
         [sun[0] + pos[0], sun[1] + pos[1], sun[2] + pos[2]],
         pos,
         q,
@@ -134,6 +134,7 @@ pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 
         s.sensitivity,
         s.albedo,
         s.earth_radius,
+        s.fov[0],
     )
 }
 
@@ -236,7 +237,7 @@ pub(super) fn scaled_bias(
             ))
         }
         SENSOR_COARSE_SUN_SENSOR => {
-            ideal[0] = k::scalar_sun_measurement_with_earthshine(
+            ideal[0] = k::scalar_sun_measurement_with_earthshine_in_cone(
                 sun_dir,
                 q,
                 ori,
@@ -249,6 +250,7 @@ pub(super) fn scaled_bias(
                 false,
                 k::MeasurementNoise::Off,
                 earthshine(s, q, sun, pos),
+                s.fov[0],
             )
         }
         SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
@@ -1457,7 +1459,7 @@ impl SimulationSampler {
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
                     SENSOR_COARSE_SUN_SENSOR => {
-                        let v = k::scalar_sun_measurement_with_earthshine(
+                        let v = k::scalar_sun_measurement_with_earthshine_in_cone(
                             sun_dir,
                             q,
                             ori,
@@ -1470,6 +1472,7 @@ impl SimulationSampler {
                             noisy,
                             k::MeasurementNoise::when(noisy, draw[0]),
                             earthshine(s, q, sun, pos),
+                            s.fov[0],
                         );
                         dest[s.offset] = v;
                     }

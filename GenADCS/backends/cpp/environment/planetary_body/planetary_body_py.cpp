@@ -19,9 +19,12 @@ namespace env = omni::environment;
 
 void bind_planetary_body_planetary_body(py::module_ &module) {
   py::class_<env::PlanetaryBody, std::shared_ptr<env::PlanetaryBody>>(
-      module, "PlanetaryBody")
+      module, "PlanetaryBody",
+      "Central body constants: name, gravitational parameter and reference radius.")
       .def(py::init<std::string, double, double>(), py::arg("name"),
-           py::arg("gravitational_parameter"), py::arg("reference_radius"))
+           py::arg("gravitational_parameter"), py::arg("reference_radius"),
+           "Create a body with gravitational_parameter in m^3/s^2 and the equatorial "
+           "reference_radius in m.")
       .def_readwrite("name", &env::PlanetaryBody::name)
       .def_readwrite("gravitational_parameter",
                      &env::PlanetaryBody::gravitational_parameter)

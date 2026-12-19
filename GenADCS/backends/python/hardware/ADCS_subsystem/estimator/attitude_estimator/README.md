@@ -42,9 +42,12 @@ estimator inertia (`inertia`, default the satellite's), the wheel torques and
 magnetorquer dipoles commanded at the previous control update, the simulated
 (true) wheel momentum as the augmented filters use (there is no wheel-speed
 sensor model yet), and the disturbance torques listed in `disturbance_torques`
-(default none). The covariance uses the left-error Jacobian at the prior mean,
-Van Loan discretization of `acceleration_psd`, and a zero-order-hold term for
-the actuator command noise (`control_noise`, default each actuator's `noise`).
+(default none). The EKF and MEKFs propagate the covariance with the exact
+derivative of that RK4 step; the UKFs propagate sigma points over the state.
+Every filter adds the Van Loan discretization of `acceleration_psd` on the
+left-error Jacobian at the prior mean, and the actuator command noise
+(`control_noise`, default each actuator's `noise`) held over the step, through
+the exact derivative of the RK4 step with respect to the commands.
 `propagation="constant_rate"` keeps the earlier model, constant body rate with
 white angular acceleration, for plain filters and augmented filters estimating
 only biases. `process_model.py` holds the model. `augmented_process.py` substitutes

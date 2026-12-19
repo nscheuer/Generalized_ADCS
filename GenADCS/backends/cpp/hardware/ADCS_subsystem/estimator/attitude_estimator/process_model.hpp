@@ -13,8 +13,9 @@
 // continuous left-error Jacobian at the prior mean (analytic in every block,
 // including the attitude derivative of the disturbance torques); the held
 // actuator noise enters through the exact command columns. The UKFs propagate
-// sigma points and use the Van Loan noise with the zero-order-hold actuator
-// term (discrete_noise) (Markley and Crassidis 2014,
+// sigma points over the state and add the same two terms (discrete_noise):
+// the Van Loan noise and the held actuator noise through the exact command
+// columns of the prior mean's step (Markley and Crassidis 2014,
 // doi:10.1007/978-1-4939-0802-8; Van Loan 1978, doi:10.1109/TAC.1978.1101743).
 //
 // Environment layout (kEnvironmentSize entries, inertial frame): [0,3)
@@ -158,9 +159,12 @@ Eigen::Matrix<double, 6, 6> acceleration_noise(const Eigen::Vector4d &q, const E
                                                const Eigen::Matrix3d &acceleration_psd,
                                                const ProcessModel &model,
                                                const ProcessInputs &inputs, double dt);
-/// Qd (6x6) of the sigma-point filters, which propagate the mean only:
+/// Qd (6x6) of the sigma-point filters, whose points cover the state only:
 /// acceleration_noise plus the held actuator-noise term Gamma Q_u Gamma^T
-/// with Gamma = int_0^dt exp(F s) B ds.
+/// (held_command_noise). Gamma is the exact derivative of the RK4 step with
+/// respect to the held commands, at the prior mean and with its substep
+/// count (error_transition), as in the EKF and the MEKFs; the central sigma
+/// point takes that step. Without actuator noise the chain is not evaluated.
 Eigen::Matrix<double, 6, 6> discrete_noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                            const Eigen::Matrix3d &acceleration_psd,
                                            const ProcessModel &model, const ProcessInputs &inputs,
