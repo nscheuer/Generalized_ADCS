@@ -23,7 +23,7 @@ from GenADCS.backends.python.propagation.coupled_propagators import (
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     _Runtime,
 )
-from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
+from GenADCS.backends.python.propagation.uncoupled import _uncoupled_advance_chunk
 from GenADCS.tests.conformance.propagation.sgp4_reference import TEME_CASES
 
 pytestmark = pytest.mark.skipif(
@@ -86,12 +86,12 @@ def test_compiled_solver(environment, kind):
     orbit = None
     if kind == "rk4":
         solver = g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False)
-        loop = coupled_rk4_propagator._integrate_chunk
+        loop = coupled_rk4_propagator._rk4_advance_chunk
     elif kind == "dop853":
         solver = g.CoupledSolver(
             g.CoupledDOP853Propagator(DT), tf=2 * DT, progress=False
         )
-        loop = coupled_dop853_propagator._integrate_adaptive_chunk
+        loop = coupled_dop853_propagator._dop853_attempt
     else:
         if kind == "split":
             orbital = g.KeplerianOrbitalPropagator(DT)
@@ -107,7 +107,7 @@ def test_compiled_solver(environment, kind):
             tf=2 * DT,
             progress=False,
         )
-        loop = _simulate_uncoupled_loop
+        loop = _uncoupled_advance_chunk
     out = _run(environment, g.ADCSSubsystem(), solver, orbit)
     if kind != "sgp4_reference":
         # Torque-free spin about a principal axis.
@@ -126,8 +126,11 @@ def test_compiled_solver(environment, kind):
         names = list(inspect.signature(loop.py_func).parameters)
         for signature in loop.signatures:
             types = dict(zip(names, signature, strict=True))
-            assert types["p"].instance_class is _Runtime
-            assert types["stages"].instance_class is not _Runtime
+            if kind == "rk4":
+                assert types["p"].instance_class is _Runtime
+                assert types["stages"].instance_class is not _Runtime
+            else:
+                assert types["p"].instance_class is not _Runtime
         for signature in step.signatures:
             assert all(
                 getattr(arg, "instance_class", None) is not _Runtime for arg in signature

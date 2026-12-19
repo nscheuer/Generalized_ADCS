@@ -448,7 +448,6 @@ def check_obc_inputs(
         )
 
 
-@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
     obc_runtime: OBCRuntime,
     adcs_sm_runtime: ADCSSMRuntime,
@@ -760,7 +759,6 @@ def init_control_loop_state(
     )
 
 
-@njit(cache=True, nogil=True)
 def step_obc_and_sm(
     y: np.ndarray,
     elapsed_s: float,
@@ -932,7 +930,6 @@ def apply_plant_limits(runtime: RuntimeParameters) -> None:
             applied_dipole[i] = min(max(runtime.requested_dipole[i], -limit), limit)
 
 
-@njit(cache=True, nogil=True)
 def controller_goal(
     kind: int,
     goal: int,
@@ -962,7 +959,6 @@ def controller_goal(
     return q_goal, w_goal, axis, roll
 
 
-@njit(cache=True, nogil=True)
 def step_ctrl(
     y: np.ndarray,
     elapsed_s: float,
@@ -1172,7 +1168,6 @@ def allocate_control_logs(
     return sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log
 
 
-@njit(cache=True, nogil=True)
 def record_control_row(
     rec_idx: int,
     y: np.ndarray,

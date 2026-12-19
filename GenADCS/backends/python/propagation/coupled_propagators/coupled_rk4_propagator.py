@@ -87,6 +87,66 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
 
 
 @njit(cache=True, nogil=True)
+def _rk4_advance_chunk(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    full_steps: int,
+    remainder: float,
+    p: _Runtime,
+    stages,
+    output: np.ndarray,
+    start: int,
+    count: int,
+    record_every: int,
+    seed: int,
+) -> np.ndarray:
+    """Advance consecutive RK4 plant steps without touching optional ADCS/OBC kernels."""
+    has_disturbances = p.disturbance_factors.shape[0] > 0
+    total_steps = full_steps + int(remainder > 0.0)
+    for row in range(start, start + count):
+        elapsed_s = row * dt
+        step_dt = remainder if row == full_steps else dt
+        epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
+        y = _rk4_step(y, epoch_jd, step_dt, stages)
+        check_integration_state(y, p.radius)
+        completed = row + 1
+        if completed <= full_steps and has_disturbances:
+            refresh_body_disturbances(p, seed, completed)
+        if completed % record_every == 0:
+            output[completed // record_every, :] = y
+        elif completed == total_steps:
+            output[-1, :] = y
+    return y
+
+
+def _next_tick_row(
+    first_completed: int,
+    last_completed: int,
+    full_steps: int,
+    obc_every: int,
+    adcs_sm_every: int,
+    sensor_every: int,
+    record_every: int,
+    has_control_logs: bool,
+) -> int:
+    """Return the first completed step in [first_completed, last_completed] that needs Python dispatch."""
+    stop = last_completed
+    if first_completed <= full_steps:
+        for period in (obc_every, adcs_sm_every, sensor_every):
+            if period > 0:
+                rem = first_completed % period
+                nxt = first_completed if rem == 0 else first_completed + (period - rem)
+                if nxt <= full_steps and nxt < stop:
+                    stop = nxt
+    if has_control_logs and record_every > 0:
+        rem = first_completed % record_every
+        nxt = first_completed if rem == 0 else first_completed + (record_every - rem)
+        if nxt < stop:
+            stop = nxt
+    return stop
+
+
 def _integrate_chunk(
     y: np.ndarray,
     initial_jd: float,
@@ -138,7 +198,7 @@ def _integrate_chunk(
     history_every: int,
     stages,
 ) -> np.ndarray:
-    """Advance consecutive RK4 steps without returning to Python between them."""
+    """Advance RK4 steps using a single Python outer loop and independent compiled stage kernels."""
     # Modes may install a filter after the first tick. Keep their switch and
     # health bookkeeping, even when the initial mode uses truth.
     run_estimation = (
@@ -146,19 +206,34 @@ def _integrate_chunk(
         or obc_every > 0
         or adcs_sm_runtime.enabled
         or est_rt.thruster_changes.size > 0
-        or np.any(est_rt.kinds)
+        or bool(np.any(est_rt.kinds))
     )
-    for row in range(start, start + count):
-        elapsed_s = row * dt
-        step_dt = remainder if row == full_steps else dt
-        epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
-        y = _rk4_step(y, epoch_jd, step_dt, stages)
-        check_integration_state(y, p.radius)
+    has_control_logs = obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags > 0
+    total_steps = full_steps + int(remainder > 0.0)
+    end = start + count
+    row = start
+    while row < end:
+        stop_completed = _next_tick_row(
+            row + 1, end, full_steps, obc_every, adcs_sm_every, sensor_every, record_every, has_control_logs
+        )
+        advance_count = stop_completed - row
+        y = _rk4_advance_chunk(
+            y,
+            initial_jd,
+            dt,
+            full_steps,
+            remainder,
+            p,
+            stages,
+            output,
+            row,
+            advance_count,
+            record_every,
+            seed,
+        )
+        completed = stop_completed
+        row = stop_completed
         goal_y = y
-        completed = row + 1
-        # The endpoint sensor and the next step share the new plant draw.
-        if completed <= full_steps and p.disturbance_factors.shape[0]:
-            refresh_body_disturbances(p, seed, completed)
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = (
             adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
@@ -314,10 +389,9 @@ def _integrate_chunk(
                 last_ff_q[:] = ff_q
                 last_ff_w[:] = ff_w
                 last_ref_torque[:] = ref_t
-        if completed % record_every == 0:
-            rec_idx = completed // record_every
-            output[rec_idx, :] = y
-            if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+        if has_control_logs:
+            if completed % record_every == 0:
+                rec_idx = completed // record_every
                 record_control_row(
                     rec_idx,
                     y,
@@ -339,9 +413,7 @@ def _integrate_chunk(
                     last_ff_w,
                     last_ref_torque,
                 )
-        elif completed == full_steps + int(remainder > 0.0):
-            output[-1, :] = y
-            if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+            elif completed == total_steps:
                 record_control_row(
                     output.shape[0] - 1,
                     y,
@@ -716,9 +788,10 @@ def _integrate_steps(
     if progress and step_count:
         from tqdm import tqdm
 
-        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+        from .._compile_progress import compile_progress_bar
+
+        with compile_progress_bar():
             integrate(y, *head, 0, 0, *tail)
-            bar.update(1)
         with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
             for start in range(0, step_count, progress_chunk_steps):
                 count = min(progress_chunk_steps, step_count - start)

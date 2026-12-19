@@ -341,7 +341,6 @@ def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.n
     return result
 
 
-@njit(cache=True, nogil=True)
 def sample_sensors(
     y: np.ndarray,
     jd: float,

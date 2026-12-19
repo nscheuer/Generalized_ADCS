@@ -468,7 +468,6 @@ def held_gap_inputs(
     )
 
 
-@njit(cache=True, nogil=True)
 def _predict_augmented_span(
     kind: int,
     q: np.ndarray,
@@ -521,7 +520,6 @@ def _predict_augmented_span(
     cov[:, :] = p1
 
 
-@njit(cache=True, nogil=True)
 def _predict_span(
     kind: int,
     q: np.ndarray,
@@ -561,7 +559,6 @@ def _predict_span(
     return True
 
 
-@njit(cache=True, nogil=True)
 def prediction_interval(
     history: np.ndarray,
     kind: int,
@@ -1251,7 +1248,7 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
 
 # Inline inside the diagnostics branch so Numba can discard the filter's
 # diagnostic call when a caller omits the optional arrays.
-@njit(inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _validate_diagnostics(truth_q, truth_w, diagnostics) -> None:
     """Raise when a diagnostic update lacks the truth state or storage."""
     if truth_q is None or truth_w is None or diagnostics is None:
@@ -1305,7 +1302,6 @@ def _record_determination_diagnostics(flags, covariance, diagnostics) -> None:
             diagnostics[44:53] = covariance[3:6, 3:6].ravel()
 
 
-@njit(cache=True, nogil=True)
 def update_estimator(
     kind: int,
     q: np.ndarray,
@@ -1593,7 +1589,6 @@ def update_estimator(
         raise ValueError("unsupported estimator kind")
 
 
-@njit(cache=True, nogil=True)
 def update_augmented_estimator(
     q: np.ndarray,
     w: np.ndarray,

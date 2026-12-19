@@ -1028,7 +1028,7 @@ def _apply_entry_masks(
         apply_hw_mask(obc.tc_trans_thruster_mask[command], thrusters)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _enter_state(
     target: int,
     elapsed_s: float,
@@ -1189,14 +1189,14 @@ _UNKNOWN = 0
 _TRUE = 1
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _condition(holds: bool, available: bool = True) -> int:
     if not available:
         return _UNKNOWN
     return _TRUE if holds else _FALSE
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _eval_cond_rpn(
     op_start: int,
     op_end: int,

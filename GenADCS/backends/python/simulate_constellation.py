@@ -9,7 +9,7 @@ import math
 from typing import Any, cast
 
 import numpy as np
-from numba import config, literal_unroll, njit, typed, typeof
+from numba import config, njit, typed, typeof
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.shared.onboard_inputs import (
@@ -130,19 +130,14 @@ def _custom_groups(members: list[Any]) -> tuple[tuple[Any, ...], np.ndarray]:
     return tuple(group for _, group in groups.values()), route
 
 
-@njit(cache=True, nogil=True)
 def _integrate_custom_chunk(groups, route, stride, start, count):
     """Visit custom laws in time order, breaking ties in satellite order."""
     for row in range(start, start + count, stride):
         size = min(stride, start + count - row)
         for i in range(len(route)):
-            # Only distinct runtime types are unrolled, never the fleet size.
-            index = 0
-            for group in literal_unroll(groups):
-                if index == route[i, 0]:
-                    head, tail = group[route[i, 1]]
-                    head[0][:] = _integrate_chunk(*head, row, size, *tail)
-                index += 1  # noqa: SIM113 - Numba must unroll the heterogeneous tuple directly.
+            group = groups[int(route[i, 0])]
+            head, tail = group[int(route[i, 1])]
+            head[0][:] = _integrate_chunk(*head, row, size, *tail)
 
 
 def _integrate_constellation_chunk(

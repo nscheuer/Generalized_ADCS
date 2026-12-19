@@ -347,7 +347,7 @@ def _stage_runtime(runtime: _Runtime):
     return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _environment_conditions(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, p: _Runtime
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
@@ -435,7 +435,7 @@ def _environment_conditions(
     return density, relative_velocity, sun, moon, illumination, field
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _force_acceleration(
     position: np.ndarray,
     q: np.ndarray,
@@ -476,7 +476,7 @@ def _force_acceleration(
     return acceleration + force / p.mass
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _body_torque(
     position: np.ndarray,
     q: np.ndarray,
@@ -586,7 +586,7 @@ def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     y[4:7] += p.inverse_inertia @ clipped
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _wheel_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -655,7 +655,7 @@ def _wheel_derivative(
         )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _force_and_torque(
     position: np.ndarray,
     rot: np.ndarray,

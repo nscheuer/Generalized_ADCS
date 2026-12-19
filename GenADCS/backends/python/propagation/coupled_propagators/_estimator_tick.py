@@ -174,7 +174,6 @@ def _report_first_skip(skipped: np.ndarray, time: float) -> None:
             return
 
 
-@njit(cache=True, nogil=True)
 def estimator_tick(
     est_idx: int,
     mode: int,

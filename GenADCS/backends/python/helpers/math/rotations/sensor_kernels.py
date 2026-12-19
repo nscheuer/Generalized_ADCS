@@ -283,7 +283,7 @@ def fine_sun_fisher_information(angles: np.ndarray, covariance: np.ndarray, orie
     return mounting.T @ k.T @ np.linalg.solve(covariance, k) @ mounting
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mounted_vector_attitude_jacobian(
     vector_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, parameter: np.ndarray, kind: int
 ) -> np.ndarray:
