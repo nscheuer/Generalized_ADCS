@@ -1,4 +1,5 @@
 #include "attitude_determination.hpp"
+#include "../../sensor_layout.hpp"
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -316,20 +317,12 @@ determination_observations(const Eigen::VectorXd &readings,
                            Eigen::Vector3d &rate) {
   std::vector<Observation> out;
   out.reserve(sensors.size() + 1);
-  has_rate = false;
+  has_rate = determination_rate(readings, sensors, rate);
   for (const auto &s : sensors) {
     if (!s.enabled) {
       continue;
     }
-    if (s.code == SENSOR_GYROSCOPE) {
-      if (s.offset + 3 <= readings.size()) {
-        const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-        if (value.allFinite()) {
-          rate = rotate_back(s.orientation, s.misalignment, value);
-          has_rate = true;
-        }
-      }
-    } else if (s.code == SENSOR_MAGNETOMETER) {
+    if (s.code == SENSOR_MAGNETOMETER) {
       if (s.offset + 3 > readings.size()) {
         continue;
       }
@@ -406,6 +399,20 @@ determination_observations(const Eigen::VectorXd &readings,
 }
 
 } // namespace
+
+bool determination_rate(const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+                        Eigen::Vector3d &rate) {
+  for (auto it = sensors.rbegin(); it != sensors.rend(); ++it) {
+    if (!it->enabled || it->code != SENSOR_GYROSCOPE || it->offset + 3 > readings.size())
+      continue;
+    const Eigen::Vector3d value = readings.segment<3>(it->offset) - it->bias;
+    if (value.allFinite()) {
+      rate = rotate_back(it->orientation, it->misalignment, value);
+      return true;
+    }
+  }
+  return false;
+}
 
 namespace {
 

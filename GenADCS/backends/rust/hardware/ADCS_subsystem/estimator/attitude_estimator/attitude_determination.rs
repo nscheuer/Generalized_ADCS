@@ -370,6 +370,25 @@ struct Observation {
     sigma: f64,
 }
 
+/// Body rate from the last enabled gyro with a finite calibrated reading.
+pub(crate) fn determination_rate(readings: &[f64], config: &SensorConfig) -> Option<[f64; 3]> {
+    for i in (0..config.code.len()).rev() {
+        if !config.enabled[i] || config.code[i] != SENSOR_GYROSCOPE {
+            continue;
+        }
+        let off = config.offsets[i];
+        if off + 3 > readings.len() {
+            continue;
+        }
+        let value = std::array::from_fn(|k| readings[off + k] - config.bias[i][k]);
+        if value.iter().all(|x| x.is_finite()) {
+            let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+            return Some(rotate_vector(back, value));
+        }
+    }
+    None
+}
+
 /// Directions and sigmas of one tick, and the body rate of the last enabled
 /// gyroscope with a finite reading; see the Python
 /// ``determination_observations``.
@@ -382,27 +401,21 @@ fn determination_observations(
     weights: &[f64],
 ) -> (Vec<Observation>, Option<[f64; 3]>) {
     let mut out = Vec::with_capacity(config.code.len() + 1);
-    let mut rate = None;
+    let rate = determination_rate(readings, config);
     for i in 0..config.code.len() {
-        if !config.enabled[i] {
+        if !config.enabled[i]
+            || !matches!(
+                config.code[i],
+                SENSOR_MAGNETOMETER | SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR
+            )
+        {
             continue;
         }
         let kind_i = config.code[i];
         let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
         let off = config.offsets[i];
         let b = config.bias[i];
-        if kind_i == SENSOR_GYROSCOPE {
-            if off + 3 <= readings.len() {
-                let v = [
-                    readings[off] - b[0],
-                    readings[off + 1] - b[1],
-                    readings[off + 2] - b[2],
-                ];
-                if v.iter().all(|x| x.is_finite()) {
-                    rate = Some(rotate_vector(back, v));
-                }
-            }
-        } else if kind_i == SENSOR_MAGNETOMETER {
+        if kind_i == SENSOR_MAGNETOMETER {
             if off + 3 > readings.len() {
                 continue;
             }

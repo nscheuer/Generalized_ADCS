@@ -27,6 +27,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     OrbitRuntime,
 )
 
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_determination import (
+    determination_rate,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
     CUSTOM_ESTIMATOR,
     step_custom_estimator,
@@ -322,6 +325,15 @@ def estimator_tick(
                 )
             estimates[row, : estimates.shape[1] - orbit_width] = np.nan
             est_work[GYRO_VALID] = 0
+            # Determinations can still supply a fresh body rate. Leave the
+            # attitude unavailable and preserve the interrupted prediction.
+            if kind in (EST_QUEST, EST_TRIAD, EST_REQUEST) and not est_work[FAULT_AGE]:
+                has_rate, rate = determination_rate(reading_row, sensor_config)
+                if has_rate:
+                    est_work[GYRO_VALID] = 1
+                    live.w[:] = rate
+                    if estimator_flags & 2:
+                        estimates[row, 4:7] = rate
             est_work[UNAVAILABLE] = 1
             if changes.size:
                 changes[0, 0] = 0

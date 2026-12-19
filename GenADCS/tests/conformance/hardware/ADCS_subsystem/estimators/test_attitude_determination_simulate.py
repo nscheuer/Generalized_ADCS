@@ -26,6 +26,7 @@ import pytest
 
 from GenADCS import (
     DE421,
+    GNSS,
     IGRF14,
     ADCSSubsystem,
     AttitudeState,
@@ -46,7 +47,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeTRIAD,
+    OrbitGNSS,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     CoarseSunSensor,
@@ -229,6 +232,38 @@ def _covariances(fields: dict) -> np.ndarray:
 
 
 # ----------------------------------------------------------------- tests
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", (AttitudeQUEST, AttitudeTRIAD, AttitudeREQUEST))
+@pytest.mark.parametrize("navigation", (False, True))
+def test_gnss_is_not_an_attitude_sensor(backend: str, kind: Any, navigation: bool) -> None:
+    # The receiver has no mounting rotation. Its presence must not prevent a
+    # gyro rate from being available before the first attitude solution.
+    adcs = ADCSSubsystem(
+        sensors=[GNSS(np.eye(6), np.zeros(6)), _gyroscope()],
+        estimator=kind(),
+        orbit_estimator=OrbitGNSS() if navigation else None,
+    )
+    fields = _run(
+        Satellite(_geometry(), adcs),
+        _state(Q0),
+        1.0,
+        backend,
+        gnss_reading=True,
+        gyroscope_reading=True,
+        estimated_rate=True,
+        estimated_position=navigation,
+        estimated_velocity=navigation,
+    )
+    assert np.isnan(_covariances(fields)[:, :3, :3]).all()
+    assert np.isfinite(fields["gyroscope_reading"]).all()
+    np.testing.assert_array_equal(fields["estimated_rate"], fields["gyroscope_reading"])
+    gnss = fields["gnss_reading"]
+    assert np.isfinite(gnss).all()
+    if navigation:
+        np.testing.assert_array_equal(fields["estimated_position"], gnss[:, :3])
+        np.testing.assert_array_equal(fields["estimated_velocity"], gnss[:, 3:])
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("kind", (AttitudeQUEST, AttitudeTRIAD))
 def test_coarse_sun_cube_resolves_attitude_exactly(backend: str, kind: Any) -> None:
