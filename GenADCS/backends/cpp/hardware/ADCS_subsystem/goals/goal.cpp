@@ -80,7 +80,10 @@ Quaternion shortest_arc_goal_quaternion(const Quaternion &q_cur,
   }
 
   const double c = u_b.dot(body_dir);
-  const Vector3 v = u_b.cross(body_dir);
+  Vector3 v = u_b.cross(body_dir);
+  // Near opposition the cross product is mostly rounding error; its part
+  // along the boresight tilts the slew. Keep only the perpendicular part.
+  v -= v.dot(body_dir) * body_dir;
   const double sin2 = v.squaredNorm();
   // Near opposition 1 + cos(theta) can round to zero while the axis
   // is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.
