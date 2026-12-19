@@ -230,10 +230,9 @@ configuration records the selection for replay. Physics, sensor generation
 and truth logs continue to use the simulated state.
 
 Omitting `onboard_inputs` or passing `None` is equivalent to `OnboardInputs()`.
-Older version 1 and 2 saved configurations have no source selection. Their
-replay preserves the earlier implicit choices. To move an old study to the
-new behavior, get its arguments with `to_inputs()`, replace the
-`onboard_inputs` entry, and start a new simulation.
+To change the sources for a saved run, call `to_inputs()`, replace the
+`onboard_inputs` entry and start a new simulation. This requires
+run configuration version 4.
 
 ## Body rate for transitions and fault monitors
 

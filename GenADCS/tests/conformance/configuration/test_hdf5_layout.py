@@ -103,7 +103,7 @@ def test_result_file_holds_groups_not_documents(api, tmp_path) -> None:
         assert "run_config" not in file.attrs and "satellite_config" not in file["sat_000"].attrs
         run = file["configuration"]
         assert isinstance(run, h5py.Group)
-        assert run.attrs["version"] == 3 and run.attrs["seed"] == 11
+        assert run.attrs["version"] == 4 and run.attrs["seed"] == 11
         assert run.attrs["rerunnable"]
         assert run.attrs["backend"] == api.backend and not run.attrs["constellation"]
         assert set(run) == {
@@ -113,6 +113,7 @@ def test_result_file_holds_groups_not_documents(api, tmp_path) -> None:
             "solver",
             "resultsformat",
             "onboard_inputs",
+            "estimator_models",
         }
         assert run["onboard_inputs"].attrs["attitude"] == "estimated"
         assert run["environment/magnetic_field"].attrs["name"] == "IGRF14"

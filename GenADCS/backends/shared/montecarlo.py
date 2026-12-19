@@ -21,12 +21,7 @@ from GenADCS.backends.shared.montecarlo_model import (
     ensemble_models,
     model_arguments,
 )
-from GenADCS.backends.shared.onboard_inputs import (
-    LEGACY_INPUTS,
-    FleetInputs,
-    OnboardInputs,
-    member_inputs,
-)
+from GenADCS.backends.shared.onboard_inputs import FleetInputs, OnboardInputs, member_inputs
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
@@ -83,6 +78,11 @@ class MonteCarloConfig:
     (``attitude``), ``w`` (``rate``), and ``h`` (``wheel_momentum``) are
     supported for concise setup. ``dt`` and ``tf`` override the solver time
     step and duration per run.
+
+    When a goal is drawn, the parameter log preserves its usual text in
+    ``goal``. Recognized built-in goals also provide a ``goal_details`` entry
+    with the class name, goal object's backend and configuration. Per-mode
+    draws keep the mode names as keys. Replay uses the saved run configuration.
     """
 
     # Initial attitude & angular rate
@@ -335,6 +335,10 @@ def _apply_mc_config(
     adcs = new_sat.adcs
     adcs_updates: dict[str, Any] = {}
     if config.goal is not None:
+        from GenADCS.backends.shared.simulationresult.configuration.satellite_codec import (
+            goal_summary,
+        )
+
         sm = getattr(adcs, "state_machine", None)
         if sm is None:
             raise ValueError("MCConfig.goal requires satellite.adcs.state_machine")
@@ -348,6 +352,9 @@ def _apply_mc_config(
                 for m in sm.modes
             ]
             recorded["goal"] = {k: _json_safe(v) for k, v in drawn_goals.items()}
+            details = {k: goal_summary(v) for k, v in drawn_goals.items()}
+            if any(value is not None for value in details.values()):
+                recorded["goal_details"] = _json_safe(details)
         else:
             drawn_goal = _sample(config.goal, rng)
             new_modes = [
@@ -355,6 +362,9 @@ def _apply_mc_config(
                 for m in sm.modes
             ]
             recorded["goal"] = _json_safe(drawn_goal)
+            detail = goal_summary(drawn_goal)
+            if detail is not None:
+                recorded["goal_details"] = _json_safe(detail)
         adcs_updates["state_machine"] = replace(sm, modes=new_modes)
 
     if config.sensor_biases is not None:
@@ -732,11 +742,7 @@ def simulate_mc(
 
     if is_constellation:
         member_inputs(onboard_inputs, n_sats)
-    elif (
-        onboard_inputs is not None
-        and onboard_inputs is not LEGACY_INPUTS
-        and not isinstance(onboard_inputs, OnboardInputs)
-    ):
+    elif onboard_inputs is not None and not isinstance(onboard_inputs, OnboardInputs):
         raise TypeError("onboard_inputs must be OnboardInputs")
 
     if n_runs * n_sats > 2**64:
