@@ -6,6 +6,8 @@ use pyo3::prelude::*;
 
 use super::_spherical_harmonics;
 
+/// Return the Schmidt semi-normalization factors as an array of shape (nmax + 1, nmax + 1) indexed
+/// (n, m).
 #[pyfunction]
 pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<PyObject> {
     let table = _spherical_harmonics::schmidt_table(nmax);
@@ -15,6 +17,10 @@ pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<PyObject> 
         .into())
 }
 
+/// Read an SHC spherical-harmonic coefficient file that holds degrees nmin to nmax. Return the
+/// epochs of the file and the Gauss coefficient arrays g and h in nT with the Schmidt factors
+/// folded in. g and h have shape (epochs, (nmax + 1)^2): each row is the (n, m) table of one epoch,
+/// flattened row by row.
 #[pyfunction]
 pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> PyResult<PyObject> {
     let contents = std::fs::read_to_string(path)

@@ -70,6 +70,17 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
+/// Multiplicative unscented Kalman filter for attitude and body rate that stacks the gyroscope,
+/// magnetometer, star tracker and coarse Sun sensor readings into one update and then applies each
+/// fine Sun or fine Earth reading on its own.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 6 x 6 covariance
+/// of the body-frame attitude error (rad^2) and the rate error ((rad/s)^2), and acceleration_psd
+/// the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix).
+/// alpha, beta and kappa are the parameters of the scaled unscented transform. record names the
+/// diagnostic fields to record. propagation, inertia, disturbance_torques and control_noise set the
+/// process model as in AttitudeEstimator.
 #[pyclass(name = "AttitudeBatchedUKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeBatchedUKF {
     pub(crate) inner: AttitudeBatchedUKF,
@@ -175,6 +186,11 @@ impl PyAttitudeBatchedUKF {
     }
 }
 
+/// Propagate a UKF state over dt seconds through its sigma points at constant body rate and return
+/// (q, w, p). q is the scalar-first quaternion from GCRF to body axes, w the body rate in body axes
+/// (rad/s), p the 6 x 6 covariance of the body-frame attitude error (rad^2) and the rate error, and
+/// acceleration_psd the 3 x 3 white angular-acceleration spectral density in rad^2/s^3. alpha, beta
+/// and kappa are the parameters of the scaled unscented transform.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
 #[allow(clippy::too_many_arguments)]
@@ -203,6 +219,12 @@ fn batched_ukf_predict(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Predict a UKF state over dt seconds at constant body rate, apply the valid gyroscope,
+/// magnetometer, star tracker and coarse Sun sensor readings as one stacked update, then each fine
+/// Sun or fine Earth reading on its own, and return (q, w, p). readings is the flat reading vector,
+/// sensor_config the sensor configuration arrays of the Python backend and references a 3 x 3 array
+/// whose rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the
+/// Earth centre.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
 #[allow(clippy::too_many_arguments)]

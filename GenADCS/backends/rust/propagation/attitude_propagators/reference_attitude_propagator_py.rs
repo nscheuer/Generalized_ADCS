@@ -4,6 +4,9 @@ use pyo3::prelude::*;
 use super::super::{dynamics_py, Runtime};
 use super::reference_attitude_propagator::set_reference;
 
+/// Set the scalar-first quaternion from GCRF to body axes and the body rate (rad/s) of the packed
+/// state y to the reference pointing at UTC Julian date jd, and return y. mode is 0 (nadir), 1
+/// (along-track) or 2 (Sun pointing).
 #[pyfunction]
 #[pyo3(signature=(y,jd,mode,runtime))]
 pub(crate) fn set_reference_attitude(

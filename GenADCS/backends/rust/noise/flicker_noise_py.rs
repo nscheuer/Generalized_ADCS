@@ -1,4 +1,8 @@
 use super::noise_py::no_standalone_sampling;
+/// Parameters of 1/f flicker (pink) noise. This is a parameter object: apply raises
+/// NotImplementedError.
+///
+/// Create the parameters with the characteristic noise amplitude.
 #[pyclass(name = "FlickerNoise")]
 pub struct PyFlickerNoise {
     inner: FlickerNoise,

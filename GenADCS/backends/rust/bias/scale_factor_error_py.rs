@@ -3,6 +3,9 @@ use pyo3::prelude::*;
 
 use super::{bias_py::PyBias, scale_factor_error::ScaleFactorError as NativeScaleFactorError};
 
+/// Fractional gain error of a sensor: the sensor reads (1 + fraction) times the ideal value.
+///
+/// Create the gain error. A fraction of 0.01 is a gain error of 1 percent.
 #[pyclass(name = "ScaleFactorError", extends = PyBias)]
 pub struct ScaleFactorError {
     inner: NativeScaleFactorError,
@@ -32,6 +35,9 @@ impl ScaleFactorError {
         Ok(())
     }
 
+    /// Return the biased measurement (1 + scale_factor_error) times value plus the current bias.
+    /// The single bias of this model is shared by all entries of value, which may have any shape.
+    /// dt and rng are not used.
     #[pyo3(signature = (value, dt, rng=None))]
     fn apply(
         slf: PyRef<'_, Self>,

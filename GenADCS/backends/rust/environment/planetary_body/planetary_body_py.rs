@@ -2,6 +2,9 @@ use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+/// Central body constants: name, gravitational parameter and reference radius.
+///
+/// Create a body with gravitational_parameter in m^3/s^2 and the equatorial reference_radius in m.
 #[pyclass(name = "PlanetaryBody", subclass)]
 pub struct PlanetaryBodyPy {
     pub(super) body: super::planetary_body::PlanetaryBody,

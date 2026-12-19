@@ -306,6 +306,7 @@ impl Runtime {
     }
 }
 
+/// Return coupled state rates per second at UTC Julian date jd.
 #[pyfunction]
 pub(super) fn derivative(
     py: Python<'_>,
@@ -319,6 +320,7 @@ pub(super) fn derivative(
     Ok(py_array(py, &result))
 }
 
+/// Enforce wheel momentum limits (N m s) and adjust the body rate (rad/s).
 #[pyfunction]
 pub(super) fn project(py: Python<'_>, y: &PyAny, runtime: &PyAny) -> PyResult<PyObject> {
     let mut y = numbers(py, y)?;

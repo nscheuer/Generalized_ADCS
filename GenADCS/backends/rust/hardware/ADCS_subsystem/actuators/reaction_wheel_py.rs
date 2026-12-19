@@ -261,7 +261,8 @@ fn python_vector(py: Python<'_>, value: &PyObject) -> PyResult<Vec<f64>> {
     Ok(values)
 }
 
-/// Python entry point for [`reaction_wheel_axis`].
+/// Return the unit spin axis in body axes for a wheel orientation. Raises ValueError for a zero or
+/// non-finite vector.
 #[pyfunction]
 #[pyo3(name = "reaction_wheel_axis")]
 fn reaction_wheel_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {
