@@ -30,6 +30,19 @@ def test_all_backends_publish_every_recording_option():
             g.ResultsFormat(**{name: 1})
 
 
+def test_control_log_masks_select_fixed_and_device_columns():
+    from GenADCS.backends.shared.simulationresult import control_log as ctrl
+
+    assert ctrl.GOAL == 1
+    assert ctrl.FEEDFORWARD_TORQUE == 2
+    assert ctrl.FEEDFORWARD_ATTITUDE == 4
+    assert ctrl.FEEDFORWARD_RATE == 8
+    assert ctrl.REFERENCE_TORQUE == 16
+    assert ctrl.FIXED == 31
+    assert ctrl.COMMANDED_WHEEL_TORQUE == 32
+    assert ctrl.COMMANDED_MAGNETIC_DIPOLE == 64
+
+
 def test_held_control_masks_preserve_the_two_native_layouts():
     # Independent bit positions from the receiving compiled kernels.
     controls = [

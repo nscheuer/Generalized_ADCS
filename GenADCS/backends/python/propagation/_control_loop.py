@@ -93,6 +93,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.shared import _runtime_spec as layout
+from GenADCS.backends.shared.simulationresult import control_log as ctrl
 from GenADCS.backends.shared._runtime_spec import (
     ESTIMATOR_FAILED_SLOT,
     SENSOR_GYROSCOPE,
@@ -1163,17 +1164,17 @@ def allocate_control_logs(
     )
     ctrl_log = (
         np.full((rows, 20), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 31)
+        if (ctrl_log_flags & ctrl.FIXED)
         else np.empty((0, 20), dtype=np.float64)
     )
     cmd_wheel_log = (
         np.full((rows, wheel_count), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 32)
+        if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE)
         else np.empty((0, 0), dtype=np.float64)
     )
     cmd_dipole_log = (
         np.full((rows, dipole_count), np.nan, dtype=np.float64)
-        if (ctrl_log_flags & 64)
+        if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE)
         else np.empty((0, 0), dtype=np.float64)
     )
     return sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log
@@ -1210,7 +1211,7 @@ def record_control_row(
     if obc_every > 0 or adcs_sm_every > 0:
         sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
     if ctrl_log_flags:
-        if ctrl_log_flags & 1:
+        if ctrl_log_flags & ctrl.GOAL:
             gq, gw = evaluate_goal(
                 active_adcs_goal,
                 adcs_sm_runtime.goal_kinds,
@@ -1221,15 +1222,15 @@ def record_control_row(
             )
             ctrl_log[rec_idx, 0:4] = gq
             ctrl_log[rec_idx, 4:7] = gw
-        if ctrl_log_flags & 2:
+        if ctrl_log_flags & ctrl.FEEDFORWARD_TORQUE:
             ctrl_log[rec_idx, 7:10] = last_ff_torque
-        if ctrl_log_flags & 4:
+        if ctrl_log_flags & ctrl.FEEDFORWARD_ATTITUDE:
             ctrl_log[rec_idx, 10:14] = last_ff_q
-        if ctrl_log_flags & 8:
+        if ctrl_log_flags & ctrl.FEEDFORWARD_RATE:
             ctrl_log[rec_idx, 14:17] = last_ff_w
-        if ctrl_log_flags & 16:
+        if ctrl_log_flags & ctrl.REFERENCE_TORQUE:
             ctrl_log[rec_idx, 17:20] = last_ref_torque
-        if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+        if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE) and runtime.requested_wheel.size > 0:
             cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
-        if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+        if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE) and runtime.requested_dipole.size > 0:
             cmd_dipole_log[rec_idx, :] = runtime.requested_dipole

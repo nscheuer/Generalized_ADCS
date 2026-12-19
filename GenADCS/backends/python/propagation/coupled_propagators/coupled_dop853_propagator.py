@@ -11,6 +11,7 @@ from typing import Any, NamedTuple, cast
 
 import numpy as np
 from GenADCS.backends.shared import _runtime_spec as layout
+from GenADCS.backends.shared.simulationresult import control_log as ctrl
 from numba import njit
 from numpy.typing import ArrayLike
 
@@ -487,15 +488,15 @@ def _grow_records(
         new_sm = np.full((new_capacity, 4), -1, dtype=np.int64)
         new_sm[:count, :] = sm_trace[:count, :]
         sm_trace = new_sm
-    if ctrl_log_flags & 31:
+    if ctrl_log_flags & ctrl.FIXED:
         new_cl = np.full((new_capacity, 20), np.nan, dtype=np.float64)
         new_cl[:count, :] = ctrl_log[:count, :]
         ctrl_log = new_cl
-    if ctrl_log_flags & 32:
+    if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
         new_cw = np.full((new_capacity, cmd_wheel_log.shape[1]), np.nan, dtype=np.float64)
         new_cw[:count, :] = cmd_wheel_log[:count, :]
         cmd_wheel_log = new_cw
-    if ctrl_log_flags & 64:
+    if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
         new_cd = np.full((new_capacity, cmd_dipole_log.shape[1]), np.nan, dtype=np.float64)
         new_cd[:count, :] = cmd_dipole_log[:count, :]
         cmd_dipole_log = new_cd
@@ -1045,9 +1046,9 @@ def _integrate_adaptive(
     time_parts = [np.array([0.0])]
     state_parts = [y.reshape(1, y.size)]
     sm_parts = [init_sm_trace] if has_sm else []
-    ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & 31) else []
-    wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & 32) else []
-    dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
+    ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & ctrl.FIXED) else []
+    wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE) else []
+    dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE) else []
     full_steps, remainder = split_duration(tf, dt)
     main_step_count = full_steps + int(remainder > 0.0)
     completed_main_steps = 0
@@ -1081,11 +1082,11 @@ def _integrate_adaptive(
                 state_parts.append(states[1:, :].copy())
                 if has_sm:
                     sm_parts.append(sm_chunk[1:, :].copy())
-                if ctrl_log_flags & 31:
+                if ctrl_log_flags & ctrl.FIXED:
                     ctrl_parts.append(ctrl_chunk[1:, :].copy())
-                if ctrl_log_flags & 32:
+                if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
                     wheel_parts.append(wheel_chunk[1:, :].copy())
-                if ctrl_log_flags & 64:
+                if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
                     dipole_parts.append(dipole_chunk[1:, :].copy())
             t = new_t
             current_main_steps = min(main_step_count, split_duration(t, dt)[0])
@@ -1096,19 +1097,27 @@ def _integrate_adaptive(
     times = np.concatenate(time_parts)
     states = np.concatenate(state_parts)
     sm_trace = np.concatenate(sm_parts) if has_sm else init_sm_trace
-    ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & 31) else init_ctrl_log
-    cmd_wheel_log = np.concatenate(wheel_parts) if (ctrl_log_flags & 32) else init_cmd_wheel
-    cmd_dipole_log = np.concatenate(dipole_parts) if (ctrl_log_flags & 64) else init_cmd_dipole
+    ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & ctrl.FIXED) else init_ctrl_log
+    cmd_wheel_log = (
+        np.concatenate(wheel_parts)
+        if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE)
+        else init_cmd_wheel
+    )
+    cmd_dipole_log = (
+        np.concatenate(dipole_parts)
+        if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE)
+        else init_cmd_dipole
+    )
     if output_every and abs(times[-1] - tf) > GRID_RTOL * tf:
         times = np.append(times, tf)
         states = np.vstack((states, y))
         if has_sm:
             sm_trace = np.vstack((sm_trace, sm_trace[-1:]))
-        if ctrl_log_flags & 31:
+        if ctrl_log_flags & ctrl.FIXED:
             ctrl_log = np.vstack((ctrl_log, ctrl_log[-1:]))
-        if ctrl_log_flags & 32:
+        if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
             cmd_wheel_log = np.vstack((cmd_wheel_log, cmd_wheel_log[-1:]))
-        if ctrl_log_flags & 64:
+        if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
             cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
     return times, states, (sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
 

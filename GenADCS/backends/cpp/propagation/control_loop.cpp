@@ -15,6 +15,16 @@ namespace layout = omni::hardware::layout;
 
 namespace {
 
+namespace control_log {
+constexpr int kGoal = 1;
+constexpr int kFeedforwardTorque = 2;
+constexpr int kFeedforwardAttitude = 4;
+constexpr int kFeedforwardRate = 8;
+constexpr int kReferenceTorque = 16;
+constexpr int kCommandedWheelTorque = 32;
+constexpr int kCommandedMagneticDipole = 64;
+} // namespace control_log
+
 bool needs_wheel_momentum(const omni::hardware::controllers::ControllerRuntime &controllers,
                           std::size_t index) {
   namespace ctrl = omni::hardware::controllers;
@@ -311,13 +321,14 @@ void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels, Eige
   record_adcs_mode = fields.count("adcs_mode") > 0;
   record_adcs_goal = fields.count("adcs_goal") > 0;
 
-  ctrl_log_flags = ((fields.count("goal_attitude") || fields.count("goal_rate")) ? 1 : 0) |
-                   (fields.count("feedforward_torque") ? 2 : 0) |
-                   (fields.count("feedforward_attitude") ? 4 : 0) |
-                   (fields.count("feedforward_rate") ? 8 : 0) |
-                   (fields.count("reference_torque") ? 16 : 0) |
-                   (fields.count("commanded_wheel_torque") ? 32 : 0) |
-                   (fields.count("commanded_magnetic_dipole") ? 64 : 0);
+  ctrl_log_flags =
+      ((fields.count("goal_attitude") || fields.count("goal_rate")) ? control_log::kGoal : 0) |
+      (fields.count("feedforward_torque") ? control_log::kFeedforwardTorque : 0) |
+      (fields.count("feedforward_attitude") ? control_log::kFeedforwardAttitude : 0) |
+      (fields.count("feedforward_rate") ? control_log::kFeedforwardRate : 0) |
+      (fields.count("reference_torque") ? control_log::kReferenceTorque : 0) |
+      (fields.count("commanded_wheel_torque") ? control_log::kCommandedWheelTorque : 0) |
+      (fields.count("commanded_magnetic_dipole") ? control_log::kCommandedMagneticDipole : 0);
 
   if (record_obc_mode)
     output["obc_mode"] = Eigen::MatrixXd::Zero(rows, 1);
@@ -689,7 +700,7 @@ void ControlLoopContext::record_row(Eigen::Index row, const Vector &y, double ep
   if (record_adcs_goal)
     output.at("adcs_goal")(row, 0) = static_cast<double>(active_adcs_goal);
 
-  if (ctrl_log_flags & 1) {
+  if (ctrl_log_flags & control_log::kGoal) {
     const auto [gq, gw] =
         omni::hardware::evaluate_goal(active_adcs_goal, adcs_sm_rt, y, epoch_jd, goal_runtime);
     if (output.count("goal_attitude"))
@@ -697,17 +708,18 @@ void ControlLoopContext::record_row(Eigen::Index row, const Vector &y, double ep
     if (output.count("goal_rate"))
       output.at("goal_rate").row(row) = gw.transpose();
   }
-  if (ctrl_log_flags & 2)
+  if (ctrl_log_flags & control_log::kFeedforwardTorque)
     output.at("feedforward_torque").row(row) = last_ff_torque.transpose();
-  if (ctrl_log_flags & 4)
+  if (ctrl_log_flags & control_log::kFeedforwardAttitude)
     output.at("feedforward_attitude").row(row) = last_ff_q.transpose();
-  if (ctrl_log_flags & 8)
+  if (ctrl_log_flags & control_log::kFeedforwardRate)
     output.at("feedforward_rate").row(row) = last_ff_w.transpose();
-  if (ctrl_log_flags & 16)
+  if (ctrl_log_flags & control_log::kReferenceTorque)
     output.at("reference_torque").row(row) = last_ref_torque.transpose();
-  if ((ctrl_log_flags & 32) && runtime.requested_wheel().size() > 0)
+  if ((ctrl_log_flags & control_log::kCommandedWheelTorque) && runtime.requested_wheel().size() > 0)
     output.at("commanded_wheel_torque").row(row) = runtime.requested_wheel().transpose();
-  if ((ctrl_log_flags & 64) && runtime.requested_dipole().size() > 0)
+  if ((ctrl_log_flags & control_log::kCommandedMagneticDipole) &&
+      runtime.requested_dipole().size() > 0)
     output.at("commanded_magnetic_dipole").row(row) = runtime.requested_dipole().transpose();
   if (record_thruster_enabled) {
     // The flags the dynamics use over the step that starts at this row.

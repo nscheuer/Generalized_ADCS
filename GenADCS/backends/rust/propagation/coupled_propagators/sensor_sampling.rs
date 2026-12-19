@@ -13,9 +13,6 @@ use super::{
     },
     Runtime,
 };
-use super::process_model::{
-    ProcessModel, Propagation, PropagationOptions, RESIDUAL_DIPOLE, SRP,
-};
 use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
