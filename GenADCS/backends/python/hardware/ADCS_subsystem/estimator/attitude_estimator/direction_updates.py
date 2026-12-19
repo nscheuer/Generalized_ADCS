@@ -424,6 +424,12 @@ def update(
         else:
             expected = latent_measurement(q, i, config, references)
         if not np.all(np.isfinite(expected)):
+            # The enabled sensor supplied a finite reading, even if the
+            # estimated direction places its target outside the field of view.
+            if skipped is not None:
+                skipped[i] += 1.0
+            else:
+                report_skipped_update(i)
             continue
         h = np.zeros((width, p.shape[0]))
         attitude = attitude_jacobian(q, i, config, references, expected, False, latent_magnetic)
