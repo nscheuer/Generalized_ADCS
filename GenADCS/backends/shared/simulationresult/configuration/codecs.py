@@ -284,12 +284,34 @@ def _decode_nrlmsise00(cls, config, backend):
     return cls(**kwargs)
 
 
+def _encode_body(body: Any) -> dict[str, str | float]:
+    return {
+        "name": str(body.name),
+        "gravitational_parameter": float(body.gravitational_parameter),
+        "reference_radius": float(body.reference_radius),
+    }
+
+
+def _encode_earth(body: Any) -> dict[str, str | float]:
+    # Keep the original empty entry for an unmodified Earth.
+    fields = _encode_body(body)
+    return {} if fields == _encode_body(type(body)()) else fields
+
+
+def _decode_earth(cls: Any, config: dict[str, Any], backend: str) -> Any:
+    body = cls()
+    if config:
+        body.name = config["name"]
+        body.gravitational_parameter = config["gravitational_parameter"]
+        body.reference_radius = config["reference_radius"]
+    return body
+
+
 _ENV_MODELS: dict[str, tuple[str, Any, Any]] = {
-    "Earth": ("planetary_body", lambda m: {}, lambda cls, c, b: cls()),
+    "Earth": ("planetary_body", _encode_earth, _decode_earth),
     "PlanetaryBody": (
         "planetary_body",
-        lambda m: {"name": str(m.name), "gravitational_parameter": _float(m.gravitational_parameter),
-                   "reference_radius": _float(m.reference_radius)},
+        _encode_body,
         lambda cls, c, b: cls(c["name"], c["gravitational_parameter"], c["reference_radius"]),
     ),
     "AtmosphericModel": ("atmosphere", lambda m: {}, lambda cls, c, b: cls()),
