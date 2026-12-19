@@ -618,7 +618,7 @@ fn predict_sqrt_dynamics(
             w_mean[i] += w_m[k] * wk[i];
         }
     }
-    let (_, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let noise = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
     let max_noise = noise.iter().flatten().fold(0.0_f64, |a, x| a.max(x.abs()));
     square_root_prediction(&q_prop, &w_prop, w_mean, &w_m, &w_c, noise, max_noise, dt)
 }

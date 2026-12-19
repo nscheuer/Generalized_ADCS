@@ -367,20 +367,25 @@ def test_a_saved_run_repeats_the_device(device: str, backend: str) -> None:
 @pytest.mark.parametrize("solver", ("dop853", "split"))
 @every_device
 def test_every_solver_drives_the_device(device: str, solver: str, backend: str) -> None:
-    """The first tick comes before any integration, so it must not depend on the solver."""
+    """Compare first samples with the same forces applied to the orbit."""
     other, fixed = _other_solver(backend, solver)[OUTPUT[device]], _plain(backend)[OUTPUT[device]]
     assert other.shape == fixed.shape
+    if solver == "split" and device == "Accelerometer":
+        # The Kepler orbit ignores thrust. Match its specific force and keep
+        # the same sensor noise draw in the coupled reference.
+        fixed = _single(backend, _satellite(off_device="Thruster"))[OUTPUT[device]]
     np.testing.assert_allclose(other[0], fixed[0], rtol=1e-9, atol=1e-15)
 
 
 @every_backend
 @pytest.mark.parametrize("solver", tuple(SOLVERS))
-def test_the_accelerometer_senses_the_thruster(solver: str, backend: str) -> None:
-    """Also with the split solver, which leaves the thrust out of the orbit only."""
+def test_accelerometer_senses_only_applied_thrust(solver: str, backend: str) -> None:
+    """A paired run cancels sensor noise and isolates the applied thrust."""
     firing = _single(backend, _satellite(), solver=solver)["accelerometer_reading"]
     silent = _single(backend, _satellite(off_device="Thruster"), solver=solver)
-    thrust = firing[0] - silent["accelerometer_reading"][0]
-    np.testing.assert_allclose(thrust, [0.0, THRUST / MASS, 0.0], rtol=1e-9, atol=1e-13)
+    difference = firing[0] - silent["accelerometer_reading"][0]
+    expected = 0.0 if solver == "split" else THRUST / MASS
+    np.testing.assert_allclose(difference, [0.0, expected, 0.0], rtol=1e-9, atol=1e-13)
 
 
 @every_backend

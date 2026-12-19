@@ -176,17 +176,15 @@ def test_mixed_switching_matches_across_backends(reset_fine: bool) -> None:
             assert _error_rad(q_b, q_py) < 1e-7, (name, row)
         for mode in np.unique(modes):
             selected = modes == mode
-            # The carried EKF's symmetric off-diagonal entries near -1.33e-8
-            # differ by up to 2.6e-14 (Windows, and Rust on macOS): about 1e-9
-            # of the covariance, the rounding of the EKF transition, which is
-            # still a central difference with a 1e-7 step on each backend
-            # (issue #882). Keep this floor local to that mode.
-            carried_ekf = mode == 1 and not reset_fine
+            # The carried EKF's transition used to be a central difference
+            # with a 1e-7 step, whose rounding needed a 3e-14 floor here; it
+            # is the exact RK4 derivative on each backend now (issue #882,
+            # part 4).
             np.testing.assert_allclose(
                 other["estimated_covariance"][selected],
                 python["estimated_covariance"][selected],
                 rtol=1e-6,
-                atol=3e-14 if carried_ekf else 1e-14,
+                atol=1e-14,
                 err_msg=f"{name} covariance in mode {mode}, reset_fine={reset_fine}",
             )
         np.testing.assert_allclose(

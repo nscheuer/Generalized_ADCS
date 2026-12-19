@@ -1357,8 +1357,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
               double /*dt_obc*/, const OBCRuntime &obc, std::vector<double> &work, double ace_rad,
               double cov_trace, bool in_eclipse, double rate_err, double sun_x, double sun_y,
               double sun_z, bool est_valid, std::optional<double> rate_magnitude,
-              PendingReadings pending,
-              const std::function<void(int, int)> &on_telecommand) {
+              PendingReadings pending, const std::function<void(int, int)> &on_telecommand) {
   work[UNAVAILABLE_SLOT] = 0.0;
   // Standalone callers supply a state. Propagators pass the selected onboard speed.
   const double body_rate = rate_magnitude ? *rate_magnitude : rate_norm(y[4], y[5], y[6]);
