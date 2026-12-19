@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    IGRF14,
     ADCSSubsystem,
     AttitudeSolver,
     AttitudeState,
@@ -28,13 +29,12 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     KeplerianOrbitalPropagator,
     Magnetorquer,
     OrbitalSolver,
     OrbitalState,
-    RK4AttitudePropagator,
     ResultsFormat,
+    RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
     Solver,
@@ -148,7 +148,9 @@ def test_controller_without_state_machine_detumbles(backend: str, path: str) -> 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
 @pytest.mark.parametrize("path", ("coupled_rk4", "coupled_dop853", "split"))
 @pytest.mark.parametrize("record", (False, True))
-def test_bdot_evaluates_active_goal_even_without_recording(backend, path, record):
+def test_bdot_only_needs_the_nadir_frame_for_recording(
+    backend: str, path: str, record: bool
+) -> None:
     """At rest there is no tangent for the active nadir frame at the first tick."""
     machine = ADCSStateMachine(
         initial="detumble",
@@ -175,13 +177,26 @@ def test_bdot_evaluates_active_goal_even_without_recording(backend, path, record
             julian_date=2_461_000.5,
         ),
     )
-    with pytest.raises(ValueError, match="reference direction is undefined"):
-        simulate(
-            satellite,
-            Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
-            DynamicsConfig(forces=[], torques=[]),
-            state,
-            _solver(path, tf=0.0),
-            backend=backend,
-            resultsformat=ResultsFormat(N=1, goal_attitude=record),
-        )
+    args = (
+        satellite,
+        Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        _solver(path, tf=0.0),
+    )
+    fields = ResultsFormat(N=1, goal_attitude=record, commanded_magnetic_dipole=True)
+    if record:
+        with pytest.raises(ValueError, match="reference direction is undefined"):
+            simulate(*args, backend=backend, resultsformat=fields)
+        return
+
+    # B-dot consumes magnetometer readings only. It has no navigation solution.
+    run = simulate(*args, backend=backend, resultsformat=fields)
+    np.testing.assert_array_equal(
+        run.satellites["sat_000"].fields["commanded_magnetic_dipole"][0], np.zeros(3)
+    )
+
+    # Replay keeps the sensor-only controller free of a navigation dependency.
+    np.testing.assert_array_equal(
+        run.rerun().satellites["sat_000"].fields["commanded_magnetic_dipole"][0], np.zeros(3)
+    )

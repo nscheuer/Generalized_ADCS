@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from GenADCS import OrbitEKF, ResultsFormat, Satellite, simulate
+from GenADCS import OnboardInputs, OrbitEKF, ResultsFormat, Satellite, simulate
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
@@ -129,6 +129,7 @@ def _format() -> ResultsFormat:
 def _simulate(backend: str, satellite: Satellite, model: Satellite | None) -> Histories:
     result = simulate(
         *_inputs(satellite),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
         backend=backend,
         resultsformat=_format(),
         seed=SEED,

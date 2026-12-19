@@ -98,9 +98,11 @@ pub fn predict(
 
 /// Propagate with the rigid-body process model.
 ///
-/// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
-/// come from Van Loan on the left-error Jacobian at the prior mean, plus the
-/// held actuator-noise term.
+/// The mean follows normalized RK4 of the estimator dynamics. `Phi` is the
+/// exact derivative of that RK4 step in the left error
+/// ([`process_model::error_transition`]); `Qd` is the Van Loan acceleration
+/// noise at the prior mean plus the held actuator noise through the exact
+/// command columns `Gamma = d x+ / d u`.
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -113,10 +115,16 @@ pub fn predict_dynamics(
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
-    let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
-    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt)?;
-    let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
-    Ok((q_next, w_next, sym6(result)))
+    let t = process_model::error_transition(q, w, model, inputs, dt, None, 0)?;
+    let held = process_model::held_command_noise(&t.gamma, 6, model);
+    let mut noise = process_model::acceleration_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    for i in 0..6 {
+        for j in 0..6 {
+            noise[i][j] += held[i * 6 + j];
+        }
+    }
+    let result = add6(matmul6(matmul6(t.phi, p), transpose6(t.phi)), noise);
+    Ok((t.quaternion, t.rate, sym6(result)))
 }
 
 /// Dynamics prediction when a process model is given, constant rate otherwise.

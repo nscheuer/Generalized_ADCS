@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.dynamics import BodyFixedForceModel
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
@@ -98,6 +99,7 @@ def test_estimator_drag_keeps_the_default_density_when_atmosphere_is_absent(
                 solver,
                 backend=backend,
                 resultsformat=g.ResultsFormat(estimated_rate=True),
+                onboard_inputs=OnboardInputs(orbit="ideal"),
             )
             .satellites["sat_000"]
             .estimated_rate
@@ -154,10 +156,17 @@ def test_estimator_only_drag_warns_once_for_weather(
                     [_state(), _state(), _state()],
                     solver,
                     backend=backend,
+                    onboard_inputs=OnboardInputs(orbit="ideal"),
                 )
             else:
                 g.simulate(
-                    satellite, environment, g.DynamicsConfig(), _state(), solver, backend=backend
+                    satellite,
+                    environment,
+                    g.DynamicsConfig(),
+                    _state(),
+                    solver,
+                    backend=backend,
+                    onboard_inputs=OnboardInputs(orbit="ideal"),
                 )
         return [str(w.message) for w in caught if "NRLMSISE00:" in str(w.message)]
 
@@ -206,6 +215,7 @@ def test_python_predictor_uses_native_smad_table(source: str) -> None:
         g.CoupledSolver(g.CoupledRK4Propagator(step), tf=step, progress=False),
         backend="Python",
         resultsformat=g.ResultsFormat(estimated_rate=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     ).satellites["sat_000"]
     # The tabulated profile changes by a decade per 100 km. The drag
     # component normal to the plate uses the squared normal speed.

@@ -128,6 +128,37 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. The seed, tick and sen
 - **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
+## Choosing what the flight computer knows
+
+New runs require explicit permission for each ideal reading. A passive
+spacecraft still needs no estimator. For a controller with no estimator
+and perfectly known attitude, rate and rotor momenta, use this configuration.
+
+```python
+from GenADCS import OnboardInputs, simulate
+
+inputs = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+result = simulate(satellite, environment, dynamics, state, solver, onboard_inputs=inputs)
+```
+
+For orbital pointing, add a navigation solution or set `orbit="ideal"`.
+If testing a real attitude estimator, leave `attitude` and `angular_rate`
+at their defaults. `model_satellite=satellite` changes hardware calibration
+only. OBC conditions use the selected orbit and can switch at different
+times from older studies. See {doc}`the input choices and recovery behavior
+<../backends/hardware/obc_subsystem>`.
+
+New runs store their input choices and hardware assignments in run
+configuration version 4, even when every filter inherits the default.
+The HDF5 container versions remain 5 for simulations and 6 for ensembles.
+
+Files in these containers still open for analysis. For an earlier run
+configuration (versions 1–3), `rerunnable` is false and `to_inputs()` and
+`rerun()` raise an unsupported-version error. Use the original build to
+replay those runs, or rerun the original setup with explicit onboard
+sources and save a new result. Changing the version number in a file
+cannot reconstruct the missing inputs.
+
 ## Names
 
 The 3.0 filters, sensors and models are new implementations. The table gives the closest class for each old name. Check the constructor and the API page of the 3.0 class; the arguments are not the same.
