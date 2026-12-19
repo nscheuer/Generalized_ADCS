@@ -72,16 +72,14 @@ inline Eigen::VectorXd augmented_postfit(const Sensor &sensor, const Eigen::Vect
                                          const Eigen::VectorXd &aug_state, Eigen::Index bias_offset,
                                          bool clipped) {
   if (sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
-    const Q mount =
-        (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
     if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
-      const Q predicted = (mount * quat(q)).normalized();
+      const Q predicted = (sensor.mounting() * quat(q)).normalized();
       return logmap(quat(observed).normalized() * predicted.conjugate());
     }
     Eigen::Vector3d bias = sensor.bias;
     if (bias_offset >= 0)
       bias = aug_state.segment<3>(bias_offset);
-    return observed - (mount.toRotationMatrix() * w + bias);
+    return observed - (sensor.rotation() * w + bias);
   }
   Eigen::VectorXd bias;
   if (bias_offset >= 0)

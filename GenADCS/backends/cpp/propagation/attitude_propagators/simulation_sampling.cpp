@@ -86,6 +86,7 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
           } else {
             entry.bias[0] = device.bias;
           }
+          entry.prepare_calibration();
           return true;
         }
       },
