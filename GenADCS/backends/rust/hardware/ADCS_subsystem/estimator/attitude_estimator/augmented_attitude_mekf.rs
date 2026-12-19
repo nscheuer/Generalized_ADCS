@@ -1201,6 +1201,11 @@ fn step_impl(
             continue;
         };
         if expected[..width].iter().any(|x| !x.is_finite()) {
+            sensor_config.report_skipped(
+                i,
+                "augmented MEKF direction",
+                "non-finite direction prediction",
+            );
             continue;
         }
 

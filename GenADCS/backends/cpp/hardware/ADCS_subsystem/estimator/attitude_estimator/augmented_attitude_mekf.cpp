@@ -681,6 +681,7 @@ AugmentedState step_impl(
     const Eigen::VectorXd expected =
         direction_prediction_aug(sensor, st.quaternion, b_est, use_override, !latent);
     if (!expected.allFinite()) {
+      report_skipped(sensor, "augmented MEKF measurement", "non-finite direction prediction");
       continue;
     }
 
