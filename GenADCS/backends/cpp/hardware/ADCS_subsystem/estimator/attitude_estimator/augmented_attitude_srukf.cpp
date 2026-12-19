@@ -450,6 +450,7 @@ AugmentedState step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_i
     const int meas_width = sensor_residual_width(kind);
     Eigen::MatrixXd s_r = sensor_noise_sqrt_dyn(sensor, meas_width);
 
+    const bool saturated = saturated_vector(sensor, observed);
     Eigen::MatrixXd dz_pts(count, meas_width);
     Eigen::VectorXd residual(meas_width);
 
@@ -506,8 +507,8 @@ AugmentedState step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_i
                       aug_pts.row(k).segment(b_off, meas_width).transpose())
                 : Eigen::VectorXd::Zero(meas_width);
         const Eigen::VectorXd z_k = detail::direction_prediction_aug(
-            local_sensor, detail::vec(q_pts[static_cast<std::size_t>(k)]), b_k,
-            use_override);
+            local_sensor, detail::vec(q_pts[static_cast<std::size_t>(k)]), b_k, use_override,
+            !latent_field(sensor));
         if (!z_k.allFinite()) {
           all_finite = false;
           break;
@@ -546,6 +547,12 @@ AugmentedState step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_i
     }
 
     detail::UnscentedMeasurement measurement;
+    SaturationAdjustment adjustment;
+    if (saturated) {
+      adjustment = condition_sigma(sensor, observed, w_c, dz_pts, residual, s_r, true);
+      if (!adjustment.any())
+        continue;
+    }
     try {
       correct_srukf_augmented(q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r,
                               residual, aug_meta, log ? &measurement : nullptr);
@@ -556,10 +563,9 @@ AugmentedState step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_i
       continue;
     }
     if (log) {
-      const Eigen::Index b_off =
-          i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
-      measurement.record(*log, local_sensor, observed, residual,
-                         detail::vec(q), w, aug_state, b_off, true);
+      const Eigen::Index b_off = i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
+      measurement.record(*log, local_sensor, observed, residual, detail::vec(q), w, aug_state,
+                         b_off, true, adjustment);
     }
   }
 

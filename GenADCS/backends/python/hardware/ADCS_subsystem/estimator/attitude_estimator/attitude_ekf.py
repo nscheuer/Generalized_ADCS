@@ -34,6 +34,7 @@ from .process_model import (
     quaternion_error_basis,
     substeps,
 )
+from .saturated_updates import linear_observation, mask_discarded, saturated
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
@@ -325,6 +326,11 @@ def step(
         else:
             residual = _tracker_residual(q, value, mount_q)
             h[:, :4] = tracker_jacobian(q, residual, mount_q)
+        keep = None
+        if saturated(kind, value, _scalars[i]):
+            residual, r, keep = linear_observation(value, _scalars[i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         innovation = h @ p @ h.T + r
         solved, ok = innovation_solve(innovation, h @ p)
         if not ok:
@@ -356,6 +362,7 @@ def step(
                 diagnostics[log_fields.RESIDUAL] = residual - h @ delta
             if flags & log_fields.LOG_GAIN:
                 diagnostics[log_fields.GAIN] = tangent_gain.ravel()
+            mask_discarded(diagnostics, flags, keep)
         q, w, p = q_next, w_next, p_next
     if diagnostics is not None:
         if flags & log_fields.LOG_ATTITUDE_COV:

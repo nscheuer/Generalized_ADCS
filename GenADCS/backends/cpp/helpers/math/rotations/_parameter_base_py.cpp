@@ -36,7 +36,11 @@ void bind_rotations__parameter_base(py::module_ &module) {
            "Return the three parameters as an array.")
       .def("to_quaternion", &rotations::RotationParameter::to_quaternion,
            "Return the rotation as a Quaternion object.")
-      .def("to_dcm", &rotations::RotationParameter::to_dcm, "Return the rotation as a DCM object.")
+      .def(
+          "to_dcm",
+          [](const rotations::RotationParameter &self) { return self.to_quaternion().to_dcm(); },
+          "Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R "
+          "v_gcrf.")
       .def("rotate", &rotations::RotationParameter::rotate, py::arg("vector_i"),
            "Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF "
            "coordinates into body axes.")

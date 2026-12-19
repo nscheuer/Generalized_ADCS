@@ -15,7 +15,13 @@
 //! show at most the first three components.
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{fine_deviations, correct_unscented, identity6, matmul6, mul, mul3v, normalize, record_measurement_diagnostics, sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params, wrap_angle, SIGMA_COUNT};
+use super::attitude_sequential_ukf::{
+    correct_unscented, fine_deviations, identity6, matmul6, mul, mul3v, normalize,
+    record_measurement_diagnostics, sensor_noise_matrix, sigma_points, state_deviations, sym6,
+    transpose6, validate_ukf_params, wrap_angle, SIGMA_COUNT,
+};
+use super::direction_correction::raw_magnetic_prediction;
+
 #[allow(unused_imports)]
 pub use super::attitude_sequential_ukf::{predict, predict_dynamics, predict_with, quaternion_mean};
 use super::process_model::Process;
@@ -25,6 +31,7 @@ use super::direction_correction::{
 };
 
 use super::innovation::innovation_solve_buffered;
+use super::saturation::{mask_diagnostics, Saturation};
 use math_native::{
     qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
     rotvec_to_quat as rotation_to_q, so3_left_jacobian,
@@ -59,6 +66,7 @@ struct NoiseBlock {
     start: usize,
     width: usize,
     noise: Mat3,
+    discarded: [bool; 3],
 }
 
 fn pack_rhs(p_zx: &[[f64; 6]], residual: &[f64], rhs: &mut Vec<f64>) {
@@ -161,6 +169,7 @@ fn predict_and_stack(
         let meas_width = sensor_residual_width(kind);
         dz_t.resize(m_total + meas_width, [0.0; SIGMA_COUNT]);
         res_all.resize(m_total + meas_width, 0.0);
+        let mut saturation = Saturation::new(config, i, observed);
         let mut coarse_sun_noise = None;
 
         if kind == SENSOR_GYROSCOPE {
@@ -200,7 +209,11 @@ fn predict_and_stack(
             let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
-                let (_, z_k) = latent_prediction(config, i, q_pts[k])?;
+                let (_, z_k) = if saturation.latent_field {
+                    raw_magnetic_prediction(config, i, q_pts[k], &[])?
+                } else {
+                    latent_prediction(config, i, q_pts[k])?
+                };
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -246,8 +259,33 @@ fn predict_and_stack(
         if let Some(noise) = coarse_sun_noise {
             r[0][0] = noise;
         }
+        if saturation.active {
+            // Condition within this three-axis sensor before stacking the
+            // effective measurement with the other sensors.
+            let mut points: [[f64; 3]; SIGMA_COUNT] =
+                std::array::from_fn(|k| std::array::from_fn(|a| dz_t[m_total + a][k]));
+            if !saturation.unscented(
+                &mut points,
+                &w_c,
+                &mut res_all[m_total..],
+                r.as_flattened_mut(),
+            ) {
+                continue;
+            }
+            for a in 0..3 {
+                if saturation.discarded()[a] {
+                    dz_t[m_total + a].fill(0.0);
+                }
+            }
+        }
         // Defer placing the noise blocks until we know the accepted row count.
-        blocks.push(NoiseBlock { sensor: i, start: m_total, width: meas_width, noise: r });
+        blocks.push(NoiseBlock {
+            sensor: i,
+            start: m_total,
+            width: meas_width,
+            noise: r,
+            discarded: saturation.discarded(),
+        });
         m_total += meas_width;
     }
 
@@ -464,6 +502,17 @@ fn predict_and_stack(
                     out[60 + a * 3 + b] = if b < diag_w { gain(a, b) } else { f64::NAN };
                 }
             }
+            let mut discarded = [false; 3];
+            let mut col = 0;
+            for block in blocks.iter().filter(|b| kept(b)) {
+                let n = block.width.min(diag_w - col);
+                discarded[col..col + n].copy_from_slice(&block.discarded[..n]);
+                col += n;
+                if col == diag_w {
+                    break;
+                }
+            }
+            mask_diagnostics(out, 43, discarded);
         }
     }
 

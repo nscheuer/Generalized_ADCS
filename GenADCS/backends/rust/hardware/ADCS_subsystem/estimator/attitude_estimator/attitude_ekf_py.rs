@@ -79,6 +79,8 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
 /// spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix). record names the diagnostic fields
 /// to record. propagation, inertia, disturbance_torques and control_noise set the process model as
 /// in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeEKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeEKF {
     pub(crate) inner: AttitudeEKF,
@@ -128,7 +130,7 @@ impl PyAttitudeEKF {
 
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -140,14 +142,19 @@ impl PyAttitudeEKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<7, 7>(py, covariance, "covariance")?;
@@ -350,9 +357,10 @@ fn ekf_correct_star_tracker(
 
 /// Predict an EKF state over dt seconds at constant body rate, then apply each valid reading in
 /// sensor order, and return (q, w, p). readings is the flat reading vector, sensor_config the
-/// sensor configuration arrays of the Python backend and references a 3 x 3 array whose rows are
-/// the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth centre. A
-/// non-finite reading is skipped; a finite reading that cannot be used raises a warning.
+/// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
+/// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
+/// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
+/// read. A non-finite reading is skipped; a finite reading that cannot be used raises a warning.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn ekf_step(

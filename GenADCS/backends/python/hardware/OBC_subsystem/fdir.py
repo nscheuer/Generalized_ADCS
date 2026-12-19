@@ -51,8 +51,9 @@ class ACEMonitor(FDIRMonitor):
     continuously for at least ``duration`` seconds before the monitor trips, so a
     normal slew (which passes through a large error) does not command safe mode.
     ``0.0`` trips on the first tick above the threshold. ``modes`` restricts the
-    monitor to the listed OBC modes (matched against a mode's name or its parent
-    mode); ``None`` evaluates it in every mode.
+    monitor to the listed OBC modes: a mode is in scope when its full name
+    (``PARENT.SUBMODE``), its own name or the name of its top-level mode is
+    listed. ``None`` evaluates it in every mode.
     """
 
     max_ace: float

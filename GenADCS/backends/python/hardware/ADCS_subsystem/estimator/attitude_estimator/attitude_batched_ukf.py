@@ -44,11 +44,13 @@ from .attitude_sequential_ukf import (
 from .base import AttitudeFilter
 from .direction_updates import (
     coarse_sun_censoring,
+    latent_field,
     latent_measurement,
     ungated_measurement,
 )
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -120,6 +122,8 @@ class AttitudeBatchedUKF(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -131,6 +135,8 @@ class AttitudeBatchedUKF(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -255,6 +261,7 @@ def step(
     block_width = np.empty(code.size, dtype=np.int64)
     n_blocks = 0
     has_gyro = False
+    active_rows = None
     m_total = 0
     fine_sensor = np.empty(code.size, dtype=np.int64)
     n_fine = 0
@@ -279,6 +286,8 @@ def step(
 
         meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         r_i = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
         if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
@@ -314,7 +323,10 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
+                if latent_magnetic:
+                    z_k = latent_field(q_pts[k], i, sensor_config, references, bias[i, :3])
+                else:
+                    z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
@@ -340,6 +352,19 @@ def step(
             dz_buf[m_total : m_total + meas_width, :] = dz_pts.T
             res_buf[m_total : m_total + meas_width] = observed - z_mean
 
+        if on_rail:
+            # Mask deviations before building cross-covariances and Joseph errors.
+            end = m_total + 3
+            effective, r_i, kept = sigma_observation(
+                observed, scalars[i], res_buf[m_total:end], r_i, dz_buf[m_total:end, :].T, w_c
+            )
+            if not np.any(kept):
+                continue
+            res_buf[m_total:end] = effective
+            if diagnostics is not None and not np.all(kept):
+                if active_rows is None:
+                    active_rows = np.ones(max_meas, dtype=np.bool_)
+                active_rows[m_total:end] = kept
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
         has_gyro = has_gyro or kind == SENSOR_GYROSCOPE
         block_sensor[n_blocks] = i
@@ -367,6 +392,8 @@ def step(
                 p_zz = _select(p_zz, rows, rows)
                 p_xz = _select(p_xz, np.arange(p_xz.shape[0]), rows)
                 res_all = res_all[rows]
+                if active_rows is not None:
+                    active_rows = active_rows[rows]
                 has_gyro = False
                 for j in range(n_blocks):
                     if code[block_sensor[j]] == SENSOR_GYROSCOPE and block_start[j] in rows:
@@ -427,6 +454,7 @@ def step(
                     block = np.full((6, 3), np.nan)
                     block[:, :diag_w] = gain[:, :diag_w]
                     diagnostics[log_fields.GAIN] = block.ravel()
+                mask_discarded(diagnostics, flags, active_rows)
 
     # Fine Sun and Earth sensors, one at a time: sigma points are drawn again
     # from the current estimate and carry no field-of-view test (the finite

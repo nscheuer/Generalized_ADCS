@@ -15,10 +15,17 @@ namespace omni::hardware::estimator {
 /// with the same text as the Python and Rust backends.
 class CountedSensors {
 public:
-  explicit CountedSensors(std::vector<Sensor> sensors)
+  explicit CountedSensors(std::vector<Sensor> sensors, const SaturationSettings *settings = nullptr)
       : sensors_(std::move(sensors)), counts_(sensors_.size(), 0.0) {
-    for (std::size_t i = 0; i < sensors_.size(); ++i)
+    for (std::size_t i = 0; i < sensors_.size(); ++i) {
       sensors_[i].skipped = &counts_[i];
+      // Low-level step calls have only Sensor records. A full sample
+      // call takes its policy from the owning estimator, as simulate does.
+      if (settings) {
+        sensors_[i].saturation_policy = settings->code;
+        sensors_[i].saturation_inflation = settings->inflation.value_or(1.0);
+      }
+    }
   }
   CountedSensors(const CountedSensors &) = delete;
   CountedSensors &operator=(const CountedSensors &) = delete;
@@ -46,7 +53,7 @@ counted_sample(Result (*sample)(const Estimator &, const Eigen::VectorXd &, cons
   return [sample](const Estimator &estimator, const Eigen::VectorXd &times,
                   const Eigen::MatrixXd &truth, const Eigen::MatrixXd &readings,
                   const std::vector<Sensor> &sensors, Rest... rest) {
-    const CountedSensors counted(sensors);
+    const CountedSensors counted(sensors, &estimator.saturation);
     Result result;
     {
       pybind11::gil_scoped_release release;

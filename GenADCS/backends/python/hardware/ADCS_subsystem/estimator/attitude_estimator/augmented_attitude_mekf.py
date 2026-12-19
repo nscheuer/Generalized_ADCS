@@ -47,8 +47,9 @@ from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .augmented_process import propagate_covariance
 from .base import AttitudeFilter
-from .direction_updates import attitude_jacobian, bias_jacobian
+from .direction_updates import attitude_jacobian, bias_jacobian, latent_field
 from .process_model import quaternion_derivative_jacobian, quaternion_error_basis
+from .saturated_updates import linear_observation, mask_discarded, saturated, use_latent_field
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
@@ -203,6 +204,8 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -215,6 +218,8 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         self.sensor_bias_psd = sensor_bias_psd
         self.initial_sensor_bias = (
@@ -912,7 +917,7 @@ def step_augmented(
     wheel_momentum: np.ndarray,
     dt: float,
     readings: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     references: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF.
@@ -958,7 +963,7 @@ def _step_augmented(
     wheel_momentum: np.ndarray,
     dt: float,
     readings: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     references: np.ndarray | None,
     flags: int,
     diagnostics: np.ndarray | None,
@@ -1017,15 +1022,23 @@ def _step_augmented(
         use_override = b_off >= 0
         b_est = aug_state[b_off : b_off + width] if use_override else np.zeros(width)
 
-        expected = _direction_measurement(q, i, sensor_config, references, b_est, use_override)
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
+        if latent_magnetic:
+            b = b_est if use_override else bias[i, :3]
+            expected = latent_field(q, i, sensor_config, references, b)
+        else:
+            expected = _direction_measurement(q, i, sensor_config, references, b_est, use_override)
         if not np.all(np.isfinite(expected)):
             continue
 
         h = np.zeros((width, n_total))
-        h[:, :3] = attitude_jacobian(q, i, sensor_config, references, expected, True)
+        h[:, :3] = attitude_jacobian(
+            q, i, sensor_config, references, expected, True, latent_magnetic
+        )
 
         if use_override:
-            columns = bias_jacobian(i, sensor_config, expected)
+            columns = np.ones(3) if latent_magnetic else bias_jacobian(i, sensor_config, expected)
             for j in range(width):
                 h[j, 6 + b_off + j] = columns[j]
 
@@ -1040,7 +1053,12 @@ def _step_augmented(
             residual = (residual + np.pi) % (2.0 * np.pi) - np.pi
         # A fitted bias makes the radial observation informative about the state.
         projection = None
-        if kind == SENSOR_MAGNETOMETER and not use_override:
+        keep = None
+        if on_rail:
+            residual, r_cov, keep = linear_observation(observed, scalars[i], residual, r_cov, h, p)
+            if not np.any(keep):
+                continue
+        elif kind == SENSOR_MAGNETOMETER and not use_override:
             projection = magnetic_projection(
                 expected, observed, bias[i, :3], scalars[i, 0], chol[i, :3, :3]
             )
@@ -1082,6 +1100,7 @@ def _step_augmented(
             _record_measurement_diagnostics(
                 diagnostics, record_flags, width, residual, s, post, gain[:6]
             )
+            mask_discarded(diagnostics, flags, keep)
 
     # 2. Gyroscope and AutonomousStarTracker
     for i in range(code.size):
@@ -1113,6 +1132,11 @@ def _step_augmented(
             residual = tracker_residual(q, value, mounting_q)
             h[:, :3] = tracker_jacobian(residual, mounting_q)
 
+        keep = None
+        if saturated(kind, value, scalars[i]):
+            residual, noise, keep = linear_observation(value, scalars[i], residual, noise, h, p)
+            if not np.any(keep):
+                continue
         try:
             q, w, aug_state, p, s, gain, delta = _correct_augmented_detail(
                 q, w, aug_state, p, residual, h, noise
@@ -1128,5 +1152,6 @@ def _step_augmented(
         if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual - h @ delta if flags & log_fields.LOG_RESIDUAL else residual
             _record_measurement_diagnostics(diagnostics, flags, 3, residual, s, post, gain[:6])
+            mask_discarded(diagnostics, flags, keep)
 
     return q, w, aug_state, p

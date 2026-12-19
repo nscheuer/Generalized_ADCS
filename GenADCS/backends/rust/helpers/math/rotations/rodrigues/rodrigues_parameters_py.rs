@@ -70,12 +70,12 @@ impl Rodrigues {
         let q = rotation_vector_to_quaternion(py, rotation_vector)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
-    /// Create the rotation from a 3 x 3 direction cosine matrix. The matrix is not checked for
-    /// orthonormality.
+    /// Create the rotation from a 3 x 3 direction cosine matrix. Raises ValueError unless the
+    /// matrix is a proper rotation (orthonormal with determinant +1).
     #[staticmethod]
     fn from_dcm(py: Python<'_>, matrix: &PyAny) -> PyResult<Self> {
-        let q = _dcm_to_quaternion(py, matrix)?;
-        Self::from_quaternion(py, q.as_ref(py))
+        let q = Quaternion::from_dcm(py, matrix)?;
+        Self::from_quaternion(py, q.into_py(py).as_ref(py))
     }
     #[getter]
     fn components(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -98,11 +98,9 @@ impl Rodrigues {
         let q = rodrigues_to_quaternion(py, pyvec(py, self.p)?.as_ref(py))?;
         Quaternion::new(py, Some(q.as_ref(py)), "Hamilton")
     }
-    /// Return the rotation as a DCM object.
-    fn to_dcm(&self, py: Python<'_>) -> PyResult<DCM> {
-        let q = self.to_quaternion(py)?;
-        let q = q.into_py(py);
-        DCM::from_quaternion(py, q.as_ref(py))
+    /// Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R v_gcrf.
+    fn to_dcm(&self, py: Python<'_>) -> PyResult<PyObject> {
+        self.to_quaternion(py)?.to_dcm(py)
     }
     /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
     /// coordinates into body axes.

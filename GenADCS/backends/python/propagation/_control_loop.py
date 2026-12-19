@@ -342,15 +342,22 @@ def prepare_control_loop(
     )
 
 
-def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment, obc_every):
+def _estimator_runtime(
+    est_table: EstimatorTable,
+    satellite: Satellite,
+    runtime: RuntimeParameters,
+    sensor_config: SensorConfig | None,
+    environment: Environment | None,
+    obc_every: int,
+):
     """Flatten the estimator table with each row's own model satellite.
 
     A row without a model holds the truth runtime's actuator axes and the
-    truth sensor configuration object itself, so its results do not change.
+    truth sensor configuration, with its own policy for saturated readings.
     """
     views = {}
     model_runtimes = []
-    sensor_models = []
+    sensor_models: list[SensorConfig | None] = []
     for model in est_table.model_satellites:
         if model is None or sensor_config is None:
             model_runtimes.append(None)
@@ -362,6 +369,21 @@ def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment
             )
         model_runtimes.append(views[id(model)][0])
         sensor_models.append(views[id(model)][1])
+    from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER
+
+    from ..hardware.ADCS_subsystem.estimator.attitude_estimator.base import saturation_settings
+
+    for row, estimator in enumerate(est_table.objects):
+        config = sensor_models[row]
+        if config is None or estimator is None or not hasattr(estimator, "saturation_policy"):
+            continue
+        # Model devices can be shared across modes with different policies.
+        # Only estimator-owned gyro/magnetometer rows use these two slots.
+        policy = saturation_settings(estimator.saturation_policy, estimator.saturation_inflation)
+        scalars = config.scalars.copy()
+        vector_sensor = (config.code == SENSOR_GYROSCOPE) | (config.code == SENSOR_MAGNETOMETER)
+        scalars[vector_sensor, 1:3] = policy
+        sensor_models[row] = config._replace(scalars=scalars)
     models = est_table.build_models(satellite, runtime, model_runtimes)
     return est_table.to_runtime(
         models,

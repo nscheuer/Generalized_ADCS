@@ -81,13 +81,17 @@ def test_model_hardware_with_shared_commands_and_flags() -> None:
 
 
 def test_each_estimator_table_row_holds_its_own_model() -> None:
-    """A row without a model holds the truth objects; a row with one holds its own.
+    """Hardware is shared unless overridden. Saturation settings belong to the filter.
 
     The subsystem estimator has no model and a mode estimator has one with a
     1 degree magnetometer misalignment, a tilted wheel and a 10 % larger
     inertia. Both rows share the truth enable flags.
     """
     from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.saturation import (
+        CENSORED,
+        DISCARD,
+    )
     from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
         ADCSMode,
         ADCSStateMachine,
@@ -95,15 +99,19 @@ def test_each_estimator_table_row_holds_its_own_model() -> None:
     from GenADCS.backends.python.propagation._control_loop import prepare_control_loop
     from GenADCS.backends.shared.validation import resolve_estimator_models
 
-    def mekf() -> AttitudeMEKF:
+    def mekf(policy: str = "discard") -> AttitudeMEKF:
         return AttitudeMEKF(
-            np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1e-2 * np.eye(6), 1e-8
+            np.array([1.0, 0.0, 0.0, 0.0]),
+            np.zeros(3),
+            1e-2 * np.eye(6),
+            1e-8,
+            saturation_policy=policy,
         )
 
     inertia = np.diag([0.03, 0.04, 0.05])
     unit = np.array([1.0, 0.0, 0.0, 0.0])
     truth = _satellite(inertia, (0.0, 0.0, 1.0), unit)
-    subsystem, mode_estimator = mekf(), mekf()
+    subsystem, mode_estimator = mekf(), mekf("censored")
     truth.adcs.estimator = subsystem
     truth.adcs.state_machine = ADCSStateMachine(
         initial="a", modes=[ADCSMode(name="a"), ADCSMode(name="b", estimator=mode_estimator)]
@@ -117,13 +125,24 @@ def test_each_estimator_table_row_holds_its_own_model() -> None:
     entries = resolve_estimator_models(truth, None, [(mode_estimator, model)])
     assert [m for _, m in entries] == [None, model]
 
+    original_scalars = config.scalars.copy()
     prepared = prepare_control_loop(
         truth, runtime, np.array([5e-3]), inertia, config, env, None, entries
     )
     est_rt, est_table = prepared[10], prepared[12]
     assert est_table.model_satellites == [None, None, model]
-    # Rows 0 (no estimator) and 1 (the subsystem estimator) hold the truth.
-    assert est_rt.sensor_models[0] is config and est_rt.sensor_models[1] is config
+    # The physical sensor table must not acquire either filter's settings.
+    assert est_rt.sensor_models[0] is config
+    np.testing.assert_array_equal(config.scalars, original_scalars)
+    inherited = est_rt.sensor_models[1]
+    override = est_rt.sensor_models[2]
+    assert isinstance(inherited, type(config)) and isinstance(override, type(config))
+    for field in config._fields:
+        if field != "scalars":
+            assert getattr(inherited, field) is getattr(config, field)
+    np.testing.assert_array_equal(inherited.scalars[:, 0], original_scalars[:, 0])
+    np.testing.assert_array_equal(inherited.scalars[0, 1:3], [DISCARD, 1.0])
+    np.testing.assert_array_equal(override.scalars[0, 1:3], [CENSORED, 1.0])
     np.testing.assert_array_equal(est_rt.wheel_axes[1], [[0.0, 0.0, 1.0]])
     # Row 2 holds its own model, with the truth enable flags.
     np.testing.assert_array_equal(est_rt.sensor_models[2][2][0], mis)

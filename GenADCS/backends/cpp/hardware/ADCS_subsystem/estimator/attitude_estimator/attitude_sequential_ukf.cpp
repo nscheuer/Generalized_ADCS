@@ -314,9 +314,9 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   const Eigen::Vector3d direction =
       mount_rot * (attitude.normalized().toRotationMatrix() * sensor.reference);
   if constexpr (M == 3) {
-    out = (direction + sensor.bias)
-              .cwiseMax(-sensor.saturation)
-              .cwiseMin(sensor.saturation);
+    out = direction + sensor.bias;
+    if (clipped)
+      out = out.cwiseMax(-sensor.saturation).cwiseMin(sensor.saturation);
     return out.allFinite();
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
@@ -502,11 +502,13 @@ void process_direction_sensor(
       (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
   const Eigen::Matrix3d mount_rot = mount_q.toRotationMatrix();
 
+  const bool saturated = saturated_vector(sensor, observed);
   Eigen::Matrix<double, kSigmaCount, M> z_pts;
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
     if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
-                                        sensor.code != SENSOR_COARSE_SUN_SENSOR)) {
+                                        sensor.code != SENSOR_COARSE_SUN_SENSOR &&
+                                            !latent_field(sensor))) {
       return;
     }
     z_pts.row(k) = z_k.transpose();
@@ -554,6 +556,14 @@ void process_direction_sensor(
       r += extra;
     }
   }
+  SaturationAdjustment adjustment;
+  if constexpr (M == 3) {
+    if (saturated) {
+      adjustment = condition_sigma(sensor, observed, w_c, dz_pts, residual, r, false);
+      if (!adjustment.any())
+        return;
+    }
+  }
   Eigen::Matrix<double, M, M> innovation;
   Eigen::Matrix<double, kDim, M> gain;
   correct_unscented<M>(q, w, p, dx_pts, dz_pts, w_c, r, residual, innovation,
@@ -562,8 +572,10 @@ void process_direction_sensor(
   if (output != nullptr) {
     Eigen::Matrix<double, M, 1> post_pred;
     Eigen::Matrix<double, M, 1> post_res;
-    if (direction_measurement_fixed<M>(sensor, mount_rot, q, post_pred)) {
+    if (direction_measurement_fixed<M>(sensor, mount_rot, q, post_pred, !latent_field(sensor))) {
       post_res = observed - post_pred;
+      if constexpr (M == 3)
+        post_res += adjustment.shift;
       if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         for (int j = 0; j < M; ++j) {
           post_res[j] = wrap_angle(post_res[j]);
@@ -574,6 +586,7 @@ void process_direction_sensor(
     }
     record_measurement_diagnostics<M>(*output, row, residual, innovation,
                                       post_res, gain);
+    adjustment.mask(row, *output);
   }
 }
 
@@ -658,22 +671,33 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         const Eigen::Vector3d observed = observed_seg;
         const Q mount_q =
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-        const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+        Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+        const Eigen::Matrix3d original_mount = mount;
 
         // A fixed bias shifts only the mean. Rotate deviations directly.
         const Eigen::Vector3d z_mean = mount * w + sensor.bias;
-        const Eigen::Matrix<double, kSigmaCount, 3> dz_pts =
-            dx_pts.rightCols<3>() * mount.transpose();
-        const Eigen::Vector3d residual = observed - z_mean;
-        const Eigen::Matrix3d r = sensor_noise_matrix<3>(sensor);
+        Eigen::Matrix<double, kSigmaCount, 3> dz_pts = dx_pts.rightCols<3>() * mount.transpose();
+        Eigen::Vector3d residual = observed - z_mean;
+        Eigen::Matrix3d r = sensor_noise_matrix<3>(sensor);
 
+        SaturationAdjustment adjustment;
+        if (saturated_vector(sensor, observed)) {
+          adjustment = condition_sigma(sensor, observed, w_c, dz_pts, residual, r, false);
+          if (!adjustment.any())
+            continue;
+          // The Joseph update must use the retained rows of the gyro model.
+          for (int j = 0; j < 3; ++j)
+            if (!adjustment.keep[j])
+              mount.row(j).setZero();
+        }
         Eigen::Matrix3d innovation;
         Eigen::Matrix<double, kDim, 3> gain;
         correct_unscented<3>(q, w, p, dx_pts, dz_pts, w_c, r, residual, innovation, gain, &mount);
         if (output != nullptr) {
-          const Eigen::Vector3d post_res = observed - (mount * w + sensor.bias);
-          record_measurement_diagnostics<3>(*output, row, residual, innovation,
-                                            post_res, gain);
+          const Eigen::Vector3d post_res =
+              observed + adjustment.shift - (original_mount * w + sensor.bias);
+          record_measurement_diagnostics<3>(*output, row, residual, innovation, post_res, gain);
+          adjustment.mask(row, *output);
         }
       } else if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
         const Eigen::Vector4d observed = observed_seg;

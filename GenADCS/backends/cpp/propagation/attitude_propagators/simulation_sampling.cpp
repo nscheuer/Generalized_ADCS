@@ -117,6 +117,12 @@ void SimulationSampler::load_devices(const est::AttitudeEstimator *candidate) {
   std::vector<est::Sensor> next = devices_of(candidate);
   for (std::size_t i = 0; i < next.size() && i < devices_.size(); ++i)
     next[i].enabled = devices_[i].enabled;
+  if (candidate) {
+    for (auto &sensor : next) {
+      sensor.saturation_policy = candidate->saturation.code;
+      sensor.saturation_inflation = candidate->saturation.inflation.value_or(1.0);
+    }
+  }
   devices_ = std::move(next);
 }
 SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,

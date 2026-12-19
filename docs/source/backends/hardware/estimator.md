@@ -289,6 +289,85 @@ A star tracker reading of `[0, 0, 0, 0]` has no attitude. The Kalman filters ski
 
 A fine Sun or fine Earth sensor reading that is finite is always used by the UKFs (sequential, batched, square-root and augmented): the reading is the gate, and their sigma points are not tested against the field of view. A sensor with a finite reading that still cannot be used (a predicted measurement that is not finite, or a singular innovation covariance) is skipped and counted (see below).
 
+## Gyroscope and magnetometer limits
+
+A reading of +250°/s from a gyro with a ±250°/s range means that its
+**noisy, biased signal** reached at least +250°/s. The spacecraft could be
+turning more slowly or much faster. In sensor coordinates the simulation uses
+
+$$
+u = h(x) + b + v, \qquad v\sim\mathcal N(0,R), \qquad
+y_i = \min(L,\max(-L,u_i)).
+$$
+
+Here $h$ includes the mounting rotation, $b$ is the current sensor bias and
+$L$ is the component limit. The gyro measures angular rate. The magnetometer
+measures the rotated local magnetic field. Neither device subtracts the
+simulated bias from the reported reading. A filter uses its own calibration
+or, for an augmented filter with `estimate_bias=True` on the device, its
+bias state. Bias uncertainty then contributes to the innovation covariance.
+
+For example, take a rate of 249°/s, a bias of +1°/s and Gaussian noise with
+standard deviation 1°/s. Half the samples hit the upper limit. Ignoring the
+distant lower limit, the mean reading is $250-1/\sqrt{2\pi}$, about
+249.60°/s. Subtracting even a perfectly known bias afterwards gives
+248.60°/s. The missing positive fluctuations explain the remaining error.
+
+Set `saturation_policy` on each attitude Kalman filter. It applies to both
+devices in a simulation. A component at or beyond the filter's modeled
+limit counts as saturated. If the actual sensor range is narrower than
+the modeled range, the filter can miss a saturation.
+
+| Policy | Effect at a limit |
+|---|---|
+| `"discard"` (default) | Ignore that axis and retain the other axes and their mutual noise covariance. If all axes saturate, there is no correction from this instrument. |
+| `"censored"` | Use the one-sided information that the noisy signal reached or exceeded the bound. |
+| `"as_reported"` | Reproduce the previous ordinary update, including the previous clipping of magnetic predictions. A precise sensor can pull the estimated rate to the limit even when the prior was accurate. |
+| `"inflate"` | Use the reported value with increased variance. Supply a finite variance multiplier `saturation_inflation` greater than one. A factor of 100 multiplies the standard deviation by 10. |
+
+For example, pass `saturation_policy="censored"` to `AttitudeMEKF(...)`.
+For a sensitivity study pass `saturation_policy="inflate", saturation_inflation=100.0`.
+Inflation scales both corresponding rows and columns of $R$ by the square
+root of the multiplier. It retains correlations but can still create a
+large erroneous correction. There is no generally correct multiplier.
+
+All policies leave the recorded sensor samples unchanged. Except in
+`"as_reported"`, an interior reading updates the filter against the
+**unclipped prediction**, even when that prediction is outside the range.
+This lets an erroneous magnetic bias recover. Saved configurations from
+before these options replay with `"as_reported"`. Direct low-level kernel
+calls with unconfigured sensor tables also retain the previous behavior.
+
+### One-sided correction
+
+First condition on the in-range components of this observation, including
+their correlations with the clipped component. Write $X$ for the error
+state, $U$ for the remaining scalar signal with mean $m$ and variance $s^2$,
+and $c=\operatorname{Cov}(X,U)$. For a lower rail negate both $U$ and $c$
+and use the positive limit. Under a joint Gaussian approximation let
+
+$$
+a = (L-m)/s, \qquad \lambda=\phi(a)/(1-\Phi(a)),
+$$
+
+where $\phi$ and $\Phi$ are the standard normal density and distribution
+function. Conditioning on $U\ge L$ gives the changes
+
+$$
+\Delta\hat X = (c/s)\lambda, \qquad
+\Delta P = -(cc^T/s^2)\lambda(\lambda-a).
+$$
+
+These are the conditional moments of one Gaussian bound. The implementation
+uses stable truncated-normal moments and an equivalent scalar measurement so
+the existing covariance and square-root updates can be used. EKFs obtain
+the joint moments by linearization and UKFs use sigma points. With multiple
+saturated components the filter approximates the distribution by a Gaussian
+after each bound in sensor x, y, z order. Batched updates form these moments
+per instrument before assembling the joint update. A censored update's
+effective innovation statistic does not have the usual Gaussian chi-square
+interpretation. See [Loumponias and Tsaklidis on censored measurements](https://doi.org/10.1080/02664763.2020.1810645).
+
 ## Singular innovation covariance
 
 Every filter and backend uses one test before it solves with an innovation covariance $\mathbf{S}$. $\mathbf{S}$ is first scaled to a unit diagonal, $\hat{\mathbf{S}} = \mathbf{D}\mathbf{S}\mathbf{D}$ with $\mathbf{D} = \operatorname{diag}(\mathbf{S})^{-1/2}$, so the test does not depend on the units of the readings. $\mathbf{S}$ counts as singular when it is not finite, has a non-positive diagonal entry, or has a Cholesky pivot of $\hat{\mathbf{S}}$ at or below $10^{-12}$ (about 4500 machine epsilons). A sequential filter then skips that reading. The batched UKF keeps the sensor blocks in sensor order while the kept rows pass the test, and drops only the blocks that fail. A simulation counts the skipped readings of each sensor in the result field `skipped_measurements` and raises one `RuntimeWarning` at the first. A direct call to a filter step raises a `RuntimeWarning` for each, `measurement update of sensor i skipped (singular innovation covariance or non-finite prediction)`. The text is the same on all three backends. The square-root filters apply the same test to their factor: $S_{z,ii}^2 / \sum_j S_{z,ij}^2$ is the same scaled pivot.
