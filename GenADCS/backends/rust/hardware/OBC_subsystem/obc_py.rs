@@ -830,6 +830,7 @@ impl PyNot {
     }
 }
 
+/// Trigger that holds only when the enclosed condition has no definite result on this tick.
 #[pyclass(name = "Unavailable", extends = PyTrigger)]
 pub struct PyUnavailable {
     pub(crate) inner: NativeUnavailable,
