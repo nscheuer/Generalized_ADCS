@@ -186,12 +186,15 @@ void test_mtq_pinv_and_rw_null_basis_generalizability() {
 
   SensorConfig sc;
   Eigen::VectorXd ctrl_work = init_controller_work();
-  step_controller(idx, 0.05,
-                  Eigen::Vector4d(std::cos(0.1), std::sin(0.1), 0.0, 0.0),
-                  Eigen::Vector3d(0.05, -0.02, 0.01),
-                  Eigen::Vector4d(1.0, 0.0, 0.0, 0.0), Eigen::Vector3d::Zero(),
-                  Eigen::VectorXd::Constant(5, 0.1), Eigen::VectorXd::Zero(0),
-                  sc, rt, ctrl_work, rw_cmd, dipole_cmd);
+  const auto output =
+      step_controller(idx, 0.05, Eigen::Vector4d(std::cos(0.1), std::sin(0.1), 0.0, 0.0),
+                      Eigen::Vector3d(0.05, -0.02, 0.01), Eigen::Vector4d(1.0, 0.0, 0.0, 0.0),
+                      Eigen::Vector3d::Zero(), Eigen::VectorXd::Constant(5, 0.1),
+                      Eigen::VectorXd::Zero(0), sc, rt, ctrl_work, rw_cmd, dipole_cmd);
+  CHECK(output.feedforward_torque.isZero());
+  CHECK(output.feedforward_attitude == Eigen::Vector4d(1.0, 0.0, 0.0, 0.0));
+  CHECK(output.feedforward_rate.isZero());
+  CHECK(output.reference_torque.norm() > 0.0);
   CHECK(rw_cmd[1] == 0.0 && rw_cmd[3] == 0.0);
 
   rw_en[3] = true;

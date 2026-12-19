@@ -10,12 +10,21 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._runtime_spec import SENSOR_MAGNETOMETER
+
 from .controller import CTRL_BDOT, Controller, allocate_dipoles, read_first_sensor_body
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
         SensorConfig,
     )
+
+
+# B-dot shares the numeric workspace with custom laws. Resetting the controller
+# clears the whole workspace. A sensor dropout invalidates just the last sample.
+_PREVIOUS_FIELD = slice(0, 3)
+_INITIALISED = 3
+WORK_SIZE = _INITIALISED + 1
 
 
 @njit(cache=True, nogil=True)
@@ -30,20 +39,20 @@ def step(
     dipole_commands: np.ndarray,
 ) -> None:
     """Compute B-dot magnetorquer commands: ``m = -gain * dB_body / dt``."""
-    ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
+    ok_mag, b_body = read_first_sensor_body(SENSOR_MAGNETOMETER, readings, sensor_config)
     if not ok_mag:
-        ctrl_work[3] = 0.0
+        ctrl_work[_INITIALISED] = 0.0
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return
-    if ctrl_work[3] == 0.0 or dt_ctrl <= 0.0:
-        ctrl_work[0:3] = b_body
-        ctrl_work[3] = 1.0
+    if ctrl_work[_INITIALISED] == 0.0 or dt_ctrl <= 0.0:
+        ctrl_work[_PREVIOUS_FIELD] = b_body
+        ctrl_work[_INITIALISED] = 1.0
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return
-    b_dot = (b_body - ctrl_work[0:3]) / dt_ctrl
-    ctrl_work[0:3] = b_body
+    b_dot = (b_body - ctrl_work[_PREVIOUS_FIELD]) / dt_ctrl
+    ctrl_work[_PREVIOUS_FIELD] = b_body
     dipole_body = -gain * b_dot
     allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
 

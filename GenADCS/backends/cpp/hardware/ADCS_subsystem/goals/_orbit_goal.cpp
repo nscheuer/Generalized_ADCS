@@ -1,3 +1,5 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "_orbit_goal.hpp"
 
 #include "environment/ephemeris/de421/de421.hpp"
@@ -168,8 +170,8 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
   }
   validate_reference_state(state);
 
-  const Vector3 position = state.segment<3>(7);
-  const Vector3 velocity = state.segment<3>(10);
+  const Vector3 position = state.segment<3>(layout::POSITION);
+  const Vector3 velocity = state.segment<3>(layout::VELOCITY);
   const detail::OrbitAxes axes =
       detail::orbit_axes(position, velocity, runtime.mu);
   const Vector3 &acceleration = axes.acceleration;

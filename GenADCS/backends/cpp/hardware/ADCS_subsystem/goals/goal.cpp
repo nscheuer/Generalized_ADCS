@@ -1,3 +1,5 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "goal.hpp"
 
 #include "helpers/math/rotations/rotation_types.hpp"
@@ -10,7 +12,7 @@
 namespace omni::hardware::goals {
 
 void validate_reference_state(const Eigen::Ref<const Eigen::VectorXd> &state) {
-  if (state.size() < 13 || !state.allFinite()) {
+  if (state.size() < layout::BASE_SIZE || !state.allFinite()) {
     throw std::invalid_argument(
         "goal state must have a finite 13-element spacecraft-state prefix");
   }

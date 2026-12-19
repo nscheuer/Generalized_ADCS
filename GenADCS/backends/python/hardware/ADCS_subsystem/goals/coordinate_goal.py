@@ -14,6 +14,7 @@ from GenADCS.backends.python.helpers.math.frames.conversions import (
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared.earth_constants import (
     EARTH_EQUATORIAL_RADIUS_M,
     WGS84_INVERSE_FLATTENING,
@@ -278,8 +279,8 @@ def _coordinate_reference(
     complete Earth-orientation matrix (GMST, precession, nutation) and the
     spacecraft along its two-body orbit.
     """
-    position = state[7:10]
-    velocity = state[10:13]
+    position = state[layout.POSITION]
+    velocity = state[layout.VELOCITY]
     radius = np.linalg.norm(position)
     if radius == 0.0:
         raise ValueError("coordinate goal is undefined at zero position")
@@ -325,8 +326,8 @@ def _coordinate_fmc_rate(
     roll is free as in :func:`pointing_reference` and the rate is that of the
     line of sight alone.
     """
-    position_gcrf = state[7:10]
-    velocity_gcrf = state[10:13]
+    position_gcrf = state[layout.POSITION]
+    velocity_gcrf = state[layout.VELOCITY]
     if np.linalg.norm(position_gcrf) == 0.0:
         raise ValueError("coordinate FMC goal is undefined at zero position")
     # Work in the inertial frame that coincides with the Earth-fixed frame now.

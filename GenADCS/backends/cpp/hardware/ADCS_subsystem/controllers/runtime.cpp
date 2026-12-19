@@ -224,7 +224,7 @@ void validate_desaturation_targets(
   }
 }
 
-Eigen::VectorXd init_controller_work() { return Eigen::VectorXd::Zero(4); }
+Eigen::VectorXd init_controller_work() { return Eigen::VectorXd::Zero(BDotMemory::width); }
 
 void sync_actuator_enable(const std::vector<bool> &rw_enabled,
                           const std::vector<bool> &mtq_enabled,
@@ -322,7 +322,7 @@ void sync_actuator_enable(const std::vector<bool> &rw_enabled,
   }
 }
 
-std::tuple<Eigen::Vector3d, Eigen::Vector4d, Eigen::Vector3d, Eigen::Vector3d>
+ControllerOutput
 step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
                 const Eigen::Vector3d &omega, const Eigen::Vector4d &q_goal,
                 const Eigen::Vector3d &w_goal,

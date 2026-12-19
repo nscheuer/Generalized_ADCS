@@ -36,6 +36,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_and_rate_inertial_tesla,
 )
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._runtime_spec import (
     MAGNETIC_CHAOS8,
     MAGNETIC_IGRF14,
@@ -64,8 +65,8 @@ def _bfield_reference(
     velocity). Returns the scalar-first body-from-inertial quaternion and the
     body-frame reference rate.
     """
-    position = state[7:10]
-    velocity = state[10:13]
+    position = state[layout.POSITION]
+    velocity = state[layout.VELOCITY]
     radial, radial_dot, tangent, tangent_dot, acceleration = orbit_axes(position, velocity, mu)
     if np.linalg.norm(b_eci) <= 0.0:
         raise ValueError("magnetic field vector must be nonzero")
@@ -144,8 +145,8 @@ def _bfield_goal(
     constrain_roll: bool = False,
 ):
     """Model-driven reference: B and its exact rate, then the frame."""
-    position = np.ascontiguousarray(state[7:10])
-    velocity = np.ascontiguousarray(state[10:13])
+    position = np.ascontiguousarray(state[layout.POSITION])
+    velocity = np.ascontiguousarray(state[layout.VELOCITY])
     if np.linalg.norm(position) <= 0.0:
         raise ValueError("orbital frame is undefined at zero position")
     b, b_dot = _runtime_field_and_rate(position, velocity, epoch_jd, runtime)

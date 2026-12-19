@@ -21,7 +21,7 @@ using namespace omni::hardware::estimator;
 
 namespace {
 Eigen::Matrix<double, 6, 1> to_inertia_vec6(py::handle value) {
-  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
   if (!arr) {
     throw std::invalid_argument("inertia must be a 3x3 symmetric matrix or 6-vector");
   }
@@ -60,7 +60,7 @@ Eigen::Matrix<double, 6, 1> to_inertia_vec6(py::handle value) {
 
 template <int Size>
 Eigen::Matrix<double, Size, 1> to_psd_fixed(py::handle value, const char *name) {
-  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
   if (!arr) {
     throw std::invalid_argument(std::string(name) + " must be a scalar, vector, or matrix");
   }
@@ -107,7 +107,7 @@ Eigen::Matrix<double, Size, 1> to_psd_fixed(py::handle value, const char *name) 
 
 void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
                     Eigen::VectorXd &vec_val) {
-  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
   if (!arr) {
     throw std::invalid_argument("sensor_bias_psd must be a scalar, vector, or matrix");
   }
@@ -160,11 +160,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                        py::object initial_inertia, py::object inertia_psd,
                        bool estimate_residual_dipole,
                        std::optional<Eigen::Vector3d> initial_residual_dipole,
-                       py::object residual_dipole_psd,
-                       bool estimate_external_torque,
+                       py::object residual_dipole_psd, bool estimate_external_torque,
                        std::optional<Eigen::Vector3d> initial_external_torque,
-                       py::object external_torque_psd,
-                       std::optional<Eigen::Matrix3d> inertia,
+                       py::object external_torque_psd, std::optional<Eigen::Matrix3d> inertia,
                        py::object record_obj, const std::string &propagation,
                        std::vector<std::string> disturbance_torques,
                        std::optional<Eigen::VectorXd> control_noise) {
@@ -208,28 +206,20 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
              }
 
              return AugmentedAttitudeMEKF(
-                 q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec,
-                 initial_sensor_bias, estimate_inertia, init_j, j_psd,
-                 estimate_residual_dipole, initial_residual_dipole, d_psd,
-                 estimate_external_torque, initial_external_torque, t_psd,
-                 inertia, record, propagation,
-                 std::move(disturbance_torques), std::move(control_noise));
+                 q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec, initial_sensor_bias,
+                 estimate_inertia, init_j, j_psd, estimate_residual_dipole, initial_residual_dipole,
+                 d_psd, estimate_external_torque, initial_external_torque, t_psd, inertia, record,
+                 propagation, std::move(disturbance_torques), std::move(control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
-           py::arg("acceleration_psd"), py::kw_only(),
-           py::arg("sensor_bias_psd") = 0.0,
-           py::arg("initial_sensor_bias") = std::nullopt,
-           py::arg("estimate_inertia") = false,
-           py::arg("initial_inertia") = py::none(),
-           py::arg("inertia_psd") = 0.0,
+           py::arg("acceleration_psd"), py::kw_only(), py::arg("sensor_bias_psd") = 0.0,
+           py::arg("initial_sensor_bias") = std::nullopt, py::arg("estimate_inertia") = false,
+           py::arg("initial_inertia") = py::none(), py::arg("inertia_psd") = 0.0,
            py::arg("estimate_residual_dipole") = false,
-           py::arg("initial_residual_dipole") = std::nullopt,
-           py::arg("residual_dipole_psd") = 0.0,
+           py::arg("initial_residual_dipole") = std::nullopt, py::arg("residual_dipole_psd") = 0.0,
            py::arg("estimate_external_torque") = false,
-           py::arg("initial_external_torque") = std::nullopt,
-           py::arg("external_torque_psd") = 0.0,
-           py::arg("inertia") = std::nullopt,
-           py::arg("record") = py::tuple(),
+           py::arg("initial_external_torque") = std::nullopt, py::arg("external_torque_psd") = 0.0,
+           py::arg("inertia") = std::nullopt, py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("disturbance_torques") = std::vector<std::string>{},
            py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
@@ -250,32 +240,26 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                                }
                                return py::cast(self.sensor_bias_psd_vec);
                              })
-      .def_readonly("initial_sensor_bias",
-                    &AugmentedAttitudeMEKF::initial_sensor_bias)
+      .def_readonly("initial_sensor_bias", &AugmentedAttitudeMEKF::initial_sensor_bias)
       .def_readonly("estimate_inertia", &AugmentedAttitudeMEKF::estimate_inertia)
       .def_readonly("initial_inertia", &AugmentedAttitudeMEKF::initial_inertia)
       .def_readonly("inertia_psd", &AugmentedAttitudeMEKF::inertia_psd)
-      .def_readonly("estimate_residual_dipole",
-                    &AugmentedAttitudeMEKF::estimate_residual_dipole)
-      .def_readonly("initial_residual_dipole",
-                    &AugmentedAttitudeMEKF::initial_residual_dipole)
-      .def_readonly("residual_dipole_psd",
-                    &AugmentedAttitudeMEKF::residual_dipole_psd)
-      .def_readonly("estimate_external_torque",
-                    &AugmentedAttitudeMEKF::estimate_external_torque)
-      .def_readonly("initial_external_torque",
-                    &AugmentedAttitudeMEKF::initial_external_torque)
-      .def_readonly("external_torque_psd",
-                    &AugmentedAttitudeMEKF::external_torque_psd)
+      .def_readonly("estimate_residual_dipole", &AugmentedAttitudeMEKF::estimate_residual_dipole)
+      .def_readonly("initial_residual_dipole", &AugmentedAttitudeMEKF::initial_residual_dipole)
+      .def_readonly("residual_dipole_psd", &AugmentedAttitudeMEKF::residual_dipole_psd)
+      .def_readonly("estimate_external_torque", &AugmentedAttitudeMEKF::estimate_external_torque)
+      .def_readonly("initial_external_torque", &AugmentedAttitudeMEKF::initial_external_torque)
+      .def_readonly("external_torque_psd", &AugmentedAttitudeMEKF::external_torque_psd)
       .def_readonly("inertia", &AugmentedAttitudeMEKF::inertia)
       .def(
           "build_augmented_config",
           [](const AugmentedAttitudeMEKF &self, const std::vector<Sensor> &sensors,
              std::optional<Eigen::Matrix3d> satellite_inertia) {
             auto cfg = self.build_augmented_config(sensors, satellite_inertia);
+            const auto packed = cfg.aug_meta.packed();
             Eigen::Matrix<Eigen::Index, 8, 1> meta;
             for (int i = 0; i < 8; ++i) {
-              meta[i] = cfg.aug_meta[static_cast<std::size_t>(i)];
+              meta[i] = packed[static_cast<std::size_t>(i)];
             }
             return py::make_tuple(cfg.aug_state, cfg.aug_psd, meta, cfg.sensor_bias_map,
                                   cfg.nominal_inertia);
@@ -292,7 +276,7 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "predict_augmented",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
          Eigen::Matrix3d acceleration_psd, Eigen::VectorXd aug_psd,
-         std::array<Eigen::Index, 8> aug_meta, Eigen::Matrix3d nominal_inertia,
+         AugmentedLayout::Packed aug_meta, Eigen::Matrix3d nominal_inertia,
          Eigen::Vector3d applied_torque, Eigen::Vector3d wheel_momentum,
          Eigen::Vector3d mag_field_i, double dt) {
         auto s = AugmentedAttitudeMEKF::predict_augmented(
@@ -326,18 +310,34 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "the rate error and aug_state, and r_cov the measurement noise covariance. The update "
       "uses the Joseph form and resets the attitude error into q.");
 
-  m.def("omega_dot", &omega_dot,
-        "Body angular acceleration (rad/s^2) of the standalone augmented MEKF for the scalar-first "
-        "quaternion q (GCRF to body), body rate w (rad/s), augmented state and held inputs.",
-        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
-        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
-        py::arg("mag_field_i"));
-  m.def("omega_dot_jacobian", &omega_dot_jacobian,
-        "Derivative of omega_dot with respect to the attitude error, body rate and augmented "
-        "parameters, 3 x (6 + n), in the left attitude error convention.",
-        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
-        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
-        py::arg("mag_field_i"));
+  m.def(
+      "omega_dot",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const AugmentedLayout::Packed &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i) {
+        return omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
+                         mag_field_i);
+      },
+      "Body angular acceleration (rad/s^2) of the standalone augmented MEKF for the scalar-first "
+      "quaternion q (GCRF to body), body rate w (rad/s), augmented state and held inputs.",
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"));
+  m.def(
+      "omega_dot_jacobian",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const AugmentedLayout::Packed &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i) {
+        return omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                                  wheel_momentum, mag_field_i);
+      },
+      "Derivative of omega_dot with respect to the attitude error, body rate and augmented "
+      "parameters, 3 x (6 + n), in the left attitude error convention.",
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"));
 
   // The simulation's process model at the step start with the augmented
   // parameters `state`: (angular acceleration, its Jacobian
@@ -499,12 +499,12 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "step_augmented",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
          Eigen::Matrix3d acceleration_psd, Eigen::VectorXd aug_psd,
-         std::array<Eigen::Index, 8> aug_meta,
+         AugmentedLayout::Packed aug_meta,
          Eigen::Matrix<Eigen::Index, Eigen::Dynamic, Eigen::Dynamic> sensor_bias_map,
          Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
          Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
          std::vector<Sensor> sensors, std::optional<Eigen::Vector3d> mag_field_i) {
-        check_bias_map(sensor_bias_map, sensors, aug_meta[0]);
+        check_bias_map(sensor_bias_map, sensors, AugmentedLayout(aug_meta).n_bias);
         const CountedSensors counted(std::move(sensors));
         auto s = AugmentedAttitudeMEKF::step_augmented(
             q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,

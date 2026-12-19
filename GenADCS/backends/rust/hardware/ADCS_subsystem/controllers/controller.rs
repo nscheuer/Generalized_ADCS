@@ -8,6 +8,30 @@ pub use crate::runtime_codes::{
     CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
 };
 
+/// Logged values. Wheel and dipole commands are written separately in place.
+#[derive(Clone, Copy, Debug)]
+pub struct ControllerOutput {
+    pub feedforward_torque: [f64; 3],
+    pub feedforward_attitude: [f64; 4],
+    pub feedforward_rate: [f64; 3],
+    pub reference_torque: [f64; 3],
+}
+
+impl ControllerOutput {
+    pub(super) fn without_feedforward(
+        attitude: [f64; 4],
+        rate: [f64; 3],
+        reference_torque: [f64; 3],
+    ) -> Self {
+        Self {
+            feedforward_torque: [f64::NAN; 3],
+            feedforward_attitude: attitude,
+            feedforward_rate: rate,
+            reference_torque,
+        }
+    }
+}
+
 pub(super) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],

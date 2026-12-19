@@ -1,3 +1,5 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "coordinate_fmc_goal.hpp"
 
 #include "../../../helpers/earth_constants.hpp"
@@ -218,8 +220,8 @@ GoalReference CoordinateFMCGoal::reference(
   if (!std::isfinite(epoch_jd)) {
     throw std::invalid_argument("epoch_jd must be finite");
   }
-  const Vector3 position_gcrf = state.segment<3>(7);
-  const Vector3 velocity_gcrf = state.segment<3>(10);
+  const Vector3 position_gcrf = state.segment<3>(layout::POSITION);
+  const Vector3 velocity_gcrf = state.segment<3>(layout::VELOCITY);
   if (position_gcrf.norm() == 0.0) {
     throw std::invalid_argument(
         "coordinate FMC goal is undefined at zero position");

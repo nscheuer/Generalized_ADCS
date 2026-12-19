@@ -35,6 +35,14 @@ int main() {
   const Eigen::Vector3d zero3 = Eigen::Vector3d::Zero();
   const Eigen::Vector3d nan3 = Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
 
+  const AugmentedLayout::Packed wire{3, 1, 3, 1, 9, 1, 12, 15};
+  const AugmentedLayout decoded(wire);
+  CHECK(decoded.n_bias == 3 && decoded.n_aug == 15);
+  CHECK(decoded.estimate_inertia && decoded.idx_inertia == 3);
+  CHECK(decoded.estimate_residual_dipole && decoded.idx_dipole == 9);
+  CHECK(decoded.estimate_external_torque && decoded.idx_torque == 12);
+  CHECK(decoded.packed() == wire);
+
   const Eigen::VectorXd aug0(0);
   const Eigen::VectorXd aug_psd0(0);
   const std::array<Eigen::Index, 8> meta0{0, 0, 0, 0, 0, 0, 0, 0};
@@ -304,9 +312,9 @@ int main() {
     const AugmentedAttitudeMEKF mekf9(q, w, p9, accel_psd);
     const AugmentedAttitudeUKF ukf9(q, w, p9, accel_psd);
     const AugmentedAttitudeSRUKF srukf9(q, w, p9, accel_psd);
-    CHECK(mekf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
-    CHECK(ukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
-    CHECK(srukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
+    CHECK(mekf9.build_augmented_config({biased_gyro}).aug_meta.n_bias == 3);
+    CHECK(ukf9.build_augmented_config({biased_gyro}).aug_meta.n_bias == 3);
+    CHECK(srukf9.build_augmented_config({biased_gyro}).aug_meta.n_bias == 3);
   }
 
   // 9. With estimate_inertia=true, raw motor commands subtract rotor spin-axis
@@ -314,7 +322,7 @@ int main() {
   {
     Eigen::VectorXd state(6);
     state << 0.05, 0.06, 0.07, 0.0, 0.0, 0.0;
-    const AugmentedProcess::Layout layout{0, 1, 0, 0, 0, 0, 0};
+    const AugmentedProcess::Layout layout{AugmentedLayout::Packed{0, 1, 0, 0, 0, 0, 0}};
     Eigen::MatrixXd wheel_axes(1, 3);
     wheel_axes << 1.0, 0.0, 0.0;
     ProcessEnvironment env = ProcessEnvironment::Constant(std::numeric_limits<double>::quiet_NaN());

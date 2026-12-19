@@ -1,3 +1,5 @@
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "simulation_sampling.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.hpp"
@@ -18,6 +20,7 @@
 #include <utility>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace est = omni::hardware::estimator;
 void OnboardInputs::missing(double time, const char *subsystem, const std::string &mode,
                             const std::string &reason) const {
@@ -286,11 +289,10 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
                                                std::max<Eigen::Index>(p_max, 6);
     if (shared) {
       const auto &meta = shared->aug_meta;
-      const std::map<std::string, Eigen::Index> widths{
-          {"estimated_sensor_biases", meta[0]},
-          {"estimated_inertia", 6},
-          {"estimated_residual_dipole", 3},
-          {"estimated_external_torque", 3}};
+      const std::map<std::string, Eigen::Index> widths{{"estimated_sensor_biases", meta.n_bias},
+                                                       {"estimated_inertia", 6},
+                                                       {"estimated_residual_dipole", 3},
+                                                       {"estimated_external_torque", 3}};
       for (const auto &[name, width] : widths)
         if (est_fields_.count(name))
           output_widths_[name] = width;
@@ -419,12 +421,10 @@ void SimulationSampler::allocate_estimator_fields() {
       fields.insert(name);
   }
   auto diagnostics =
-      is_augmented
-          ? est::AugmentedAttitudeMEKF::allocate_samples(
-                1, fields, aug_config_.aug_meta[0],
-                aug_estimate_.covariance.size())
-      : ekf_ ? est::AttitudeEKF::allocate_samples(1, fields)
-      : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, fields)
+      is_augmented ? est::AugmentedAttitudeMEKF::allocate_samples(
+                         1, fields, aug_config_.aug_meta.n_bias, aug_estimate_.covariance.size())
+      : ekf_         ? est::AttitudeEKF::allocate_samples(1, fields)
+      : ukf_         ? est::AttitudeSequentialUKF::allocate_samples(1, fields)
       : batched_ukf_ ? est::AttitudeBatchedUKF::allocate_samples(1, fields)
       : srukf_ ? est::AttitudeSequentialSRUKF::allocate_samples(1, fields)
                : est::AttitudeMEKF::allocate_samples(1, fields);
@@ -564,7 +564,8 @@ void SimulationSampler::remember_thruster_switch(
 bool SimulationSampler::uses_wheel_impulse() const {
   const auto &layout = aug_config_.aug_meta;
   return (aug_mekf_ || aug_ukf_ || aug_srukf_) &&
-         (layout[1] || layout[3] || layout[5]);
+         (layout.estimate_inertia || layout.estimate_residual_dipole ||
+          layout.estimate_external_torque);
 }
 
 void SimulationSampler::predict_augmented_interval(
@@ -639,16 +640,15 @@ bool SimulationSampler::missing_attitude_orbit(double time) const {
   // A fix acquired now cannot supply the environment for earlier thrust intervals.
   if (uses_environment && (process_->flags & est::kThruster))
     for (const auto &boundary : thruster_boundaries_)
-      if (boundary.time < time && !boundary.state.segment<6>(7).allFinite())
+      if (boundary.time < time && !boundary.state.segment<6>(layout::POSITION).allFinite())
         return true;
   if (!missing_orbit())
     return false;
-  const bool magnetic_prediction =
-      !process_ && (aug_mekf_ || aug_ukf_ || aug_srukf_) &&
-      (aug_config_.aug_meta[3] == 1 || !runtime_.requested_dipole().isZero(0.0));
+  const bool magnetic_prediction = !process_ && (aug_mekf_ || aug_ukf_ || aug_srukf_) &&
+                                   (aug_config_.aug_meta.estimate_residual_dipole == 1 ||
+                                    !runtime_.requested_dipole().isZero(0.0));
   if (uses_environment || magnetic_prediction)
     return true;
-  namespace layout = omni::hardware::layout;
   return std::any_of(devices_.begin(), devices_.end(), [](const auto &device) {
     return device.enabled &&
            (device.code == layout::MAGNETOMETER || device.code == layout::COARSE_SUN_SENSOR ||
@@ -657,7 +657,8 @@ bool SimulationSampler::missing_attitude_orbit(double time) const {
 }
 
 void SimulationSampler::sample(const Vector &state, double time, std::uint64_t tick, int mode) {
-  if (previous_wheel_momenta_.size() > 0 && state.size() < 13 + previous_wheel_momenta_.size())
+  if (previous_wheel_momenta_.size() > 0 &&
+      state.size() < layout::BASE_SIZE + previous_wheel_momenta_.size())
     throw std::invalid_argument("missing wheel momenta in estimator state");
   for (auto &[name, values] : scratch_)
     values.setConstant(std::numeric_limits<double>::quiet_NaN());
@@ -686,7 +687,7 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
     blocked = true;
   }
   if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
-    previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
+    previous_wheel_momenta_ = state.segment(layout::BASE_SIZE, previous_wheel_momenta_.size());
   if (estimator_ && !blocked) {
     const bool skipped_before = any_skipped();
     try {
@@ -708,7 +709,7 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
         if (auto it = scratch_.find(name); it != scratch_.end())
           it->second.setConstant(std::numeric_limits<double>::quiet_NaN());
       if (previous_wheel_momenta_.size() > 0)
-        previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
+        previous_wheel_momenta_ = state.segment(layout::BASE_SIZE, previous_wheel_momenta_.size());
     }
     if (!skipped_before)
       report_first_skip(time);
@@ -834,11 +835,12 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                              const std::vector<bool> &enabled) {
       const auto n_w = runtime_.requested_wheel().size();
       Vector momentum = Vector::Zero(n_w);
-      for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
-        momentum[i] = y[13 + i];
+      for (Eigen::Index i = 0; i < n_w && layout::BASE_SIZE + i < y.size(); ++i)
+        momentum[i] = y[layout::BASE_SIZE + i];
       // Earlier thruster boundaries carry the orbit available then. A change
       // on this tick uses the new fix with the previous commands.
-      const est::orbit::Vector6 nav = end_time == time ? orbit : y.segment<6>(7).eval();
+      const est::orbit::Vector6 nav =
+          end_time == time ? orbit : y.segment<6>(layout::POSITION).eval();
       auto env = estimator_environment(runtime_, nav, epoch_ + end_time / 86400.0, process_->flags);
       if (use_thrusters)
         env.segment<3>(14) =
@@ -1007,7 +1009,7 @@ SimulationSampler::orbit_reference(const Vector &state) const {
     return orbit_estimate_.state();
   if (missing_orbit())
     return est::orbit::Vector6::Constant(std::numeric_limits<double>::quiet_NaN());
-  return state.segment<6>(7);
+  return state.segment<6>(layout::POSITION);
 }
 void SimulationSampler::require_controller_orbit(int mode) const {
   if (orbit_estimator_ && use_estimated_orbit_ && !orbit_estimate_.valid) {
@@ -1021,7 +1023,7 @@ void SimulationSampler::require_controller_orbit(int mode) const {
 
 Vector SimulationSampler::goal_state(const Vector &state) const {
   Vector out = state;
-  out.segment<6>(7) = orbit_reference(state);
+  out.segment<6>(layout::POSITION) = orbit_reference(state);
   return out;
 }
 void SimulationSampler::record(Eigen::Index row) {
@@ -1124,7 +1126,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
   }
   load_process_model(estimator_);
   if (augmented && process_) {
-    if (aug_config_.aug_meta[3] == 1) {
+    if (aug_config_.aug_meta.estimate_residual_dipole == 1) {
       ensure_magnetic_model();
       process_->flags |= est::kResidualDipole;
     }

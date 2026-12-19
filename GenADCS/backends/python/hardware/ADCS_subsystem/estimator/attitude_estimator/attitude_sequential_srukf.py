@@ -56,6 +56,7 @@ from .innovation import (
     whiten_in_place,
 )
 from .process_model import discrete_noise, propagate
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeSequentialSRUKF(AttitudeFilter):
@@ -723,14 +724,14 @@ def step(
     p_out = s_mat @ s_mat.T
     p_out = 0.5 * (p_out + p_out.T)
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = p_out[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = p_out[3:, 3:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = p_out[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p_out[3:, 3:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = attitude_nees(p_out, error)
+            diagnostics[log_fields.NEES] = attitude_nees(p_out, error)
 
     return q, w, p_out

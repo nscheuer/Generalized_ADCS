@@ -9,6 +9,7 @@ from typing import Any, NamedTuple, cast
 import numpy as np
 from numba import njit, objmode
 
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared.session import _active_session
 
 from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M as _R_EARTH_M
@@ -1197,23 +1198,27 @@ def _eval_cond_rpn(
     stack = np.empty(_CONDITION_STACK_SIZE, dtype=np.int8)
     sp = 0
     w_sq = 0.0
-    for j in range(13, y.size):
+    for j in range(layout.BASE_SIZE, y.size):
         w_sq += y[j] * y[j]
     wheel_norm = np.sqrt(w_sq)
     max_sat = 0.0
-    has_sat = y.size > 13 and obc.rw_max_momentum.size == y.size - 13 and not np.isnan(wheel_norm)
+    has_sat = (
+        y.size > layout.BASE_SIZE
+        and obc.rw_max_momentum.size == y.size - layout.BASE_SIZE
+        and not np.isnan(wheel_norm)
+    )
     if has_sat:
-        n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
+        n_rw_check = min(y.size - layout.BASE_SIZE, obc.rw_max_momentum.size)
         for j in range(n_rw_check):
             h_max = obc.rw_max_momentum[j]
             if h_max > 0.0:
-                sat = abs(y[13 + j]) / h_max
+                sat = abs(y[layout.BASE_SIZE + j]) / h_max
                 if sat > max_sat:
                     max_sat = sat
             else:
                 has_sat = False
                 break
-    r_sat = y[7:10]
+    r_sat = y[layout.POSITION]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
     alt_m = r_norm - _R_EARTH_M
     # Reuse the position within this expression only. The initial view avoids
@@ -1244,10 +1249,14 @@ def _eval_cond_rpn(
             stack[sp] = _condition(ace_rad > param, np.isfinite(ace_rad))
             sp += 1
         elif kind == _COND_WHEEL_ABOVE:
-            stack[sp] = _condition(wheel_norm > param, y.size > 13 and not np.isnan(wheel_norm))
+            stack[sp] = _condition(
+                wheel_norm > param, y.size > layout.BASE_SIZE and not np.isnan(wheel_norm)
+            )
             sp += 1
         elif kind == _COND_WHEEL_BELOW:
-            stack[sp] = _condition(wheel_norm < param, y.size > 13 and not np.isnan(wheel_norm))
+            stack[sp] = _condition(
+                wheel_norm < param, y.size > layout.BASE_SIZE and not np.isnan(wheel_norm)
+            )
             sp += 1
         # NaN means unavailable. A positive overflow exceeds every finite threshold.
         elif kind == _COND_COV_ABOVE:
@@ -1302,7 +1311,7 @@ def _eval_cond_rpn(
                     u_sun_eci = np.array(
                         [sx / s_norm, sy / s_norm, sz / s_norm], dtype=np.float64
                     )
-                    dcm_b_from_i = quaternion_to_dcm(y[0:4])
+                    dcm_b_from_i = quaternion_to_dcm(y[layout.QUATERNION])
                     u_sun_body = dcm_b_from_i @ u_sun_eci
                     s_idx = obc.cond_op_fov_idx[op_i]
                     b = obc.cond_sun_boresights[s_idx]
@@ -1468,7 +1477,8 @@ def _step_obc_core(
         y = onboard_y
     if body_rate < 0.0:
         # Only standalone callers omit the speed. NaN means unavailable.
-        body_rate = _rate_norm(y[4], y[5], y[6])
+        rates = y[layout.RATES]
+        body_rate = _rate_norm(rates[0], rates[1], rates[2])
 
     # 1. Fast FDIR check.
     if obc.fdir_enabled and work[3] == 0.0:
@@ -1481,14 +1491,17 @@ def _step_obc_core(
                 missing = np.isnan(body_rate)
                 tripped = body_rate > limit
             elif mkind == _FDIR_WHEEL_SAT:
-                missing = y.size <= 13 or obc.rw_max_momentum.size != y.size - 13
-                if y.size > 13 and obc.rw_max_momentum.size > 0:
-                    n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
+                missing = (
+                    y.size <= layout.BASE_SIZE
+                    or obc.rw_max_momentum.size != y.size - layout.BASE_SIZE
+                )
+                if y.size > layout.BASE_SIZE and obc.rw_max_momentum.size > 0:
+                    n_rw_check = min(y.size - layout.BASE_SIZE, obc.rw_max_momentum.size)
                     for j in range(n_rw_check):
                         h_max = obc.rw_max_momentum[j]
-                        if h_max <= 0.0 or np.isnan(y[13 + j]):
+                        if h_max <= 0.0 or np.isnan(y[layout.BASE_SIZE + j]):
                             missing = True
-                        elif abs(y[13 + j]) / h_max > limit:
+                        elif abs(y[layout.BASE_SIZE + j]) / h_max > limit:
                             tripped = True
                             break
             elif mkind == _FDIR_ACE:
@@ -1638,11 +1651,11 @@ def _step_obc_core(
     # the next poll. Still run step 4 to seed its HoldFor clocks at entry.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state] if entered_state < 0 else fov_start
-    if fov_start < fov_end and not np.all(np.isfinite(y[7:10])):
+    if fov_start < fov_end and not np.all(np.isfinite(y[layout.POSITION])):
         if work[UNAVAILABLE_SLOT] == 0.0:
             work[UNAVAILABLE_SLOT] = obc.cond_trans_target.size + fov_start + 1
     elif fov_start < fov_end:
-        sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ y[7:10]
+        sat_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ y[layout.POSITION]
         for k in range(fov_start, fov_end):
             in_cone = _visible(sat_ecef, obc.fov_ecef[k], obc.fov_limit_rad[k], True)
             triggered = (not in_cone) if obc.fov_negate[k] else in_cone

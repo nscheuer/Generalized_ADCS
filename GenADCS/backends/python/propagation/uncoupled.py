@@ -5,6 +5,7 @@ import math
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
@@ -369,7 +370,7 @@ def _orbit_after(
     SGP4 is evaluated at the absolute time, so steps do not accumulate error.
     """
     if sgp4_record.size == 0:
-        return keplerian_step(y[7:10], y[10:13], mu, step_dt)
+        return keplerian_step(y[layout.POSITION], y[layout.VELOCITY], mu, step_dt)
     t = elapsed + step_dt
     code, position, velocity = sgp4_gcrf_tsince(
         sgp4_record,
@@ -490,7 +491,7 @@ def _simulate_uncoupled_loop(
                 (runtime.mu, sgp4_record, initial_jd, orbit_elapsed),
             )
         else:
-            y[7:10], y[10:13] = _orbit_after(
+            y[layout.POSITION], y[layout.VELOCITY] = _orbit_after(
                 y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
             )
         check_integration_state(y, runtime.radius)
@@ -869,7 +870,7 @@ def simulate_uncoupled(
         require_sgp4_orbit(runtime, ignore_thruster_force)
         sgp4_record = np.ascontiguousarray(sgp4_record, dtype=np.float64)
         jd, sgp4_residual_s = start_epoch(state.orbit)
-        code, y[7:10], y[10:13] = sgp4_gcrf_tsince(
+        code, y[layout.POSITION], y[layout.VELOCITY] = sgp4_gcrf_tsince(
             sgp4_record, (jd - sgp4_record[EPOCH_JD]) * 1440.0 + sgp4_residual_s / 60.0, jd
         )
         if code:

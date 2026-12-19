@@ -44,14 +44,14 @@ std::vector<LayoutBlock> layout(const AugmentedConfig *config) {
     }
   }
   const auto &meta = config->aug_meta;
-  if (meta[1] != 0) {
-    out.push_back({{EstimateBlockKind::Inertia, -1, 6}, 6 + meta[2]});
+  if (meta.estimate_inertia != 0) {
+    out.push_back({{EstimateBlockKind::Inertia, -1, 6}, 6 + meta.idx_inertia});
   }
-  if (meta[3] != 0) {
-    out.push_back({{EstimateBlockKind::ResidualDipole, -1, 3}, 6 + meta[4]});
+  if (meta.estimate_residual_dipole != 0) {
+    out.push_back({{EstimateBlockKind::ResidualDipole, -1, 3}, 6 + meta.idx_dipole});
   }
-  if (meta[5] != 0) {
-    out.push_back({{EstimateBlockKind::ExternalTorque, -1, 3}, 6 + meta[6]});
+  if (meta.estimate_external_torque != 0) {
+    out.push_back({{EstimateBlockKind::ExternalTorque, -1, 3}, 6 + meta.idx_torque});
   }
   return out;
 }
@@ -167,22 +167,22 @@ T rebuild_augmented(const T &src, const AugmentedState &s,
   // Built in place: GCC 13 reports copy-then-assign of this optional as
   // -Wmaybe-uninitialized (a false positive, fatal under -Werror).
   std::optional<Eigen::VectorXd> bias;
-  if (meta[0] > 0) {
-    bias.emplace(s.aug_state.head(meta[0]));
+  if (meta.n_bias > 0) {
+    bias.emplace(s.aug_state.head(meta.n_bias));
   } else if (src.initial_sensor_bias) {
     bias.emplace(*src.initial_sensor_bias);
   }
   std::optional<Eigen::Matrix<double, 6, 1>> inertia0;
   if (src.estimate_inertia) {
-    inertia0 = Eigen::Matrix<double, 6, 1>(s.aug_state.segment<6>(meta[2]));
+    inertia0 = Eigen::Matrix<double, 6, 1>(s.aug_state.segment<6>(meta.idx_inertia));
   }
   std::optional<Eigen::Vector3d> dipole0;
   if (src.estimate_residual_dipole) {
-    dipole0 = Eigen::Vector3d(s.aug_state.segment<3>(meta[4]));
+    dipole0 = Eigen::Vector3d(s.aug_state.segment<3>(meta.idx_dipole));
   }
   std::optional<Eigen::Vector3d> torque0;
   if (src.estimate_external_torque) {
-    torque0 = Eigen::Vector3d(s.aug_state.segment<3>(meta[6]));
+    torque0 = Eigen::Vector3d(s.aug_state.segment<3>(meta.idx_torque));
   }
   if constexpr (std::is_same_v<T, AugmentedAttitudeMEKF>) {
     return T(s.quaternion, s.rate, s.covariance, src.acceleration_psd,

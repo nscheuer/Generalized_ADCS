@@ -40,6 +40,7 @@ def test_wheel_count_does_not_change_body_state_offsets():
     assert state[spec.RATES].tolist() == [4, 5, 6]
     assert state[spec.POSITION].tolist() == [7, 8, 9]
     assert state[spec.VELOCITY].tolist() == [10, 11, 12]
+    assert state[spec.ORBIT].tolist() == [7, 8, 9, 10, 11, 12]
     assert state[spec.WHEEL_MOMENTUM].tolist() == [13, 14, 15, 16]
 
 
@@ -340,11 +341,13 @@ def test_sensor_width_tables_agree():
 _GENERATED = Path(__file__).resolve().parents[3] / "backends"
 _CPP_TABLES = (
     "cpp/hardware/ADCS_subsystem/runtime_codes.hpp",
+    "cpp/hardware/ADCS_subsystem/state_layout.hpp",
     "cpp/hardware/OBC_subsystem/condition_codes.hpp",
     "cpp/helpers/earth_constants.hpp",
 )
 _RUST_TABLES = (
     "rust/hardware/ADCS_subsystem/runtime_codes.rs",
+    "rust/hardware/ADCS_subsystem/state_layout.rs",
     "rust/hardware/OBC_subsystem/condition_codes.rs",
     "rust/helpers/earth_constants.rs",
 )
@@ -378,6 +381,9 @@ def test_backends_export_the_same_tables():
             if all(isinstance(item, int) for item in items):
                 python[name] = [float(cast(int, item)) for item in items]
     shared = set(cpp) & set(rust)
+    for name in ("QUATERNION", "RATES", "POSITION", "VELOCITY", "WHEEL_MOMENTUM"):
+        key = "BASE_SIZE" if name == "WHEEL_MOMENTUM" else name
+        assert cpp[key] == rust[key] == getattr(spec, name).start
     # Every family is exported by every backend.
     for prefix in ("SENSOR_", "CTRL_", "GOAL_", "EST_", "ATMOSPHERE_", "MAGNETIC_", "COND_"):
         names = {name for name in python if name.startswith(prefix)}

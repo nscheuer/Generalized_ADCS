@@ -50,6 +50,7 @@ from .base import AttitudeFilter
 from .direction_updates import attitude_jacobian, bias_jacobian
 from .process_model import quaternion_derivative_jacobian, quaternion_error_basis
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 # kg m^2. Keep estimated diagonal moments away from zero in the rate
@@ -983,22 +984,24 @@ def _step_augmented(
                 report_skipped_update(i)
             continue
 
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             record_flags = flags
             if projection is not None:
                 # Return to sensor coordinates. The radial noise contributes
                 # to the three-axis NIS even though it carries no state signal.
                 _, transform, _, u, variance = projection
-                if flags & 64:
-                    diagnostics[12] = np.nan
+                if flags & log_fields.LOG_NIS:
+                    diagnostics[log_fields.NIS] = np.nan
                     if variance > 0.0:
-                        diagnostics[12] = innovation_nis(s, r_update) + np.dot(u, residual) ** 2 / variance
-                    record_flags &= ~64
-                if flags & 32:
+                        diagnostics[log_fields.NIS] = (
+                            innovation_nis(s, r_update) + np.dot(u, residual) ** 2 / variance
+                        )
+                    record_flags &= ~log_fields.LOG_NIS
+                if flags & log_fields.LOG_INNOVATION_COV:
                     s = h @ prior @ h.T + r_cov
-                if flags & 512:
+                if flags & log_fields.LOG_GAIN:
                     gain = gain @ transform
-            post = residual - h @ delta if flags & 256 else residual
+            post = residual - h @ delta if flags & log_fields.LOG_RESIDUAL else residual
             _record_measurement_diagnostics(
                 diagnostics, record_flags, width, residual, s, post, gain[:6]
             )
@@ -1045,8 +1048,8 @@ def _step_augmented(
                 report_skipped_update(i)
             continue
 
-        if diagnostics is not None and flags & 0x370:
-            post = residual - h @ delta if flags & 256 else residual
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
+            post = residual - h @ delta if flags & log_fields.LOG_RESIDUAL else residual
             _record_measurement_diagnostics(diagnostics, flags, 3, residual, s, post, gain[:6])
 
     return q, w, aug_state, p

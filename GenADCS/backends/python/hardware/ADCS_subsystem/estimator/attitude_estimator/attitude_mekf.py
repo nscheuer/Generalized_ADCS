@@ -34,6 +34,7 @@ from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import acceleration_noise, error_transition, held_command_noise
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -316,7 +317,7 @@ def step_with_diagnostics(
     flags: int,
     truth_q: np.ndarray,
     truth_w: np.ndarray,
-    diagnostics: np.ndarray | None,
+    diagnostics: np.ndarray,
     references: np.ndarray | None = None,
     model: tuple[np.ndarray, ...] | None = None,
     inputs: tuple[np.ndarray, ...] | None = None,
@@ -389,16 +390,16 @@ def step_with_diagnostics(
             continue
         gain = solved.T
         delta = gain @ residual
-        if flags & 16:
-            diagnostics[0:3] = residual
-        if flags & 32:
-            diagnostics[3:12] = s.ravel()
-        if flags & 64:
-            diagnostics[12] = innovation_nis(s, residual)
-        if flags & 256:
-            diagnostics[14:17] = residual - h @ delta
-        if flags & 512:
-            diagnostics[17:35] = gain.ravel()
+        if flags & log_fields.LOG_INNOVATION:
+            diagnostics[log_fields.INNOVATION] = residual
+        if flags & log_fields.LOG_INNOVATION_COV:
+            diagnostics[log_fields.INNOVATION_COV] = s.ravel()
+        if flags & log_fields.LOG_NIS:
+            diagnostics[log_fields.NIS] = innovation_nis(s, residual)
+        if flags & log_fields.LOG_RESIDUAL:
+            diagnostics[log_fields.RESIDUAL] = residual - h @ delta
+        if flags & log_fields.LOG_GAIN:
+            diagnostics[log_fields.GAIN] = gain.ravel()
         try:
             q, w, p = _apply_correction(q, w, p, h, r, gain, delta)
         except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
@@ -407,14 +408,14 @@ def step_with_diagnostics(
             else:
                 report_skipped_update(i)
             continue
-    if flags & 4:
-        diagnostics[35:44] = p[:3, :3].ravel()
-    if flags & 8:
-        diagnostics[44:53] = p[3:, 3:].ravel()
-    if flags & 128:
+    if flags & log_fields.LOG_ATTITUDE_COV:
+        diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+    if flags & log_fields.LOG_RATE_COV:
+        diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+    if flags & log_fields.LOG_NEES:
         error_q = multiply(truth_q, conjugate(q))
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        diagnostics[13] = attitude_nees(p, error)
+        diagnostics[log_fields.NEES] = attitude_nees(p, error)
     return q, w, p

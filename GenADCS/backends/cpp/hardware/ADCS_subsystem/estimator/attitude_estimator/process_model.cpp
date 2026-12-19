@@ -493,12 +493,12 @@ Eigen::Matrix<double, 4, 3> quaternion_error_basis(const V4 &q) {
 
 Eigen::MatrixXd parameter_rate_jacobian(const V4 &q, const V3 &w, const V3 &wdot,
                                         const ProcessModel &model, const ProcessInputs &inputs,
-                                        double fraction, const ParameterLayout &layout,
+                                        double fraction, const AugmentedLayout &layout,
                                         Eigen::Index count) {
   const Eigen::Matrix3d &inverse = model.inverse_bus;
   const Eigen::Matrix3d rot = rotation(q);
   Eigen::MatrixXd columns = Eigen::MatrixXd::Zero(3, count);
-  if (layout[1]) {
+  if (layout.estimate_inertia) {
     const bool gravity = (model.flags & kGravityGradient) != 0;
     V3 radial = V3::Zero();
     double scale = 0.0;
@@ -519,18 +519,18 @@ Eigen::MatrixXd parameter_rate_jacobian(const V4 &q, const V3 &w, const V3 &wdot
       if (gravity)
         term += scale * radial.cross(basis * radial);
       const V3 column = inverse * term;
-      columns.block<3, 1>(0, layout[2] + k) = column;
+      columns.block<3, 1>(0, layout.idx_inertia + k) = column;
     }
   }
-  if (layout[3]) {
+  if (layout.estimate_residual_dipole) {
     const V3 field = interpolate(inputs.start, inputs.end, 6, fraction);
     if (field.allFinite()) {
       const Eigen::Matrix3d block = -(inverse * skew(V3(rot * field)));
-      columns.block<3, 3>(0, layout[4]) = block;
+      columns.block<3, 3>(0, layout.idx_dipole) = block;
     }
   }
-  if (layout[5])
-    columns.block<3, 3>(0, layout[6]) = inverse;
+  if (layout.estimate_external_torque)
+    columns.block<3, 3>(0, layout.idx_torque) = inverse;
   return columns;
 }
 
@@ -562,7 +562,7 @@ Eigen::Matrix4d normalization_jacobian(const V4 &v) {
 // columns [n_seed directions, commands, parameters].
 void stage_jacobians(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const V3 &wdot,
                      const ProcessModel &model, const ProcessInputs &inputs, double fraction,
-                     const ParameterLayout &layout, Eigen::Index n_seed, Eigen::Index count,
+                     const AugmentedLayout &layout, Eigen::Index n_seed, Eigen::Index count,
                      Eigen::MatrixXd &a, Eigen::MatrixXd &b) {
   const Eigen::Index n_w = model.wheel_axes.rows(), n_m = model.mtq_axes.rows();
   const Eigen::Matrix3d &inverse = model.inverse_bus;
@@ -627,7 +627,7 @@ struct SpanSensitivity {
 SpanSensitivity rk4_span_sensitivity(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
                                      const Eigen::MatrixXd &t, const ProcessModel &model,
                                      const ProcessInputs &inputs, double dt, double f0, double f1,
-                                     const ParameterLayout &layout, Eigen::Index n_seed,
+                                     const AugmentedLayout &layout, Eigen::Index n_seed,
                                      Eigen::Index count) {
   const double fm = 0.5 * (f0 + f1);
   Eigen::MatrixXd a, b;
@@ -676,7 +676,7 @@ SpanSensitivity rk4_span_sensitivity(const V4 &q, const V3 &w, const Eigen::Vect
 
 Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixXd &seed,
                                   const ProcessModel &model, const ProcessInputs &inputs, double dt,
-                                  int steps, const ParameterLayout &layout, Eigen::Index count) {
+                                  int steps, const AugmentedLayout &layout, Eigen::Index count) {
   if (seed.rows() != 7) {
     throw std::invalid_argument("seed must have seven rows (q, w)");
   }
@@ -697,7 +697,7 @@ Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixX
 
 ErrorTransition error_transition(const V4 &q, const V3 &w, const ProcessModel &model,
                                  const ProcessInputs &inputs, double dt,
-                                 const ParameterLayout &layout, Eigen::Index count) {
+                                 const AugmentedLayout &layout, Eigen::Index count) {
   Eigen::MatrixXd seed = Eigen::MatrixXd::Zero(7, 6);
   seed.topLeftCorner<4, 3>() = quaternion_error_basis(q);
   seed.bottomRightCorner<3, 3>().setIdentity();

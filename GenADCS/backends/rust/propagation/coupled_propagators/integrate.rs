@@ -43,7 +43,12 @@ pub fn check_integration_state(y: &[f64], radius: f64, elapsed_s: f64) -> Result
             "non-finite state: the integration diverged (state component {k} is NaN or infinite at t = {elapsed_s} s)"
         ));
     }
-    if y.len() >= 10 && y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius {
+    if y.len() >= VELOCITY
+        && y[POSITION] * y[POSITION]
+            + y[POSITION + 1] * y[POSITION + 1]
+            + y[POSITION + 2] * y[POSITION + 2]
+            < radius * radius
+    {
         return Err(format!(
             "orbit is inside the central body: the position magnitude is below the body radius (t = {elapsed_s} s)"
         ));

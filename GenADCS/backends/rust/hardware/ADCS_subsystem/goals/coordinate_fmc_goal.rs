@@ -1,3 +1,5 @@
+use crate::state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use frames_native::ecef_to_gcrf_matrix_native;
 use nalgebra::Vector3;
 
@@ -295,8 +297,8 @@ impl Goal for CoordinateFMCGoal {
         if !epoch_jd.is_finite() {
             return Err("epoch_jd must be finite".into());
         }
-        let position_gcrf = Vector3::new(state[7], state[8], state[9]);
-        let velocity_gcrf = Vector3::new(state[10], state[11], state[12]);
+        let position_gcrf = Vector3::from_row_slice(&state[POSITION..VELOCITY]);
+        let velocity_gcrf = Vector3::from_row_slice(&state[VELOCITY..BASE_SIZE]);
         if position_gcrf.norm() == 0.0 {
             return Err("coordinate FMC goal is undefined at zero position".into());
         }

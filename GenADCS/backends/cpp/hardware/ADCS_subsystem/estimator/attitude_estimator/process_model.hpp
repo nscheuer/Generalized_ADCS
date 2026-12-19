@@ -25,6 +25,7 @@
 // axes [N m]. Position, relative velocity and field are interpolated linearly
 // over the step; the rest is held at the end value.
 #include "../../../../helpers/earth_constants.hpp"
+#include "augmented_layout.hpp"
 
 #include <Eigen/Dense>
 #include <array>
@@ -173,9 +174,6 @@ Eigen::Matrix<double, 6, 6> discrete_noise(const Eigen::Vector4d &q, const Eigen
 /// magnetorquer.
 Eigen::MatrixXd held_command_noise(const Eigen::MatrixXd &gamma, const ProcessModel &model);
 
-/// Augmented-parameter layout: [biases, inertia?, index, dipole?, index,
-/// torque?, index, count], as AugmentedProcess and the augmented filters.
-using ParameterLayout = std::array<Eigen::Index, 8>;
 /// G(q) (4x3) with Exp(dtheta) q = q + G(q) dtheta to first order,
 /// G = 0.5 [-q_v^T; q_0 I - [q_v]x]. For a unit q, 4 G^T G = I and
 /// dtheta = 4 G(q)^T dq for a change dq tangent to the unit sphere.
@@ -191,7 +189,7 @@ Eigen::Matrix<double, 4, 3> quaternion_error_basis(const Eigen::Vector4d &q);
 Eigen::MatrixXd parameter_rate_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                         const Eigen::Vector3d &wdot, const ProcessModel &model,
                                         const ProcessInputs &inputs, double fraction,
-                                        const ParameterLayout &layout, Eigen::Index count);
+                                        const AugmentedLayout &layout, Eigen::Index count);
 /// propagate() and the exact derivative of its result.
 struct Sensitivity {
   Eigen::Vector4d quaternion;
@@ -209,7 +207,7 @@ struct Sensitivity {
 Sensitivity propagate_sensitivity(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                   const Eigen::MatrixXd &seed, const ProcessModel &model,
                                   const ProcessInputs &inputs, double dt, int steps = 0,
-                                  const ParameterLayout &layout = {}, Eigen::Index count = 0);
+                                  const AugmentedLayout &layout = {}, Eigen::Index count = 0);
 /// propagate() and its exact derivative in the left error [dtheta, dw],
 /// q_true = Exp(dtheta) q: dq = G(q) dtheta at the start,
 /// dtheta+ = 4 G(q+)^T dq+ at the end.
@@ -224,5 +222,5 @@ struct ErrorTransition {
 };
 ErrorTransition error_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                  const ProcessModel &model, const ProcessInputs &inputs, double dt,
-                                 const ParameterLayout &layout = {}, Eigen::Index count = 0);
+                                 const AugmentedLayout &layout = {}, Eigen::Index count = 0);
 } // namespace omni::hardware::estimator
