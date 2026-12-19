@@ -92,6 +92,7 @@ from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
     _integrate_chunk,
+    _integrate_chunk_compiled,
     _stage_runtime,
     new_feedforward,
     estimator_tick,
@@ -141,7 +142,7 @@ def _integrate_custom_chunk(groups, route, stride, start, count):
             for group in literal_unroll(groups):
                 if index == route[i, 0]:
                     head, tail = group[route[i, 1]]
-                    head[0][:] = _integrate_chunk(*head, row, size, *tail)
+                    head[0][:] = _integrate_chunk_compiled(*head, row, size, *tail)
                 index += 1  # noqa: SIM113 - Numba must unroll the heterogeneous tuple directly.
 
 

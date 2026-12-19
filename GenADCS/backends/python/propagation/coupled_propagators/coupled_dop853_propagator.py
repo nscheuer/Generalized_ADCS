@@ -539,7 +539,6 @@ def _tick_schedule(
     return sensor_index, on_ctrl, on_obc, on_adcs_sm, tick_time
 
 
-@njit(cache=True, nogil=True)
 def _integrate_adaptive_chunk(
     y: np.ndarray,
     f: np.ndarray,
@@ -556,7 +555,7 @@ def _integrate_adaptive_chunk(
     control: _ControlGroup,
     work: _WorkGroup,
 ) -> _ChunkResult:
-    """Store accepted states while all adaptive trial steps stay inside Numba.
+    """Store accepted states using a single Python outer loop and independent compiled stage kernels.
 
     ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
     updated index is returned so a chunked run carries it to the next chunk.

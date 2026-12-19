@@ -410,6 +410,64 @@ def _set_orbit_reference(
 
 
 @njit(cache=True, nogil=True)
+def _uncoupled_advance_chunk(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    full_steps: int,
+    remainder: float,
+    runtime: RuntimeParameters,
+    stages: RuntimeParameters,
+    output: np.ndarray,
+    start: int,
+    count: int,
+    record_every: int,
+    seed: int,
+    reference_mode: int,
+    sgp4_record: np.ndarray,
+    sgp4_residual_s: float,
+) -> np.ndarray:
+    """Advance consecutive uncoupled plant steps without touching optional ADCS/OBC kernels."""
+    total_steps = full_steps + int(remainder > 0.0)
+    for row in range(start, start + count):
+        elapsed = row * dt
+        orbit_elapsed = sgp4_residual_s + elapsed
+        step_dt = remainder if row == full_steps else dt
+        epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
+        refresh_body_disturbances(runtime, seed, row)
+        if reference_mode < 0:
+            y = rk4_with_wheel_events(
+                y,
+                epoch_jd,
+                step_dt,
+                stages,
+                attitude_derivative,
+                _orbit_after,
+                (runtime.mu, sgp4_record, initial_jd, orbit_elapsed),
+            )
+        else:
+            y[7:10], y[10:13] = _orbit_after(
+                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
+            )
+        check_integration_state(y, runtime.radius)
+        if reference_mode >= 0:
+            _set_orbit_reference(
+                y,
+                epoch_jd + step_dt / SECONDS_PER_DAY,
+                reference_mode,
+                runtime,
+                sgp4_record,
+                initial_jd,
+                orbit_elapsed + step_dt,
+            )
+        completed = row + 1
+        if completed % record_every == 0:
+            output[completed // record_every] = y
+        elif completed == total_steps:
+            output[-1] = y
+    return y
+
+
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,
@@ -464,10 +522,12 @@ def _simulate_uncoupled_loop(
     sgp4_residual_s: float,
     history_every: int = 1,
 ) -> np.ndarray:
-    """Advance consecutive uncoupled steps without returning to Python between them.
+    """Advance uncoupled steps using a single Python outer loop and independent compiled stage kernels.
 
     ``sgp4_record`` is empty for the Keplerian orbit, or an SGP4 record.
     """
+    from .coupled_propagators.coupled_rk4_propagator import _next_tick_row
+
     total_steps = full_steps + int(remainder > 0.0)
     active_obc_mode = int(sm_scalars[0])
     active_adcs_mode = int(sm_scalars[1])
@@ -475,41 +535,34 @@ def _simulate_uncoupled_loop(
     prev_ctrl_idx = int(sm_scalars[3])
     pending_cmd_mode = int(sm_scalars[4])
     pending_cmd_goal = int(sm_scalars[5])
+    has_control_logs = obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags > 0
+    end = start + count
+    row = start
 
-    for row in range(start, start + count):
-        elapsed = row * dt
-        orbit_elapsed = sgp4_residual_s + elapsed
-        step_dt = remainder if row == full_steps else dt
-        epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
-        refresh_body_disturbances(runtime, seed, row)
-        # The orbit advances using its independent Keplerian or SGP4 model.
-        # Each attitude RK4 stage sees that orbit at its own stage time.
-        if reference_mode < 0:
-            y = rk4_with_wheel_events(
-                y,
-                epoch_jd,
-                step_dt,
-                stages,
-                attitude_derivative,
-                _orbit_after,
-                (runtime.mu, sgp4_record, initial_jd, orbit_elapsed),
-            )
-        else:
-            y[7:10], y[10:13] = _orbit_after(
-                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
-            )
-        check_integration_state(y, runtime.radius)
-        if reference_mode >= 0:
-            _set_orbit_reference(
-                y,
-                epoch_jd + step_dt / SECONDS_PER_DAY,
-                reference_mode,
-                runtime,
-                sgp4_record,
-                initial_jd,
-                orbit_elapsed + step_dt,
-            )
-        completed = row + 1
+    while row < end:
+        stop_completed = _next_tick_row(
+            row + 1, end, full_steps, obc_every, adcs_sm_every, sensor_every, record_every, has_control_logs
+        )
+        advance_count = stop_completed - row
+        y = _uncoupled_advance_chunk(
+            y,
+            initial_jd,
+            dt,
+            full_steps,
+            remainder,
+            runtime,
+            stages,
+            output,
+            row,
+            advance_count,
+            record_every,
+            seed,
+            reference_mode,
+            sgp4_record,
+            sgp4_residual_s,
+        )
+        completed = stop_completed
+        row = stop_completed
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
         jd_now = initial_jd + completed * dt / SECONDS_PER_DAY
@@ -632,75 +685,74 @@ def _simulate_uncoupled_loop(
                 last_ff_q[:] = ff_q
                 last_ff_w[:] = ff_w
                 last_ref_torque[:] = ref_t
-        if completed % record_every == 0:
-            rec_idx = completed // record_every
-            output[rec_idx] = y
-            if obc_every > 0:
-                sm_trace[rec_idx, 0] = active_obc_mode
-            if adcs_sm_every > 0:
-                sm_trace[rec_idx, 1] = active_adcs_mode
-                sm_trace[rec_idx, 2] = active_adcs_goal
-            if obc_every > 0 or adcs_sm_every > 0:
-                sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
-            if ctrl_log_flags:
-                if ctrl_log_flags & 1:
-                    cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
-                    gq, gw = evaluate_goal(
-                        active_adcs_goal,
-                        adcs_sm_runtime.goal_kinds,
-                        adcs_sm_runtime.goal_params,
-                        y,
-                        cur_jd,
-                        runtime,
-                    )
-                    ctrl_log[rec_idx, 0:4] = gq
-                    ctrl_log[rec_idx, 4:7] = gw
-                if ctrl_log_flags & 2:
-                    ctrl_log[rec_idx, 7:10] = last_ff_torque
-                if ctrl_log_flags & 4:
-                    ctrl_log[rec_idx, 10:14] = last_ff_q
-                if ctrl_log_flags & 8:
-                    ctrl_log[rec_idx, 14:17] = last_ff_w
-                if ctrl_log_flags & 16:
-                    ctrl_log[rec_idx, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
-                    cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
-                if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
-                    cmd_dipole_log[rec_idx, :] = runtime.requested_dipole
-        elif completed == total_steps:
-            output[-1] = y
-            if obc_every > 0:
-                sm_trace[-1, 0] = active_obc_mode
-            if adcs_sm_every > 0:
-                sm_trace[-1, 1] = active_adcs_mode
-                sm_trace[-1, 2] = active_adcs_goal
-            if obc_every > 0 or adcs_sm_every > 0:
-                sm_trace[-1, 3] = enabled_bitmask(runtime.thruster_enabled)
-            if ctrl_log_flags:
-                if ctrl_log_flags & 1:
-                    cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
-                    gq, gw = evaluate_goal(
-                        active_adcs_goal,
-                        adcs_sm_runtime.goal_kinds,
-                        adcs_sm_runtime.goal_params,
-                        y,
-                        cur_jd,
-                        runtime,
-                    )
-                    ctrl_log[-1, 0:4] = gq
-                    ctrl_log[-1, 4:7] = gw
-                if ctrl_log_flags & 2:
-                    ctrl_log[-1, 7:10] = last_ff_torque
-                if ctrl_log_flags & 4:
-                    ctrl_log[-1, 10:14] = last_ff_q
-                if ctrl_log_flags & 8:
-                    ctrl_log[-1, 14:17] = last_ff_w
-                if ctrl_log_flags & 16:
-                    ctrl_log[-1, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
-                    cmd_wheel_log[-1, :] = runtime.requested_wheel
-                if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
-                    cmd_dipole_log[-1, :] = runtime.requested_dipole
+        if has_control_logs:
+            if completed % record_every == 0:
+                rec_idx = completed // record_every
+                if obc_every > 0:
+                    sm_trace[rec_idx, 0] = active_obc_mode
+                if adcs_sm_every > 0:
+                    sm_trace[rec_idx, 1] = active_adcs_mode
+                    sm_trace[rec_idx, 2] = active_adcs_goal
+                if obc_every > 0 or adcs_sm_every > 0:
+                    sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
+                if ctrl_log_flags:
+                    if ctrl_log_flags & 1:
+                        cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
+                        gq, gw = evaluate_goal(
+                            active_adcs_goal,
+                            adcs_sm_runtime.goal_kinds,
+                            adcs_sm_runtime.goal_params,
+                            y,
+                            cur_jd,
+                            runtime,
+                        )
+                        ctrl_log[rec_idx, 0:4] = gq
+                        ctrl_log[rec_idx, 4:7] = gw
+                    if ctrl_log_flags & 2:
+                        ctrl_log[rec_idx, 7:10] = last_ff_torque
+                    if ctrl_log_flags & 4:
+                        ctrl_log[rec_idx, 10:14] = last_ff_q
+                    if ctrl_log_flags & 8:
+                        ctrl_log[rec_idx, 14:17] = last_ff_w
+                    if ctrl_log_flags & 16:
+                        ctrl_log[rec_idx, 17:20] = last_ref_torque
+                    if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+                        cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
+                    if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+                        cmd_dipole_log[rec_idx, :] = runtime.requested_dipole
+            elif completed == total_steps:
+                if obc_every > 0:
+                    sm_trace[-1, 0] = active_obc_mode
+                if adcs_sm_every > 0:
+                    sm_trace[-1, 1] = active_adcs_mode
+                    sm_trace[-1, 2] = active_adcs_goal
+                if obc_every > 0 or adcs_sm_every > 0:
+                    sm_trace[-1, 3] = enabled_bitmask(runtime.thruster_enabled)
+                if ctrl_log_flags:
+                    if ctrl_log_flags & 1:
+                        cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
+                        gq, gw = evaluate_goal(
+                            active_adcs_goal,
+                            adcs_sm_runtime.goal_kinds,
+                            adcs_sm_runtime.goal_params,
+                            y,
+                            cur_jd,
+                            runtime,
+                        )
+                        ctrl_log[-1, 0:4] = gq
+                        ctrl_log[-1, 4:7] = gw
+                    if ctrl_log_flags & 2:
+                        ctrl_log[-1, 7:10] = last_ff_torque
+                    if ctrl_log_flags & 4:
+                        ctrl_log[-1, 10:14] = last_ff_q
+                    if ctrl_log_flags & 8:
+                        ctrl_log[-1, 14:17] = last_ff_w
+                    if ctrl_log_flags & 16:
+                        ctrl_log[-1, 17:20] = last_ref_torque
+                    if (ctrl_log_flags & 32) and runtime.requested_wheel.size > 0:
+                        cmd_wheel_log[-1, :] = runtime.requested_wheel
+                    if (ctrl_log_flags & 64) and runtime.requested_dipole.size > 0:
+                        cmd_dipole_log[-1, :] = runtime.requested_dipole
     sm_scalars[0] = active_obc_mode
     sm_scalars[1] = active_adcs_mode
     sm_scalars[2] = active_adcs_goal

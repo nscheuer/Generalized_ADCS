@@ -87,7 +87,359 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
 
 
 @njit(cache=True, nogil=True)
+def _rk4_advance_chunk(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    full_steps: int,
+    remainder: float,
+    p: _Runtime,
+    stages,
+    output: np.ndarray,
+    start: int,
+    count: int,
+    record_every: int,
+    seed: int,
+) -> np.ndarray:
+    """Advance consecutive RK4 plant steps without touching optional ADCS/OBC kernels."""
+    has_disturbances = p.disturbance_factors.shape[0] > 0
+    total_steps = full_steps + int(remainder > 0.0)
+    for row in range(start, start + count):
+        elapsed_s = row * dt
+        step_dt = remainder if row == full_steps else dt
+        epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
+        y = _rk4_step(y, epoch_jd, step_dt, stages)
+        check_integration_state(y, p.radius)
+        completed = row + 1
+        if completed <= full_steps and has_disturbances:
+            refresh_body_disturbances(p, seed, completed)
+        if completed % record_every == 0:
+            output[completed // record_every, :] = y
+        elif completed == total_steps:
+            output[-1, :] = y
+    return y
+
+
+def _next_tick_row(
+    first_completed: int,
+    last_completed: int,
+    full_steps: int,
+    obc_every: int,
+    adcs_sm_every: int,
+    sensor_every: int,
+    record_every: int,
+    has_control_logs: bool,
+) -> int:
+    """Return the first completed step in [first_completed, last_completed] that needs Python dispatch."""
+    stop = last_completed
+    if first_completed <= full_steps:
+        for period in (obc_every, adcs_sm_every, sensor_every):
+            if period > 0:
+                rem = first_completed % period
+                nxt = first_completed if rem == 0 else first_completed + (period - rem)
+                if nxt <= full_steps and nxt < stop:
+                    stop = nxt
+    if has_control_logs and record_every > 0:
+        rem = first_completed % record_every
+        nxt = first_completed if rem == 0 else first_completed + (record_every - rem)
+        if nxt < stop:
+            stop = nxt
+    return stop
+
+
 def _integrate_chunk(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    full_steps: int,
+    remainder: float,
+    p: _Runtime,
+    output: np.ndarray,
+    start: int,
+    count: int,
+    record_every: int,
+    sensor_every: int,
+    sensor_config: SensorConfig,
+    clean: np.ndarray,
+    reading: np.ndarray,
+    seed: int,
+    est_rt: EstimatorRuntime,
+    est_inherit: int,
+    est_work: np.ndarray,
+    live: EstimatorLive,
+    cov_start: int,
+    estimates: np.ndarray,
+    estimator_flags: int,
+    ctrl_rt,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_runtime,
+    obc_work: np.ndarray,
+    adcs_work: np.ndarray,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    obc_every: int,
+    adcs_sm_every: int,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    sm_scalars: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+    ctrl_log_flags: int,
+    sm_trace: np.ndarray,
+    ctrl_log: np.ndarray,
+    cmd_wheel_log: np.ndarray,
+    cmd_dipole_log: np.ndarray,
+    sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
+    history_every: int,
+    stages,
+) -> np.ndarray:
+    """Advance RK4 steps using a single Python outer loop and independent compiled stage kernels."""
+    # Modes may install a filter after the first tick. Keep their switch and
+    # health bookkeeping, even when the initial mode uses truth.
+    run_estimation = (
+        orbit_rt.kind != ORBIT_NONE
+        or obc_every > 0
+        or adcs_sm_runtime.enabled
+        or est_rt.thruster_changes.size > 0
+        or bool(np.any(est_rt.kinds))
+    )
+    has_control_logs = obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags > 0
+    total_steps = full_steps + int(remainder > 0.0)
+    end = start + count
+    row = start
+    while row < end:
+        stop_completed = _next_tick_row(
+            row + 1, end, full_steps, obc_every, adcs_sm_every, sensor_every, record_every, has_control_logs
+        )
+        advance_count = stop_completed - row
+        y = _rk4_advance_chunk(
+            y,
+            initial_jd,
+            dt,
+            full_steps,
+            remainder,
+            p,
+            stages,
+            output,
+            row,
+            advance_count,
+            record_every,
+            seed,
+        )
+        completed = stop_completed
+        row = stop_completed
+        goal_y = y
+        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+        on_adcs = (
+            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        )
+        on_sensor = (
+            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
+        )
+        dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
+        dt_obc = dt * obc_every if obc_every > 0 else dt
+        jd_now = initial_jd + completed * dt / SECONDS_PER_DAY
+        # As in the C++ and Rust loops: the OBC and ADCS state machines step
+        # first (the OBC sees the previous tick's estimate), then the sensors
+        # are sampled, the estimator of the active mode is switched in and
+        # updated, and the controller runs on that estimate.
+        if on_obc or on_adcs:
+            loaded = est_work[0]
+            kind = est_rt.kinds[loaded] if loaded >= 0 else 0
+            (
+                sm_scalars[1],
+                sm_scalars[2],
+                sm_scalars[3],
+                sm_scalars[4],
+                sm_scalars[5],
+            ) = step_obc_and_sm(
+                y,
+                completed * dt,
+                jd_now,
+                dt_obc,
+                on_obc,
+                on_adcs,
+                p,
+                sensor_config,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                kind,
+                live.q,
+                live.w,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                int(sm_scalars[4]),
+                int(sm_scalars[5]),
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                ctrl_rt,
+                est_rt.thruster_changes,
+                live_trace(est_rt, live, est_work),
+                est_work,
+                orbit_rt,
+            )
+        if on_sensor:
+            tick = completed // sensor_every
+            index = prepare_history_row(tick, history_every, clean, reading, estimates)
+            sample_sensors(
+                y,
+                jd_now,
+                p,
+                sensor_config,
+                clean[index],
+                reading[index],
+                seed,
+                tick,
+                sensor_errors,
+            )
+            sample_wheel_speeds(orbit_rt.wheels, y, seed, tick, dt * sensor_every)
+            kind = EST_NONE
+            if run_estimation:
+                orbit = orbit_tick(
+                    orbit_rt,
+                    y,
+                    jd_now,
+                    dt * sensor_every,
+                    reading[index],
+                    sensor_config,
+                    estimates[index],
+                )
+                goal_y = goal_state(y, orbit)
+                mode = int(sm_scalars[2])
+                est_idx = (
+                    adcs_sm_runtime.mode_default_estimator[mode]
+                    if adcs_sm_runtime.enabled
+                    else est_inherit
+                )
+                reset_est = (
+                    bool(adcs_sm_runtime.mode_reset_estimator[mode])
+                    if adcs_sm_runtime.enabled
+                    else False
+                )
+                kind = estimator_tick(
+                    est_idx,
+                    mode,
+                    reset_est,
+                    est_work,
+                    est_rt,
+                    live,
+                    y,
+                    jd_now,
+                    dt * sensor_every,
+                    p,
+                    sensor_config,
+                    reading[index],
+                    estimator_flags,
+                    estimates,
+                    tick,
+                    cov_start,
+                    orbit[0:3],
+                    orbit_record_width(orbit_rt),
+                    history_every,
+                    orbit_state=orbit,
+                    orbit_rt=orbit_rt,
+                )
+            if ctrl_rt.enabled:
+                (
+                    sm_scalars[0],
+                    ff_t,
+                    ff_q,
+                    ff_w,
+                    ref_t,
+                ) = step_ctrl(
+                    y,
+                    completed * dt,
+                    jd_now,
+                    dt_ctrl,
+                    True,
+                    p,
+                    sensor_config,
+                    reading[index],
+                    kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    int(sm_scalars[0]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                    goal_y,
+                    missing_goal_orbit(orbit_rt),
+                    orbit_rt=orbit_rt,
+                    est_work=est_work,
+                    loaded_kind=loaded_estimator_kind(est_rt, est_work),
+                )
+                last_ff_torque[:] = ff_t
+                last_ff_q[:] = ff_q
+                last_ff_w[:] = ff_w
+                last_ref_torque[:] = ref_t
+        if has_control_logs:
+            if completed % record_every == 0:
+                rec_idx = completed // record_every
+                record_control_row(
+                    rec_idx,
+                    y,
+                    initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY,
+                    p,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
+            elif completed == total_steps:
+                record_control_row(
+                    output.shape[0] - 1,
+                    y,
+                    initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY,
+                    p,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
+    return y
+
+
+@njit(cache=True, nogil=True)
+def _integrate_chunk_compiled(
     y: np.ndarray,
     initial_jd: float,
     dt: float,
