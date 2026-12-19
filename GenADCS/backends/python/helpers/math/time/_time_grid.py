@@ -5,6 +5,7 @@ See docs/source/CONVENTIONS.md.
 import math
 import sys
 
+import numpy as np
 from numba import njit
 
 # Allow roundoff in a step interval and the product of that interval and a
@@ -27,3 +28,15 @@ def split_duration(tf: float, dt: float) -> tuple[int, float]:
         return nearest, 0.0
     full = math.floor(steps)
     return full, tf - full * dt
+
+
+def recorded_elapsed(step_count: int, every: int, dt: float, tf: float) -> np.ndarray:
+    """Elapsed seconds of every ``every``-th fixed step, ending exactly at ``tf``."""
+    sampled_steps = np.arange(0, step_count + 1, every, dtype=np.int64)
+    terminal_extra = sampled_steps[-1] != step_count
+    elapsed = np.minimum(sampled_steps.astype(np.float64) * dt, tf)
+    if terminal_extra:
+        elapsed = np.append(elapsed, tf)
+    else:
+        elapsed[-1] = tf
+    return elapsed

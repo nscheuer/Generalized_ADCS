@@ -21,7 +21,7 @@ pub use state_machine::{
     ADCSBinding, After, Completion, EstimatorFailed, EstimatorValid, FDIRTriggered,
     GroundStationElevationAbove, HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter,
     Mode, ModeBindings, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger,
-    TimelineEntry, Transition, Trigger,
+    TimelineEntry, Transition, Trigger, Unavailable,
 };
 
 #[cfg(test)]

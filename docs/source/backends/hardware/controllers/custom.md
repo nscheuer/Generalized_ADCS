@@ -102,6 +102,7 @@ integration if a law is missing.
 A custom controller receives the selected attitude and rate. Configure
 an estimator or explicitly supply these ideal inputs. For a spacecraft
 with wheels the callback also receives wheel momentum, so it needs
+`wheel_momentum="measured"` with [encoders](../actuators.md) or
 `wheel_momentum="ideal"` in `OnboardInputs`. This also applies to a
 callback that ignores some fields.
 

@@ -1,6 +1,6 @@
 """C++ translation of GenADCS.backends.python.hardware.ADCS_subsystem."""
 from ._adcs_subsystem import ADCSMode, ADCSStateMachine, ADCSSubsystem
-from .actuators import Magnetorquer, ReactionWheel, Thruster
+from .actuators import Magnetorquer, ReactionWheel, Thruster, WheelSpeedSensor
 from .sensors.gyroscope import Gyroscope
 from .sensors.magnetometer import Magnetometer
 from .sensors.accelerometer import Accelerometer
@@ -102,5 +102,6 @@ __all__ += [
     "allocate_qp",
     "Desaturation",
     "NoDesaturation",
+    "WheelSpeedSensor",
     "HoganSchaubManagement",
 ]

@@ -55,6 +55,8 @@ void bind_solver(py::module_ &m) {
                py::module_::import("GenADCS.backends.shared.solver_settings")
                    .attr("check_coupled_settings")(*solver.coupled, solver.tf, progress,
                                                    progress_chunk_steps);
+             } else if (solver.orbital->attr("dt").not_equal(solver.attitude->attr("dt"))) {
+               throw py::value_error("separate propagators require matching dt");
              }
              return solver;
            }),
@@ -63,7 +65,8 @@ void bind_solver(py::module_ &m) {
            py::arg("tf") = py::none(), py::arg("progress") = true,
            py::arg("progress_chunk_steps") = 500, py::arg("ignore_thruster_force") = false,
            "Create the configuration from coupled, or from orbital and attitude with tf, the "
-           "final time in elapsed seconds (split mode needs a finite nonnegative tf). progress "
+           "final time in elapsed seconds (split mode needs a finite nonnegative tf, and orbital "
+           "and attitude must share dt). progress "
            "turns the progress display on and progress_chunk_steps is the positive number of "
            "steps between its updates. ignore_thruster_force (split mode only) applies thruster "
            "torque to the attitude and leaves the thruster force out of the two-body orbit. "

@@ -12,6 +12,16 @@ namespace omni::propagation {
 
 namespace {
 
+bool needs_wheel_momentum(const omni::hardware::controllers::ControllerRuntime &controllers,
+                          std::size_t index) {
+  namespace ctrl = omni::hardware::controllers;
+  const auto kind = controllers.kinds.at(index);
+  const bool magnetic = kind == ctrl::CTRL_LOVERA || kind == ctrl::CTRL_WISNIEWSKI ||
+                        kind == ctrl::CTRL_WISNIEWSKI_PD;
+  return kind == ctrl::CTRL_ATTITUDE ||
+         (magnetic && controllers.params(static_cast<Eigen::Index>(index), 1) != 0.0);
+}
+
 bool can_compare_goal(const omni::hardware::ADCSSMRuntime &machine, int goal, bool attitude_valid) {
   if (goal <= 0 || static_cast<std::size_t>(goal) >= machine.goal_objects.size())
     return false;
@@ -169,9 +179,20 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
   const auto &policy = runtime.onboard_inputs;
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const bool orbit_available = !sampler.missing_orbit();
+  obc::PendingReadings pending;
   bool attitude_available = valid;
   Vector selected;
   if (policy) {
+    if (time == 0.0) {
+      // A determination has no rate prior. Defer only an installed gyro,
+      // never an absent estimator, orbit or goal.
+      pending.gyro = !policy->ideal_rate && has_estimator && !rate_valid &&
+                     std::any_of(ctx.ctrl_sensor_config.begin(), ctx.ctrl_sensor_config.end(),
+                                 [](const auto &sensor) {
+                                   return sensor.code == omni::hardware::SENSOR_GYROSCOPE;
+                                 });
+      pending.wheels = sampler.wheel_speeds().size() > 0;
+    }
     selected = sampler.goal_state(y);
     valid = valid && has_estimator;
     attitude_available = policy->ideal_attitude || valid;
@@ -185,6 +206,17 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
       rate.setConstant(nan);
     selected.head<4>() = q;
     selected.segment<3>(4) = rate;
+    const auto &speeds = sampler.wheel_speeds();
+    if (speeds.size()) {
+      // This is the last completed sample, unavailable before the first ADCS
+      // tick. A partial wheel vector cannot establish an aggregate threshold.
+      const auto &inertias =
+          ctx.wheel_inertias.size() ? ctx.wheel_inertias : runtime.wheel_inertias;
+      if (speeds.allFinite())
+        selected.tail(speeds.size()) = inertias.cwiseProduct(speeds);
+      else
+        selected.tail(speeds.size()).setConstant(nan);
+    }
   }
   const Vector &state = policy ? selected : y;
   double ace = nan;
@@ -207,6 +239,7 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
         omni::hardware::evaluate_goal(goal, machine, reference, jd, ctx.goal_runtime);
     if (rules.has_ace_cond && attitude_available && std::isfinite(gq[0]))
       ace = 2.0 * std::acos(std::min(1.0, std::abs(q.dot(gq))));
+    pending.rate_error = pending.gyro && gw.allFinite();
     if (rules.has_rate_err_cond && std::isfinite(gw[0]))
       rate_err = obc::rate_norm(rate[0] - gw[0], rate[1] - gw[1], rate[2] - gw[2]);
   }
@@ -225,13 +258,14 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
   ctx.obc_work[obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
   const auto [mode, command, target, entered, tc] = obc::step_obc_core(
       state, time, jd, dt * ctx.obc_every, rules, ctx.obc_work, ace, trace, eclipse, rate_err,
-      sun[0], sun[1], sun[2], valid, obc::rate_norm(rate[0], rate[1], rate[2]),
+      sun[0], sun[1], sun[2], valid, obc::rate_norm(rate[0], rate[1], rate[2]), pending,
       [&ctx](int destination, int index) { apply_obc_masks(ctx, destination, index); });
   const double missing = ctx.obc_work[obc::UNAVAILABLE_SLOT];
   if (policy && !policy->inhibit && missing != 0.0)
     policy->missing(time, "OBC", mode_name(rules.mode_names, ctx.active_obc_mode),
                     "unavailable " + unavailable_signal(rules, missing));
-  // Telecommands have already applied their masks in arrival order.
+  // Each telecommand applies its own switches on entry. If a future poll
+  // can also take a timed exit, apply the final mode's switches as well.
   if (entered >= 0 && tc < 0)
     apply_obc_masks(ctx, entered);
   return std::make_tuple(mode, command, target, entered >= 0);
@@ -486,22 +520,28 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   // A numerical failure still follows the configured estimator recovery
   // policy. Missing inputs during acquisition are handled independently.
   bool suppress = !sampler.estimator_valid();
-  if (policy && !independent && !failed) {
+  const bool needs_attitude =
+      target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE;
+  const bool uses_estimate =
+      !policy || !policy->ideal_rate || (needs_attitude && !policy->ideal_attitude);
+  const bool apply_recovery = failed && (uses_estimate || sampler.estimator_blocked());
+  if (policy && !independent && !apply_recovery) {
     const char *missing = nullptr;
-    if (target != omni::hardware::GOAL_NONE && target != omni::hardware::GOAL_ANGULAR_RATE &&
-        !policy->ideal_attitude && !attitude)
+    if (needs_attitude && !policy->ideal_attitude && !attitude)
       missing = "attitude";
     else if (!policy->ideal_rate && !rate)
       missing = "angular_rate";
     else if (needs_orbit(target) && sampler.missing_orbit())
       missing = "orbit";
+    else if (needs_wheel_momentum(ctrl_rt, ctrl_idx) && !sampler.wheel_speeds().allFinite())
+      missing = "wheel_momentum";
     if (missing && !policy->inhibit)
       policy->missing(time, "ADCS", mode_name(adcs_sm_rt.mode_names, active_adcs_mode),
                       std::string("controller needs ") + missing);
     suppress = missing != nullptr;
   }
   if (!independent && suppress) {
-    if (!hold) {
+    if (!hold || !apply_recovery) {
       runtime.wheel_commands.setZero();
       runtime.dipole_commands.setZero();
     }
@@ -537,8 +577,14 @@ void ControlLoopContext::run_controller(const Vector &y, double epoch, double dt
   }
   const auto [gq, gw] =
       omni::hardware::evaluate_goal(goal, adcs_sm_rt, goal_state, epoch, goal_runtime);
-  const Eigen::VectorXd h_wheels =
-      (y.size() > 13) ? Eigen::VectorXd(y.tail(y.size() - 13)) : Eigen::VectorXd::Zero(0);
+  const auto &speeds = sampler.wheel_speeds();
+  Eigen::VectorXd h_wheels;
+  if (speeds.size()) {
+    const auto &inertias = wheel_inertias.size() ? wheel_inertias : runtime.wheel_inertias;
+    h_wheels = inertias.cwiseProduct(speeds);
+  } else {
+    h_wheels = y.tail(y.size() - 13);
+  }
   std::tie(last_ff_torque, last_ff_q, last_ff_w, last_ref_torque) =
       omni::hardware::controllers::step_controller(
           ctrl_idx, dt_adcs, q_est, w_est, gq, gw, h_wheels, sampler.readings(), ctrl_sensor_config,
@@ -607,8 +653,8 @@ bool ControlLoopContext::on_step_pre_record(
   if (hw_dirty) {
     // The plant has already integrated up to elapsed_now with the old mask.
     // Snapshot commands before sync_actuator_enable can zero them.
-    if (sensor_every > 0 && runtime.thruster_enabled != thruster_enabled)
-      sampler.remember_thruster_switch(y, elapsed_now, thruster_enabled);
+    if (sensor_every > 0)
+      sampler.remember_actuator_switch(y, elapsed_now, rw_enabled, mtq_enabled, thruster_enabled);
     sampler.set_sensor_enabled(sensor_enabled);
     for (std::size_t i = 0; i < ctrl_sensor_config.size() && i < sensor_enabled.size(); ++i) {
       ctrl_sensor_config[i].enabled = sensor_enabled[i];

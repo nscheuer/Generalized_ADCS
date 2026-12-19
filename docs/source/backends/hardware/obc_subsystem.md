@@ -162,12 +162,23 @@ The diagram can display `goal`, but only `adcs` commands that goal.
 
 ## Pointing-error persistence
 
+Leave `modes=None` to monitor every mode. To limit coverage, list exact
+mode names. For example, `mission` covers all its submodes, `mission.track`
+selects one submode, and `track` matches each leaf with that name. Transition
+patterns such as `mission.*` do not expand here. Setup rejects any entry
+that matches no state, even when other entries match.
+
 An `ACEMonitor` measures continuous time above its threshold. A mode change
 preserves that interval if both modes are in the monitor's scope. For example,
 a monitor covering both `acquire` and `track` with a two-second duration
 trips at 2 s if the pointing error stays high from 0 s and the mode changes
 at 1 s. Leaving its scope, a missing reading, a reading at or below the
 threshold or a latched fault clears the interval.
+
+When any fault trips, the OBC enters its recovery mode and suspends all
+FDIR monitors until a transition to a different state clears the latch.
+An overspeed monitor therefore cannot trigger a second fault while the
+spacecraft stays in that recovery mode.
 
 ## Timed transitions
 
@@ -215,7 +226,7 @@ inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
 | `attitude` | Active estimator's quaternion | `"ideal"` gives the simulated orientation |
 | `angular_rate` | Active rate estimate or an available gyro reading for a determination method | `"ideal"` gives the simulated body rate |
 | `orbit` | Navigation prior or latest solution | `"ideal"` gives the simulated position and velocity |
-| `wheel_momentum` | No telemetry | `"ideal"` supplies simulated rotor momentum |
+| `wheel_momentum` | No telemetry | `"measured"` uses wheel encoders, `"ideal"` supplies simulated rotor momentum |
 
 Each choice is independent. An ideal orbit leaves the attitude and rate
 estimates in use. A fixed quaternion controller can work without an orbit.
@@ -225,18 +236,36 @@ the experiment needs. A passive spacecraft needs none of these choices.
 
 Hardware knowledge is a separate question. Passing `model_satellite=satellite`
 gives the onboard models the spacecraft's hardware parameters. It cannot supply
-a missing orbit, attitude, rate or wheel reading. Wheel users must opt into
-ideal momentum readings at setup, including consumers in later modes.
-A noisy wheel telemetry model is not implemented.
+a missing orbit, attitude, rate or wheel reading. Choose a wheel source
+at setup if a consumer in any mode needs momentum. For `"measured"`, fit
+each physical wheel with a [speed sensor](actuators.md). The OBC reads
+the last completed sample. The controller can use a new reading later
+on the same tick.
+At time zero the OBC runs before the first sensor sample. A comparison
+waiting for a wheel encoder or a gyro used by QUEST, TRIAD or REQUEST is
+unknown, even with `on_missing="raise"`. It cannot trip a fault monitor,
+fire a transition or start a `HoldFor` timer by itself. At the next OBC
+tick a missing reading, for example from a disabled sensor, follows
+`on_missing` as usual. This startup rule does not postpone checks for a
+missing attitude, navigation solution, covariance or reference rate.
 
-With `on_missing="raise"`, a required input that is unavailable stops the run.
-For a mission that deliberately waits for acquisition, choose
+An attitude estimator can wait for a configured receiver's first fix
+under either policy. This exception applies to the estimator itself.
+With `on_missing="raise"`, a controller or OBC condition that needs the
+missing orbit still stops the run. To inhibit those actions instead, choose
 `on_missing="inhibit"`. Unknown comparisons cannot select a mode, and a
 dependent controller requests zero until it has the inputs it needs.
 Independent telecommands, valid alternative transitions and sensor-only
 controllers can still run. A numerical estimator failure follows the separate
 fault policy below. The OBC uses the prior or the most recent completed
 update. A controller can use a measurement made later on that same tick.
+
+For example, B-cross can change the magnetic dipole while an attitude
+filter waits for its first GNSS fix. If those commands cannot be replayed,
+the filter starts from its prior at the fix and uses the current readings.
+With constant commands it predicts over the full wait. This [startup
+rule](estimator.md) applies only before the first attitude update. It
+cannot reset a running or failed filter.
 
 For a fleet, pass one selection or a list with one per member. The saved run
 configuration records the selection for replay. Physics, sensor generation
@@ -272,6 +301,39 @@ An unavailable comparison stays unknown under `Not`. For example,
 before the first attitude solution. A missing reading breaks a continuous
 `HoldFor` interval. An independent true alternative in an OR condition
 can still trigger a transition. A measured rate of zero is a valid reading.
+
+Use `Unavailable(condition)` for an explicit recovery transition. For example,
+`Unavailable(RateBelow(0.1))` is true when the rate comparison cannot be
+made. A known rate above or below the threshold makes this trigger false.
+`~Unavailable(condition)` tests whether the answer is known.
+
+The wrapper checks the result of the entire expression. A true alternative
+in an OR makes the answer known even if the other comparison lacks a reading.
+`HoldFor(Unavailable(RateBelow(0.1)), 2.0)` requires two seconds of
+continuous unavailability. This trigger handles its own comparison only.
+Other consumers still follow `on_missing`. The trigger checks availability
+at the decision time and does not measure the age of a sample.
+
+With the default `on_missing="raise"`, an unresolved comparison stops
+the run even if a later transition can fire. The OBC checks general
+conditions in descending priority, breaking ties in declaration order.
+For example, to leave acquisition when pointing error falls below 0.1 rad
+and enter safe mode when that error is unavailable, check recovery first.
+
+```python
+from GenADCS.backends.python.hardware import ACEBelow, Transition, Unavailable
+
+aligned = ACEBelow(0.1)
+transitions = [
+    Transition("acquire", "safe", Unavailable(aligned), priority=1),
+    Transition("acquire", "point", aligned),
+]
+```
+
+To make the two conditions work in either order, use
+`~Unavailable(aligned) & aligned` for the transition to `point`.
+It evaluates to false when the error is unknown. Use this form also
+when the recovery transition must wait for a `HoldFor` timer.
 
 Wheel saturation fractions use the controller model's momentum limits.
 The physical wheels still saturate at the spacecraft's actual limits.

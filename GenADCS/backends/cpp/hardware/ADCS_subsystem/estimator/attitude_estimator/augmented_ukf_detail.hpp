@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "correlation.hpp"
+
 namespace omni::hardware::estimator::detail {
 
 using Q = Eigen::Quaterniond;
@@ -114,6 +116,13 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
           c_mat(j, i) = val;
         }
       }
+    }
+  }
+  if (correlation_is_well_conditioned(c_mat)) {
+    Eigen::LLT<Eigen::MatrixXd> direct(c_mat);
+    if (direct.info() == Eigen::Success) {
+      const Eigen::MatrixXd lower = direct.matrixL();
+      return d.asDiagonal() * lower;
     }
   }
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(c_mat);

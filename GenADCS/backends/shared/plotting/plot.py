@@ -8,10 +8,11 @@ from typing import Sequence
 
 import numpy as np
 
+from GenADCS.backends.shared.obc_puml import automatic_target
 from GenADCS.backends.shared.simulationresult import SimulationResult
+from GenADCS.backends.shared.simulationresult.configuration.satellite_codec import decode_satellite
 from GenADCS.backends.shared.simulationresult.satellite_configuration import (
     UNREADABLE_CONFIGURATION,
-    saved_part,
 )
 
 MODES = ("single", "spaghetti", "1sigma", "10-90")
@@ -1661,16 +1662,23 @@ class CommandedMagneticDipolePlot(Subplot):
 def _extract_sm_metadata(sat_res):
     """Recover OBC/ADCS mode names, goal names, and OBC config from ``SatelliteResult``."""
     cfg = sat_res.satellite_config or {}
-    obc = None
-    adcs_sm = None
+    if cfg.get("adcs_state_machine") is None and cfg.get("obc") is None:
+        return None, None, (), (), ()
     try:
-        if cfg.get("adcs_state_machine") is not None:
-            adcs_sm = saved_part(cfg, "adcs_state_machine")
-        if cfg.get("obc") is not None:
-            obc = saved_part(cfg, "obc")
+        # Masks can name a device or refer to it by identity. Rebuild the
+        # mode tables and their devices from the same satellite snapshot.
+        sat = decode_satellite(cfg, "Python", partial=True, environment_catalogue=True)
     except UNREADABLE_CONFIGURATION:
-        pass
-
+        return None, None, (), (), ()
+    adcs = sat.adcs
+    obc = sat.obc
+    adcs_sm = adcs.state_machine
+    devices = {
+        "sensors": adcs.sensors,
+        "reaction_wheels": adcs.reaction_wheels,
+        "magnetorquers": adcs.magnetorquers,
+        "thrusters": adcs.thrusters,
+    }
     obc_names = ()
     adcs_names = ()
     goal_names = ()
@@ -1682,11 +1690,11 @@ def _extract_sm_metadata(sat_res):
         from GenADCS.backends.python.hardware.OBC_subsystem.runtime import prepare_obc
 
         gt = GoalTable()
-        adcs_rt = prepare_adcs_sm(adcs_sm, gt)
+        adcs_rt = prepare_adcs_sm(adcs_sm, gt, **devices)
         if adcs_rt.enabled:
             adcs_names = adcs_rt.mode_names
         if obc is not None and obc.state_machine is not None:
-            obc_rt = prepare_obc(obc, adcs_rt if adcs_rt.enabled else None, gt)
+            obc_rt = prepare_obc(obc, adcs_rt if adcs_rt.enabled else None, gt, **devices)
             obc_names = obc_rt.mode_names
         _, _, goal_names = gt.to_arrays()
     except UNREADABLE_CONFIGURATION:
@@ -1712,8 +1720,16 @@ def _matches_target(target: str, mode_name: str, obc) -> bool:
     return False
 
 
-def _obc_transition_reason(obc, prev_name: str, next_name: str, t_s: float) -> str:
-    """Determine a concise justification label for an OBC mode switch."""
+def _obc_transition_reason(
+    obc, prev_name: str, next_name: str, previous_s: float, t_s: float
+) -> str:
+    """Determine a concise justification label for an OBC mode switch.
+
+    ``previous_s`` is the time of the previous mode change (``-inf`` for the
+    first). A command only acts at the next OBC poll, which can be several
+    samples after it was scheduled, so any matching command since the previous
+    change can explain this one.
+    """
     if obc is None or obc.state_machine is None:
         return "Switch"
     sm = obc.state_machine
@@ -1725,52 +1741,70 @@ def _obc_transition_reason(obc, prev_name: str, next_name: str, t_s: float) -> s
         Telecommand,
     )
 
-    candidates = [
-        tr for tr in sm.transitions
-        if _matches_source(tr.source, prev_name) and _matches_target(tr.target, next_name, obc)
-    ]
-    candidates.sort(key=lambda tr: -tr.priority)
-    for tr in candidates:
+    # Mode history records the destination, not the winning trigger. Only
+    # name a cause if one explanation fits the interval since the last change.
+    reasons: set[str] = set()
+    # A transition on a monitor's trip and the FDIR safe mode both describe the
+    # same fault, so collect the monitors that could have tripped and label
+    # them once.
+    monitor_names = [mon.name for mon in obc.fdir.monitors] if obc.fdir is not None else []
+    fdir_monitors: set[str] = set()
+    fdir_named = False
+    fdir_any = False
+    for tr in sm.transitions:
+        if not _matches_source(tr.source, prev_name) or not _matches_target(
+            tr.target, next_name, obc
+        ):
+            continue
         trig = tr.trigger
         if isinstance(trig, Telecommand):
-            # Prefer Telecommand if a matching timeline event is near t_s, or if it's the only candidate.
-            timeline = list(sm.timeline) + list(obc.timeline)
-            if any(entry[1] == trig.command and abs(float(entry[0]) - t_s) <= max(1.0, 0.05 * max(1.0, t_s)) for entry in timeline) or len(candidates) == 1:
-                return f"TC: {trig.command}"
+            timeline = (*sm.timeline, *obc.timeline)
+            if any(entry[1] == trig.command and previous_s < entry[0] <= t_s for entry in timeline):
+                reasons.add(f"TC: {trig.command}")
         elif isinstance(trig, After):
-            return f"Auto: After({trig.duration:g}s)"
+            reasons.add(f"Auto: After({trig.duration:g}s)")
         elif isinstance(trig, Completion):
-            return "Auto: Completion"
+            reasons.add("Auto: Completion")
         elif isinstance(trig, InFOV):
-            return "Swath: ~InFOV" if trig.negate else "Swath: InFOV"
+            reasons.add("Swath: ~InFOV" if trig.negate else "Swath: InFOV")
         elif isinstance(trig, FDIRTriggered):
-            return f"FDIR: {trig.monitor}" if trig.monitor else "FDIR"
+            fdir_any = True
+            fdir_named |= bool(trig.monitor)
+            fdir_monitors.update([trig.monitor] if trig.monitor else monitor_names)
+        else:
+            reasons.add("Switch")
 
-    if candidates and isinstance(candidates[0].trigger, Telecommand):
-        return f"TC: {candidates[0].trigger.command}"
-
-    # Check Mode.auto_target.
     for m in sm.modes:
-        if m.name == prev_name and m.auto_target and _matches_target(m.auto_target, next_name, obc):
-            return "Auto: Completion"
+        if (
+            _matches_source(m.name, prev_name)
+            and m.auto_target
+            and _matches_target(m.auto_target, next_name, obc)
+        ):
+            reasons.add("Auto: Completion")
         for sub in m.submodes:
             if f"{m.name}.{sub.name}" == prev_name and sub.auto_target:
-                resolved = f"{m.name}.{sub.auto_target}" if "." not in sub.auto_target else sub.auto_target
-                if _matches_target(resolved, next_name, obc):
-                    return "Auto: Completion"
+                if _matches_target(automatic_target(m, sub.auto_target), next_name, obc):
+                    reasons.add("Auto: Completion")
 
-    # Check FDIR default/monitor target.
-    if obc.fdir is not None and obc.fdir.monitors:
-        if _matches_target(obc.fdir.safe_mode, next_name, obc):
-            return "FDIR"
+    if obc.fdir is not None:
         for mon in obc.fdir.monitors:
-            if mon.target_mode and _matches_target(mon.target_mode, next_name, obc):
-                return f"FDIR: {mon.name}"
-    return "Switch"
+            if _matches_target(mon.target_mode or obc.fdir.safe_mode, next_name, obc):
+                fdir_any = True
+                fdir_named |= bool(mon.target_mode)
+                fdir_monitors.add(mon.name)
+    if fdir_any:
+        named = fdir_named and len(fdir_monitors) == 1
+        reasons.add(f"FDIR: {next(iter(fdir_monitors))}" if named else "FDIR")
+    return reasons.pop() if len(reasons) == 1 else "Switch"
 
 
 class OBCModePlot(Subplot):
-    """Plot OBC modes and submodes as colored horizontal segments with transition justifications."""
+    """Plot OBC mode history with inferred transition labels.
+
+    The samples do not record which trigger won. A command label requires a
+    matching schedule entry since the previous mode change. Ambiguous changes and those
+    without a matching explanation are labelled "Switch".
+    """
 
     def __init__(self, *, satellite="sat_000", title="OBC Mode & Submode Timeline",
                  max_annotations: int = 20, **kwargs):
@@ -1838,7 +1872,8 @@ class OBCModePlot(Subplot):
             if seg_idx > 0:
                 prev_id = int(ids[starts[seg_idx - 1]])
                 prev_name = obc_names[prev_id] if 0 <= prev_id < n_modes else f"Mode {prev_id}"
-                reason = _obc_transition_reason(obc, prev_name, m_name, t0)
+                since = float(times[starts[seg_idx - 1]]) if seg_idx > 1 else -np.inf
+                reason = _obc_transition_reason(obc, prev_name, m_name, since, t0)
                 ax.plot([t0, t0], [prev_id, m_id], color="0.35", linestyle=":",
                         linewidth=1.1, zorder=2)
                 transitions.append((t0, prev_id, m_id, reason))

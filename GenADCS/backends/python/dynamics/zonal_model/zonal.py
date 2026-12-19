@@ -94,7 +94,7 @@ class ZonalForceModel:
         self.degrees = degrees
         self.zonal_coefficients = np.ascontiguousarray(coefficients)
 
-    def coefficients_for_radius(self, radius):
+    def coefficients_for_radius(self, radius: float) -> np.ndarray:
         """Return the same field written with another reference radius.
 
         Only ``J_n R^n`` enters the potential, so ``J_n (R / radius)^n`` with

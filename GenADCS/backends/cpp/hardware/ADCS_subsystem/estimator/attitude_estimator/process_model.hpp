@@ -3,9 +3,9 @@
 //
 // The plain filters (EKF, MEKF, sequential/batched UKF, SRUKF) propagate their
 // mean by default using nominal inertia, the commanded wheel
-// torques and magnetorquer dipoles held over the step, the simulated (true)
-// wheel momentum, as the augmented filters use (there is no wheel-speed sensor
-// model yet), and the disturbance torques the estimator is configured with.
+// torques and magnetorquer dipoles held over the step, onboard wheel
+// momentum (ideal or measured speed times assumed rotor inertia), and
+// the disturbance torques the estimator is configured with.
 // The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance with
 // the exact derivative of the RK4 step the mean takes (propagate_sensitivity):
 // the transition, the held-command columns and the augmented-parameter

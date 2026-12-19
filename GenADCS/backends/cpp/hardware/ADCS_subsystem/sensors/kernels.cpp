@@ -8,13 +8,16 @@
 #include <stdexcept>
 namespace omni::hardware::sensors::kernels {
 namespace {
-V finish(V value, const V &bias, const M &noise_cholesky, double saturation,
-         bool with_bias, bool with_noise, const V *noise_draw) {
+V finish(V value, const V &bias, const M &noise_cholesky, double saturation, bool with_bias,
+         bool with_noise, const V *noise_draw) {
   Eigen::Map<Eigen::Vector3d> measured(value.data());
   if (with_bias) {
     measured += Eigen::Map<const Eigen::Vector3d>(bias.data());
   }
-  if (with_noise && noise_draw) {
+  if (with_noise) {
+    if (noise_draw == nullptr) {
+      throw std::invalid_argument("A noisy measurement requires noise_draw");
+    }
     using Matrix = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>;
     measured += Eigen::Map<const Matrix>(noise_cholesky[0].data()) *
                 Eigen::Map<const Eigen::Vector3d>(noise_draw->data());
@@ -308,7 +311,10 @@ fine_direction_measurement(const V &sun, const QuatArray &attitude, const QuatAr
   if (with_bias) {
     y += Eigen::Map<const Eigen::Vector2d>(bias.data());
   }
-  if (with_noise && draw) {
+  if (with_noise) {
+    if (draw == nullptr) {
+      throw std::invalid_argument("A noisy measurement requires noise_draw");
+    }
     using Mat = Eigen::Matrix<double, 2, 2, Eigen::RowMajor>;
     y += Eigen::Map<const Mat>(noise_cholesky[0].data()) *
          Eigen::Map<const Eigen::Vector2d>(draw->data());

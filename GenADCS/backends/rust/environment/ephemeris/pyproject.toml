@@ -3,7 +3,7 @@ requires = ["maturin>=1.5,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "adcs-omni-rust-ephemeris"
+name = "genadcs-rust-ephemeris"
 dynamic = ["version"]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26"]
@@ -12,5 +12,5 @@ dependencies = ["numpy>=1.26"]
 manifest-path = "Cargo.toml"
 python-source = "../../../../../"
 module-name = "GenADCS.backends.rust.environment.ephemeris._ephemeris"
-include = [{ path = "../../../../kernels/environment/ephemeris/de421/de421.bsp", format = ["sdist", "wheel"] }]
+include = [{ path = "GenADCS/kernels/environment/ephemeris/de421/de421.bsp", format = ["sdist", "wheel"] }]
 features = ["python-extension"]

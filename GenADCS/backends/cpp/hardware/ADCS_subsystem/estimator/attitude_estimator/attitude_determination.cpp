@@ -1,4 +1,5 @@
 #include "attitude_determination.hpp"
+#include "../../sensor_layout.hpp"
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -316,20 +317,12 @@ determination_observations(const Eigen::VectorXd &readings,
                            Eigen::Vector3d &rate) {
   std::vector<Observation> out;
   out.reserve(sensors.size() + 1);
-  has_rate = false;
+  has_rate = determination_rate(readings, sensors, rate);
   for (const auto &s : sensors) {
     if (!s.enabled) {
       continue;
     }
-    if (s.code == SENSOR_GYROSCOPE) {
-      if (s.offset + 3 <= readings.size()) {
-        const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-        if (value.allFinite()) {
-          rate = rotate_back(s.orientation, s.misalignment, value);
-          has_rate = true;
-        }
-      }
-    } else if (s.code == SENSOR_MAGNETOMETER) {
+    if (s.code == SENSOR_MAGNETOMETER) {
       if (s.offset + 3 > readings.size()) {
         continue;
       }
@@ -405,7 +398,32 @@ determination_observations(const Eigen::VectorXd &readings,
   return out;
 }
 
+// A full-scale component is a bound, even when calibration would bring
+// that component below the limit. Use the same gyro for rate and noise.
+const Sensor *determination_gyro(const Eigen::VectorXd &readings,
+                                 const std::vector<Sensor> &sensors) {
+  for (auto it = sensors.rbegin(); it != sensors.rend(); ++it) {
+    if (!it->enabled || it->code != SENSOR_GYROSCOPE || it->offset + 3 > readings.size())
+      continue;
+    const auto raw = readings.segment<3>(it->offset);
+    if (it->saturation > 0.0 && raw.cwiseAbs().maxCoeff() >= it->saturation)
+      continue;
+    if ((raw - it->bias).allFinite())
+      return &*it;
+  }
+  return nullptr;
+}
+
 } // namespace
+
+bool determination_rate(const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+                        Eigen::Vector3d &rate) {
+  const auto *s = determination_gyro(readings, sensors);
+  if (!s)
+    return false;
+  rate = rotate_back(s->orientation, s->misalignment, readings.segment<3>(s->offset) - s->bias);
+  return true;
+}
 
 namespace {
 
@@ -816,27 +834,18 @@ Eigen::Matrix3d body_turn(const Eigen::Vector3d &rotation) {
          ((1.0 - std::cos(angle)) / angle2) * (k * k);
 }
 
-// Body-frame noise covariance of the gyroscope that sets the rate (the last
-// enabled one with a finite reading); zeros without one.
+// Body-frame noise covariance of the gyroscope that sets the rate.
 Eigen::Matrix3d gyro_noise(const Eigen::VectorXd &readings,
                            const std::vector<Sensor> &sensors) {
-  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
-  for (const auto &s : sensors) {
-    if (!s.enabled || s.code != SENSOR_GYROSCOPE || s.offset + 3 > readings.size()) {
-      continue;
-    }
-    const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-    if (!value.allFinite()) {
-      continue;
-    }
-    Eigen::Matrix3d factor;
-    for (int k = 0; k < 3; ++k) {
-      const Eigen::Vector3d column = s.noise_cholesky.block<3, 1>(0, k);
-      factor.col(k) = rotate_back(s.orientation, s.misalignment, column);
-    }
-    covariance = factor * factor.transpose();
+  const auto *s = determination_gyro(readings, sensors);
+  if (!s)
+    return Eigen::Matrix3d::Zero();
+  Eigen::Matrix3d factor;
+  for (int k = 0; k < 3; ++k) {
+    const Eigen::Vector3d column = s->noise_cholesky.block<3, 1>(0, k);
+    factor.col(k) = rotate_back(s->orientation, s->misalignment, column);
   }
-  return covariance;
+  return factor * factor.transpose();
 }
 
 // Each direction's projector has trace two. Normalize by the total weight
