@@ -155,6 +155,12 @@ pub(super) fn array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<P
         .into())
 }
 
+/// Common three-axis sensor configuration; noise is a 3 x 3 covariance.
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment map
+/// body axes to sensor axes in that order and are normalized. saturation_value must be positive.
+/// bias is a constant 3-vector or a GenADCS Bias model; the sensor keeps a copy of the model in
+/// bias_model, and bias is always the current bias vector.
 #[pyclass(name = "Sensor")]
 pub struct PySensor {
     inner: Sensor,
@@ -265,6 +271,10 @@ impl PySensor {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
+    ///
+    /// Drift plus a random-walk step of the bias model. Without a draw the model's own Philox stream
+    /// is used.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -296,6 +306,7 @@ impl PySensor {
         self.inner.estimate_bias = value;
     }
 
+    /// Return whether the sensor is enabled; the base sensor has no visibility limits.
     fn availability(&self) -> bool {
         self.inner.availability()
     }

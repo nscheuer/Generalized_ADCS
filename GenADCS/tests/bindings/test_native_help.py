@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from GenADCS.tests.bindings.native_help_known import CPP_KNOWN, RUST_KNOWN, SENSORS_PENDING
+from GenADCS.tests.bindings.native_help_known import CPP_KNOWN, RUST_KNOWN
 from GenADCS.tests.bindings.test_native_signatures import built, extension_modules, members
 
 # pybind11 writes "Overloaded function." above the overloads. Python writes the
@@ -58,8 +58,7 @@ def unexplained(backend: str, module: str) -> set[str]:
 def check(backend: str, module: str, known: dict[str, frozenset[str]]) -> None:
     found = unexplained(backend, module)
     listed = known.get(module, frozenset())
-    pending = SENSORS_PENDING.get(backend, {}).get(module, frozenset())
-    assert found - listed - pending == set(), "bindings without help text"
+    assert found - listed == set(), "bindings without help text"
     assert listed - found == set(), "these now have help text: delete them from the known list"
 
 
@@ -79,4 +78,4 @@ def test_known_entries_name_built_modules(backend: str) -> None:
     if not modules:
         pytest.skip(f"the {backend} extensions are not built")
     known = CPP_KNOWN if backend == "cpp" else RUST_KNOWN
-    assert set(known) | set(SENSORS_PENDING.get(backend, {})) <= set(modules)
+    assert set(known) <= set(modules)
