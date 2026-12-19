@@ -10,6 +10,8 @@ import math
 from typing import Any, NamedTuple, cast
 
 import numpy as np
+from GenADCS.backends.shared import _runtime_spec as layout
+from GenADCS.backends.shared.simulationresult import control_log as ctrl
 from numba import njit
 from numpy.typing import ArrayLike
 
@@ -207,7 +209,7 @@ def _dense_state(
         for k in range(6, -1, -1):
             value = (value + coeff[k, j]) * (x if k % 2 == 0 else 1.0 - x)
         out[j] = start[j] + value
-    out[:4] /= np.sqrt(np.dot(out[:4], out[:4]))
+    out[layout.QUATERNION] /= np.sqrt(np.dot(out[layout.QUATERNION], out[layout.QUATERNION]))
     if runtime.wheel_commands.size:
         _project_wheel_momentum(out, runtime)
 
@@ -236,23 +238,31 @@ def _wheel_saturation_step(
         changed = False
         for wheel in range(p.wheel_commands.size):
             limit = p.wheel_max_momentum[wheel]
-            rate = f[13 + wheel]
-            gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
-            if rate != 0.0 and 0.0 < gap <= atol[13 + wheel] + rtol * limit:
+            rate = f[layout.BASE_SIZE + wheel]
+            gap = (
+                limit - y[layout.BASE_SIZE + wheel]
+                if rate > 0.0
+                else limit + y[layout.BASE_SIZE + wheel]
+            )
+            if rate != 0.0 and 0.0 < gap <= atol[layout.BASE_SIZE + wheel] + rtol * limit:
                 held = limit if rate > 0.0 else -limit
-                moved = p.wheel_axes[wheel] * (y[13 + wheel] - held)
-                y[4:7] += p.inverse_inertia @ moved
-                y[13 + wheel] = held
+                moved = p.wheel_axes[wheel] * (y[layout.BASE_SIZE + wheel] - held)
+                y[layout.RATES] += p.inverse_inertia @ moved
+                y[layout.BASE_SIZE + wheel] = held
                 changed = True
         if changed:
             f = _derivative(y, epoch_jd, p)
     step = np.inf
     for wheel in range(p.wheel_commands.size):
         limit = p.wheel_max_momentum[wheel]
-        rate = f[13 + wheel]
-        gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
+        rate = f[layout.BASE_SIZE + wheel]
+        gap = (
+            limit - y[layout.BASE_SIZE + wheel]
+            if rate > 0.0
+            else limit + y[layout.BASE_SIZE + wheel]
+        )
         if rate != 0.0 and gap > 0.0:
-            band = atol[13 + wheel] + rtol * limit
+            band = atol[layout.BASE_SIZE + wheel] + rtol * limit
             step = min(step, (gap - 0.5 * band) / abs(rate))
     return f, step
 
@@ -478,15 +488,15 @@ def _grow_records(
         new_sm = np.full((new_capacity, 4), -1, dtype=np.int64)
         new_sm[:count, :] = sm_trace[:count, :]
         sm_trace = new_sm
-    if ctrl_log_flags & 31:
+    if ctrl_log_flags & ctrl.FIXED:
         new_cl = np.full((new_capacity, 20), np.nan, dtype=np.float64)
         new_cl[:count, :] = ctrl_log[:count, :]
         ctrl_log = new_cl
-    if ctrl_log_flags & 32:
+    if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
         new_cw = np.full((new_capacity, cmd_wheel_log.shape[1]), np.nan, dtype=np.float64)
         new_cw[:count, :] = cmd_wheel_log[:count, :]
         cmd_wheel_log = new_cw
-    if ctrl_log_flags & 64:
+    if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
         new_cd = np.full((new_capacity, cmd_dipole_log.shape[1]), np.nan, dtype=np.float64)
         new_cd[:count, :] = cmd_dipole_log[:count, :]
         cmd_dipole_log = new_cd
@@ -1036,9 +1046,9 @@ def _integrate_adaptive(
     time_parts = [np.array([0.0])]
     state_parts = [y.reshape(1, y.size)]
     sm_parts = [init_sm_trace] if has_sm else []
-    ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & 31) else []
-    wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & 32) else []
-    dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
+    ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & ctrl.FIXED) else []
+    wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE) else []
+    dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE) else []
     full_steps, remainder = split_duration(tf, dt)
     main_step_count = full_steps + int(remainder > 0.0)
     completed_main_steps = 0
@@ -1072,11 +1082,11 @@ def _integrate_adaptive(
                 state_parts.append(states[1:, :].copy())
                 if has_sm:
                     sm_parts.append(sm_chunk[1:, :].copy())
-                if ctrl_log_flags & 31:
+                if ctrl_log_flags & ctrl.FIXED:
                     ctrl_parts.append(ctrl_chunk[1:, :].copy())
-                if ctrl_log_flags & 32:
+                if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
                     wheel_parts.append(wheel_chunk[1:, :].copy())
-                if ctrl_log_flags & 64:
+                if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
                     dipole_parts.append(dipole_chunk[1:, :].copy())
             t = new_t
             current_main_steps = min(main_step_count, split_duration(t, dt)[0])
@@ -1087,19 +1097,27 @@ def _integrate_adaptive(
     times = np.concatenate(time_parts)
     states = np.concatenate(state_parts)
     sm_trace = np.concatenate(sm_parts) if has_sm else init_sm_trace
-    ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & 31) else init_ctrl_log
-    cmd_wheel_log = np.concatenate(wheel_parts) if (ctrl_log_flags & 32) else init_cmd_wheel
-    cmd_dipole_log = np.concatenate(dipole_parts) if (ctrl_log_flags & 64) else init_cmd_dipole
+    ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & ctrl.FIXED) else init_ctrl_log
+    cmd_wheel_log = (
+        np.concatenate(wheel_parts)
+        if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE)
+        else init_cmd_wheel
+    )
+    cmd_dipole_log = (
+        np.concatenate(dipole_parts)
+        if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE)
+        else init_cmd_dipole
+    )
     if output_every and abs(times[-1] - tf) > GRID_RTOL * tf:
         times = np.append(times, tf)
         states = np.vstack((states, y))
         if has_sm:
             sm_trace = np.vstack((sm_trace, sm_trace[-1:]))
-        if ctrl_log_flags & 31:
+        if ctrl_log_flags & ctrl.FIXED:
             ctrl_log = np.vstack((ctrl_log, ctrl_log[-1:]))
-        if ctrl_log_flags & 32:
+        if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
             cmd_wheel_log = np.vstack((cmd_wheel_log, cmd_wheel_log[-1:]))
-        if ctrl_log_flags & 64:
+        if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
             cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
     return times, states, (sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
 
@@ -1142,8 +1160,8 @@ class CoupledDOP853Propagator:
         absolute = np.asarray(atol, dtype=np.float64)
         self._scalar_atol = absolute.ndim == 0
         if self._scalar_atol:
-            absolute = np.full(13, float(absolute), dtype=np.float64)
-        if absolute.ndim != 1 or absolute.size < 13:
+            absolute = np.full(layout.BASE_SIZE, float(absolute), dtype=np.float64)
+        if absolute.ndim != 1 or absolute.size < layout.BASE_SIZE:
             raise ValueError(
                 "atol must be a scalar or vector with at least 13 elements"
             )

@@ -9,6 +9,8 @@
 //! derivative along the motion (field gradient times the Earth-fixed velocity,
 //! Earth-orientation rate and secular variation).
 
+use crate::state_layout::{POSITION, VELOCITY};
+
 use std::sync::{Arc, OnceLock};
 
 use crate::runtime_codes::{MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
@@ -108,8 +110,8 @@ pub fn bfield_reference(
     constrain_roll: bool,
 ) -> Result<GoalReference, String> {
     validate_reference_state(state)?;
-    let position = [state[7], state[8], state[9]];
-    let velocity = [state[10], state[11], state[12]];
+    let position = [state[POSITION], state[POSITION + 1], state[POSITION + 2]];
+    let velocity = [state[VELOCITY], state[VELOCITY + 1], state[VELOCITY + 2]];
     let axes = orbit_axes(position, velocity, mu)?;
     if !b_eci.iter().chain(b_dot_eci.iter()).all(|v| v.is_finite()) {
         return Err("magnetic field vector must be finite".into());
@@ -204,8 +206,8 @@ impl MagneticFieldGoal {
             return Err("epoch_jd must be finite".into());
         }
         validate_reference_state(state)?;
-        let position = [state[7], state[8], state[9]];
-        let velocity = [state[10], state[11], state[12]];
+        let position = [state[POSITION], state[POSITION + 1], state[POSITION + 2]];
+        let velocity = [state[VELOCITY], state[VELOCITY + 1], state[VELOCITY + 2]];
         if vec_norm(position) <= 0.0 {
             return Err("orbital frame is undefined at zero position".into());
         }

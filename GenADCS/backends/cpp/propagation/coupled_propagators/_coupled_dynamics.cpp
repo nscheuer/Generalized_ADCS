@@ -1,4 +1,5 @@
-#include "_coupled_dynamics.hpp"
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "../../dynamics/body_fixed_force_model/body_fixed.hpp"
 #include "../../dynamics/constant_torque_model/constant.hpp"
 #include "../../dynamics/drag_model/projected_area.hpp"
@@ -10,11 +11,13 @@
 #include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include "_coupled_dynamics.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 using V = Eigen::Vector3d;
 using QuatVector = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
@@ -57,11 +60,12 @@ void project(Vector &y, const Runtime &r) {
   // unchanged.
   V clipped = V::Zero();
   for (Eigen::Index i = 0; i < r.wheel_max_momentum.size(); ++i) {
-    const double momentum = y[13 + i];
-    y[13 + i] = std::clamp(y[13 + i], -r.wheel_max_momentum[i], r.wheel_max_momentum[i]);
-    clipped += r.wheel_axes.row(i).transpose() * (momentum - y[13 + i]);
+    const double momentum = y[layout::BASE_SIZE + i];
+    y[layout::BASE_SIZE + i] =
+        std::clamp(y[layout::BASE_SIZE + i], -r.wheel_max_momentum[i], r.wheel_max_momentum[i]);
+    clipped += r.wheel_axes.row(i).transpose() * (momentum - y[layout::BASE_SIZE + i]);
   }
-  y.segment<3>(4) += r.inverse_inertia * clipped;
+  y.segment<3>(layout::RATES) += r.inverse_inertia * clipped;
 }
 void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
   if (r.disturbance_factors.empty()) {
@@ -95,7 +99,8 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
                 bool ignore_thruster_force) {
   QuatVector q = y.segment<4>(0);
   q.normalize();
-  const V omega = y.segment<3>(4), pos = y.segment<3>(7), vel = y.segment<3>(10);
+  const V omega = y.segment<3>(layout::RATES), pos = y.segment<3>(layout::POSITION),
+          vel = y.segment<3>(layout::VELOCITY);
   double density = 0, illumination = 0;
   V relative = vel, sun = V::Zero(), moon = V::Zero(), field = V::Zero();
   if (r.drag_force || r.drag_torque) {
@@ -202,7 +207,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
   }
   V h = r.inertia * omega;
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-    h += r.wheel_axes.row(i).transpose() * y[13 + i];
+    h += r.wheel_axes.row(i).transpose() * y[layout::BASE_SIZE + i];
   }
   V omegadot = (applied_wheel.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
                (torque - omega.cross(h));
@@ -211,30 +216,31 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
   dy[1] = -0.5 * (q[0] * omega[0] + omega[1] * q[3] - omega[2] * q[2]);
   dy[2] = -0.5 * (q[0] * omega[1] + omega[2] * q[1] - omega[0] * q[3]);
   dy[3] = -0.5 * (q[0] * omega[2] + omega[0] * q[2] - omega[1] * q[1]);
-  dy.segment<3>(4) = omegadot;
-  dy.segment<3>(7) = vel;
-  dy.segment<3>(10) = accel + force / r.mass;
+  dy.segment<3>(layout::RATES) = omegadot;
+  dy.segment<3>(layout::POSITION) = vel;
+  dy.segment<3>(layout::VELOCITY) = accel + force / r.mass;
   // An RK4 trial can reach a stop before the accepted state does. Only
   // enforce a stop already reached at the start of this substep. The gyro
   // term above still uses the actual stage momenta.
   const Vector &start = step_start ? *step_start : y;
   bool any_at_limit = false;
   for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-    if (std::abs(start[13 + i]) >= r.wheel_max_momentum[i]) {
+    if (std::abs(start[layout::BASE_SIZE + i]) >= r.wheel_max_momentum[i]) {
       any_at_limit = true;
       break;
     }
   }
   if (!any_at_limit) {
     for (Eigen::Index i = 0; i < applied_wheel.size(); ++i) {
-      dy[13 + i] = -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+      dy[layout::BASE_SIZE + i] =
+          -applied_wheel[i] - r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
     }
     return;
   }
   const Eigen::Index n_wheels = applied_wheel.size();
   // Use dy as scratch: a negative entry marks a held wheel. Otherwise it
   // stores the current feasible inward rate, initially zero at every stop.
-  auto inward = dy.segment(13, n_wheels);
+  auto inward = dy.segment(layout::BASE_SIZE, n_wheels);
   inward.setZero();
   const V gyro = omega.cross(h);
   auto trial_rate = [&](Eigen::Index i) {
@@ -246,8 +252,9 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
     Eigen::Index block = -1, release = -1;
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
       const double limit = r.wheel_max_momentum[i];
-      const bool upper = start[13 + i] >= limit && y[13 + i] >= limit;
-      const bool lower = start[13 + i] <= -limit && y[13 + i] <= -limit;
+      const bool upper = start[layout::BASE_SIZE + i] >= limit && y[layout::BASE_SIZE + i] >= limit;
+      const bool lower =
+          start[layout::BASE_SIZE + i] <= -limit && y[layout::BASE_SIZE + i] <= -limit;
       if (!upper && !lower) {
         continue;
       }
@@ -264,7 +271,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
       }
     }
     if (block < 0 && release < 0) {
-      dy.segment<3>(4) = omegadot;
+      dy.segment<3>(layout::RATES) = omegadot;
       for (Eigen::Index i = 0; i < n_wheels; ++i) {
         inward[i] = inward[i] < 0.0 ? 0.0 : trial_rate(i);
       }
@@ -273,8 +280,8 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
     // Advance to the first blocking stop, or release a held wheel if
     // all free wheels have feasible rates under this acceleration.
     for (Eigen::Index i = 0; i < n_wheels; ++i) {
-      if (inward[i] >= 0.0 && std::abs(y[13 + i]) >= r.wheel_max_momentum[i]) {
-        const double trial = y[13 + i] > 0.0 ? -trial_rate(i) : trial_rate(i);
+      if (inward[i] >= 0.0 && std::abs(y[layout::BASE_SIZE + i]) >= r.wheel_max_momentum[i]) {
+        const double trial = y[layout::BASE_SIZE + i] > 0.0 ? -trial_rate(i) : trial_rate(i);
         inward[i] = std::max(0.0, inward[i] + fraction * (trial - inward[i]));
       }
     }

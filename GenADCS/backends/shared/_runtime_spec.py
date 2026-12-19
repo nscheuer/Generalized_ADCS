@@ -136,4 +136,5 @@ RATES = slice(4, 7)
 POSITION = slice(7, 10)
 VELOCITY = slice(10, 13)
 BASE_SIZE = 13
+ORBIT = slice(POSITION.start, VELOCITY.stop)
 WHEEL_MOMENTUM = slice(BASE_SIZE, None)

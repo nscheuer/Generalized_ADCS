@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 from numba import njit
@@ -33,6 +33,15 @@ CTRL_WISNIEWSKI = runtime_codes.CTRL_WISNIEWSKI
 CTRL_MAGSPIN = runtime_codes.CTRL_MAGSPIN
 CTRL_CUSTOM = runtime_codes.CTRL_CUSTOM
 CTRL_WISNIEWSKI_PD = runtime_codes.CTRL_WISNIEWSKI_PD
+
+
+class ControllerOutput(NamedTuple):
+    """Recorded controller outputs. Wheel and dipole commands are written in place."""
+
+    feedforward_torque: np.ndarray
+    feedforward_attitude: np.ndarray
+    feedforward_rate: np.ndarray
+    reference_torque: np.ndarray
 
 
 @njit(cache=True, nogil=True, inline="always")

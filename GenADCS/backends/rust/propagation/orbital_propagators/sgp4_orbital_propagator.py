@@ -18,6 +18,7 @@ from GenADCS.backends.rust.propagation.coupled_propagators._coupled import parse
 from GenADCS.backends.rust.propagation.coupled_propagators._state_layout import pack_state
 from GenADCS.backends.rust.state import OrbitalState, State
 from GenADCS.backends.shared._sgp4_time import advance_epoch, start_epoch
+from GenADCS.backends.shared import _runtime_spec as layout
 
 
 def average_bstar(areas, drag_coefficients, mass):
@@ -179,7 +180,10 @@ class SGP4OrbitalPropagator:
         y = self._native.step(_packed(state), jd, residual_s)
         epoch = advance_epoch(jd, residual_s + self._native.dt)
         orbit = OrbitalState.from_cartesian(
-            np.asarray(y[7:10]), np.asarray(y[10:13]), epoch[0], state.orbit.ephemeris
+            np.asarray(y[layout.POSITION]),
+            np.asarray(y[layout.VELOCITY]),
+            epoch[0],
+            state.orbit.ephemeris,
         )
         orbit._sgp4_epoch = epoch
         return State(state.attitude, orbit, state.internal)

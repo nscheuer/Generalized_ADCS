@@ -59,6 +59,7 @@ from .augmented_attitude_mekf import (
 from .base import AttitudeFilter
 from .direction_updates import latent_field
 from .innovation import innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
 
@@ -933,9 +934,9 @@ def _step_augmented_ukf(
             else:
                 report_skipped_update(i)
             continue
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual
-            if flags & 256:
+            if flags & log_fields.LOG_RESIDUAL:
                 post = _augmented_post_residual(
                     q,
                     w,

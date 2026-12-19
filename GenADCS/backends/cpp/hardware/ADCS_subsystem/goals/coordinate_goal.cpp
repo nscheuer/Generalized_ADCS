@@ -1,3 +1,5 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "coordinate_goal.hpp"
 
 #include "../../../helpers/earth_constants.hpp"
@@ -22,8 +24,8 @@ constexpr double kDegreesToRadians = kPi / 180.0;
 GoalReference coordinate_reference(const Eigen::Ref<const Eigen::VectorXd> &state, double epoch_jd,
                                    double mu, const Vector3 &target_ecef, const Vector3 &boresight,
                                    bool constrain_roll) {
-  const Vector3 position = state.segment<3>(7);
-  const Vector3 velocity = state.segment<3>(10);
+  const Vector3 position = state.segment<3>(layout::POSITION);
+  const Vector3 velocity = state.segment<3>(layout::VELOCITY);
   const double radius = position.norm();
   if (radius == 0.0) {
     throw std::invalid_argument("coordinate goal is undefined at zero position");

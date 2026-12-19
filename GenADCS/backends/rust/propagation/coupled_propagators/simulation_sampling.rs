@@ -1,5 +1,7 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
+
 use std::cell::Cell;
 
 use super::estimator_health::Health;
@@ -395,7 +397,7 @@ impl EstimateState {
                 // u = (h0 - h1) / dt gives the body the delivered impulse
                 // and lets RK4 sample h throughout this span, even at a stop.
                 let momenta = y
-                    .get(13..13 + count)
+                    .get(BASE_SIZE..BASE_SIZE + count)
                     .ok_or("missing wheel momenta in estimator state")?;
                 if dt > 0. && !previous_wheels.is_empty() {
                     inputs.momentum.copy_from_slice(previous_wheels);
@@ -986,7 +988,7 @@ fn process_inputs(
             .zip(&model.wheel_inertias)
             .map(|(omega, inertia)| omega * inertia)
             .collect(),
-        None => y[13..13 + r.wheel_commands.len()].to_vec(),
+        None => y[BASE_SIZE..BASE_SIZE + r.wheel_commands.len()].to_vec(),
     };
     Ok(model.advance(env, commands, momentum))
 }
@@ -1226,11 +1228,11 @@ impl SimulationSampler {
             }
         }
         if self.missing_orbit() {
-            out[POSITION..VELOCITY + 3].fill(f64::NAN);
+            out[POSITION..BASE_SIZE].fill(f64::NAN);
         } else if let Some(orbit) = self.orbit.as_ref() {
             let (r, v) = orbit.reference(super::vec3(&y[POSITION..]), super::vec3(&y[VELOCITY..]));
-            out[7..10].copy_from_slice(&r);
-            out[10..13].copy_from_slice(&v);
+            out[POSITION..VELOCITY].copy_from_slice(&r);
+            out[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         }
     }
 
@@ -1512,7 +1514,7 @@ impl SimulationSampler {
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                 .map_err(|e| e.to_string())?;
             super::sub3(
-                super::vec3(&d[10..]),
+                super::vec3(&d[VELOCITY..]),
                 super::add3(g, super::third_body_acceleration(pos, jd, r)?),
             )
         } else {
@@ -1783,7 +1785,7 @@ impl SimulationSampler {
                 && !r.wheel_axes.is_empty()
             {
                 let momenta = y
-                    .get(13..13 + r.wheel_axes.len())
+                    .get(BASE_SIZE..BASE_SIZE + r.wheel_axes.len())
                     .ok_or("missing wheel momenta in estimator state")?;
                 self.previous_wheel_momenta.clear();
                 self.previous_wheel_momenta.extend_from_slice(momenta);
@@ -1841,7 +1843,7 @@ impl SimulationSampler {
                 .as_ref()
                 .map_or(&r.wheel_axes, |m| &m.wheel_axes);
             let momenta = y
-                .get(13..13 + axes.len())
+                .get(BASE_SIZE..BASE_SIZE + axes.len())
                 .ok_or("missing wheel momenta in estimator state")?;
             augmented_wheel_inputs(
                 axes,

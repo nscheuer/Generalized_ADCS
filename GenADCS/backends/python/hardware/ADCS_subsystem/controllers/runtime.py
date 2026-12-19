@@ -14,6 +14,7 @@ from GenADCS.backends.shared.controller_records import snapshot_controller
 from .attitude_controller import AttitudeController
 from .attitude_controller import step as attitude_step
 from .bcross import step as bcross_step
+from .bdot import WORK_SIZE as BDOT_WORK_SIZE
 from .bdot import step as bdot_step
 from .controller import (
     CTRL_ATTITUDE,
@@ -26,6 +27,7 @@ from .controller import (
     CTRL_WISNIEWSKI,
     CTRL_WISNIEWSKI_PD,
     Controller,
+    ControllerOutput,
     NoController,
 )
 from ..sensors.sensor_config import SensorConfig
@@ -269,7 +271,9 @@ def validate_desaturation_targets(
 
 def init_controller_work(runtime: ControllerRuntime | None = None) -> np.ndarray:
     """Reserve B-dot's four entries or enough space for the largest custom law."""
-    size = 4 if runtime is None else max(4, int(runtime.custom.state_sizes.max()))
+    size = BDOT_WORK_SIZE
+    if runtime is not None:
+        size = max(size, int(runtime.custom.state_sizes.max()))
     return np.zeros(size, dtype=np.float64)
 
 
@@ -366,7 +370,7 @@ def step_controller(
     time_s: float = 0.0,
     goal_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
     roll: int = -1,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> ControllerOutput:
     """Dispatch to the compiled control law for ``ctrl_idx``."""
     kind = ctrl_rt.kinds[ctrl_idx]
     nan_q = np.full(4, np.nan, dtype=np.float64)
@@ -383,7 +387,7 @@ def step_controller(
             w_goal,
             wheel_momenta,
             readings,
-            sensor_config[9],
+            sensor_config.offsets,
             ctrl_rt,
             ctrl_work,
             wheel_commands,
@@ -391,14 +395,14 @@ def step_controller(
             goal_axis,
             roll,
         )
-        return nan_3, nan_q, nan_3, nan_3
+        return ControllerOutput(nan_3, nan_q, nan_3, nan_3)
 
     if kind == CTRL_NONE:
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
-        return nan_3, nan_q, nan_3, nan_3
+        return ControllerOutput(nan_3, nan_q, nan_3, nan_3)
 
     # Only the mounting changes for the raw gyro and magnetometer reads.
     # Keep the plant's offsets, readings and live hardware mask.
@@ -432,7 +436,7 @@ def step_controller(
                 ctrl_work,
                 dipole_commands,
             )
-        return nan_3, nan_q, nan_3, nan_3
+        return ControllerOutput(nan_3, nan_q, nan_3, nan_3)
 
     if kind == CTRL_BCROSS:
         for i in range(wheel_commands.size):
@@ -446,7 +450,7 @@ def step_controller(
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             )
-        return nan_3, nan_q, nan_3, nan_3
+        return ControllerOutput(nan_3, nan_q, nan_3, nan_3)
 
     gyro_torque = None
     if (
@@ -477,8 +481,8 @@ def step_controller(
                 dipole_commands,
                 gyro_torque,
             )
-            return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+            return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
+        return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
 
     if kind == CTRL_WISNIEWSKI:
         for i in range(wheel_commands.size):
@@ -500,8 +504,8 @@ def step_controller(
                 dipole_commands,
                 gyro_torque,
             )
-            return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+            return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
+        return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
 
     if kind == CTRL_WISNIEWSKI_PD:
         for i in range(wheel_commands.size):
@@ -521,8 +525,8 @@ def step_controller(
                 dipole_commands,
                 gyro_torque,
             )
-            return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+            return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
+        return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
 
     if kind == CTRL_MAGSPIN:
         for i in range(wheel_commands.size):
@@ -546,8 +550,8 @@ def step_controller(
                 dipole_commands,
                 goal_axis,
             )
-            return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+            return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
+        return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
 
     if kind == CTRL_ATTITUDE:
         return attitude_step(

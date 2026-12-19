@@ -1,6 +1,6 @@
 #include "process_model.hpp"
-#include "../../../../helpers/math/vector.hpp"
 #include "../../../../helpers/math/matrix_exponential.hpp"
+#include "../../../../helpers/math/vector.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -15,8 +15,8 @@ using V4 = Eigen::Vector4d;
 using M6 = Eigen::Matrix<double, 6, 6>;
 using omni::math::skew;
 
-const std::vector<std::string> kDisturbanceNames = {
-    "gravity_gradient", "residual_dipole", "drag", "srp", "thruster"};
+const std::vector<std::string> kDisturbanceNames = {"gravity_gradient", "residual_dipole", "drag",
+                                                    "srp", "thruster"};
 constexpr double kSolarPressure = 1361.0 / 299792458.0;
 constexpr double kAstronomicalUnit = 149597870700.0;
 
@@ -28,14 +28,12 @@ bool positive_definite(const Eigen::Matrix3d &j) {
   constexpr double tol = 64 * 3 * std::numeric_limits<double>::epsilon();
   const Eigen::LLT<Eigen::Matrix3d> factor(j);
   return factor.info() == Eigen::Success &&
-         (factor.matrixLLT().diagonal().array().square() >
-          tol * j.diagonal().array()).all();
+         (factor.matrixLLT().diagonal().array().square() > tol * j.diagonal().array()).all();
 }
 
 // Use the handoff relative Frobenius tolerance, then test the tensor we store.
 Eigen::Matrix3d validated_inertia(Eigen::Matrix3d j) {
-  constexpr const char *error =
-      "inertia must be a finite symmetric positive definite 3x3 matrix";
+  constexpr const char *error = "inertia must be a finite symmetric positive definite 3x3 matrix";
   const double scale = j.cwiseAbs().maxCoeff();
   if (!j.allFinite() || scale == 0.0) {
     throw std::invalid_argument(error);
@@ -58,9 +56,7 @@ Eigen::Matrix3d validated_inertia(Eigen::Matrix3d j) {
 
 /// Body-from-inertial rotation of a scalar-first quaternion.
 Eigen::Matrix3d rotation(const V4 &q) {
-  return Eigen::Quaterniond(q[0], q[1], q[2], q[3])
-      .normalized()
-      .toRotationMatrix();
+  return Eigen::Quaterniond(q[0], q[1], q[2], q[3]).normalized().toRotationMatrix();
 }
 V4 normalized(const V4 &q) { return q / q.norm(); }
 V4 quaternion_derivative(const V4 &q, const V3 &w) {
@@ -71,24 +67,21 @@ V4 quaternion_derivative(const V4 &q, const V3 &w) {
 }
 } // namespace
 
-V3 interpolate(const ProcessEnvironment &start, const ProcessEnvironment &end, int k,
-               double s) {
+V3 interpolate(const ProcessEnvironment &start, const ProcessEnvironment &end, int k, double s) {
   return (1.0 - s) * start.segment<3>(k) + s * end.segment<3>(k);
 }
 
-PropagationOptions
-PropagationOptions::make(const std::string &propagation,
-                         std::optional<Eigen::Matrix3d> inertia,
-                         std::vector<std::string> disturbance_torques,
-                         std::optional<Eigen::VectorXd> control_noise) {
+PropagationOptions PropagationOptions::make(const std::string &propagation,
+                                            std::optional<Eigen::Matrix3d> inertia,
+                                            std::vector<std::string> disturbance_torques,
+                                            std::optional<Eigen::VectorXd> control_noise) {
   PropagationOptions options;
   if (propagation == "dynamics") {
     options.propagation = Propagation::dynamics;
   } else if (propagation == "constant_rate") {
     options.propagation = Propagation::constant_rate;
   } else {
-    throw std::invalid_argument(
-        "propagation must be 'dynamics' or 'constant_rate'");
+    throw std::invalid_argument("propagation must be 'dynamics' or 'constant_rate'");
   }
   if (inertia) {
     inertia = validated_inertia(*inertia);
@@ -97,17 +90,15 @@ PropagationOptions::make(const std::string &propagation,
     const auto &name = disturbance_torques[k];
     if (std::find(kDisturbanceNames.begin(), kDisturbanceNames.end(), name) ==
             kDisturbanceNames.end() ||
-        std::find(disturbance_torques.begin(), disturbance_torques.begin() + k,
-                  name) != disturbance_torques.begin() + k) {
+        std::find(disturbance_torques.begin(), disturbance_torques.begin() + k, name) !=
+            disturbance_torques.begin() + k) {
       throw std::invalid_argument(
           "disturbance_torques must be distinct names from gravity_gradient, "
           "residual_dipole, drag, srp, thruster");
     }
   }
-  if (control_noise &&
-      (!control_noise->allFinite() || (control_noise->array() < 0.0).any())) {
-    throw std::invalid_argument(
-        "control_noise must be a finite nonnegative 1-D array");
+  if (control_noise && (!control_noise->allFinite() || (control_noise->array() < 0.0).any())) {
+    throw std::invalid_argument("control_noise must be a finite nonnegative 1-D array");
   }
   options.inertia = std::move(inertia);
   options.disturbance_torques = std::move(disturbance_torques);
@@ -122,8 +113,7 @@ std::string PropagationOptions::propagation_name() const {
 unsigned PropagationOptions::flags() const {
   unsigned flags = 0;
   for (const auto &name : disturbance_torques) {
-    const auto it =
-        std::find(kDisturbanceNames.begin(), kDisturbanceNames.end(), name);
+    const auto it = std::find(kDisturbanceNames.begin(), kDisturbanceNames.end(), name);
     if (it != kDisturbanceNames.end()) {
       flags |= 1u << static_cast<unsigned>(it - kDisturbanceNames.begin());
     }
@@ -132,28 +122,21 @@ unsigned PropagationOptions::flags() const {
 }
 
 ProcessModel::ProcessModel(unsigned flags_, const Eigen::Matrix3d &inertia_,
-                           Eigen::MatrixXd wheel_axes_,
-                           Eigen::VectorXd wheel_inertias_,
-                           Eigen::MatrixXd mtq_axes_,
-                           const Eigen::VectorXd &control_noise,
-                           Eigen::MatrixXd normals_, Eigen::MatrixXd arms_,
-                           Eigen::VectorXd areas_,
+                           Eigen::MatrixXd wheel_axes_, Eigen::VectorXd wheel_inertias_,
+                           Eigen::MatrixXd mtq_axes_, const Eigen::VectorXd &control_noise,
+                           Eigen::MatrixXd normals_, Eigen::MatrixXd arms_, Eigen::VectorXd areas_,
                            Eigen::VectorXd drag_coefficients_,
-                           Eigen::MatrixXd optical_coefficients_,
-                           Eigen::Vector3d dipole_, double mu_)
-    : flags(flags_), inertia(validated_inertia(inertia_)),
-      wheel_axes(std::move(wheel_axes_)),
-      wheel_inertias(std::move(wheel_inertias_)),
-      mtq_axes(std::move(mtq_axes_)), normals(std::move(normals_)),
-      arms(std::move(arms_)), areas(std::move(areas_)),
+                           Eigen::MatrixXd optical_coefficients_, Eigen::Vector3d dipole_,
+                           double mu_)
+    : flags(flags_), inertia(validated_inertia(inertia_)), wheel_axes(std::move(wheel_axes_)),
+      wheel_inertias(std::move(wheel_inertias_)), mtq_axes(std::move(mtq_axes_)),
+      normals(std::move(normals_)), arms(std::move(arms_)), areas(std::move(areas_)),
       drag_coefficients(std::move(drag_coefficients_)),
-      optical_coefficients(std::move(optical_coefficients_)), dipole(dipole_),
-      mu(mu_) {
+      optical_coefficients(std::move(optical_coefficients_)), dipole(dipole_), mu(mu_) {
   if (wheel_axes.rows() != wheel_inertias.size() ||
       (wheel_axes.rows() > 0 && wheel_axes.cols() != 3) ||
       (mtq_axes.rows() > 0 && mtq_axes.cols() != 3)) {
-    throw std::invalid_argument(
-        "wheel axes and inertias must have matching lengths");
+    throw std::invalid_argument("wheel axes and inertias must have matching lengths");
   }
   if (control_noise.size() != wheel_axes.rows() + mtq_axes.rows()) {
     throw std::invalid_argument("control_noise needs one entry per reaction "
@@ -172,8 +155,7 @@ ProcessModel::ProcessModel(unsigned flags_, const Eigen::Matrix3d &inertia_,
   control_variance = control_noise.array().square().matrix();
 }
 
-ProcessInputs ProcessModel::advance(const ProcessEnvironment &environment,
-                                    Eigen::VectorXd commands,
+ProcessInputs ProcessModel::advance(const ProcessEnvironment &environment, Eigen::VectorXd commands,
                                     Eigen::VectorXd momentum) {
   ProcessInputs inputs;
   inputs.commands = std::move(commands);
@@ -191,8 +173,8 @@ ProcessInputs ProcessModel::advance(const ProcessEnvironment &environment,
   return inputs;
 }
 
-V3 body_torque(const V4 &q, const ProcessModel &model,
-               const ProcessInputs &inputs, double fraction) {
+V3 body_torque(const V4 &q, const ProcessModel &model, const ProcessInputs &inputs,
+               double fraction) {
   const Eigen::Index n_w = model.wheel_axes.rows();
   const Eigen::Matrix3d rot = rotation(q);
   V3 torque = V3::Zero();
@@ -219,13 +201,11 @@ V3 body_torque(const V4 &q, const ProcessModel &model,
     const V3 position = interpolate(inputs.start, inputs.end, 0, fraction);
     const double r = position.norm();
     if (r == 0.0) {
-      throw std::invalid_argument(
-          "gravity gradient is undefined at the body's centre");
+      throw std::invalid_argument("gravity gradient is undefined at the body's centre");
     }
     if (r > 0.0) {
       const V3 radial = rot * (position / r);
-      torque += (3.0 * model.mu / (r * r * r)) *
-                radial.cross(model.inertia * radial);
+      torque += (3.0 * model.mu / (r * r * r)) * radial.cross(model.inertia * radial);
     }
   }
   if (model.flags & kDrag) {
@@ -237,8 +217,8 @@ V3 body_torque(const V4 &q, const ProcessModel &model,
         const V3 normal = model.normals.row(i).transpose();
         const double incidence = normal.dot(v) / speed;
         if (incidence > 0.0) {
-          const V3 panel = -0.5 * density * speed * model.areas[i] *
-                           model.drag_coefficients[i] * incidence * v;
+          const V3 panel =
+              -0.5 * density * speed * model.areas[i] * model.drag_coefficients[i] * incidence * v;
           torque += V3(model.arms.row(i).transpose()).cross(panel);
         }
       }
@@ -259,9 +239,9 @@ V3 body_torque(const V4 &q, const ProcessModel &model,
           const double spec = model.optical_coefficients(i, 0),
                        diff = model.optical_coefficients(i, 1),
                        absorbed = model.optical_coefficients(i, 2);
-          const V3 panel = -pressure * model.areas[i] * cosine *
-                           ((absorbed + diff) * direction +
-                            (2.0 * spec * cosine + 2.0 * diff / 3.0) * normal);
+          const V3 panel =
+              -pressure * model.areas[i] * cosine *
+              ((absorbed + diff) * direction + (2.0 * spec * cosine + 2.0 * diff / 3.0) * normal);
           torque += V3(model.arms.row(i).transpose()).cross(panel);
         }
       }
@@ -355,11 +335,9 @@ V3 rates_into(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const ProcessM
   for (Eigen::Index i = 0; i < model.wheel_axes.rows(); ++i) {
     momentum += model.wheel_axes.row(i).transpose() * h[i];
   }
-  const V3 wdot = model.inverse_bus *
-                  (body_torque(q, model, inputs, fraction) - w.cross(momentum));
+  const V3 wdot = model.inverse_bus * (body_torque(q, model, inputs, fraction) - w.cross(momentum));
   for (Eigen::Index i = 0; i < model.wheel_axes.rows(); ++i) {
-    hdot[i] = -inputs.commands[i] -
-              model.wheel_inertias[i] * model.wheel_axes.row(i).dot(wdot);
+    hdot[i] = -inputs.commands[i] - model.wheel_inertias[i] * model.wheel_axes.row(i).dot(wdot);
   }
   return wdot;
 }
@@ -375,9 +353,8 @@ std::pair<V3, Eigen::VectorXd> rates(const V4 &q, const V3 &w, const Eigen::Vect
 
 namespace {
 // One RK4 step over the interval fractions [f0, f1] of the inputs.
-ProcessState rk4_span(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
-                      const ProcessModel &model, const ProcessInputs &inputs,
-                      double dt, double f0, double f1) {
+ProcessState rk4_span(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const ProcessModel &model,
+                      const ProcessInputs &inputs, double dt, double f0, double f1) {
   const double fm = 0.5 * (f0 + f1);
   const V4 k1q = quaternion_derivative(q, w);
   const auto [k1w, k1h] = rates(q, w, h, model, inputs, f0);
@@ -402,9 +379,8 @@ ProcessState rk4_span(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
 }
 } // namespace
 
-ProcessState rk4_step(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
-                      const ProcessModel &model, const ProcessInputs &inputs,
-                      double dt) {
+ProcessState rk4_step(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const ProcessModel &model,
+                      const ProcessInputs &inputs, double dt) {
   return rk4_span(q, w, h, model, inputs, dt, 0.0, 1.0);
 }
 
@@ -413,8 +389,8 @@ int substeps(const V3 &w, double dt) {
   if (!std::isfinite(angle)) {
     return 1;
   }
-  return static_cast<int>(std::clamp(std::ceil(angle / kMaxSubstepAngle), 1.0,
-                                     static_cast<double>(kMaxSubsteps)));
+  return static_cast<int>(
+      std::clamp(std::ceil(angle / kMaxSubstepAngle), 1.0, static_cast<double>(kMaxSubsteps)));
 }
 
 std::pair<V4, V3> propagate(const V4 &q, const V3 &w, const ProcessModel &model,
@@ -422,9 +398,8 @@ std::pair<V4, V3> propagate(const V4 &q, const V3 &w, const ProcessModel &model,
   const int n = steps > 0 ? steps : substeps(w, dt);
   ProcessState state{q, w, inputs.momentum};
   for (int k = 0; k < n; ++k) {
-    state = rk4_span(state.quaternion, state.rate, state.momentum, model,
-                     inputs, dt / n, static_cast<double>(k) / n,
-                     static_cast<double>(k + 1) / n);
+    state = rk4_span(state.quaternion, state.rate, state.momentum, model, inputs, dt / n,
+                     static_cast<double>(k) / n, static_cast<double>(k + 1) / n);
   }
   return {state.quaternion, state.rate};
 }
@@ -432,8 +407,7 @@ std::pair<V4, V3> propagate(const V4 &q, const V3 &w, const ProcessModel &model,
 // Acceleration diffusion requires only F, not the actuator columns B.
 static M6 error_dynamics(const V4 &q, const V3 &w, const ProcessModel &model,
                          const ProcessInputs &inputs) {
-  const Eigen::Index n_w = model.wheel_axes.rows(),
-                     n_m = model.mtq_axes.rows();
+  const Eigen::Index n_w = model.wheel_axes.rows(), n_m = model.mtq_axes.rows();
   M6 f = M6::Zero();
   f.topLeftCorner<3, 3>() = -skew(w);
   f.topRightCorner<3, 3>() = -Eigen::Matrix3d::Identity();
@@ -441,8 +415,7 @@ static M6 error_dynamics(const V4 &q, const V3 &w, const ProcessModel &model,
   for (Eigen::Index i = 0; i < n_w; ++i) {
     momentum += model.wheel_axes.row(i).transpose() * inputs.momentum[i];
   }
-  f.bottomRightCorner<3, 3>() =
-      model.inverse_bus * (skew(momentum) - skew(w) * model.inertia);
+  f.bottomRightCorner<3, 3>() = model.inverse_bus * (skew(momentum) - skew(w) * model.inertia);
   // With only body-fixed wheel torques, the attitude derivative is zero.
   if (model.flags != 0 || n_m > 0) {
     f.bottomLeftCorner<3, 3>() =
@@ -465,8 +438,7 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w, const P
       const V3 field_b = rotation(q) * field;
       for (Eigen::Index j = 0; j < n_m; ++j) {
         b.block<3, 1>(3, n_w + j) =
-            model.inverse_bus *
-            V3(model.mtq_axes.row(j).transpose()).cross(field_b);
+            model.inverse_bus * V3(model.mtq_axes.row(j).transpose()).cross(field_b);
       }
     }
   }
@@ -511,11 +483,11 @@ namespace {
 // parameter_rate_jacobian written into `columns` (3 x count).
 void parameter_rate_columns(const V4 &q, const V3 &w, const V3 &wdot, const ProcessModel &model,
                             const ProcessInputs &inputs, double fraction,
-                            const ParameterLayout &layout, Eigen::Ref<Eigen::MatrixXd> columns) {
+                            const AugmentedLayout &layout, Eigen::Ref<Eigen::MatrixXd> columns) {
   const Eigen::Matrix3d &inverse = model.inverse_bus;
   const Eigen::Matrix3d rot = rotation(q);
   columns.setZero();
-  if (layout[1]) {
+  if (layout.estimate_inertia) {
     const bool gravity = (model.flags & kGravityGradient) != 0;
     V3 radial = V3::Zero();
     double scale = 0.0;
@@ -536,24 +508,24 @@ void parameter_rate_columns(const V4 &q, const V3 &w, const V3 &wdot, const Proc
       if (gravity)
         term += scale * radial.cross(basis * radial);
       const V3 column = inverse * term;
-      columns.block<3, 1>(0, layout[2] + k) = column;
+      columns.block<3, 1>(0, layout.idx_inertia + k) = column;
     }
   }
-  if (layout[3]) {
+  if (layout.estimate_residual_dipole) {
     const V3 field = interpolate(inputs.start, inputs.end, 6, fraction);
     if (field.allFinite()) {
       const Eigen::Matrix3d block = -(inverse * skew(V3(rot * field)));
-      columns.block<3, 3>(0, layout[4]) = block;
+      columns.block<3, 3>(0, layout.idx_dipole) = block;
     }
   }
-  if (layout[5])
-    columns.block<3, 3>(0, layout[6]) = inverse;
+  if (layout.estimate_external_torque)
+    columns.block<3, 3>(0, layout.idx_torque) = inverse;
 }
 } // namespace
 
 Eigen::MatrixXd parameter_rate_jacobian(const V4 &q, const V3 &w, const V3 &wdot,
                                         const ProcessModel &model, const ProcessInputs &inputs,
-                                        double fraction, const ParameterLayout &layout,
+                                        double fraction, const AugmentedLayout &layout,
                                         Eigen::Index count) {
   Eigen::MatrixXd columns(3, count);
   parameter_rate_columns(q, w, wdot, model, inputs, fraction, layout, columns);
@@ -605,7 +577,7 @@ struct SensitivityWorkspace {
 // parameters].
 void stage_jacobians(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const V3 &wdot,
                      const ProcessModel &model, const ProcessInputs &inputs, double fraction,
-                     const ParameterLayout &layout, Eigen::Index n_seed, Eigen::Index count,
+                     const AugmentedLayout &layout, Eigen::Index n_seed, Eigen::Index count,
                      SensitivityWorkspace &workspace) {
   const Eigen::Index n_w = model.wheel_axes.rows(), n_m = model.mtq_axes.rows();
   const Eigen::Matrix3d &inverse = model.inverse_bus;
@@ -678,7 +650,7 @@ void normalize_rows(const V4 &v, Eigen::MatrixXd &t, SensitivityWorkspace &works
 // quaternion is renormalised.
 void rk4_span_sensitivity(ProcessState &state, Eigen::MatrixXd &t, const ProcessModel &model,
                           const ProcessInputs &inputs, double dt, double f0, double f1,
-                          const ParameterLayout &layout, Eigen::Index n_seed, Eigen::Index count,
+                          const AugmentedLayout &layout, Eigen::Index n_seed, Eigen::Index count,
                           SensitivityWorkspace &ws) {
   const double fm = 0.5 * (f0 + f1);
   const V4 q = state.quaternion;
@@ -729,7 +701,7 @@ void rk4_span_sensitivity(ProcessState &state, Eigen::MatrixXd &t, const Process
 
 Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixXd &seed,
                                   const ProcessModel &model, const ProcessInputs &inputs, double dt,
-                                  int steps, const ParameterLayout &layout, Eigen::Index count) {
+                                  int steps, const AugmentedLayout &layout, Eigen::Index count) {
   if (seed.rows() != 7) {
     throw std::invalid_argument("seed must have seven rows (q, w)");
   }
@@ -750,7 +722,7 @@ Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixX
 
 ErrorTransition error_transition(const V4 &q, const V3 &w, const ProcessModel &model,
                                  const ProcessInputs &inputs, double dt,
-                                 const ParameterLayout &layout, Eigen::Index count) {
+                                 const AugmentedLayout &layout, Eigen::Index count) {
   Eigen::MatrixXd seed = Eigen::MatrixXd::Zero(7, 6);
   seed.topLeftCorner<4, 3>() = quaternion_error_basis(q);
   seed.bottomRightCorner<3, 3>().setIdentity();

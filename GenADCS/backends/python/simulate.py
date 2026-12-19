@@ -11,6 +11,7 @@ from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
     check_single_biases,
@@ -73,7 +74,7 @@ def _record_sensors(
     reading: np.ndarray | None,
 ) -> dict[str, np.ndarray]:
     """Gather only requested sensor fields, leaving rows between ticks as NaN."""
-    counts, starts = config[-2:]
+    counts, starts = config.counts, config.starts
     sensor_rows: dict[str, np.ndarray] = {}
     for kind, name in enumerate(SENSOR_NAMES):
         start, width = starts[kind], counts[kind]
@@ -120,7 +121,7 @@ def _record_attitude_estimates(
     meta = table.augmented_meta()
     if meta is not None:
         # The augmented state begins after the two 3x3 covariance blocks.
-        offset = 96
+        offset = log_fields.AUGMENTED_START
         columns["estimated_sensor_biases"] = slice(offset, offset + int(meta[0]))
         for name, enabled, first in (
             ("estimated_inertia", meta[1], meta[2]),
@@ -447,7 +448,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     estimator_flags, ctrl_log_flags = python_log_flags(resultsformat)
     # Validate the full set before any member of a constellation gets its first tick.
-    if estimator_flags & 0x13F0 and any(
+    if estimator_flags & log_fields.KALMAN_ONLY and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")

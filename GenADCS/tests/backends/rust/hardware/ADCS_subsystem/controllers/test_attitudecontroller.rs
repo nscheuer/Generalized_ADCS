@@ -356,7 +356,7 @@ fn test_mtq_pinv_and_rw_null_basis_generalizability() {
 
     let sc = SensorConfig::default();
     let mut ctrl_work = init_controller_work();
-    step_controller(
+    let output = step_controller(
         idx,
         0.05,
         [0.1_f64.cos(), 0.1_f64.sin(), 0.0, 0.0],
@@ -372,6 +372,10 @@ fn test_mtq_pinv_and_rw_null_basis_generalizability() {
         &mut dipole_cmd,
     )
     .unwrap();
+    assert_eq!(output.feedforward_torque, [0.0; 3]);
+    assert_eq!(output.feedforward_attitude, [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(output.feedforward_rate, [0.0; 3]);
+    assert!(output.reference_torque.iter().any(|&v| v.abs() > 0.0));
     assert_eq!(rw_cmd[1], 0.0);
     assert_eq!(rw_cmd[3], 0.0);
 

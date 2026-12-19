@@ -49,7 +49,10 @@ jobs:
   compiled:
     if: inputs.runner == 'ubuntu-latest'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The comparison suite needs close to an hour with a cold Numba cache,
+    # and a timed-out job never saves that cache, so give it the same
+    # headroom as the lessons job below.
+    timeout-minutes: 90
     env:
       NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba_cache
       NUMBA_DISABLE_JIT: '0'

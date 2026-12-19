@@ -1,4 +1,6 @@
 #![allow(non_local_definitions)]
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
+
 use pyo3::prelude::*;
 
 #[allow(dead_code)]

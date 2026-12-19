@@ -195,19 +195,22 @@ pub fn wheel_saturation_step(
     while changed {
         changed = false;
         for (wheel, &limit) in p.wheel_max_momentum.iter().enumerate() {
-            let rate = f[13 + wheel];
+            let rate = f[BASE_SIZE + wheel];
             let gap = if rate > 0. {
-                limit - y[13 + wheel]
+                limit - y[BASE_SIZE + wheel]
             } else {
-                limit + y[13 + wheel]
+                limit + y[BASE_SIZE + wheel]
             };
-            if rate != 0. && gap > 0. && gap <= atol[13 + wheel] + rtol * limit {
+            if rate != 0. && gap > 0. && gap <= atol[BASE_SIZE + wheel] + rtol * limit {
                 let held = if rate > 0. { limit } else { -limit };
-                let moved = scale3(p.wheel_axes[wheel], y[13 + wheel] - held);
-                for (omega, change) in y[4..7].iter_mut().zip(mv3(p.inverse_inertia, moved)) {
+                let moved = scale3(p.wheel_axes[wheel], y[BASE_SIZE + wheel] - held);
+                for (omega, change) in y[RATES..POSITION]
+                    .iter_mut()
+                    .zip(mv3(p.inverse_inertia, moved))
+                {
                     *omega += change;
                 }
-                y[13 + wheel] = held;
+                y[BASE_SIZE + wheel] = held;
                 changed = true;
             }
         }
@@ -217,14 +220,14 @@ pub fn wheel_saturation_step(
     }
     let mut step = f64::INFINITY;
     for (wheel, &limit) in p.wheel_max_momentum.iter().enumerate() {
-        let rate = f[13 + wheel];
+        let rate = f[BASE_SIZE + wheel];
         let gap = if rate > 0. {
-            limit - y[13 + wheel]
+            limit - y[BASE_SIZE + wheel]
         } else {
-            limit + y[13 + wheel]
+            limit + y[BASE_SIZE + wheel]
         };
         if rate != 0. && gap > 0. {
-            let band = atol[13 + wheel] + rtol * limit;
+            let band = atol[BASE_SIZE + wheel] + rtol * limit;
             step = step.min((gap - 0.5 * band) / rate.abs());
         }
     }

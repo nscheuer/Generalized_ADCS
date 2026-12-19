@@ -1,3 +1,5 @@
+use crate::state_layout::{POSITION, VELOCITY};
+
 use ephemeris_native::NativeEphemeris;
 use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native, utc_jd_to_tdb_jd_native};
 
@@ -218,8 +220,8 @@ pub(super) fn orbit_reference(
     }
     validate_reference_state(state)?;
 
-    let position = [state[7], state[8], state[9]];
-    let velocity = [state[10], state[11], state[12]];
+    let position = [state[POSITION], state[POSITION + 1], state[POSITION + 2]];
+    let velocity = [state[VELOCITY], state[VELOCITY + 1], state[VELOCITY + 2]];
     let OrbitAxes {
         radial,
         radial_dot,

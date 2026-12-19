@@ -579,6 +579,18 @@ pub fn correct_direction<const N: usize>(
         latent_prediction(config, index, q)?
     };
     if expected[..width].iter().any(|x| !x.is_finite()) {
+        // The estimate can put a target outside the FOV despite a real detection.
+        if config.enabled.get(index) == Some(&true)
+            && observed
+                .get(..width)
+                .is_some_and(|v| v.iter().all(|x| x.is_finite()))
+        {
+            config.report_skipped(
+                index,
+                "EKF/MEKF direction",
+                "non-finite direction prediction",
+            );
+        }
         return Ok(None);
     }
     if observed.len() < width {
