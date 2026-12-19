@@ -10,8 +10,7 @@ In new runs, `BDot` and `BCross` use their sensor readings without evaluating th
 mode's pointing goal. Requesting a recorded goal attitude still requires a
 well-defined reference. For example, a stationary spacecraft can begin B-dot
 detumbling, but its zero velocity leaves the nadir frame's tangent undefined.
-Replaying a version 1 or 2 run configuration preserves the earlier goal evaluation
-at each control tick.
+Replay uses the source selections saved with the run.
 
 The controllers take the inertia, actuator axes and limits, and magnetometer mounting from the {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise.
 
