@@ -4,7 +4,6 @@
 #include "batched_ukf_diagnostics.hpp"
 #include "direction_correction.hpp"
 #include "filter_limits.hpp"
-#include "correlation.hpp"
 #include "innovation.hpp"
 
 #include <Eigen/Cholesky>
@@ -17,6 +16,8 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+
+#include "correlation.hpp"
 
 namespace omni::hardware::estimator {
 namespace {

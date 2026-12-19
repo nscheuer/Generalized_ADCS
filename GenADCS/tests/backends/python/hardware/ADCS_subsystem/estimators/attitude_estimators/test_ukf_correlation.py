@@ -4,13 +4,13 @@ import numpy as np
 import pytest
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_sequential_ukf import (
-    _cholesky_psd,
+    _cholesky_psd,  # pyright: ignore[reportPrivateUsage] - exercise the factor before sigma weights
 )
 
 
 @pytest.mark.parametrize("n", [6, 15])
 @pytest.mark.parametrize("rho", [0.0, 0.04, 0.8, 1 - 5e-13, 1.0, 1.01])
-def test_scaled_correlation_factor(n, rho):
+def test_scaled_correlation_factor(n: int, rho: float) -> None:
     # Equicorrelation has eigenvalues 1-rho and 1+(n-1)*rho.
     scale = np.geomspace(1e-6, 1e3, n)
     correlation = (1 - rho) * np.eye(n) + rho * np.ones((n, n))

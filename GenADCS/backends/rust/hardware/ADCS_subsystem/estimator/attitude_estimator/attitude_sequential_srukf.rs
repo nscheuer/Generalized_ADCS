@@ -6,7 +6,6 @@ use crate::runtime_codes::{
 };
 use std::f64::consts::PI;
 
-use super::attitude_sequential_ukf::correlation_is_well_conditioned;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
     chart_limited_alpha, fine_deviations, matmul6, second_order_noise,
@@ -225,6 +224,7 @@ fn cholesky_psd_n<const N: usize>(p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'s
             }
         }
     }
+    use super::attitude_sequential_ukf::correlation_is_well_conditioned;
     let mut l_c = if correlation_is_well_conditioned(N, |i, j| c_mat[i][j]) {
         cholesky_n(c_mat)?
     } else {

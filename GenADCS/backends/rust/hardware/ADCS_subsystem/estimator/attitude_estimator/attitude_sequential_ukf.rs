@@ -284,7 +284,10 @@ pub(crate) fn cholesky6(a: Mat6) -> Result<Mat6, &'static str> {
 
 // Gershgorin gives a lower eigenvalue bound of 1 - radius for unit-diagonal
 // correlations. Keep a wide margin above the 1e-12 eigenvalue repair threshold.
-pub(crate) fn correlation_is_well_conditioned(n: usize, entry: impl Fn(usize, usize) -> f64) -> bool {
+pub(crate) fn correlation_is_well_conditioned(
+    n: usize,
+    entry: impl Fn(usize, usize) -> f64,
+) -> bool {
     (0..n).all(|i| {
         let radius: f64 = (0..n).filter(|&j| i != j).map(|j| entry(i, j).abs()).sum();
         radius < 1.0 - 1.0e-8

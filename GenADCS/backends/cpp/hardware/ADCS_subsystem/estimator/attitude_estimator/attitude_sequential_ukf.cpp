@@ -2,7 +2,6 @@
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "ukf_diagnostics.hpp"
 #include "filter_limits.hpp"
-#include "correlation.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
@@ -16,6 +15,8 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+
+#include "correlation.hpp"
 
 namespace omni::hardware::estimator {
 namespace {

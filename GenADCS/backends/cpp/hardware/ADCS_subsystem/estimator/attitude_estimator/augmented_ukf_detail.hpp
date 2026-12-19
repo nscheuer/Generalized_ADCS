@@ -4,7 +4,6 @@
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "direction_correction.hpp"
 #include "filter_limits.hpp"
-#include "correlation.hpp"
 #include "innovation.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -18,6 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "correlation.hpp"
 
 namespace omni::hardware::estimator::detail {
 
