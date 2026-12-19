@@ -3,6 +3,11 @@ use crate::state_validation::finite;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+/// Attitude state: orientation quaternion and body angular velocity.
+///
+/// Create an attitude state. orientation is the scalar-first Hamilton quaternion (w, x, y, z) from
+/// GCRF to body axes, finite and nonzero; a rotation object with hamilton_components is also
+/// accepted. rates is the body angular velocity relative to GCRF, in body axes (rad/s).
 #[pyclass]
 #[derive(Clone)]
 pub struct AttitudeState {
@@ -54,6 +59,8 @@ impl AttitudeState {
                 .map_err(PyValueError::new_err)?,
         )
     }
+    /// Create the native state from a Python-backend AttitudeState; orientation and rates are
+    /// copied.
     #[staticmethod]
     pub fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
         let orientation = state.getattr("orientation")?;
@@ -64,6 +71,7 @@ impl AttitudeState {
         };
         Self::new(py, orientation, state.getattr("rates")?)
     }
+    /// Return a Python-backend AttitudeState with the same orientation and rates.
     pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
         let cls = py
             .import("GenADCS.backends.python.state")?

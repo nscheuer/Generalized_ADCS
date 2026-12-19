@@ -1,6 +1,10 @@
 
 use crate::dynamics_config::DynamicsConfigCore;
 
+/// Force and torque model instances configured for a simulation.
+///
+/// Create the configuration from a list of force models and a list of torque models, both empty by
+/// default.
 #[pyclass]
 pub struct DynamicsConfig {
     pub inner: DynamicsConfigCore,

@@ -52,17 +52,27 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
     return env::nrlmsise_density(p, jd, f107, f107a, ap, effective,
                                  history_from_python(history));
   };
-  module.def(
-      "nrlmsise00_density_geodetic", density_geodetic,
-      py::arg("day_of_year_utc"), py::arg("seconds_utc"),
-      py::arg("altitude_km"), py::arg("latitude_deg"), py::arg("longitude_deg"),
-      py::arg("f107") = 150.0, py::arg("f107a") = 150.0, py::arg("ap") = 4.0,
-      py::arg("effective_density") = true, py::arg("ap_array") = py::none());
+  module.def("nrlmsise00_density_geodetic", density_geodetic, py::arg("day_of_year_utc"),
+             py::arg("seconds_utc"), py::arg("altitude_km"), py::arg("latitude_deg"),
+             py::arg("longitude_deg"), py::arg("f107") = 150.0, py::arg("f107a") = 150.0,
+             py::arg("ap") = 4.0, py::arg("effective_density") = true,
+             py::arg("ap_array") = py::none(),
+             "Return the NRLMSISE-00 mass density (kg/m^3) at a geodetic point and a UTC time. "
+             "day_of_year_utc counts from 1 and seconds_utc is the second of that day. "
+             "altitude_km is the geodetic altitude in km; latitude_deg and longitude_deg are in "
+             "degrees. f107 is the F10.7 flux of the previous day and f107a its centered 81-day "
+             "mean (sfu); ap is the daily Ap index. effective_density includes anomalous oxygen "
+             "(the drag density). A seven-value ap_array selects the storm-time Ap history.");
   module.def("nrlmsise00_density", density_inertial,
              py::arg("position_inertial_m"), py::arg("epoch_jd"),
              py::arg("f107") = 150.0, py::arg("f107a") = 150.0,
              py::arg("ap") = 4.0, py::arg("effective_density") = true,
-             py::arg("ap_array") = py::none());
+             py::arg("ap_array") = py::none(),
+             "Return the NRLMSISE-00 mass density (kg/m^3) at a GCRF position (m) and a Julian "
+             "date (UTC). f107 is the F10.7 flux of the previous day and f107a its centered "
+             "81-day mean (sfu); ap is the daily Ap index. effective_density includes anomalous "
+             "oxygen (the drag density). A seven-value ap_array selects the storm-time Ap "
+             "history.");
   auto optional_index = [](double value) -> py::object {
     return std::isfinite(value) ? py::object(py::float_(value)) : py::none();
   };
@@ -72,10 +82,12 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
     }
     return value ? *value : env::SpaceWeatherIndices::unpinned;
   };
-  py::class_<env::Nrlmsise00, env::AtmosphericModel,
-             std::shared_ptr<env::Nrlmsise00>>(module, "NRLMSISE00")
-      .def(py::init([pin](std::optional<double> f107,
-                          std::optional<double> f107a, std::optional<double> ap,
+  py::class_<env::Nrlmsise00, env::AtmosphericModel, std::shared_ptr<env::Nrlmsise00>>(
+      module, "NRLMSISE00",
+      "NRLMSISE-00 atmospheric density model with pinned, recorded or fallback F10.7, F10.7A and "
+      "Ap indices.")
+      .def(py::init([pin](std::optional<double> f107, std::optional<double> f107a,
+                          std::optional<double> ap,
                           std::shared_ptr<env::SpaceWeather> space_weather) {
              env::SpaceWeatherIndices settings;
              settings.record = std::move(space_weather);
@@ -83,9 +95,13 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
                                 pin(ap, "ap")};
              return std::make_shared<env::Nrlmsise00>(std::move(settings));
            }),
-           py::kw_only(), py::arg("f107") = py::none(),
-           py::arg("f107a") = py::none(), py::arg("ap") = py::none(),
-           py::arg("space_weather") = py::none())
+           py::kw_only(), py::arg("f107") = py::none(), py::arg("f107a") = py::none(),
+           py::arg("ap") = py::none(), py::arg("space_weather") = py::none(),
+           "Choose how the solar and geomagnetic indices are found; all arguments are "
+           "keyword-only. f107 and f107a (sfu) and ap pin single indices. space_weather is a "
+           "SpaceWeather record that supplies the indices of the UTC day. An index that is "
+           "neither pinned nor recorded falls back to 150 sfu for F10.7 and F10.7A and to 4 for "
+           "Ap.")
       .def_property_readonly("f107",
                              [optional_index](const env::Nrlmsise00 &self) {
                                return optional_index(self.settings().pinned[0]);
@@ -110,7 +126,9 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
             const auto values = self.indices(jd);
             return py::make_tuple(values.f107, values.f107a, values.ap);
           },
-          py::arg("epoch_jd"))
+          py::arg("epoch_jd"),
+          "Return the F10.7, F10.7A and daily Ap values (f107, f107a, ap) that the model uses at "
+          "a Julian date (UTC).")
       .def(
           "density",
           [](const env::Nrlmsise00 &self, const Eigen::Vector3d &p, double jd,
@@ -140,10 +158,15 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
                 f107a.value_or(values.f107a), ap.value_or(values.ap),
                 effective, history_from_python(history));
           },
-          py::arg("position_inertial_m"), py::arg("epoch_jd"),
-          py::arg("f107") = py::none(), py::arg("f107a") = py::none(),
-          py::arg("ap") = py::none(), py::arg("effective_density") = true,
-          py::arg("ap_array") = py::none())
+          py::arg("position_inertial_m"), py::arg("epoch_jd"), py::arg("f107") = py::none(),
+          py::arg("f107a") = py::none(), py::arg("ap") = py::none(),
+          py::arg("effective_density") = true, py::arg("ap_array") = py::none(),
+          "Return the NRLMSISE-00 mass density (kg/m^3) at a GCRF position (m) and a Julian date "
+          "(UTC) with the indices of this model. f107, f107a or ap given here replace the model "
+          "value for this call only. effective_density includes anomalous oxygen (the drag "
+          "density) and a seven-value ap_array selects the storm-time Ap history. With a "
+          "space-weather record the call can warn about indices that are outside the record or "
+          "estimated.")
       .def_static("density_geodetic", density_geodetic,
                   "Density at a geodetic point with explicit indices "
                   "(default 150/150/4); ignores the model's settings.",

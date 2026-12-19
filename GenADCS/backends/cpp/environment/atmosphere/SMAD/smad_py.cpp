@@ -63,10 +63,15 @@ py::array_t<double> vector_to_array(const Eigen::VectorXd &values) {
 } // namespace
 
 void bind_atmosphere_SMAD_smad(py::module_ &module) {
-  py::class_<env::SMADAtmosphere, env::AtmosphericModel,
-             std::shared_ptr<env::SMADAtmosphere>>(module, "SMADAtmosphere")
+  py::class_<env::SMADAtmosphere, env::AtmosphericModel, std::shared_ptr<env::SMADAtmosphere>>(
+      module, "SMADAtmosphere",
+      "Tabulated atmosphere from Space Mission Analysis and Design: the density is interpolated "
+      "log-linearly in altitude between table nodes and decays exponentially above the last node.")
       .def(py::init(&make_smad), py::arg("altitude_range") = py::none(),
-           py::arg("rho_range") = py::none())
+           py::arg("rho_range") = py::none(),
+           "Create the model from node altitudes altitude_range (km, strictly increasing) and "
+           "node densities rho_range (kg/m^3, positive). Either argument defaults to the SMAD "
+           "table.")
       .def(
           "density",
           [](const env::SMADAtmosphere &self, const Array &position,
@@ -92,7 +97,10 @@ void bind_atmosphere_SMAD_smad(py::module_ &module) {
             }
             return result;
           },
-          py::arg("position_inertial_m"), py::arg("epoch_jd") = py::none())
+          py::arg("position_inertial_m"), py::arg("epoch_jd") = py::none(),
+          "Return the density (kg/m^3) at an Earth-centered position (m) of shape (3,), or at "
+          "each row of an array of shape (n, 3). The altitude is the distance from the Earth "
+          "center minus 6378.1363 km. epoch_jd is not used.")
       .def(
           "interpolate",
           [](const env::SMADAtmosphere &self,
@@ -108,19 +116,17 @@ void bind_atmosphere_SMAD_smad(py::module_ &module) {
             }
             return result;
           },
-          py::arg("altitude_km"))
-      .def_property_readonly("altitude_range",
-                             [](const env::SMADAtmosphere &self) {
-                               return vector_to_array(self.altitude_range());
-                             })
-      .def_property_readonly("rho_range",
-                             [](const env::SMADAtmosphere &self) {
-                               return vector_to_array(self.rho_range());
-                             })
-      .def_property_readonly("log_density",
-                             [](const env::SMADAtmosphere &self) {
-                               return vector_to_array(self.log_density());
-                             })
+          py::arg("altitude_km"),
+          "Return the density (kg/m^3) at one altitude (km) or at each altitude of an array.")
+      .def_property_readonly(
+          "altitude_range",
+          [](const env::SMADAtmosphere &self) { return vector_to_array(self.altitude_range()); })
+      .def_property_readonly(
+          "rho_range",
+          [](const env::SMADAtmosphere &self) { return vector_to_array(self.rho_range()); })
+      .def_property_readonly(
+          "log_density",
+          [](const env::SMADAtmosphere &self) { return vector_to_array(self.log_density()); })
       .def("__repr__", [](const env::SMADAtmosphere &self) {
         return "SMADAtmosphere(n=" +
                std::to_string(self.altitude_range().size()) + ")";

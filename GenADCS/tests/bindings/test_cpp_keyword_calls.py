@@ -660,7 +660,11 @@ def test_cpp_keyword_call_matches_positional_call(call: Call) -> None:
     stem = call.module.rpartition(".")[2]
     if not any((folder / (stem + suffix)).is_file() for suffix in EXTENSION_SUFFIXES):
         pytest.skip(f"the C++ extension {call.module} is not built")
-    api = cpp(call.module)
+    check(call, cpp(call.module))
+
+
+def check(call: Call, api: Any) -> None:
+    """Call one binding of ``api`` by position, by keyword and by reversed keyword."""
     target: Any = api
     for part in call.name.split("."):
         target = getattr(target, part)

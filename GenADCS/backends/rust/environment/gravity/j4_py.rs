@@ -1,3 +1,4 @@
+/// Earth gravity model with the central term and the J4 zonal harmonic.
 #[pyclass(name = "J4", extends = JGravityModelPy)]
 struct J4Py;
 

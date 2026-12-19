@@ -11,9 +11,10 @@
 //! Loan discretization of the continuous left-error Jacobian at the prior
 //! mean (analytic in every block, including the attitude derivative of the
 //! disturbance torques); the held actuator noise enters through the exact
-//! command columns. The UKFs propagate sigma points and use the Van Loan noise
-//! with the zero-order-hold actuator term ([`discrete_noise`]) (Markley and
-//! Crassidis 2014, doi:10.1007/978-1-4939-0802-8; Van Loan 1978,
+//! command columns. The UKFs propagate sigma points over the state and add
+//! the same two terms ([`discrete_noise`]): the Van Loan noise and the held
+//! actuator noise through the exact command columns of the prior mean's step
+//! (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8; Van Loan 1978,
 //! doi:10.1109/TAC.1978.1101743).
 //!
 //! Environment layout (`ENVIRONMENT_SIZE`, inertial frame): `[0..3]`
@@ -25,7 +26,7 @@
 
 use super::augmented_attitude_mekf::{build_inertia, AugmentedMeta};
 use super::base::{Mat3, Mat6};
-use math_native::matrix_exponential::{van_loan_discretize, zero_order_hold_noise};
+use math_native::matrix_exponential::van_loan_discretize;
 use math_native::{
     cross3, dot3, matmul3, quaternion_derivative_native as quaternion_derivative, skew3 as skew,
 };
@@ -723,9 +724,13 @@ pub fn acceleration_noise(
     Ok(mat6(&qd))
 }
 
-/// `Qd` (6x6) of the sigma-point filters, which propagate the mean only:
+/// `Qd` (6x6) of the sigma-point filters, whose points cover the state only:
 /// [`acceleration_noise`] plus the held actuator-noise term
-/// `Gamma Q_u Gamma^T` with `Gamma = int_0^dt exp(F s) B ds`.
+/// `Gamma Q_u Gamma^T` ([`held_command_noise`]). `Gamma` is the exact
+/// derivative of the RK4 step with respect to the held commands, at the prior
+/// mean and with its substep count ([`error_transition`]), as in the EKF and
+/// the MEKFs; the central sigma point takes that step. Without actuator noise
+/// the chain is not evaluated.
 pub fn discrete_noise(
     q: [f64; 4],
     w: [f64; 3],
@@ -734,21 +739,21 @@ pub fn discrete_noise(
     inputs: &ProcessInputs,
     dt: f64,
 ) -> Result<Mat6, &'static str> {
-    let (f, b) = error_jacobians(q, w, model, inputs)?;
-    let flat_f: Vec<f64> = f.iter().flatten().copied().collect();
-    let (_, mut qd) = van_loan_discretize(&flat_f, &continuous_noise(acceleration_psd), 6, dt)?;
-    let m = model.control_variance.len();
-    if m > 0 {
-        let mut qu = vec![0.0; m * m];
-        for k in 0..m {
-            qu[k * m + k] = model.control_variance[k];
-        }
-        let held = zero_order_hold_noise(&flat_f, &b, &qu, 6, m, dt)?;
-        for k in 0..36 {
-            qd[k] += held[k];
+    let mut qd = acceleration_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    if model
+        .control_variance
+        .iter()
+        .any(|&variance| variance > 0.0)
+    {
+        let gamma = error_transition(q, w, model, inputs, dt, None, 0)?.gamma;
+        let held = held_command_noise(&gamma, 6, model);
+        for i in 0..6 {
+            for j in 0..6 {
+                qd[i][j] += held[i * 6 + j];
+            }
         }
     }
-    Ok(mat6(&qd))
+    Ok(qd)
 }
 
 /// `Gamma diag(control variance) Gamma^T` (rows x rows, row-major): command

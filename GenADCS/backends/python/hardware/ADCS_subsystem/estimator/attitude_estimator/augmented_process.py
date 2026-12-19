@@ -98,7 +98,9 @@ def process_noise(
     """Discretize acceleration and held command noise once, at the prior mean.
 
     The sigma-point filters' noise: ``process_model.discrete_noise`` of the
-    six-state error, then a random walk per parameter.
+    six-state error (Van Loan acceleration noise plus the held command noise
+    through the exact command columns of the prior mean's RK4 step, with the
+    parameters ``state``), then a random walk per parameter.
     """
     local, interval = at_parameters(state, meta, model, inputs)
     qd = discrete_noise(q, w, psd, local, interval, dt)

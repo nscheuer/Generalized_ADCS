@@ -19,6 +19,8 @@ namespace env = omni::environment;
 
 void bind_planetary_body_earth(py::module_ &module) {
   py::class_<env::Earth, env::PlanetaryBody, std::shared_ptr<env::Earth>>(
-      module, "Earth")
-      .def(py::init<>());
+      module, "Earth",
+      "Earth as the central body, with the gravitational parameter and the WGS 84 equatorial "
+      "radius of the generated Earth constants.")
+      .def(py::init<>(), "Create the Earth constants.");
 }

@@ -11,8 +11,10 @@ the transition, the held-command columns and the augmented-parameter columns.
 The angular-acceleration noise is the Van Loan discretization of the continuous
 error-state Jacobian at the prior mean (analytic in every block, including the
 attitude derivative of the disturbance torques), and the held actuator noise
-enters through the exact command columns. The UKFs propagate sigma points and use
-the Van Loan noise with the zero-order-hold actuator term (:func:`discrete_noise`)
+enters through the exact command columns. The UKFs propagate sigma points over
+the state and add the same two terms (:func:`discrete_noise`): the Van Loan
+noise and the held actuator noise through the exact command columns of the
+prior mean's step
 (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8; Van Loan 1978,
 doi:10.1109/TAC.1978.1101743).
 
@@ -54,10 +56,7 @@ from GenADCS.backends.python.helpers.math.derivatives import (
     quaternion_rate_matrix,
 )
 from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
-from GenADCS.backends.python.helpers.math.matrix_exponential import (
-    van_loan_discretize,
-    zero_order_hold_noise,
-)
+from GenADCS.backends.python.helpers.math.matrix_exponential import van_loan_discretize
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     normalize_quaternion,
 )
@@ -773,31 +772,6 @@ def acceleration_noise(
 
 
 @njit(cache=True, nogil=True)
-def discrete_noise(
-    q: np.ndarray,
-    w: np.ndarray,
-    acceleration_psd: np.ndarray,
-    model: Any,
-    inputs: Any,
-    dt: float,
-) -> np.ndarray:
-    """``Qd`` (6x6) of the sigma-point filters, which propagate the mean only.
-
-    :func:`acceleration_noise` plus, when actuator variances are supplied, the
-    held actuator-noise term ``Gamma Q_u Gamma^T`` with
-    ``Gamma = int_0^dt exp(F s) B ds``.
-    """
-    f, b = error_jacobians(q, w, model, inputs)
-    qc = np.zeros((6, 6))
-    qc[3:, 3:] = acceleration_psd
-    qd = van_loan_discretize(f, qc, dt)[1]
-    variance = model[6]
-    if variance.size > 0:
-        qd = qd + zero_order_hold_noise(f, b, np.diag(variance), dt)
-    return qd
-
-
-@njit(cache=True, nogil=True)
 def held_command_noise(gamma: np.ndarray, model: Any) -> np.ndarray:
     """``Gamma diag(control variance) Gamma^T``: command noise held over the step.
 
@@ -849,3 +823,28 @@ def error_transition(
         np.ascontiguousarray(full[:, 6 : 6 + n_u]),
         np.ascontiguousarray(full[:, 6 + n_u :]),
     )
+
+
+@njit(cache=True, nogil=True)
+def discrete_noise(
+    q: np.ndarray,
+    w: np.ndarray,
+    acceleration_psd: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+) -> np.ndarray:
+    r"""``Qd`` (6x6) of the sigma-point filters, whose points cover the state only.
+
+    :func:`acceleration_noise` plus the held actuator-noise term
+    ``Gamma Q_u Gamma^T`` (:func:`held_command_noise`). ``Gamma`` is the exact
+    derivative of the RK4 step with respect to the held commands, at the
+    prior mean and with its substep count (:func:`error_transition`), as in
+    the EKF and the MEKFs; the central sigma point takes that step. Without
+    actuator noise the chain is not evaluated.
+    """
+    qd = acceleration_noise(q, w, acceleration_psd, model, inputs, dt)
+    if np.any(model[6] > 0.0):
+        gamma = error_transition(q, w, model, inputs, dt, np.zeros(8, dtype=np.int64), 0)[3]
+        qd = qd + held_command_noise(gamma, model)
+    return qd
