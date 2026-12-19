@@ -545,7 +545,39 @@ def coarse_sun_direction(
 
 
 @njit(cache=True, nogil=True)
-def determination_observations(readings, config, references, weights):
+def determination_gyro(readings: np.ndarray, config: SensorConfig) -> int:
+    """Last complete gyro. Detect clipping in sensor axes before removing bias."""
+    for i in range(config.code.size - 1, -1, -1):
+        if config.code[i] != SENSOR_GYROSCOPE or not config.enabled[i]:
+            continue
+        off = config.offsets[i]
+        limit = config.scalars[i, 0]
+        for k in range(3):
+            value = readings[off + k]
+            if not np.isfinite(value - config.bias[i, k]) or (limit > 0 and abs(value) >= limit):
+                break
+        else:
+            return i
+    return -1
+
+
+@njit(cache=True, nogil=True)
+def determination_rate(readings: np.ndarray, config: SensorConfig) -> tuple[bool, np.ndarray]:
+    """Body rate from the last usable gyro, even before attitude acquisition."""
+    i = determination_gyro(readings, config)
+    if i < 0:
+        return False, np.zeros(3)
+    off = config.offsets[i]
+    value = readings[off : off + 3] - config.bias[i, :3]
+    mount = multiply(config.misalignment[i], config.orientation[i])
+    back = conjugate(normalize_quaternion(mount))
+    return True, rotate_vector(back, value)
+
+
+@njit(cache=True, nogil=True)
+def determination_observations(
+    readings: np.ndarray, config: SensorConfig, references: np.ndarray, weights: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, bool, np.ndarray]:
     """Body directions, reference directions and angular sigmas of one tick.
 
     * each magnetometer gives its field direction, with sigma
@@ -559,7 +591,7 @@ def determination_observations(readings, config, references, weights):
     beyond it count as 1.0); a weight multiplies that sensor's information,
     so each sigma is divided by the square root of its weight. Sigmas are at
     least ``SIGMA_FLOOR``. Also returns the body rate of the last enabled
-    gyroscope with a finite reading.
+    gyroscope with a complete, unsaturated reading.
     """
     (
         code,
@@ -580,19 +612,20 @@ def determination_observations(readings, config, references, weights):
     refs = np.zeros((n + 1, 3))
     sigmas = np.zeros(n + 1)
     count = 0
-    has_rate = False
-    rate = np.zeros(3)
+    has_rate, rate = determination_rate(readings, config)
     for i in range(n):
         if not enabled[i]:
             continue
         kind_i = code[i]
+        # Rotate only sensors used here. GNSS has no mounting quaternion.
+        if kind_i not in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
+            continue
         back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
-        if kind_i == SENSOR_GYROSCOPE:
-            value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
-            if np.all(np.isfinite(value)):
-                rate = rotate_vector(back, value)
-                has_rate = True
-        elif kind_i == SENSOR_MAGNETOMETER:
+        if kind_i == SENSOR_MAGNETOMETER:
             value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
             if not np.all(np.isfinite(value)):
                 continue
@@ -607,7 +640,7 @@ def determination_observations(readings, config, references, weights):
             refs[count] = reference / ref_length
             sigmas[count] = sigma / np.sqrt(_sensor_weight(weights, i))
             count += 1
-        elif kind_i == SENSOR_FINE_SUN_SENSOR or kind_i == SENSOR_FINE_EARTH_SENSOR:
+        else:
             angles = readings[offsets[i] : offsets[i] + 2] - bias[i, :2]
             if not np.all(np.isfinite(angles)):
                 continue
@@ -798,24 +831,17 @@ def _body_turn(rotation):
 def _gyro_noise(readings: np.ndarray, config: SensorConfig) -> np.ndarray:
     """Body-frame noise covariance of the gyroscope that sets the rate.
 
-    The last enabled gyroscope with a finite reading, as in
-    :func:`determination_observations`; zeros without one.
+    Use the same sensor as determination_rate, including the backup gyro.
     """
-    code, ori, mis = config.code, config.orientation, config.misalignment
-    bias, chol = config.bias, config.chol
-    enabled, offsets = config.enabled, config.offsets
-    covariance = np.zeros((3, 3))
-    for i in range(code.size):
-        if not enabled[i] or code[i] != SENSOR_GYROSCOPE:
-            continue
-        value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
-        if not np.all(np.isfinite(value)):
-            continue
-        back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
-        factor = np.zeros((3, 3))
-        for k in range(3):
-            factor[:, k] = rotate_vector(back, np.ascontiguousarray(chol[i, :3, k]))
-        covariance = factor @ factor.T
+    i = determination_gyro(readings, config)
+    if i < 0:
+        return np.zeros((3, 3))
+    mount = multiply(config.misalignment[i], config.orientation[i])
+    back = conjugate(normalize_quaternion(mount))
+    factor = np.zeros((3, 3))
+    for k in range(3):
+        factor[:, k] = rotate_vector(back, np.ascontiguousarray(config.chol[i, :3, k]))
+    covariance = factor @ factor.T
     return covariance
 
 

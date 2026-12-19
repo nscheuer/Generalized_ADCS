@@ -49,19 +49,4 @@ impl LinearDrift {
         self_.as_mut().inner = model;
         Ok(())
     }
-
-    /// Return the biased measurement (1 + scale_factor_error) times value plus the current bias.
-    /// The single bias of this model is shared by all entries of value, which may have any shape.
-    /// dt and rng are not used.
-    #[pyo3(signature = (value, dt, rng=None))]
-    fn apply(
-        slf: PyRef<'_, Self>,
-        py: Python<'_>,
-        value: &PyAny,
-        dt: f64,
-        rng: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
-        let _ = (dt, rng);
-        slf.as_ref().apply_named(py, value)
-    }
 }

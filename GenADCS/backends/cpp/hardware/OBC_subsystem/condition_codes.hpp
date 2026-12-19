@@ -4,7 +4,7 @@
 
 namespace omni::hardware::obc {
 inline constexpr int CONDITION_CODE_MIN = 1;
-inline constexpr int CONDITION_CODE_MAX = 27;
+inline constexpr int CONDITION_CODE_MAX = 28;
 inline constexpr int COND_AND = 1;
 inline constexpr int COND_OR = 2;
 inline constexpr int COND_NOT = 3;
@@ -32,6 +32,7 @@ inline constexpr int COND_RATE_ERR_BELOW = 24;
 inline constexpr int COND_RATE_ERR_ABOVE = 25;
 inline constexpr int COND_EST_VALID = 26;
 inline constexpr int COND_EST_FAILED = 27;
+inline constexpr int COND_UNAVAILABLE = 28;
 inline constexpr int FDIR_ANGULAR_RATE = 1;
 inline constexpr int FDIR_WHEEL_SAT = 2;
 inline constexpr int FDIR_ACE = 3;

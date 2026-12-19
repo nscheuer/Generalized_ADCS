@@ -230,27 +230,32 @@ fn cholesky_psd_n<const N: usize>(p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'s
             }
         }
     }
-    let (mut vals, vecs) = jacobi_eigh_n(c_mat);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut l_c = if min_val > 1.0e-12 {
+    use super::attitude_sequential_ukf::correlation_is_well_conditioned;
+    let mut l_c = if correlation_is_well_conditioned(N, |i, j| c_mat[i][j]) {
         cholesky_n(c_mat)?
     } else {
-        for v in &mut vals {
-            if *v < 0.0 {
-                *v = 0.0;
-            }
-        }
-        let mut reconstructed = [[0.0; N]; N];
-        for i in 0..N {
-            for j in 0..N {
-                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
-                for k in 0..N {
-                    sum += vecs[i][k] * vals[k] * vecs[j][k];
+        let (mut vals, vecs) = jacobi_eigh_n(c_mat);
+        let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        if min_val > 1.0e-12 {
+            cholesky_n(c_mat)?
+        } else {
+            for v in &mut vals {
+                if *v < 0.0 {
+                    *v = 0.0;
                 }
-                reconstructed[i][j] = sum;
             }
+            let mut reconstructed = [[0.0; N]; N];
+            for i in 0..N {
+                for j in 0..N {
+                    let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                    for k in 0..N {
+                        sum += vecs[i][k] * vals[k] * vecs[j][k];
+                    }
+                    reconstructed[i][j] = sum;
+                }
+            }
+            cholesky_n(sym_n(reconstructed))?
         }
-        cholesky_n(sym_n(reconstructed))?
     };
     for i in 0..N {
         for j in 0..=i {

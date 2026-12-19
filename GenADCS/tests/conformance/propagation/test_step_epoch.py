@@ -6,6 +6,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS.tests.conformance.configuration.conftest import load_backend
+
 JD = 2_461_000.5
 
 
@@ -24,6 +26,19 @@ def test_kepler_epoch(propagation_backend: SimpleNamespace, dt: float, steps: in
     env, dynamics = backend.environment.Environment(), backend.config.DynamicsConfig()
     for _ in range(steps):
         state = orbit.step(state, env, dynamics)
+    assert state.orbit.julian_date == JD + (steps * dt) / 86400.0
+
+
+@pytest.mark.parametrize(("dt", "steps"), [(0.1, 600), (1e-5, 100)])
+def test_cpp_orbital_solver_epoch(dt: float, steps: int) -> None:
+    # Only the C++ solver exposes step() as well as the propagator itself.
+    backend = load_backend("cpp")
+    propagator = backend.propagation.KeplerianOrbitalPropagator(dt)
+    solver = backend.solver.OrbitalSolver(propagator)
+    state = _state(backend)
+    env, dynamics = backend.env.Environment(), backend.config.DynamicsConfig()
+    for _ in range(steps):
+        state = solver.step(state, env, dynamics)
     assert state.orbit.julian_date == JD + (steps * dt) / 86400.0
 
 

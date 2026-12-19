@@ -2,12 +2,15 @@
 
 import numpy as np
 from numba import njit
+from typing import Any, NamedTuple, cast
 
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
     max_torque_limits,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     live_trace,
     loaded_estimator_kind,
@@ -36,9 +39,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     sample_sensors,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import ADCSSMRuntime
+from GenADCS.backends.python.hardware.OBC_subsystem.runtime import OBCRuntime
 from GenADCS.backends.python.hardware.satellite import Satellite
-from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
+from GenADCS.backends.python.helpers.math.time._time_grid import recorded_elapsed, split_duration
 from GenADCS.backends.python.propagation._control_loop import (
+    allocate_control_logs,
     init_control_loop_state,
     model_bus_inertia,
     prepare_control_loop,
@@ -222,6 +227,7 @@ def _integrate_chunk(
                 tick,
                 sensor_errors,
             )
+            sample_wheel_speeds(orbit_rt.wheels, y, seed, tick, dt * sensor_every)
             kind = EST_NONE
             if run_estimation:
                 orbit = orbit_tick(
@@ -360,6 +366,371 @@ def _integrate_chunk(
     return y
 
 
+def sensor_workspace(
+    satellite: Satellite,
+    environment: Environment,
+    dt: float,
+    sensor_every: int,
+    output_every: int,
+    full_steps: int,
+) -> tuple[SensorConfig, SensorErrors, int, np.ndarray, np.ndarray]:
+    """Prepared sensors and their clean and noisy history rows (NaN until sampled)."""
+    sensor_config = prepare_sensors(satellite.adcs.sensors if sensor_every else [], environment)
+    sensor_errors = prepare_sensor_errors(
+        satellite.adcs.sensors if sensor_every else [], dt * sensor_every, environment
+    )
+    width = max(1, int(np.sum(sensor_config[-2])))
+    history_every = history_stride(sensor_every, output_every)
+    sensor_rows = history_rows(full_steps, sensor_every, history_every)
+    clean = np.full((sensor_rows, width), np.nan)
+    reading = np.full_like(clean, np.nan)
+    return sensor_config, sensor_errors, history_every, clean, reading
+
+
+class ControlLoop(NamedTuple):
+    """Prepared control loop: runtime, controllers, estimators and their work."""
+
+    runtime: _Runtime
+    ctrl_rt: ControllerRuntime
+    adcs_sm_runtime: ADCSSMRuntime
+    obc_runtime: OBCRuntime
+    default_ctrl_idx: int
+    obc_every: int
+    adcs_sm_every: int
+    rw_enabled: np.ndarray
+    mtq_enabled: np.ndarray
+    base_wheel_max: np.ndarray
+    base_mtq_max: np.ndarray
+    est_rt: EstimatorRuntime
+    est_inherit: int
+    live: EstimatorLive
+    orbit_rt: OrbitRuntime
+    cov_start: int
+    estimates: np.ndarray
+    est_work: np.ndarray
+    obc_work: np.ndarray
+    adcs_work: np.ndarray
+    ctrl_work: np.ndarray
+    active_adcs_mode: int
+    sm_scalars: np.ndarray
+
+
+def prepare_loop(
+    satellite: Satellite,
+    runtime: _Runtime,
+    environment: Environment,
+    sensor_config: SensorConfig,
+    sensor_every: int,
+    sensor_rows: int,
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    estimator_flags: int,
+    model_satellite: Satellite | None,
+    estimator_models: Any,
+    check_sensors: bool,
+) -> ControlLoop:
+    """Prepare the controllers, estimators and state machines and step them at t = 0.
+
+    ``check_sensors`` rejects a controller without sensor sampling.
+    """
+    wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
+    bus_inertia = model_bus_inertia(runtime)
+    (
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        default_ctrl_idx,
+        obc_every,
+        adcs_sm_every,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        est_rt,
+        est_inherit,
+        est_table,
+        runtime,
+    ) = prepare_control_loop(
+        satellite,
+        runtime,
+        wheel_torque_limits,
+        bus_inertia,
+        sensor_config,
+        environment,
+        model_satellite,
+        estimator_models,
+    )
+    if check_sensors and ctrl_rt.enabled and sensor_every == 0:
+        raise ValueError("ADCS controller requires sensor sampling (set adcs.N >= 1)")
+    live = est_table.allocate_live(runtime.wheel_commands.size)
+    orbit_rt = prepare_orbit_runtime(
+        getattr(satellite.adcs, "orbit_estimator", None),
+        getattr(satellite.adcs, "use_estimated_orbit", True),
+        (model_satellite if model_satellite is not None else satellite).adcs.sensors,
+        satellite,
+        model_satellite,
+    )
+    cov_start, estimates = allocate_estimates(
+        sensor_rows,
+        est_table,
+        sensor_config,
+        estimator_flags,
+        orbit_record_width(orbit_rt),
+    )
+    # [loaded estimator table row, ADCS mode of the last switch]: a mode
+    # change switches the estimator exactly once.
+    est_work = new_estimator_work(getattr(satellite, "obc", None))
+    (
+        obc_work,
+        adcs_work,
+        ctrl_work,
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+    ) = init_control_loop_state(
+        y,
+        initial_jd,
+        dt,
+        runtime,
+        sensor_config,
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        obc_every,
+        adcs_sm_every,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        est_rt,
+        est_inherit,
+        orbit_rt,
+    )
+    sm_scalars = np.array(
+        [
+            -1,
+            active_obc_mode,
+            active_adcs_mode,
+            active_adcs_goal,
+            pending_cmd_mode,
+            pending_cmd_goal,
+        ],
+        dtype=np.int64,
+    )
+    return ControlLoop(
+        runtime,
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        default_ctrl_idx,
+        obc_every,
+        adcs_sm_every,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        est_rt,
+        est_inherit,
+        live,
+        orbit_rt,
+        cov_start,
+        estimates,
+        est_work,
+        obc_work,
+        adcs_work,
+        ctrl_work,
+        active_adcs_mode,
+        sm_scalars,
+    )
+
+
+def new_feedforward() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Last feedforward torque, quaternion, rate and reference torque (NaN until set)."""
+    return (
+        np.full(3, np.nan, dtype=np.float64),
+        np.full(4, np.nan, dtype=np.float64),
+        np.full(3, np.nan, dtype=np.float64),
+        np.full(3, np.nan, dtype=np.float64),
+    )
+
+
+def initial_tick(
+    y: np.ndarray,
+    initial_jd: float,
+    dt_ctrl: float,
+    runtime: _Runtime,
+    sensor_config: SensorConfig,
+    sensor_errors: SensorErrors,
+    clean: np.ndarray,
+    reading: np.ndarray,
+    seed: int,
+    orbit_rt: OrbitRuntime,
+    estimates: np.ndarray,
+    estimator_flags: int,
+    cov_start: int,
+    est_idx: int,
+    mode: int,
+    est_rt: EstimatorRuntime,
+    est_work: np.ndarray,
+    live: EstimatorLive,
+    ctrl_rt: ControllerRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    sm_scalars: np.ndarray,
+    feedforward: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Sample the sensors, update the estimator and run the controller at t = 0."""
+    last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = feedforward
+    sample_sensors(
+        y,
+        initial_jd,
+        runtime,
+        sensor_config,
+        clean[0],
+        reading[0],
+        seed,
+        0,
+        sensor_errors,
+    )
+    sample_wheel_speeds(orbit_rt.wheels, y, seed, 0, 0.0)
+    orbit = orbit_tick(
+        orbit_rt,
+        y,
+        initial_jd,
+        0.0,
+        reading[0],
+        sensor_config,
+        estimates[0],
+    )
+    kind = estimator_tick(
+        est_idx,
+        mode,
+        False,
+        est_work,
+        est_rt,
+        live,
+        y,
+        initial_jd,
+        0.0,
+        runtime,
+        sensor_config,
+        reading[0],
+        estimator_flags,
+        estimates,
+        0,
+        cov_start,
+        orbit[0:3],
+        orbit_record_width(orbit_rt),
+        orbit_state=orbit,
+        orbit_rt=orbit_rt,
+    )
+    if ctrl_rt.enabled:
+        (
+            sm_scalars[0],
+            ff_t,
+            ff_q,
+            ff_w,
+            ref_t,
+        ) = step_ctrl(
+            y,
+            0.0,
+            initial_jd,
+            dt_ctrl,
+            True,
+            runtime,
+            sensor_config,
+            reading[0],
+            kind,
+            live.q,
+            live.w,
+            ctrl_rt,
+            adcs_sm_runtime,
+            ctrl_work,
+            default_ctrl_idx,
+            int(sm_scalars[0]),
+            int(sm_scalars[2]),
+            int(sm_scalars[3]),
+            last_ff_torque,
+            last_ff_q,
+            last_ff_w,
+            last_ref_torque,
+            goal_y=goal_state(y, orbit),
+            orbit_missing=missing_goal_orbit(orbit_rt),
+            orbit_rt=orbit_rt,
+            est_work=est_work,
+            loaded_kind=loaded_estimator_kind(est_rt, est_work),
+        )
+        last_ff_torque[:] = ff_t
+        last_ff_q[:] = ff_q
+        last_ff_w[:] = ff_w
+        last_ref_torque[:] = ref_t
+
+
+def run_outputs(
+    times: np.ndarray,
+    states: np.ndarray,
+    sensor_every: int,
+    est_rt: EstimatorRuntime,
+    orbit_rt: OrbitRuntime,
+    clean: np.ndarray,
+    reading: np.ndarray,
+    estimates: np.ndarray,
+    has_sm: bool,
+    sm_trace: np.ndarray,
+    ctrl_log_flags: int,
+    control_logs: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> tuple[np.ndarray, ...]:
+    """Times and states, then only the sensor, estimate, mode and control rows in use."""
+    result = (
+        (times, states, clean, reading, estimates)
+        if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind
+        else (times, states, clean, reading)
+        if sensor_every
+        else (times, states)
+    )
+    if has_sm:
+        result = (*result, sm_trace)
+    if ctrl_log_flags:
+        result = (*result, *control_logs)
+    return result
+
+
+def _integrate_steps(
+    y: np.ndarray,
+    head: tuple[object, ...],
+    tail: tuple[object, ...],
+    step_count: int,
+    progress: bool,
+    progress_chunk_steps: int,
+) -> None:
+    """Run ``_integrate_chunk`` over all steps, in chunks Python can interrupt.
+
+    ``head`` and ``tail`` are its arguments before and after ``start, count``,
+    without the state, which each chunk returns for the next.
+    """
+    integrate = cast(Any, _integrate_chunk)
+    if progress and step_count:
+        from tqdm import tqdm
+
+        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+            integrate(y, *head, 0, 0, *tail)
+            bar.update(1)
+        with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
+            for start in range(0, step_count, progress_chunk_steps):
+                count = min(progress_chunk_steps, step_count - start)
+                y = integrate(y, *head, start, count, *tail)
+                bar.update(count)
+    elif step_count:
+        # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
+        for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
+            count = min(SIGNAL_CHUNK_STEPS, step_count - start)
+            y = integrate(y, *head, start, count, *tail)
+
+
 class CoupledRK4Propagator:
     r"""Fixed-step RK4 for Cartesian orbit and body-from-inertial quaternion.
 
@@ -461,29 +832,14 @@ class CoupledRK4Propagator:
             or record_every < 1
         ):
             raise ValueError("record_every must be a positive integer")
-        sampled_steps = np.arange(0, step_count + 1, record_every, dtype=np.int64)
-        terminal_extra = sampled_steps[-1] != step_count
-        elapsed = np.minimum(sampled_steps.astype(np.float64) * self.dt, tf)
-        if terminal_extra:
-            elapsed = np.append(elapsed, tf)
-        else:
-            elapsed[-1] = tf
+        elapsed = recorded_elapsed(step_count, record_every, self.dt, tf)
         output = np.empty((len(elapsed), y.size), dtype=np.float64)
         output[0, :] = y
-        sensor_config = prepare_sensors(
-            satellite.adcs.sensors if sensor_every else [], environment
+        sensor_config, sensor_errors, history_every, clean, reading = sensor_workspace(
+            satellite, environment, self.dt, sensor_every, output_every, full_steps
         )
-        sensor_errors = prepare_sensor_errors(
-            satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every, environment
-        )
-        width = max(1, int(np.sum(sensor_config[-2])))
-        history_every = history_stride(sensor_every, output_every)
-        sensor_rows = history_rows(full_steps, sensor_every, history_every)
-        clean = np.full((sensor_rows, width), np.nan)
-        reading = np.full_like(clean, np.nan)
-        wheel_torque_limits = max_torque_limits(satellite.adcs.reaction_wheels)
-        bus_inertia = model_bus_inertia(runtime)
         (
+            runtime,
             ctrl_rt,
             adcs_sm_runtime,
             obc_runtime,
@@ -496,97 +852,39 @@ class CoupledRK4Propagator:
             base_mtq_max,
             est_rt,
             est_inherit,
-            est_table,
-            runtime,
-        ) = prepare_control_loop(
-            satellite,
-            runtime,
-            wheel_torque_limits,
-            bus_inertia,
-            sensor_config,
-            environment,
-            model_satellite,
-            estimator_models,
-        )
-        live = est_table.allocate_live(runtime.wheel_commands.size)
-        orbit_rt = prepare_orbit_runtime(
-            getattr(satellite.adcs, "orbit_estimator", None),
-            getattr(satellite.adcs, "use_estimated_orbit", True),
-            (model_satellite if model_satellite is not None else satellite).adcs.sensors,
-            satellite,
-        )
-        cov_start, estimates = allocate_estimates(
-            sensor_rows,
-            est_table,
-            sensor_config,
-            estimator_flags,
-            orbit_record_width(orbit_rt),
-        )
-        # [loaded estimator table row, ADCS mode of the last switch]: a mode
-        # change switches the estimator exactly once.
-        est_work = new_estimator_work(getattr(satellite, "obc", None))
-        (
+            live,
+            orbit_rt,
+            cov_start,
+            estimates,
+            est_work,
             obc_work,
             adcs_work,
             ctrl_work,
-            active_obc_mode,
             active_adcs_mode,
-            active_adcs_goal,
-            pending_cmd_mode,
-            pending_cmd_goal,
-        ) = init_control_loop_state(
+            sm_scalars,
+        ) = prepare_loop(
+            satellite,
+            runtime,
+            environment,
+            sensor_config,
+            sensor_every,
+            clean.shape[0],
             y,
             state.orbit.julian_date,
             self.dt,
-            runtime,
-            sensor_config,
-            ctrl_rt,
-            adcs_sm_runtime,
-            obc_runtime,
-            obc_every,
-            adcs_sm_every,
-            rw_enabled,
-            mtq_enabled,
-            base_wheel_max,
-            base_mtq_max,
-            est_rt,
-            est_inherit,
-            orbit_rt,
+            estimator_flags,
+            model_satellite,
+            estimator_models,
+            check_sensors=False,
         )
-        sm_scalars = np.array(
-            [
-                -1,
-                active_obc_mode,
-                active_adcs_mode,
-                active_adcs_goal,
-                pending_cmd_mode,
-                pending_cmd_goal,
-            ],
-            dtype=np.int64,
-        )
-        last_ff_torque = np.full(3, np.nan, dtype=np.float64)
-        last_ff_q = np.full(4, np.nan, dtype=np.float64)
-        last_ff_w = np.full(3, np.nan, dtype=np.float64)
-        last_ref_torque = np.full(3, np.nan, dtype=np.float64)
-        sm_trace = (
-            np.full((len(elapsed), 4), -1, dtype=np.int64)
-            if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 4), dtype=np.int64)
-        )
-        ctrl_log = (
-            np.full((len(elapsed), 20), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 31)
-            else np.empty((0, 20), dtype=np.float64)
-        )
-        cmd_wheel_log = (
-            np.full((len(elapsed), runtime.wheel_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 32)
-            else np.empty((0, 0), dtype=np.float64)
-        )
-        cmd_dipole_log = (
-            np.full((len(elapsed), runtime.dipole_commands.size), np.nan, dtype=np.float64)
-            if (ctrl_log_flags & 64)
-            else np.empty((0, 0), dtype=np.float64)
+        feedforward = new_feedforward()
+        has_sm = obc_every > 0 or adcs_sm_every > 0
+        logs = allocate_control_logs(
+            len(elapsed),
+            runtime.wheel_commands.size,
+            runtime.dipole_commands.size,
+            has_sm,
+            ctrl_log_flags,
         )
         est_idx = (
             adcs_sm_runtime.mode_default_estimator[active_adcs_mode]
@@ -598,88 +896,32 @@ class CoupledRK4Propagator:
         if runtime.disturbance_factors.shape[0]:
             refresh_body_disturbances(runtime, seed, 0)
         if sensor_every:
-            sample_sensors(
+            initial_tick(
                 y,
                 state.orbit.julian_date,
+                self.dt * sensor_every,
                 runtime,
                 sensor_config,
-                clean[0],
-                reading[0],
-                seed,
-                0,
                 sensor_errors,
-            )
-            orbit = orbit_tick(
+                clean,
+                reading,
+                seed,
                 orbit_rt,
-                y,
-                state.orbit.julian_date,
-                0.0,
-                reading[0],
-                sensor_config,
-                estimates[0],
-            )
-            kind = estimator_tick(
+                estimates,
+                estimator_flags,
+                cov_start,
                 est_idx,
                 active_adcs_mode,
-                False,
-                est_work,
                 est_rt,
+                est_work,
                 live,
-                y,
-                state.orbit.julian_date,
-                0.0,
-                runtime,
-                sensor_config,
-                reading[0],
-                estimator_flags,
-                estimates,
-                0,
-                cov_start,
-                orbit[0:3],
-                orbit_record_width(orbit_rt),
-                orbit_state=orbit,
-                orbit_rt=orbit_rt,
+                ctrl_rt,
+                adcs_sm_runtime,
+                ctrl_work,
+                default_ctrl_idx,
+                sm_scalars,
+                feedforward,
             )
-            if ctrl_rt.enabled:
-                (
-                    sm_scalars[0],
-                    ff_t,
-                    ff_q,
-                    ff_w,
-                    ref_t,
-                ) = step_ctrl(
-                    y,
-                    0.0,
-                    state.orbit.julian_date,
-                    self.dt * sensor_every,
-                    True,
-                    runtime,
-                    sensor_config,
-                    reading[0],
-                    kind,
-                    live.q,
-                    live.w,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    ctrl_work,
-                    default_ctrl_idx,
-                    int(sm_scalars[0]),
-                    int(sm_scalars[2]),
-                    int(sm_scalars[3]),
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                    goal_y=goal_state(y, orbit),
-                    orbit_missing=missing_goal_orbit(orbit_rt),
-                    orbit_rt=orbit_rt,
-                    est_work=est_work,
-                    loaded_kind=loaded_estimator_kind(est_rt, est_work),
-                )
-                last_ff_torque[:] = ff_t
-                last_ff_q[:] = ff_q
-                last_ff_w[:] = ff_w
-                last_ref_torque[:] = ref_t
         if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
             record_control_row(
                 0,
@@ -693,195 +935,62 @@ class CoupledRK4Propagator:
                 int(sm_scalars[2]),
                 int(sm_scalars[3]),
                 ctrl_log_flags,
-                sm_trace,
-                ctrl_log,
-                cmd_wheel_log,
-                cmd_dipole_log,
-                last_ff_torque,
-                last_ff_q,
-                last_ff_w,
-                last_ref_torque,
+                *logs,
+                *feedforward,
             )
 
-        stages = _stage_runtime(runtime)
-        if progress and step_count:
-            from tqdm import tqdm
-
-            with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
-                _integrate_chunk(
-                    y,
-                    state.orbit.julian_date,
-                    self.dt,
-                    full_steps,
-                    remainder,
-                    runtime,
-                    output,
-                    0,
-                    0,
-                    record_every,
-                    sensor_every,
-                    sensor_config,
-                    clean,
-                    reading,
-                    seed,
-                    est_rt,
-                    est_inherit,
-                    est_work,
-                    live,
-                    cov_start,
-                    estimates,
-                    estimator_flags,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
-                    ctrl_work,
-                    default_ctrl_idx,
-                    obc_every,
-                    adcs_sm_every,
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
-                    sm_scalars,
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                    ctrl_log_flags,
-                    sm_trace,
-                    ctrl_log,
-                    cmd_wheel_log,
-                    cmd_dipole_log,
-                    sensor_errors,
-                    orbit_rt,
-                    history_every,
-                    stages,
-                )
-                bar.update(1)
-            with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
-                for start in range(0, step_count, progress_chunk_steps):
-                    count = min(progress_chunk_steps, step_count - start)
-                    y = _integrate_chunk(
-                        y,
-                        state.orbit.julian_date,
-                        self.dt,
-                        full_steps,
-                        remainder,
-                        runtime,
-                        output,
-                        start,
-                        count,
-                        record_every,
-                        sensor_every,
-                        sensor_config,
-                        clean,
-                        reading,
-                        seed,
-                        est_rt,
-                        est_inherit,
-                        est_work,
-                        live,
-                        cov_start,
-                        estimates,
-                        estimator_flags,
-                        ctrl_rt,
-                        adcs_sm_runtime,
-                        obc_runtime,
-                        obc_work,
-                        adcs_work,
-                        ctrl_work,
-                        default_ctrl_idx,
-                        obc_every,
-                        adcs_sm_every,
-                        rw_enabled,
-                        mtq_enabled,
-                        base_wheel_max,
-                        base_mtq_max,
-                        sm_scalars,
-                        last_ff_torque,
-                        last_ff_q,
-                        last_ff_w,
-                        last_ref_torque,
-                        ctrl_log_flags,
-                        sm_trace,
-                        ctrl_log,
-                        cmd_wheel_log,
-                        cmd_dipole_log,
-                        sensor_errors,
-                        orbit_rt,
-                        history_every,
-                        stages,
-                    )
-                    bar.update(count)
-        elif step_count:
-            # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
-            for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
-                count = min(SIGNAL_CHUNK_STEPS, step_count - start)
-                y = _integrate_chunk(
-                    y,
-                    state.orbit.julian_date,
-                    self.dt,
-                    full_steps,
-                    remainder,
-                    runtime,
-                    output,
-                    start,
-                    count,
-                    record_every,
-                    sensor_every,
-                    sensor_config,
-                    clean,
-                    reading,
-                    seed,
-                    est_rt,
-                    est_inherit,
-                    est_work,
-                    live,
-                    cov_start,
-                    estimates,
-                    estimator_flags,
-                    ctrl_rt,
-                    adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
-                    ctrl_work,
-                    default_ctrl_idx,
-                    obc_every,
-                    adcs_sm_every,
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
-                    sm_scalars,
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                    ctrl_log_flags,
-                    sm_trace,
-                    ctrl_log,
-                    cmd_wheel_log,
-                    cmd_dipole_log,
-                    sensor_errors,
-                    orbit_rt,
-                    history_every,
-                    stages,
-                )
-        base_out = (
-            (elapsed, output, clean, reading, estimates)
-            if np.any(est_rt.kinds != EST_NONE) or orbit_rt.kind
-            else (elapsed, output, clean, reading)
-            if sensor_every
-            else (elapsed, output)
+        head = (state.orbit.julian_date, self.dt, full_steps, remainder, runtime, output)
+        tail = (
+            record_every,
+            sensor_every,
+            sensor_config,
+            clean,
+            reading,
+            seed,
+            est_rt,
+            est_inherit,
+            est_work,
+            live,
+            cov_start,
+            estimates,
+            estimator_flags,
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            obc_work,
+            adcs_work,
+            ctrl_work,
+            default_ctrl_idx,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            sm_scalars,
+            *feedforward,
+            ctrl_log_flags,
+            *logs,
+            sensor_errors,
+            orbit_rt,
+            history_every,
+            _stage_runtime(runtime),
         )
-        if obc_every > 0 or adcs_sm_every > 0:
-            base_out = (*base_out, sm_trace)
-        if ctrl_log_flags:
-            base_out = (*base_out, ctrl_log, cmd_wheel_log, cmd_dipole_log)
-        return base_out
+        _integrate_steps(y, head, tail, step_count, progress, progress_chunk_steps)
+        return run_outputs(
+            elapsed,
+            output,
+            sensor_every,
+            est_rt,
+            orbit_rt,
+            clean,
+            reading,
+            estimates,
+            has_sm,
+            logs[0],
+            ctrl_log_flags,
+            logs[1:],
+        )
 
     def step(
         self,

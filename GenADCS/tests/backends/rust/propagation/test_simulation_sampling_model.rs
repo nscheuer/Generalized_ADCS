@@ -398,7 +398,7 @@ fn augmented_filters_integrate_impulses_once_across_a_thruster_switch() {
         r.thruster_enabled[0] = true;
         sampler.sample(&y, 0., 0, &r).unwrap();
         y[13] = -0.002;
-        sampler.end_thruster_interval(0.25, &y, &r, &[false], None);
+        sampler.end_command_interval(0.25, &y, &r, false, None);
         r.thruster_enabled[0] = false;
         sampler.sample(&y, 1., 1, &r).unwrap();
         let out = sampler.estimate_slice();

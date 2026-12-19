@@ -60,8 +60,9 @@ Correction AttitudeMEKF::correct(const State &state,
                                  const Eigen::Matrix<double, 3, 6> &h,
                                  const Eigen::Matrix3d &r) {
   require_nonzero_quaternion(state.quaternion);
-  const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  const auto hp = (h * state.covariance).eval();
+  const Eigen::Matrix3d s = hp * h.transpose() + r;
+  const auto solved = innovation_solve(s, hp);
   if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }

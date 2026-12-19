@@ -95,6 +95,16 @@ class Not(Trigger):
 
 
 @dataclass(frozen=True, slots=True)
+class Unavailable(Trigger):
+    """True only when the enclosed condition cannot yet be decided."""
+
+    trigger: Trigger
+
+    def __post_init__(self) -> None:
+        _check_condition_trigger(self.trigger)
+
+
+@dataclass(frozen=True, slots=True)
 class Telecommand(Trigger):
     """Transition when the named telecommand arrives, optionally overriding ADCS goal or hardware."""
 
@@ -230,7 +240,8 @@ class ACEAbove(Trigger):
 class WheelAbove(Trigger):
     """Transition when reaction-wheel momentum norm ||h_rw|| > threshold (N m s).
 
-    The condition is false if the state contains no wheel momenta.
+    The condition cannot be evaluated if the state contains no wheel momenta:
+    it does not fire, and neither does its negation.
     """
 
     threshold: float
@@ -243,7 +254,8 @@ class WheelAbove(Trigger):
 class WheelBelow(Trigger):
     """Transition when reaction-wheel momentum norm ||h_rw|| < threshold (N m s).
 
-    The condition is false if the state contains no wheel momenta.
+    The condition cannot be evaluated if the state contains no wheel momenta:
+    it does not fire, and neither does its negation.
     """
 
     threshold: float
