@@ -1088,7 +1088,7 @@ pub(super) fn build_control_loop_context(
         Some(model) => &model.wheel_max_momentum,
         None => &runtime.wheel_max_momentum,
     };
-    let obc_rt = prepare_obc_with_rw_limits(
+    let mut obc_rt = prepare_obc_with_rw_limits(
         obc_native.as_ref(),
         &adcs_mode_to_id,
         Some(&mut obc_gt),
@@ -1099,6 +1099,7 @@ pub(super) fn build_control_loop_context(
         capacity,
     )
     .map_err(PyValueError::new_err)?;
+    obc_rt.reference_radius_m = runtime.radius;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
         adcs_sm_rt.goal_objects.push(obj);
     }

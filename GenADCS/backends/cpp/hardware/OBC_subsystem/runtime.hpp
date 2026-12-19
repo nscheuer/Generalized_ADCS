@@ -142,6 +142,7 @@ struct OBCRuntime {
   std::vector<bool> cond_fov_negate;
   std::vector<Eigen::Vector3d> cond_sun_boresights;
   std::vector<double> cond_sun_cos;
+  double reference_radius_m = R_EARTH_M;
   std::vector<double> rw_max_momentum;
   int n_hold_timers = 0;
   // hold_src_mask[i * n_states + s] != 0 when HoldFor timer i belongs to a

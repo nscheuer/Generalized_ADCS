@@ -92,6 +92,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 
 - **Target visibility.** `InFOV` now checks the target's local horizontal and the spacecraft's off-nadir cone on each OBC tick. Direct transitions could previously miss the start of visibility on a climbing orbit.
+- **Altitude triggers.** `AltitudeAbove` and `AltitudeBelow` use the configured planetary reference radius. Custom radii can change transition times. Default Earth runs are unchanged (#974).
 - **Ground contact.** `GroundStationElevationAbove` now uses the WGS84 local vertical. Earlier builds used the radial direction, which could shift the elevation by about 0.19° at 45° latitude. Recheck contact times and remove any mask adjustment made to compensate for the old calculation.
 - **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269). An OBC event can change the ADCS mode and the sensors sampled on that same tick. If both machines switch a device, the entering ADCS mode applies its mask last (#426).
 - **Timers.** A timed transition has its own clock, and a hold timer restarts when the state changes unless it is active in both states (#369, #328).
