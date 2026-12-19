@@ -106,7 +106,6 @@ from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude
 )
 
 
-@njit(cache=True, nogil=True)
 def _init_uncoupled_step0(
     y: np.ndarray,
     initial_jd: float,

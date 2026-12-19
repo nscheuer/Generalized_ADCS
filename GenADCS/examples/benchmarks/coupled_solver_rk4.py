@@ -5,7 +5,7 @@ DOP853 may take additional adaptive substeps inside each dt interval.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backend = "cpp"
+backend = "python"
 
 if backend not in ("rust", "cpp", "python"):
     raise ValueError("backend must be rust, cpp, or python")

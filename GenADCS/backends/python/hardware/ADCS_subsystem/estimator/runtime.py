@@ -468,7 +468,6 @@ def held_gap_inputs(
     )
 
 
-@njit(cache=True, nogil=True)
 def _predict_augmented_span(
     kind: int,
     q: np.ndarray,
@@ -521,7 +520,6 @@ def _predict_augmented_span(
     cov[:, :] = p1
 
 
-@njit(cache=True, nogil=True)
 def _predict_span(
     kind: int,
     q: np.ndarray,
@@ -561,7 +559,6 @@ def _predict_span(
     return True
 
 
-@njit(cache=True, nogil=True)
 def prediction_interval(
     history: np.ndarray,
     kind: int,
@@ -1305,7 +1302,6 @@ def _record_determination_diagnostics(flags, covariance, diagnostics) -> None:
             diagnostics[44:53] = covariance[3:6, 3:6].ravel()
 
 
-@njit(cache=True, nogil=True)
 def update_estimator(
     kind: int,
     q: np.ndarray,
@@ -1593,7 +1589,6 @@ def update_estimator(
         raise ValueError("unsupported estimator kind")
 
 
-@njit(cache=True, nogil=True)
 def update_augmented_estimator(
     q: np.ndarray,
     w: np.ndarray,
