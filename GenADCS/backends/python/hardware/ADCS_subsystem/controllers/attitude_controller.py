@@ -21,7 +21,7 @@ from .allocator import (
     allocate_qp,
     desaturate_nullspace,
 )
-from .controller import CTRL_ATTITUDE, Controller, read_first_sensor_body
+from .controller import CTRL_ATTITUDE, Controller, ControllerOutput, read_first_sensor_body
 from .desaturation import (
     DESAT_HOGAN_SCHAUB,
     Desaturation,
@@ -75,7 +75,7 @@ def step(
     mtq_max_dipole: np.ndarray,
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> ControllerOutput:
     """Execute the 4-stage AttitudeController in nopython mode.
 
     ``desat_target`` holds one desaturation momentum target per wheel.
@@ -141,7 +141,7 @@ def step(
             wheel_commands[i] = 0.0
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
-        return ff_torque, q_d, w_d, tau_c
+        return ControllerOutput(ff_torque, q_d, w_d, tau_c)
 
     # 3. Desaturation nullspace vector u_0 + optional magnetorquer momentum dump
     if desat_kind == DESAT_HOGAN_SCHAUB:
@@ -239,7 +239,7 @@ def step(
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
 
-    return ff_torque, q_d, w_d, tau_c
+    return ControllerOutput(ff_torque, q_d, w_d, tau_c)
 
 
 @dataclass(slots=True)

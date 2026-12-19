@@ -13,21 +13,22 @@ void bdot_step(double gain, double dt_ctrl,
                const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
                Eigen::Ref<Eigen::VectorXd> ctrl_work,
                Eigen::Ref<Eigen::VectorXd> dipole_commands) {
+  BDotMemory memory(ctrl_work);
   const auto [ok_mag, b_body] =
-      read_first_sensor_body(1, readings, sensor_config);
+      read_first_sensor_body(SENSOR_MAGNETOMETER, readings, sensor_config);
   if (!ok_mag) {
-    ctrl_work[3] = 0.0;
+    memory.initialised = 0.0;
     dipole_commands.setZero();
     return;
   }
-  if (ctrl_work[3] == 0.0 || dt_ctrl <= 0.0) {
-    ctrl_work.head<3>() = b_body;
-    ctrl_work[3] = 1.0;
+  if (memory.initialised == 0.0 || dt_ctrl <= 0.0) {
+    memory.previous_field = b_body;
+    memory.initialised = 1.0;
     dipole_commands.setZero();
     return;
   }
-  const Eigen::Vector3d b_dot = (b_body - ctrl_work.head<3>()) / dt_ctrl;
-  ctrl_work.head<3>() = b_body;
+  const Eigen::Vector3d b_dot = (b_body - memory.previous_field) / dt_ctrl;
+  memory.previous_field = b_body;
   const Eigen::Vector3d dipole_body = -gain * b_dot;
   allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
 }

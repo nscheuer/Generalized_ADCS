@@ -18,7 +18,3 @@ pub const SENSOR_FINE_SUN_SENSOR: usize = 4;
 pub const SENSOR_FINE_EARTH_SENSOR: usize = 5;
 pub const SENSOR_GNSS: usize = 6;
 pub const SENSOR_ACCELEROMETER: usize = 7;
-pub const QUATERNION: usize = 0;
-pub const RATES: usize = 4;
-pub const POSITION: usize = 7;
-pub const VELOCITY: usize = 10;

@@ -1,3 +1,5 @@
+use crate::state_layout::{POSITION, VELOCITY};
+
 use frames_native::gcrf_to_ecef_matrix_and_rate_native;
 use nalgebra::Vector3;
 
@@ -20,8 +22,8 @@ fn coordinate_reference(
     boresight: [f64; 3],
     constrain_roll: bool,
 ) -> Result<GoalReference, String> {
-    let position = [state[7], state[8], state[9]];
-    let velocity = [state[10], state[11], state[12]];
+    let position = [state[POSITION], state[POSITION + 1], state[POSITION + 2]];
+    let velocity = [state[VELOCITY], state[VELOCITY + 1], state[VELOCITY + 2]];
     let radius = vec_norm(position);
     if radius == 0.0 {
         return Err("coordinate goal is undefined at zero position".into());

@@ -1,10 +1,13 @@
-#include "keplerian_orbit_propagator.hpp"
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "../../helpers/math/time/time_grid.hpp"
+#include "keplerian_orbit_propagator.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 std::pair<double, double> stumpff(double z) {
   // Avoid cancellation in both numerators. At |z| <= 0.01 the next
@@ -64,24 +67,59 @@ Eigen::Vector3d keplerian_position_velocity_step(const Eigen::Vector3d &r, const
   vout = v + (fd * r + g_dot_minus_one * v);
   return rout;
 }
-KeplerianOrbitPropagator::KeplerianOrbitPropagator(double dt):dt_(dt){if(!std::isfinite(dt)||dt<=0)throw std::invalid_argument("dt must be finite and positive seconds");}
-Eigen::VectorXd KeplerianOrbitPropagator::step(const Eigen::VectorXd &y,double mu) const {
- if(y.size()<13) throw std::invalid_argument("packed state must contain at least 13 values");
- Eigen::Vector3d vout; auto r=keplerian_position_velocity_step(y.segment<3>(7),y.segment<3>(10),mu,dt_,vout);
- Eigen::VectorXd out=y; out.segment<3>(7)=r; out.segment<3>(10)=vout; return out;
+KeplerianOrbitPropagator::KeplerianOrbitPropagator(double dt) : dt_(dt) {
+  if (!std::isfinite(dt) || dt <= 0)
+    throw std::invalid_argument("dt must be finite and positive seconds");
 }
-std::pair<std::vector<double>,Eigen::MatrixXd> KeplerianOrbitPropagator::integrate(const Eigen::VectorXd &initial,double mu,double tf,int record,const std::function<void(std::size_t)> &progress) const {
- if(!std::isfinite(tf)||tf<0) throw std::invalid_argument("tf must be finite and nonnegative seconds");
- if(record<1) throw std::invalid_argument("record_every must be a positive integer");
- if(initial.size()<13) throw std::invalid_argument("packed state must contain at least 13 values");
- const auto [whole, rem] = split_duration(tf, dt_);
- const int full = static_cast<int>(whole);
- const int total=full+(rem>0); std::vector<int> rows{0}; for(int k=record;k<=total;k+=record) rows.push_back(k); if(rows.back()!=total) rows.push_back(total);
- std::vector<double> times; Eigen::MatrixXd output(rows.size(),initial.size()); Eigen::VectorXd y=initial; output.row(0)=y.transpose(); times.push_back(0);
- for(int k=1;k<=total;++k){ Eigen::Vector3d vout; double h=(k==full+1&&rem>0)?rem:dt_; auto r=keplerian_position_velocity_step(y.segment<3>(7),y.segment<3>(10),mu,h,vout); y.segment<3>(7)=r;y.segment<3>(10)=vout;
-  if(k % record == 0 || k == total){int row=static_cast<int>(times.size());output.row(row)=y.transpose();times.push_back(k==total?tf:std::min(k*dt_,tf));}
-  if(progress) progress(1);
- }
- return {times,output};
+Eigen::VectorXd KeplerianOrbitPropagator::step(const Eigen::VectorXd &y, double mu) const {
+  if (y.size() < layout::BASE_SIZE)
+    throw std::invalid_argument("packed state must contain at least 13 values");
+  Eigen::Vector3d vout;
+  auto r = keplerian_position_velocity_step(y.segment<3>(layout::POSITION),
+                                            y.segment<3>(layout::VELOCITY), mu, dt_, vout);
+  Eigen::VectorXd out = y;
+  out.segment<3>(layout::POSITION) = r;
+  out.segment<3>(layout::VELOCITY) = vout;
+  return out;
+}
+std::pair<std::vector<double>, Eigen::MatrixXd>
+KeplerianOrbitPropagator::integrate(const Eigen::VectorXd &initial, double mu, double tf,
+                                    int record,
+                                    const std::function<void(std::size_t)> &progress) const {
+  if (!std::isfinite(tf) || tf < 0)
+    throw std::invalid_argument("tf must be finite and nonnegative seconds");
+  if (record < 1)
+    throw std::invalid_argument("record_every must be a positive integer");
+  if (initial.size() < layout::BASE_SIZE)
+    throw std::invalid_argument("packed state must contain at least 13 values");
+  const auto [whole, rem] = split_duration(tf, dt_);
+  const int full = static_cast<int>(whole);
+  const int total = full + (rem > 0);
+  std::vector<int> rows{0};
+  for (int k = record; k <= total; k += record)
+    rows.push_back(k);
+  if (rows.back() != total)
+    rows.push_back(total);
+  std::vector<double> times;
+  Eigen::MatrixXd output(rows.size(), initial.size());
+  Eigen::VectorXd y = initial;
+  output.row(0) = y.transpose();
+  times.push_back(0);
+  for (int k = 1; k <= total; ++k) {
+    Eigen::Vector3d vout;
+    double h = (k == full + 1 && rem > 0) ? rem : dt_;
+    auto r = keplerian_position_velocity_step(y.segment<3>(layout::POSITION),
+                                              y.segment<3>(layout::VELOCITY), mu, h, vout);
+    y.segment<3>(layout::POSITION) = r;
+    y.segment<3>(layout::VELOCITY) = vout;
+    if (k % record == 0 || k == total) {
+      int row = static_cast<int>(times.size());
+      output.row(row) = y.transpose();
+      times.push_back(k == total ? tf : std::min(k * dt_, tf));
+    }
+    if (progress)
+      progress(1);
+  }
+  return {times, output};
 }
 } // namespace omni::propagation

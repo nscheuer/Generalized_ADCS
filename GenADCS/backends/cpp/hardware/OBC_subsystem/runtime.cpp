@@ -1,3 +1,5 @@
+#include "../ADCS_subsystem/state_layout.hpp"
+
 #include "runtime.hpp"
 
 #include "hardware/ADCS_subsystem/goals/coordinate_goal.hpp"
@@ -31,9 +33,7 @@ Decision condition(bool holds, bool available = true) {
   return holds ? Decision::True : Decision::False;
 }
 
-double radians(double degrees) {
-  return degrees * std::acos(-1.0) / 180.0;
-}
+double radians(double degrees) { return degrees * std::acos(-1.0) / 180.0; }
 
 // Count live operands in evaluation order. A flat And or Or reduces each
 // pair immediately, whereas right-nested expressions retain earlier values.
@@ -48,9 +48,8 @@ void check_condition_stack(const std::vector<int> &ops, int start, int end) {
     } else if (kind != COND_NOT && kind != COND_UNAVAILABLE && kind != COND_HOLD_FOR) {
       ++depth;
       if (depth > kConditionStackSize) {
-        throw std::invalid_argument(
-            "OBC condition exceeds the limit of " +
-            std::to_string(kConditionStackSize) + " simultaneous operands");
+        throw std::invalid_argument("OBC condition exceeds the limit of " +
+                                    std::to_string(kConditionStackSize) + " simultaneous operands");
       }
     }
   }
@@ -71,11 +70,10 @@ int resolve_target(const std::string &name,
   throw std::invalid_argument("unknown target mode: " + name);
 }
 
-std::vector<int> resolve_sources(
-    const std::string &pattern,
-    const std::map<std::string, const Mode *> &modes_by_name,
-    const std::vector<std::string> &leaf_names,
-    const std::map<std::string, int> &leaf_ids) {
+std::vector<int> resolve_sources(const std::string &pattern,
+                                 const std::map<std::string, const Mode *> &modes_by_name,
+                                 const std::vector<std::string> &leaf_names,
+                                 const std::map<std::string, int> &leaf_ids) {
   if (pattern == "*") {
     std::vector<int> all(leaf_names.size());
     for (std::size_t i = 0; i < leaf_names.size(); ++i) {
@@ -92,8 +90,7 @@ std::vector<int> resolve_sources(
       }
     }
     if (matched.empty()) {
-      throw std::invalid_argument("transition source matched no modes: " +
-                                  pattern);
+      throw std::invalid_argument("transition source matched no modes: " + pattern);
     }
     return matched;
   }
@@ -115,14 +112,13 @@ std::vector<int> resolve_sources(
   throw std::invalid_argument("unknown transition source: " + pattern);
 }
 
-std::vector<std::int8_t> compile_mask(
-    const std::optional<HardwareMaskSpec> &spec,
-    const std::vector<std::string> &names,
-    const std::vector<std::string> &aliases = {"*", "all", "sensors"},
-    const std::vector<std::string> &other_names = {},
-    const std::vector<std::string> &other_aliases = {},
-    const std::string &indexed_prefix = "",
-    const std::vector<std::string> &other_indexed_prefixes = {}) {
+std::vector<std::int8_t>
+compile_mask(const std::optional<HardwareMaskSpec> &spec, const std::vector<std::string> &names,
+             const std::vector<std::string> &aliases = {"*", "all", "sensors"},
+             const std::vector<std::string> &other_names = {},
+             const std::vector<std::string> &other_aliases = {},
+             const std::string &indexed_prefix = "",
+             const std::vector<std::string> &other_indexed_prefixes = {}) {
   std::vector<std::int8_t> mask(names.size(), -1);
   if (!spec.has_value()) {
     return mask;
@@ -130,10 +126,8 @@ std::vector<std::int8_t> compile_mask(
   auto in_vec = [](const std::vector<std::string> &v, const std::string &k) {
     return std::find(v.begin(), v.end(), k) != v.end();
   };
-  auto is_indexed = [](const std::string &prefix, std::size_t i,
-                       const std::string &k) {
-    return !prefix.empty() &&
-           k == ("('" + prefix + "', " + std::to_string(i) + ")");
+  auto is_indexed = [](const std::string &prefix, std::size_t i, const std::string &k) {
+    return !prefix.empty() && k == ("('" + prefix + "', " + std::to_string(i) + ")");
   };
   for (const auto &[key, val] : *spec) {
     if (in_vec(aliases, key)) {
@@ -156,8 +150,7 @@ std::vector<std::int8_t> compile_mask(
         }
       }
       if (!other_idx) {
-        throw std::invalid_argument(
-            "unknown hardware reference in state machine: " + key);
+        throw std::invalid_argument("unknown hardware reference in state machine: " + key);
       }
     }
   }
@@ -174,15 +167,12 @@ OBCRuntime disabled_runtime() {
 }
 
 // Store the earliest deadline of the timed transitions of `state`.
-void refresh_next_timed(int state, const OBCRuntime &obc,
-                        std::vector<double> &work) {
+void refresh_next_timed(int state, const OBCRuntime &obc, std::vector<double> &work) {
   const auto ns = static_cast<std::size_t>(obc.n_states);
   const auto st = static_cast<std::size_t>(state);
-  const std::size_t after_base =
-      OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
+  const std::size_t after_base = OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
   double next_t = std::numeric_limits<double>::infinity();
-  for (std::size_t i = 0; i < static_cast<std::size_t>(obc.n_after_timers);
-       ++i) {
+  for (std::size_t i = 0; i < static_cast<std::size_t>(obc.n_after_timers); ++i) {
     if (obc.after_target[i] >= 0 && obc.after_src_mask[i * ns + st] != 0) {
       const double deadline = work[after_base + i] + obc.after_duration[i];
       if (deadline < next_t) {
@@ -197,13 +187,11 @@ void refresh_next_timed(int state, const OBCRuntime &obc,
 // Taking a transition leaves its source, so its timers start again even when
 // the target lies inside its own source set (a parent-level or "*" transition
 // into one of its own leaves).
-void restart_fired_timers(int op_start, int op_end, int state,
-                          double elapsed_s, const OBCRuntime &obc,
-                          std::vector<double> &work) {
+void restart_fired_timers(int op_start, int op_end, int state, double elapsed_s,
+                          const OBCRuntime &obc, std::vector<double> &work) {
   const auto ns = static_cast<std::size_t>(obc.n_states);
   const auto st = static_cast<std::size_t>(state);
-  const std::size_t after_base =
-      OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
+  const std::size_t after_base = OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
   for (int op_i = op_start; op_i < op_end; ++op_i) {
     const auto idx = static_cast<std::size_t>(op_i);
     const int kind = obc.cond_op_kind[idx];
@@ -213,30 +201,24 @@ void restart_fired_timers(int op_start, int op_end, int state,
         work[after_base + timer] = elapsed_s;
       }
     } else if (kind == COND_HOLD_FOR) {
-      work[OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx])] =
-          -1.0;
+      work[OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx])] = -1.0;
     }
   }
 }
 
-std::string completion_error(const std::string &source,
-                             const std::string &target,
+std::string completion_error(const std::string &source, const std::string &target,
                              const std::string &leaf) {
-  const std::string where =
-      (leaf == source) ? ("mode '" + leaf + "'")
-                       : ("mode '" + leaf + "' (matched by source '" + source +
-                          "')");
-  return "Completion transition '" + source + "' -> '" + target + "': " +
-         where +
+  const std::string where = (leaf == source)
+                                ? ("mode '" + leaf + "'")
+                                : ("mode '" + leaf + "' (matched by source '" + source + "')");
+  return "Completion transition '" + source + "' -> '" + target + "': " + where +
          " has no duration. Completion fires when the Mode.duration of its "
          "source mode has elapsed: set Mode(duration=...) on that mode, or "
          "use After(seconds) instead.";
 }
 
-std::tuple<int, int, int> enter_state(int target, double elapsed_s,
-                                      const OBCRuntime &obc,
-                                      std::vector<double> &work,
-                                      int goal_override) {
+std::tuple<int, int, int> enter_state(int target, double elapsed_s, const OBCRuntime &obc,
+                                      std::vector<double> &work, int goal_override) {
   const auto prev = static_cast<std::size_t>(static_cast<int>(work[0]));
   const auto tgt = static_cast<std::size_t>(target);
   work[0] = static_cast<double>(target);
@@ -277,9 +259,7 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
   }
   const int adcs_m = obc.state_adcs_mode[static_cast<std::size_t>(target)];
   const int adcs_g =
-      (goal_override >= 0)
-          ? goal_override
-          : obc.state_adcs_goal[static_cast<std::size_t>(target)];
+      (goal_override >= 0) ? goal_override : obc.state_adcs_goal[static_cast<std::size_t>(target)];
   return {target, adcs_m, adcs_g};
 }
 
@@ -287,20 +267,16 @@ std::string goal_type_name(const omni::hardware::goals::Goal &goal) {
   if (dynamic_cast<const omni::hardware::goals::NoGoal *>(&goal) != nullptr) {
     return "NoGoal";
   }
-  if (dynamic_cast<const omni::hardware::goals::QuaternionGoal *>(&goal) !=
-      nullptr) {
+  if (dynamic_cast<const omni::hardware::goals::QuaternionGoal *>(&goal) != nullptr) {
     return "QuaternionGoal";
   }
-  if (dynamic_cast<const omni::hardware::goals::CoordinateGoal *>(&goal) !=
-      nullptr) {
+  if (dynamic_cast<const omni::hardware::goals::CoordinateGoal *>(&goal) != nullptr) {
     return "CoordinateGoal";
   }
-  if (dynamic_cast<const omni::hardware::goals::VectorGoal *>(&goal) !=
-      nullptr) {
+  if (dynamic_cast<const omni::hardware::goals::VectorGoal *>(&goal) != nullptr) {
     return "VectorGoal";
   }
-  if (dynamic_cast<const omni::hardware::goals::TwoVectorGoal *>(&goal) !=
-      nullptr) {
+  if (dynamic_cast<const omni::hardware::goals::TwoVectorGoal *>(&goal) != nullptr) {
     return "TwoVectorGoal";
   }
   return "Goal";
@@ -313,11 +289,8 @@ GoalTable::GoalTable() {
   names.push_back("NoGoal");
 }
 
-int GoalTable::register_goal(
-    const std::shared_ptr<omni::hardware::goals::Goal> &goal) {
-  if (!goal ||
-      dynamic_cast<const omni::hardware::goals::NoGoal *>(goal.get()) !=
-          nullptr) {
+int GoalTable::register_goal(const std::shared_ptr<omni::hardware::goals::Goal> &goal) {
+  if (!goal || dynamic_cast<const omni::hardware::goals::NoGoal *>(goal.get()) != nullptr) {
     return 0;
   }
   const int idx = static_cast<int>(objects.size());
@@ -349,20 +322,15 @@ struct ModeTree {
   }
 
   std::size_t size() const { return names.size(); }
-  int target(const std::string &name) const {
-    return resolve_target(name, by_name, ids);
-  }
+  int target(const std::string &name) const { return resolve_target(name, by_name, ids); }
   std::vector<int> sources(const std::string &pattern) const {
     return resolve_sources(pattern, by_name, names, ids);
   }
   // The binding of a leaf, or that of its parent if it has none.
   template <typename T>
-  const std::optional<T> &binding(std::size_t idx,
-                                  std::optional<T> ModeBindings::*key) const {
+  const std::optional<T> &binding(std::size_t idx, std::optional<T> ModeBindings::*key) const {
     const std::optional<T> &own = modes[idx]->bindings.*key;
-    return own.has_value() || parents[idx] == nullptr
-               ? own
-               : parents[idx]->bindings.*key;
+    return own.has_value() || parents[idx] == nullptr ? own : parents[idx]->bindings.*key;
   }
 
   std::map<std::string, const Mode *> by_name;
@@ -373,8 +341,7 @@ struct ModeTree {
   std::map<std::string, int> ids;
 
 private:
-  void add_leaf(const std::string &name, const Mode &leaf, const Mode *parent,
-                std::size_t root) {
+  void add_leaf(const std::string &name, const Mode &leaf, const Mode *parent, std::size_t root) {
     ids[name] = static_cast<int>(names.size());
     names.push_back(name);
     modes.push_back(&leaf);
@@ -396,32 +363,23 @@ struct Devices {
   const std::vector<std::string> &mtqs;
   const std::vector<std::string> &thrusters;
 
-  std::vector<std::int8_t>
-  sensor_mask(const std::optional<HardwareMaskSpec> &spec) const {
+  std::vector<std::int8_t> sensor_mask(const std::optional<HardwareMaskSpec> &spec) const {
     return compile_mask(spec, sensors);
   }
 
-  ActuatorMasks
-  actuator_masks(const std::optional<HardwareMaskSpec> &spec) const {
-    return {
-        compile_mask(spec, rws,
-                     {"*", "all", "actuators", "reaction_wheels",
-                      "ReactionWheel"},
-                     joined(mtqs, thrusters),
-                     {"magnetorquers", "Magnetorquer", "thrusters", "Thruster"},
-                     "reaction_wheel", {"magnetorquer", "thruster"}),
-        compile_mask(
-            spec, mtqs,
-            {"*", "all", "actuators", "magnetorquers", "Magnetorquer"},
-            joined(rws, thrusters),
-            {"reaction_wheels", "ReactionWheel", "thrusters", "Thruster"},
-            "magnetorquer", {"reaction_wheel", "thruster"}),
-        compile_mask(spec, thrusters,
-                     {"*", "all", "actuators", "thrusters", "Thruster"},
-                     joined(rws, mtqs),
-                     {"reaction_wheels", "ReactionWheel", "magnetorquers",
-                      "Magnetorquer"},
-                     "thruster", {"reaction_wheel", "magnetorquer"})};
+  ActuatorMasks actuator_masks(const std::optional<HardwareMaskSpec> &spec) const {
+    return {compile_mask(spec, rws, {"*", "all", "actuators", "reaction_wheels", "ReactionWheel"},
+                         joined(mtqs, thrusters),
+                         {"magnetorquers", "Magnetorquer", "thrusters", "Thruster"},
+                         "reaction_wheel", {"magnetorquer", "thruster"}),
+            compile_mask(spec, mtqs, {"*", "all", "actuators", "magnetorquers", "Magnetorquer"},
+                         joined(rws, thrusters),
+                         {"reaction_wheels", "ReactionWheel", "thrusters", "Thruster"},
+                         "magnetorquer", {"reaction_wheel", "thruster"}),
+            compile_mask(spec, thrusters, {"*", "all", "actuators", "thrusters", "Thruster"},
+                         joined(rws, mtqs),
+                         {"reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"},
+                         "thruster", {"reaction_wheel", "magnetorquer"})};
   }
 
 private:
@@ -436,8 +394,7 @@ private:
 class CommandCodes {
 public:
   int code(const std::string &command) {
-    return codes_.emplace(command, static_cast<int>(codes_.size()))
-        .first->second;
+    return codes_.emplace(command, static_cast<int>(codes_.size())).first->second;
   }
 
 private:
@@ -452,13 +409,12 @@ struct Timer {
 };
 
 // One timer for each mode that has a duration and an auto_target.
-std::vector<Timer> duration_timers(const StateMachine &sm,
-                                   const ModeTree &tree) {
+std::vector<Timer> duration_timers(const StateMachine &sm, const ModeTree &tree) {
   std::vector<Timer> timers;
   for (const Mode &mode : sm.modes) {
     if (!mode.submodes.empty() && mode.duration && mode.auto_target) {
-      timers.push_back({*mode.duration, tree.target(*mode.auto_target), 0,
-                        tree.sources(mode.name + ".*")});
+      timers.push_back(
+          {*mode.duration, tree.target(*mode.auto_target), 0, tree.sources(mode.name + ".*")});
     }
   }
   for (std::size_t idx = 0; idx < tree.size(); ++idx) {
@@ -473,29 +429,24 @@ std::vector<Timer> duration_timers(const StateMachine &sm,
         tree.ids.count(parent->name + "." + target) > 0) {
       target = parent->name + "." + target;
     }
-    timers.push_back({*leaf.duration, tree.target(target), 0,
-                      std::vector<int>{static_cast<int>(idx)}});
+    timers.push_back(
+        {*leaf.duration, tree.target(target), 0, std::vector<int>{static_cast<int>(idx)}});
   }
   return timers;
 }
 
 // Set the ADCS mode, goal and device masks that each state applies.
-void set_state_bindings(const ModeTree &tree,
-                        const std::map<std::string, int> &adcs_mode_to_id,
-                        const Devices &devices, GoalTable &goals,
-                        OBCRuntime &rt) {
+void set_state_bindings(const ModeTree &tree, const std::map<std::string, int> &adcs_mode_to_id,
+                        const Devices &devices, GoalTable &goals, OBCRuntime &rt) {
   using GoalPtr = std::shared_ptr<omni::hardware::goals::Goal>;
   const auto adcs_mode = [&](const std::string &name) {
     const auto found = adcs_mode_to_id.find(name);
     if (found == adcs_mode_to_id.end()) {
-      throw std::invalid_argument("OBC binding references unknown ADCS mode: " +
-                                  name);
+      throw std::invalid_argument("OBC binding references unknown ADCS mode: " + name);
     }
     return found->second;
   };
-  const auto unset = [](std::size_t size) {
-    return std::vector<std::int8_t>(size, -1);
-  };
+  const auto unset = [](std::size_t size) { return std::vector<std::int8_t>(size, -1); };
   const std::size_t ns = tree.size();
   rt.state_root = tree.roots;
   rt.state_adcs_mode.assign(ns, -1);
@@ -511,8 +462,7 @@ void set_state_bindings(const ModeTree &tree,
         rt.state_adcs_mode[i] = adcs_mode(*name);
       } else if (const auto *goal = std::get_if<GoalPtr>(&*binding)) {
         rt.state_adcs_goal[i] = goals.register_goal(*goal);
-      } else if (const auto *both =
-                     std::get_if<std::pair<std::string, GoalPtr>>(&*binding)) {
+      } else if (const auto *both = std::get_if<std::pair<std::string, GoalPtr>>(&*binding)) {
         rt.state_adcs_mode[i] = adcs_mode(both->first);
         rt.state_adcs_goal[i] = goals.register_goal(both->second);
       }
@@ -545,8 +495,7 @@ public:
   explicit ConditionCompiler(OBCRuntime &runtime) : rt_(runtime) {}
 
   // Returns the half-open range of operations of one transition.
-  std::pair<int, int> compile(const Trigger &trigger,
-                              const std::vector<int> &sources) {
+  std::pair<int, int> compile(const Trigger &trigger, const std::vector<int> &sources) {
     const int start = static_cast<int>(rt_.cond_op_kind.size());
     visit(trigger, sources);
     const int end = static_cast<int>(rt_.cond_op_kind.size());
@@ -565,8 +514,7 @@ private:
   }
 
   template <typename Composite>
-  void visit_all(const Composite &composite, int operation,
-                 const std::vector<int> &sources) {
+  void visit_all(const Composite &composite, int operation, const std::vector<int> &sources) {
     const auto &triggers = composite.triggers();
     visit(*triggers[0], sources);
     for (std::size_t i = 1; i < triggers.size(); ++i) {
@@ -576,8 +524,7 @@ private:
   }
 
   // InFOV and GroundStationElevationAbove share one table of places.
-  void emit_place(int kind, double lat, double lon, double alt, double limit,
-                  bool negate) {
+  void emit_place(int kind, double lat, double lon, double alt, double limit, bool negate) {
     const omni::hardware::goals::CoordinateGoal place(lat, lon, alt);
     emit(kind, 0.0, static_cast<int>(rt_.cond_fov_ecef.size()));
     rt_.cond_fov_ecef.push_back(place_ecef(place));
@@ -585,13 +532,11 @@ private:
     rt_.cond_fov_negate.push_back(negate);
   }
 
-  template <typename SunAngle>
-  void emit_sun(int kind, const SunAngle &trigger, double angle_deg) {
+  template <typename SunAngle> void emit_sun(int kind, const SunAngle &trigger, double angle_deg) {
     const auto &b = trigger.boresight();
     rt_.has_sun_cond = true;
     emit(kind, 0.0, static_cast<int>(rt_.cond_sun_boresights.size()));
-    rt_.cond_sun_boresights.push_back(
-        Eigen::Vector3d(b[0], b[1], b[2]).normalized());
+    rt_.cond_sun_boresights.push_back(Eigen::Vector3d(b[0], b[1], b[2]).normalized());
     rt_.cond_sun_cos.push_back(std::cos(radians(angle_deg)));
   }
 
@@ -608,19 +553,16 @@ private:
       visit(*missing->trigger(), sources);
       emit(COND_UNAVAILABLE);
     } else if (const auto *after = dynamic_cast<const After *>(t)) {
-      emit(COND_AFTER, after->duration(),
-           static_cast<int>(after_timers.size()));
+      emit(COND_AFTER, after->duration(), static_cast<int>(after_timers.size()));
       after_timers.push_back({after->duration(), -1, 0, sources});
     } else if (const auto *hold = dynamic_cast<const HoldFor *>(t)) {
       visit(*hold->trigger(), sources);
-      emit(COND_HOLD_FOR, hold->duration(),
-           static_cast<int>(hold_sources.size()));
+      emit(COND_HOLD_FOR, hold->duration(), static_cast<int>(hold_sources.size()));
       hold_sources.push_back(sources);
     } else if (const auto *fov = dynamic_cast<const InFOV *>(t)) {
       emit_place(COND_IN_FOV, fov->lat(), fov->lon(), fov->alt_km(),
                  radians(fov->max_off_nadir_deg()), fov->negate());
-    } else if (const auto *station =
-                   dynamic_cast<const GroundStationElevationAbove *>(t)) {
+    } else if (const auto *station = dynamic_cast<const GroundStationElevationAbove *>(t)) {
       emit_place(COND_GS_ELEV_ABOVE, station->lat(), station->lon(), station->alt_km(),
                  radians(station->min_el_deg()), station->negate());
     } else if (const auto *below = dynamic_cast<const SunAngleBelow *>(t)) {
@@ -739,8 +681,7 @@ template <typename Row> using PerState = std::vector<std::vector<Row>>;
 // Transitions per OBC state, one table for each kind of trigger.
 struct Transitions {
   explicit Transitions(std::size_t n_states)
-      : telecommand(n_states), fov(n_states), fdir(n_states),
-        condition(n_states) {}
+      : telecommand(n_states), fov(n_states), fdir(n_states), condition(n_states) {}
 
   PerState<TelecommandRow> telecommand;
   PerState<FovRow> fov;
@@ -749,20 +690,17 @@ struct Transitions {
 };
 
 template <typename Row>
-void add_row(PerState<Row> &table, const std::vector<int> &sources,
-             const Row &row) {
+void add_row(PerState<Row> &table, const std::vector<int> &sources, const Row &row) {
   for (const int source : sources) {
     table[static_cast<std::size_t>(source)].push_back(row);
   }
 }
 
-std::vector<Timer> completion_timers(const Transition &tr,
-                                     const ModeTree &tree) {
+std::vector<Timer> completion_timers(const Transition &tr, const ModeTree &tree) {
   const int target = tree.target(tr.target);
   const std::vector<int> sources = tree.sources(tr.source);
   const auto named = tree.by_name.find(tr.source);
-  if (named != tree.by_name.end() && !named->second->submodes.empty() &&
-      named->second->duration) {
+  if (named != tree.by_name.end() && !named->second->submodes.empty() && named->second->duration) {
     // The parent's own duration, counted from the entry of the parent.
     return {{*named->second->duration, target, tr.priority, sources}};
   }
@@ -771,17 +709,14 @@ std::vector<Timer> completion_timers(const Transition &tr,
   for (const int source : sources) {
     const auto idx = static_cast<std::size_t>(source);
     if (!tree.modes[idx]->duration) {
-      throw std::invalid_argument(
-          completion_error(tr.source, tr.target, tree.names[idx]));
+      throw std::invalid_argument(completion_error(tr.source, tr.target, tree.names[idx]));
     }
-    timers.push_back({*tree.modes[idx]->duration, target, tr.priority,
-                      std::vector<int>{source}});
+    timers.push_back({*tree.modes[idx]->duration, target, tr.priority, std::vector<int>{source}});
   }
   return timers;
 }
 
-int monitor_index(const OBCSubsystem &obc,
-                  const std::optional<std::string> &name) {
+int monitor_index(const OBCSubsystem &obc, const std::optional<std::string> &name) {
   if (!name) {
     return -1;
   }
@@ -793,16 +728,14 @@ int monitor_index(const OBCSubsystem &obc,
       }
     }
   }
-  throw std::invalid_argument("FDIRTriggered references unknown monitor: " +
-                              *name);
+  throw std::invalid_argument("FDIRTriggered references unknown monitor: " + *name);
 }
 
 // Sort the transitions by trigger kind and source state. Timed transitions go
 // to conditions.after_timers: they share one list of clocks with the After
 // triggers inside conditions.
 Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
-                                const Devices &devices, CommandCodes &commands,
-                                GoalTable &goals,
+                                const Devices &devices, CommandCodes &commands, GoalTable &goals,
                                 ConditionCompiler &conditions) {
   Transitions table(tree.size());
   for (const Transition &tr : obc.state_machine->transitions) {
@@ -811,8 +744,7 @@ Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
     const Trigger *trigger = tr.trigger.get();
     if (const auto *command = dynamic_cast<const Telecommand *>(trigger)) {
       const int code = commands.code(command->command());
-      const int goal =
-          command->goal() ? goals.register_goal(command->goal()) : -1;
+      const int goal = command->goal() ? goals.register_goal(command->goal()) : -1;
       add_row(table.telecommand, sources,
               TelecommandRow{tr.priority, code, target, goal,
                              devices.sensor_mask(command->sensors()),
@@ -834,16 +766,13 @@ Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
         conditions.after_timers.push_back(std::move(timer));
       }
     } else if (const auto *after = dynamic_cast<const After *>(trigger)) {
-      conditions.after_timers.push_back(
-          {after->duration(), target, tr.priority, sources});
-    } else if (const auto *fdir =
-                   dynamic_cast<const FDIRTriggered *>(trigger)) {
+      conditions.after_timers.push_back({after->duration(), target, tr.priority, sources});
+    } else if (const auto *fdir = dynamic_cast<const FDIRTriggered *>(trigger)) {
       add_row(table.fdir, sources,
               FdirRow{tr.priority, monitor_index(obc, fdir->monitor()), target});
     } else if (trigger != nullptr) {
       add_row(table.condition, sources,
-              ConditionRow{tr.priority, conditions.compile(*trigger, sources),
-                           target});
+              ConditionRow{tr.priority, conditions.compile(*trigger, sources), target});
     }
   }
   return table;
@@ -852,13 +781,11 @@ Transitions collect_transitions(const OBCSubsystem &obc, const ModeTree &tree,
 // Store the start and end row of each state and append its rows, from high to
 // low priority. Equal priorities keep the order of the state machine.
 template <typename Row, typename Append>
-void flatten(PerState<Row> &table, std::vector<int> &start,
-             std::vector<int> &end, Append append) {
+void flatten(PerState<Row> &table, std::vector<int> &start, std::vector<int> &end, Append append) {
   int cursor = 0;
   for (std::vector<Row> &rows : table) {
-    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
-      return a.priority > b.priority;
-    });
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const Row &a, const Row &b) { return a.priority > b.priority; });
     start.push_back(cursor);
     for (const Row &row : rows) {
       append(row);
@@ -897,8 +824,8 @@ void set_transitions(Transitions &table, OBCRuntime &rt) {
 }
 
 // Merge the timelines of the OBC and its state machine, sorted by time.
-void set_command_timeline(const OBCSubsystem &obc, CommandCodes &commands,
-                          GoalTable &goals, OBCRuntime &rt) {
+void set_command_timeline(const OBCSubsystem &obc, CommandCodes &commands, GoalTable &goals,
+                          OBCRuntime &rt) {
   std::vector<TimelineEntry> entries = obc.state_machine->timeline;
   entries.insert(entries.end(), obc.timeline.begin(), obc.timeline.end());
   std::stable_sort(entries.begin(), entries.end(),
@@ -917,8 +844,7 @@ void set_command_timeline(const OBCSubsystem &obc, CommandCodes &commands,
 }
 
 // Mark states whose full name, own name or top-level mode is in `names`.
-std::vector<bool> states_named(const std::vector<std::string> &names,
-                               const ModeTree &tree) {
+std::vector<bool> states_named(const std::vector<std::string> &names, const ModeTree &tree) {
   std::vector<bool> marked(tree.size(), false);
   for (const std::string &name : names) {
     bool found = false;
@@ -938,8 +864,7 @@ std::vector<bool> states_named(const std::vector<std::string> &names,
 }
 
 // Fill the monitor table; ACE clocks start at work slot `ace_timer_base`.
-void set_fdir(const OBCSubsystem &obc, const ModeTree &tree, int ace_timer_base,
-              OBCRuntime &rt) {
+void set_fdir(const OBCSubsystem &obc, const ModeTree &tree, int ace_timer_base, OBCRuntime &rt) {
   if (!obc.fdir || obc.fdir->monitors().empty()) {
     return;
   }
@@ -947,25 +872,19 @@ void set_fdir(const OBCSubsystem &obc, const ModeTree &tree, int ace_timer_base,
   rt.fdir_safe_state = tree.target(obc.fdir->safe_mode());
   int n_ace_timers = 0;
   for (const auto &monitor : obc.fdir->monitors()) {
-    const auto add = [&](int kind, double threshold,
-                         const std::optional<std::string> &target) {
+    const auto add = [&](int kind, double threshold, const std::optional<std::string> &target) {
       rt.fdir_monitor_kinds.push_back(kind);
       rt.fdir_monitor_thresholds.push_back(threshold);
-      rt.fdir_monitor_targets.push_back(target ? tree.target(*target)
-                                               : rt.fdir_safe_state);
+      rt.fdir_monitor_targets.push_back(target ? tree.target(*target) : rt.fdir_safe_state);
     };
     double duration = 0.0;
     int ace_slot = -1;
     std::vector<bool> scope(tree.size(), true);
-    if (const auto *rate =
-            dynamic_cast<const AngularRateMonitor *>(monitor.get())) {
+    if (const auto *rate = dynamic_cast<const AngularRateMonitor *>(monitor.get())) {
       add(FDIR_ANGULAR_RATE, rate->max_rate(), rate->target_mode());
-    } else if (const auto *wheel =
-                   dynamic_cast<const WheelSaturationMonitor *>(
-                       monitor.get())) {
+    } else if (const auto *wheel = dynamic_cast<const WheelSaturationMonitor *>(monitor.get())) {
       add(FDIR_WHEEL_SAT, wheel->max_fraction(), wheel->target_mode());
-    } else if (const auto *ace =
-                   dynamic_cast<const ACEMonitor *>(monitor.get())) {
+    } else if (const auto *ace = dynamic_cast<const ACEMonitor *>(monitor.get())) {
       add(FDIR_ACE, ace->max_ace(), ace->target_mode());
       rt.has_ace_cond = true;
       duration = ace->duration();
@@ -975,8 +894,7 @@ void set_fdir(const OBCSubsystem &obc, const ModeTree &tree, int ace_timer_base,
       if (ace->modes()) {
         scope = states_named(*ace->modes(), tree);
       }
-    } else if (const auto *covariance =
-                   dynamic_cast<const CovarianceMonitor *>(monitor.get())) {
+    } else if (const auto *covariance = dynamic_cast<const CovarianceMonitor *>(monitor.get())) {
       add(FDIR_COV, covariance->max_trace(), covariance->target_mode());
     } else {
       throw std::invalid_argument("unsupported FDIR monitor");
@@ -987,8 +905,7 @@ void set_fdir(const OBCSubsystem &obc, const ModeTree &tree, int ace_timer_base,
   }
 }
 
-void set_timers(const std::vector<Timer> &timers,
-                const std::vector<std::vector<int>> &hold_sources,
+void set_timers(const std::vector<Timer> &timers, const std::vector<std::vector<int>> &hold_sources,
                 OBCRuntime &rt) {
   const auto ns = static_cast<std::size_t>(rt.n_states);
   const auto mark = [ns](std::vector<std::uint8_t> &mask, std::size_t row,
@@ -1016,10 +933,8 @@ void set_timers(const std::vector<Timer> &timers,
 
 // The Python and Rust versions have the same steps under the same names. Goals
 // and command codes are numbered in the order of these steps.
-OBCRuntime prepare_obc(const OBCSubsystem *obc,
-                       const std::map<std::string, int> &adcs_mode_to_id,
-                       GoalTable *goal_table,
-                       const std::vector<std::string> &sensor_names,
+OBCRuntime prepare_obc(const OBCSubsystem *obc, const std::map<std::string, int> &adcs_mode_to_id,
+                       GoalTable *goal_table, const std::vector<std::string> &sensor_names,
                        const std::vector<std::string> &rw_names,
                        const std::vector<std::string> &mtq_names,
                        const std::vector<std::string> &thruster_names,
@@ -1045,8 +960,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   set_state_bindings(tree, adcs_mode_to_id, devices, goals, rt);
   CommandCodes commands;
   ConditionCompiler conditions(rt);
-  Transitions transitions =
-      collect_transitions(*obc, tree, devices, commands, goals, conditions);
+  Transitions transitions = collect_transitions(*obc, tree, devices, commands, goals, conditions);
   set_transitions(transitions, rt);
   set_command_timeline(*obc, commands, goals, rt);
 
@@ -1056,28 +970,25 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   std::vector<Timer> timers = std::move(conditions.after_timers);
   timers.insert(timers.end(), mode_timers.begin(), mode_timers.end());
   set_timers(timers, conditions.hold_sources, rt);
-  set_fdir(*obc, tree,
-           static_cast<int>(OBC_WORK_BASE) + rt.n_hold_timers +
-               rt.n_after_timers,
-           rt);
+  set_fdir(*obc, tree, static_cast<int>(OBC_WORK_BASE) + rt.n_hold_timers + rt.n_after_timers, rt);
   return rt;
 }
 
 void OBCRuntime::pause_for_commands(double elapsed_s, const Eigen::VectorXd &y,
                                     const std::vector<double> &work) {
-  if (!session || !time_reached(elapsed_s, session->next_pause_s)) return;
-  const auto [next, arrivals] =
-      session->pause(elapsed_s, y, static_cast<int>(work[0]));
+  if (!session || !time_reached(elapsed_s, session->next_pause_s))
+    return;
+  const auto [next, arrivals] = session->pause(elapsed_s, y, static_cast<int>(work[0]));
   session->next_pause_s = next;
 
   auto &sequences = session->sequences;
-  if (sequences.empty()) sequences.assign(tc_times.size(), -1);
+  if (sequences.empty())
+    sequences.assign(tc_times.size(), -1);
   const auto cursor = static_cast<std::size_t>(work[1]);
   for (const auto &[time, code, sequence] : arrivals) {
     // Keep the consumed prefix untouched. A tie follows all pending commands
     // at that time, including earlier submissions, before the +inf sentinel.
-    const auto pos = std::upper_bound(tc_times.begin() + cursor,
-                                      tc_times.end() - 1, time);
+    const auto pos = std::upper_bound(tc_times.begin() + cursor, tc_times.end() - 1, time);
     const auto i = pos - tc_times.begin();
     tc_times.insert(pos, time);
     tc_codes.insert(tc_codes.begin() + i, code);
@@ -1091,11 +1002,10 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   // *hold_t, *after_t, *ace_t]. after_t[i] is the start time of timed
   // transition i (-1 while its source set is not occupied); next_timed_t is
   // the earliest deadline among the ones that can fire in the current state.
-  const std::size_t n_ace = static_cast<std::size_t>(std::count_if(
-      runtime.fdir_monitor_ace_slot.begin(), runtime.fdir_monitor_ace_slot.end(),
-      [](int slot) { return slot >= 0; }));
-  const std::size_t after_base =
-      OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers);
+  const std::size_t n_ace = static_cast<std::size_t>(
+      std::count_if(runtime.fdir_monitor_ace_slot.begin(), runtime.fdir_monitor_ace_slot.end(),
+                    [](int slot) { return slot >= 0; }));
+  const std::size_t after_base = OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers);
   const auto n_after = static_cast<std::size_t>(runtime.n_after_timers);
   std::vector<double> work(after_base + n_after + n_ace, -1.0);
   work[0] = static_cast<double>(runtime.initial_state);
@@ -1147,22 +1057,22 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
   bool missing[kConditionStackSize] = {};
   int sp = 0;
   double w_sq = 0.0;
-  for (Eigen::Index j = 13; j < y.size(); ++j) {
+  for (Eigen::Index j = layout::BASE_SIZE; j < y.size(); ++j) {
     w_sq += y[j] * y[j];
   }
   const double wheel_norm = std::sqrt(w_sq);
   double max_sat = 0.0;
-  bool has_sat = y.size() > 13 &&
-                 obc.rw_max_momentum.size() == static_cast<std::size_t>(y.size() - 13) &&
-                 !std::isnan(wheel_norm);
+  bool has_sat =
+      y.size() > layout::BASE_SIZE &&
+      obc.rw_max_momentum.size() == static_cast<std::size_t>(y.size() - layout::BASE_SIZE) &&
+      !std::isnan(wheel_norm);
   if (has_sat) {
-    const std::size_t n_check = std::min(
-        static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
+    const std::size_t n_check = std::min(static_cast<std::size_t>(y.size() - layout::BASE_SIZE),
+                                         obc.rw_max_momentum.size());
     for (std::size_t j = 0; j < n_check; ++j) {
       const double h_max = obc.rw_max_momentum[j];
       if (h_max > 0.0) {
-        const double sat =
-            std::abs(y[13 + static_cast<Eigen::Index>(j)]) / h_max;
+        const double sat = std::abs(y[layout::BASE_SIZE + static_cast<Eigen::Index>(j)]) / h_max;
         if (sat > max_sat) {
           max_sat = sat;
         }
@@ -1172,7 +1082,7 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
       }
     }
   }
-  const Eigen::Vector3d r_sat = y.segment<3>(7);
+  const Eigen::Vector3d r_sat = y.segment<3>(layout::POSITION);
   const double r_norm = r_sat.norm();
   const double alt_m = r_norm - obc.reference_radius_m;
   for (int op_i = op_start; op_i < op_end; ++op_i) {
@@ -1210,10 +1120,12 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
       stack[sp++] = condition(ace_rad > param, std::isfinite(ace_rad));
       break;
     case COND_WHEEL_ABOVE:
-      stack[sp++] = condition(wheel_norm > param, y.size() > 13 && !std::isnan(wheel_norm));
+      stack[sp++] =
+          condition(wheel_norm > param, y.size() > layout::BASE_SIZE && !std::isnan(wheel_norm));
       break;
     case COND_WHEEL_BELOW:
-      stack[sp++] = condition(wheel_norm < param, y.size() > 13 && !std::isnan(wheel_norm));
+      stack[sp++] =
+          condition(wheel_norm<param, y.size()> layout::BASE_SIZE && !std::isnan(wheel_norm));
       break;
     // NaN means unavailable. A positive overflow exceeds every finite threshold.
     case COND_COV_ABOVE:
@@ -1227,15 +1139,13 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
       break;
     case COND_AFTER: {
       // The clock of this transition, started when its source set was entered.
-      const double start_t =
-          work[OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers) +
-               static_cast<std::size_t>(obc.cond_op_fov_idx[idx])];
+      const double start_t = work[OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers) +
+                                  static_cast<std::size_t>(obc.cond_op_fov_idx[idx])];
       stack[sp++] = condition(start_t >= 0.0 && time_reached(elapsed_s, start_t + param));
       break;
     }
     case COND_HOLD_FOR: {
-      const std::size_t slot =
-          OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+      const std::size_t slot = OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
       if (stack[sp - 1] == Decision::True) {
         if (work[slot] < 0.0) {
           work[slot] = elapsed_s;
@@ -1261,10 +1171,8 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
     case COND_SUN_ANGLE_BELOW:
     case COND_SUN_ANGLE_ABOVE: {
       Decision result = Decision::Unknown;
-      if (std::isfinite(sun_x) && std::isfinite(sun_y) &&
-          std::isfinite(sun_z)) {
-        const Eigen::Vector3d sun_rel(sun_x - r_sat[0], sun_y - r_sat[1],
-                                      sun_z - r_sat[2]);
+      if (std::isfinite(sun_x) && std::isfinite(sun_y) && std::isfinite(sun_z)) {
+        const Eigen::Vector3d sun_rel(sun_x - r_sat[0], sun_y - r_sat[1], sun_z - r_sat[2]);
         const double s_norm = sun_rel.norm();
         if (s_norm > 0.0 && std::isfinite(s_norm)) {
           const Eigen::Vector3d u_sun_eci = sun_rel / s_norm;
@@ -1346,13 +1254,10 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
 // tick starts its timer there, as After counts from the entry. Entries through
 // a telecommand or a timed transition get this from step 4; FDIR, InFOV and
 // condition entries return early and call this instead.
-static void eval_entry_conditions(int state,
-                                  const Eigen::Ref<const Eigen::VectorXd> &y,
-                                  double elapsed_s, double epoch_jd,
-                                  const OBCRuntime &obc,
-                                  std::vector<double> &work, double ace_rad,
-                                  double cov_trace, bool in_eclipse,
-                                  double rate_err, double sun_x, double sun_y,
+static void eval_entry_conditions(int state, const Eigen::Ref<const Eigen::VectorXd> &y,
+                                  double elapsed_s, double epoch_jd, const OBCRuntime &obc,
+                                  std::vector<double> &work, double ace_rad, double cov_trace,
+                                  bool in_eclipse, double rate_err, double sun_x, double sun_y,
                                   double sun_z, bool est_valid, double body_rate) {
   const auto s = static_cast<std::size_t>(state);
   for (int k = obc.cond_trans_start[s]; k < obc.cond_trans_end[s]; ++k) {
@@ -1390,13 +1295,14 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         tripped = body_rate > limit;
       } else if (mkind == FDIR_WHEEL_SAT) {
         missing =
-            y.size() <= 13 || obc.rw_max_momentum.size() != static_cast<std::size_t>(y.size() - 13);
-        if (y.size() > 13 && !obc.rw_max_momentum.empty()) {
+            y.size() <= layout::BASE_SIZE ||
+            obc.rw_max_momentum.size() != static_cast<std::size_t>(y.size() - layout::BASE_SIZE);
+        if (y.size() > layout::BASE_SIZE && !obc.rw_max_momentum.empty()) {
           const std::size_t n_check = std::min(
-              static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
+              static_cast<std::size_t>(y.size() - layout::BASE_SIZE), obc.rw_max_momentum.size());
           for (std::size_t j = 0; j < n_check; ++j) {
             const double h_max = obc.rw_max_momentum[j];
-            const double momentum = y[13 + static_cast<Eigen::Index>(j)];
+            const double momentum = y[layout::BASE_SIZE + static_cast<Eigen::Index>(j)];
             if (h_max <= 0.0 || (std::isnan(momentum) && !pending.wheels)) {
               missing = true;
             } else if (std::abs(momentum) / h_max > limit) {
@@ -1422,8 +1328,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
               if (slot < 0.0) {
                 slot = elapsed_s;
               }
-              tripped = time_reached(
-                  elapsed_s, slot + obc.fdir_monitor_durations[i]);
+              tripped = time_reached(elapsed_s, slot + obc.fdir_monitor_durations[i]);
             } else {
               slot = -1.0;
             }
@@ -1479,8 +1384,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
           }
           const int tr_goal = obc.tc_trans_goal[ku];
           const int override_goal = (tl_goal >= 0) ? tl_goal : tr_goal;
-          const auto [st, cm, cg] =
-              enter_state(target, elapsed_s, obc, work, override_goal);
+          const auto [st, cm, cg] = enter_state(target, elapsed_s, obc, work, override_goal);
           state = st;
           entered_state = state;
           fired_tc_idx = k;
@@ -1495,7 +1399,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
       }
       if (obc.session) {
         const int sequence = obc.session->sequences[tc_idx - 1];
-        if (sequence >= 0) obc.session->handled(sequence, elapsed_s, matched);
+        if (sequence >= 0)
+          obc.session->handled(sequence, elapsed_s, matched);
       }
     }
 
@@ -1507,8 +1412,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
     if (entered_state < 0 && time_reached(elapsed_s, work[2])) {
       const auto ns = static_cast<std::size_t>(obc.n_states);
       const auto n_after = static_cast<std::size_t>(obc.n_after_timers);
-      const std::size_t after_base =
-          OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
+      const std::size_t after_base = OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
       bool found = false;
       std::size_t best = 0;
       int best_prio = 0;
@@ -1541,13 +1445,11 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         if (auto_target != state) {
           work[3] = 0.0;
         }
-        const auto [st, cm, cg] =
-            enter_state(auto_target, elapsed_s, obc, work, -1);
+        const auto [st, cm, cg] = enter_state(auto_target, elapsed_s, obc, work, -1);
         state = st;
         // The transition that fired starts again even when its target lies
         // inside its own source set.
-        if (obc.after_src_mask[best * ns + static_cast<std::size_t>(state)] !=
-            0) {
+        if (obc.after_src_mask[best * ns + static_cast<std::size_t>(state)] != 0) {
           work[after_base + best] = elapsed_s;
           refresh_next_timed(state, obc, work);
         }
@@ -1562,13 +1464,13 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
   const bool check_fov = entered_state < 0 && fov_start < fov_end;
-  if (check_fov && !y.segment<3>(7).allFinite()) {
+  if (check_fov && !y.segment<3>(layout::POSITION).allFinite()) {
     if (work[UNAVAILABLE_SLOT] == 0.0)
       work[UNAVAILABLE_SLOT] = static_cast<double>(obc.cond_trans_target.size() +
                                                    static_cast<std::size_t>(fov_start) + 1);
   } else if (check_fov) {
     const Eigen::Matrix3d rot = omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
-    const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(7);
+    const Eigen::Vector3d sat_ecef = rot.transpose() * y.segment<3>(layout::POSITION);
     for (int k = fov_start; k < fov_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
       const bool in_cone = visible(sat_ecef, obc.fov_ecef[ku], obc.fov_limit_rad[ku], COND_IN_FOV);
@@ -1578,8 +1480,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
         if (fov_target != state) {
           work[3] = 0.0;
         }
-        const auto [st, cm, cg] = enter_state(fov_target, elapsed_s, obc, work,
-                                              obc.fov_goal[ku]);
+        const auto [st, cm, cg] = enter_state(fov_target, elapsed_s, obc, work, obc.fov_goal[ku]);
         state = st;
         entered_state = state;
         merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
@@ -1611,12 +1512,10 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
           if (c_target != state) {
             work[3] = 0.0;
           }
-          const auto [st, cm, cg] =
-              enter_state(c_target, elapsed_s, obc, work, -1);
+          const auto [st, cm, cg] = enter_state(c_target, elapsed_s, obc, work, -1);
           state = st;
-          restart_fired_timers(obc.cond_trans_op_start[ku],
-                               obc.cond_trans_op_end[ku], state, elapsed_s, obc,
-                               work);
+          restart_fired_timers(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku], state,
+                               elapsed_s, obc, work);
           entered_state = state;
           merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
           eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
@@ -1630,9 +1529,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s, doub
   return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
 }
 
-std::tuple<int, int, int> step_obc(const Eigen::Ref<const Eigen::VectorXd> &y,
-                                   double elapsed_s, double epoch_jd,
-                                   double dt_obc, const OBCRuntime &obc,
+std::tuple<int, int, int> step_obc(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
+                                   double epoch_jd, double dt_obc, const OBCRuntime &obc,
                                    std::vector<double> &work) {
   const auto [state, cmd_mode, cmd_goal, entered, tc_idx] =
       step_obc_core(y, elapsed_s, epoch_jd, dt_obc, obc, work);

@@ -36,6 +36,7 @@ from .process_model import (
 )
 from .saturated_updates import linear_observation, mask_discarded, saturated
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -351,29 +352,29 @@ def step(
             continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain
-            if flags & 16:
-                diagnostics[0:3] = residual
-            if flags & 32:
-                diagnostics[3:12] = innovation.ravel()
-            if flags & 64:
-                diagnostics[12] = innovation_nis(innovation, residual)
-            if flags & 256:
-                diagnostics[14:17] = residual - h @ delta
-            if flags & 512:
-                diagnostics[17:35] = tangent_gain.ravel()
+            if flags & log_fields.LOG_INNOVATION:
+                diagnostics[log_fields.INNOVATION] = residual
+            if flags & log_fields.LOG_INNOVATION_COV:
+                diagnostics[log_fields.INNOVATION_COV] = innovation.ravel()
+            if flags & log_fields.LOG_NIS:
+                diagnostics[log_fields.NIS] = innovation_nis(innovation, residual)
+            if flags & log_fields.LOG_RESIDUAL:
+                diagnostics[log_fields.RESIDUAL] = residual - h @ delta
+            if flags & log_fields.LOG_GAIN:
+                diagnostics[log_fields.GAIN] = tangent_gain.ravel()
             mask_discarded(diagnostics, flags, keep)
         q, w, p = q_next, w_next, p_next
     if diagnostics is not None:
-        if flags & 4:
+        if flags & log_fields.LOG_ATTITUDE_COV:
             jacobian = _state_error_jacobian(q)[:3]
-            diagnostics[35:44] = (jacobian @ p @ jacobian.T).ravel()
-        if flags & 8:
-            diagnostics[44:53] = p[4:, 4:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = (jacobian @ p @ jacobian.T).ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p[4:, 4:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
             jacobian = _state_error_jacobian(q)
             covariance6 = jacobian @ p @ jacobian.T
-            diagnostics[13] = attitude_nees(covariance6, error)
+            diagnostics[log_fields.NEES] = attitude_nees(covariance6, error)
     return q, w, p

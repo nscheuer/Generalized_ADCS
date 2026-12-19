@@ -1,3 +1,5 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "_bfield_goal.hpp"
 
 #include "_orbit_goal.hpp"
@@ -24,8 +26,8 @@ GoalReference bfield_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                const Vector3 &boresight, double mu,
                                bool constrain_roll) {
   validate_reference_state(state);
-  const Vector3 position = state.segment<3>(7);
-  const Vector3 velocity = state.segment<3>(10);
+  const Vector3 position = state.segment<3>(layout::POSITION);
+  const Vector3 velocity = state.segment<3>(layout::VELOCITY);
   const detail::OrbitAxes axes = detail::orbit_axes(position, velocity, mu);
   if (!b_eci.allFinite() || !b_dot_eci.allFinite()) {
     throw std::invalid_argument("magnetic field vector must be finite");
@@ -95,12 +97,12 @@ MagneticFieldGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &state,
   if (!runtime.magnetic) {
     throw std::invalid_argument(kMissingModel);
   }
-  if (state.segment<3>(7).norm() <= 0.0) {
+  if (state.segment<3>(layout::POSITION).norm() <= 0.0) {
     throw std::invalid_argument("orbital frame is undefined at zero position");
   }
   // B and its exact rate along the motion (no finite difference).
   const auto [b, b_dot] = runtime.magnetic->field_and_rate_inertial_tesla(
-      state.segment<3>(7), state.segment<3>(10), epoch_jd);
+      state.segment<3>(layout::POSITION), state.segment<3>(layout::VELOCITY), epoch_jd);
   return bfield_reference(state, b, b_dot, mode_, boresight_, runtime.mu,
                           constrain_roll_);
 }

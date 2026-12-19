@@ -49,6 +49,7 @@ from .direction_updates import (
     ungated_measurement,
 )
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
 
@@ -155,7 +156,7 @@ class AttitudeBatchedUKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def _select(matrix, rows, cols):
+def _select(matrix: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     out = np.empty((rows.size, cols.size))
     for a in range(rows.size):
         for b in range(cols.size):
@@ -430,25 +431,29 @@ def step(
 
             if diagnostics is not None:
                 diag_w = min(3, m_total)
-                if flags & 16:
-                    diagnostics[:3] = np.nan
-                    diagnostics[:diag_w] = res_all[:diag_w]
-                if flags & 32:
+                if flags & log_fields.LOG_INNOVATION:
+                    diagnostics[log_fields.INNOVATION] = np.nan
+                    diagnostics[
+                        log_fields.INNOVATION.start : log_fields.INNOVATION.start + diag_w
+                    ] = res_all[:diag_w]
+                if flags & log_fields.LOG_INNOVATION_COV:
                     block = np.full((3, 3), np.nan)
                     block[:diag_w, :diag_w] = p_zz[:diag_w, :diag_w]
-                    diagnostics[3:12] = block.ravel()
-                if flags & 64:
-                    diagnostics[12] = innovation_nis(p_zz, res_all)
-                if flags & 256:
+                    diagnostics[log_fields.INNOVATION_COV] = block.ravel()
+                if flags & log_fields.LOG_NIS:
+                    diagnostics[log_fields.NIS] = innovation_nis(p_zz, res_all)
+                if flags & log_fields.LOG_RESIDUAL:
                     h_eff_t, prior_ok = innovation_solve(p_prior, p_xz)
-                    diagnostics[14:17] = np.nan
+                    diagnostics[log_fields.RESIDUAL] = np.nan
                     if prior_ok:
                         post_res = res_all - h_eff_t.T @ delta
-                        diagnostics[14 : 14 + diag_w] = post_res[:diag_w]
-                if flags & 512:
+                        diagnostics[
+                            log_fields.RESIDUAL.start : log_fields.RESIDUAL.start + diag_w
+                        ] = post_res[:diag_w]
+                if flags & log_fields.LOG_GAIN:
                     block = np.full((6, 3), np.nan)
                     block[:, :diag_w] = gain[:, :diag_w]
-                    diagnostics[17:35] = block.ravel()
+                    diagnostics[log_fields.GAIN] = block.ravel()
                 mask_discarded(diagnostics, flags, active_rows)
 
     # Fine Sun and Earth sensors, one at a time: sigma points are drawn again
@@ -501,14 +506,14 @@ def step(
             q, w, p = q_next, w_next, p_next
 
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = p[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = p[3:, 3:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = attitude_nees(p, error)
+            diagnostics[log_fields.NEES] = attitude_nees(p, error)
 
     return q, w, p

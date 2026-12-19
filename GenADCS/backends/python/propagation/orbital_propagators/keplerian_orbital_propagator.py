@@ -14,6 +14,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 )
 from GenADCS.backends.python.state import OrbitalState, State
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
+from GenADCS.backends.shared import _runtime_spec as layout
 
 
 @njit(cache=True, nogil=True)
@@ -30,9 +31,9 @@ def _integrate_keplerian(
     total_steps = full_steps + int(remainder > 0.0)
     for row in range(total_steps):
         step_dt = remainder if row == full_steps else dt
-        position, velocity = keplerian_step(y[7:10], y[10:13], mu, step_dt)
-        y[7:10] = position
-        y[10:13] = velocity
+        position, velocity = keplerian_step(y[layout.POSITION], y[layout.VELOCITY], mu, step_dt)
+        y[layout.POSITION] = position
+        y[layout.VELOCITY] = velocity
         completed = row + 1
         if completed % record_every == 0:
             output[completed // record_every] = y

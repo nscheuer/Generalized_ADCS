@@ -277,9 +277,10 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
           [](const AugmentedAttitudeMEKF &self, const std::vector<Sensor> &sensors,
              std::optional<Eigen::Matrix3d> satellite_inertia) {
             auto cfg = self.build_augmented_config(sensors, satellite_inertia);
+            const auto packed = cfg.aug_meta.packed();
             Eigen::Matrix<Eigen::Index, 8, 1> meta;
             for (int i = 0; i < 8; ++i) {
-              meta[i] = cfg.aug_meta[static_cast<std::size_t>(i)];
+              meta[i] = packed[static_cast<std::size_t>(i)];
             }
             return py::make_tuple(cfg.aug_state, cfg.aug_psd, meta, cfg.sensor_bias_map,
                                   cfg.nominal_inertia);
@@ -296,7 +297,7 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "predict_augmented",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
          Eigen::Matrix3d acceleration_psd, Eigen::VectorXd aug_psd,
-         std::array<Eigen::Index, 8> aug_meta, Eigen::Matrix3d nominal_inertia,
+         AugmentedLayout::Packed aug_meta, Eigen::Matrix3d nominal_inertia,
          Eigen::Vector3d applied_torque, Eigen::Vector3d wheel_momentum,
          Eigen::Vector3d mag_field_i, double dt) {
         auto s = AugmentedAttitudeMEKF::predict_augmented(
@@ -330,18 +331,34 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "the rate error and aug_state, and r_cov the measurement noise covariance. The update "
       "uses the Joseph form and resets the attitude error into q.");
 
-  m.def("omega_dot", &omega_dot,
-        "Body angular acceleration (rad/s^2) of the standalone augmented MEKF for the scalar-first "
-        "quaternion q (GCRF to body), body rate w (rad/s), augmented state and held inputs.",
-        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
-        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
-        py::arg("mag_field_i"));
-  m.def("omega_dot_jacobian", &omega_dot_jacobian,
-        "Derivative of omega_dot with respect to the attitude error, body rate and augmented "
-        "parameters, 3 x (6 + n), in the left attitude error convention.",
-        py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
-        py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
-        py::arg("mag_field_i"));
+  m.def(
+      "omega_dot",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const AugmentedLayout::Packed &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i) {
+        return omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
+                         mag_field_i);
+      },
+      "Body angular acceleration (rad/s^2) of the standalone augmented MEKF for the scalar-first "
+      "quaternion q (GCRF to body), body rate w (rad/s), augmented state and held inputs.",
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"));
+  m.def(
+      "omega_dot_jacobian",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const AugmentedLayout::Packed &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i) {
+        return omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                                  wheel_momentum, mag_field_i);
+      },
+      "Derivative of omega_dot with respect to the attitude error, body rate and augmented "
+      "parameters, 3 x (6 + n), in the left attitude error convention.",
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"));
 
   // The simulation's process model at the step start with the augmented
   // parameters `state`: (angular acceleration, its Jacobian
@@ -503,12 +520,12 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       "step_augmented",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state, Eigen::MatrixXd p,
          Eigen::Matrix3d acceleration_psd, Eigen::VectorXd aug_psd,
-         std::array<Eigen::Index, 8> aug_meta,
+         AugmentedLayout::Packed aug_meta,
          Eigen::Matrix<Eigen::Index, Eigen::Dynamic, Eigen::Dynamic> sensor_bias_map,
          Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
          Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
          std::vector<Sensor> sensors, std::optional<Eigen::Vector3d> mag_field_i) {
-        check_bias_map(sensor_bias_map, sensors, aug_meta[0]);
+        check_bias_map(sensor_bias_map, sensors, AugmentedLayout(aug_meta).n_bias);
         const CountedSensors counted(std::move(sensors));
         auto s = AugmentedAttitudeMEKF::step_augmented(
             q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,

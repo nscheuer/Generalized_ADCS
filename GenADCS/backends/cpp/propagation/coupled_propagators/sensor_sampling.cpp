@@ -1,3 +1,5 @@
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "sensor_sampling.hpp"
 #include "../../dynamics/third_body_model/lunisolar.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
@@ -9,6 +11,7 @@
 #include <optional>
 #include <type_traits>
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 using namespace omni::hardware::sensors;
 using V = std::array<double, 3>;
@@ -121,7 +124,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   if (counts[ACCELEROMETER]) {
     Vector dy;
     derivative(y, jd, r, dy, nullptr, ignore_thruster_force);
-    acceleration = array(dy.segment<3>(10));
+    acceleration = array(dy.segment<3>(layout::VELOCITY));
     gravity = array(omni::environment::gravity_acceleration_inertial_m_s2(
         y.segment<3>(POSITION), jd, r.mu, r.radius, r.zonals));
     if (r.third_body) {
