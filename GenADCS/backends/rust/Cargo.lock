@@ -3,203 +3,6 @@
 version = 4
 
 [[package]]
-name = "adcs-omni-rust-adcs-subsystem"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-bias",
- "adcs-omni-rust-ephemeris",
- "adcs-omni-rust-frames",
- "adcs-omni-rust-gravity",
- "adcs-omni-rust-magnetic-field",
- "adcs-omni-rust-math",
- "adcs-omni-rust-random",
- "adcs-omni-rust-star-catalogue",
- "nalgebra",
- "numpy",
- "pyo3",
- "smallvec",
-]
-
-[[package]]
-name = "adcs-omni-rust-atmosphere"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-magnetic-field",
- "nrlmsise00",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-bias"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-random",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-config"
-version = "0.3.0"
-dependencies = [
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-coupled-propagators"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-adcs-subsystem",
- "adcs-omni-rust-atmosphere",
- "adcs-omni-rust-bias",
- "adcs-omni-rust-dynamics",
- "adcs-omni-rust-ephemeris",
- "adcs-omni-rust-frames",
- "adcs-omni-rust-gravity",
- "adcs-omni-rust-magnetic-field",
- "adcs-omni-rust-math",
- "adcs-omni-rust-obc-subsystem",
- "adcs-omni-rust-random",
- "adcs-omni-rust-star-catalogue",
- "nalgebra",
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-dynamics"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-random",
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-ephemeris"
-version = "0.3.0"
-dependencies = [
- "numpy",
- "once_cell",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-frames"
-version = "0.3.0"
-dependencies = [
- "nalgebra",
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-gravity"
-version = "0.3.0"
-dependencies = [
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-magnetic-field"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-frames",
- "adcs-omni-rust-math",
- "nalgebra",
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-math"
-version = "0.3.0"
-dependencies = [
- "nalgebra",
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-noise"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-random",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-obc-subsystem"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-adcs-subsystem",
- "adcs-omni-rust-frames",
- "nalgebra",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-planetary-body"
-version = "0.3.0"
-dependencies = [
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-random"
-version = "0.3.0"
-dependencies = [
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-satellite"
-version = "0.3.0"
-dependencies = [
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-satellite-geometry"
-version = "0.3.0"
-dependencies = [
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-simulate"
-version = "0.3.0"
-dependencies = [
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-solver"
-version = "0.3.0"
-dependencies = [
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-star-catalogue"
-version = "0.3.0"
-dependencies = [
- "numpy",
- "pyo3",
-]
-
-[[package]]
-name = "adcs-omni-rust-state"
-version = "0.3.0"
-dependencies = [
- "adcs-omni-rust-ephemeris",
- "adcs-omni-rust-frames",
- "adcs-omni-rust-math",
- "pyo3",
-]
-
-[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -231,6 +34,203 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "genadcs-rust-adcs-subsystem"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-bias",
+ "genadcs-rust-ephemeris",
+ "genadcs-rust-frames",
+ "genadcs-rust-gravity",
+ "genadcs-rust-magnetic-field",
+ "genadcs-rust-math",
+ "genadcs-rust-random",
+ "genadcs-rust-star-catalogue",
+ "nalgebra",
+ "numpy",
+ "pyo3",
+ "smallvec",
+]
+
+[[package]]
+name = "genadcs-rust-atmosphere"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-magnetic-field",
+ "nrlmsise00",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-bias"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-random",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-config"
+version = "0.3.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-coupled-propagators"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-adcs-subsystem",
+ "genadcs-rust-atmosphere",
+ "genadcs-rust-bias",
+ "genadcs-rust-dynamics",
+ "genadcs-rust-ephemeris",
+ "genadcs-rust-frames",
+ "genadcs-rust-gravity",
+ "genadcs-rust-magnetic-field",
+ "genadcs-rust-math",
+ "genadcs-rust-obc-subsystem",
+ "genadcs-rust-random",
+ "genadcs-rust-star-catalogue",
+ "nalgebra",
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-dynamics"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-random",
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-ephemeris"
+version = "0.3.0"
+dependencies = [
+ "numpy",
+ "once_cell",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-frames"
+version = "0.3.0"
+dependencies = [
+ "nalgebra",
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-gravity"
+version = "0.3.0"
+dependencies = [
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-magnetic-field"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-frames",
+ "genadcs-rust-math",
+ "nalgebra",
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-math"
+version = "0.3.0"
+dependencies = [
+ "nalgebra",
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-noise"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-random",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-obc-subsystem"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-adcs-subsystem",
+ "genadcs-rust-frames",
+ "nalgebra",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-planetary-body"
+version = "0.3.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-random"
+version = "0.3.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-satellite"
+version = "0.3.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-satellite-geometry"
+version = "0.3.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-simulate"
+version = "0.3.0"
+dependencies = [
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-solver"
+version = "0.3.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-star-catalogue"
+version = "0.3.0"
+dependencies = [
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
+name = "genadcs-rust-state"
+version = "0.3.0"
+dependencies = [
+ "genadcs-rust-ephemeris",
+ "genadcs-rust-frames",
+ "genadcs-rust-math",
+ "pyo3",
+]
 
 [[package]]
 name = "heck"

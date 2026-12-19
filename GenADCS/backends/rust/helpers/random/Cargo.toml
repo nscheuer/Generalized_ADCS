@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-random"
+name = "genadcs-rust-random"
 version.workspace = true
 edition = "2021"
 

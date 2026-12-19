@@ -324,7 +324,7 @@ the Moon disc (`moon` is the Moon relative to the spacecraft, in metres).
 .. describe:: struct StarCatalogue
 
    Star directions and magnitudes; reads the bundled CDS V/50 file natively
-   (crate ``adcs-omni-rust-star-catalogue``).
+   (crate ``genadcs-rust-star-catalogue``).
 
 .. describe:: struct CoarseSunSensor
 
