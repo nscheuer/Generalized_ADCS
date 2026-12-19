@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any, Literal
 
 from . import goal_records
@@ -48,21 +47,14 @@ class OnboardInputs:
             raise ValueError("on_missing must be 'raise' or 'inhibit'")
 
 
-class _LegacyInputs(Enum):
-    # Only old saved runs lack a source selection. This token survives
-    # copying and nested fleet dispatch without changing other simulations.
-    REPLAY = "pre-policy run"
-
-
-LEGACY_INPUTS = _LegacyInputs.REPLAY
 DEFAULT_INPUTS = OnboardInputs()
-SingleInputs = OnboardInputs | _LegacyInputs | None
+SingleInputs = OnboardInputs | None
 FleetInputs = SingleInputs | list[OnboardInputs] | tuple[OnboardInputs, ...]
 
 
 def member_inputs(inputs: FleetInputs, count: int) -> list[SingleInputs]:
     """Normalize one broadcast value or one explicit selection per member."""
-    if inputs is LEGACY_INPUTS or inputs is None or isinstance(inputs, OnboardInputs):
+    if inputs is None or isinstance(inputs, OnboardInputs):
         return [inputs] * count
     if not isinstance(inputs, (list, tuple)):
         raise TypeError("onboard_inputs must be OnboardInputs or a list or tuple of them")
@@ -252,8 +244,6 @@ def member_scope(member: int) -> Iterator[None]:
 
 def flight_view(satellite: Any, inputs: SingleInputs, member: int | None = None) -> Any:
     """A per-integration view, created after resolving all calibration identities."""
-    if inputs is LEGACY_INPUTS:
-        return satellite
     if inputs is None:
         inputs = DEFAULT_INPUTS
     if not isinstance(inputs, OnboardInputs):

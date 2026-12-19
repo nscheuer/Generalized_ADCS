@@ -260,7 +260,6 @@ def test_saved_run_never_silently_substitutes_plant_for_model(
     backend: str, source: str, tmp_path: Path
 ) -> None:
     from GenADCS.backends.shared.simulationresult import SimulationResult
-    from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
 
     estimator = _mekf()
     truth = _satellite(estimator=estimator)
@@ -299,22 +298,14 @@ def test_saved_run_never_silently_substitutes_plant_for_model(
         )
 
     loaded = SimulationResult.load(result.save(tmp_path / "model.h5"))
-    if source != "estimator":
-        for recorded in (result, loaded):
-            assert recorded.rerunnable
-            repeated = recorded.rerun()
-            for key, original in result.satellites.items():
-                for name in ("estimated_rate", "commanded_wheel_torque", "satellite_rate"):
-                    np.testing.assert_array_equal(
-                        repeated.satellites[key].fields[name], original.fields[name]
-                    )
-        return
     for recorded in (result, loaded):
-        assert recorded.configuration["rerunnable"] is False
-        with pytest.raises(NotStoredError, match="model satellite"):
-            recorded.rerun()
-        with pytest.raises(NotStoredError, match="model satellite"):
-            recorded.to_inputs()
+        assert recorded.rerunnable
+        repeated = recorded.rerun()
+        for key, original in result.satellites.items():
+            for name in ("estimated_rate", "commanded_wheel_torque", "satellite_rate"):
+                np.testing.assert_array_equal(
+                    repeated.satellites[key].fields[name], original.fields[name]
+                )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

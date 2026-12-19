@@ -493,3 +493,74 @@ def test_simulate_mc_every_field_draw_reaches_the_run(backend: str) -> None:
     np.testing.assert_allclose(new_state.orbit.position, drawn_pos)
     np.testing.assert_allclose(new_state.orbit.velocity, drawn_vel)
     np.testing.assert_allclose(new_state.orbit.julian_date, drawn_jd)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("keyed", [True, False])
+def test_drawn_goal_summary_keeps_old_text(
+    tmp_path_factory: pytest.TempPathFactory, keyed: bool, backend: str
+) -> None:
+    import json
+
+    sat, env, dyn, state, solver, rf = _make_setup()
+    goal = VectorGoal([0.0, 1.0, 0.0], body_axis=[1.0, 0.0, 0.0])
+    draws = 0
+
+    def draw(_rng: np.random.Generator) -> VectorGoal:
+        nonlocal draws
+        draws += 1
+        return goal
+
+    result = simulate_mc(
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        MCConfig(goal={"point": draw} if keyed else draw),
+        onboard_inputs=_POINTING_INPUTS,
+        n_runs=1,
+        backend=backend,
+        resultsformat=rf,
+        seed=1,
+        max_workers=1,
+    )
+    assert result.parameters is not None
+    params = result.parameters["run_000"]
+    assert draws == 1
+    assert params["goal"] == ({"point": repr(goal)} if keyed else repr(goal))
+    desc = params["goal_details"]["point"] if keyed else params["goal_details"]
+    assert desc["name"] == "VectorGoal"
+    assert desc["backend"] == "Python"
+    assert desc["config"]["inertial_vector"] == [0.0, 1.0, 0.0]
+    assert desc["config"]["body_axis"] == [1.0, 0.0, 0.0]
+    assert json.loads(json.dumps(params, allow_nan=False)) == params
+    file = tmp_path_factory.mktemp("summary") / "draw.h5"
+    result.save(file)
+    loaded = MonteCarloResult.load(file)
+    assert loaded.parameters is not None
+    assert loaded.parameters["run_000"] == params
+
+    # Older parameter logs lack the summary. Both paths replay the stored inputs.
+    if keyed:
+        del loaded.parameters["run_000"]["goal_details"]
+    replay = loaded.rerun()
+    assert replay.parameters == loaded.parameters
+    assert draws == 1
+    for field, expected in result[0].satellites["sat_000"].fields.items():
+        np.testing.assert_array_equal(replay[0].satellites["sat_000"].fields[field], expected)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_summarize_builtin_goal_only(backend: str) -> None:
+    from GenADCS.backends.shared.simulationresult.configuration import satellite_codec
+
+    cls = satellite_codec.resolve(backend, "NadirGoal")
+    assert cls is not None
+    summary = satellite_codec.goal_summary(cls())
+    assert summary is not None
+    assert summary["backend"] == backend
+    assert summary["name"] == "NadirGoal"
+    np.testing.assert_array_equal(summary["config"]["boresight"], [0.0, 0.0, 1.0])
+    fake = type("NadirGoal", (), {})
+    assert satellite_codec.goal_summary(fake()) is None

@@ -2,6 +2,33 @@
 
 `MRPFeedbackLinearized` is a feedback-linearized Modified Rodrigues Parameters (MRP) attitude tracking controller.
 
+## Rate-only goals
+
+With an `AngularRateGoal`, use direct body-rate feedback. With `NoGoal` or
+an omitted goal, the requested rate is zero and the controller brakes.
+Select a mode without a controller to coast.
+
+$$
+\boldsymbol{\tau}_c =
+\boldsymbol{\omega}\times\mathbf{H} +
+J_{\rm bus}\left[\dot{\boldsymbol{\omega}}_d
++ K_D(\boldsymbol{\omega}_d - \boldsymbol{\omega})\right]
++ \boldsymbol{\tau}_{\rm ff}.
+$$
+
+Here $\mathbf{H}$ includes the body's angular momentum computed with the
+total inertia and the wheels' relative spin momenta. The bus inertia excludes
+the axial spin inertias. The derivative gain acts on a rate error to give
+angular acceleration. Passthrough sets the requested acceleration and
+feedforward torque to zero. The proportional gain is unused.
+
+This changes earlier rate-only runs that differentiated a desired attitude
+copied from the current estimate. That calculation could initially increase
+the rate error. The controller now needs no attitude for this branch and
+records an unavailable feedforward attitude (NaN). A supplied attitude
+always selects the tracking equations below, including when it happens
+to equal the current estimate.
+
 ## Mathematical Model
 
 Because GenADCS quaternions are body-from-inertial ($\mathbf{q}_{b \leftarrow i}$), the MRP vector satisfying $\dot{\boldsymbol{\sigma}} = \frac{1}{4} B(\boldsymbol{\sigma}) \boldsymbol{\omega}$ is $\boldsymbol{\sigma} = -\operatorname{MRP}(\mathbf{q})$, and similarly $\boldsymbol{\sigma}_d = -\operatorname{MRP}(\mathbf{q}_d)$. To avoid shadow-set discontinuities, when $\|\boldsymbol{\sigma}_d\|_2^2 > 10^{-12}$, $\boldsymbol{\sigma}_d$ is switched to its shadow set $-\boldsymbol{\sigma}_d / \|\boldsymbol{\sigma}_d\|_2^2$ whenever that reduces $\|\boldsymbol{\sigma} - \boldsymbol{\sigma}_d\|_2$.

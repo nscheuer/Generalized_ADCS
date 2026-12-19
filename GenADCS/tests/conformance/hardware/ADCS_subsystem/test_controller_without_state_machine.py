@@ -196,10 +196,7 @@ def test_bdot_only_needs_the_nadir_frame_for_recording(
         run.satellites["sat_000"].fields["commanded_magnetic_dipole"][0], np.zeros(3)
     )
 
-    # Pre-policy runs evaluated the goal even for a sensor-only controller.
-    config = run.configuration
-    assert config is not None
-    config["version"] = 1
-    del config["onboard_inputs"], config["has_model_block"]
-    with pytest.raises(ValueError, match="reference direction is undefined"):
-        run.rerun()
+    # Replay keeps the sensor-only controller free of a navigation dependency.
+    np.testing.assert_array_equal(
+        run.rerun().satellites["sat_000"].fields["commanded_magnetic_dipole"][0], np.zeros(3)
+    )

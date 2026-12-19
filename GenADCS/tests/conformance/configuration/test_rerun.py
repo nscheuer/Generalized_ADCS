@@ -440,9 +440,9 @@ def test_unrecordable_model_does_not_replay_with_the_plant(tmp_path: Path) -> No
 def test_incomplete_model_block_cannot_replay_as_the_plant(api: SimpleNamespace) -> None:
     model = satellite(api, sensors=False)
     run = api.simulate(*split_run(api)[:5], backend=api.backend, model_satellite=model)
-    assert run.configuration["version"] == 3
-    del run.configuration["model_satellite"]
-    with pytest.raises(NotStoredError, match="model satellite"):
+    assert run.configuration["version"] == 4
+    del run.configuration["estimator_models"]
+    with pytest.raises(NotStoredError, match="estimator model"):
         run.rerun()
 
 
@@ -460,7 +460,7 @@ def test_model_dipole_survives_replay(api: SimpleNamespace, tmp_path: Path) -> N
     replay = SimulationResult.load(path).rerun()
     assert_identical(run, replay)
     with h5py.File(replay.save(tmp_path / "replay.h5"), "r") as file:
-        moment = file["configuration/model_satellite/model_residual_dipole"]
+        moment = file["configuration/estimator_models/hardware/000001/moment"]
         assert isinstance(moment, h5py.Dataset)
         np.testing.assert_array_equal(np.asarray(moment), expected)
 
@@ -477,7 +477,7 @@ def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     with pytest.raises(ValueError, match="Unsupported run configuration version 999"):
         loaded.rerun()
     with h5py.File(path, "r+") as file:
-        file["configuration"].attrs["version"] = 3
+        file["configuration"].attrs["version"] = 4
         file["configuration/solver"].attrs["name"] = "WarpSolver"
     with pytest.raises(ValueError, match="unknown solver type 'WarpSolver'"):
         SimulationResult.load(path).rerun()
