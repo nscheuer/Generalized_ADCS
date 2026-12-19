@@ -1040,7 +1040,7 @@ pub struct SimulationSampler {
     pub expected_width: usize,
     /// Attitude and rate held through modes without an estimator, so the
     /// next estimator warm-starts from them.
-    held_quaternion_and_rate: Option<([f64; 4], [f64; 3])>,
+    held_quaternion_and_rate: Option<([f64; 4], Option<[f64; 3]>)>,
     pub recorded_rows: usize,
     batched_workspace: Option<Box<super::attitude_batched_ukf::BatchedWorkspace>>,
     scratch_clean: [Vec<f64>; 8],
@@ -1687,23 +1687,16 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
-        // The determination updates its body rate before it tries to
-        // solve for attitude. Distinguish a real zero reading from no gyro.
-        if self
+        let determination = self
             .estimate
             .as_ref()
-            .is_some_and(EstimateState::is_determination)
-        {
-            self.gyro_valid = self.specs.iter().enumerate().any(|(i, s)| {
-                if !s.enabled || SENSOR_NAMES[s.kind] != "gyroscope" {
-                    return false;
-                }
-                let off = self.estimator_config.offsets[i];
-                (0..3).all(|j| {
-                    (self.scratch_readings_flat[off + j] - self.estimator_config.bias[i][j])
-                        .is_finite()
-                })
-            });
+            .is_some_and(EstimateState::is_determination);
+        if determination {
+            self.gyro_valid = super::attitude_determination::determination_rate(
+                &self.scratch_readings_flat,
+                &self.estimator_config,
+            )
+            .is_some();
         }
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
@@ -1731,6 +1724,9 @@ impl SimulationSampler {
                     report(sensor, time)?;
                 }
             }
+        }
+        if determination && !self.gyro_valid {
+            self.scratch_estimate[4..7].fill(f64::NAN);
         }
         self.command_intervals.clear();
         if self.health == Health::Valid || self.health == Health::Blocked {
@@ -2323,13 +2319,18 @@ impl SimulationSampler {
         // Each estimator brings its own process model; a fresh clone of the
         // slot's model remembers no inputs.
         self.process = process;
+        let carry_rate = self.gyro_valid
+            || !self
+                .estimate
+                .as_ref()
+                .is_some_and(EstimateState::is_determination);
         self.gyro_valid = false;
         let Some(mut next_est) = next else {
             if self.prediction_gap.take().is_some() || self.health.failed() {
                 self.held_quaternion_and_rate = None;
             } else if let Some(ref prev) = self.estimate {
                 let c = prev.to_carry();
-                self.held_quaternion_and_rate = Some((c.quaternion, c.rate));
+                self.held_quaternion_and_rate = Some((c.quaternion, carry_rate.then_some(c.rate)));
             }
             self.estimate = None;
             self.health = self.health.switched(false);
@@ -2361,6 +2362,9 @@ impl SimulationSampler {
                         }
                     }
                     let mut target = next_est.to_carry();
+                    if !carry_rate {
+                        source.rate = target.rate;
+                    }
                     super::handoff::carry_estimate(&source, &mut target)?;
                     next_est.set_from_carry(&target);
                 }
@@ -2368,13 +2372,13 @@ impl SimulationSampler {
                     let held = match prev {
                         Some(p) => {
                             let c = p.to_carry();
-                            Some((c.quaternion, c.rate))
+                            Some((c.quaternion, carry_rate.then_some(c.rate)))
                         }
                         None => self.held_quaternion_and_rate,
                     };
                     if let Some((q, w)) = held {
                         let mut target = next_est.to_carry();
-                        target.set_held_mean(q, w)?;
+                        target.set_held_mean(q, w.unwrap_or(target.rate))?;
                         next_est.set_from_carry(&target);
                     }
                 }

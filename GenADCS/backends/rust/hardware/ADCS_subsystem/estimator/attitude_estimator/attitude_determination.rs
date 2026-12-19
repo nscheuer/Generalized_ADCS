@@ -357,27 +357,33 @@ struct Observation {
     sigma: f64,
 }
 
-/// Body rate from the last enabled gyro with a finite calibrated reading.
-pub(crate) fn determination_rate(readings: &[f64], config: &SensorConfig) -> Option<[f64; 3]> {
-    for i in (0..config.code.len()).rev() {
+/// Check clipping in sensor axes before subtracting the calibration bias.
+fn determination_gyro(readings: &[f64], config: &SensorConfig) -> Option<usize> {
+    (0..config.code.len()).rev().find(|&i| {
         if !config.enabled[i] || config.code[i] != SENSOR_GYROSCOPE {
-            continue;
+            return false;
         }
         let off = config.offsets[i];
-        if off + 3 > readings.len() {
-            continue;
-        }
-        let value = std::array::from_fn(|k| readings[off + k] - config.bias[i][k]);
-        if value.iter().all(|x| x.is_finite()) {
-            let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
-            return Some(rotate_vector(back, value));
-        }
-    }
-    None
+        let limit = config.scalars[i][0];
+        off + 3 <= readings.len()
+            && (0..3).all(|k| {
+                let raw = readings[off + k];
+                (raw - config.bias[i][k]).is_finite() && !(limit > 0.0 && raw.abs() >= limit)
+            })
+    })
+}
+
+/// Body rate from the last enabled gyro with a complete, unsaturated reading.
+pub(crate) fn determination_rate(readings: &[f64], config: &SensorConfig) -> Option<[f64; 3]> {
+    let i = determination_gyro(readings, config)?;
+    let off = config.offsets[i];
+    let value = std::array::from_fn(|k| readings[off + k] - config.bias[i][k]);
+    let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+    Some(rotate_vector(back, value))
 }
 
 /// Directions and sigmas of one tick, and the body rate of the last enabled
-/// gyroscope with a finite reading; see the Python
+/// gyroscope with a complete, unsaturated reading; see the Python
 /// ``determination_observations``.
 fn determination_observations(
     readings: &[f64],
@@ -985,29 +991,18 @@ fn body_turn(rotation: [f64; 3]) -> [[f64; 3]; 3] {
     })
 }
 
-/// Body-frame noise covariance of the gyroscope that sets the rate (the last
-/// enabled one with a finite reading); zeros without one.
+/// Body-frame noise covariance of the gyroscope that sets the rate.
 fn gyro_noise(readings: &[f64], config: &SensorConfig) -> [[f64; 3]; 3] {
-    let mut covariance = [[0.0; 3]; 3];
-    for i in 0..config.code.len() {
-        let off = config.offsets[i];
-        if !config.enabled[i] || config.code[i] != SENSOR_GYROSCOPE || off + 3 > readings.len() {
-            continue;
-        }
-        let b = config.bias[i];
-        if !(0..3).all(|k| (readings[off + k] - b[k]).is_finite()) {
-            continue;
-        }
-        let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
-        let chol = config.noise_cholesky[i];
-        let columns: [[f64; 3]; 3] = std::array::from_fn(|k| {
-            rotate_vector(back, [chol[0][k], chol[1][k], chol[2][k]])
-        });
-        covariance = std::array::from_fn(|r| {
-            std::array::from_fn(|c| (0..3).map(|k| columns[k][r] * columns[k][c]).sum())
-        });
-    }
-    covariance
+    let Some(i) = determination_gyro(readings, config) else {
+        return [[0.0; 3]; 3];
+    };
+    let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+    let chol = config.noise_cholesky[i];
+    let columns: [[f64; 3]; 3] =
+        std::array::from_fn(|k| rotate_vector(back, [chol[0][k], chol[1][k], chol[2][k]]));
+    std::array::from_fn(|r| {
+        std::array::from_fn(|c| (0..3).map(|k| columns[k][r] * columns[k][c]).sum())
+    })
 }
 
 /// Normalize the information by total weight (trace two) to test rank

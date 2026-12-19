@@ -59,7 +59,7 @@ public:
 // between the weighted attitude error and the held rate error.
 inline constexpr Eigen::Index REQUEST_MEMORY_SIZE = 56;
 
-/// Body rate from the last enabled gyro with a finite calibrated reading.
+/// Body rate from the last enabled gyro with a complete, unsaturated reading.
 bool determination_rate(const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
                         Eigen::Vector3d &rate);
 

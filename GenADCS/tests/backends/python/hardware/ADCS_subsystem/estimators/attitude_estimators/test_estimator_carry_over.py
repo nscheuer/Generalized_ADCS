@@ -18,6 +18,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     carry_estimate_arrays,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    GYRO_VALID,
     EstimatorTable,
     live_trace,
     new_estimator_work,
@@ -279,7 +280,21 @@ def _quest_table():
     assert switch_estimator(i_quest, 0, True, work, runtime, live) == 9
     live.q[:] = Q_HAT
     live.w[:] = W_HAT
+    work[GYRO_VALID] = 1  # This fixture supplies a fresh W_HAT.
     return i_quest, i_mekf, prior, runtime, live, work
+
+
+@pytest.mark.parametrize("via_disabled", [True, False])
+def test_missing_determination_rate_uses_filter_prior(via_disabled: bool) -> None:
+    _, i_mekf, prior, runtime, live, work = _quest_table()
+    # A held nonzero rate must not enter the filter as a fresh measurement.
+    work[GYRO_VALID] = 0
+    if via_disabled:
+        switch_estimator(0, 1, False, work, runtime, live)
+    switch_estimator(i_mekf, 2, False, work, runtime, live)
+    np.testing.assert_array_equal(live.q, Q_HAT)
+    np.testing.assert_array_equal(live.w, np.zeros(3))
+    np.testing.assert_array_equal(live.p[:36].reshape(6, 6)[3:, 3:], prior[3:, 3:])
 
 
 def test_quest_to_mekf_carries_the_attitude_block_only() -> None:

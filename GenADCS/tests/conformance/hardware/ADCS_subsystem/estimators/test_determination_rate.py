@@ -17,18 +17,21 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 @pytest.mark.parametrize("estimator", [g.AttitudeQUEST, g.AttitudeTRIAD, g.AttitudeREQUEST])
 @pytest.mark.parametrize("delayed_fix", [False, True])
+@pytest.mark.parametrize("clip_last", [False, True])
 def test_gyro_without_earth_reference(
     backend: str,
     estimator: type[g.AttitudeQUEST | g.AttitudeTRIAD | g.AttitudeREQUEST],
     delayed_fix: bool,
+    clip_last: bool,
 ) -> None:
     zero = np.zeros(3)
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     # The last gyro is mounted a half-turn about Z and calibrated onboard.
     bias = np.array([0.003, -0.004, 0.002])
+    limit = 0.015 if clip_last else 1.0
     gyros = [
         g.Gyroscope(zero, identity, identity, 1.0, 1e-6 * np.eye(3), zero),
-        g.Gyroscope(zero, np.array([0.0, 0.0, 0.0, 1.0]), identity, 1.0, 1e-12 * np.eye(3), bias),
+        g.Gyroscope(zero, np.array([0.0, 0.0, 0.0, 1.0]), identity, limit, 1e-12 * np.eye(3), bias),
     ]
     earth = g.FineEarthSensor(zero, identity, identity, 1e-8 * np.eye(2), np.zeros(2), np.ones(2))
     controller = g.AttitudeController(feedback=g.QuaternionPD(kp=0.01, kd=0.01))
@@ -82,7 +85,11 @@ def test_gyro_without_earth_reference(
         ),
     )
     fields = result.satellites["sat_000"].fields
-    rate = (fields["gyroscope_reading"][0, 3:] - bias) * [-1, -1, 1]
+    if clip_last:
+        assert fields["gyroscope_reading"][0, 3] == -limit
+        rate = fields["gyroscope_reading"][0, :3]
+    else:
+        rate = (fields["gyroscope_reading"][0, 3:] - bias) * [-1, -1, 1]
     np.testing.assert_allclose(fields["estimated_rate"][0], rate, atol=1e-14, rtol=0)
     assert np.isnan(fields["estimated_attitude"][0]).all()
     # The controller sees the gyro immediately and the OBC one tick later.

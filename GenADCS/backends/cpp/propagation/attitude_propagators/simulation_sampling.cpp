@@ -40,6 +40,7 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
         using T = std::decay_t<decltype(device)>;
         if constexpr (std::is_same_v<T, omni::hardware::sensors::Gyroscope>) {
           field = "gyroscope_reading";
+          entry.saturation = device.saturation_value;
         } else if constexpr (std::is_same_v<
                                  T, omni::hardware::sensors::Magnetometer>) {
           field = "magnetometer_reading";
@@ -1036,14 +1037,8 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
         srukf_->fine_sensor_underweighting, no_reading_update, sun_lit, model, process_inputs);
   else if (quest_ || triad_ || request_) {
     // The gyro can supply a rate even when attitude is unobservable.
-    gyro_valid_ = false;
-    for (const auto &device : devices_) {
-      if (device.enabled && device.code == omni::hardware::layout::GYROSCOPE &&
-          (readings_.segment<3>(device.offset) - device.bias).allFinite()) {
-        gyro_valid_ = true;
-        break;
-      }
-    }
+    Eigen::Vector3d observed_rate;
+    gyro_valid_ = est::determination_rate(readings_, devices_, observed_rate);
     // One weight per ADCS sensor (validated in switch_estimator); empty
     // weights count as 1.0 for every sensor.
     const Eigen::VectorXd det_weights = (quest_ && quest_->weights.has_value()) ? *quest_->weights
@@ -1060,8 +1055,12 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                               det_weights);
     if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
       it->second.row(0) = estimate_.quaternion.transpose();
-    if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
-      it->second.row(0) = estimate_.rate.transpose();
+    if (auto it = scratch_.find("estimated_rate"); it != scratch_.end()) {
+      if (gyro_valid_)
+        it->second.row(0) = estimate_.rate.transpose();
+      else
+        it->second.row(0).setConstant(std::numeric_limits<double>::quiet_NaN());
+    }
     if (auto it = scratch_.find("estimated_covariance"); it != scratch_.end())
       it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(estimate_.covariance.data(),
                                                                estimate_.covariance.size());
@@ -1186,8 +1185,10 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     loaded_ = false; // No valid held mean to carry through a disabled mode.
   if (first_load || reset || failed || !new_estimator)
     prediction_gap_.reset();
+  const bool carry_rate = (!source_determination && !source_none) || gyro_valid_;
   estimator_ = new_estimator;
-  gyro_valid_ = false;
+  // Across a disabled mode keep the held rate's availability for the next switch.
+  gyro_valid_ = !estimator_ && carry_rate;
   if (!estimator_) {
     if (!failed)
       health_ = Health::Valid;
@@ -1252,6 +1253,8 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
             : (quest_ || triad_ || request_) ? Health::Acquiring
                                              : Health::Valid;
   if (!first_load && !reset && !failed) {
+    if (!carry_rate)
+      source.rate = target.rate;
     if (source_none || quest_ || triad_ || request_) {
       // After a mode without an estimator the held attitude and rate carry
       // and the covariance is the prior. A determination (QUEST, TRIAD or
