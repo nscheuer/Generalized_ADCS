@@ -375,6 +375,18 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
     const Eigen::VectorXd &aug_psd, const std::array<Eigen::Index, 8> &aug_meta,
     const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt,
+    double alpha, double beta, std::optional<double> kappa_in, AugmentedProcess *process) {
+  return predict_with_factor(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
+                             nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt,
+                             alpha, beta, kappa_in, process, nullptr);
+}
+
+AugmentedState AugmentedAttitudeSRUKF::predict_with_factor(
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen::VectorXd &aug_in,
+    const Eigen::MatrixXd &p_in, const Eigen::Matrix3d &acceleration_psd,
+    const Eigen::VectorXd &aug_psd, const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt,
     double alpha, double beta, std::optional<double> kappa_in, AugmentedProcess *process,
     Eigen::MatrixXd *live_factor) {
   require_nonzero_quaternion(q_in);
@@ -630,6 +642,17 @@ std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeSRUKF::allocate_samples(
 }
 
 void AugmentedAttitudeSRUKF::update_sample(
+    AugmentedState &current, const Eigen::Matrix3d &acceleration_psd, const AugmentedConfig &config,
+    const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+    const Eigen::Vector3d &mag_field_i, double dt, const Eigen::VectorXd &truth,
+    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row, double alpha, double beta,
+    std::optional<double> kappa) {
+  update_with_factor(current, acceleration_psd, config, applied_torque, wheel_momentum, mag_field_i,
+                     dt, truth, readings, sensors, output, row, alpha, beta, kappa, nullptr);
+}
+
+void AugmentedAttitudeSRUKF::update_with_factor(
     AugmentedState &current, const Eigen::Matrix3d &acceleration_psd, const AugmentedConfig &config,
     const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
     const Eigen::Vector3d &mag_field_i, double dt, const Eigen::VectorXd &truth,
