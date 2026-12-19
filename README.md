@@ -30,7 +30,7 @@
 
 ## Start here
 
-[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md)
+[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md) · [Migrating from 0.2.x](https://nscheuer.github.io/Generalized_ADCS/release_notes/migrating_from_0_2.html)
 
 <table>
   <tr>
@@ -74,7 +74,10 @@ the workloads on this machine. To compare revisions, run both on the same
 machine with matching inputs.
 
 The [reference calculation](benchmarks) compares each tool at the epoch of
-its own final state. The GenADCS 2.x position error in this run is about
+its own final state. The position errors near 0.2 µm are not a ranking of
+the tools: they are the rounding of float64 arithmetic accumulated over
+22,708 steps, which all tools share. The RK4 truncation error of the scenario
+after one orbit is about 6 nm. The GenADCS 2.x position error in this run is about
 0.25 µm. The archived 0.22 mm figure used a different comparison epoch.
 
 ## What you can do with Generalized ADCS

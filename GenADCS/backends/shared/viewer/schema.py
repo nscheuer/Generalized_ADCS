@@ -146,7 +146,13 @@ OPTIONAL_CHANNELS: dict[str, Channel] = {
         _ch("w_target", 3, "rad/s", "GCRS", description="target angular velocity"),
         _ch("boresight_body", 3, "-", "BODY", description="boresight of the active goal"),
         _ch("pointing_err", 1, "rad", "-", description="angle between attitude and active goal"),
-        _ch("q_est", 4, "-", "-", description="estimated q_gcrs_body"),
+        _ch(
+            "q_est",
+            4,
+            "-",
+            "-",
+            description="estimated q_gcrs_body (for scripts; the viewer does not draw it)",
+        ),
         _ch(
             "boresight_est",
             3,

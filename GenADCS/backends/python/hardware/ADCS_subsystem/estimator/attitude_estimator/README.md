@@ -54,8 +54,14 @@ estimated inertia or dipole, adds estimated residual torque, and uses measured
 wheel impulse with full inertia when estimating physical parameters.
 The options belong to each estimator object: every entry of the estimator
 table, including each ADCS mode's estimator, predicts with its own model.
-The initial attitude and rate must be supplied by the caller; there is no
-measurement-based initializer.
+The recursive filters start from the attitude and rate the caller supplies.
+To start from measurements, use `AttitudeQUEST.resolve` or
+`AttitudeTRIAD.resolve` for the initial quaternion, or begin in a mode with
+`AttitudeQUEST` or `AttitudeTRIAD` and switch to the filter, which carries the
+estimate over (see below). From wide priors every filter reports too small a
+covariance, and EKF or MEKF runs that start near 180° off can lock up on a
+wrong attitude; the "Overconfidence from wide priors" section of
+`docs/source/backends/hardware/estimator.md` gives the measured figures.
 
 A coarse Sun sensor reading is clipped: zero in the dark, the saturation value
 above it. `AttitudeEKF`, `AttitudeMEKF` and the three unscented estimators use

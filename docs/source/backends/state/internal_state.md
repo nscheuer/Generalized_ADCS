@@ -4,6 +4,13 @@
 
 $$\mathbf{h}_w = \begin{bmatrix} h_1 & h_2 & \dots & h_N \end{bmatrix}^T \in \mathbb{R}^N \quad [\mathrm{N\cdot m\cdot s}]$$
 
+Each $h_i$ is the spin-axis momentum of rotor $i$ relative to the body,
+$h_i = I_{w,i}\,\Omega_i$ with $\Omega_i$ the rotor speed relative to the body.
+The spacecraft inertia $\mathbf{J}$ includes the rotors, so the total angular
+momentum about the centre of mass is
+$\mathbf{H} = \mathbf{J}\boldsymbol{\omega} + \mathbf{A}^T \mathbf{h}_w$, where row
+$i$ of $\mathbf{A} \in \mathbb{R}^{N \times 3}$ is the unit spin axis of wheel $i$.
+
 When constructing `WheelMomentumState` from Python on any backend, the wheel
 order matches `subsystem.reaction_wheels`. Without speeds, each legacy wheel
 contributes its stored `h` and each 3.0 wheel starts at rest. Supplying
