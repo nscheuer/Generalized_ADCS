@@ -422,9 +422,9 @@ std::pair<V4, V3> propagate(const V4 &q, const V3 &w, const ProcessModel &model,
   return {state.quaternion, state.rate};
 }
 
-std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
-                                               const ProcessModel &model,
-                                               const ProcessInputs &inputs) {
+// Acceleration diffusion requires only F, not the actuator columns B.
+static M6 error_dynamics(const V4 &q, const V3 &w, const ProcessModel &model,
+                         const ProcessInputs &inputs) {
   const Eigen::Index n_w = model.wheel_axes.rows(),
                      n_m = model.mtq_axes.rows();
   M6 f = M6::Zero();
@@ -441,6 +441,13 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
     f.bottomLeftCorner<3, 3>() =
         model.inverse_bus * body_torque_attitude_jacobian(q, model, inputs, 0.0);
   }
+  return f;
+}
+
+std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w, const ProcessModel &model,
+                                               const ProcessInputs &inputs) {
+  const Eigen::Index n_w = model.wheel_axes.rows(), n_m = model.mtq_axes.rows();
+  const M6 f = error_dynamics(q, w, model, inputs);
   Eigen::MatrixXd b = Eigen::MatrixXd::Zero(6, n_w + n_m);
   for (Eigen::Index i = 0; i < n_w; ++i) {
     b.block<3, 1>(3, i) = model.inverse_bus * model.wheel_axes.row(i).transpose();
@@ -461,7 +468,9 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
 
 M6 acceleration_noise(const V4 &q, const V3 &w, const Eigen::Matrix3d &acceleration_psd,
                       const ProcessModel &model, const ProcessInputs &inputs, double dt) {
-  const auto [f, b] = error_jacobians(q, w, model, inputs);
+  const M6 f = error_dynamics(q, w, model, inputs);
+  if (dt >= 0.0 && std::isfinite(dt) && acceleration_psd.isZero(0.0) && f.allFinite())
+    return M6::Zero();
   Eigen::MatrixXd qc = Eigen::MatrixXd::Zero(6, 6);
   qc.bottomRightCorner<3, 3>() = acceleration_psd;
   return M6(omni::math::van_loan_discretize(f, qc, dt).second);
