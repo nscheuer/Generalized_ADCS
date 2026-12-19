@@ -970,16 +970,23 @@ fn set_command_timeline(
 }
 
 /// Marks states whose full name, own name or top-level mode is in `names`.
-fn states_named(names: &[String], tree: &ModeTree) -> Vec<bool> {
-    (0..tree.len())
-        .map(|idx| {
+fn states_named(names: &[String], tree: &ModeTree) -> Result<Vec<bool>, String> {
+    let mut marked = vec![false; tree.len()];
+    for name in names {
+        let mut found = false;
+        for (idx, flag) in marked.iter_mut().enumerate() {
             let leaf = tree.modes[idx];
             let root = tree.parents[idx].unwrap_or(leaf);
-            names
-                .iter()
-                .any(|name| [&tree.names[idx], &leaf.name, &root.name].contains(&name))
-        })
-        .collect()
+            if [&tree.names[idx], &leaf.name, &root.name].contains(&name) {
+                *flag = true;
+                found = true;
+            }
+        }
+        if !found {
+            return Err(format!("ACEMonitor.modes contains unknown mode '{name}'"));
+        }
+    }
+    Ok(marked)
 }
 
 /// Fills the monitor table; ACE clocks start at work slot `ace_timer_base`.
@@ -1011,7 +1018,7 @@ fn set_fdir(
                     next_ace_slot += 1;
                 }
                 if let Some(modes) = &m.modes {
-                    scope = states_named(modes, tree);
+                    scope = states_named(modes, tree)?;
                 }
                 (FDIR_ACE, m.max_ace, &m.target_mode)
             }

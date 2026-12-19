@@ -853,11 +853,16 @@ def _fdir_arrays(fdir: FDIR | None, tree: _ModeTree, ace_timer_base: int) -> dic
 
 def _states_named(names: Sequence[str], tree: _ModeTree) -> list[bool]:
     """Mark states whose full name, own name or top-level mode is in ``names``."""
-    allowed = set(names)
-    return [
-        bool({full, leaf.name, parent.name if parent is not None else leaf.name} & allowed)
-        for full, leaf, parent in zip(tree.names, tree.modes, tree.parents)
-    ]
+    marked = [False] * len(tree.names)
+    for name in names:
+        found = False
+        for i, (full, leaf, parent) in enumerate(zip(tree.names, tree.modes, tree.parents)):
+            if name == full or name == leaf.name or (parent is not None and name == parent.name):
+                marked[i] = True
+                found = True
+        if not found:
+            raise ValueError(f"ACEMonitor.modes contains unknown mode '{name}'")
+    return marked
 
 
 def _timer_arrays(
