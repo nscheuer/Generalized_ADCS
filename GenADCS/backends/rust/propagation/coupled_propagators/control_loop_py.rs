@@ -1198,6 +1198,7 @@ pub(super) fn build_control_loop_context(
     // Each estimator's own model satellite, parallel to `mode_states`.
     let mut mode_models: Vec<Option<ModelSatellite>> = Vec::new();
     let mut mode_slot: Vec<usize> = Vec::new();
+    let mut mode_saturation = Vec::new();
     if has_adcs_sm {
         let subsystem = adcs.getattr("estimator")?;
         let inertia_py = pyo3::types::PyList::new(
@@ -1213,6 +1214,7 @@ pub(super) fn build_control_loop_context(
                 mode_slot.push(1 + k);
             } else {
                 objects.push(est);
+                mode_saturation.push(super::sensor_sampling::saturation_for(Some(est))?);
                 // The mode estimator's own model satellite: its sensors name
                 // the bias blocks and its inertia is the nominal inertia.
                 match estimator_model_for(_py, est, estimator_models)? {
@@ -1289,6 +1291,7 @@ pub(super) fn build_control_loop_context(
     )
     .with_mode_processes(mode_processes)
     .with_mode_models(mode_models)
+    .with_mode_saturation(mode_saturation)
     .with_plant_limits(plant_wheel_max, &runtime.mtq_max_dipole);
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         ctx.ephemeris = Some(eph.load()?);

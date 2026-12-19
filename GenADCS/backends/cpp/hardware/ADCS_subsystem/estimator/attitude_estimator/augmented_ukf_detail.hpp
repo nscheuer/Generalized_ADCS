@@ -424,9 +424,9 @@ inline Eigen::MatrixXd build_process_noise_augmented(
 // Sigma-point prediction for the augmented UKF and SRUKF: no field-of-view
 // test on fine Sun/Earth angles (the finite reading is the gate, as in the
 // sequential UKF).
-inline Eigen::VectorXd direction_prediction_aug(
-    const Sensor &sensor, const Eigen::Vector4d &q,
-    const Eigen::VectorXd &bias_override, bool use_override) {
+inline Eigen::VectorXd direction_prediction_aug(const Sensor &sensor, const Eigen::Vector4d &q,
+                                                const Eigen::VectorXd &bias_override,
+                                                bool use_override, bool clipped = true) {
   Sensor s = sensor;
   if (use_override) {
     if (sensor.code == SENSOR_MAGNETOMETER) {
@@ -438,7 +438,7 @@ inline Eigen::VectorXd direction_prediction_aug(
       s.bias[1] = bias_override[1];
     }
   }
-  return direction_prediction(s, q, true, false);
+  return direction_prediction(s, q, clipped, false);
 }
 
 inline int sensor_bias_width(int code) {

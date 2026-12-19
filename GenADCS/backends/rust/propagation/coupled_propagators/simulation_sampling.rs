@@ -330,6 +330,18 @@ impl ModelSatellite {
 }
 
 /// The measurement models an estimator uses, one per sensor in `specs`.
+pub(super) fn set_saturation(
+    config: &mut super::attitude_mekf::SensorConfig,
+    settings: super::process_model::SaturationSettings,
+) {
+    for (&code, row) in config.code.iter().zip(&mut config.scalars) {
+        if matches!(code as usize, SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER) {
+            row[1] = f64::from(settings.code);
+            row[2] = settings.inflation.unwrap_or(1.);
+        }
+    }
+}
+
 pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
     let mut config = super::attitude_mekf::SensorConfig::default();
     let mut total_width = 0;
@@ -998,6 +1010,7 @@ pub struct SimulationSampler {
     /// Measurement models of the live estimator: its own model satellite's
     /// sensors, or the plant's. The enable flags always follow the plant.
     pub estimator_config: super::attitude_mekf::SensorConfig,
+    pub(super) saturation: super::process_model::SaturationSettings,
     /// The plant's sensors as an estimator without a model sees them.
     plant_config: super::attitude_mekf::SensorConfig,
     /// The model satellite of the live estimator (`None`: the plant). Each
@@ -1123,6 +1136,7 @@ impl SimulationSampler {
             sensor_chol3,
             counts,
             estimator_config,
+            saturation: super::process_model::SaturationSettings::default(),
             plant_config,
             estimator_model: None,
             controller_model: None,
@@ -2220,6 +2234,11 @@ impl SimulationSampler {
             *flag = plant.enabled;
         }
         config
+    }
+
+    pub(super) fn set_saturation(&mut self, settings: super::process_model::SaturationSettings) {
+        self.saturation = settings;
+        set_saturation(&mut self.estimator_config, settings);
     }
 
     /// Give the live estimator its own sensor models and actuator axes.

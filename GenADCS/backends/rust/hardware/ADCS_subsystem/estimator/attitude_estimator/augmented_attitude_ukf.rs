@@ -19,8 +19,12 @@ use super::base::Mat3;
 use super::direction_correction::direction_prediction_ungated_with_bias;
 use super::innovation::innovation_solve;
 use math_native::{
-    qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, so3_left_jacobian,
 };
+
+use super::direction_correction::raw_magnetic_prediction;
+use super::saturation::{mask_diagnostics, Saturation};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeUKF {
@@ -715,7 +719,12 @@ impl UnscentedCorrection {
         }
 
         let mut post = [f64::NAN; 3];
-        if let Ok((_, predicted)) = direction_prediction_ungated_with_bias(config, i, *q, bias) {
+        let prediction = if Saturation::new(config, i, observed).latent_field {
+            raw_magnetic_prediction(config, i, *q, bias)
+        } else {
+            direction_prediction_ungated_with_bias(config, i, *q, bias)
+        };
+        if let Ok((_, predicted)) = prediction {
             for j in 0..m {
                 let r = observed[j] - predicted[j];
                 if r.is_finite() {
@@ -912,6 +921,7 @@ pub(crate) fn compute_measurement_sigma_points(
     } else {
         let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
         let mut z_pts = vec![0.0; count * meas_width];
+        let raw = Saturation::new(sensor_config, i, observed).latent_field;
         for k in 0..count {
             let bias = if b_off >= 0 {
                 let u = b_off as usize;
@@ -920,9 +930,12 @@ pub(crate) fn compute_measurement_sigma_points(
                 &[]
             };
             // The finite reading gates the measurement for every sigma point.
-            let Ok((_, z_k)) =
+            let prediction = if raw {
+                raw_magnetic_prediction(sensor_config, i, pts.q_pts[k], bias)
+            } else {
                 direction_prediction_ungated_with_bias(sensor_config, i, pts.q_pts[k], bias)
-            else {
+            };
+            let Ok((_, z_k)) = prediction else {
                 return None;
             };
             if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
@@ -1096,7 +1109,7 @@ fn step_impl(
             }
         }
 
-        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
+        let Some((mut dz_pts, mut residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -1112,6 +1125,16 @@ fn step_impl(
             );
             continue;
         };
+
+        let mut saturation = Saturation::new(sensor_config, i, observed);
+        if !saturation.unscented(
+            dz_pts.as_chunks_mut::<3>().0,
+            &pts.w_c,
+            &mut residual,
+            &mut r_cov,
+        ) {
+            continue;
+        }
 
         if meas_width == 2 {
             r_cov[0] += extra[0];
@@ -1133,11 +1156,15 @@ fn step_impl(
             aug_meta,
         ) {
             if let Some(out) = diagnostics.as_deref_mut() {
-                let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                let mut post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                for a in 0..3 {
+                    post[a] += saturation.shift[a];
+                }
                 let nis = diagnostic_nis(&corr.innovation, &residual);
                 record_augmented_measurement(
                     out, &residual, &corr.innovation, nis, &post, &corr.gain,
                 );
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             (q, w, aug_state, p) = corr.next;
         } else {

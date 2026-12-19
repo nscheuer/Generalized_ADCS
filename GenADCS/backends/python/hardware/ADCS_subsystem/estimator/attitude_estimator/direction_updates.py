@@ -33,9 +33,18 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
+from .saturated_updates import linear_observation, mask_discarded, saturated, use_latent_field
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 from .censored_measurement import censored_measurement_update, non_detection_moments
+
+
+@njit(cache=True, nogil=True)
+def latent_field(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray, bias: np.ndarray
+) -> np.ndarray:
+    """Magnetometer signal before clipping in instrument coordinates."""
+    return rotate_inertial_to_sensor(references[0], q, config[1][i], config[2][i]) + bias
 
 
 @njit(cache=True, nogil=True)
@@ -160,6 +169,7 @@ def attitude_jacobian(
     references: np.ndarray,
     expected: np.ndarray,
     clipped: bool,
+    latent_magnetic: bool = False,
 ) -> np.ndarray:
     """Jacobian of the prediction of direction sensor ``i`` in the left attitude error.
 
@@ -185,6 +195,8 @@ def attitude_jacobian(
     body = sun_in_body(reference, q)
     rotated = -mount @ skew(body)
     if kind == SENSOR_MAGNETOMETER:
+        if latent_magnetic:
+            return rotated
         for row in range(3):
             if not abs(expected[row]) < config[7][i, 0]:
                 rotated[row, :] = 0.0
@@ -341,7 +353,9 @@ def ungated_measurement(q, i, config, references):
 
 
 @njit(cache=True, nogil=True)
-def ungated_latent_measurement(q, i, config, references):
+def ungated_latent_measurement(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
+) -> np.ndarray:
     """``ungated_measurement`` with the coarse Sun sensor left unclipped.
 
     The sequential UKF and SRUKF use this for sigma points: fine Sun/Earth
@@ -403,11 +417,16 @@ def update(
             raise ValueError(
                 "magnetic and optical corrections require inertial references"
             )
-        expected = latent_measurement(q, i, config, references)
+        on_rail = saturated(kind, observed, config[7][i])
+        latent_magnetic = use_latent_field(kind, config[7][i])
+        if latent_magnetic:
+            expected = latent_field(q, i, config, references, config[3][i, :3])
+        else:
+            expected = latent_measurement(q, i, config, references)
         if not np.all(np.isfinite(expected)):
             continue
         h = np.zeros((width, p.shape[0]))
-        attitude = attitude_jacobian(q, i, config, references, expected, False)
+        attitude = attitude_jacobian(q, i, config, references, expected, False, latent_magnetic)
         if full:
             # Raw quaternion components, through the normalisation.
             h[:, :4] = attitude @ quaternion_error_jacobian(q)
@@ -427,9 +446,14 @@ def update(
         residual = observed - expected
         if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi
+        keep = None
+        if on_rail:
+            residual, r, keep = linear_observation(observed, config[7][i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         innovation = h @ p @ h.T + r
         projection = None
-        if kind == SENSOR_MAGNETOMETER:
+        if kind == SENSOR_MAGNETOMETER and not on_rail:
             projection = magnetic_projection(
                 expected, observed, config[3][i, :3], config[7][i, 0], config[4][i, :3, :3]
             )
@@ -483,6 +507,7 @@ def update(
                 block = np.full((6, 3), np.nan)
                 block[:, :width] = reported_gain
                 diagnostics[17:35] = block.ravel()
+            mask_discarded(diagnostics, flags, keep)
         a = np.eye(p.shape[0]) - gain @ h
         # Avoid amplifying cancellation in A P A.T when R is smaller than
         # sqrt(eps) times the projected variance scale (half the digits lost).

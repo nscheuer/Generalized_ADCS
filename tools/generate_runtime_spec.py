@@ -130,6 +130,7 @@ CODE_FAMILIES = (
     ("controllers", "CTRL", "i32"),
     ("goals", "GOAL", "i32"),
     ("estimators", "EST", "i32"),
+    ("saturation_policies", "SATURATION", "u8"),
     ("atmosphere", "ATMOSPHERE", "i32"),
     ("magnetic", "MAGNETIC", "i32"),
 )
@@ -154,6 +155,10 @@ def _code_families(spec):
         if any(not name.isidentifier() or name != name.upper() for name in values):
             raise ValueError(f"{key} names must be upper-case identifiers")
         families[key] = {f"{prefix}_{name}": code for name, code in values.items()}
+    # Low-level sensor tables use a zero-filled slot when no filter is supplied.
+    policies = spec["saturation_policies"]
+    if policies.get("AS_REPORTED") != 0 or max(policies.values()) > 255:
+        raise ValueError("saturation_policies must fit in a byte with AS_REPORTED at zero")
     for key, _ in PARAM_WIDTHS:
         if type(spec[key]) is not int or spec[key] < 1:
             raise ValueError(f"{key} must be a positive integer")

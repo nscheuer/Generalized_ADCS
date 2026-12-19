@@ -232,6 +232,8 @@ pub(crate) fn warn_skipped(py: Python<'_>, config: &SensorConfig) -> PyResult<()
 /// the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix).
 /// record names the diagnostic fields to record. propagation, inertia, disturbance_torques and
 /// control_noise set the process model as in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name="AttitudeMEKF",extends=PyAttitudeEstimator)]
 pub struct PyAttitudeMEKF {
     pub(crate) _inner: AttitudeMEKF,
@@ -271,7 +273,7 @@ impl PyAttitudeMEKF {
 
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -283,14 +285,19 @@ impl PyAttitudeMEKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
