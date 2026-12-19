@@ -6,13 +6,20 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_determination import (
+    coarse_sun_direction,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import prepare_sensors
 from GenADCS.backends.python.helpers.math.time import utc_jd_to_tdb_jd
 from GenADCS.backends.shared.backend_names import BACKENDS
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("kind", (g.AttitudeQUEST, g.AttitudeTRIAD, g.AttitudeREQUEST))
-@pytest.mark.parametrize("case", ("redundant", "positive", "negative", "ambiguous", "all_clipped"))
+@pytest.mark.parametrize(
+    "case",
+    ("redundant", "positive", "negative", "ambiguous", "all_clipped", "tilted", "rim", "noisy"),
+)
 def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
     epoch = 2461000.5
     ephemeris = g.DE421()
@@ -27,6 +34,11 @@ def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
     z_sign = -1.0 if case == "negative" else 1.0
     direction = np.array([0.8, 0.48, z_sign * 0.36])
     x, y, z = np.eye(3)
+    if case == "tilted":
+        # The third face sees 0.58 or 0.70. Both signs saturate at 0.578.
+        direction = np.array([0.8, np.sqrt(0.35), -0.1])
+    elif case == "rim":
+        direction = np.array([0.8 * np.sqrt(0.9991), 0.6 * np.sqrt(0.9991), -0.03])
     q = np.concatenate(([1.0 + sun @ direction], np.cross(sun, direction)))
     q /= np.linalg.norm(q)
     identity = np.array([1.0, 0.0, 0.0, 0.0])
@@ -37,11 +49,18 @@ def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
         clean.append(z)
     elif case == "all_clipped":
         clean = []
-    faces = [g.CoarseSunSensor(*mount, axis, 1.0, 2.0, 1e-18, 0.0, np.pi / 2) for axis in clean]
-    # The last diode reads 0.60 including bias. Subtracting the bias before
+    variance = 1e-6 if case in ("tilted", "rim", "noisy") else 1e-18
+    faces = [g.CoarseSunSensor(*mount, axis, 1.0, 2.0, variance, 0.0, np.pi / 2) for axis in clean]
+    # The default cap of 0.60 includes bias. Subtracting the bias before
     # testing the upper limit would mistake this for an exact cosine of 0.25.
     last = x if case in ("redundant", "ambiguous") else z_sign * z
-    faces.append(g.CoarseSunSensor(*mount, last, 2.0, 0.60, 1e-18, 0.10, np.pi / 2))
+    if case == "tilted":
+        last = 0.8 * x + 0.6 * z
+    elif case == "rim":
+        last = x
+    cap = 0.578 if case == "tilted" else 0.60
+    sensitivity, bias = (1.0, 0.0) if case == "tilted" else (2.0, 0.10)
+    faces.append(g.CoarseSunSensor(*mount, last, sensitivity, cap, variance, bias, np.pi / 2))
     satellite = g.Satellite(
         g.SatelliteGeometry(5.0, 0.125 * np.eye(3), []),
         g.ADCSSubsystem(N=1, sensors=[magnetometer, *faces], estimator=kind()),
@@ -56,7 +75,7 @@ def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
             onboard_inputs=g.OnboardInputs(orbit="ideal"),
             model_satellite=satellite,
             backend=backend,
-            seed=3101,
+            seed=35 if case == "tilted" else 3101,
             resultsformat=g.ResultsFormat(
                 N=1,
                 estimated_attitude=True,
@@ -69,8 +88,23 @@ def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
         .fields
     )
 
-    assert result["coarse_sun_sensor_reading"][0][-1] == pytest.approx(0.60)
+    reading = result["coarse_sun_sensor_reading"][0]
+    assert reading[-1] == pytest.approx(cap)
     covariance = result["estimated_covariance"][0].reshape(6, 6)[:3, :3]
+    if case == "tilted":
+        # Treating X and Y as exact would rule out the true negative sign,
+        # even though the clean readings are within two sigma of truth.
+        assert np.linalg.norm(reading[:2] - direction[:2]) < 0.002
+        h = np.sqrt(1.0 - reading[:2] @ reading[:2])
+        assert 0.8 * reading[0] - 0.6 * h < cap - 0.003
+        assert np.isnan(covariance).all()
+        return
+    if case == "rim":
+        # Noise pushes the clean readings outside the disk. Normalizing
+        # onto its rim would incorrectly report a precise z = 0.
+        assert reading[:2] @ reading[:2] > 1.0
+        assert np.isnan(covariance).all()
+        return
     if case in ("ambiguous", "all_clipped"):
         # A duplicate x bound cannot distinguish the two signs. A single
         # clipped reading leaves even more directions feasible.
@@ -78,6 +112,10 @@ def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
         return
     estimate = result["estimated_attitude"][0]
     assert np.isfinite(covariance).all()
+    if case == "noisy":
+        # The clipped +Z face still resolves the sign with noisy X and Y.
+        assert abs(estimate @ q) > np.cos(np.deg2rad(1.0) / 2)
+        return
     assert abs(estimate @ q) == pytest.approx(1.0, abs=1e-11, rel=0.0)
     if case in ("positive", "negative"):
         # Both planar readings have a 1 microradian noise floor. Completing
@@ -89,3 +127,15 @@ def test_sun_array_at_upper_limit(backend: str, kind: Any, case: str) -> None:
         variance = 0.5e-12 * (2.0 + (0.8**2 + 0.48**2) / 0.36**2)
         expected = (variance + (cosine * 1e-6) ** 2) / (1.0 - cosine**2)
         assert b @ covariance @ b == pytest.approx(expected, rel=1e-4, abs=0.0)
+
+
+def test_uninformative_clipped_bound_is_never_an_equality() -> None:
+    # An over-range sample is still censored if the three-sigma allowance
+    # leaves a nonpositive lower bound.
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    face = g.CoarseSunSensor(
+        np.zeros(3), identity, identity, np.eye(3)[0], 1.0, 0.002, 1e-6, 0.0, np.pi / 2
+    )
+    config = prepare_sensors([face], g.Environment(ephemeris=g.DE421()))
+    found, _, _ = coarse_sun_direction(np.ones(1), config, np.empty(0))
+    assert not found
