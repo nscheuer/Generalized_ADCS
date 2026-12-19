@@ -70,13 +70,16 @@ receiver.
 
 ```python
 adcs = ADCSSubsystem(sensors=[GNSS(noise, np.zeros(6)), ...], estimator=AttitudeMEKF(...),
-                     orbit_estimator=OrbitEKF(r0, v0, P0, Q), use_estimated_orbit=True)
+                     orbit_estimator=OrbitEKF(r0, v0, P0, Q))
 fmt = ResultsFormat(estimated_position=True, estimated_velocity=True, estimated_orbit_covariance=True)
 ```
 
-An explicit `OnboardInputs` selection takes precedence over
-`use_estimated_orbit`. With `orbit="estimated"`, the OBC, controller and
-attitude filter use onboard navigation. An orbital condition before the first
+New runs take their navigation source from `OnboardInputs`. Even with
+`use_estimated_orbit=False`, the default is `orbit="estimated"`. The old
+flag applies only to replay of runs saved before `OnboardInputs`.
+
+With `orbit="estimated"`, the OBC, controller and attitude filter use
+onboard navigation. An orbital condition before the first
 measurement requires a prior. An attitude filter may also need an orbit to
 predict environmental torques or compute magnetic, Sun and Earth references.
 If a required orbit is missing, the run stops unless the caller selected
@@ -85,7 +88,7 @@ earlier interval. With `orbit="ideal"` these consumers use the simulated
 orbit even if an orbit estimate is also being recorded. See
 {doc}`Onboard inputs <obc_subsystem>` for the other state sources.
 
-With an orbit estimator and the default `use_estimated_orbit=True`, a
+With an orbit estimator and the default `orbit="estimated"`, a
 controller that needs an orbit uses the navigation solution after the
 current GNSS sample. If no receiver has supplied a fix and the filter
 has no prior, the first such command now stops the run. Older runs used
@@ -98,19 +101,18 @@ an `OrbitEKF` prior. After a fix, `OrbitGNSS` keeps its last solution
 through a dropout. Fixed quaternion, rate and inertial vector goals need
 no navigation solution. Neither do B-dot, B-cross and passive modes.
 
-When `onboard_inputs` is omitted, set `use_estimated_orbit=False` to give controllers and attitude filters the
-true orbit while still recording the orbit estimator. Without an orbit
-estimator these paths continue to use the true orbit. Attitude-estimator
-reference models (magnetic field, Sun vector, Earth vector) still use the
-true orbit until an estimate exists. Sensor readings, OBC conditions
-(eclipse, ground station) and the geometric `goal_attitude` and `goal_rate`
-logs always use the true orbit.
+Set `onboard_inputs=OnboardInputs(orbit="ideal")` to use the physical orbit
+in flight software while recording the navigation estimate. Sensor generation
+and the geometric `goal_attitude` and `goal_rate` logs always use the physical
+orbit. Eclipse, station and field-of-view conditions on the OBC use the
+selected onboard orbit. A biased orbit prior can therefore change the
+predicted time of contact without changing the physical station geometry.
 
 The `expected_reading_missing` counter uses the orbit selected for the attitude
 estimator. For example, a biased GNSS reading can put the estimated spacecraft
 in sunlight while the simulated spacecraft is in eclipse. The fine Sun sensor
 then returns no reading. If the filter expects the Sun in its field of view,
-the counter increases. With `use_estimated_orbit=False` the filter sees the
+the counter increases. With `orbit="ideal"` the filter sees the
 eclipse too, so the counter stays at zero.
 
 `estimated_position` (3), `estimated_velocity` (3) and
@@ -137,7 +139,7 @@ julian_date)` for use outside `simulate()`, and an `OrbitEstimate` has
 - `gravity_degree` (0 or 2) is new; the constants are the 3.0 gravity model's.
 - The estimator runs at the sensor tick, not every step, and skips masked
   receivers; the pass-through uses the first enabled receiver.
-- `use_estimated_orbit` is new (0.2.2 always used the estimate).
+- Choose `OnboardInputs(orbit="ideal")` where an earlier script used `use_estimated_orbit=False`.
 
 References: O. Montenbruck and E. Gill, *Satellite Orbits*, Springer, 2000;
 B. D. Tapley, B. E. Schutz and G. H. Born, *Statistical Orbit Determination*,

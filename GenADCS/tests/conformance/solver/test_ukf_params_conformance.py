@@ -12,6 +12,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
+
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, IGRF14, Earth, Environment
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
@@ -90,6 +92,7 @@ def _first_estimate(backend: str, estimator_cls: Any, solver: Any, alpha: float)
         ),
         solver,
         backend=backend,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         resultsformat=ResultsFormat(estimated_attitude=True),
         seed=7,
     )

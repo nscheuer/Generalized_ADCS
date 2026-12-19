@@ -85,6 +85,8 @@ def _command(entry: Command) -> Command:
         raise ValueError("timeline times must be finite and nonnegative")
     if not isinstance(name, str) or not name:
         raise ValueError("timeline telecommand names must be nonempty strings")
+    # Use the command text, even when str(enum_member) would include the class name.
+    name = str.__str__(name)
     return (float(t), name) if len(entry) == 2 else (float(t), name, entry[2])
 
 

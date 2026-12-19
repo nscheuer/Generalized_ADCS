@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -266,6 +267,9 @@ def test_free_roll_through_the_state_machine(backend, earth_orientation) -> None
             satellite_velocity=True,
             goal_attitude=True,
             goal_rate=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
 

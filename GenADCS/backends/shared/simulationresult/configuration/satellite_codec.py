@@ -28,7 +28,8 @@ except for the kernel. Its entry sets ``requires_reattachment`` so the user
 must supply the callback again before a rerun.
 
 Nothing is unpickled and no class named in a file is imported: a class is only
-created when it is a GenADCS hardware class of the backend asked for.
+created when it is a GenADCS hardware class. The native solvers accept
+Python mission containers for device masks their bindings cannot represent.
 
 Exactness: after encoding, :func:`encode_satellite` rebuilds the satellite on
 its own backend and compares saved attributes (bytes for floats and arrays). A
@@ -410,6 +411,18 @@ def _PythonStarCatalogue():
     return StarCatalogue
 
 
+def goal_summary(goal: object) -> dict[str, Any] | None:
+    """Describe a registered built-in goal without invoking custom serializers."""
+    backend = _builtin_backend(goal)
+    if backend is None:
+        return None
+    try:
+        entry = encode_object(goal, _Context(backend))
+    except (NotStoredError, CodecError):
+        return None
+    return {"name": entry["name"], "backend": backend, "config": entry["config"]}
+
+
 def encode_object(obj, ctx: _Context) -> dict:
     """Return the entry of one hardware object."""
     backend = _builtin_backend(obj)
@@ -490,6 +503,35 @@ def _set(obj, attribute: str, value) -> None:
             name = f"{type(obj).__name__}.{attribute}"
             if not hasattr(obj, attribute) or _difference(value, getattr(obj, attribute), name) is not None:
                 raise CodecError(f"cannot restore {name} to its saved value") from exc
+
+
+def _needs_python_mission(name: str, values: dict, backend: str) -> bool:
+    """Keep typed, ordered switches intact until the solver resolves its device inventory."""
+    if name in {"Mode", "Telecommand", "ADCSMode"}:
+        bindings = values.get("bindings", {}) if name == "Mode" else values
+        for key in ("sensors", "actuators"):
+            mask = bindings.get(key)
+            if not mask:
+                continue
+            # Both native constructors take string keys. C++ also sorts them,
+            # which can reverse the precedence of overlapping switches.
+            if any(not isinstance(k, str) or not isinstance(v, bool) for k, v in mask.items()):
+                return True
+            if backend == "C" and list(mask) != sorted(mask):
+                return True
+    # Native parents require native children. Keep only the enclosing mission
+    # containers in Python, leaving hardware, laws and filters on the target.
+    if name == "Transition":
+        return _builtin_backend(values.get("trigger")) == "Python"
+    if name == "OBCSubsystem":
+        return _builtin_backend(values.get("state_machine")) == "Python"
+    if name in {"Mode", "StateMachine", "ADCSStateMachine"}:
+        return any(
+            _builtin_backend(child) == "Python"
+            for key in ("submodes", "modes", "transitions")
+            for child in values.get(key, ())
+        )
+    return False
 
 
 def decode_object(entry: dict, ctx: _Context):
@@ -574,19 +616,35 @@ def decode_object(entry: dict, ctx: _Context):
     # the option was written when it was off.
     if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
         config = {**config, "fine_sensor_underweighting": False}
-    inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
-    saved = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
-             for key, _ in fields if key in config}
+    # encode_object tags every override relative to the satellite, not the parent.
+    saved = {
+        key: (
+            _NAME_SET_TYPES[backend](config[key])
+            if key in _NAME_SETS
+            else decode_value(config[key], ctx)
+        )
+        for key, _ in fields
+        if key in config
+    }
     if ctx.keep_backends:
         kwargs = {key: _constructor_value(value) for key, value in saved.items()}
     else:
         # Another backend may write ``None`` where this one wants its default.
         kwargs = {key: value for key, value in saved.items() if value is not None}
+    if (
+        not ctx.keep_backends
+        and backend != "Python"
+        and _needs_python_mission(name, kwargs, backend)
+    ):
+        cls = resolve("Python", name)
     if name in _CALLBACKS:
         kwargs["kernel"] = cls._detached_kernel
     try:
         obj = cls(**kwargs)
     except TypeError:
+        if name in {"Mode", "Telecommand", "ADCSMode"}:
+            # Omitting an optional goal would shift a switch into the goal slot.
+            raise
         # Some native constructors take positional arguments only.
         obj = cls(*kwargs.values())
     # Put back the saved attribute values: constructors may normalise or
@@ -608,18 +666,10 @@ def decode_object(entry: dict, ctx: _Context):
         if key == "seed" and not ctx.keep_backends and not hasattr(obj, attribute):
             continue
         if key in config and (ctx.keep_backends or config[key] is not None):
-            _set(obj, attribute, decode_value(config[key], inner))
+            _set(obj, attribute, decode_value(config[key], ctx))
     if catalogue_source is not None:
         _set(obj, "source", catalogue_source)
     return obj
-
-
-class _Sub(_Context):
-    """The context of an object of another backend inside a satellite."""
-
-    def __init__(self, parent: _Context, backend: str) -> None:  # noqa: D107
-        self.__dict__.update(parent.__dict__)
-        self.backend = backend
 
 
 # --------------------------------------------------------------------------
